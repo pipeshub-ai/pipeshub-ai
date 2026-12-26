@@ -231,6 +231,13 @@ def carry_request_refs(text: str, ref_to_url: Mapping[str, str] | None, mint: Ca
     return _REQUEST_REF_RE.sub(_replace, text)
 
 
+def _label_of_split_group(label: str, targets: list[str]) -> str:
+    """The label for the links a group of sources is split into. The number of any of them only says "source": beside
+    another of the group it would read as a figure of the sentence (``is_citation_label``)."""
+    words = label.strip()
+    return "source" if words and words in {ref_number(target) for target in targets} else label
+
+
 def _expand_multi_ref_links(text: str) -> str:
     """Split ``[label](ref1, ref2)`` style links into separate ``[label](ref1) [source](ref2)`` links.
 
@@ -244,7 +251,8 @@ def _expand_multi_ref_links(text: str) -> str:
         targets = [t.strip() for t in re.split(r'[\s,]+', m.group(2)) if t.strip()]
         if len(targets) <= 1:
             return m.group(0)
-        return ' '.join(f'[{link_text if i == 0 else "source"}]({t})' for i, t in enumerate(targets))
+        label = _label_of_split_group(link_text, targets)
+        return ' '.join(f'[{label if i == 0 else "source"}]({t})' for i, t in enumerate(targets))
 
     return _MULTI_REF_IN_LINK_RE.sub(_replacer, text)
 
@@ -322,6 +330,7 @@ def _unwrap_ref_link_targets(text: str) -> str:
         while outer and end < len(text) and text[end] == ']':
             outer -= 1
             end += 1
+        label = _label_of_split_group(label, refs)
         links = ' '.join(f'[{label}]({ref})' for ref in refs)
         out.append(text[pos:m.start()] + '[' * outer + links)
         pos = end
@@ -556,9 +565,14 @@ def _clean_duplicate_citation_links(
                 disposable = _is_label_or_id
             else:
                 disposable = _is_citation_label
-            # Beside a name, a figure is only a number: each label's own digits count as its source's here.
-            if disposable(first_label, (first_label.strip(),)) and not disposable(second_label, (second_label.strip(),)):
-                return second_link
+            # A word like "source" goes before a figure. Beside a name, a figure is only a number: there each label's
+            # own digits count as its source's.
+            for first_own, second_own in (
+                (ref_number(first_target), ref_number(second_target)),
+                (first_label.strip(), second_label.strip()),
+            ):
+                if disposable(first_label, (first_own,)) and not disposable(second_label, (second_own,)):
+                    return second_link
             return first_link
 
         return m.group(0)

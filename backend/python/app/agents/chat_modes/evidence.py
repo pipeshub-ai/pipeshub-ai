@@ -369,11 +369,17 @@ def _inline_code(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return spans
 
 
+def _ref_numbers(target: str) -> tuple[str, ...]:
+    """The numbers of the citation ids a link points at, one or a group ("ref1,ref2"); none for any other target."""
+    numbers = tuple(ref_number(source) for source in re.split(r"[,;]", target))
+    return numbers if all(numbers) else ()
+
+
 def _only_cites(words: str, target: str, badges: Collection[str] = ()) -> bool:
     """Whether a link's words only name its source: a label, a number, or several short numbers ("1 2") on a citation's
     link. On any other link such a list is the answer's own ("open 24 7")."""
     words = words.strip(_AROUND_A_NUMBER)
-    if is_citation_label(words, (ref_number(target), *badges)):
+    if is_citation_label(words, (*_ref_numbers(target), *badges)):
         return True
     # The whole target first: a record's address may hold a comma of its own.
     return _NUMBER_LIST_RE.fullmatch(words) is not None and (
@@ -404,7 +410,7 @@ def _citation_edits(prose: str, offset: int, badges: frozenset[str] = frozenset(
         _space, bang, words, target = m.groups()
         target = target[1:-1].strip() if target.startswith("<") else target
         label = _only_cites(words, target, badges)
-        if bang or not (label or _RECORD_LINK_RE.search(target)):
+        if bang or not (label or _RECORD_LINK_RE.search(target) or _ref_numbers(target)):
             continue
         found.append((m.start(2), m.end(), "" if label else words))
     links = [(m.start(), m.end()) for m in _LINK_RE.finditer(prose)]

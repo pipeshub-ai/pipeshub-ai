@@ -144,6 +144,12 @@ class TestCitationsInAnAnswer:
         mapper, _ = self._mapper()
         assert accept_turn_citations(f"Fact [1 2]({target}).", mapper)[0] == "Fact."
 
+    @pytest.mark.parametrize("target", ["ref124,ref125", "ref125,ref124", "https://ref125.xyz;ref124"])
+    def test_the_number_of_any_source_of_a_removed_group_goes(self, target: str) -> None:
+        mapper, _ = self._mapper()
+        assert accept_turn_citations(f"Fact [124]({target}).", mapper)[0] == "Fact."
+        assert accept_turn_citations(f"They closed [527]({target}).", mapper)[0] == "They closed 527."
+
     @pytest.mark.parametrize("figure", ["527", "1,250", "4.5"])
     def test_a_removed_link_leaves_the_figure_it_was_written_on(self, figure: str) -> None:
         mapper, _ = self._mapper()

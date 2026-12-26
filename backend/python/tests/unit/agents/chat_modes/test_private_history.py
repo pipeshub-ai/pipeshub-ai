@@ -244,6 +244,11 @@ class TestOnlyCitationsChange:
         assert replayable_answer(f"See [the guide]({target}) for the cap.") == "See the guide for the cap."
         assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
 
+    @pytest.mark.parametrize("target", ["ref124,ref125", "ref125,ref124"])
+    def test_a_link_to_a_group_of_ids_keeps_its_words_and_not_the_number_of_one(self, target: str) -> None:
+        assert replayable_answer(f"Fact [124]({target}).") == "Fact."
+        assert replayable_answer(f"They closed [527]({target}) tickets.") == "They closed 527 tickets."
+
     def test_numbers_in_code_or_on_images_make_no_figure_a_badge(self) -> None:
         links = " ".join(f"[{n}](https://example.com/{n})" for n in range(1, 100))
         images = " ".join(f"![{n}](https://example.com/{n}.png)" for n in range(1, 100))

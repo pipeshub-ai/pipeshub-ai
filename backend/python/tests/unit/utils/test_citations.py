@@ -2605,6 +2605,24 @@ class TestDescriptiveLinkTextIsKept:
         assert self._normalize(normalizer, invented) == "Revenue in 2024 grew."
 
     @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    def test_beside_a_word_for_the_same_source_a_figure_stays(self, normalizer) -> None:
+        for links in ("[source](ref1) [527](ref1)", "[527](ref1) [source](ref1)"):
+            assert self._normalize(normalizer, f"Closed {links}.") == f"Closed 527 [1]({self.U1})."
+        for links in ("[source](ref124) [124](ref124)", "[124](ref124) [source](ref124)"):
+            text, _ = normalizer(f"See {links}.", self.DOCS, records=[], ref_to_url={"ref124": self.U1})
+            assert text == f"See [1]({self.U1})."
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
+    @pytest.mark.parametrize("group", ["ref124,ref125", "ref125, ref124", "[ref124, ref125]", "(ref125,ref124)"])
+    def test_the_number_of_any_source_of_a_group_is_a_label(self, normalizer, group) -> None:
+        refs = {"ref124": self.U1, "ref125": self.U2}
+        for number in ("124", "125"):
+            text, _ = normalizer(f"Fact [{number}]({group}).", self.DOCS, records=[], ref_to_url=refs)
+            assert not re.search(r"\b12[45]\b", re.sub(r"\([^)]*\)", "", text)), text
+        text, _ = normalizer(f"Closed [527]({group}) tickets.", self.DOCS, records=[], ref_to_url=refs)
+        assert text.startswith("Closed 527 [") and text.count("527") == 1
+
+    @pytest.mark.parametrize("normalizer", NORMALIZERS)
     def test_several_links_in_one_sentence(self, normalizer) -> None:
         out = self._normalize(
             normalizer,
