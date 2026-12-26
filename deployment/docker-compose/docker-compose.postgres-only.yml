@@ -6,7 +6,7 @@
 #   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml ./install.sh      (generates the passwords), or by hand:
 #   docker compose -f docker-compose.yml -f docker-compose.postgres-only.yml -p pipeshub-ai up -d --build
 #
-# Needs Docker Compose v2.24.4 or later (!override, !reset), a repository checkout (the PostgreSQL and migration images are built
+# Needs Docker Compose v2.29.1 or later (the oldest that reads docker-compose.yml), a repository checkout (the PostgreSQL and migration images are built
 # from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
 # their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
 # workers and the app; if the migration fails the app never starts (see postgres/README.md).
@@ -60,6 +60,8 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        # An upgrade recreates the job: stop this service before it runs and start it after it exits 0 (as every service below).
+        restart: true
     restart: always
     deploy:
       resources:
@@ -85,6 +87,7 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -111,6 +114,7 @@ services:
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -164,5 +168,6 @@ services:
         condition: service_healthy
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
       pipeshub-placement:
         condition: service_started

@@ -1025,6 +1025,30 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
   burst of 100 delays its marks by seconds, against the day a lost mark used to wait. **Before B1 serves from the
   index**, measure the same on PostgreSQL (where the writes queue on the row lock) and with two Node processes.
 
+E11's pre-run push of the person's earlier words (the memory packet, `harness_core/memories/packet.py`), off by default:
+
+- **One switch.** `HARNESS_MEMORY_PACKET` on Node binds the packet's gate (`MemoryPacketService`,
+  `application/memory-packet.ts`) and names `memory_packet` on its claims; a worker pushes a packet only under a claim
+  that names it, so the switch also covers a rolling upgrade. It stays off until E15's pollution gate is measured.
+- **Who gets one.** A person's own top-level loop run: never a child run, a sub-agent, an engine run or a run a schedule
+  or trigger fired (`run_packet` in `assembly/assembler.py`).
+- **Search, then gate.** The worker searches the person's own partition of the memory index (`MemorySearch`: a dense and a
+  BM25 leg, each a single-leg request, fused by RRF) with the request and the person's previous message. Node gates the
+  candidates on the `packet` path (`POST …/internal/runs/{runId}/memories/packet`, attempt token): the run's person's own
+  live words only, read from the conversation store and checked against the content key, through `MemoryServeGate`. The
+  index only nominates content keys; the words served are never the index's. The answer names only what is served.
+- **Three outcomes**, with a 2 s deadline: passages as a resolved note of the run's own key (`memory.packet.<runId>`,
+  references and a hash in the journal, left in history and re-resolved through the gate on each request); "found
+  nothing" only when the index has caught up and every leg ran; otherwise the fixed note that memory could not be
+  checked. Memory off gives the model nothing. A passage an earlier note of the conversation gave is not given again.
+- **Flow rule.** A run's packet that gave passages makes its session private (`SessionSourceLedger`, from the pre-run
+  slot), as a recalled memory does.
+- **Not built:** the person's assistant answers (their labels are not read per part yet, so the gate's label check would
+  refuse them); paste detection (no entry point sends paste marks, so a person's words are of unrecorded origin and
+  marked so); a typed query for counts and lists; time ranges; one-per-conversation fill; a budget relative to the
+  model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
+  asker under strict labels, which is the only mode on main).
+
 ## Deviations
 
 - The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
@@ -1039,6 +1063,12 @@ E3 and E8's change feed (the memory index's marks, which tell the projector what
 
 ## Owner amendments
 None recorded yet. The 2026-12-24 amendments under Status came from review and await the owner.
+
+Proposed with the memory packet, awaiting the owner: E11's "a hook never gives ... unknown-origin items" stays for the
+hook path. The packet gets a path of its own, `packet` (`MemoryServePath`), because a passage is quoted evidence of what
+the person said and never a card that counts as their claim: it takes the person's own first-party words typed or of
+unrecorded origin, marks the second "origin not recorded", and the reader cites such text and does not infer from it
+(E10). Pasted, attached, imported and derived text, and assistant answers, stay refused there.
 
 ## Status
 

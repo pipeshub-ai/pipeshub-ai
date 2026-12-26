@@ -110,3 +110,39 @@ async def test_a_token_that_cannot_be_minted_is_docling_not_serving_and_sends_no
         await client.parse_pdf("a.pdf", b"%PDF-1.4")
     sent.assert_not_called()
     assert isinstance(raised.value.__cause__.__cause__, ValueError)  # generate_jwt's, kept as the cause
+
+
+def _post_tables(token: str | None) -> int:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    return TestClient(mod.app).post("/table-structure", data={"meta": "{}"}, headers=headers).status_code
+
+
+@pytest.fixture
+def body_spy(parse_spy, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """Whether the table route got as far as reading the multipart body."""
+    spy = MagicMock(wraps=mod._table_body_limited)
+    monkeypatch.setattr(mod, "_table_body_limited", spy)
+    return spy
+
+
+@pytest.mark.parametrize(
+    ("claims", "secret", "status"),
+    [
+        (None, None, 401),
+        ({"scopes": [TokenScopes.DOCUMENT_PARSE.value]}, "a-secret-no-service-knows", 401),
+        ({"scopes": [TokenScopes.DOCUMENT_CLASSIFY.value], "orgId": "org-1"}, SCOPED_SECRET, 403),
+        ({"userId": "user-1", "orgId": "org-1", "role": "member"}, JWT_SECRET, 403),
+    ],
+    ids=["no-token", "forged", "other-service-scope", "user-session"],
+)
+def test_table_structure_is_refused_before_the_body_is_read(body_spy, claims, secret, status) -> None:
+    assert _post_tables(_sign(claims, secret) if claims is not None else None) == status
+    body_spy.assert_not_called()
+
+
+@pytest.mark.parametrize("claims", [{"orgId": "org-1"}, {}], ids=["with-org", "without-org"])
+def test_table_structure_admits_the_parse_token(body_spy, monkeypatch: pytest.MonkeyPatch, claims) -> None:
+    monkeypatch.setenv("PDF_DOCLING_TABLE_MODE", "accurate")
+    # Past auth, the empty form is the request's own fault, not the caller's identity.
+    assert _post_tables(_sign({"scopes": [TokenScopes.DOCUMENT_PARSE.value], **claims})) == 422
+    body_spy.assert_called_once()
