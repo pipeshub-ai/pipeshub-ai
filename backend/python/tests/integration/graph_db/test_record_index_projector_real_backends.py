@@ -40,6 +40,7 @@ from app.modules.retrieval.record_query.evaluate import field_value
 from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.vector_db.record_index import WriterCapabilities
 from tests.integration.graph_db.test_claim_writes_real_backends import store_with_claims
+from tests.integration.real_graph import org_document
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -52,8 +53,8 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 @pytest.fixture(params=["neo4j", "arango", "postgres"])
 async def graph(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, str]]:
     monkeypatch.setattr(projector_module, "RECORD_INDEX_V2_WRITE", True)
-    async with store_with_claims(request.param, monkeypatch) as store:
-        yield store
+    async with store_with_claims(request.param, monkeypatch) as (provider, org), org_document(provider, org):
+        yield provider, org
 
 
 class _Writer(InMemoryIndexWriter):
