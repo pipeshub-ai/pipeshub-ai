@@ -239,3 +239,47 @@ def test_rows_ranked_by_the_text_step_show_options_by_label() -> None:
     ranked = [r for r in _rows(text) if r.get("record_id") == "r001"]
     assert ranked and ranked[0]["attributes"] == {"Type": "Bug"}
     _no_stored_id(text)
+
+
+async def test_the_judge_reads_the_conditions_and_the_rows_with_options_by_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    async def judge(model: Any, conditions: str, candidates: list[Any], **kw: Any) -> Any:  # noqa: ANN401
+        seen.update(conditions=conditions, candidates=candidates)
+        return MagicMock(ran=False)
+
+    monkeypatch.setattr(op.judge_module, "judge", judge)
+    query = RecordQuery.model_validate({"where": [{"field": TYPE.key, "in": ["bug"]}]})
+    row = _row(1, {TYPE.key: BUG, AREAS.key: ["a1", GONE]}, due=_day("2026-12-01"))
+    binding = attr.AttributeBinding({TYPE.key: TYPE, AREAS.key: AREAS})
+
+    await op._judge(_state(), query, {}, [row], {}, "q1", {}, binding)
+
+    assert '"in":["Bug"]' in seen["conditions"]
+    assert seen["candidates"][0].known["attributes"] == {"Type": "Bug", "Area": ["Web", attr.UNKNOWN_OPTION]}
+    _no_stored_id(seen["conditions"] + json.dumps(seen["candidates"][0].known))
+
+
+#: A source that lists its options with outer spaces and in decomposed Unicode; the resolver stores each in NFC, trimmed.
+PADDED = _definition(f"{JIRA}/labelgroup_kind", "Kind", AttributeType.ENUM,
+                     enum_values=((" Bug ", " Bug "), ("Cafe\u0301", "Cafe\u0301"), ("opt-2", "Bug"), ("bug", "Defect")))
+
+
+def test_a_stored_value_finds_its_option_however_the_source_spelled_the_id() -> None:
+    assert attr.shown_value(PADDED, "Bug") == " Bug "
+    assert attr.shown_value(PADDED, "Caf\u00e9") == "Cafe\u0301"
+    assert attr.shown_value(PADDED, "Nope") == attr.UNKNOWN_OPTION
+
+
+@pytest.mark.parametrize(("asked", "options"), [
+    ("Caf\u00e9", ["Caf\u00e9"]),
+    (" cafe\u0301 ", ["Caf\u00e9"]),
+    # An id and the label of another option: both, so a label copied from an answer never loses an option.
+    ("bug", ["Bug", "opt-2", "bug"]),
+    ("Defect", ["bug"]),
+    ("Nope", ["Nope"]),
+])
+def test_a_condition_value_names_every_option_whose_id_or_label_it_is_compared_canonically(
+    asked: str, options: list[str],
+) -> None:
+    assert sorted(attr.options_of(PADDED, asked)) == sorted(options)

@@ -214,13 +214,10 @@ def shown_asked(d: AttributeDefinition, value: str) -> str:
 
 
 def options_of(d: AttributeDefinition, asked: str) -> list[str]:
-    """The option ids an enum condition value names: an id, or a label in any case (every option holding it, so a
-    label shown once for two options matches both). Anything else is kept as asked, to match nothing."""
-    text = canonical_keyword(asked) or asked
-    if d.enum_label(text) is not None:
-        return [text]
-    folded = text.casefold()
-    return [option for option, label in d.enum_values if label.casefold() == folded] or [text]
+    """The option ids an enum condition value names: its id and every option whose label it is, in any case (so a label
+    shown once for two options matches both, and a label that is also another option's id matches both). Anything else
+    is kept as asked, to match nothing."""
+    return d.enum_options_named(asked) or [canonical_keyword(asked) or asked]
 
 
 def with_shown_values(rows: Iterable[Mapping[str, Any]], key: str, d: AttributeDefinition) -> list[dict[str, Any]]:

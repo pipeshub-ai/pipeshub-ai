@@ -444,7 +444,7 @@ async def execute_find_records(
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
-            judged = await _judge(state, query, people, shown, passages, qid, context.app_names)
+            judged = await _judge(state, query, people, shown, passages, qid, context.app_names, binding)
         except Exception as exc:  # the judge is advisory: its failure never fails the call
             logger.warning("record query %s judge: did not run (%s)", qid, type(exc).__name__)
             judged = JudgeOutcome(error=type(exc).__name__)
@@ -763,9 +763,11 @@ def _search(
     return search
 
 
-def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str]) -> str:
+def _judge_conditions(
+    query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], binding: attr.AttributeBinding | None,
+) -> str:
     """The conditions as find_records echoes them, with the names of the ids they hold."""
-    applied = _applied(query)
+    applied = _applied(query, binding)
     named = [f"{i} is {n}" for i, n in names.items() if i and f'"{i}"' in applied]
     named += [f'person "{asked}" is {label}' for asked, label in people.items()]
     return applied + (" (" + "; ".join(named) + ")" if named else "")
@@ -774,6 +776,7 @@ def _judge_conditions(query: RecordQuery, people: Mapping[str, str], names: Mapp
 async def _judge(
     state: ChatState, query: RecordQuery, people: Mapping[str, str], shown: list[dict[str, Any]],
     passages: Mapping[str, list[str]], correlation_id: str, app_names: Mapping[str, str] | None = None,
+    binding: attr.AttributeBinding | None = None,
 ) -> JudgeOutcome:
     """The judge over ``shown``, possible matches the access check admitted:
     only their own passages from the user's search are sent."""
@@ -784,7 +787,8 @@ async def _judge(
         key = str(row.get("_key") or "")
         own = passages.get(_passage_key(key)) or passages.get(
             _passage_key(virtual_id=str(row.get("virtualRecordId") or ""))) or []
-        known = {k: v for k, v in row_view(row, app_names).items() if k != "record_id"}
+        # The judge reads a row as the answer shows it: enum options by label, never their stored ids.
+        known = {k: v for k, v in _with_attributes(row_view(row, app_names), binding).items() if k != "record_id"}
         candidates.append(Candidate(key, known, judge_module.bounded_passages(own)))
 
     async def model() -> Any:  # noqa: ANN401
@@ -797,7 +801,7 @@ async def _judge(
     except Exception:  # tracing never blocks the judge
         callbacks = []
     return await judge_module.judge(
-        model, _judge_conditions(query, people, _names(state, people)), candidates, correlation_id=correlation_id,
+        model, _judge_conditions(query, people, _names(state, people), binding), candidates, correlation_id=correlation_id,
         on_llm_usage=llm_usage_reporter(state, judge_module.USAGE_SOURCE), callbacks=callbacks,
     )
 

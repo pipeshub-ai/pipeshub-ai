@@ -15,6 +15,7 @@ from dataclasses import KW_ONLY, dataclass, field
 from enum import Enum
 
 from app.modules.attributes import keys
+from app.modules.attributes.canonical import canonical_keyword
 
 ANY_SOURCE = keys.ANY_SOURCE
 ORG_SCOPE = keys.ORG_SCOPE
@@ -271,7 +272,26 @@ class AttributeDefinition:
         return not self.applicability or any(c.matches(context) for c in self.applicability)
 
     def enum_label(self, option_id: str) -> str | None:
-        return next((label for option, label in self.enum_values if option == option_id), None)
+        """The label of the option ``option_id`` names, compared in the canonical form the resolver stores a value in:
+        a source may list an option as " Bug " or in decomposed Unicode, and its stored value is "Bug" in NFC."""
+        wanted = canonical_keyword(option_id)
+        if wanted is None:
+            return None
+        return next((label for option, label in self.enum_values if canonical_keyword(option) == wanted), None)
+
+    def enum_options_named(self, text: str) -> list[str]:
+        """The options ``text`` names, in their stored (canonical) form: the option whose id it is and every option whose
+        label it is, in any case, both sides compared canonically. A label shared by two options names both."""
+        wanted = canonical_keyword(text)
+        if wanted is None:
+            return []
+        folded = wanted.casefold()
+        named = []
+        for option, label in self.enum_values:
+            stored = canonical_keyword(option)
+            if stored is not None and (stored == wanted or (canonical_keyword(label) or "").casefold() == folded):
+                named.append(stored)
+        return list(dict.fromkeys(named))
 
     def projection_shape(self) -> tuple[object, ...]:
         """The fields that shape an index document: a change to any of them bumps ``key_epoch``. ``claim_methods`` is one:
