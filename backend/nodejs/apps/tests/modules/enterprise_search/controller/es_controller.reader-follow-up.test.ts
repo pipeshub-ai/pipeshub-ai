@@ -365,7 +365,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
         stubAccess()
         sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
         const rows = await chat({ read: [REC_FIRST] })
-        const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable())).map((m) => m.content).join(' ')
+        const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable(), { ownerId: OWNER })).map((m) => m.content).join(' ')
         expect(await told(READER_B)).to.not.contain(FIRST_SECRET)
         expect(await told(READER_C)).to.contain(FIRST_SECRET)
       })

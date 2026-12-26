@@ -81,9 +81,10 @@ class ListingCheckpoint:
     async def last_completed(self) -> int | None:
         return (await self._read()).get("last_sync_time") or None
 
-    async def begin(self, *, reads: str | None = None, listed: Collection[str] = ()) -> ListingRun:
+    async def begin(self, *, reads: str | None = None, listed: Collection[str] = (), rereads: bool = False) -> ListingRun:
         """``reads`` names what the values are read as: None while none are written, empty while they cannot be told.
-        What is owed is read again once they can be; what waits for a label, once ``listed`` holds it."""
+        What is owed is read again once they can be; what waits for a label, once ``listed`` holds it. ``rereads``:
+        ``ask_reread`` is used for this listing."""
         data = await self._read()
         writes, whole = reads is not None, reads or ""
         listed_as = hashlib.sha256("\n".join(sorted(listed)).encode()).hexdigest()[:16] if whole else ""
@@ -94,6 +95,8 @@ class ListingCheckpoint:
         last = data.get("last_sync_time")
         since = max(1, last - OVERLAP_MS) if last else None
         asked = await self._sync_point.read_sync_point(self._reread_key) or {}
+        if rereads and not asked:
+            await self._open_rereads()
         back_to = [asked.get("since") or 0]
         if whole:
             back_to.append(data.get("owed_since") or 0)
@@ -186,6 +189,15 @@ class ListingCheckpoint:
 
     async def owe_everything(self) -> None:
         await self._write({**await self._read(), "owed_since": EVERYTHING, "read_whole": "", "resume_whole": ""})
+
+    async def _open_rereads(self) -> None:
+        nothing = {"since": 0, "asked": 0}
+        try:
+            await self._sync_point.create_sync_point_if_absent(self._reread_key, nothing)
+        except NotImplementedError:
+            # A Neo4j without the sync points' uniqueness constraint. A plain write is safe here only: one sync runs at a
+            # time, and a reindex, of which several may, is refused there until this point exists.
+            await self._sync_point.update_sync_point(self._reread_key, nothing)
 
     async def ask_reread(self, changed_at: int) -> None:
         """Have the next run list an item that changed at ``changed_at`` again, if it would not."""

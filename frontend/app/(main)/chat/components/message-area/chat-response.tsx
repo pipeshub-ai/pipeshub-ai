@@ -111,12 +111,13 @@ import { useChatStore } from '../../store';
 import { toast } from '@/lib/store/toast-store';
 import { askedAgainHere, checkSources } from '../../utils/check-sources';
 import { isPlainChat, nothingOpenIn, openChatNow, openTurnScope, picksAreClosed, sayNothingOpen } from '../../utils/open-scope';
-import { resendApplied, resendScope } from '../../utils/restore-applied-filters';
+import { lostPicks, resendApplied, resendScope } from '../../utils/restore-applied-filters';
 import { answerSlotIdNow, useAnswerSlotId, useScopedSlotId } from './answer-slot-scope';
 import { debugLog } from '../../debug-logger';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import {
   buildAssistantApiFilters,
+  type ChatSlot,
   type ConversationMessage,
   type AskUserQuestionAnswer,
   type AskUserQuestionPayload,
@@ -332,9 +333,10 @@ function hiddenNoticeKey(reason: HiddenReason, offersAskAgain: boolean): string 
       return 'chat.answerHidden.unconfirmed';
     case 'personal':
     case 'agent':
-    case 'deleted':
     case 'stopped':
       return `chat.answerHidden.notTheirs.${reason}`;
+    case 'deleted':
+      return offersAskAgain ? 'chat.answerHidden.sourceDeleted' : 'chat.answerHidden.notTheirs.deleted';
     case 'no_longer_accessible':
       return offersAskAgain ? 'chat.answerHidden.lost' : 'chat.answerHidden.lostReader';
     default:
@@ -504,9 +506,14 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (convId) useChatStore.getState().invalidateConversation(convId);
   }, [answerSlotId]);
   const [checkingSources, setCheckingSources] = useState(false);
-  // Nothing is sent while an answer is being written here, so the button says so.
+  // Nothing is sent while an answer is being written here, or one from another tab or before a reload, so the button
+  // says so. A list that sends its questions itself decides about that other one.
+  const isBusy = useCallback(
+    (slot: ChatSlot | undefined) => Boolean(slot && (slot.isStreaming || (!onAskAgain && slot.remoteRunInProgress))),
+    [onAskAgain],
+  );
   const answerRunsHere = useChatStore((s) =>
-    Boolean((answerHidden || answerRemoved) && answerSlotId && s.slots[answerSlotId]?.isStreaming),
+    Boolean((answerHidden || answerRemoved) && answerSlotId && isBusy(s.slots[answerSlotId])),
   );
   const askAgainWaits = answerRunsHere || checkingSources;
   // Asks the same question again as a new turn of this answer's chat, answered with today's access.
@@ -514,19 +521,19 @@ export const ChatResponse = React.memo(function ChatResponse({
     if (checkingSources) return;
     let slot = answerSlotId ? useChatStore.getState().slots[answerSlotId] : null;
     // Two answers compete in a Compare column: one is chosen, not asked again.
-    if (columnMode || !answerSlotId || !slot || slot.isStreaming) return;
+    if (columnMode || !answerSlotId || !slot || isBusy(slot)) return;
     // The answer may be hidden because access changed: which of a plain chat's sources can be opened is asked first,
     // and the question goes without the others.
     let scope = appliedFilters;
     const plain = isPlainChat(useChatStore.getState(), answerSlotId);
-    if (plain && scope && hasAnyFilter(scope)) {
+    if (plain && scope && (hasAnyFilter(scope) || lostPicks(scope))) {
       const openChat = openChatNow();
       setCheckingSources(true);
-      await checkSources(scope);
+      await checkSources(hasAnyFilter(scope) ? scope : useChatStore.getState().settings.filters);
       setCheckingSources(false);
       slot = useChatStore.getState().slots[answerSlotId];
       // Another chat was opened, or another answer started: it is not asked there.
-      if (!slot || slot.isStreaming || openChatNow() !== openChat) {
+      if (!slot || isBusy(slot) || openChatNow() !== openChat) {
         toast.info(t('chat.notSentChatChanged'));
         return;
       }
@@ -560,11 +567,14 @@ export const ChatResponse = React.memo(function ChatResponse({
         : { apps: [], kb: [] };
     }
     // Every project source off goes with the turn's own scope, not with what the picker holds now.
-    if (allProjectSourcesOff(slot, appliedFilters)) request.noSources = true;
-    else delete request.noSources;
+    // Said on the question too: the chat may have left the project since.
+    if (allProjectSourcesOff(slot, appliedFilters)) {
+      request.noSources = true;
+      if (request.appliedFilters) request.appliedFilters.narrowed = true;
+    } else delete request.noSources;
     if (attachments && attachments.length > 0) request.attachments = attachments;
     void streamMessageForSlot(answerSlotId, question, withTurnComposerFilters(request, scope));
-  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, checkingSources, t]);
+  }, [answerSlotId, question, appliedFilters, attachments, collections, columnMode, onAskAgain, isBusy, checkingSources, t]);
   const activeExpandedMessageId = useChatStore((s) =>
     answerSlotId ? s.slots[answerSlotId]?.activeExpandedMessageId ?? null : null
   );
@@ -1224,9 +1234,6 @@ export const ChatResponse = React.memo(function ChatResponse({
         return;
       }
     }
-    // The failed copy gives way to the question asked again, so it shows once. A busy chat may not take the send, so it stays.
-    const rows = slot && rowId && !slot.isStreaming && !slot.remoteRunInProgress ? withoutFailedTurn(slot.messages, rowId) : null;
-    if (rows && slotId) updateSlot(slotId, { messages: rows });
     // A turn with every project source off is sent again with its own empty scope, whatever the picker holds now.
     onRetry?.({
       question,
@@ -1234,6 +1241,8 @@ export const ChatResponse = React.memo(function ChatResponse({
       collections,
       appliedFilters,
       ...(allProjectSourcesOff(slot, appliedFilters) ? { exactScope: true } : {}),
+      // The failed copy gives way to the question once it goes (`runtime`): a send that is refused leaves it.
+      ...(slot && rowId && withoutFailedTurn(slot.messages, rowId) ? { failedReply: rowId } : {}),
     });
   };
 
@@ -1741,7 +1750,12 @@ export const ChatResponse = React.memo(function ChatResponse({
   );
   // Ask again re-asks the owner's own question with what they can open now: only where it can run, and only for
   // an answer hidden from its asker; someone else's answer, or a check that could not run, has nothing to re-ask.
-  const offersAskAgain = isChatOwner && !columnMode && answerHidden?.reason === 'no_longer_accessible';
+  // `deleted` comes on another person's answer too, so there it must be known to be the viewer's own.
+  const chatIsViewers = useChatStore((st) => (answerSlotId ? st.slots[answerSlotId]?.isOwner === true : false));
+  const offersAskAgain =
+    isChatOwner &&
+    !columnMode &&
+    (answerHidden?.reason === 'no_longer_accessible' || (answerHidden?.reason === 'deleted' && (ext.askedByViewer ?? chatIsViewers)));
   const canEditQuestion =
     (ext.allowEditQuery ?? isChatOwner) &&
     isLastMessage &&

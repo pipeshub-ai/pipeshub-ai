@@ -53,6 +53,7 @@ import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import {
   PART_AUTHOR_FIELD,
   PART_MESSAGE_TYPES,
+  saysNobody,
 } from '../../agent-harness/domain/memory-parts';
 import {
   harnessVersionOf,
@@ -398,21 +399,21 @@ function withOwnAuthor(
 
 /**
  * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
- * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays. Null:
+ * who said it is not known, so the copy is nobody's.
  */
 function withPartAuthor(
   message: IMessage,
   saidBy: string | undefined,
 ): IMessage {
   if (
-    saidBy === undefined ||
     message.metadata?.partAuthorId != null ||
     !PART_MESSAGE_TYPES.includes(message.messageType)
   )
     return message;
   return {
     ...message,
-    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy ?? null },
   };
 }
 
@@ -427,7 +428,8 @@ export const saidByOf = (
   ownerId: string | undefined,
 ): string | undefined => {
   const copied = (row as { copied?: unknown }).copied === true;
-  if (copied && row.messageType === 'user_query') return undefined;
+  if (copied && (row.messageType === 'user_query' || saysNobody(row)))
+    return undefined;
   return rowAuthorOf(
     row,
     idOfValue(row.senderId) ?? (copied ? undefined : ownerId),
@@ -1193,8 +1195,8 @@ const copyOf = (
   row: MessageRow,
   authorId: string | undefined,
   saidBy: string | undefined,
-): NewMessage =>
-  withPartAuthor(
+): NewMessage => {
+  const copy = withPartAuthor(
     withOwnAuthor(
       withExpiredApprovals(
         stripMessageForCopy(row.dto as unknown as Record<string, unknown>),
@@ -1203,7 +1205,13 @@ const copyOf = (
       row.dto,
     ),
     saidBy,
-  ) as unknown as NewMessage;
+  );
+  // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
+  return (PART_MESSAGE_TYPES.includes(copy.messageType) &&
+  copy.metadata?.partAuthorId == null
+    ? { ...copy, copied: true }
+    : copy) as unknown as NewMessage;
+};
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */
 export const compareAskerOf = (

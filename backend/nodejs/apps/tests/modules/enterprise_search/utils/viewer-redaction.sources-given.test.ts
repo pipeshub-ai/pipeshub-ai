@@ -37,6 +37,8 @@ const settled = (...opens: string[]): Readable => {
   const known = newReadable()
   for (const id of ['rec-1', 'rec-2', 'kb-1']) known.asked.add(`i:${id}`)
   for (const id of opens) known.ids.add(id)
+  // The service agent of these chats opens everything its runs read.
+  known.asAgents = new Map([['agent-1', { ...newReadable(), asked: new Set(known.asked), ids: new Set(['rec-1', 'rec-2', 'kb-1']) }]])
   return known
 }
 const cite = (recordId: string) => ({ citationId: `c-${recordId}`, citationData: { _id: `c-${recordId}`, chunkIndex: 1, metadata: { recordId } } })
@@ -221,7 +223,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       for (const over of [{ provenance: service, sourcesRead: BOTH }, { sourcesRead: { ...BOTH, asAgent: true } }]) {
         const read = { ...over, sourcesGiven: NONE }
         const seen = async (known: Readable, ...rows: Row[]) =>
-          ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, ownerOf, { known, whole: true, agentChat: true })).at(-1) as { answerHidden?: unknown }).answerHidden
+          ((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows, ownerOf, { known, whole: true, agentChat: true, agentKey: 'agent-1' })).at(-1) as { answerHidden?: unknown }).answerHidden
         expect(await seen(settled(), ask(1), answer(2, read))).to.equal(undefined)
         expect(await seen(settled('rec-2'), brought, answer(2), ask(3), answer(4, read))).to.equal(undefined)
         expect(await seen(settled(), brought, answer(2), ask(3), answer(4, read))).to.deep.equal(LOST)
@@ -367,7 +369,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('another person’s model is told nothing of it, its asker’s is told all', async () => {
       const rows = [ask(1), answer(2, { parts: [SEARCH, MCP], sourcesRead: FROM_1, sourcesGiven: NONE })]
-      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'))).map((m) => m.content)
+      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { ownerId: DANA })).map((m) => m.content)
       expect((await told(CAROL))[1]).to.equal('')
       expect((await told(DANA))[1]).to.equal('answer 2')
     })

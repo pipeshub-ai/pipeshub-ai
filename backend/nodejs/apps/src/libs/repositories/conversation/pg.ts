@@ -68,9 +68,13 @@ import {
   questionAfterEdit,
   HANDED_OVER,
   keepEarlierOwners,
+  carryingRow,
+  rowsCarrying,
   whoPutFiles,
+  type CarryingRow,
   type FileRow,
   type HandedChat,
+  type RowAuthorship,
 } from './chat-files';
 import {
   cleanBlockFill,
@@ -153,6 +157,7 @@ import type {
   ContentCandidates,
   ListAccess,
   ListScope,
+  OwnedForHandover,
 } from './types';
 import {
   CHAT_ATTACHMENT_CONNECTOR,
@@ -721,7 +726,7 @@ const authorshipParams = (
     v != null ? (oidOf(String(v)) ?? null) : null,
   ) as [string | null, string | null, string | null];
 
-/** Takes `k` change stamps from the session's `rev` under its row lock; the first of them. */
+/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. */
 async function takeChangeRevs(
   k: PgKernelTx,
   sessionId: string,
@@ -2271,7 +2276,7 @@ export class PgConversationRepository
       // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
-            last_activity_at = $3,
+            last_activity_at = COALESCE($3::timestamptz, s.last_activity_at),
             title = COALESCE($4, s.title),
             status = COALESCE($5, s.status),
             fail_reason = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, s.fail_reason) END,
@@ -2288,7 +2293,9 @@ export class PgConversationRepository
         [
           k.orgId,
           oid,
-          new Date(patch.lastActivityAt),
+          patch.lastActivityAt === undefined
+            ? null
+            : new Date(patch.lastActivityAt),
           patch.title ?? null,
           patch.status ?? null,
           patch.clearFailReason === true,
@@ -2711,6 +2718,7 @@ export class PgConversationRepository
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     const owner = oidOf(userId);
     if (!owner) return 0;
@@ -2721,6 +2729,7 @@ export class PgConversationRepository
       null,
       undefined,
       deletedAt,
+      keep,
     );
   }
 
@@ -2748,14 +2757,14 @@ export class PgConversationRepository
               WHERE org_id = $1 AND project_id = $2::text AND NOT is_deleted RETURNING id`
             : `/* pipeshub:conversation.soft_delete_by_owner */ UPDATE conversation.chat_sessions SET is_deleted = true,
               deleted_by = COALESCE($3, deleted_by), last_activity_at = $4, updated_at = $4, deleted_at = $5
-              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted RETURNING id`,
+              WHERE org_id = $1 AND user_id = $2::text AND NOT is_deleted AND id <> ALL($6::text[]) RETURNING id`,
         [
           k.orgId,
           value,
           (deletedBy && oidOf(deletedBy)) || null,
           now,
           deletedAt ?? now.getTime(),
-          ...(by === 'agent' ? [kept] : []),
+          ...(by === 'project' ? [] : [kept]),
         ],
       );
       await this.sessionsChanged(
@@ -2898,6 +2907,20 @@ export class PgConversationRepository
         [k.orgId, r.sessionId, r.previousStatus, r.runId, new Date(), LIVE],
       ),
     );
+  }
+
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, async (k) => {
+      const held = await k.query(
+        `/* pipeshub:conversation.hold_run */ UPDATE conversation.chat_sessions SET last_activity_at = $4
+          WHERE org_id = $1 AND id = $2::text AND active_run_id = $3`,
+        [k.orgId, r.sessionId, r.runId, new Date()],
+      );
+      return (held.rowCount ?? 0) === 1;
+    });
   }
 
   async touchRun(id: string, runId?: string): Promise<void> {
@@ -3372,7 +3395,7 @@ export class PgConversationRepository
     messageId: string,
     orgId: string,
     sessionId: string,
-    content: string,
+    content: string | null,
     files?: QuestionFiles,
     tx?: Tx,
     writer?: QuestionWriter,
@@ -3441,15 +3464,15 @@ export class PgConversationRepository
       const { rows } = await k.query<
         MessageSqlRow & { content_rev_after: number | null }
       >(
-        SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = $4,
+        SQL(`/* pipeshub:conversation.update_user_query */ UPDATE conversation.chat_messages m SET content = COALESCE($4::text, m.content),
             attachments = COALESCE($5::jsonb, m.attachments), updated_at = $6, change_rev = $7,
             harness = CASE WHEN $8::jsonb IS NULL THEN m.harness ELSE COALESCE(m.harness, '{}'::jsonb) || $8::jsonb END,
-            content_rev = CASE WHEN m.content IS DISTINCT FROM $4 THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
+            content_rev = CASE WHEN m.content IS DISTINCT FROM COALESCE($4::text, m.content) THEN COALESCE(m.content_rev, 0) + 1 ELSE m.content_rev END,
             author_user_id = COALESCE($9::text, m.author_user_id),
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
             sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
             applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
-            metadata = CASE WHEN $9::text IS NULL AND (NOT $13::boolean OR m.content IS NOT DISTINCT FROM $4) THEN m.metadata
+            metadata = CASE WHEN $9::text IS NULL AND (NOT $13::boolean OR m.content IS NOT DISTINCT FROM COALESCE($4::text, m.content)) THEN m.metadata
               WHEN $14::text IS NULL THEN m.metadata - $12::text
               ELSE COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($12::text, $14::text) END,
             reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
@@ -3459,7 +3482,9 @@ export class PgConversationRepository
           k.orgId,
           mid,
           sid,
-          stripNul(content, 'conversation', 'message'),
+          content === null
+            ? null
+            : stripNul(content, 'conversation', 'message'),
           files
             ? JSON.stringify(
                 stripNul(
@@ -4468,6 +4493,7 @@ export class PgConversationRepository
             erasure_requested_at = COALESCE($5::bigint, s.erasure_requested_at),
             status = COALESCE($6, s.status),
             last_activity_at = COALESCE($7::timestamptz, s.last_activity_at),
+            active_run_id = CASE WHEN $3::text IS NULL THEN s.active_run_id END, -- bound: a harness run takes the chat
             updated_at = $8
           WHERE s.org_id = $1 AND s.id = $2::text`,
         [
@@ -4846,7 +4872,7 @@ export class PgConversationRepository
                 m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
                 m.harness->'sourceRemoved' AS source_removed, m.harness->'notFound' AS not_found, m.harness->'limits' AS limits, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
-              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
+              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) ORDER BY m.session_id, m.seq FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
           );
           for (const r of rows) {
@@ -4889,7 +4915,7 @@ export class PgConversationRepository
                 provenance: r.provenance ?? undefined,
               },
               goneRecords,
-              reads || !r.has_sources_read,
+              reads,
             );
             // The approvals a redaction expired on it, this one or an earlier one, for the caller to refuse in their
             // own stores.
@@ -5018,6 +5044,7 @@ export class PgConversationRepository
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }> {
     if (!oidOf(orgId) || limit <= 0) return { recordIds: [], next: null };
     return inUnit(undefined, { write: false }, async (k) => {
@@ -5032,8 +5059,14 @@ export class PgConversationRepository
           WHERE c.org_id = $1 AND ($2::text IS NULL OR c.record_id > $2::text)
             AND NOT c.metadata @> '{"recordDeleted": true}'::jsonb
             AND NOT c.metadata @> '{"sourceKind": "chat"}'::jsonb
+            AND ($4::text[] IS NULL OR c.record_id = ANY($4::text[]))
           ORDER BY c.record_id LIMIT $3`,
-        [k.orgId, after, limit],
+        [
+          k.orgId,
+          after,
+          limit,
+          among === undefined ? null : redactableRecordIds(among),
+        ],
       );
       const recordIds = [
         ...new Set(
@@ -5231,26 +5264,64 @@ export class PgConversationRepository
     });
   }
 
+  /** The org's rows that carry one of `recordIds` (`rowsCarrying`), outside `except` when given. */
+  private async carryingRows(
+    orgId: string,
+    recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string>,
+    except: string | null = null,
+    liveOnly = false,
+  ): Promise<CarryingRow[]> {
+    const rows = await inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const found: CarryingRow[] = [];
+      // One statement per record keeps each on the attachments index (a containment test per value).
+      for (const recordId of new Set(recordIds)) {
+        // Without a macro of `SQL`: the check of what row security keeps from an index plans the text as it is here.
+        const { rows: attaching } = await k.query<
+          RowAuthorship & {
+            session_id: string;
+            seq: number;
+            filesPutBy: unknown;
+            copied: boolean;
+            chat_id: string | null;
+            metadata: unknown;
+          }
+        >(
+          `/* pipeshub:conversation.attachment_carriers */ SELECT m.session_id, m.seq, m.sender_id AS "senderId",
+              m.author_user_id AS "authorUserId", m.requested_by AS "requestedBy", m.harness->'filesPutBy' AS "filesPutBy",
+              COALESCE(m.harness->>'copied' = 'true', false) AS copied, s.id AS chat_id, s.metadata
+             FROM conversation.chat_messages m
+             LEFT JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
+            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
+              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
+              AND ($3::text IS NULL OR m.session_id <> $3::text)
+              AND (NOT $4::boolean OR (s.id IS NOT NULL AND NOT s.is_deleted))`,
+          [k.orgId, recordId, except, liveOnly],
+        );
+        for (const row of attaching)
+          found.push(
+            carryingRow(
+              row,
+              row.session_id,
+              recordId,
+              row.chat_id === null ? null : { metadata: row.metadata },
+            ),
+          );
+      }
+      return found;
+    });
+    return rowsCarrying(rows, ownerOf);
+  }
+
   async findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf: ReadonlyMap<string, string> = new Map(),
   ): Promise<Map<string, string>> {
-    const carried = new Map<string, string>();
-    if (!oidOf(orgId) || recordIds.length === 0) return carried;
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query<{ session_id: string }>(
-          `/* pipeshub:conversation.attachment_carrier */ SELECT m.session_id FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-            LIMIT 1`,
-          [k.orgId, recordId],
-        );
-        if (rows[0]) carried.set(recordId, rows[0].session_id);
-      }
-      return carried;
-    });
+    if (!oidOf(orgId) || recordIds.length === 0) return new Map();
+    const rows = await this.carryingRows(orgId, recordIds, ownerOf);
+    return new Map(rows.map((row) => [row.recordId, row.sessionId]));
   }
 
   async listOwnedChatsHolding(
@@ -5361,19 +5432,82 @@ export class PgConversationRepository
   async listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+    tx?: Tx,
+  ): Promise<OwnedForHandover[]> {
     const user = oidOf(userId);
     if (!oidOf(orgId) || !user) return [];
-    return inUnit(undefined, { write: false }, async (k) => {
+    return inUnit(tx, { write: tx !== undefined }, async (k) => {
       assertOrg(k, orgId);
-      const { rows } = await k.query<{ id: string; shared: boolean }>(
+      // Held in a statement of its own: a share being written is waited for, and the read below then sees its rows.
+      if (tx !== undefined)
+        await k.query(
+          `/* pipeshub:conversation.lock_owned */ SELECT 1 FROM conversation.chat_sessions s
+            WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id FOR UPDATE`,
+          [k.orgId, user],
+        );
+      const { rows } = await k.query<{
+        id: string;
+        shared: boolean;
+        project_id: string | null;
+      }>(
         `/* pipeshub:conversation.owned_for_handover */ SELECT s.id, s.is_shared AND EXISTS (
-             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared
+             SELECT 1 FROM conversation.chat_session_members m WHERE m.org_id = s.org_id AND m.session_id = s.id) AS shared,
+             CASE WHEN s.project_visibility = 'project' THEN s.project_id END AS project_id
            FROM conversation.chat_sessions s
           WHERE s.org_id = $1 AND s.user_id = $2::text AND NOT s.is_deleted ORDER BY s.id`,
         [k.orgId, user],
       );
-      return rows.map((r) => ({ sessionId: r.id, shared: r.shared }));
+      return rows.map((r) => ({
+        sessionId: r.id,
+        shared: r.shared,
+        ...(r.project_id ? { projectId: r.project_id } : {}),
+      }));
+    });
+  }
+
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+    tx?: Tx,
+  ): Promise<number> {
+    const [user, projects] = [oidOf(userId), oidsOf([...projectIds])];
+    if (!oidOf(orgId) || !user || projects.length === 0) return 0;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        `/* pipeshub:conversation.close_to_projects */ UPDATE conversation.chat_sessions s SET project_visibility = 'private', updated_at = $4
+          WHERE s.org_id = $1 AND s.user_id = $2::text AND s.project_id = ANY($3::text[]) AND s.project_visibility = 'project' RETURNING s.id`,
+        [k.orgId, user, projects, new Date()],
+      );
+      if (rows.length > 0)
+        await this.sessionsChanged(
+          k,
+          'session.visibility',
+          rows.map((r) => r.id),
+        );
+      return rows.length;
+    });
+  }
+
+  async unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]> {
+    const [user, project] = [oidOf(userId), oidOf(projectId)];
+    if (!oidOf(orgId) || !user || !project) return [];
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<{ id: string }>(
+        SQL(`/* pipeshub:conversation.unlink_taken_from */ UPDATE conversation.chat_sessions s SET project_id = NULL, project_visibility = NULL, updated_at = $4
+          WHERE s.org_id = $1 AND s.user_id <> $2::text AND s.project_id = $3::text AND NOT s.is_deleted
+            AND s.metadata->'@{HANDED}' @> jsonb_build_array(jsonb_build_object('from', $2::text)) RETURNING s.id`),
+        [k.orgId, user, project, new Date()],
+      );
+      const ids = rows.map((r) => r.id);
+      if (ids.length > 0) await this.sessionsChanged(k, 'session.project', ids);
+      return ids;
     });
   }
 
@@ -5699,31 +5833,20 @@ export class PgConversationRepository
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts: { liveOnly?: boolean } = {},
+    opts: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> } = {},
   ): Promise<string[]> {
     const except =
       exceptSessionId !== undefined ? oidOf(exceptSessionId) : null;
     if (!oidOf(orgId) || recordIds.length === 0 || except === undefined)
       return [];
-    return inUnit(undefined, { write: false }, async (k) => {
-      assertOrg(k, orgId);
-      const carried: string[] = [];
-      // One statement per record keeps each on the attachments index (a containment test per value).
-      for (const recordId of new Set(recordIds)) {
-        const { rows } = await k.query(
-          `/* pipeshub:conversation.attachment_carried */ SELECT 1 FROM conversation.chat_messages m
-            WHERE m.org_id = $1 AND m.attachments <> '[]'::jsonb
-              AND m.attachments @> jsonb_build_array(jsonb_build_object('recordId', $2::text))
-              AND ($3::text IS NULL OR m.session_id <> $3::text)
-              AND (NOT $4::boolean OR EXISTS (SELECT 1 FROM conversation.chat_sessions s
-                WHERE s.org_id = $1 AND s.id = m.session_id AND NOT s.is_deleted))
-            LIMIT 1`,
-          [k.orgId, recordId, except, opts.liveOnly === true],
-        );
-        if (rows.length > 0) carried.push(recordId);
-      }
-      return carried;
-    });
+    const rows = await this.carryingRows(
+      orgId,
+      recordIds,
+      opts.ownerOf ?? new Map(),
+      except,
+      opts.liveOnly === true,
+    );
+    return [...new Set(rows.map((row) => row.recordId))];
   }
 
   async listUndatedDeleted(

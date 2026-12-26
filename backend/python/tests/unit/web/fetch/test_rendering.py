@@ -63,6 +63,7 @@ class TestThroughTheBrowser:
         fake_browser.add(f"{SITE}/docs", Page(body=SHELL, rendered=RENDERED))
         page = await reader().fetch(f"{SITE}/docs", deadline())
         assert page.fetched_by == "browser"
+        assert (page.landed, page.addresses) == (False, ())
         assert page.title == "Product docs"
         assert "rendered documentation" in page.blocks[0].content
         assert fake_browser.browser_visits == [f"{SITE}/docs"]

@@ -1221,6 +1221,7 @@
     "regenerate": "重新生成",
     "answerHidden": {
       "lost": "此回答已隐藏，因为它使用了您已无法访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员，或重新提问，根据您现在可以打开的内容获取回答。",
+      "sourceDeleted": "此回答已隐藏，因为助手为其读取的某个来源后来被删除了。请重新提问，以根据你现在能打开的内容获取回答。",
       "lostReader": "此回答已隐藏，因为它使用了您无权访问的来源，例如共享设置已更改的连接器或文件。如有需要，请联系管理员。",
       "notTheirs": {
         "personal": "此回答已隐藏，因为它是使用提问者的访问权限生成的，而您没有这些权限。",
@@ -2054,7 +2055,7 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
-    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "notSentChatChanged": "你的问题未发送，因为在此期间聊天发生了变化或另一个回答已开始。请在该问题所属的聊天中重新提问。",
     "nothingOpen": {
       "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
       "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"
@@ -2627,6 +2628,8 @@
         "alreadyMembersSkipped_other": "{{count}} 个地址已属于成员，因此未向其发送邀请。",
         "noSeatsTitle": "并非所有人都已受邀",
         "noSeatsDescription": "仍在列表中的地址没有空闲席位。移除用户或增加席位后，请重新发送。",
+        "noSeatsForDescription": "以下地址没有空闲席位：{{emails}}。移除用户或增加席位后，请重新发送。",
+        "notRestoredDescription": "目前无法恢复以下用户：{{emails}}。请稍后重新发送。",
         "alreadyMembersTitle": "已是成员 — 未发送邀请",
         "alreadyMembersDescription_other": "所有地址都已属于活跃成员。",
         "importUnsupportedType": "只能导入 .csv、.xlsx 和 .xls 文件。",

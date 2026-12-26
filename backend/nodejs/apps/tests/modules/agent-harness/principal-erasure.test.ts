@@ -195,7 +195,7 @@ describe("CLEANUP-G1 (a): destroying an org's data keys drops them from this rep
 /** Every dependency recorded, so a whole job can be walked step by step over fakes. */
 function fullWorld(
   job: PrincipalErasureJob,
-  carriedBy: (orgId: string, ids: readonly string[]) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
+  carriedBy: (orgId: string, ids: readonly string[], ownerOf?: ReadonlyMap<string, string>) => Promise<Map<string, string>> = () => Promise.resolve(new Map()),
   options: { workspaces?: boolean; isMember?: (orgId: string, userId: string) => Promise<boolean> } = {},
 ) {
   let stored: PrincipalErasureJob | null = { ...job };
@@ -293,22 +293,34 @@ describe('CLEANUP-G2: every step of the user job, over fakes', () => {
     expect(w.named('eraseUserEngineChoices')[0]!.args).to.deep.equal(['org-1', 'u-gone']);
   });
 
+  it('a job for the moved conversations alone journals and reopens them, touches nothing else the person had, and is done', async () => {
+    const w = fullWorld(
+      orgJob({ kind: 'user', userId: 'u-gone', step: 'journal_transfers', transfers: [{ sessionId: 's-shared', to: 'admin-1' }], chatsOnly: true }),
+    );
+    expect(await w.runner.tick(NOW)).to.equal(2);
+    expect(w.stored()).to.equal(null);
+    expect(w.named('ownerChanged')).to.have.length(1);
+    expect(w.named('reopenRetired')).to.have.length(1);
+    for (const other of ['eraseAttachments', 'eraseUserCp', 'eraseUserCosts', 'eraseUserEngineChoices'])
+      expect(w.named(other), other).to.deep.equal([]);
+  });
+
   const uploadsJob = (overrides: Partial<PrincipalErasureJob> = {}) =>
     orgJob({ kind: 'user', userId: 'u-gone', step: 'unsent_uploads', requestedAt: NOW - UNSENT_SETTLE_MS, ...overrides });
   const erasedBy = (w: ReturnType<typeof fullWorld>) =>
     w.named('eraseAttachments').flatMap((call) => (call.args[1] as Array<{ recordId: string }>).map((item) => item.recordId));
 
   it('a file one of their messages carries stays and is marked sent; one no message carries goes', async () => {
-    const asked: Array<[string, readonly string[]]> = [];
-    const w = fullWorld(uploadsJob(), (orgId, ids) => {
-      asked.push([orgId, ids]);
+    const asked: unknown[] = [];
+    const w = fullWorld(uploadsJob(), (orgId, ids, ownerOf) => {
+      asked.push([orgId, ids, [...(ownerOf ?? [])]]);
       return Promise.resolve(new Map(ids.includes('up-1') ? [['up-1', 's-shared']] : []));
     });
     await w.runner.tick(NOW);
     expect(erasedBy(w)).to.deep.equal(['up-3']);
     expect(w.named('markSent').map((call) => call.args)).to.deep.equal([['org-1', 's-shared', ['up-1']]]);
-    // Only their own uploads are asked about, in their organization.
-    expect(asked).to.deep.equal([['org-1', ['up-1']], ['org-1', ['up-3']]]);
+    // Only their own uploads are asked about, as theirs, in their organization.
+    expect(asked).to.deep.equal([['org-1', ['up-1'], [['up-1', 'u-gone']]], ['org-1', ['up-3'], [['up-3', 'u-gone']]]]);
     expect(w.stored()).to.equal(null);
   });
 

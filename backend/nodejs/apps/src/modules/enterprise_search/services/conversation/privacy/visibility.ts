@@ -71,6 +71,7 @@ import {
   ANSWER_UNNAMED,
   REDACTED,
   beforeDeadline,
+  agentReadsCheck,
   hasUnnamedResults,
   labelMayLack,
   historyForModel,
@@ -318,13 +319,17 @@ export interface ReadableAnswer {
 export type ProjectRead = boolean | 'deleted' | undefined;
 
 export interface VisibilityDeps {
-  /** One access request per reader for these ids; never throws (a failure is `failed`). */
+  /**
+   * One access request per reader for these ids; never throws (a failure is `failed`). With `placeholders`, a
+   * placeholder folder the reader may browse counts as readable: `known` is then not shared with a check without it.
+   */
   readable(
     reader: Reader,
     ids: readonly string[],
     timeoutMs: number,
     known?: Readable,
     appConfig?: AppConfig,
+    placeholders?: boolean,
   ): Promise<ReadableAnswer>;
   /** Stored rows by id with their label fields, in any chat of the org; removed rows included. */
   labels(
@@ -456,6 +461,8 @@ export interface VisibilityDeps {
       timeoutMs: number;
       leadUnknown: boolean;
       appConfig?: AppConfig;
+      /** The agent whose chat the rows are (`RedactOptions.agentKey`). */
+      agentKey?: string;
     },
   ): Promise<ReaderRow[]>;
 }
@@ -510,7 +517,7 @@ const failedAnswer = (now: number): ReadableAnswer => ({
 });
 
 const defaultDeps = (): VisibilityDeps => ({
-  readable: async (reader, ids, timeoutMs, known, given) => {
+  readable: async (reader, ids, timeoutMs, known, given, placeholders) => {
     const appConfig = given ?? appConfigOf?.();
     if (!appConfig) return failedAnswer(Date.now());
     const settled = known ?? newReadable();
@@ -521,6 +528,8 @@ const defaultDeps = (): VisibilityDeps => ({
       [],
       settled,
       timeoutMs,
+      {},
+      placeholders,
     );
     return readableFrom(out, ids);
   },
@@ -584,6 +593,7 @@ const defaultDeps = (): VisibilityDeps => ({
         known: opts.known,
         timeoutMs: opts.timeoutMs,
         leadUnknown: opts.leadUnknown,
+        agentKey: opts.agentKey,
       },
     ),
 });
@@ -2118,6 +2128,7 @@ class Judge {
               // The read may begin inside a turn whose question it left out: that turn cannot be judged.
               leadUnknown: rows.length >= limit,
               appConfig: this.opts.appConfig,
+              agentKey: idOf(chat.agentKey),
             },
           );
           const byId = new Map(shown.map((m) => [idOf(m._id), m]));
@@ -6896,8 +6907,11 @@ export interface ReaderViewOptions extends VisibleRowsOptions {
     rows: M[],
     known: Readable,
     appConfig: AppConfig | undefined,
-    /** What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's (`RedactOptions.agentChat`). */
-    chat: { agentChat: boolean },
+    /**
+     * What the read knows of the chat that the per-record view needs: whether it is an agent's or a project's, and which
+     * agent's (`RedactOptions.agentChat`, `RedactOptions.agentKey`).
+     */
+    chat: { agentChat: boolean; agentKey?: string },
   ) => Promise<M[]>;
   /**
    * Which rows pass the per-record view; every row unless said. A channel with its own check of a question's
@@ -6989,7 +7003,27 @@ async function rowViews<M extends object>(
     agentChat:
       idOf(session?.agentKey) !== undefined ||
       idOf(session?.projectId) !== undefined,
+    ...(idOf(session?.agentKey) !== undefined && {
+      agentKey: idOf(session?.agentKey),
+    }),
   };
+  // An agent's or a project's chat holds its own sources, which its reader may not open: nothing is marked there.
+  const closedInChat = async (): Promise<Readable | undefined> =>
+    chat.agentChat
+      ? undefined
+      : withBrowsable(
+          known,
+          ownPicksOf(asRows, viewer.userId, ownerId),
+          (ids) =>
+            ({ ...configured, ...opts.deps }).readable(
+              viewer,
+              ids,
+              opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
+              { ...newReadable(), deadline: known.deadline },
+              appConfig,
+              true,
+            ),
+        );
   const perRecord =
     opts.perRecordView ??
     (async <R extends object>(list: R[], settled: Readable): Promise<R[]> =>
@@ -7022,6 +7056,7 @@ async function rowViews<M extends object>(
             ownerId,
             appConfig,
             sessionId: idOf(session?._id),
+            agentKey: idOf(session?.agentKey),
             timeoutMs: opts.timeoutMs,
             ...chat,
           })
@@ -7049,6 +7084,7 @@ async function rowViews<M extends object>(
       ...opts,
       known,
     });
+    const closedIn = await closedInChat();
     return {
       rows: viewedRows.map((view, i) => {
         const row = asRows[i] ?? {};
@@ -7086,7 +7122,7 @@ async function rowViews<M extends object>(
               rows[i] as M,
               viewer.userId,
               ownerId,
-              known.deleted,
+              closedIn,
             ),
           ),
           replies,
@@ -7109,6 +7145,50 @@ async function rowViews<M extends object>(
       );
     });
   const viewed: Array<M | undefined> = new Array<M | undefined>(rows.length);
+  // An answer its label alone decides says nothing of whether the service agent can still open what it read.
+  const viewedByRecord = new Set(through.map(({ i }) => i));
+  const agentLost = await agentReadsCheck(
+    appConfig as AppConfig,
+    viewer,
+    rows.filter(
+      (_m, i) =>
+        !viewedByRecord.has(i) || asRows[i]?.messageType === 'user_query',
+    ),
+    (m) => rowAuthorOf(m, turnOwnerOf(m, ownerId)),
+    {
+      ...chat,
+      known,
+      timeoutMs: opts.timeoutMs,
+      sessionId: idOf(session?._id),
+    },
+  );
+  if (agentLost.size > 0) {
+    const turns = turnsOf(asRows);
+    const byTurn = new Map<number, Plain>();
+    asRows.forEach((row, i) => {
+      const marker = agentLost.get(row as unknown as ViewerMessage);
+      const id = idOf(row._id);
+      if (marker === undefined || id === undefined) return;
+      const isFresh = opts.freshIds?.map(String).includes(id) === true;
+      if (marker !== ANSWER_UNCONFIRMED || !isFresh)
+        byTurn.set(turns[i] ?? 0, { ...marker });
+    });
+    // Its turn's cards go with it.
+    asRows.forEach((row, i) => {
+      const marker = byTurn.get(turns[i] ?? 0);
+      const id = idOf(row._id);
+      const verdict = id === undefined ? undefined : verdicts.get(id);
+      if (
+        marker !== undefined &&
+        id !== undefined &&
+        verdict !== undefined &&
+        verdict.verdict !== 'hidden' &&
+        (agentLost.has(row as unknown as ViewerMessage) ||
+          row.messageType === 'tool_call')
+      )
+        verdicts.set(id, perRecordVerdict(marker));
+    });
+  }
   if (through.length > 0) {
     known.heldAgainstSteps = new Set(
       [...verdicts].flatMap(([id, v]) =>
@@ -7207,29 +7287,72 @@ async function rowViews<M extends object>(
       ? withheldCardAnswer({ ...shown, content: row.content })
       : shown;
   };
+  const closedIn = await closedInChat();
   const out = rows.map((m, i) =>
     withoutSourcesRead(
-      othersWithoutRunIds(
-        viewOf(m, i),
-        m,
-        viewer.userId,
-        ownerId,
-        known.deleted,
-      ),
+      othersWithoutRunIds(viewOf(m, i), m, viewer.userId, ownerId, closedIn),
     ),
   );
   return { rows: out, verdicts };
 }
 
-const withDeletedMarked = <M extends object>(
-  view: M,
-  deleted: ReadonlySet<string> | undefined,
-): M => {
+/** The ids of the sources the viewer's own questions among `rows` were asked with. */
+const ownPicksOf = (
+  rows: ReadonlyArray<ReaderRow & Plain>,
+  viewerId: string,
+  ownerId: string | undefined,
+): Set<string> => {
+  const ids = new Set<string>();
+  for (const row of rows) {
+    const filters = row.appliedFilters;
+    if (!isPlain(filters)) continue;
+    if (rowAuthorOf(row, turnOwnerOf(row, ownerId)) !== viewerId) continue;
+    for (const list of Object.values(filters)) {
+      if (!Array.isArray(list)) continue;
+      for (const node of list as unknown[])
+        if (isPlain(node) && typeof node.id === 'string') ids.add(node.id);
+    }
+  }
+  return ids;
+};
+
+/**
+ * `known` for telling which of `picks` the viewer can't open: a placeholder folder they may browse holds nothing to
+ * read, so the check of what they may read counts it as closed, but a source picker offers it. The ones counted as
+ * closed are asked about once more, as the picker does; one that can't be settled is left as not asked.
+ */
+const withBrowsable = async (
+  known: Readable,
+  picks: ReadonlySet<string>,
+  ask: (ids: string[]) => Promise<ReadableAnswer>,
+): Promise<Readable> => {
+  const closed = [...picks].filter(
+    (id) => known.asked.has(`i:${id}`) && !known.ids.has(id),
+  );
+  if (closed.length === 0) return known;
+  const answer = await ask(closed).catch(() => undefined);
+  const open = closed.filter((id) => answer?.readable.has(id));
+  const unsettled = closed.filter((id) => answer?.asked.has(id) !== true);
+  return {
+    ...known,
+    ids: new Set([...known.ids, ...open]),
+    asked: new Set(
+      [...known.asked].filter(
+        (key) => !unsettled.some((id) => key === `i:${id}`),
+      ),
+    ),
+  };
+};
+
+const withClosedMarked = <M extends object>(view: M, known: Readable): M => {
   const filters = (view as { appliedFilters?: unknown }).appliedFilters;
-  if (!deleted?.size || !isPlain(filters)) return view;
-  const isGone = (node: unknown): node is Plain =>
-    isPlain(node) && typeof node.id === 'string' && deleted.has(node.id);
-  if (!Object.values(filters).some((l) => Array.isArray(l) && l.some(isGone)))
+  if (!isPlain(filters)) return view;
+  const isClosed = (node: unknown): node is Plain =>
+    isPlain(node) &&
+    typeof node.id === 'string' &&
+    known.asked.has(`i:${node.id}`) &&
+    !known.ids.has(node.id);
+  if (!Object.values(filters).some((l) => Array.isArray(l) && l.some(isClosed)))
     return view;
   return {
     ...view,
@@ -7238,7 +7361,7 @@ const withDeletedMarked = <M extends object>(
         key,
         Array.isArray(list)
           ? list.map((node: unknown) =>
-              isGone(node) ? { ...node, deleted: true } : node,
+              isClosed(node) ? { ...node, deleted: true } : node,
             )
           : list,
       ]),
@@ -7249,18 +7372,20 @@ const withDeletedMarked = <M extends object>(
 /**
  * Another person's row names none of their runs (a reader follows no run of anyone else's) and holds none of the
  * people they filtered by: those are the asker's alone (`appliedFiltersFor`). The viewer's own row stays, with each
- * source it was asked with that is among `deleted` marked so: the composer shows it as one that can't be opened, or leaves it out.
+ * source it was asked with that `closedIn` says they can't open marked, whether it is there or not (`deleted`): the
+ * composer shows it as one that can't be opened. One the check could not settle is not marked.
  */
 const othersWithoutRunIds = <M extends object>(
   view: M,
   row: M,
   viewerId: string,
   ownerId: string | undefined,
-  deleted?: ReadonlySet<string>,
+  closedIn?: Readable,
 ): M => {
   // A row that names nobody is its sender's turn, as the per-record view reads it.
   const author = rowAuthorOf(row, turnOwnerOf(row, ownerId));
-  if (author === viewerId) return withDeletedMarked(view, deleted);
+  if (author === viewerId)
+    return closedIn === undefined ? view : withClosedMarked(view, closedIn);
   const bare = withoutRunIds(view as unknown as Plain) as unknown as M;
   const filters = (bare as { appliedFilters?: unknown }).appliedFilters;
   if (typeof filters !== 'object' || filters === null) return bare;
@@ -7473,6 +7598,7 @@ async function hiddenBefore(
     ownerId: string | undefined;
     appConfig: AppConfig | undefined;
     sessionId: string | undefined;
+    agentKey: string | undefined;
     timeoutMs: number | undefined;
     agentChat: boolean;
   },
@@ -7543,6 +7669,7 @@ async function hiddenBefore(
       timeoutMs: ctx.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS,
       // Past the cap, the oldest turn read may have begun before it: what it holds is not known.
       leadUnknown: cut,
+      agentKey: ctx.agentKey,
       ...(ctx.appConfig !== undefined && { appConfig: ctx.appConfig }),
     });
   } catch {
@@ -8085,7 +8212,8 @@ export const readAsServiceAgent = (
  * row the filter left: the sender's own answers a service agent's run wrote whose label the reader check, judged now,
  * let through by itself (`basis: 'label'`), and that the filter, run again without the agent's own knowledge in their
  * turn's questions' filters (`namedByAsker`), leaves whole; and the cards of a turn whose every emptied answer is one of
- * them.
+ * them. Another person's answer goes as stored wherever its label lets the sender see it, as the page shows it to them:
+ * what of it reaches the model is decided after (`includableRows`).
  *
  * Such a run reads knowledge and calls tools as the agent's own identity, and what it read goes to the people who can
  * use the agent: its label names the agent, which the check asks the sender may still use, and, checked for each
@@ -8106,6 +8234,7 @@ async function unemptiedServiceAnswers<R extends object>(
   reader: Reader,
   ownerId: string | undefined,
   opts: IncludableOptions,
+  agentKey: string | undefined,
 ): Promise<Map<R, R>> {
   const out = new Map<R, R>();
   if (unfiltered?.length !== rows.length) return out;
@@ -8123,25 +8252,30 @@ async function unemptiedServiceAnswers<R extends object>(
   const answers = asRows.flatMap((row, i) =>
     isLabelledType(row) && emptied(row) ? [i] : [],
   );
-  const byLabel = new Set(
-    answers.filter((i) => {
-      const row = asRows[i] as ReaderRow & Plain;
-      const id = idOf(row._id);
-      const verdict = id === undefined ? undefined : verdicts.get(id);
-      const before = storedAt(i) as ReaderRow | undefined;
-      const judged = id === undefined ? undefined : stored.get(id);
-      return (
-        before !== undefined &&
-        judged !== undefined &&
-        // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
-        versionOf(before) === versionOf(judged) &&
-        verdict?.verdict === 'visible' &&
-        verdict.basis === 'label' &&
-        rowAuthorOf(row, ownerId) === reader.userId &&
-        writtenByServiceAgent(judged)
-      );
-    }),
-  );
+  // Whose label, judged now, lets the sender see them by itself.
+  const shown = answers.filter((i) => {
+    const row = asRows[i] as ReaderRow & Plain;
+    const id = idOf(row._id);
+    const verdict = id === undefined ? undefined : verdicts.get(id);
+    const before = storedAt(i) as ReaderRow | undefined;
+    const judged = id === undefined ? undefined : stored.get(id);
+    return (
+      before !== undefined &&
+      judged !== undefined &&
+      // The version the check judged (the store's), never an earlier one read under the same id: each write mints one.
+      versionOf(before) === versionOf(judged) &&
+      verdict?.verdict === 'visible' &&
+      verdict.basis === 'label'
+    );
+  });
+  const byLabel = new Set<number>();
+  for (const i of shown) {
+    const row = asRows[i] as ReaderRow & Plain;
+    if (rowAuthorOf(row, ownerId) !== reader.userId)
+      out.set(rows[i] as R, storedAt(i) as R);
+    else if (writtenByServiceAgent(stored.get(idOf(row._id) ?? '')))
+      byLabel.add(i);
+  }
   if (byLabel.size === 0) return out;
   const appConfig = opts.appConfig ?? appConfigOf?.();
   if (appConfig === undefined) return out;
@@ -8155,6 +8289,8 @@ async function unemptiedServiceAnswers<R extends object>(
         : m,
     ) as ViewerMessage[],
     opts.known,
+    // An owner that isn't known leaves a row that names nobody nobody's, never the reader's.
+    { agentKey, ownerId: ownerId ?? '' },
   );
   const turns = turnsOf(asRows);
   /** Each turn with an emptied answer: whether every such answer of it goes as stored. */
@@ -8397,14 +8533,13 @@ export async function includableRows<R extends object>(
       }
       if (!isLabelledType(row)) return sealed(m);
       const withheld = isWithheld(row);
-      const cut =
-        !withheld &&
-        answerOfAnother(row, reader, ownerId) &&
-        (before || hasUnnamedResults(row));
+      const others = answerOfAnother(row, reader, ownerId);
+      const cut = !withheld && others && (before || hasUnnamedResults(row));
       if (withheld || cut) before = true;
       if (cut) return blank(m);
-      return answerOfAnother(row, reader, ownerId) ||
-        addedByAnother(storedOf?.get(m) ?? row, reader.userId)
+      // As text, never with what its tools were asked and returned: the page shows no more of it.
+      if (others) return withReplies(sealed(othersText(m)));
+      return addedByAnother(storedOf?.get(m) ?? row, reader.userId)
         ? withReplies(sealed(m))
         : sealed(m);
     });
@@ -8448,6 +8583,7 @@ export async function includableRows<R extends object>(
     reader,
     ownerId,
     opts,
+    idOf(session?.agentKey),
   );
   // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
   // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts

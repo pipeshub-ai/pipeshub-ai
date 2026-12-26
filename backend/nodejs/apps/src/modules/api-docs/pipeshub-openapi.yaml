@@ -9442,7 +9442,8 @@ components:
           type: string
           description: |
             Reserved address under `service.pipeshub.internal`, derived from the
-            slug. Not a mailbox: the domain is reserved by RFC 8375 and never
+            slug, with a number after it (`.2`) when a deleted account of the
+            same name still holds the plain one. Not a mailbox: the domain is reserved by RFC 8375 and never
             resolves. It exists because the user record requires an address and
             the permission-graph sync looks users up by it.
           example: "svc-nightly-sync-507f1f77bcf86cd799439011@service.pipeshub.internal"
@@ -14083,6 +14084,14 @@ components:
                 nullable: true
                 enum: [OWNER, WRITER, READER]
                 description: Permission role (null for team permissions; teams are not assigned roles)
+              teamRole:
+                type: string
+                nullable: true
+                enum: [WRITER, READER]
+                description: |
+                  On a project's file collection, what the project gives the team: `WRITER` may change the
+                  files, `READER` reads them. Null for a user, for a team on any other knowledge base, and
+                  for a team shared with before levels were stored, whose members read the files.
               type:
                 type: string
                 enum: [USER, TEAM]
@@ -14490,7 +14499,10 @@ components:
         deleted:
           type: boolean
           readOnly: true
-          description: True on the asker's own question when the source was deleted since. Ignored in a request.
+          description: |
+            True on the asker's own question when they can't open the source now: it is not accessible to them, or
+            does not exist. The two are not told apart. Never set in an agent's or a project's chat, nor when access
+            could not be checked. Ignored in a request.
     AppliedFilters:
       type: object
       additionalProperties: false
@@ -14546,12 +14558,15 @@ components:
         narrowed:
           type: boolean
           description: |
-            Project chats only: whether the chat's sources were narrowed when the question was asked. A reopened chat
+            In a project chat, whether the chat's sources were narrowed when the question was asked. A reopened chat
             goes on with the project's own sources when `false`, and with the lists here, less the sources the question
             named with @ only (`mentioned` without `picked`), when `true`. A follow-up of the MCP server's chat tool
             does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
-            project. When the request sent no `appliedFilters`, the server sets it from `filters`
-            and `noSources`. Absent on older messages and in other chats.
+            project, except folders and records the request names itself in `filters`. When the request sent no
+            `appliedFilters`, the server sets it from `filters` and `noSources`; it also stores empty `apps` and `kb`
+            when the question was limited by dates, people or entity filters alone. In any other chat the web app sends
+            `true` with a question asked while none of the chat's sources could be opened, so that the chat stays
+            limited. Absent on older messages and otherwise.
         limitedFurther:
           type: boolean
           readOnly: true
@@ -16857,7 +16872,8 @@ components:
             agent the reader can't use; `stopped`, its asker stopped it before
             anything recorded what it used; `deleted`, every source it used itself that
             the reader can't open was deleted (an earlier answer it built on may be
-            hidden from them too).
+            hidden from them too). On the reader's own answer `deleted` is
+            said only when nothing else hides it.
     RedactedSource:
       type: object
       additionalProperties: false
@@ -42588,12 +42604,15 @@ paths:
           with no role) gets `400` — demote them first
         - The `userAdminCheck` middleware enforces that only org admins can call this endpoint; it
           runs before the lookup, so a member gets `403` for an unknown id too
-        - An already deleted user is `404`
+        - Deleting a user an earlier delete already removed finishes any clean-up that delete left, and answers as a
+          finished delete. A user removed another way, or already being purged, is `404`
 
-        The user's own conversations shared with nobody are erased (with their runs,
-        workspaces, uploads and sandboxes); the ones shared with others move to the
-        organization's earliest active admin, recorded in the audit chain, so nobody loses
-        them. Their schedules, memories, model accounts and Claude sign-in are deleted.
+        The user's own conversations nobody else can open are erased (with their runs,
+        workspaces, uploads and sandboxes). One open to a project moves to whoever holds
+        the project once the user's own projects are handed over, or stays as it is, for
+        the project's people to read, while the project has no owner; the others shared with
+        people move to the organization's earliest active admin. Each move is recorded in
+        the audit chain, so nobody loses them. Their schedules, memories, model accounts and Claude sign-in are deleted.
 
         **Note:** There is no recovery mechanism via API — a deleted user can be re-invited via
         `POST /users/bulk/invite`, which restores the account with none of the above.
@@ -42642,10 +42661,10 @@ paths:
             Invalid request. Possible reasons:
 
             - Invalid user ID format (Zod validation)
-            - The user owns conversations shared with others and the organization has no other active admin to take them over;
+            - The user owns conversations shared with named people and the organization has no other active admin to take them over;
               `error.reasonCode` is `owner_handover_no_admin` and nothing is deleted. Make another user an admin, then retry.
             - Target user's role is not `member` (`User cannot be deleted. Please demote the user from admin first.`)
-            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept. Cleanup that had already run is not undone.`). The account stays, as an admin. Cleanup the deletion had already done is not undone: the group and project memberships it removed, the OAuth hand-over to the deleting admin, the cleared password and the sessions ended by the deletion record. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
+            - Target user is an admin at the moment the account is removed, because they were made an admin while the deletion was running (`This user was made an admin while being deleted, so the account was kept.`). The account stays, as an admin, with everything it had, but on a MongoDB without a replica set its sessions and its open invite and password links may have ended. A user who was promoted and then demoted again before that moment is a member again, so the account is removed.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -42696,13 +42715,20 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            The deletion could not be recorded, so the user was not deleted. Safe to retry:
-            "We couldn't delete this user just now. They are still a member; please try
-            again in a moment." If the write timed out it may still have been saved, in
-            which case the user's existing sessions have ended and they sign in again.
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
 
-            Also when the user's access to project files could not be ended: "We couldn't update this person's
-            access to project files just now. Please try again in a moment." The user was not deleted.
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The user
+              is removed and signed out. The same request finishes the clean-up.
+            - `We couldn't delete this user just now. They are still a member; please
+              check their access to project files.` Nothing else of theirs was changed. Safe to retry.
+
+              On a MongoDB without a replica set the end of the user's sessions is recorded before the removal. After an
+              answer that keeps the account, they may have to sign in again, and an open invite or password link may have
+              to be sent again. When that record cannot be written (`We couldn't delete this user just now. They are
+              still a member; please try again in a moment.`), nothing was changed.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The user is a member; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -43342,7 +43368,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [message, queued, invited, reinvited, restored, alreadyActive, refused]
+                required: [message, queued, invited, reinvited, restored, alreadyActive, refused, notRestored]
                 properties:
                   message:
                     type: string
@@ -43374,6 +43400,10 @@ paths:
                   refusedReason:
                     type: string
                     description: Present when `refused` is not empty, such as `Your license covers 10 users. Remove users or add seats to invite more.`
+                  notRestored:
+                    type: array
+                    items: { type: string }
+                    description: Addresses of deleted accounts that could not be restored this time and stay deleted; invite them again
         '409':
           description: |
             No invitation was sent: every address already belongs to an active account
@@ -43578,8 +43608,8 @@ paths:
         Invalid email addresses are skipped (not rejected); valid ones follow the same
         new/restored/pending logic as `POST /users/bulk/invite`. When the batch finishes, a
         notification is sent to the uploading admin summarizing the result
-        (invited / re-invited / restored / already-members / invalid / failed-to-email, and how many were
-        not added because the license has no seat left, with the reason).
+        (invited / re-invited / restored / already-members / invalid / failed-to-email, how many were
+        not added because the license has no seat left, with the reason, and how many could not be brought back).
 
         Exactly one file, under the form field `file`. The declared part type must be `text/csv`,
         `application/vnd.ms-excel`, the `.xlsx` type or `application/octet-stream`; it is parsed as a
@@ -45331,11 +45361,9 @@ paths:
         The account is always a member and never an administrator, whoever
         creates it. It cannot sign in.
 
-        Reusing the name of a previously deleted service account restores that
-        record rather than failing: the address is uniquely indexed and the
-        graph node is keyed by it, so a second record would leave the name
-        permanently unusable. Every field is reset from this request, and the
-        account comes back enabled.
+        Reusing the name of a deleted service account creates a new account,
+        with a new `id` and an `email` of its own. It gets nothing the deleted
+        one had: no tokens, apps, shares, projects or collections.
       operationId: createServiceAccount
       security:
         - bearerAuth: []
@@ -45350,7 +45378,7 @@ paths:
               $ref: '#/components/schemas/ServiceAccountCreateRequest'
       responses:
         '201':
-          description: Service account created, or a deleted one of the same name restored
+          description: Service account created
           content:
             application/json:
               schema:
@@ -45535,13 +45563,15 @@ paths:
       description: |
         Marks the record deleted, removes it from every group and tells the
         permission graph, which marks its node inactive. The name can be used
-        again, which restores this record rather than creating a second one.
+        again: that makes a new account, which gets nothing of this one.
 
-        Its conversations shared with nobody are erased; the ones shared with
-        others move to the organization's earliest active admin, recorded in the
-        audit chain. Its knowledge bases, agents, skills and projects go to the
+        Its conversations nobody else can open are erased. One open to a project
+        moves to whoever holds the project once its own projects are handed over,
+        or stays as it is while the project has no owner;
+        the others shared with people move to the organization's earliest active
+        admin. Each move is recorded in the audit chain. Its knowledge bases, agents, skills and projects go to the
         admin who deletes it. Its model accounts, memories and control-plane installations,
-        connections and grant are deleted, so a restored record starts empty.
+        connections and grant are deleted.
       operationId: deleteServiceAccount
       security:
         - bearerAuth: []
@@ -45555,7 +45585,7 @@ paths:
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
 
-            Also returned when the service account owns conversations shared with others and the organization has no
+            Also returned when the service account owns conversations shared with named people and the organization has no
             active admin to take them over; `error.reasonCode` is `owner_handover_no_admin` and
             nothing is deleted.
           content:
@@ -45585,6 +45615,19 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
           description: No such service account in this organisation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
+
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account
+              is removed; the same request finishes the clean-up and answers `204`.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The account is there again; do not repeat the request to finish.
           content:
             application/json:
               schema:
@@ -55952,7 +55995,8 @@ paths:
         its own and off once it has.
 
         Any signed-in member may call this; `hasDemo`, `realData`, `offForEveryone` and
-        `demoConnectorIds` are the same for everyone in the organization. The query string
+        `demoConnectorIds` are the same for everyone in the organization, except that a connected
+        app with a knowledge limit gets only the ids its limit names. The query string
         and any request body are not read.
       operationId: getDemoDataStatus
       security:
@@ -56685,7 +56729,8 @@ paths:
 
         Returns every user and team permission on the KB. User entries carry the graph id in
         `id` and the Mongo user id in `userId`. Team entries have `type: TEAM` and `role`,
-        `userId` and `email` all `null` (teams are not assigned roles).
+        `userId` and `email` all `null` (teams are not assigned roles). For a team on a project's
+        file collection, `teamRole` is what the project gives it.
 
         **Request:** `kbId` is only checked to be non-empty (an id that is not a UUID is looked
         up and answered `404`); any query string or body is ignored.
@@ -61610,9 +61655,12 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens, where a turn that has nothing else to
@@ -64226,6 +64274,12 @@ paths:
             those kept for stand-ins ("A project may list at most 200 tools"); an `appliedFilters`
             node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
+
+            Also when a source that is new to the project is sent without a name (`HTTP_BAD_REQUEST`, "Each new
+            source needs a name. Pick the source again and save."). When `visibility: private` was sent and this
+            save had already taken the organization's access to the project's files away, the message says so:
+            nothing was saved. Send the save again with the name; to give the access back, send `visibility: org`
+            after it.
 
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
@@ -66919,6 +66973,8 @@ paths:
       summary: List agents
       description: |
         Retrieve a paginated list of agents available to the authenticated user.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Overview**
 
@@ -67110,6 +67166,9 @@ paths:
       description: |
         Create a new custom AI agent.
 
+        A connected app with a knowledge limit can attach only knowledge its limit covers; any other
+        source is a 400, as one that does not exist is.
+
         **Overview:**
         Agents are specialized AI assistants configured for specific tasks.
         They can have custom system prompts, access to specific tools, and
@@ -67168,6 +67227,8 @@ paths:
             to, must be one the caller can open. One that is not and one that does not exist are
             refused in the same words (`Knowledge source(s) not found: ...`, `Folder(s) or item(s)
             not found: ...`).
+            A connected app with a knowledge limit is also refused a source, folder, record group or
+            record outside its limit (`HTTP_BAD_REQUEST`).
           content:
             application/json:
               schema:
@@ -67208,6 +67269,8 @@ paths:
       summary: Get agent
       description: |
         Retrieve agent details by its unique key.
+        A connected app with a knowledge limit is shown a knowledge source outside its limit by its id,
+        without its name or the titles of its folders and files.
 
         **Gateway not-found behavior:**
         Unknown `agentKey`, lookup after soft-delete, and other AI-backend failures
@@ -67308,6 +67371,10 @@ paths:
         and changes nothing.
 
         **Update semantics**
+
+        A connected app with a knowledge limit can add only knowledge its limit covers; any other source is a
+        400. A source already on the agent that its limit does not cover whole stays as it is, whether
+        `knowledge` names it or not.
 
         Only fields present in the request body are updated. `models` may be
         omitted (the agent's existing models are kept), set to an empty array
@@ -67421,6 +67488,8 @@ paths:
             limit can be limited to folders, record groups and records of that source that
             the caller can open. Any other limit is refused, in the same words for a source
             that no longer exists.
+            A connected app with a knowledge limit is also refused what it adds outside its limit
+            (`HTTP_BAD_REQUEST`).
           content:
             application/json:
               schema:
@@ -67657,7 +67726,7 @@ paths:
       tags:
         - Agents
       summary: Read one published version
-      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent.
+      description: The version with the definition it froze (prompts, instructions, tools, knowledge, models). Anyone who may read the agent. A connected app with a knowledge limit is shown a knowledge source outside its limit by its id, without its name or the titles of its folders and files.
       operationId: getAgentVersion
       security:
         - bearerAuth: []
@@ -67698,7 +67767,8 @@ paths:
         gone or that the caller cannot open, and that is not on the agent now, is refused with
         400. On a service-account agent bound to a service account, an editor who is neither its
         owner nor an administrator also needs to open every folder and record the version adds.
-        Only the agent's editors.
+        Only the agent's editors. A connected app with a knowledge limit gets a 403 when the
+        rollback would change knowledge outside its limit.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -67737,7 +67807,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '401': { description: Not authenticated }
-        '403': { description: "The caller cannot edit the agent, the token lacks agent:write, or the version lets a bound service-account agent search more of a team connector than an editor who is neither its owner nor an administrator may decide" }
+        '403': { description: "The caller cannot edit the agent, the token lacks agent:write, the version lets a bound service-account agent search more of a team connector than an editor who is neither its owner nor an administrator may decide, or the caller is a connected app with a knowledge limit and the rollback would change knowledge outside that limit" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published or another save changed the agent at the same moment; read it again and try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }
@@ -67752,7 +67822,8 @@ paths:
         The agent, its engine profile and its own policy layer as one versioned document
         (C4.08), for promotion to another environment. Secrets and bindings are never in it: each
         model, action, MCP server, source and skill is named, never identified. Anyone who may
-        read the agent; another org's agent answers 404.
+        read the agent; another org's agent answers 404. For a connected app with a knowledge limit,
+        a knowledge source outside its limit is left out.
       operationId: exportAgentConfig
       security:
         - bearerAuth: []
@@ -67791,6 +67862,7 @@ paths:
         org, shared with no one. Ids, owners and orgs are never read from the document; a
         document with any is refused. Each name is bound to the one model, action, MCP server or
         source of the caller's that carries it; anything else is left out and listed in `rebind`.
+        A connected app with a knowledge limit binds only the sources its limit names whole.
         The policy is checked against the org's ceilings before the agent is created and written
         as one audited change after; an import lands whole or not at all.
       operationId: importAgentConfig
@@ -68491,7 +68563,9 @@ paths:
         by the scoped token was already asked for, whether the org's conversations cited the record or only read it. The
         connectors service's deleted-record sweep asks it for an org whose graph holds no record, so it clears again
         only the text of records a redaction was requested for. An id here says the request was recorded, not that the
-        text is gone: the request is recorded before the text is cleared. Not callable with a user's bearer token.
+        text is gone: the request is recorded before the text is cleared. `cited` lists those among the asked ids that
+        a citation of the org, not yet redacted, names: the sweep leaves such a record until its redaction was asked
+        for or an admin allowed it. Not callable with a user's bearer token.
       operationId: internalRedactedConversationRecords
       security:
         - scopedToken: []
@@ -68515,15 +68589,20 @@ paths:
                     maxLength: 128
       responses:
         '200':
-          description: The ids among those asked that a redaction was already requested for.
+          description: The ids among those asked that a redaction was already requested for, and those still cited.
           content:
             application/json:
               schema:
                 type: object
                 required:
                   - redacted
+                  - cited
                 properties:
                   redacted:
+                    type: array
+                    items:
+                      type: string
+                  cited:
                     type: array
                     items:
                       type: string
@@ -68718,6 +68797,18 @@ paths:
                   minItems: 1
                   maxItems: 200
                   items:
+                    type: string
+                    minLength: 1
+                    maxLength: 128
+                uploaders:
+                  type: object
+                  description: |
+                    Who uploaded each file, by record id, where its record says so. A message that attaches a
+                    file named here carries it, unless it was noted when the file was put there that someone
+                    else did, and the message is no copy. When that can't be told, the file counts as carried:
+                    no such note, a name filled in later, or a chat that is gone. A file not named here is
+                    carried by every message that attaches it.
+                  additionalProperties:
                     type: string
                     minLength: 1
                     maxLength: 128
@@ -69208,9 +69299,12 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens.
@@ -96893,6 +96987,69 @@ paths:
           description: The body names anything but one user id
         '503':
           description: Some keys could not be erased yet; call again
+  /kb/{kbId}/internal/team-level:
+    post:
+      tags:
+        - Permissions
+      summary: Set what a project gives teams on its files (internal)
+      description: |
+        Internal service-to-service call from Node when a project is opened. A team that already has
+        access to the project's file collection gets the level the stored project says. `WRITER` is
+        set only where no level is stored yet; `READER` always. A team without access gets none, the
+        organization's team of everybody is never given `WRITER`, and any other knowledge base is left
+        as it is. The service JWT must include `project-files:level`; the org is taken from that token.
+      operationId: setProjectFilesTeamLevel
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: kbId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - teamIds
+                - role
+              properties:
+                teamIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 500
+                  items:
+                    type: string
+                role:
+                  type: string
+                  enum: [READER, WRITER]
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - changedTeams
+                properties:
+                  changedTeams:
+                    type: array
+                    items:
+                      type: string
+                    description: The teams whose level changed
+        '401':
+          description: The service token names no org
+        '403':
+          description: Service token missing project-files:level
+        '422':
+          description: The body names no team, or another role
+        '500':
+          description: The level could not be set; nothing was raised
   /entity/internal/project-access/limit:
     post:
       tags:
@@ -96917,7 +97074,7 @@ paths:
               required:
                 - collectionId
                 - users
-                - teamIds
+                - teams
               properties:
                 collectionId:
                   type: string
@@ -96930,11 +97087,12 @@ paths:
                     type: string
                     enum: [OWNER, WRITER, READER]
                   description: The highest role of each person, by user id. Exactly one is the OWNER.
-                teamIds:
-                  type: array
-                  items:
+                teams:
+                  type: object
+                  additionalProperties:
                     type: string
-                  description: Teams that keep their access; `all_<orgId>` is the whole organization.
+                    enum: [WRITER, READER]
+                  description: The highest level of each team, by team id; `all_<orgId>` is the whole organization.
                 ownerGone:
                   type: boolean
                   default: false
@@ -97028,6 +97186,13 @@ paths:
                   description: |
                     Epoch milliseconds. Access given at this time or later stays, whatever `keep` says.
                     Sent before a restore, which another request may have made meanwhile.
+                only:
+                  type: array
+                  description: |
+                    When sent, access ends on these file collections alone; an empty list ends nothing.
+                    Sent to take again what was just given back.
+                  items:
+                    type: string
       responses:
         '200':
           description: Nothing of the user's own access is left outside `keep`
@@ -104326,7 +104491,7 @@ paths:
         '400': { description: "Malformed body (an unknown field, an empty audience, an unknown mode or container kind)" }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`: neither an owner of the container nor an org admin; or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED`: the org's Labs flag is off; `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container in the caller's org, or the caller is a connected app whose knowledge limit does not cover it" }
         '422': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_INVALID`: an expiry not in the future, more than 500 users and teams" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
     get:
@@ -104364,7 +104529,7 @@ paths:
         '400': { description: Malformed query }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:read" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such container, or the caller is a connected app whose knowledge limit does not cover it" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/publications/{publicationId}:
     delete:
@@ -104390,7 +104555,7 @@ paths:
               schema: { $ref: '#/components/schemas/KnowledgePublication' }
         '401': { description: Not authenticated }
         '403': { description: "`HTTP_AGENT_HARNESS_PUBLICATION_FORBIDDEN`, or the token lacks kb:write" }
-        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`" }
+        '404': { description: "`HTTP_AGENT_HARNESS_PUBLICATIONS_DISABLED` or `HTTP_AGENT_HARNESS_PUBLICATION_NOT_FOUND`: no such publication, or the caller is a connected app whose knowledge limit does not cover its container" }
         '503': { description: "Knowledge publications are not configured on this deployment, or the knowledge service is unavailable" }
   /agent-harness/schedules:
     post:

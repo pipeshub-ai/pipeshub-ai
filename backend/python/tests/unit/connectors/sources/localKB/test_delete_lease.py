@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.connectors.sources.localKB.handlers.delete_lease import (
+    FINISHER_OWNER,
     LEASE_TTL_SECONDS,
     hold_delete_lease,
     lease_is_held,
@@ -91,3 +92,64 @@ async def test_an_unreadable_lease_counts_as_held() -> None:
     config = AsyncMock()
     config.get_config.side_effect = RuntimeError("kv down")
     assert await lease_is_held(config, "kb1") is True
+
+
+@pytest.mark.asyncio
+async def test_a_finishers_lease_is_neither_overwritten_nor_removed() -> None:
+    config = Config()
+    config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+    async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
+        assert ours is False
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [True, False])
+async def test_an_exclusive_caller_goes_on_only_with_a_lease_of_its_own(held: bool) -> None:
+    config = Config()
+    if held:
+        config.kv[lease_key("c1")] = {"owner": "an event"}
+    async with hold_delete_lease(config, "c1", "f", MagicMock(), exclusive=True) as ours:
+        assert ours is not held
+    assert (lease_key("c1") in config.kv) is held
+
+
+@pytest.mark.asyncio
+async def test_a_store_that_fails_stops_only_an_exclusive_caller() -> None:
+    config = AsyncMock()
+    config.create_config_if_absent.side_effect = RuntimeError("kv down")
+    async with hold_delete_lease(config, "c1", "f", MagicMock(), exclusive=True) as ours:
+        assert ours is False
+    async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
+        assert ours is True
+
+
+@pytest.mark.asyncio
+async def test_a_lease_whose_holder_cannot_be_read_is_not_overwritten() -> None:
+    """It may be the finisher's: a delete event that ran beside it could put back a connector whose rows are going."""
+    config = Config()
+    config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+    config.get_config = AsyncMock(side_effect=RuntimeError("kv down"))
+    async with hold_delete_lease(config, "c1", "an event", MagicMock()) as ours:
+        assert ours is False
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_took_no_lease_neither_renews_nor_removes_one() -> None:
+    config = Config()
+    config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}
+    config.create_config_if_absent = AsyncMock(side_effect=RuntimeError("kv down"))
+    async with hold_delete_lease(config, "c1", "an event", MagicMock(), renew_seconds=0.01) as ours:
+        assert ours is True
+        await asyncio.sleep(0.05)
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}
+
+
+@pytest.mark.asyncio
+async def test_a_lease_lost_to_another_delete_is_left_to_it() -> None:
+    config = Config()
+    async with hold_delete_lease(config, "c1", "an event", MagicMock(), renew_seconds=0.01):
+        config.kv[lease_key("c1")] = {"owner": f"{FINISHER_OWNER}1"}  # it expired while the store was away
+        await asyncio.sleep(0.05)
+    assert config.kv[lease_key("c1")] == {"owner": f"{FINISHER_OWNER}1"}

@@ -213,6 +213,8 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
           status: 'Inprogress',
           lastActivityAt: now,
         },
+        // This run takes the chat: none that took it before counts as the last any more.
+        $unset: { activeRunId: 1 },
       },
       { returnDocument: 'after', session: tx },
     )

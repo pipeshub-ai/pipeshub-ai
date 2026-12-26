@@ -40,6 +40,7 @@ from app.connectors.core.registry.tool_builder import (
     ToolsetBuilder,
     ToolsetCategory,
 )
+from app.modules.agents.context.told_files import told_files_in
 from app.modules.agents.privacy.ledger import CallKind, model_call_scope
 from app.modules.agents.qna.chat_state import ChatState
 from app.sandbox.artifact_upload import upload_bytes_artifact
@@ -464,7 +465,7 @@ class ImageGenerator:
         registry = ArtifactRegistryService(graph_provider, blob_store)
         actor = Actor(org_id=org_id, user_id=user_id)
         try:
-            metadata = await registry.resolve(actor=actor, ref=record_id)
+            metadata = await registry.resolve(actor=actor, ref=record_id, told=told_files_in(self.chat_state))
             # The version noted below, whatever is written meanwhile.
             image_bytes = await registry.get_content(
                 actor=actor, artifact_id=metadata.artifact_id, version=metadata.version,

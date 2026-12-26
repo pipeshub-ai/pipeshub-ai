@@ -122,9 +122,10 @@ export const storedScopeOf = (
   if (body.noSources === true)
     return { apps: [], kb: [], ...scope, narrowed: true };
   // The page's own lists are stored as sent: on a row of an older page, empty ones mean every source turned off.
-  if (body.appliedFilters || !scope || !SCOPE_KEYS.some((key) => scope[key]))
-    return scope;
+  if (body.appliedFilters || !scope) return scope;
   return {
+    // Limited by dates, people or entity filters alone: the whole project, which no lists would not say.
+    ...(!SCOPE_KEYS.some((key) => scope[key]) && { apps: [], kb: [] }),
     ...scope,
     narrowed: SCOPE_KEYS.some((key) => (scope[key]?.length ?? 0) > 0),
   };
