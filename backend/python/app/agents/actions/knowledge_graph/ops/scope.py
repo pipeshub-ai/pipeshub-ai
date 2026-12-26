@@ -36,7 +36,7 @@ from app.services.graph_db.interface.graph_db_provider import (
     STRICT_SCOPE_FILTER_KEY,
 )
 from app.utils.error_class import error_text
-from app.utils.record_access import knowledge_user_id_of
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -304,6 +304,49 @@ async def chat_attachment_ids(
         row.get("id") or row.get("_key") for row in rows or []
         if is_chat_attachment(row, org_id) and row.get("isDeleted") is not True
     }
+
+
+# Permission lookups at once; a fetch or a send names a few files.
+_OWNER_LOOKUPS_AT_ONCE = 8
+
+
+async def askers_own_uploads(
+    state: "Mapping[str, object]",
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    node_ids: Sequence[str],
+) -> set[str]:
+    """Of ``node_ids``, the files a service agent's run reads as the person asking: their own uploads to this chat.
+
+    Such a run reads knowledge as the agent (``read_as_agent``), which holds no permission on a file the person
+    attached. An id counts only when it is attached to this conversation and is a live upload of this org
+    (``chat_attachment_ids``), the person can open it now, and they are its owner: a file another member attached, or
+    one only shared with them, is still the agent's to open or not. Empty for any other run, which reads as the person
+    already. A read that fails raises, so nothing is opened on a guess.
+    """
+    if not read_as_agent(state):
+        return set()
+    attached = await chat_attachment_ids(state, graph_provider, org_id, node_ids)
+    if not attached:
+        return set()
+    from app.config.constants.arangodb import CollectionNames
+    from app.utils.concurrency import gather_with_concurrency
+
+    asker = await graph_provider.get_user_by_user_id(str(state["user_id"]), raise_on_error=True, org_id=org_id)
+    asker_key = (asker or {}).get("_key") or (asker or {}).get("id")
+    if not asker_key:
+        return set()
+    access = await graph_provider.check_access(asker_key, org_id, node_ids=sorted(attached))
+    opened = sorted(attached & set(access.node_ids))
+    edges = await gather_with_concurrency(_OWNER_LOOKUPS_AT_ONCE, *(
+        graph_provider.get_edge(
+            from_id=asker_key, from_collection=CollectionNames.USERS.value,
+            to_id=record_id, to_collection=CollectionNames.RECORDS.value,
+            collection=CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        for record_id in opened
+    ))
+    return {record_id for record_id, edge in zip(opened, edges, strict=True) if edge and edge.get("role") == "OWNER"}
 
 
 async def ids_within_scope(
