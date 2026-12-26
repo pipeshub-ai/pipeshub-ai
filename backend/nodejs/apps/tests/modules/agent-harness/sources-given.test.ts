@@ -47,12 +47,13 @@ describe('the sources of the earlier answers an answer was given', () => {
       'more than are kept': joinSourcesGiven([older, { recordIds: ids(MAX_SOURCES_GIVEN + 1), complete: true }]),
       'more read than are kept': joinSourcesGiven([older, { recordIds: [], read: ids(MAX_READ_GIVEN + 1), complete: true }]),
       'an answer left': withSourcesLeft(whole, older),
-      'an answer written later': sourcesGivenAsRead({ sourcesGiven: older, sourcesGivenThrough: 1 } as never, [{ seq: 2 }])!,
       'a copy': sourcesGivenToOthers(older)!,
     })) {
       expect(given, why).to.not.have.property('olderText');
       expect(given.readCut === true || !given.complete, why).to.equal(true);
     }
+    // One written since is not given unchecked, whatever the list says of older ones.
+    expect(() => sourcesGivenAsRead({ sourcesGiven: older, sourcesGivenThrough: 1 } as never, [{ seq: 2 }])).to.throw(HistoryMovedError);
     expect(sourcesGivenToOthers({ ...older, read: ['r'] }, true)).to.deep.equal({ ...older, recordIds: ['a', 'r'] });
     expect(sourcesGivenToRun(older)).to.deep.equal({ recordIds: ['a'], complete: false });
   });
