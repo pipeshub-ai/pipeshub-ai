@@ -1,5 +1,12 @@
 {
   "description": "Every environment setting that picks a data store or a store-like backend. Each shipped deployment states all of 'stated', so that a new default in the application never moves an existing install to another, empty store. 'readers' are the lines that hold the code default: {} stands for 'code', 'changed' is another default, and 'values' maps an expression to what it amounts to on a deployment that states nothing. A new setting whose name looks like a store must be listed in 'stated' or, with the reason, in 'notStated'. Tests: backend/python/tests/cohesion/test_explicit_data_stores.py and deployment/helm/tests/test_explicit_stores.py. 'follows' holds the code lines that derive an unstated setting from a stated one.",
+  "resolution": {
+    "_": "[value, store]: what the services make of a setting. null value: unset. null store: the service refuses to start on it. Both halves are tested: the store record (Node, store-record.test.ts) and the Python factories (test_store_resolution.py).",
+    "DOC_STORE": [[null, "mongo"], ["", "mongo"], [" Postgres ", "postgres"], ["shadow", "mongo"]],
+    "DATA_STORE": [[null, "arangodb"], ["Neo4j", "neo4j"], ["postgres", "postgres"], ["", null], ["neo4j ", null]],
+    "VECTOR_DB_TYPE": [[null, "qdrant"], [" PgVector ", "pgvector"], ["redis", "redis"], ["opensearch", "opensearch"], ["", null]],
+    "KV_STORE_TYPE": [[null, "redis"], ["", "redis"], ["Redis", "redis"], ["Postgres", "postgres"], ["redis ", "etcd"], [" postgres", "etcd"], ["etcd3", "etcd"]]
+  },
   "stated": {
     "DATA_STORE": {
       "readers": [
@@ -41,7 +48,7 @@
       "readers": [
         {
           "file": "backend/python/app/config/providers/encrypted_store.py",
-          "line": "os.getenv(\"KV_STORE_TYPE\", \"{}\")",
+          "line": "os.getenv(\"KV_STORE_TYPE\") or \"{}\"",
           "code": "redis",
           "changed": "postgres"
         }
@@ -130,6 +137,7 @@
   "notStated": {
     "CRAWL_SCHEDULER": "Follows REDIS_MODE, which is stated (see 'follows'). Stating it would overrule an install whose REDIS_MODE comes from .env or a values file.",
     "VECTOR_COLLECTION_STRATEGY": "The first start saves it in the configuration store, and that saved value wins over any default; stating another one stops the start.",
+    "PIPESHUB_STORES_CHANGE": "Accepts one change of stores from the store record; it picks none.",
     "PIPESHUB_STORE": "A switch that fills in unset settings; it has no default store of its own.",
     "VECTOR_REDIS_MODE": "Follows REDIS_MODE, and is read only with VECTOR_DB_TYPE=redis.",
     "CONTROL_PLANE_POLICY_STORE": "Where admin policy documents are written during their move; 'dual' writes both places.",
