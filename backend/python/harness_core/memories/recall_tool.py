@@ -288,6 +288,9 @@ class RecallMemoriesTool(Tool):
                 # Deviations, E13). Its reference is noted here, so a redaction can find every journal holding a copy;
                 # HARNESS_MEMORY_PACKET stays off by default until tool results are references or redacted by them.
                 self._labels.append({"skill": f"{MEMORY_LABEL_PREFIX}{passage.candidate.ref}", "label": dict(OWN_WORDS_LABEL)})
+            # Part of the search failed: the passages stand, but the model must not read them as all there is.
+            if found is not None and not found.complete:
+                sections.append(PASSAGES_UNAVAILABLE)
         elif passages_down:
             sections.append(PASSAGES_UNAVAILABLE)
         notices = self._date_notices(dated=dated, passages=searched_passages and not off)

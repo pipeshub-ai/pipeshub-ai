@@ -399,6 +399,15 @@ async def test_b2_results_the_index_could_not_vouch_for_are_shown_but_never_reme
     assert "40k" in str(again.data)
 
 
+async def test_b2_partial_results_are_shown_with_the_unchecked_notice_and_full_results_without_it() -> None:
+    partial, _ = _tool(Gate([VENUE]), Index([VENUE], complete=False))
+    text = str((await partial.execute(query="offsite")).data)
+    assert SECRET in text and text.endswith(PASSAGES_UNAVAILABLE), "the passages stand, followed by the notice"
+    full, _ = _tool(Gate([VENUE]), Index([VENUE]))
+    text = str((await full.execute(query="offsite")).data)
+    assert SECRET in text and PASSAGES_UNAVAILABLE not in text
+
+
 async def test_b2_memory_off_with_nothing_else_says_so_and_stays_searchable() -> None:
     gate = Gate([VENUE])
     gate.off = True
