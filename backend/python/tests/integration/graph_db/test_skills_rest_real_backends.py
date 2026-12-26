@@ -31,6 +31,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 from tests.support.bound_org import bound_like_auth
 
@@ -91,6 +92,7 @@ async def client(
         if disconnect is not None:
             stack.push_async_callback(disconnect)
         org = f"it-org-{uuid.uuid4().hex[:10]}"
+        await stack.enter_async_context(org_document(provider, org))
         stack.enter_context(patch.object(skills_routes, "is_skills_enabled", new=AsyncMock(return_value=True)))
         stack.enter_context(patch.object(skills_routes, "_get_user_key", new=AsyncMock(side_effect=lambda uid, *_: f"{uid}-key")))
         stack.enter_context(patch.object(skills_routes, "fetch_caller_role", new=_fetch_role))
