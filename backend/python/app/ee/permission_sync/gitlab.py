@@ -903,9 +903,13 @@ class GitLabIssuesPermissionsMixin:
 
         Resolved through the same path as member permissions, so an author without a resolvable identity is parked on
         a pseudo-group rather than dropped. A lookup that fails raises, so the issue is retried instead of rewritten
-        without that grant. Empty when the project's readers, or the accounts the token signs in as, are unknown: the
+        without that grant; only the token's own account is left out instead, so that its lookup never holds an edit
+        that takes somebody else's grant, and the stored-issue check of a later run gives it its own back. Empty when the project's readers, or the accounts the token signs in as, are unknown: the
         grants are withheld, not kept, and the stored-issue check of the run that reads them gives them back.
         """
+        # Defined beside ProjectsSync, whose module imports this one.
+        from app.connectors.sources.gitlab.projects import PrincipalLookupError
+
         if await self.c.data_entities_processor.skips_permission_writes(self.c.connector_id):
             return []
         c = self.c
@@ -943,7 +947,22 @@ class GitLabIssuesPermissionsMixin:
             if user_id in seen:
                 continue
             seen.add(user_id)
-            permission = await c.projects._exception_holder_permission(str(user_id))
+            try:
+                permission = await c.projects._exception_holder_permission(str(user_id))
+            except PrincipalLookupError as e:
+                if str(user_id) not in c.current_token_ids():
+                    raise
+                log_failure(
+                    self.logger, "gitlab.confidential.own_account_unread", e, include_error_text=False,
+                    project_id=int(issue.project_id),
+                )
+                problem = (
+                    f"confidential issues of project {issue.project_id}: the connector's own account could not be looked "
+                    "up, so it gets its access to the ones it wrote or is assigned on a later sync"
+                )
+                if problem not in c.sync_problems:
+                    c.note_sync_problem(problem)
+                continue
             if permission:
                 permissions.append(permission)
         return permissions
