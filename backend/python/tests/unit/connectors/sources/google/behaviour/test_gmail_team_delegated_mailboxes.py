@@ -141,10 +141,13 @@ async def test_a_drive_file_stored_open_keeps_its_owner_when_the_mail_changes_fo
     assert _own_access(ws, plan) == (AccessRule.PARENT_AND_GRANT, [(ALICE, PermissionType.OWNER)])
 
 
-async def test_unreadable_delegates_keep_the_stored_access_and_fail_the_run(ws: Harness, backoff_sleeps: list[float]) -> None:  # noqa: F811
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "dailyLimitExceeded")])
+async def test_unreadable_delegates_keep_the_stored_access_and_fail_the_run(
+    ws: Harness, backoff_sleeps: list[float], status: int, reason: str,  # noqa: F811
+) -> None:
     _helpdesk(ws, **{ALICE: "accepted"})
     await ws.sync()
-    ws.http.fail("GET", f"/gmail/v1/users/{HELPDESK}/settings/delegates", 500, "backendError")
+    ws.http.fail("GET", f"/gmail/v1/users/{HELPDESK}/settings/delegates", status, reason)
 
     with pytest.raises(GmailSyncIncomplete):
         await ws.sync()
