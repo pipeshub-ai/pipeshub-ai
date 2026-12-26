@@ -162,6 +162,26 @@ describe('SLASH3 SB0: the session workspace as its owner reads it (service)', ()
     expect((await reader.files(scope, {})).files).to.have.length(5);
   });
 
+  it("in a chat that was somebody else's first, a hidden run's files are kept back from its owner's own workspace too", async () => {
+    const w = workspaceWorld();
+    const own = `ws:${scope.sessionId}:p:${scope.actorId}`;
+    await w.write(w.run('run-kept'), { 'mine.txt': 'mine' }, 'turn_end', own);
+    await w.write(w.run('run-lost'), { 'facts.txt': 'the facts' }, 'turn_end', own);
+    const reader = new SessionWorkspaceService(
+      { findStreamAccess: async () => ({ audience: 'owner', takenOver: true }) } as never,
+      w.workspaces,
+      async () => async (entry) => Buffer.from(entry.path),
+      undefined,
+      undefined,
+      { filesHidden: async (_org, runIds) => new Set(runIds.filter((id) => id === 'run-lost')) },
+    );
+    const shown = await reader.files(scope, {});
+    expect(shown.workspaceId).to.equal(own);
+    expect(shown.files.map((f) => f.path)).to.deep.equal(['mine.txt']);
+    expect((await reader.archive(scope, {})).entries.map((e) => e.path)).to.deep.equal(['mine.txt']);
+    expect(await workspaceCode(reader.file(scope, { path: 'facts.txt' }))).to.equal('WORKSPACE_PATH_NOT_FOUND');
+  });
+
   it('an earlier revision, a revision past the head, a missing folder and a traversing path', async () => {
     const w = workspaceWorld();
     await w.write(w.run('run-a'), { 'a.txt': '1' });
