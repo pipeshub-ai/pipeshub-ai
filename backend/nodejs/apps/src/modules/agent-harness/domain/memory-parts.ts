@@ -185,16 +185,19 @@ export interface PartSource {
   senderId?: string;
   authorUserId?: string;
   requestedBy?: string;
+  /** Copied from another conversation: a copy that names nobody was made before copies kept who said them. */
+  copied?: boolean;
   /** Another member's turn copied into a fork: their words never enter the fork owner's memory. */
   foreignTurn?: boolean;
-  /** `[PART_AUTHOR_FIELD]`: who said a turn copied into another member's fork (session-forks.ts `withPartAuthor`). */
+  /** `[PART_AUTHOR_FIELD]`: who said a turn copied into another member's fork (session-forks.ts `withPartAuthor`), or who
+   * wrote a question's edited text. */
   metadata?: unknown;
 }
 
-/** The metadata key a copied turn keeps its author under, for the registry alone. */
+/** The metadata key a copied turn, or a question edited by another person, keeps its author under, for the registry alone. */
 export const PART_AUTHOR_FIELD = 'partAuthorId';
 
-const copiedAuthorOf = (message: PartSource): string | undefined => {
+const notedAuthorOf = (message: PartSource): string | undefined => {
   const { metadata } = message;
   if (typeof metadata !== 'object' || metadata === null) return undefined;
   const value: unknown =
@@ -221,9 +224,10 @@ const timeOf = (value: PartSource['createdAt']): number | null => {
 
 /**
  * The registration of one stored message, or null when it is not a part (another type, another member's copied turn,
- * no timestamp). The author is the speaker the row names (a harness row's sender, a question's author, an answer's
- * requester); a row that names none keeps the author it was first registered with (`state.registeredAuthor`), and only
- * at its first registration is it the conversation's owner, so an owner hand-over re-keys nothing.
+ * no timestamp, a copy that does not say whose it is). The author is the one the row's note names (`PART_AUTHOR_FIELD`),
+ * else the speaker (a harness row's sender, a question's author, an answer's requester); a row that names none keeps the
+ * author it was first registered with (`state.registeredAuthor`), and only at its first registration is it the
+ * conversation's owner, so an owner hand-over re-keys nothing.
  */
 export function registrationOf(
   sessionId: string,
@@ -246,12 +250,17 @@ export function registrationOf(
   const saidAt = timeOf(message.createdAt);
   if (saidAt === null) return null;
   const speaker: PartSpeaker = kind === 'user' ? 'user' : 'assistant';
-  const authorId =
-    message.senderId ??
-    (kind === 'user' ? message.authorUserId : message.requestedBy) ??
-    copiedAuthorOf(message) ??
-    state.registeredAuthor ??
-    ownerId;
+  // A copied question's own fields can name who copied it (a card's answer does), so only its note says who spoke.
+  const byFields =
+    kind === 'user' && message.copied === true
+      ? undefined
+      : (message.senderId ??
+        (kind === 'user' ? message.authorUserId : message.requestedBy));
+  // The note says it first: an edited question's other fields name who asked it before the edit.
+  const named = notedAuthorOf(message) ?? byFields;
+  // Whose words it holds is not known, and a wrong author is worse than none: also what it was registered with goes.
+  if (named === undefined && message.copied === true) return null;
+  const authorId = named ?? state.registeredAuthor ?? ownerId;
   const text = message.content;
   const contentHash = contentHashOf(message);
   return {
