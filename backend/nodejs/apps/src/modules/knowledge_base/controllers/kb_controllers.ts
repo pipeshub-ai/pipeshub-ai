@@ -1702,13 +1702,11 @@ export const getRecordById =
         // TODO: Move this response shaping into a typed mapper once the connector contract drops record._id.
         delete responseForClient.data.record._id;
         delete responseForClient.data.record._rev;
-        if (responseForClient.data.record.fileRecord) {
-          responseForClient.data.record.fileRecord = {
-            ...responseForClient.data.record.fileRecord,
-          };
-          delete responseForClient.data.record.fileRecord._rev;
-          delete responseForClient.data.record.fileRecord._key;
-          delete responseForClient.data.record.fileRecord._id;
+        for (const kind of ['fileRecord', 'mailRecord', 'ticketRecord']) {
+          const details = responseForClient.data.record[kind];
+          if (!details) continue;
+          const { _rev, _key, _id, ...shown } = details;
+          responseForClient.data.record[kind] = shown;
         }
       }
 
