@@ -25,9 +25,9 @@ const NONE = { apps: [], kb: [] }
 type Route = { name: string; first?: true; regenerate?: true; handler: () => StreamHandler }
 const routes: Route[] = [
   { name: 'first send, streamed', first: true, handler: () => controller.streamChat(appConfig, turnDeps()) as StreamHandler },
-  { name: 'first send', first: true, handler: () => controller.createConversation(appConfig, turnDeps()) as StreamHandler },
+  { name: 'first send', first: true, handler: () => controller.createConversation(appConfig, turnDeps()) as unknown as StreamHandler },
   { name: 'follow-up, streamed', handler: () => behindGuard(realGuards(), 'send', controller.addMessageStream(appConfig, turnDeps()) as StreamHandler) as StreamHandler },
-  { name: 'follow-up', handler: () => behindGuard(realGuards(), 'send', controller.addMessage(appConfig, turnDeps()) as StreamHandler) as StreamHandler },
+  { name: 'follow-up', handler: () => behindGuard(realGuards(), 'send', controller.addMessage(appConfig, turnDeps()) as unknown as StreamHandler) as StreamHandler },
   { name: 'regenerate', regenerate: true, handler: () => behindGuard(realGuards(), 'regenerate', controller.regenerateAnswers(appConfig, turnDeps()) as StreamHandler) as StreamHandler },
 ]
 
@@ -35,7 +35,7 @@ interface Asked {
   filters: Record<string, unknown>
   strictScope?: boolean
   /** The scope the question is stored with. */
-  stored?: Record<string, unknown>
+  stored?: object
 }
 
 interface Chat {

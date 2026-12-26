@@ -87,7 +87,7 @@ from app.modules.parsers.csv.csv_parser import (
     cap_tables,
     delimited_text,
 )
-from app.modules.parsers.email.msg_to_html import msg_to_html
+from app.modules.parsers.email.msg_parser import MAIL_TO_HTML
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
@@ -2148,23 +2148,24 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        extension: str = "msg",
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        note_parse("msg")
+        note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, msg_to_html, content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:
-            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
-            text = await read_text(content, recordName)
+            # Not a real mail: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName) if is_content_rejection(unreadable) else None
             if text is None:
                 raise
             async for event in self._read_as_text(
-                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+                recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, unreadable,
             ):
                 yield event
             return

@@ -105,6 +105,10 @@ class OutcomePresenter:
             return Framed(text, self._closing(outcome.reason))
         return Framed("", self.no_answer(outcome.reason))
 
+    def closing_written(self, reason: PartialReason, name: str) -> str:
+        """The closing of a cut run that saved ``name`` as it ran out: the file may not hold everything."""
+        return self._closing(reason, written=name)
+
     def _opened(self, text: str, saved_file: str, closing: str) -> Framed:
         prose, cut = self._opening(text, saved_file)
         if not cut:

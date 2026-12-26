@@ -348,6 +348,24 @@ async def _first_readable_page(
     )
 
 
+async def current_entity_name(
+    state: "ChatState", context: EntityAccessContext, entity_id: str, entity_type: str, name: str,
+    *, allowed_types: frozenset[str],
+) -> str | None:
+    """``name``, remembered from an earlier call, as it may be used now: ``readable_names`` over the newest records linking
+    the entity that the user can open, so a topic or named entity takes their spelling and other types keep ``name``.
+    None when the user can open no such record, or none spells it."""
+    page = await _first_readable_page(
+        state, context, entity_id, entity_type, None, _DEFAULT_LIMIT, None, allowed_types=allowed_types,
+    )
+    record_ids = [r["_key"] for r in page.records if r.get("_key")]
+    if not record_ids:
+        return None
+    return (await readable_names(
+        state["graph_provider"], context.org_id, {entity_id: name}, {entity_id: entity_type}, record_ids,
+    )).get(entity_id)
+
+
 def _render_page(
     records: list[dict[str, Any]],
     context: EntityAccessContext,

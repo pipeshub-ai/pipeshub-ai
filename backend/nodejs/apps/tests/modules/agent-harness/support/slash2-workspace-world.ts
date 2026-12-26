@@ -86,8 +86,8 @@ export function workspaceWorld() {
     return r;
   };
 
-  /** One commit as a worker's sync writes it: changed objects sealed with the session key. */
-  const write = async (r: HarnessRun, changes: Record<string, FileWrite>, reason: CommitReason = 'turn_end') => {
+  /** One commit as a worker's sync writes it, in the chat's workspace or `at`: changed objects sealed with the session key. */
+  const write = async (r: HarnessRun, changes: Record<string, FileWrite>, reason: CommitReason = 'turn_end', at = WORKSPACE) => {
     const issued = await keys.issue(ORG, SESSION);
     const key = { keyId: issued.keyId, key: issued.key };
     const upserts: WorkspaceFileEntry[] = [];
@@ -107,8 +107,8 @@ export function workspaceWorld() {
         mimeType: typeof content === 'string' ? 'text/plain' : 'application/octet-stream',
       });
     }
-    const head = await workspaces.head(claims(r), WORKSPACE);
-    return workspaces.commit(claims(r), WORKSPACE, {
+    const head = await workspaces.head(claims(r), at);
+    return workspaces.commit(claims(r), at, {
       baseRevision: head.revision,
       reason,
       changes: { upserts, deletes },
