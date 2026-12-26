@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 from app.config.configuration_service import (
     NO_CHANGE,
+    ConfigConflict,
     ConfigSnapshot,
     ConfigStoreUnavailable,
 )
@@ -39,6 +40,17 @@ async def _save(service: Any, key: str, value: Any) -> Any:  # noqa: ANN401
         raise
     except ConnectionError as e:
         raise ConfigStoreUnavailable(key) from e
+
+
+async def _delete_if_unchanged(service: Any, key: str, snapshot: ConfigSnapshot) -> None:  # noqa: ANN401
+    """As the real ``delete_config_if_unchanged``, comparing the decoded value read (a double's snapshot holds no stored
+    bytes): a snapshot of an absent key deletes nothing; a key gone or changed since raises ``ConfigConflict``."""
+    if snapshot.value is None:
+        return
+    current = await _read(service, key, None)
+    if current is None or current != snapshot.value:
+        raise ConfigConflict(key)
+    await service.delete_config(key)
 
 
 def _copy(value: Any) -> Any:  # noqa: ANN401
@@ -86,7 +98,11 @@ def bridge_cas(service: Any, *, raise_on_failure: bool = False) -> Any:  # noqa:
             raise ConfigStoreUnavailable(key)
         return True
 
+    async def delete_config_if_unchanged(key: str, snapshot: ConfigSnapshot) -> None:
+        await _delete_if_unchanged(service, key, snapshot)
+
     service.read_config_for_update = read_config_for_update
+    service.delete_config_if_unchanged = delete_config_if_unchanged
     if _unconfigured(getattr(service, "compare_and_set_config", None)):
         service.compare_and_set_config = compare_and_set_config
     service.write_config_if_unchanged = write_config_if_unchanged
@@ -139,7 +155,11 @@ def bridge_cas_class(cls: type) -> type:
             raise ConfigStoreUnavailable(key)
         return True
 
-    for fn in (update_config, read_config_for_update, write_config_if_unchanged, create_config_if_absent, compare_and_set_config):
+    async def delete_config_if_unchanged(self: Any, key: str, snapshot: ConfigSnapshot) -> None:  # noqa: ANN401
+        await _delete_if_unchanged(self, key, snapshot)
+
+    for fn in (update_config, read_config_for_update, write_config_if_unchanged, create_config_if_absent, compare_and_set_config,
+               delete_config_if_unchanged):
         if not hasattr(cls, fn.__name__):
             setattr(cls, fn.__name__, fn)
     return cls
