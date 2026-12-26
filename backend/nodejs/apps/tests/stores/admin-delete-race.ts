@@ -68,8 +68,9 @@ export function deleteRace(rsAvailable: boolean): DeleteRace {
   } as never);
   setActivityRepository({ ...noopInviteActivity, record: async () => undefined } as never);
   const projectStubs = [
-    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves(),
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]),
     sinon.stub(ProjectFileAccessService, 'endForRestore').resolves(),
+    sinon.stub(ProjectFileAccessService, 'giveBack').resolves(),
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(),
   ];
   const controller = raceController(rsAvailable) as unknown as {

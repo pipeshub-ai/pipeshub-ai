@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -11,7 +12,10 @@ from pydantic import ValidationError
 
 from app.api.routes import entity
 from app.services.principal_lifecycle import project_access
-from app.services.principal_lifecycle.project_access import end_project_file_access
+from app.services.principal_lifecycle.project_access import (
+    end_project_file_access,
+    give_back_project_file_access,
+)
 from app.services.principal_lifecycle.user_handover import (
     give_back_handover,
     handover_key,
@@ -24,6 +28,27 @@ ORG = "org-1"
 
 
 class Graph(FakeGraph):
+    """A transaction that is rolled back leaves the edges as they were when it opened."""
+
+    async def begin_transaction(self, *a: Any, **k: Any) -> str:  # noqa: ANN401
+        txn = await super().begin_transaction(*a, **k)
+        self.opened = {key: dict(props) for key, props in self.edges.items()}
+        return txn
+
+    async def rollback_transaction(self, transaction: str) -> None:
+        self.edges = self.opened
+
+    async def update_edge(self, from_key: str, to_key: str, updates: dict, collection: str, transaction: str | None = None) -> bool:
+        edge = self.edges.get((collection, *from_key.split("/"), *to_key.split("/")))
+        if edge is not None:
+            edge.update(updates)
+        return edge is not None
+
+    async def create_edges_if_absent(self, edges: list[dict], collection: str, transaction: str | None = None, **_: Any) -> None:  # noqa: ANN401
+        await self.batch_create_edges(
+            [e for e in edges if self.edge(collection, e["from_collection"], e["from_id"], e["to_collection"], e["to_id"]) is None], collection,
+        )
+
     async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: Any) -> dict[str, list[str]]:  # noqa: ANN401
         if match.direction == "in":
             return await super().edge_neighbors(collection, keys, match=match)
@@ -84,7 +109,7 @@ async def test_only_the_persons_own_access_to_projects_that_are_not_theirs_goes(
     g = _world()
     before = dict(g.edges)
 
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False) == 3
+    assert len(await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)) == 3
 
     gone = {(coll, to) for (coll, _, _, _, to) in before.keys() - g.edges.keys()}
     assert gone == {
@@ -99,7 +124,7 @@ async def test_a_second_run_finds_nothing_and_still_tells_the_caches(told: dict[
     g = _world()
     await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False)
     left = dict(g.edges)
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False) == 0
+    assert len(await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=[], restore=False)) == 0
     assert g.edges == left
     assert told["notify_principals_changed"].await_count == 2
 
@@ -108,12 +133,13 @@ async def test_a_second_run_finds_nothing_and_still_tells_the_caches(told: dict[
 async def test_a_person_of_another_organization_is_as_unknown_as_no_one(org: str, user: str) -> None:
     g = _world()
     before = dict(g.edges)
-    assert await end_project_file_access(g, FakeKv({}), org, user, keep=[], restore=False) == 0
+    assert len(await end_project_file_access(g, FakeKv({}), org, user, keep=[], restore=False)) == 0
     assert g.edges == before
 
 
-async def test_a_run_that_stopped_half_way_is_finished_by_the_next(told: dict[str, AsyncMock]) -> None:
+async def test_a_run_that_fails_half_way_takes_nothing(told: dict[str, AsyncMock]) -> None:
     g = _world()
+    before = dict(g.edges)
     delete = g.batch_delete_edges
 
     async def fails_on_memberships(edges: list[dict], collection: str, *a: Any, **k: Any) -> int:  # noqa: ANN401
@@ -123,13 +149,54 @@ async def test_a_run_that_stopped_half_way_is_finished_by_the_next(told: dict[st
 
     with patch.object(g, "batch_delete_edges", fails_on_memberships), pytest.raises(ConnectionError):
         await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)
-    assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is not None
-    # The grants went: the caches hear it now, as the next run finds only what is left.
-    assert {c.args for c in told["notify_kb_records_changed"].await_args_list} == {(kb, ORG) for kb in ("open", "private", "opened-first")}
+    assert g.edges == before
+    told["notify_kb_records_changed"].assert_not_awaited()
 
-    assert await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False) == 1
-    assert g.edge("userAppRelation", "users", "uk", "apps", "opened-first") is None
-    told["notify_principals_changed"].assert_awaited_once()
+    assert len(await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)) == 3
+
+
+async def test_a_restore_leaves_what_was_given_since_the_account_was_read() -> None:
+    """Two restores at once: the other one is through, and the person was just added to a project again."""
+    g = _world()
+    for kb, at in (("open", 99), ("private", 100), ("opened-first", 101)):
+        g.edge("permission", "users", "uk", "apps", kb)["createdAtTimestamp"] = at
+    g.edge("userAppRelation", "users", "uk", "apps", "opened-first")["createdAtTimestamp"] = 99
+
+    taken = await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=True, given_before=100)
+
+    assert taken == [{"id": "open", "role": "READER", "listed": False}, {"id": "opened-first", "role": None, "listed": True}]
+    assert g.edge("permission", "users", "uk", "apps", "open") is None
+    assert g.edge("permission", "users", "uk", "apps", "private")["role"] == "WRITER"
+    assert g.edge("permission", "users", "uk", "apps", "opened-first")["role"] == "OWNER"
+
+
+async def test_a_grant_renewed_while_a_restore_runs_stays() -> None:
+    g = _world()
+    g.in_transaction = lambda: g.link("permission", "users", "uk", "apps", "open", role="WRITER", createdAtTimestamp=200)
+    await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=True, given_before=100)
+    assert g.edge("permission", "users", "uk", "apps", "open")["role"] == "WRITER"
+    assert g.edge("permission", "users", "uk", "apps", "private") is None
+
+
+async def test_what_was_taken_comes_back_when_the_account_stays(told: dict[str, AsyncMock]) -> None:
+    g = _world()
+    before = {k: v.get("role") for k, v in g.edges.items()}
+    taken = await end_project_file_access(g, FakeKv({}), ORG, "u1", keep=["owned"], restore=False)
+    told["notify_principals_changed"].reset_mock()
+
+    # Somebody else's organization, or its collections: nothing.
+    assert await give_back_project_file_access(g, "org-2", "u1", taken) == 0
+    others = [{"id": kb, "role": "OWNER", "listed": True} for kb in ("foreign", "shared", "drive", "nowhere")]
+    held = dict(g.edges)
+    assert await give_back_project_file_access(g, ORG, "u1", others) == 0
+    assert g.edges == held
+
+    # Given anew since: that role stays.
+    g.link("permission", "users", "uk", "apps", "open", role="WRITER")
+    assert await give_back_project_file_access(g, ORG, "u1", taken) == 3
+    now = {k: v.get("role") for k, v in g.edges.items()}
+    assert now == {**before, ("permission", "users", "uk", "apps", "open"): "WRITER"}
+    told["notify_principals_changed"].assert_awaited_once_with(ORG, user_ids=["u1"])
 
 
 @pytest.mark.parametrize("removed_again", [False, True])
@@ -223,11 +290,19 @@ class TestTheRoute:
         g = _world()
         body = entity.ProjectAccessEndRequest(userId="u1", keep=["owned"], restore=False)
         other = await entity.end_project_access_route(self._request(g, "org-2"), body)
-        assert (other.status_code, other.body) == (200, b'{"closed":0}')
+        assert (other.status_code, other.body) == (200, b'{"closed":0,"taken":[]}')
         assert g.edge("permission", "users", "uk", "apps", "open") is not None
 
-        assert (await entity.end_project_access_route(self._request(g), body)).body == b'{"closed":3}'
+        ended = json.loads((await entity.end_project_access_route(self._request(g), body)).body)
+        assert ended["closed"] == 3
         assert g.edge("permission", "users", "uk", "apps", "open") is None
+
+        back = entity.ProjectAccessGiveBackRequest(userId="u1", taken=ended["taken"])
+        other = await entity.give_back_project_access_route(self._request(g, "org-2"), back)
+        assert (other.status_code, other.body) == (200, b'{"given":0}')
+        assert g.edge("permission", "users", "uk", "apps", "open") is None
+        assert (await entity.give_back_project_access_route(self._request(g), back)).body == b'{"given":3}'
+        assert g.edge("permission", "users", "uk", "apps", "open")["role"] == "READER"
 
     @pytest.mark.parametrize("org", [None, ""])
     async def test_a_token_without_an_org_is_refused_and_nothing_is_taken(self, org: str | None) -> None:
@@ -257,6 +332,7 @@ class TestTheRoute:
         {"keep": [], "restore": False},
         {"userId": "u1", "keep": [], "restore": False, "orgId": "org-2"},
         {"userId": "../u2", "keep": [], "restore": False},
+        {"userId": "u1", "keep": [], "restore": True, "givenBefore": 0},
     ])
     def test_the_body_names_a_user_and_what_stays_and_no_org(self, body: dict) -> None:
         with pytest.raises(ValidationError):

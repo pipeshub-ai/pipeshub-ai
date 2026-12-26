@@ -305,8 +305,9 @@ describe('user and group audit lines (HTTP)', function () {
       revokeAgentRegistrationsForUser: async () => undefined,
       deleteUnusedCodesForUser: async () => undefined,
     }));
-    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves();
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
     sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
+    sinon.stub(ProjectFileAccessService, 'giveBack').resolves();
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(undefined as any);
     nock(CM).persist().get(/smtpConfig/).reply(200, { host: 'smtp.acme.test', port: 25, fromEmail: 'noreply@acme.test' });
 

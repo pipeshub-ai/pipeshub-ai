@@ -109,6 +109,7 @@ _SERVICE_TOKEN_ROUTES = {
     ("entity", "POST", "/api/v1/entity/internal/personal-instances/erase"): {"principal:erase"},
     # Node user deletion and restore: the person's own access to project files, org from the token.
     ("entity", "POST", "/api/v1/entity/internal/project-access/end"): {"principal:erase"},
+    ("entity", "POST", "/api/v1/entity/internal/project-access/give-back"): {"principal:erase"},
     ("entity", "POST", "/api/v1/entity/internal/user-node"): {"entity:user:ensure"},
     # Node's memory reconciliation (memory v2 CHAT-3): the org's chat-record nodes in memory's own graph collection.
     ("entity", "GET", "/api/v1/entity/internal/memory/chat-nodes"): {"memory:graph"},

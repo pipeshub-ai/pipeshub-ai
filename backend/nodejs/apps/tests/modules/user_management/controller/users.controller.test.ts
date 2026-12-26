@@ -225,7 +225,8 @@ describe('UserController', () => {
     // deleteUser ends the project file access, then pulls the memberships; default both to no-op
     // so tests that don't care about project cleanup aren't affected.
     if (!(ProjectFileAccessService.endForRemoval as any).restore) {
-      sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves();
+      sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
+      sinon.stub(ProjectFileAccessService, 'giveBack').resolves();
       sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     }
     if (!(ProjectService.removeUserFromAllProjects as any).restore) {
@@ -3285,8 +3286,10 @@ describe('UserController', () => {
 
     for (const down of ['projectFiles', 'personalInstances'] as const) {
       it(`leaves the account as it was when the ${down === 'projectFiles' ? 'end of the project file access' : 'personal instance erase'} times out`, async () => {
+        const taken = [{ id: 'kb-1', role: 'READER', listed: false }];
         const end = (ProjectFileAccessService.endForRemoval as sinon.SinonStub).callsFake(async () => {
           if (down === 'projectFiles') throw new Error('upstream timeout');
+          return taken;
         });
         const personalInstances = {
           eraseUser: sinon.stub().callsFake(async () => {
@@ -3307,8 +3310,40 @@ describe('UserController', () => {
         expect(removal.called).to.be.false;
         expect(mockUser.isDeleted).to.be.false;
         expect(mockEventService.publishEvent.called).to.be.false;
+        // No answer: what was taken is not known.
+        expect((ProjectFileAccessService.giveBack as sinon.SinonStub).args).to.deep.equal([
+          [mockConfig, String(mockUser.orgId), userId, down === 'projectFiles' ? undefined : taken],
+        ]);
       });
     }
+
+    it('a removal that stops late, or finds them promoted, gives back their file access and leaves them in their projects', async () => {
+      const taken = [{ id: 'kb-1', role: 'WRITER', listed: true }];
+      (ProjectFileAccessService.endForRemoval as sinon.SinonStub).resolves(taken);
+      const giveBack = ProjectFileAccessService.giveBack as sinon.SinonStub;
+      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+      (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      removal.onFirstCall().resolves(null);
+      await controller.deleteUser(req, res, next);
+
+      expect(next.args.map(([e]) => (e as Error).message)[0]).to.equal('store down');
+      expect(next.callCount).to.equal(2);
+      expect(giveBack.args.map((args) => args[3])).to.deep.equal([taken, taken]);
+      expect(leave.called).to.be.false;
+
+      await controller.deleteUser(req, res, next);
+      expect(mockUser.isDeleted).to.be.true;
+      expect(leave.calledOnce).to.be.true;
+      expect(giveBack.calledTwice).to.be.true;
+    });
+
+    it('an account that is removed but still listed in projects is announced all the same', async () => {
+      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).rejects(new Error('store down'));
+      await controller.deleteUser(req, res, next);
+      expect(next.called).to.be.false;
+      expect(mockEventService.publishEvent.calledOnce).to.be.true;
+    });
 
     it('ends the project file access and erases the personal instances before the groups and memberships go', async () => {
       const end = ProjectFileAccessService.endForRemoval as sinon.SinonStub;
@@ -3336,8 +3371,7 @@ describe('UserController', () => {
         return ['p1'];
       });
       setProjectRepository({ transferOwner } as never);
-      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
-      leave.onFirstCall().rejects(new Error('store down'));
+      (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
 
       await controller.deleteUser(req, res, next);
       expect((next.firstCall.args[0] as Error).message).to.equal('store down');
@@ -3369,7 +3403,7 @@ describe('UserController', () => {
 
       mockUser.isDeleted = false;
       transferOwner.onThirdCall().rejects(new Error('projects down'));
-      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).rejects(new Error('store down'));
+      (UserCredentials.updateOne as sinon.SinonStub).rejects(new Error('store down'));
       await controller.deleteUser(req, res, next);
       expect((next.lastCall.args[0] as Error).message).to.equal('store down');
       expect(transferOwner.calledThrice).to.be.true;
@@ -4270,11 +4304,17 @@ describe('UserController', () => {
       stubActorAsOrgAdmin();
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
       const purge = { heirUserId: 'a1', handedOverProjects: ['p1'] };
+      const asked = Date.now();
+      let read = Infinity;
       const gone = [
         { _id: 'du1', email: 'one@test.com', isDeleted: true, purge },
         { _id: 'du2', email: 'two@test.com', isDeleted: true },
       ];
-      sinon.stub(Users, 'find').resolves(gone as any);
+      sinon.stub(Users, 'find').callsFake((async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        read = Math.min(read, Date.now());
+        return gone;
+      }) as any);
       const record = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
       const end = ProjectFileAccessService.endForRestore as sinon.SinonStub;
@@ -4288,6 +4328,8 @@ describe('UserController', () => {
 
       // The second one fails: the first stays removed too, and the invite can be sent again.
       expect(end.args.map((args) => [args[2], args[3]])).to.deep.equal([['du1', purge], ['du2', undefined]]);
+      // From before the accounts were read: what another invite gave them since stays.
+      for (const [, , , , readAt] of end.args) expect(readAt).to.be.within(asked, read - 1);
       expect(restore.called).to.be.false;
       expect(record.called).to.be.false;
       expect((next.firstCall.args[0] as Error).message).to.equal('connectors service down');

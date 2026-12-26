@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import jwt from 'jsonwebtoken';
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command';
 import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import {
   PROJECT_FILE_ACCESS_NOT_ENDED,
   ProjectFileAccessService,
@@ -11,6 +12,8 @@ import {
 const ORG = 'org-1';
 const U = 'u-1';
 const HEIR = 'admin-1';
+const READ_AT = 1700000000000;
+const TAKEN = [{ id: 'kb-x', role: 'OWNER', listed: true }];
 const config = {
   connectorBackend: 'http://connectors:8088',
   jwtSecret: 'user-secret',
@@ -27,7 +30,7 @@ describe('ProjectFileAccessService', () => {
 
   beforeEach(() => {
     calls = [];
-    answer = { statusCode: 200, data: { closed: 1 } };
+    answer = { statusCode: 200, data: { closed: 1, taken: TAKEN } };
     store = {
       list: sinon.stub().resolves({ rows: [{ _id: 'own', linkedKnowledgeBaseId: 'kb-own' }, { _id: 'bare' }], total: 2 }),
       listWithLinkedKbForMember: sinon.stub().resolves([]),
@@ -45,7 +48,7 @@ describe('ProjectFileAccessService', () => {
     setProjectRepository();
   });
 
-  const failureOf = async (work: Promise<void>): Promise<{ statusCode?: number; message?: string } | undefined> => {
+  const failureOf = async (work: Promise<unknown>): Promise<{ statusCode?: number; message?: string } | undefined> => {
     try {
       await work;
     } catch (error) {
@@ -56,7 +59,7 @@ describe('ProjectFileAccessService', () => {
 
   it("removes on a service token for the person's organisation, and names only the projects they own", async () => {
     store.listWithLinkedKbForMember!.resolves([{ _id: 'other', linkedKnowledgeBaseId: 'kb-other' }]);
-    await ProjectFileAccessService.endForRemoval(config, ORG, U);
+    expect(await ProjectFileAccessService.endForRemoval(config, ORG, U)).to.deep.equal(TAKEN);
 
     expect(calls).to.have.length(1);
     expect(calls[0]!.uri).to.equal('http://connectors:8088/api/v1/entity/internal/project-access/end');
@@ -80,15 +83,89 @@ describe('ProjectFileAccessService', () => {
     await ProjectFileAccessService.endForRestore(config, ORG, U, {
       heirUserId: HEIR,
       handedOverProjects: ['back', 'moved', 'foreign', 'gone'],
+    }, READ_AT);
+
+    expect(JSON.parse(calls[0]!.body)).to.deep.equal({
+      userId: U,
+      keep: ['kb-back', 'kb-own', 'kb-member'],
+      restore: true,
+      givenBefore: READ_AT,
+    });
+  });
+
+  it('a project given back while a restore is read is kept: it is the heir\'s first, then theirs', async () => {
+    let owner = HEIR;
+    const project = (): Record<string, unknown> => ({ _id: 'back', orgId: ORG, userId: owner, linkedKnowledgeBaseId: 'kb-back' });
+    const moving = <T>(answer: () => T) => async (): Promise<T> => {
+      const now = answer();
+      owner = U;
+      return now;
+    };
+    store.getLive!.callsFake(moving(project));
+    store.list!.callsFake(moving(() => ({ rows: owner === U ? [project()] : [], total: 1 })));
+    const purge = { heirUserId: HEIR, handedOverProjects: ['back'] };
+    await ProjectFileAccessService.endForRestore(config, ORG, U, purge, READ_AT);
+    expect(JSON.parse(calls[0]!.body).keep).to.deep.equal(['kb-back']);
+  });
+
+  describe('giveBack', () => {
+    /** Whether the account is removed, each time it is read; the last goes on. */
+    let removed: boolean[];
+
+    beforeEach(() => {
+      removed = [false];
+      setUserRepository({
+        getAny: async () => ({ isDeleted: removed.length > 1 ? removed.shift() : removed[0] }),
+      } as never);
     });
 
-    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-own', 'kb-member', 'kb-back'], restore: true });
+    afterEach(() => setUserRepository());
+
+    const sent = (): unknown[] => calls.map((call) => [call.uri.split('/').pop(), JSON.parse(call.body)]);
+
+    it('gives an account that stays exactly what was taken, on a service token', async () => {
+      await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: TAKEN }]]);
+    });
+
+    it('without an answer, gives what the projects they are a member of give them', async () => {
+      const member = (principalId: string, role: string, principalType = 'user'): unknown => ({ principalId, role, principalType });
+      store.listWithLinkedKbForMember!.resolves([
+        { linkedKnowledgeBaseId: 'kb-e', members: [member('other', 'viewer'), member(U, 'editor')] },
+        { linkedKnowledgeBaseId: 'kb-v', members: [member(U, 'viewer')] },
+        { linkedKnowledgeBaseId: 'kb-t', members: [member(U, 'editor', 'team')] },
+      ]);
+      await ProjectFileAccessService.giveBack(config, ORG, U, undefined);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: [
+        { id: 'kb-e', role: 'WRITER', listed: false },
+        { id: 'kb-v', role: 'READER', listed: false },
+      ] }]]);
+    });
+
+    it('gives a removed account nothing, nor asks when nothing was taken', async () => {
+      await ProjectFileAccessService.giveBack(config, ORG, U, []);
+      removed = [true];
+      await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN);
+      expect(calls).to.deep.equal([]);
+    });
+
+    it('takes it again when another request removed the account meanwhile', async () => {
+      removed = [false, true];
+      await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN);
+      expect((sent() as string[][]).map(([step]) => step)).to.deep.equal(['give-back', 'end']);
+    });
+
+    it('a failure is not thrown: the caller answers the one that came first', async () => {
+      answer = { statusCode: 503, data: {} };
+      await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN);
+      expect(calls).to.have.length(1);
+    });
   });
 
   it('asks for nothing when the projects cannot be read: an owner must not lose theirs', async () => {
     store.list!.rejects(new Error('store down'));
     const removal = await failureOf(ProjectFileAccessService.endForRemoval(config, ORG, U));
-    const restore = await failureOf(ProjectFileAccessService.endForRestore(config, ORG, U, undefined));
+    const restore = await failureOf(ProjectFileAccessService.endForRestore(config, ORG, U, undefined, READ_AT));
 
     for (const failure of [removal, restore]) {
       expect([failure?.statusCode, failure?.message]).to.deep.equal([503, PROJECT_FILE_ACCESS_NOT_ENDED]);
@@ -103,7 +180,7 @@ describe('ProjectFileAccessService', () => {
       const failure = await failureOf(ProjectFileAccessService.endForRemoval(config, ORG, U));
       expect([failure?.statusCode, failure?.message]).to.deep.equal([503, PROJECT_FILE_ACCESS_NOT_ENDED]);
 
-      answer = { statusCode: 200, data: { closed: 0 } };
+      answer = { statusCode: 200, data: { closed: 0, taken: [] } };
       await ProjectFileAccessService.endForRemoval(config, ORG, U);
       expect(calls).to.have.length(2);
     });
@@ -114,7 +191,7 @@ describe('ProjectFileAccessService', () => {
       answer = { statusCode, data: { detail: 'Token lacks the scope' } };
       for (const work of [
         ProjectFileAccessService.endForRemoval(config, ORG, U),
-        ProjectFileAccessService.endForRestore(config, ORG, U, undefined),
+        ProjectFileAccessService.endForRestore(config, ORG, U, undefined, READ_AT),
       ]) {
         const failure = await failureOf(work);
         expect(failure?.statusCode).to.equal(502);
