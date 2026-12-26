@@ -79,7 +79,7 @@ describe('StorageService', () => {
     })
 
     it('should throw for unsupported storage type', async () => {
-      mockKvs.get.resolves(JSON.stringify({ storageType: 'gcs' }))
+      mockKvs.get.resolves(JSON.stringify({ storageType: 'gcp' }))
       const service = new StorageService(mockKvs, mockConfig, mockDefaultConfig)
       try {
         await service.initialize()

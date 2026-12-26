@@ -110,6 +110,14 @@ class FeedHeldBack(RuntimeError):
         self.stopped_at = stopped_at
 
 
+class StaleEpoch(RuntimeError):
+    """The cursor was not moved: capture is not armed at the feed's epoch (a copy started for another move, or the move was retired)."""
+
+    def __init__(self, epoch: int) -> None:
+        super().__init__(f"graph write capture is not armed at epoch {epoch}: the cursor was not moved")
+        self.epoch = epoch
+
+
 class ChangeFeed(Protocol):
     """What the copy reads, in ``(txid, seq)`` order. A change is handed out only once its source write can no longer be running and every
     change before it in that order has been handed out, so a cursor never passes one that commits later. It may come more than once.
@@ -120,7 +128,7 @@ class ChangeFeed(Protocol):
 
     async def read(self, after: Point, limit: int) -> list[Change]: ...
 
-    async def ack(self, point: Point) -> None: ...  # durable and monotonic; deletes nothing
+    async def ack(self, point: Point) -> None: ...  # durable and monotonic; deletes nothing; StaleEpoch unless its epoch is armed
 
     async def acked(self) -> Point: ...  # where a restarted copy goes on from
 
