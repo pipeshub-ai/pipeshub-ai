@@ -111,7 +111,7 @@ const cardAsSent = async (w: ReturnType<typeof chat>, opts: { cites?: boolean; e
   const history = await includableRows(
     { userId: ASKER, orgId: ORG, member: true },
     { ...(w.session.toObject() as object), ...(opts.ownerUnknown && { userId: undefined, initiator: undefined }) } as never,
-    await historyForModel(appConfig, viewerOf(ASKER, ORG), rows as never),
+    await historyForModel(appConfig, viewerOf(ASKER, ORG), rows as never, undefined, { agentKey: undefined, ownerId: ASKER }),
     { appConfig, unfiltered: rows, usableAgents: [SVC] },
   )
   return history.find((r) => String((r as { _id?: unknown })._id) === String(w.card._id)) as Record<string, unknown>

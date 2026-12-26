@@ -1494,13 +1494,14 @@ interface Brought {
 const broughtPlaces = (
   rows: readonly ViewerMessage[],
   userId: string,
+  askedBy?: (message: ViewerMessage) => string,
   out: Brought = { byAny: new Map(), byViewer: new Map() },
 ): Brought => {
   for (const row of rows) {
     const place = seqOf(row) ?? Number.NEGATIVE_INFINITY;
     for (const [ids, places] of [
       [broughtByAsker([row]), out.byAny],
-      [broughtByAsker([row], userId), out.byViewer],
+      [broughtByAsker([row], userId, askedBy), out.byViewer],
     ] as const)
       for (const id of ids)
         places.set(id, Math.min(places.get(id) ?? place, place));
@@ -1515,6 +1516,7 @@ const broughtBefore = async (
   userId: string,
   rowsBefore: RowsBefore,
   deadline: number,
+  askedBy?: (message: ViewerMessage) => string,
 ): Promise<Brought | undefined> => {
   const out: Brought = { byAny: new Map(), byViewer: new Map() };
   let at = before;
@@ -1524,7 +1526,7 @@ const broughtBefore = async (
         deadline,
         rowsBefore(sessionId, at, CHAT_READ_ROWS),
       );
-      broughtPlaces(batch, userId, out);
+      broughtPlaces(batch, userId, askedBy, out);
       if (batch.length < CHAT_READ_ROWS) return out;
       at = Math.min(at, ...batch.map((row) => seqOf(row) ?? at));
     }
@@ -1573,12 +1575,17 @@ export const agentReadsCheck = async (
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: Pick<
     RedactOptions<ViewerMessage>,
-    'timeoutMs' | 'whole' | 'sessionId' | 'rowsBefore' | 'agentReadsCount'
+    | 'timeoutMs'
+    | 'whole'
+    | 'sessionId'
+    | 'rowsBefore'
+    | 'askedBy'
+    | 'agentReadsCount'
   > &
     AgentChatOf & { known: Readable },
 ): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
   const out = new Map<ViewerMessage, HiddenMarker>();
-  const places = broughtPlaces(rows, viewer.userId);
+  const places = broughtPlaces(rows, viewer.userId, opts.askedBy);
   const placeOf = (m: ViewerMessage): number =>
     seqOf(m) ?? Number.MAX_SAFE_INTEGER;
   // What a later question brings says nothing of an answer already given.
@@ -1591,8 +1598,10 @@ export const agentReadsCheck = async (
     }),
   );
   if (reads.size === 0) return out;
+  // Of a model's history `ownerOf` says less than `askedBy` does: a row that names nobody is the chat owner's.
   const isOwn = (m: ViewerMessage): boolean =>
-    !isAnothers(m, viewer.userId, ownerOf(m));
+    !isAnothers(m, viewer.userId, ownerOf(m)) &&
+    (opts.askedBy?.(m) ?? viewer.userId) === viewer.userId;
   /** Whether an id of the viewer's own answer is what they brought themself: theirs alone to open. */
   const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
     isOwn(m) &&
@@ -1748,6 +1757,7 @@ export const agentReadsCheck = async (
         viewer.userId,
         opts.rowsBefore ?? storedRowsBefore(viewer.orgId),
         deadline,
+        opts.askedBy,
       );
       if (theirs === undefined) {
         for (const { m } of closed) unknown.add(m);
@@ -1977,7 +1987,11 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   };
 
   // What the viewer's own answer that shows no source is judged by (`readUnshown`).
-  const fromAsker = broughtByAsker(messages, viewer.userId);
+  const fromAsker = broughtByAsker(
+    messages,
+    viewer.userId,
+    opts.askedBy as ((message: ViewerMessage) => string) | undefined,
+  );
   const unshownOf = (m: M): string[] =>
     isOthers(m)
       ? []
@@ -2252,7 +2266,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
           : all,
       );
       addTo(namedDeps, { ...named, denied: named.denied || all.denied });
-      if ((actorNamedBy(m) ?? viewer.userId) === viewer.userId)
+      if (
+        (opts.askedBy?.(m) ?? actorNamedBy(m) ?? viewer.userId) ===
+        viewer.userId
+      )
         for (const id of [...named.ids, ...named.filters]) brought.add(id);
     }
     turnOf.push(turn);
@@ -2325,7 +2342,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (named && ofAnother(m))
       own.ids.push(...(turnDeps[t]?.filters ?? []).filter(pickedAndDeleted));
     const strict = judgedBy(m, own, (named ? namedDeps : turnDeps)[t]);
-    const read = strict === ANSWER_LOST ? readAgain(m) : undefined;
+    // Also when a source it was not given could not be checked: all that its run did read is checked on its own.
+    const read =
+      strict !== null && strict !== ANSWER_DELETED ? readAgain(m) : undefined;
     const again = againDeps[t];
     return read === undefined || again === undefined
       ? strict
@@ -3470,7 +3489,11 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     agentKey?: string;
   },
 ): Promise<HistoryCut> => {
-  const brought = broughtByAsker(rows, viewer.userId);
+  const brought = broughtByAsker(
+    rows,
+    viewer.userId,
+    opts.askedBy as ((row: ViewerMessage) => string) | undefined,
+  );
   const broughtByAny = broughtByAsker(rows);
   const asAgent = new Set(
     rows.flatMap((row) => [...(readAsAgentBy(row, brought) ?? [])]),
@@ -3658,9 +3681,9 @@ export const askerOf = (
 const namingOwner = <M extends ViewerMessage>(
   rows: M[],
   userId: string,
-  ownerId: string | undefined,
+  ownerId: string,
 ): M[] =>
-  ownerId === undefined || ownerId === userId
+  ownerId === userId
     ? rows
     : rows.map((m) =>
         actorNamedBy(m) === undefined ? { ...m, requestedBy: ownerId } : m,
@@ -3680,18 +3703,18 @@ export const historyForModel = async <M extends ViewerMessage>(
   viewer: Viewer,
   stored: M[],
   known: Readable = newReadable(),
+  /** Every caller says both: left out, they would read as no agent's chat, or as the reader's own. */
   chatOf: {
-    /** The agent whose chat it is (`RedactOptions.agentKey`). */
-    agentKey?: string;
-    /** The chat's owner, whose a row that names nobody is; the viewer, by default. */
-    ownerId?: string;
-  } = {},
+    /** The agent whose chat it is (`RedactOptions.agentKey`), or that there is none. */
+    agentKey: string | undefined;
+    /** The chat's owner, whose a row that names nobody is. */
+    ownerId: string;
+  },
 ): Promise<M[]> => {
   const until = Date.now() + HISTORY_CHECK_TIMEOUT_MS;
   const { ownerId, ...chat } = chatOf;
   const messages = namingOwner(stored, viewer.userId, ownerId);
-  const askedBy = (m: M): string =>
-    askerOf(m, viewer.userId, ownerId ?? viewer.userId);
+  const askedBy = (m: M): string => askerOf(m, viewer.userId, ownerId);
   const seen = await redactMessagesFor(
     appConfig,
     viewer,
@@ -3779,7 +3802,9 @@ export const sourcesGivenBy = async (
     );
     for (const doc of docs) if (doc._id) metas.set(doc._id, doc.metadata);
   }
-  const brought = broughtByAsker(rows, viewer.userId);
+  const brought = broughtByAsker(rows, viewer.userId, (m) =>
+    askerOf(m, viewer.userId, opts.ownerId ?? viewer.userId),
+  );
   const broughtByAny = broughtByAsker(rows);
   const isTold = new Set(answers);
   // The files of every question the model gets, also one whose answer it doesn't.
@@ -4424,15 +4449,16 @@ export const namesAllItRead = (row: object): boolean => {
 /**
  * What the askers of `rows` brought to the chat themselves, with @ or as a file, a file sent while a run worked included
  * (kept only among its answer's parts): it counts whoever a later run read it as. With `userId`, only what that person
- * brought; a row that names nobody counts as theirs.
+ * brought; a row that names nobody counts as theirs, unless `askedBy` says whose it is.
  */
 export const broughtByAsker = (
   rows: readonly ViewerMessage[],
   userId?: string,
+  askedBy: (message: ViewerMessage) => string | undefined = actorNamedBy,
 ): ReadonlySet<string> =>
   new Set(
     rows.flatMap((m) => {
-      if (userId !== undefined && (actorNamedBy(m) ?? userId) !== userId)
+      if (userId !== undefined && (askedBy(m) ?? userId) !== userId)
         return [];
       return [
         ...(m.parts ?? []).flatMap((part) =>

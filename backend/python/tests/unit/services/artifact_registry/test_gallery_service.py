@@ -140,6 +140,22 @@ class TestGalleryList:
         page = await _service(graph).list(_actor(), ArtifactListQuery(page=(total + 99) // 100, limit=100))
         assert (page.total_count, page.items[-1].artifact_id) == (total, rows[-1]["id"])
 
+    async def test_a_file_made_while_the_scan_steps_back_stands_where_it_sorts(self, graph) -> None:
+        rows = [_row(id=f"art-{i}") for i in range(_LIST_BATCH)]
+        later = [_row(id="art-new"), *rows[2:]]
+        reads = 0
+
+        async def batch(*, skip: int, limit: int, **_: object) -> tuple[list[dict], dict[str, int]]:
+            nonlocal reads
+            reads += 1
+            left = rows if reads == 1 else later
+            return left[skip:skip + limit], {"mine": len(left), "shared": 0}
+
+        graph.list_accessible_artifacts = AsyncMock(side_effect=batch)
+        page = await _service(graph).list(_actor(), ArtifactListQuery(page=1, limit=100))
+        assert page.total_count == _LIST_BATCH + 1
+        assert [item.artifact_id for item in page.items][:4] == ["art-0", "art-1", "art-new", "art-2"]
+
     @pytest.mark.asyncio
     async def test_empty(self, graph):
         graph.list_accessible_artifacts = AsyncMock(return_value=([], {"mine": 0, "shared": 0}))

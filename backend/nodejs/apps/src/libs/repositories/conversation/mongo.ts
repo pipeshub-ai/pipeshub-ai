@@ -153,6 +153,8 @@ import type {
   TurnSessionPatch,
   ConversationListQuery,
   ContentCandidates,
+  ContentSearchLimits,
+  SessionPlaces,
   ListScope,
   OwnedForHandover,
 } from './types';
@@ -1336,7 +1338,7 @@ export class MongoConversationRepository implements ConversationRepository {
   findContentCandidates(
     q: Parameters<ConversationRepository['findContentCandidates']>[0],
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates> {
     return lists.findContentCandidates(q, escapedSearch, limits);
   }
@@ -3242,14 +3244,20 @@ export class MongoConversationRepository implements ConversationRepository {
 
   async listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>> {
     const out = new Map<string, MessageRow[]>();
-    if (sessionIds.length === 0) return out;
+    if (sessionIds.length === 0 || q.places?.length === 0) return out;
     let query = ChatSessionMessage.find({
       sessionId: { $in: sessionIds },
       orgId: q.orgId,
       ...NOT_REMOVED,
+      ...(q.places && {
+        $or: q.places.map(({ sessionId, fromSeq, toSeq }) => ({
+          sessionId,
+          seq: { $gte: fromSeq, $lte: toSeq },
+        })),
+      }),
     }).sort({ seq: 1 });
     if (q.withCitations) {
       query = query.populate({

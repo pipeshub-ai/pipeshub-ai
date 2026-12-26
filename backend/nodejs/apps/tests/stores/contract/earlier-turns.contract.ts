@@ -14,11 +14,22 @@ import * as visibility from '../../../src/modules/enterprise_search/services/con
 import { resetActiveRunsForTests, stopAllRuns } from '../../../src/modules/enterprise_search/utils/active-runs';
 import { getConversationRepository, type ConversationRepository, type NewMessage } from '../../../src/libs/repositories/conversation';
 import { historyForModel, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
-import { addMessage, addMessageStream, addMessageStreamToAgentConversation, addMessageToAgentConversation, forkConversation, getConversationById, regenerateAnswers } from '../../../src/modules/enterprise_search/controller/es_controller';
+import {
+  addMessage,
+  addMessageStream,
+  addMessageStreamToAgentConversation,
+  addMessageToAgentConversation,
+  forkAgentConversation,
+  forkConversation,
+  getAgentConversationById,
+  getConversationById,
+  regenerateAgentAnswers,
+  regenerateAnswers,
+} from '../../../src/modules/enterprise_search/controller/es_controller';
 import { accessCheckBreakers } from '../../../src/modules/enterprise_search/utils/access-check-breaker';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
-import { FakeAIBackend, FakeSSEResponse, streamCalled } from '../../modules/enterprise_search/controller/chat-test-harness';
+import { FakeAIBackend, FakeSSEResponse, streamCalled, type RecordedCall } from '../../modules/enterprise_search/controller/chat-test-harness';
 import { behindGuard, realGuards } from '../../modules/enterprise_search/helpers/guarded-chat';
 import { turnDeps } from '../../modules/enterprise_search/helpers/turn-deps';
 import { inOrg } from '../pg-store-harness';
@@ -34,10 +45,29 @@ export interface EarlierTurnsFixture {
 
 const ASKS = ['follow-up', 'regenerate', 'edit'] as const;
 
+interface ToldChat {
+  chatId: string;
+  lastAnswer: string;
+  /** The agent whose chat it is. */
+  agentKey?: string;
+}
+
 export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   const { repo } = fx;
   /** The records nobody here can open themself: only an agent's run read them. */
   const [CITED, READ, OWN] = ['rec-cited', 'rec-read', 'rec-own'];
+  /** The agent whose runs read them, in chats of its own: only there does a run read as an agent. */
+  const AGENT = 'agent-1';
+  const ofAgent = { sessionType: 'agent', agentKey: AGENT, conversationSource: 'agent_chat' };
+  /** The access check: a person can open the `open` records, the agent every one it `reads`. */
+  const access =
+    (open: string[], reads: string[] = [CITED, READ, OWN]) =>
+    ({ body }: RecordedCall) => {
+      const { agentKey } = body as { agentKey?: string };
+      // The service says which agent it answered for.
+      const accessible = agentKey === undefined ? open : agentKey === AGENT ? reads : [];
+      return { status: 200, body: { ...(agentKey && { agentKey }), accessible, accessibleUrls: [], unmatchedUrls: [] } };
+    };
 
   beforeEach(() => registerAppUpstreams(appConfig));
   afterEach(() => {
@@ -46,6 +76,9 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   });
 
   const question = (content: string): NewMessage => ({ messageType: 'user_query', content, createdAt: new Date(), updatedAt: new Date() });
+
+  const kindOf = (chat: ToldChat): 'chat' | 'agent' => (chat.agentKey ? 'agent' : 'chat');
+  const paramsOf = (chat: ToldChat): object => ({ conversationId: chat.chatId, ...(chat.agentKey && { agentKey: chat.agentKey }) });
 
   /** One turn: its answer read `recordId` as the agent, and cites it when `cites`. */
   const turn = async (org: string, content: string, recordId: string, cites: boolean): Promise<NewMessage[]> => {
@@ -88,11 +121,11 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
   };
 
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
-  const handedOver = async (org: string, bob: string, ann: string, theirs?: NewMessage[]): Promise<{ chatId: string; lastAnswer: string }> => {
+  const handedOver = async (org: string, bob: string, ann: string, theirs?: NewMessage[]): Promise<ToldChat> => {
     // The first three name nobody, as the durable harness stores its owner's turns.
     const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurn('redwing', { sourcesRead: { recordIds: [READ], complete: true } }), ...plainTurns(bob)];
     const chat = await repo.openSession(
-      { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
+      { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...ofAgent } as never,
       first!,
     );
     await repo.appendMessages(chat._id, org, rest);
@@ -112,17 +145,17 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       question('the last question'),
       { messageType: 'bot_response', content: 'the last answer', createdAt: new Date(), updatedAt: new Date() },
     ] as NewMessage[]);
-    return { chatId: chat._id, lastAnswer: rows[1]!._id };
+    return { chatId: chat._id, lastAnswer: rows[1]!._id, agentKey: AGENT };
   };
 
   /**
    * A chat of `ann`'s, shared with `bob`, who asked in it too; its last turn is hers. Only the durable harness takes a
    * question of his, and it stores his turns with him as the sender; she asks on after it was turned off.
    */
-  const writtenByTwo = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
+  const writtenByTwo = async (org: string, bob: string, ann: string): Promise<ToldChat> => {
     const [first, ...rest] = await turn(org, 'plover', OWN, true);
     const chat = await repo.openSession(
-      { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] } as never,
+      { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', ...ofAgent, isShared: true, sharedWith: [{ userId: bob, accessLevel: 'write' }] } as never,
       first!,
     );
     const bobs = [
@@ -131,24 +164,24 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       ...plainTurn('knot', { sourcesRead: { recordIds: [READ], complete: true } }),
     ].map((row) => ({ ...row, senderId: bob }) as NewMessage);
     const rows = await repo.appendMessages(chat._id, org, [...rest, ...bobs, ...(await turn(org, 'curlew', OWN, false)), ...plainTurn('the last')]);
-    return { chatId: chat._id, lastAnswer: rows.at(-1)!._id };
+    return { chatId: chat._id, lastAnswer: rows.at(-1)!._id, agentKey: AGENT };
   };
 
   /** `user`'s private copy of the whole chat, made while they can open every record. */
-  const copied = async (org: string, user: string, chat: { chatId: string; lastAnswer: string }): Promise<{ chatId: string; lastAnswer: string }> => {
+  const copied = async (org: string, user: string, chat: ToldChat): Promise<ToldChat> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
-    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: [CITED, READ, OWN], accessibleUrls: [], unmatchedUrls: [] } }));
+    ai.replyWith(/\/chat\/records\/access/, access([CITED, READ, OWN]));
     const out: { body?: { id?: unknown }; error?: unknown } = {};
     const res = { status: () => res, json: (body: { id?: unknown }) => ((out.body = body), res), end: () => res };
     await inOrg(
       org,
       () =>
-        behindGuard(realGuards(), 'fork', forkConversation(appConfig) as never)(
+        behindGuard(realGuards(), 'fork', (chat.agentKey ? forkAgentConversation : forkConversation)(appConfig) as never, kindOf(chat))(
           {
             headers: { authorization: 'Bearer token' },
-            params: { conversationId: chat.chatId, messageId: chat.lastAnswer },
+            params: { ...paramsOf(chat), messageId: chat.lastAnswer },
             body: {},
             query: {},
             user: { userId: user, orgId: org, email: 'ann@example.com' },
@@ -163,28 +196,29 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     expect(out.error, 'the copy').to.equal(undefined);
     const chatId = String(out.body!.id);
     const rows = await inOrg(org, () => repo.listMessages(chatId, { orgId: org }), user);
-    return { chatId, lastAnswer: rows.at(-1)!.dto._id };
+    return { ...chat, chatId, lastAnswer: rows.at(-1)!.dto._id };
   };
 
   /** What the AI service is told came before the question `user` asks. */
-  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: { chatId: string; lastAnswer: string }, open: string[] = []): Promise<Array<{ role: string; content: string }>> => {
+  const told = async (how: (typeof ASKS)[number], org: string, user: string, chat: ToldChat, open: string[] = [], reads?: string[]): Promise<Array<{ role: string; content: string }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
-    // Of the records, only the `open` ones can be opened, by anybody.
-    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
+    // Of the records, a person can open only the `open` ones.
+    ai.replyWith(/\/chat\/records\/access/, access(open, reads));
     ai.refuseStream(503, {});
     const deps = turnDeps({ appConfig });
-    const handler = how === 'follow-up' ? addMessageStream(appConfig, deps) : regenerateAnswers(appConfig, deps);
+    const [followUp, regenerate] = chat.agentKey ? [addMessageStreamToAgentConversation, regenerateAgentAnswers] : [addMessageStream, regenerateAnswers];
+    const handler = how === 'follow-up' ? followUp(appConfig, deps) : regenerate(appConfig, deps);
     const res = new FakeSSEResponse();
     let refused: unknown;
     await inOrg(
       org,
       () =>
-        behindGuard(realGuards(), how === 'follow-up' ? 'send' : 'regenerate', handler as never)(
+        behindGuard(realGuards(), how === 'follow-up' ? 'send' : 'regenerate', handler as never, kindOf(chat))(
           {
             headers: { authorization: 'Bearer token' },
-            params: { conversationId: chat.chatId, ...(how !== 'follow-up' && { messageId: chat.lastAnswer }) },
+            params: { ...paramsOf(chat), ...(how !== 'follow-up' && { messageId: chat.lastAnswer }) },
             body: how === 'regenerate' ? {} : { query: 'the next question' },
             query: {},
             user: { userId: user, orgId: org, email: 'ann@example.com' },
@@ -205,20 +239,20 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     all.map((t) => t.content).filter((content) => content.includes(`${turnName} answered`));
 
   /** The answers `user` reads on the chat's page; of the records they can open only the `open` ones. */
-  const shownTo = async (org: string, user: string, chatId: string, open: string[] = []): Promise<Array<{ content: string }>> => {
+  const shownTo = async (org: string, user: string, chat: ToldChat, open: string[] = []): Promise<Array<{ content: string }>> => {
     accessCheckBreakers.reset();
     const ai = new FakeAIBackend();
     ai.install();
-    ai.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
+    ai.replyWith(/\/chat\/records\/access/, access(open));
     const out: { body?: { conversation?: { messages?: Array<{ messageType: string; content: string }> } }; error?: unknown } = {};
     const res = { status: () => res, json: (body: object) => ((out.body = body), res), end: () => res, setHeader: () => res };
     await inOrg(
       org,
       () =>
-        behindGuard(realGuards(), 'read', getConversationById(appConfig) as never, 'chat')(
+        behindGuard(realGuards(), 'read', (chat.agentKey ? getAgentConversationById : getConversationById)(appConfig) as never, kindOf(chat))(
           {
             headers: { authorization: 'Bearer token' },
-            params: { conversationId: chatId },
+            params: paramsOf(chat),
             body: {},
             query: { page: '1', limit: '100' },
             user: { userId: user, orgId: org, email: 'ann@example.com' },
@@ -239,7 +273,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const chat = await inOrg(org, () => handedOver(org, bob, ann), ann);
     const names = ['heron', 'osprey', 'redwing', 'lark', 'martin', 'oriole', 'plover', 'curlew', 'wigeon', 'gadwall', 'pintail', 'smew', 'swift', 'dunlin'];
     const among = (rows: Array<{ content: string }>) => names.filter((name) => answersOf(rows, name).length > 0);
-    const page = among(await shownTo(org, ann, chat.chatId));
+    const page = among(await shownTo(org, ann, chat));
     const model = among(await told('follow-up', org, ann, chat));
     expect(model).to.deep.equal(['plover', 'curlew']);
     expect(page).to.deep.equal(['plover', 'curlew', 'pintail', 'smew', 'swift', 'dunlin']);
@@ -281,7 +315,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       },
       ann,
     );
-    const page = await shownTo(org, ann, (await made()).chatId, [READ]);
+    const page = await shownTo(org, ann, await made(), [READ]);
     expect(answersOf(page, 'avocet')).to.have.length(1);
     for (const how of ASKS) {
       const all = await told(how, org, ann, await made(), [READ]);
@@ -314,7 +348,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       );
       const names = ['siskin', 'brambling', 'dotterel'];
       const among = (rows: Array<{ content: string }>) => names.filter((name) => answersOf(rows, name).length > 0);
-      expect(among(await shownTo(org, ann, (await made()).chatId, [READ])), 'the page').to.deep.equal(['siskin', 'brambling']);
+      expect(among(await shownTo(org, ann, await made(), [READ])), 'the page').to.deep.equal(['siskin', 'brambling']);
       for (const how of ASKS) {
         const all = await told(how, org, ann, await made(), [READ]);
         sinon.restore();
@@ -342,7 +376,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       },
       ann,
     );
-    expect(answersOf(await shownTo(org, ann, chat.chatId), 'avocet')).to.have.length(1);
+    expect(answersOf(await shownTo(org, ann, chat), 'avocet')).to.have.length(1);
     const all = await told('follow-up', org, ann, chat);
     expect(answersOf(all, 'avocet')).to.deep.equal([]);
     expect(answersOf(all, 'plover')).to.have.length(1);
@@ -438,13 +472,13 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     /** What `bob` reads on the page and what a model is told for him, of the records only the `open` ones being his. */
     const readBy = async (chat: Chat, open: string[]) => {
       (globalThis.fetch as unknown as { restore?: () => void }).restore?.();
-      const page = (await shownTo(chat.org, chat.bob, chat.chatId, open)).map((row) => row.content);
+      const page = (await shownTo(chat.org, chat.bob, chat, open)).map((row) => row.content);
       accessCheckBreakers.reset();
       const access = new FakeAIBackend();
       access.install();
       access.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
       const stored = await chat.rows();
-      const told = await inOrg(chat.org, () => historyForModel(appConfig, viewerOf(chat.bob, chat.org), stored as never, undefined, { ownerId: chat.ann }), chat.bob);
+      const told = await inOrg(chat.org, () => historyForModel(appConfig, viewerOf(chat.bob, chat.org), stored as never, undefined, { agentKey: undefined, ownerId: chat.ann }), chat.bob);
       sinon.restore();
       return { page, model: told.map((row) => (row as unknown as { content: string }).content) };
     };
@@ -870,6 +904,12 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         const all = await ask();
         const words = all.map((t) => t.content);
         expect(words).to.include.members(['plover asked', 'plover answered', 'curlew asked', 'curlew answered']);
+      });
+
+      it("leaves out the owner's own answers once the agent can no longer open what it read for them", async () => {
+        const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
+        const all = await told(how, org, ann, await inOrg(org, () => handedOver(org, bob, ann), ann), [], []);
+        expect(['plover', 'curlew'].flatMap((name) => answersOf(all, name))).to.deep.equal([]);
       });
     });
 }
