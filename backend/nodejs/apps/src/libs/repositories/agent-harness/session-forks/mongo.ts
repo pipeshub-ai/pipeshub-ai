@@ -149,6 +149,7 @@ export function sourceMessage(message: Json): ForkSourceMessage {
     citations,
     fields: fields,
     label: parseTurnLabel(message['label']),
+    ...(message['copied'] === true ? { copied: true } : {}),
   };
 }
 

@@ -333,7 +333,7 @@ class TestCreateFactory:
     `create()` builds its client through `IRedisConnectionProvider`, never
     `aioredis.from_url()` directly (R12), so it is exercised at the provider
     seam (`get_redis_provider`) instead of patching an `aioredis` module
-    attribute that no longer exists on this module (R18).
+    attribute that no longer exists on this module.
     """
 
     @staticmethod

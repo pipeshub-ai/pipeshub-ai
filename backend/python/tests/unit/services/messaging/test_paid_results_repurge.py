@@ -68,7 +68,7 @@ async def _signed(handler: Any, event_type: str, payload: dict, org: str = ORG) 
         return await _events(handler, event_type, payload)
 
 
-# -- the fence: the handler's delete refuses later writes (QA-S7a-16) ---------------------------------------------
+# -- the fence: the handler's delete refuses later writes ---------------------------------------------
 
 async def test_a_deleted_record_takes_no_later_write_through_the_handler(world: Any) -> None:  # noqa: ANN401
     store, _locks, cache = world
@@ -87,7 +87,7 @@ async def test_a_deleted_record_takes_no_later_write_through_the_handler(world: 
     assert store.paths(ORG, REC) == []
 
 
-# -- the durable delayed re-purge (D-155) ----------------------------------------------------------------------
+# -- the durable delayed re-purge ----------------------------------------------------------------------
 
 async def test_the_delete_handler_publishes_a_delayed_repurge_after_purging(world: Any) -> None:  # noqa: ANN401
     store, _locks, _cache = world
@@ -193,7 +193,7 @@ async def test_no_producer_means_the_delete_is_not_acknowledged(world: Any) -> N
         await schedule_repurge(None, ORG, REC)
 
 
-# -- the marker that reached this process only (QA-S7a-17) ----------------------------------------------------------
+# -- the marker that reached this process only ----------------------------------------------------------
 
 async def test_a_delete_whose_marker_reached_only_this_process_is_not_called_fenced_and_is_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
@@ -222,7 +222,7 @@ async def test_a_delete_with_a_shared_backend_is_fenced() -> None:
     assert await PaidResultCache(MemoryResultStore(), Shared()).delete_record(ORG, REC) is True
 
 
-# -- the lock keys carry the messaging client's namespace (QA-S7a-20, m17) ------------------------------------------
+# -- the lock keys carry the messaging client's namespace ------------------------------------------
 
 async def test_the_redis_locks_are_keyed_under_the_messaging_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.redis import connection_provider_factory as factory
@@ -242,7 +242,7 @@ async def test_the_redis_locks_are_keyed_under_the_messaging_namespace(monkeypat
     assert locks.key_of("pc:lock:x") == "tenant-ns:pc:lock:x"
 
 
-# -- the final manifest records when the run completed (QA-S7a-20, m06) ----------------------------------------------
+# -- the final manifest records when the run completed ----------------------------------------------
 
 async def test_the_final_manifest_records_the_completion_time_not_the_start_time() -> None:
     now = [1_000.0]
@@ -258,7 +258,7 @@ async def test_the_final_manifest_records_the_completion_time_not_the_start_time
     assert body["completedMs"] == 1_090_000
 
 
-# -- concurrent flushes never leave a stale open manifest (QA-S7a-18) ------------------------------------------------
+# -- concurrent flushes never leave a stale open manifest ------------------------------------------------
 
 @pytest.mark.parametrize("seed", range(20))
 async def test_concurrent_flushes_never_leave_a_stale_open_manifest(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -311,7 +311,7 @@ async def test_a_flush_that_races_the_final_manifest_does_not_bring_the_open_one
     assert (ORG, REC, "manifests/rev/parse.open.json") not in store.files
 
 
-# -- the org purge schedules one delayed re-purge for the org (D-156) -----------------------------------------------
+# -- the org purge schedules one delayed re-purge for the org -----------------------------------------------
 
 def _org_handler(producer: Any) -> Any:  # noqa: ANN401 - an EntityEventService over mocks
     from app.services.messaging.kafka.handlers.entity import EntityEventService

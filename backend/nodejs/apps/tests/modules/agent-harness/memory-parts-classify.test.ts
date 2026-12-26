@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3 (QA-P3-1): what `PartChangeConsumer` does with each failure a store, the driver, a race or the
+ * MEM-V2 V1.1 PR 3: what `PartChangeConsumer` does with each failure a store, the driver, a race or the
  * registry's own code can raise. Retry by default: every one of them is tried again here and then fails its delivery,
  * so the broker brings it again. Only a `PartPoisonError` (content the registry's code cannot process) is parked after
  * one attempt. The error objects are the real ones the stores map to (QA's probe `qa-p3-classify.test.ts`).
@@ -90,7 +90,7 @@ const run = async (error: unknown) => {
   return { outcome, attempts, parked, waits };
 };
 
-describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-P3-8)', () => {
+describe('memory parts: retry by default, never crash the consumer', () => {
   for (const [name, make] of Object.entries(RETRIED)) {
     it(`${name}: retried with backoff up to the cap, then parked as retry_exhausted; the delivery never fails`, async () => {
       const error = make() as Error;
@@ -289,7 +289,7 @@ describe('memory parts: retry by default, never crash the consumer (QA-P3-1, QA-
     expect([failed, disconnected]).to.deep.equal([true, 1]);
   });
 
-  it('QA-P3-8: a batch that fails is split, so 30 healthy conversations register beside one that always fails', async () => {
+  it('a batch that fails is split, so 30 healthy conversations register beside one that always fails', async () => {
     const registered = new Set<string>();
     const parked: string[] = [];
     const consumer = new PartChangeConsumer(
