@@ -606,24 +606,13 @@ def _other_filter_keys(entry: dict[str, Any]) -> dict[str, object]:
     return {k: v for k, v in stored.items() if v and k not in (*_NARROWING_KEYS, "nodes")} if isinstance(stored, dict) else {}
 
 
-async def limits_widened_unseen(
-    graph_provider: IGraphDBProvider,
-    incoming: dict[str, dict[str, Any]],
-    stored_knowledge: Sequence[object],
-    user_id: str,
-    user_key: str,
-    org_id: str,
-    *,
-    is_admin: bool,
-) -> list[str]:
-    """The sources of a service agent that a save would let it search beyond their stored limit, and that the caller cannot
-    open or that are gone; the two are never told apart. Such an agent searches with an access that is not the caller's.
-    A new limit is inside the stored one only when it lists some of the same ids, in the same list: another id is
-    outside even if it lies under a stored folder, no limit is the widest, and a filter this version does not know must not
-    change. Under a source stored without a limit, a new limit must name nodes of that source that the caller can open.
-    A source the agent does not have now is not counted; ``sources_not_open_to`` answers for those.
-    A failed read raises."""
-    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+def _limit_changes(
+    incoming: dict[str, dict[str, Any]], stored: Sequence[dict[str, Any]],
+) -> tuple[set[str], dict[str, tuple[tuple[str, ...], ...]]]:
+    """Of the sources the agent has and a save keeps: those it would search beyond their stored limit, and the limit of
+    those that had none. A new limit is inside the stored one only when it lists some of the same ids, in the same list:
+    another id is outside even if it lies under a stored folder, no limit is the widest, and a filter this version does
+    not know must not change."""
     before, after = source_reach(stored), source_reach(incoming.values())
     others = {str(k["connectorId"]).strip(): _other_filter_keys(k) for k in stored}
     wider: set[str] = set()
@@ -639,7 +628,56 @@ async def limits_widened_unseen(
                 first_limit[cid] = limit
         elif limit is None or any(not set(new) <= set(old) for new, old in zip(limit, had, strict=True)):
             wider.add(cid)
-    changed = [cid for cid in after if cid in wider or cid in first_limit]
+    return wider, first_limit
+
+
+async def team_reach_grows(
+    graph_provider: IGraphDBProvider,
+    incoming: dict[str, dict[str, Any]],
+    stored_knowledge: Sequence[object],
+    user_key: str,
+    org_id: str,
+) -> bool:
+    """Whether a save lets a service agent search more of a team connector without an access limit than its editor may
+    decide: a limit widened or lifted, or such a connector added that the editor has no access to. Everybody may be given
+    such a connector, but each person finds only their own items in it, and the agent finds its account's. Access to the
+    connector is not access to every item, so it does not carry a wider limit. A failed read raises."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    wider, _ = _limit_changes(incoming, stored)
+    on_agent = {str(k["connectorId"]).strip() for k in stored}
+    added = {cid for cid in incoming if cid not in on_agent}
+    if not wider and not added:
+        return False
+    team = {
+        str(a.get("_key") or a.get("id"))
+        for a in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=sorted(wider | added))
+        if a.get("scope") == ConnectorScope.TEAM.value and a.get("accessLimit") is None and not _is_collection(a)
+    }
+    if wider & team:
+        return True
+    asked = sorted(added & team)
+    return bool(asked) and not set(asked) <= (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids
+
+
+async def limits_widened_unseen(
+    graph_provider: IGraphDBProvider,
+    incoming: dict[str, dict[str, Any]],
+    stored_knowledge: Sequence[object],
+    user_id: str,
+    user_key: str,
+    org_id: str,
+    *,
+    is_admin: bool,
+) -> list[str]:
+    """The sources of a service agent that a save would let it search beyond their stored limit, and that the caller cannot
+    open or that are gone; the two are never told apart. Such an agent searches with an access that is not the caller's.
+    ``_limit_changes`` says what is wider. Under a source stored without a limit, a new limit must name nodes of that
+    source that the caller can open. A source the agent does not have now is not counted; ``sources_not_open_to`` answers
+    for those, and ``team_reach_grows`` for the team connectors everybody may be given.
+    A failed read raises."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    wider, first_limit = _limit_changes(incoming, stored)
+    changed = [cid for cid in incoming if cid in wider or cid in first_limit]
     if not changed:
         return []
     closed, _ = await sources_not_open_to(
@@ -823,4 +861,5 @@ __all__ = [
     "read_source_limit",
     "resolve_agent_filters",
     "service_account_knowledge",
+    "team_reach_grows",
 ]

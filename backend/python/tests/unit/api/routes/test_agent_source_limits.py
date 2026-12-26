@@ -549,3 +549,145 @@ def test_a_save_waits_for_another_one_under_way(
     assert len(graph.committed) == (1 if status == 200 else 0)
     assert set(graph.explicit_requests) == {True}
     assert _knowledge(graph, agent) == {"kb-bob": STORED}
+
+
+MORE_OF_A_TEAM_CONNECTOR = (
+    403, "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
+         "You can add one that you have access to yourself.")
+
+
+def _edited_by_bob(graph: InMemoryGraph, kind: str, filters: dict[str, Any] | None) -> str:
+    """An agent of alice's with the team connector (None: without it), which bob may edit."""
+    agent = _agent(graph, kind, "drive-team", filters or {})
+    if filters is None:
+        graph.edges["agentHasKnowledge"] = []
+    graph.add_edge(PERMISSION, {"_from": f"{USERS_COLL}/{user_key('bob')}", "_to": f"{AGENTS}/{agent}", "type": "USER", "role": "WRITER"})
+    return agent
+
+
+def _put(client: TestClient, user: str, agent: str, *filters: dict[str, Any]) -> tuple[int, str]:
+    body = {"knowledge": [{"connectorId": "drive-team", "filters": f} for f in filters]}
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user(user), json=body)
+    return response.status_code, str(response.json().get("detail"))
+
+
+@pytest.fixture
+def a_member_saves() -> Iterator[None]:
+    role = CallerRole(CallerRoleStatus.VALID, "member")
+    with patch("app.api.routes.agent.fetch_caller_role", AsyncMock(return_value=role)):
+        yield
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize("has_access", [False, True])
+@pytest.mark.parametrize("sent", [
+    [{}], [{"records": ["f1", "f2", "open-item"], "recordGroups": ["g1"]}], [{**STORED, "paths": ["/all"]}],
+], ids=["no limit", "one more that the editor can open", "unknown filter"])
+def test_an_editor_does_not_widen_a_team_connector_of_a_bound_service_agent(
+    client: TestClient, graph: InMemoryGraph, has_access: bool, sent: list[dict[str, Any]],
+) -> None:
+    """Everybody may be given the connector, but what is in it is open to each person only in part."""
+    graph.let_open("bob", "open-item", *(["drive-team"] if has_access else []))
+    agent = _edited_by_bob(graph, "sa-bound", STORED)
+
+    assert _put(client, "bob", agent, *sent) == MORE_OF_A_TEAM_CONNECTOR
+    assert _knowledge(graph, agent) == {"drive-team": STORED}
+    assert not graph.calls_to("update_agent")
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize(("sent", "kept"), [([STORED], {"drive-team": STORED}), ([{"records": ["f2"]}], {"drive-team": {"records": ["f2"]}}), ([], {})],
+                         ids=["as it is", "narrower", "removed"])
+def test_an_editor_keeps_narrows_or_removes_a_team_connector(
+    client: TestClient, graph: InMemoryGraph, sent: list[dict[str, Any]], kept: dict[str, Any],
+) -> None:
+    agent = _edited_by_bob(graph, "sa-bound", STORED)
+    assert _put(client, "bob", agent, *sent)[0] == 200
+    assert _knowledge(graph, agent) == kept
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize("removed_first", [False, True])
+def test_an_editor_adds_a_team_connector_only_with_access_to_it(client: TestClient, graph: InMemoryGraph, removed_first: bool) -> None:
+    agent = _edited_by_bob(graph, "sa-bound", STORED if removed_first else None)
+    if removed_first:
+        assert _put(client, "bob", agent)[0] == 200
+
+    assert _put(client, "bob", agent, {}) == MORE_OF_A_TEAM_CONNECTOR
+    assert _knowledge(graph, agent) == {}
+
+    graph.let_open("bob", "drive-team")
+    assert _put(client, "bob", agent, {})[0] == 200
+    assert _knowledge(graph, agent) == {"drive-team": {}}
+
+
+@pytest.mark.usefixtures("a_member_saves")
+def test_the_owner_of_a_bound_service_agent_widens_a_team_connector(client: TestClient, graph: InMemoryGraph) -> None:
+    assert _put(client, "alice", _edited_by_bob(graph, "sa-bound", STORED), {})[0] == 200
+
+
+@pytest.mark.usefixtures("an_admin_saves")
+@pytest.mark.parametrize("stored", [STORED, None], ids=["widened", "added"])
+def test_an_administrator_decides_over_a_team_connector(client: TestClient, graph: InMemoryGraph, stored: dict[str, Any] | None) -> None:
+    assert _put(client, "bob", _edited_by_bob(graph, "sa-bound", stored), {})[0] == 200
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize("stored", [STORED, None], ids=["widened", "added"])
+def test_an_ordinary_agent_takes_any_limit_of_a_team_connector(client: TestClient, graph: InMemoryGraph, stored: dict[str, Any] | None) -> None:
+    assert _put(client, "bob", _edited_by_bob(graph, "plain", stored), {})[0] == 200
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize("method", ["get_org_apps", "check_access"])
+def test_a_team_connector_that_cannot_be_checked_is_not_added(client: TestClient, graph: InMemoryGraph, method: str) -> None:
+    agent = _edited_by_bob(graph, "sa-bound", None)
+    graph.fail(method)
+    status, detail = _put(client, "bob", agent, {})
+    assert status == 503
+    assert "couldn't be checked" in detail
+    assert _knowledge(graph, agent) == {}
+
+
+@pytest.mark.usefixtures("a_member_saves")
+def test_a_rollback_does_not_widen_a_team_connector_for_an_editor(client: TestClient, graph: InMemoryGraph) -> None:
+    agent = _edited_by_bob(graph, "sa-bound", {})
+    assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "one"}).status_code == 200
+    _store_limit(graph, agent, "drive-team", {"records": ["f1"]})
+    with patch("app.api.routes.agent._enrich_agent_models", new_callable=AsyncMock):
+        response = client.post(f"/api/v1/agent/{agent}/versions/1/rollback", headers=as_user("bob"), json={})
+    assert (response.status_code, response.json()["detail"]) == MORE_OF_A_TEAM_CONNECTOR
+    assert _knowledge(graph, agent) == {"drive-team": {"records": ["f1"]}}
+
+
+@pytest.mark.usefixtures("an_admin_saves")
+def test_a_conversion_is_checked_against_the_tools_the_agent_has_now(client: TestClient, graph: InMemoryGraph) -> None:
+    agent = _agent(graph, "plain", "drive-team", {})
+    _meanwhile(graph, lambda: _with_tools(graph, agent))
+    body = {"isServiceAccount": True, "serviceAccountUserId": "u-svc"}
+
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=body)
+
+    assert (response.status_code, response.json()["detail"]) == CHANGED
+    assert not graph.nodes[AGENTS][agent].get("isServiceAccount")
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize("tools", [{"toolsets": []}, {"mcpServers": []}, {"apiToolsetTools": []}], ids=lambda t: next(iter(t)))
+@pytest.mark.parametrize("change", ["converted", "tools", "nothing"])
+def test_tools_of_an_ordinary_agent_are_saved_only_on_the_agent_that_was_read(
+    client: TestClient, graph: InMemoryGraph, tools: dict[str, Any], change: str,
+) -> None:
+    agent = _agent(graph, "plain", "drive-team", {})
+    _with_tools(graph, agent)
+    before = _tools(graph, agent)
+    changes = {"converted": {"isServiceAccount": True}, "tools": {"apiToolsetTools": ["crm:update"]}, "nothing": {}}
+    _meanwhile(graph, lambda: graph.nodes[AGENTS][agent].update(changes[change]))
+
+    response = client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json=tools)
+
+    if change == "nothing":
+        assert response.status_code == 200
+        return
+    assert (response.status_code, response.json()["detail"]) == CHANGED
+    assert _tools(graph, agent) == {**before, **({"apiToolsetTools": ["crm:update"]} if change == "tools" else {})}

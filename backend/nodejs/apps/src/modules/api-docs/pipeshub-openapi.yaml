@@ -66808,6 +66808,11 @@ paths:
         not a change, while adding or removing a source or changing its
         limits, including narrowing one, is.
 
+        On a service-account agent bound to a service account, an editor who
+        is neither its owner nor an administrator may keep, narrow or remove a
+        team connector without an access limit, but not widen or lift its
+        limit, and may add one only with access to that connector.
+
         **Success response**
 
         Returns a lightweight success envelope only. Use
@@ -66855,7 +66860,9 @@ paths:
             editor who is neither the owner nor an administrator converts a
             regular agent by setting `isServiceAccount: true` or changes the
             `knowledge` of a service-account agent with no
-            `serviceAccountUserId`, and when someone other than an
+            `serviceAccountUserId`, when such an editor lets a bound
+            service-account agent search more of a team connector (see
+            Permissions), and when someone other than an
             administrator changes `serviceAccountUserId`.
           content:
             application/json:
@@ -66894,7 +66901,7 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: |
-            Another save changed the agent's knowledge or its service account, or turned it into a
+            Another save changed the agent's knowledge, tools or service account, or turned it into a
             service-account agent, while this one was under way. Nothing of this save
             is stored. Read the agent again, then save again.
           content:
@@ -67191,7 +67198,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }
         '401': { description: Not authenticated }
-        '403': { description: "The caller cannot edit the agent, or the token lacks agent:write" }
+        '403': { description: "The caller cannot edit the agent, the token lacks agent:write, or the version lets a bound service-account agent search more of a team connector than an editor who is neither its owner nor an administrator may decide" }
         '404': { description: "No such agent or version, or the caller cannot read the agent" }
         '409': { description: Another version was published or another save changed the agent at the same moment; read it again and try again }
         '500': { description: The draft could not be written; the live version is unchanged. Try again }

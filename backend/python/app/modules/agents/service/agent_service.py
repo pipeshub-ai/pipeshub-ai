@@ -25,7 +25,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     ensure_written,
 )
 from app.modules.agents.caller_policy import get_agent_caller_policy
-from app.modules.agents.knowledge_scope import source_reach
+from app.modules.agents.knowledge_scope import source_reach, team_reach_grows
 from app.modules.agents.service.access_validator import AccessValidator
 from app.modules.agents.service.builders import (
     SPLIT_PATH_EXPECTED_PARTS,
@@ -71,6 +71,7 @@ from app.modules.agents.service.builders import (
 )
 from app.modules.agents.service.errors import (
     AgentChangedError,
+    AgentError,
     AgentNotFoundError,
     InvalidRequestError,
     PermissionDeniedError,
@@ -205,6 +206,18 @@ class AgentService:
     def _add_log(self, **fields: object) -> None:
         if self._add_log_fields is not None:
             self._add_log_fields(**fields)
+
+    async def _team_reach_grows(
+        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], user_key: str, org_key: str,
+    ) -> bool:
+        try:
+            return await team_reach_grows(self._graph, incoming, stored_knowledge, user_key, org_key)
+        except Exception as e:
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise AgentError(
+                "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+                status_code=503,
+            ) from e
 
     async def _admin_check(self, **kwargs: str) -> None:
         """`kwargs` (`detail`) go to the check, to say what was refused."""
@@ -794,6 +807,24 @@ class AgentService:
                 ),
             )
 
+        # A bound one searches with its account's access. An editor who is neither does not give it more of a team
+        # connector: the connector is there for everybody, what is in it is not.
+        if (
+            "knowledge" in body
+            and agent.get("isServiceAccount")
+            and agent.get("serviceAccountUserId")
+            and perm.get("user_role") != "OWNER"
+            and await self._team_reach_grows(
+                _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], user_key, org_key,
+            )
+        ):
+            await self._admin_check(
+                detail=(
+                    "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
+                    "You can add one that you have access to yourself."
+                ),
+            )
+
         # Everyone who uses a service agent runs its tools with its stored credentials, so where only an admin sets
         # those (`agent_credentials_admin_only`), only an admin changes which tools it has. An admin's change also
         # confirms the agent's tools (`agent_tool_confirmation`).
@@ -922,8 +953,9 @@ class AgentService:
         # The checks above hold for the agent as it was read, so it is read again here, where
         # no other save can change it before this one commits.
         current = agent
-        service_tools = final_service_account and any(f in body for f in ("toolsets", "mcpServers", "apiToolsetTools"))
-        if "knowledge" in body or converting or rebinding or service_tools:
+        # An agent's tools are held too, also an ordinary one's: its conversion was checked against the tools it had.
+        names_tools = any(f in body for f in ("toolsets", "mcpServers", "apiToolsetTools"))
+        if "knowledge" in body or converting or rebinding or names_tools:
             held.transaction = await self._lock_agent(agent_id)
             current = await graph_provider.get_agent(
                 agent_id, org_key, transaction=held.transaction, raise_on_error=True,
@@ -933,6 +965,7 @@ class AgentService:
                 or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
                 or _account(current) != _account(agent)
                 or (final_service_account and _knowledge_keys(current) != _knowledge_keys(agent))
+                or ((converting or names_tools) and _stored_tools(current) != _stored_tools(agent))
             ):
                 raise AgentChangedError
 
@@ -1391,6 +1424,12 @@ def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict
         "toolsets": frozenset(picked_toolsets), "mcpServers": frozenset(picked_servers),
         "apiToolsetTools": frozenset(actions),
     }
+
+
+def _stored_tools(agent: Mapping[str, Any]) -> tuple[object, ...]:
+    """The tools a read of the agent found, and whether its MCP servers could be read."""
+    found = _tool_list(agent.get("toolsets"), agent.get("mcpServers"), agent.get("apiToolsetTools"))
+    return found, bool(agent.get("mcpServersUnavailable"))
 
 
 def _changes_tool_list(body: Mapping[str, Any], agent: Mapping[str, Any]) -> bool:
