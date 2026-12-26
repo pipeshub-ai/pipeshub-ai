@@ -413,7 +413,9 @@ async def _authorization_url(
     ``started_at`` is when the request arrived, before anything was checked: a removal any time after is
     newer, so it undoes whatever this sign-in saves (save_connection), in any process.
 
-    ``browser_key`` binds a connect link's sign-in to the browser that started it (``_browser_mark``)."""
+    ``browser_key`` binds a connect link's sign-in to the browser that started it (``_browser_mark``). Its URL carries a
+    state of its own, not the provider's: a server from before the check compares with the provider's, so during an
+    upgrade it refuses the sign-in instead of finishing it unchecked."""
     config_service = _config_service(request)
     try:
         oauth_config = await user_oauth_config(
@@ -431,14 +433,15 @@ async def _authorization_url(
     parts = urlparse(url)
     query = parse_qs(parts.query)
     started = query["state"][0]
+    link_state = secrets.token_urlsafe(32) if browser_key else ""
     await config_service.update_config(
         sign_in_path(connector_id, user_id),
         # Only on the sign-in of this state: a newer one of the same person may have taken its place meanwhile.
-        lambda stored: {**stored, "startedAt": started_at, "browser": _browser_mark(browser_key)}
+        lambda stored: {**stored, "startedAt": started_at, "browser": _browser_mark(browser_key), "linkState": link_state}
         if isinstance(stored, dict) and (stored.get("oauth") or {}).get("state") == started else NO_CHANGE,
         keep_in_cache=False,
     )
-    query["state"] = [_encode_sign_in_state(started, connector_id, user_id if link_user else None)]
+    query["state"] = [_encode_sign_in_state(link_state or started, connector_id, user_id if link_user else None)]
     return urlunparse(parts._replace(query=urlencode(query, doseq=True)))
 
 
@@ -525,7 +528,9 @@ async def _complete_user_sign_in(
     async with refresh_lock(connector_id, str(user.get("userId"))):
         stored = await config_service.get_config(session, use_cache=False, keep_in_cache=False, raise_on_error=True)
         stored_state = str(((stored or {}).get("oauth") or {}).get("state") or "") if isinstance(stored, dict) else ""
-        if not stored_state or not hmac.compare_digest(stored_state, state):
+        # A connect link's sign-in shows a state of its own (_authorization_url).
+        shown_state = str(stored.get("linkState") or stored_state) if stored_state else ""
+        if not shown_state or not hmac.compare_digest(shown_state, state):
             # Not this user's sign-in in progress: leave it (and theirs) alone.
             raise _SignInFailed("This sign-in has expired or was already used. Start again.")
         if browser_key is not None and not (
@@ -546,7 +551,7 @@ async def _complete_user_sign_in(
             provider = OAuthProvider(oauth_config, config_service, session)
             try:
                 # Checks the state against the one stored for this caller only.
-                token = await provider.handle_callback(code, state)
+                token = await provider.handle_callback(code, stored_state)
             finally:
                 await provider.close()
             try:

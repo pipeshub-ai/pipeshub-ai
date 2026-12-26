@@ -738,8 +738,8 @@ class TestConnectLinkRoutes:
         assert make_provider.call_args.args[2] == "/services/connectors/c1/sign-in/u1"
         state = parse_qs(urlparse(result["authorizationUrl"]).query)["state"][0]
         decoded = json.loads(base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)))
-        assert decoded == {"state": "s1", "connector_id": "c1", "userAccess": True,
-                           "linkUser": "u1", "linkOrg": "org-1"}
+        assert decoded.pop("state") not in ("", "s1")  # its own, not the provider's
+        assert decoded == {"connector_id": "c1", "userAccess": True, "linkUser": "u1", "linkOrg": "org-1"}
 
     async def test_a_link_sign_in_dates_from_before_its_link_was_checked(self) -> None:
         routes = _routes()
@@ -802,6 +802,10 @@ class TestConnectLinkRoutes:
             key = started["browserKey"]
             assert key not in started["authorizationUrl"] and key not in json.dumps(store.data[session])
             state = parse_qs(urlparse(started["authorizationUrl"]).query)["state"][0]
+            # A server from before the check compares with the provider's own state, which the URL does not show.
+            shown = json.loads(base64.urlsafe_b64decode(state + "=" * (-len(state) % 4)))["state"]
+            assert store.data[session]["oauth"]["state"] == "s1"
+            assert shown != "s1"
             for other in ("", "not-the-key"):
                 refused = await self._call(
                     routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=other)
@@ -811,6 +815,7 @@ class TestConnectLinkRoutes:
             done = await self._call(
                 routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=key)
         assert done["success"] is True
+        provider.handle_callback.assert_awaited_once_with("c", "s1")
         connect.assert_awaited_once()
 
     async def test_a_sign_in_that_no_browser_key_was_given_for_is_refused_on_the_public_route(self) -> None:
