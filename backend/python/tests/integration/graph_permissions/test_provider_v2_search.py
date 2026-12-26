@@ -248,3 +248,18 @@ async def test_both_backends_return_the_same_pages(
     cypher = await _walk(neo4j_provider, 3)
     aql = await _walk(arango_provider, 3)
     assert cypher == aql, f"neo4j={cypher}\narango={aql}"
+
+
+@pytest.mark.parametrize("skip", [0, 3])
+async def test_the_cursor_after_a_row_goes_on_from_that_row(loaded_graph, provider, skip) -> None:
+    """A caller that shows only the first rows of a page asks for the cursor after them; rows passed over to place
+    the page are not counted in."""
+    whole = _ids(await _page(provider, limit=200))
+    page = await _page(provider, limit=8, skip=skip)
+    assert _ids(page) == whole[skip:skip + 8]
+
+    for count in (1, 3, len(page.rows)):
+        following = await _page(provider, limit=5, cursor_token=page.cursor_after(count))
+
+        assert _ids(following) == whole[skip + count:skip + count + 5], count
+        assert following.start_index == skip + count + 1 or not following.rows
