@@ -41,7 +41,10 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
 from app.services.permissions.currency import app_is_current
 from app.services.permissions.errors import ViewerScopesUnavailable
-from app.services.permissions.mode import scope_fields_enabled
+from app.services.permissions.mode import (
+    graph_serves_scope_fields,
+    scope_fields_enabled,
+)
 from app.services.permissions.pending import PendingUnreadable, parse, without_done
 from app.services.permissions.rewrite_lease import LeaseLost, RewriteLease
 from app.services.permissions.rules import Rule, rule_for
@@ -215,6 +218,8 @@ class ScopeRewriteJob:
         on a normal end or an error, and left to run out when the process is killed (a `BaseException`), as a dead process would leave it."""
         if not scope_fields_enabled():
             raise ScopeFieldsOff("the scope fields are off in this build; a rewrite needs them on")
+        if not graph_serves_scope_fields(self._graph):
+            raise ScopeFieldsOff("this graph store does not serve the scope fields; a rewrite needs them")
         with for_org(org_id, job="scope-rewrite"):
             lease = self._lease = RewriteLease(self._graph, connector_id, clock=self._clock)
             if not await lease.acquire():

@@ -16,6 +16,7 @@ import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
 from app.agents.actions.knowledge_graph.ops import record_query as op
+from app.modules.agents.privacy.ledger import UNNAMED_STATE_KEY
 from app.modules.attributes import catalog_store as catalog_store_module
 from app.modules.attributes.catalog_store import GenerationalCatalogStore
 from app.modules.attributes.claims import encode_map
@@ -179,6 +180,20 @@ async def test_describe_of_a_key_counts_over_the_matches(world: dict[str, Any]) 
     ok, text = await _find(world, where=[{"field": "priority", "in": ["HIGH"]}], describe=[POINTS])
     assert ok and "Story points (number, from Jira" in text and "2 matches hold a value" in text
     assert "from 3 to 5" in text
+
+
+@pytest.mark.parametrize("asked", [
+    {"describe": ["severity"]},
+    {"where": [{"field": SEVERITY, "in": ["high"]}]},  # the hint: the values that exist
+    {"where": [{"field": "priority", "in": ["HIGH"]}]},  # a total
+    {"group_by": {"field": SEVERITY}},
+    {"where": [{"field": SEVERITY, "from": 1}]},  # refused, by the field's label and type
+])
+async def test_what_the_query_tells_marks_sources_the_answer_does_not_name(
+    world: dict[str, Any], asked: dict[str, Any],
+) -> None:
+    await _find(world, **asked)
+    assert world["state"][UNNAMED_STATE_KEY] is True
 
 
 async def test_a_value_that_matched_nothing_lists_the_values_that_exist(world: dict[str, Any]) -> None:
