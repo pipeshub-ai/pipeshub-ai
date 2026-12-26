@@ -423,6 +423,13 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- fail "kafka.external.enabled=true requires messageBroker.type=kafka." -}}
   {{- end -}}
   {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "kafka-env-config" "setting" "kafka.external") -}}
+  {{- /* These values are the only source of what the app connects with. */ -}}
+  {{- $own := list "KAFKA_CONFIG_FROM_ENV" "KAFKA_BROKERS" "KAFKA_SSL" "KAFKA_SASL_MECHANISM" "KAFKA_USERNAME" "KAFKA_PASSWORD" -}}
+  {{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries -}}
+    {{- if and (kindIs "map" .) (has (toString .name) $own) -}}
+      {{- fail (printf "extraEnv sets %s with kafka.external.enabled: the chart sets it from kafka.external, the only source of the app's Kafka settings. Remove the entry and set kafka.external." .name) -}}
+    {{- end -}}
+  {{- end -}}
   {{- $_ := required "kafka.external.brokers is required: a comma-separated host:port list" .Values.kafka.external.brokers -}}
   {{- range splitList "," (toString .Values.kafka.external.brokers) -}}
     {{- if contains "[" . -}}
@@ -599,5 +606,9 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   value: {{ $sasl | quote }}
 {{ include "pipeshub-ai.external.secretEnv" (dict "name" "KAFKA_USERNAME" "secret" $k.existingSecret "key" ($k.usernameKey | default "username")) }}
 {{ include "pipeshub-ai.external.secretEnv" (dict "name" "KAFKA_PASSWORD" "secret" $k.existingSecret "key" ($k.passwordKey | default "password")) }}
+{{- else }}
+# Empty, so that no extraEnvFrom source can give the app a login these values do not name.
+- name: KAFKA_USERNAME
+  value: ""
 {{- end }}
 {{- end -}}

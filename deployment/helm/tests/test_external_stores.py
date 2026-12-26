@@ -811,6 +811,17 @@ class RefusalConditionsTest(SwitchingBase):
         bundled = env(pods(render("--set", "messageBroker.type=kafka", "--set", "kafka.enabled=true"))["ci-pipeshub-ai"])
         self.assertNotIn("KAFKA_CONFIG_FROM_ENV", bundled)
 
+    def test_the_kafka_values_are_the_only_source(self) -> None:
+        for name in ("KAFKA_CONFIG_FROM_ENV", "KAFKA_BROKERS", "KAFKA_SSL", "KAFKA_SASL_MECHANISM", "KAFKA_USERNAME",
+                     "KAFKA_PASSWORD"):
+            with self.subTest(name):
+                refused = helm(*KAFKA, "--set-json", "extraEnv=" + json.dumps([{"name": name, "value": "x"}]))
+                self.assertNotEqual(refused.returncode, 0, "accepted")
+                self.assertIn(f"extraEnv sets {name} with kafka.external.enabled", refused.stderr)
+        nobody = env(pods(render(*KAFKA, "--set", "kafka.external.saslMechanism=none"))["ci-pipeshub-ai"])
+        self.assertEqual(nobody["KAFKA_USERNAME"], {"name": "KAFKA_USERNAME", "value": ""})
+        self.assertNotIn("KAFKA_PASSWORD", nobody)
+
     def test_any_change_of_the_kafka_settings_is_taken(self) -> None:
         ran = [{"name": "MESSAGE_BROKER", "value": "kafka"}, {"name": "KAFKA_BROKERS", "value": "was:9092"},
                {"name": "KAFKA_SSL", "value": "true"}]

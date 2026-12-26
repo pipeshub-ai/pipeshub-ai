@@ -886,7 +886,8 @@ MongoDB with `mongodb+srv://` or `tls=true` in the URI (a private CA: `&tlsCAFil
 Kafka by default (`kafka.external.ssl`, public CAs only). Kafka brokers must be host names or IPv4 addresses.
 
 An external Kafka's brokers, TLS and login come from these values at every start, as one set: change any of them and
-upgrade. Pointing at another cluster leaves the events still queued in the old one, and its consumer offsets, behind.
+upgrade. `extraEnv` entries for `KAFKA_BROKERS`, `KAFKA_SSL`, the SASL variables or `KAFKA_CONFIG_FROM_ENV` are refused
+with it, so these values are the only source. Pointing at another cluster leaves the events still queued in the old one, and its consumer offsets, behind.
 
 The Qdrant and Neo4j TLS settings and an external Kafka need an application image newer than release 1.3.0, which reads
 them. With the default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or
