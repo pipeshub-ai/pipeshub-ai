@@ -263,6 +263,7 @@ const nonStreamingTurn =
               ...aiPayload,
             },
             project,
+            inProject: conversation.projectId != null,
             guestAgent: responder.respondingAgentKey !== undefined,
             measurementFrames:
               body.includeRetrievalContext === true &&
