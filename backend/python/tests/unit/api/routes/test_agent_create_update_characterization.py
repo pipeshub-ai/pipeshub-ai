@@ -89,6 +89,7 @@ def _seed(g: InMemoryGraph) -> None:
     g.add_node("agentSkills", {"_key": "org-1_mine", "orgId": "org-1", "createdBy": user_key("alice"), "name": "mine"})
     # The org's sources the scenarios attach as knowledge: an agent may only be given sources that exist.
     g.add_apps("c1", "c2", "c9")
+    g.let_open("alice", "g1")
 
 
 def _seed_attachments(g: InMemoryGraph) -> None:

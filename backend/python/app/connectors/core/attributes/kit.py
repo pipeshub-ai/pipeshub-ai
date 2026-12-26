@@ -210,7 +210,7 @@ class AttributeKit:
 
         def mutate(current: dict[str, str]) -> dict[str, str]:
             out = {}
-            for key, planned in plan(ordered, done, current).items():
+            for key, planned in plan(ordered, done).items():
                 if key not in read:
                     out[key] = BUILDING if planned == INDEXED else planned
                 elif planned == BUILDING and current.get(key) == INDEXED:

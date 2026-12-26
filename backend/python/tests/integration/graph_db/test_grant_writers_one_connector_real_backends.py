@@ -11,6 +11,7 @@ Runs in backend-matrix on both graph jobs. Environment: NEO4J_IT_URI, NEO4J_IT_P
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -131,3 +132,17 @@ async def test_org_grant_replacers_take_turns(graph: Any, sets: tuple[str, str],
             await graph.delete_edges_to(rec, gw.R, gw.P)
             await graph.delete_nodes([rec], gw.R)
         await gw.remove(graph, w)
+
+
+async def test_writers_of_a_connector_with_no_app_document_leave_the_serial_grants(graph: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN401
+    """The connector's app document is gone while its records and grants stay: the writers lock the org's document instead, never nothing."""
+    if "neo4j" in type(graph).__module__:
+        pytest.skip("not applicable on neo4j: a relationship write locks its nodes there")
+    # structure tracking writes the app's document, so with tracking on a batch of a connector with none is refused anyway
+    monkeypatch.setattr(graph_data_store, "scope_fields_enabled", lambda: False)
+    monkeypatch.setattr(gw, "seed", functools.partial(gw.seed, app_document=False))
+    serial = await gw.run(graph, WRITERS, 10, concurrent=False)
+    together = await gw.run(graph, WRITERS, 10, concurrent=True)
+    assert serial.failures == [] and together.failures == [], together.failures[:2]
+    assert together.comparable() == serial.comparable()
+    assert together.replaced_by_one_writer(), together.grants[together.world.replaced]

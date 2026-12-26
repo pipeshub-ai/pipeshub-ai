@@ -13,6 +13,7 @@ const { useToastStore } = await import('@/lib/store/toast-store');
 const { notifyAnswerFinishedInBackground } = await import('../background-finish');
 const { writeTemporaryChatSession } = await import('../temporary-chat-session');
 const { deleteTemporaryChat } = await import('../delete-temporary-chat');
+const { heldSendsOf, keepHeldSends } = await import('../queued-send');
 const { ChatApi } = await import('../../api');
 const { chatExtension } = await import('@/config');
 
@@ -238,10 +239,21 @@ describe('an answer that is not announced', () => {
     expect(unread()).toEqual([]);
   });
 
+  it('drops the questions a closed temporary chat still held, also from the tab storage', () => {
+    const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
+    const held = [{ query: 'later', clientMessageId: 'c-1', queuedAt: 1 }];
+    const slotId = seed('conv-1', { isTemporaryChat: true, queue: held });
+    keepHeldSends('conv-1', held);
+    expect(heldSendsOf('conv-1')).toHaveLength(1);
+    deleteTemporaryChat(slotId);
+    expect(heldSendsOf('conv-1')).toHaveLength(0);
+    purge.mockRestore();
+  });
+
   it('stays quiet for a temporary chat the person closed, which deletes it', () => {
     const purge = vi.spyOn(ChatApi, 'purgeTemporaryConversation').mockResolvedValue(undefined);
     const slotId = seed('conv-1', { isTemporaryChat: true });
-    deleteTemporaryChat(slotId, 'conv-1');
+    deleteTemporaryChat(slotId);
     useToastStore.getState().clearAll();
 
     notifyAnswerFinishedInBackground(slotId, false, 'answer-7');
