@@ -4,7 +4,7 @@ fetcher over real HTTP (a Unix socket), with no network."""
 import gzip
 
 import pytest
-from web_behaviour_fakes import INTRANET_HOST, FakeWeb, Page
+from web_behaviour_fakes import INTRANET_HOST, SITE_ADDRESS, FakeWeb, Page
 
 from app.connectors.sources.web.address_guard import ALLOWED_HOSTS_ENV
 from app.connectors.sources.web.fetch_strategy import MAX_GET_REDIRECTS
@@ -40,6 +40,15 @@ async def test_reads_a_page(fake_web: FakeWeb) -> None:
     assert page.title == "Doc"
     assert page.url == f"{SITE}/doc"
     assert page.fetched_by == "builtin"
+    assert (page.landed, page.addresses) == (True, (SITE_ADDRESS,))
+
+
+async def test_a_page_read_through_the_deployments_proxy_names_no_address(
+    fake_web: FakeWeb, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_web.html(f"{SITE}/doc", "Doc", text=TEXT)
+    monkeypatch.setattr("app.web.fetch.http.web_fetch_via_proxy_enabled", lambda: True)
+    assert (await BuiltinFetcher().fetch(f"{SITE}/doc", _deadline())).addresses == ()
 
 
 async def test_a_caller_can_refuse_a_redirect(fake_web: FakeWeb) -> None:

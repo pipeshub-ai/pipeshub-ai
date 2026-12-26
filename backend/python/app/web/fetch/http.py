@@ -17,7 +17,10 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from app.connectors.sources.web.address_guard import create_guarded_session
+from app.connectors.sources.web.address_guard import (
+    addresses_reached,
+    create_guarded_session,
+)
 from app.connectors.sources.web.fetch_strategy import (
     FetchResponse,
     fetch_url_with_fallback,
@@ -28,7 +31,7 @@ from app.utils.url_fetcher import (
     resolve_public_http_target,
 )
 from app.utils.url_redaction import redact_url
-from app.utils.web_fetch_proxy import web_fetch_proxy
+from app.utils.web_fetch_proxy import web_fetch_proxy, web_fetch_via_proxy_enabled
 from app.web.deadline import Deadline
 from app.web.errors import (
     Blocked,
@@ -68,6 +71,8 @@ class FetchedBody:
     status: int
     content_type: str | None
     content: bytes
+    # The addresses the page was read from, redirects included; empty when they are not known.
+    addresses: tuple[str, ...] = ()
 
 
 def has_credentials(url: str) -> bool:
@@ -132,23 +137,24 @@ async def fetch_public(
             # No cookie jar: a cookie one hop sets is never sent on the next (G-23), nor is any other.
             # WEB_CONNECTOR_ALLOWED_HOSTS is the admin's list for team crawls, never a chat's: operator_hosts=False
             # on the session, every fallback and every redirect.
-            async with create_guarded_session(
-                via_proxy=True, operator_hosts=False, cookie_jar=aiohttp.DummyCookieJar(),
-            ) as session:
-                response: FetchResponse | None = await fetch_url_with_fallback(
-                    url,
-                    session,
-                    logger,
-                    timeout=max(1, math.ceil(deadline.remaining())),
-                    max_retries_per_strategy=1,
-                    max_size_mb=max_size_mb,
-                    # A 429 is answered at once as rate_limited; waiting it out is the crawl's way,
-                    # and would spend the whole fetch deadline.
-                    rate_limit_wait_s=0,
-                    allow_hop=_public_hops(allow_hop),
-                    keep_cookies=False,
-                    operator_hosts=False,
-                )
+            with addresses_reached() as reached:
+                async with create_guarded_session(
+                    via_proxy=True, operator_hosts=False, cookie_jar=aiohttp.DummyCookieJar(),
+                ) as session:
+                    response: FetchResponse | None = await fetch_url_with_fallback(
+                        url,
+                        session,
+                        logger,
+                        timeout=max(1, math.ceil(deadline.remaining())),
+                        max_retries_per_strategy=1,
+                        max_size_mb=max_size_mb,
+                        # A 429 is answered at once as rate_limited; waiting it out is the crawl's way,
+                        # and would spend the whole fetch deadline.
+                        rate_limit_wait_s=0,
+                        allow_hop=_public_hops(allow_hop),
+                        keep_cookies=False,
+                        operator_hosts=False,
+                    )
     except TimeoutError as e:
         raise TimedOut(f"{redact_url(url)} did not answer in time") from e
 
@@ -163,6 +169,8 @@ async def fetch_public(
         status=response.status_code,
         content_type=_header(response.headers, "content-type"),
         content=response.content_bytes,
+        # The deployment's proxy makes the connection, to an address it does not tell.
+        addresses=() if web_fetch_via_proxy_enabled() else tuple(sorted(reached)),
     )
 
 

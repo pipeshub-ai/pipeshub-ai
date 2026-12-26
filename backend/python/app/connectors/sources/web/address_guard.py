@@ -22,6 +22,7 @@ import ipaddress
 import os
 import socket
 import ssl
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
@@ -55,11 +56,34 @@ from app.utils.web_fetch_proxy import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
+
     from aiohttp import ClientHandlerType, ClientRequest, ClientResponse
 
 
 ALLOWED_HOSTS_ENV = "WEB_CONNECTOR_ALLOWED_HOSTS"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+_reached: ContextVar[set[str] | None] = ContextVar("web_addresses_reached", default=None)
+
+
+@contextlib.contextmanager
+def addresses_reached() -> Iterator[set[str]]:
+    """The addresses the guarded requests made inside were sent to, redirects included, or may have been: every
+    address a host resolved to at the lookup its connection used."""
+    seen: set[str] = set()
+    token = _reached.set(seen)
+    try:
+        yield seen
+    finally:
+        _reached.reset(token)
+
+
+def _note_reached(addresses: Iterable[object]) -> None:
+    seen = _reached.get()
+    if seen is not None:
+        seen.update(str(address) for address in addresses)
 
 
 class UnsafeAddressError(aiohttp.ClientConnectionError):
@@ -106,6 +130,13 @@ async def resolve_target(url: str, *, operator_hosts: bool = True) -> PublicTarg
     Raises:
         UnsafeAddressError: if the URL can't be fetched or any address it resolves to is blocked.
     """
+    target = await _checked_target(url, operator_hosts=operator_hosts)
+    if target is not None:
+        _note_reached(target.addresses)
+    return target
+
+
+async def _checked_target(url: str, *, operator_hosts: bool) -> PublicTarget | None:
     try:
         parts = urlsplit(url)
         allowed = operator_hosts and parts.scheme in _DEFAULT_PORTS and _host_allowed(parts.hostname)
@@ -193,6 +224,7 @@ class GuardedResolver(AbstractResolver):
             return results
         for result in results:
             _check(host, result["host"], allow_private=self._allow_private, allowed_hosts=self._allowed_hosts)
+        _note_reached(result["host"] for result in results)
         return results
 
     async def close(self) -> None:
@@ -259,6 +291,7 @@ async def _guard_request(
         allow_private=allow_private,
         allowed_hosts=operator_hosts and not public_https_only,
     )
+    _note_reached([parts.hostname])
     if proxy is not None:
         _route_through_proxy(request, proxy)
     return await handler(request)

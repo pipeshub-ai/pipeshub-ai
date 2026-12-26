@@ -54,11 +54,13 @@ def markdown_blocks(markdown: str) -> list[TextBlock]:
     return [TextBlock(content=block) for block in blocks]
 
 
-def markdown_page(url: str, markdown: str, title: str, fetched_by: str, *, landed: bool = False) -> WebPage:
+def markdown_page(url: str, markdown: str, title: str, fetched_by: str) -> WebPage:
+    """A page another server read. Such a server gives the address asked for as the page's own when its reader named
+    none, so what it says is not taken as where the page was read (``landed``)."""
     blocks = markdown_blocks(markdown or "")
     if not blocks:
         raise NoText(f"No readable content could be extracted from {url}", source=fetched_by)
     if not title:
         heading = _HEADING.search(markdown)
         title = heading.group(1).strip() if heading else ""
-    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by, landed=landed)
+    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by, landed=False)

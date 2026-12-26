@@ -39,6 +39,4 @@ class FirecrawlFetcher:
         status = metadata.get("statusCode")
         if isinstance(status, int):
             check_page_status(FetchedBody(final, status, None, b""))
-        return markdown_page(
-            final, str(page.get("markdown") or ""), str(metadata.get("title") or ""), self.id, landed=bool(metadata.get("url")),
-        )
+        return markdown_page(final, str(page.get("markdown") or ""), str(metadata.get("title") or ""), self.id)

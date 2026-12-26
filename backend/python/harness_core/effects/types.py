@@ -133,6 +133,8 @@ class ToolExecution:
     provenance: ResultProvenance | None = None
     # The hosts a page fetch read from, as the fetch itself says (``ToolOutput.read_hosts``). Not journaled.
     read_hosts: tuple[str, ...] = ()
+    # The addresses it connected to for that page (``ToolOutput.read_addresses``). Not journaled.
+    read_addresses: tuple[str, ...] = ()
 
     @property
     def public(self) -> bool:

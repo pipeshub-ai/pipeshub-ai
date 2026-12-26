@@ -13,6 +13,7 @@ from app.connectors.sources.web import address_guard
 from app.connectors.sources.web.address_guard import (
     GuardedResolver,
     UnsafeAddressError,
+    addresses_reached,
     create_guarded_session,
     is_unsafe_url,
     resolve_target,
@@ -197,6 +198,9 @@ class TestGuardedResolver:
         answer = [{"hostname": "x", "host": str(PUBLIC), "port": 80, "family": socket.AF_INET, "proto": 0, "flags": 0}]
         monkeypatch.setattr(resolver._resolver, "resolve", AsyncMock(return_value=answer))
         assert await resolver.resolve("x", 80) == answer
+        with addresses_reached() as reached:
+            await resolver.resolve("x", 80)
+        assert reached == {str(PUBLIC)}
         await resolver.close()
 
 

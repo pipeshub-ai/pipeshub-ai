@@ -99,6 +99,7 @@ class ToolResult(BaseModel):
     end_fields: SkipJsonSchema[dict[str, Any]] = Field(default_factory=dict, exclude=True, repr=False)
     # The hosts a page fetch read from (``ToolOutput.read_hosts``). Never dumped, never in a schema.
     read_hosts: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude=True, repr=False)
+    read_addresses: SkipJsonSchema[tuple[str, ...]] = Field(default=(), exclude=True, repr=False)
     # A PreToolUse hook refused the call, so nothing ran: ``content`` is the hook's reason for the model. A step
     # shows it as blocked with that reason, never as a failure (legacy's ``TOOL_BLOCKED``). Never dumped.
     denied: SkipJsonSchema[bool] = Field(default=False, exclude=True, repr=False)

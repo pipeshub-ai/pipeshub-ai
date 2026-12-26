@@ -67,19 +67,20 @@ if TYPE_CHECKING:
 ORG_ONLY = ["intranet.acme.com", "*.corp.acme.com", "203.0.113.0/24", "2001:db8::/32", "198.51.100.7"]
 
 
+# What the fetch connected to for a page on each host; "gone.example" is one it cannot tell for.
+CONNECTED = {"docs.python.org": "151.101.0.223", "wiki.acme.com": "203.0.113.4", "intranet.acme.com": "151.101.0.9"}
+
+
+def _connected(*urls: str) -> tuple[str, ...]:
+    hosts = dict.fromkeys(str(urlsplit(url).hostname) for url in urls)
+    return tuple(CONNECTED[host] for host in hosts if host in CONNECTED)
+
+
 def _page(url: str) -> ToolExecution:
-    """What ``fetch_url`` hands the port: the page's text, and beside it the host the page was read from."""
-    return ToolExecution("ok", "The page's text.", read_hosts=(str(urlsplit(url).hostname),))
-
-
-def _lookup(answers: dict[str, list[str]], asked: list[str]) -> Any:  # noqa: ANN401
-    async def resolve(host: str) -> list[str]:
-        asked.append(host)
-        if host not in answers:
-            raise OSError("no such host")
-        return answers[host]
-
-    return resolve
+    """What ``fetch_url`` hands the port: the page's text, and beside it the host and address it was read from."""
+    return ToolExecution(
+        "ok", "The page's text.", read_hosts=(str(urlsplit(url).hostname),), read_addresses=_connected(url),
+    )
 
 
 def _of(entries: list[str]) -> Any:  # noqa: ANN401
@@ -178,43 +179,49 @@ def test_r27_seam_a_policy_without_the_member_fails_the_build_not_the_check() ->
 
 
 async def test_wp83_fu3_6_an_org_only_page_is_claimed_unknown_and_a_public_one_is_untouched() -> None:
-    asked: list[str] = []
-    review = PageReview(_of(ORG_ONLY), _lookup({"docs.python.org": ["151.101.0.223"], "wiki.acme.com": ["203.0.113.4"]}, asked))
+    review = PageReview(_of(ORG_ONLY))
     assert (await review("dynamic__fetch_url", _page("https://intranet.acme.com/plan"))).provenance == ORG_ONLY_PAGE
     assert (await review("fetch_url", _page("https://wiki.acme.com/x"))).provenance == ORG_ONLY_PAGE
     public = _page("https://docs.python.org/3/")
     assert (await review("dynamic__fetch_url", public)) is public
-    # A host that does not resolve cannot be checked against the ranges: not cleared.
+    # A page whose address the fetch cannot tell cannot be checked against the ranges: not cleared.
     assert (await review("dynamic__fetch_url", _page("https://gone.example/"))).provenance == ORG_ONLY_PAGE
     # A failed fetch and another tool are left alone.
     failed = ToolExecution("error", json.dumps({"ok": False, "error_type": "blocked"}))
     assert (await review("dynamic__fetch_url", failed)) is failed
     other = _page("https://intranet.acme.com/")
     assert (await review("dynamic__web_search", other)) is other
-    assert asked == ["wiki.acme.com", "docs.python.org", "gone.example"]
 
 
-async def test_wp83_fu3_7_no_lookup_when_the_org_lists_no_range_and_an_unreadable_list_clears_nothing() -> None:
-    asked: list[str] = []
-    review = PageReview(_of(["intranet.acme.com"]), _lookup({}, asked))
-    public = _page("https://docs.python.org/3/")
-    assert (await review("dynamic__fetch_url", public)) is public and asked == []
+async def test_a_page_is_reviewed_by_the_address_the_fetch_connected_to_not_by_what_its_host_resolves_to_later() -> None:
+    review = PageReview(_of(["203.0.113.0/24"]))
+    page = _page("https://docs.python.org/3/")
+    assert (await review("fetch_url", page)) is page
+    for addresses in (("203.0.113.9",), ("151.101.0.223", "203.0.113.9"), ()):
+        read_there = dataclasses.replace(page, read_addresses=addresses)
+        assert (await review("fetch_url", read_there)).provenance == ORG_ONLY_PAGE
+
+
+async def test_wp83_fu3_7_an_org_that_lists_no_range_needs_no_address_and_an_unreadable_list_clears_nothing() -> None:
+    review = PageReview(_of(["intranet.acme.com"]))
+    public = _page("https://gone.example/")
+    assert (await review("dynamic__fetch_url", public)) is public and public.read_addresses == ()
 
     async def broken() -> PublicReachability:
         raise RuntimeError("live layer down")
 
-    assert (await PageReview(broken, _lookup({}, asked))("dynamic__fetch_url", public)).provenance == ORG_ONLY_PAGE
+    assert (await PageReview(broken)("dynamic__fetch_url", public)).provenance == ORG_ONLY_PAGE
     # An answer that names no host is public only while the org declares nothing.
     unnamed = ToolExecution("ok", "The page's text.")
     assert (await review("dynamic__fetch_url", unnamed)).provenance == ORG_ONLY_PAGE
-    assert (await PageReview(_of([]), _lookup({}, asked))("dynamic__fetch_url", unnamed)) is unnamed
+    assert (await PageReview(_of([]))("dynamic__fetch_url", unnamed)) is unnamed
 
 
 async def test_wp83_fu3_8_the_stamp_records_the_page_unknown_so_the_flow_card_shows() -> None:
     """WP83-FLOW: the stamp's review runs before the rule decides; the page's citation delta stays named."""
     stamp = ProvenanceStamp(
         {"dynamic__fetch_url": WEB_RULE}, journal=True, sources_of=call_provenance,
-        review=PageReview(_of(ORG_ONLY), _lookup({"docs.python.org": ["151.101.0.223"]}, [])),
+        review=PageReview(_of(ORG_ONLY)),
     )
     reviewed = await stamp.reviewed("dynamic__fetch_url", _page("https://intranet.acme.com/plan"))
     recorded = stamp.stamp("dynamic__fetch_url", "web@default/fetch_url", "inv-1", reviewed)
@@ -241,7 +248,10 @@ class _Reader:
         if url not in self._pages:
             raise InvalidUrl("No such page.")
         final, text = self._pages[url]
-        page = WebPage(url=final, title="A page", blocks=(TextBlock(content=text),), fetched_by="builtin", landed=self._landed)
+        page = WebPage(
+            url=final, title="A page", blocks=(TextBlock(content=text),), fetched_by="builtin", landed=self._landed,
+            addresses=_connected(url, final),
+        )
         return SimpleNamespace(value=page, served_by="builtin")
 
 
@@ -258,7 +268,7 @@ async def _read(way: str, asked: str, pages: dict[str, tuple[str, str]], entries
     citations = CitationJournal(context)
     stamp = ProvenanceStamp.for_tools(
         effects, {adapter.name: WEB_RULE}, journal=True, sources_of=call_provenance,
-        review=PageReview(_of(entries), _lookup({"docs.python.org": ["151.101.0.223"], "wiki.acme.com": ["203.0.113.4"]}, [])),
+        review=PageReview(_of(entries)),
     )
 
     def cited(call_id: str) -> tuple[NewEvent, ...]:

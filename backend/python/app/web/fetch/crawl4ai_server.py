@@ -74,10 +74,7 @@ class Crawl4AIServerFetcher:
         if isinstance(status, int):
             check_page_status(FetchedBody(final, status, None, b""))
         metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
-        return markdown_page(
-            final, _markdown(result.get("markdown")), str(metadata.get("title") or ""), self.id,
-            landed=bool(result.get("redirected_url")),
-        )
+        return markdown_page(final, _markdown(result.get("markdown")), str(metadata.get("title") or ""), self.id)
 
     async def probe(self, deadline: Deadline) -> None:
         """Refuses a server too old to be safe, or one that answers without a token."""

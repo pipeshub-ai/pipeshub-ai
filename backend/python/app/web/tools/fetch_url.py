@@ -261,6 +261,7 @@ def create_fetch_url_tool(
         }
         if not page.landed:
             payload["landing_unknown"] = True
+        payload["read_addresses"] = list(page.addresses)
         if total > MAX_PAGE_TEXT_CHARS:
             payload["truncated"] = truncation_note(total)
         return json.dumps(payload)

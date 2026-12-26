@@ -210,7 +210,8 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if self._tool_name != FETCH_URL:
             return shown
         hosts = _read_hosts(kwargs.get("url"), payload, self._context.tool_state.get("citation_ref_mapper"))
-        return dataclasses.replace(shown, read_hosts=hosts)
+        addresses = tuple(a for a in payload.get("read_addresses") or () if isinstance(a, str))
+        return dataclasses.replace(shown, read_hosts=hosts, read_addresses=addresses)
 
     async def _shown(self, output: ToolOutput, payload: dict[str, Any]) -> ToolOutput:
         """The result as the model and the citations read it; ``output`` as it is when it cannot be formatted."""
@@ -278,7 +279,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
 
 def _read_hosts(asked: object, payload: dict[str, Any], ref_mapper: "CitationRefMapper | None") -> tuple[str, ...]:
     """The hosts a page was read from: the address the call asked for (a citation ref stands for its link) and the
-    page's own after any redirect. Empty when either cannot be read, or the reader did not say where it landed, so
+    page's own after any redirect. Empty when either cannot be read, or the reader cannot tell where it landed, so
     nothing is concluded from half of it."""
     if payload.get("landing_unknown"):
         return ()

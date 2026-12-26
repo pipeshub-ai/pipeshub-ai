@@ -36,8 +36,10 @@ class WebPage:
     blocks: tuple[TextBlock, ...]
     fetched_by: str
     images: tuple[WebImage, ...] = ()
-    # False when the reader did not say where it landed: ``url`` is then only the address it was asked for.
+    # False when the reader cannot tell where it landed: ``url`` is then no evidence of it.
     landed: bool = True
+    # The addresses the page was read from, redirects included; empty when they are not known.
+    addresses: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
