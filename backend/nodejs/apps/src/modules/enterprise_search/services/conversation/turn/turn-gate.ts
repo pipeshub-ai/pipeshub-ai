@@ -1,10 +1,12 @@
+import { getConversationRepository } from '../../../../../libs/repositories/conversation';
+import type { Tx } from '../../../../../libs/repositories/uow';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { DuplicateMessageError, RunLostError } from '../domain/errors';
 import {
   claimLease,
   conversationContextOf,
 } from '../http/conversation-context';
-import { LeaseHandle, LeaseLostError } from './run-lease';
+import { LeaseHandle, LeaseLostError, RunHold } from './run-lease';
 import { releaseRun, RunReservation } from '../../../utils/utils';
 import { TurnLifecycle, TurnOutcome } from './turn-lifecycle';
 
@@ -14,6 +16,8 @@ import { TurnLifecycle, TurnOutcome } from './turn-lifecycle';
  */
 export interface TurnGate {
   readonly lease?: LeaseHandle;
+  /** Without a lease: what the turn's writes are fenced on. */
+  readonly hold?: RunHold;
   /** Stops the heartbeat and releases the lease; only the first call acts. */
   settle(outcome: TurnOutcome): Promise<void>;
 }
@@ -46,6 +50,13 @@ export const unleasedGate = (): TurnGate => ({
 
 /** The gate of a turn without a lease that reserved its thread with `reserveRun`: settling gives the thread back if the run left it in progress. */
 export const reservedGate = (reservation: RunReservation | null): TurnGate => ({
+  ...(reservation && {
+    hold: {
+      runId: reservation.runId,
+      renew: (tx?: Tx | null) =>
+        getConversationRepository().holdRun(reservation, tx ?? undefined),
+    },
+  }),
   settle: () => releaseRun(reservation),
 });
 

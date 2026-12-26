@@ -961,6 +961,43 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.findOwned(CHAT, s._id, actor(org, user)))!.status).to.equal('Complete');
     });
 
+    it('holdRun is true for the run that took the chat last, whether it still answers or is done, until another takes it', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { status: 'Complete' });
+      const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      expect(await repo.holdRun(first)).to.equal(true);
+      await repo.releaseRun(first);
+      expect(await repo.holdRun(first), 'done, and nobody came').to.equal(true);
+      expect(await asOrg(fx.newId(), user, () => repo.holdRun(first)), 'another org').to.equal(false);
+      const second = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      await repo.releaseRun(second);
+      expect(await repo.holdRun(first), 'another run took it, and is done').to.equal(false);
+      expect(await repo.holdRun(second)).to.equal(true);
+      // Another write of the harness's fields leaves whose the chat is; a harness turn that pins it takes it.
+      await repo.setHarnessFields(s._id, org, { lastActivityAt: Date.now() });
+      expect(await repo.holdRun(second)).to.equal(true);
+      await repo.setHarnessFields(s._id, org, { harnessVersion: 'durable-v1', status: 'Inprogress', lastActivityAt: Date.now() });
+      expect(await repo.holdRun(second)).to.equal(false);
+    });
+
+    it('nobody takes the chat while a unit that holds its run is open', async function () {
+      if (!fx.transactional) this.skip();
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user, { status: 'Complete' });
+      const first = (await repo.reserveRun(CHAT, s._id, actor(org, user), 300))!;
+      await repo.releaseRun(first);
+      let taken: Promise<unknown> | undefined;
+      let took = false;
+      await fx.uow.run(async (tx) => {
+        expect(await repo.holdRun(first, tx)).to.equal(true);
+        taken ??= repo.reserveRun(CHAT, s._id, actor(org, user), 5_000).then(() => (took = true));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        expect(took).to.equal(false);
+      }, { org, user });
+      await taken;
+      expect(await repo.holdRun(first)).to.equal(false);
+    });
+
     it('listIdleRuns finds the silent runs of chats and agents, never a live, durable, leased, ended or deleted one', async () => {
       const org = fx.newId(), user = fx.newId();
       const now = Date.now(), silent = now - 5 * 60_000;
@@ -3424,51 +3461,6 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(after.referenceData).to.deep.equal(before.referenceData);
           expect(await w.finds(w.ann, 'heron')).to.deep.equal([]);
           expect(await w.holds(w.bob, 'bob-1')).to.equal(true);
-        });
-
-        it('put back only while nothing was written since the edit', async () => {
-          const w = await setup();
-          const edited = (await w.edit(w.bob, 'osprey question'))!;
-          const later = (await w.edit(w.bob, 'crane question'))!;
-          expect(await w.edit(w.bob, 'heron question', { atChangeRev: edited.changeRev })).to.equal(null);
-          expect((await w.read())[0]).to.include({ content: 'crane question', changeRev: later.changeRev });
-          expect(await w.edit(w.bob, 'heron question', { atChangeRev: later.changeRev })).to.not.equal(null);
-          expect((await w.read())[0]!.content).to.equal('heron question');
-        });
-
-        it('written for a run only while no other run took the chat since, whether that one still answers or is done', async () => {
-          const w = await setup();
-          const take = async () => {
-            await new Promise((resolve) => setTimeout(resolve, 5));
-            const run = (await repo.reserveRun(CHAT, w.chat._id, actor(w.org, w.bob), 0))!;
-            await repo.releaseRun(run);
-            return run.runId;
-          };
-          const first = await take();
-          const edited = (await w.edit(w.bob, 'osprey question', { sinceRun: first }))!;
-          // Released, but nobody came after it.
-          const back = (await w.edit(w.bob, 'heron question', { sinceRun: first, atChangeRev: edited.changeRev }))!;
-          expect(back.content).to.equal('heron question');
-
-          const again = (await w.edit(w.bob, 'osprey question', { sinceRun: first }))!;
-          const second = await take();
-          const before = (await w.read())[0]!;
-          expect(await w.edit(w.bob, 'heron question', { sinceRun: first, atChangeRev: again.changeRev }), 'put back').to.equal(null);
-          expect(await w.edit(w.bob, 'crane question', { sinceRun: first }), 'an edit').to.equal(null);
-          expect(await w.edit(w.bob, 'crane question', { sinceRun: '' }), 'a run nobody knows').to.equal(null);
-          expect((await w.read())[0]).to.deep.equal(before);
-          expect(await w.edit(w.bob, 'crane question', { sinceRun: second }, fx.newId()), 'another org').to.equal(null);
-          expect((await w.edit(w.bob, 'crane question', { sinceRun: second }))!.content).to.equal('crane question');
-        });
-
-        it('a harness turn that pins the chat takes it; another write of its fields leaves whose it was', async () => {
-          const w = await setup();
-          await new Promise((resolve) => setTimeout(resolve, 5));
-          const run = (await repo.reserveRun(CHAT, w.chat._id, actor(w.org, w.bob), 0))!;
-          await repo.setHarnessFields(w.chat._id, w.org, { lastActivityAt: Date.now() });
-          expect((await w.edit(w.bob, 'osprey question', { sinceRun: run.runId }))!.content).to.equal('osprey question');
-          await repo.setHarnessFields(w.chat._id, w.org, { harnessVersion: 'durable-v1', status: 'Inprogress', lastActivityAt: Date.now() });
-          expect(await w.edit(w.bob, 'heron question', { sinceRun: run.runId })).to.equal(null);
         });
 
         it('its own writer edits it, or the chat was never handed over: it stays as it is but for its words', async () => {

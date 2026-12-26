@@ -707,16 +707,15 @@ const authorshipParams = (
     v != null ? (oidOf(String(v)) ?? null) : null,
   ) as [string | null, string | null, string | null];
 
-/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. With `sinceRun`, only while that run is the last that took the chat. */
+/** Takes `n` change stamps from the session's `rev` under its row lock; the first of them. */
 async function takeChangeRevs(
   k: PgKernelTx,
   sessionId: string,
   n: number,
-  sinceRun?: string,
 ): Promise<number> {
   const { rows } = await k.query<{ rev: number }>(
-    `/* pipeshub:conversation.reserve_change_revs */ UPDATE conversation.chat_sessions SET rev = rev + $3 WHERE org_id = $1 AND id = $2::text${sinceRun === undefined ? '' : ' AND active_run_id = $4'} RETURNING rev`,
-    [k.orgId, sessionId, n, ...(sinceRun === undefined ? [] : [sinceRun])],
+    '/* pipeshub:conversation.reserve_change_revs */ UPDATE conversation.chat_sessions SET rev = rev + $3 WHERE org_id = $1 AND id = $2::text RETURNING rev',
+    [k.orgId, sessionId, n],
   );
   if (!rows[0]) throw new NotFoundError('Chat session not found');
   return rows[0].rev - n + 1;
@@ -2887,6 +2886,20 @@ export class PgConversationRepository
     );
   }
 
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    return inUnit(tx, { write: true }, async (k) => {
+      const held = await k.query(
+        `/* pipeshub:conversation.hold_run */ UPDATE conversation.chat_sessions SET last_activity_at = $4
+          WHERE org_id = $1 AND id = $2::text AND active_run_id = $3`,
+        [k.orgId, r.sessionId, r.runId, new Date()],
+      );
+      return (held.rowCount ?? 0) === 1;
+    });
+  }
+
   async touchRun(id: string, runId?: string): Promise<void> {
     const oid = oidOf(id);
     if (!oid) return;
@@ -3366,12 +3379,7 @@ export class PgConversationRepository
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       // Only a session of the org takes the stamp (the row policy hides any other): an id from elsewhere changes nothing.
-      const changeRev = await takeChangeRevs(
-        k,
-        sid,
-        1,
-        writer?.sinceRun,
-      ).catch((e: unknown) => {
+      const changeRev = await takeChangeRevs(k, sid, 1).catch((e: unknown) => {
         if (e instanceof NotFoundError) return null;
         throw e;
       });
@@ -3379,7 +3387,6 @@ export class PgConversationRepository
       // Read and held first, so the revision the write leaves says whether this write changed the text.
       const held = await k.query<{
         content_rev: number | null;
-        change_rev: number | null;
         seq: number;
         attachments: unknown;
         files_put_by: unknown;
@@ -3390,7 +3397,7 @@ export class PgConversationRepository
         owner_id: string;
         handed_over: unknown;
       }>(
-        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.change_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
             s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
@@ -3399,11 +3406,6 @@ export class PgConversationRepository
       );
       const before = held.rows[0];
       if (!before) return null;
-      if (
-        writer?.atChangeRev !== undefined &&
-        before.change_rev !== writer.atChangeRev
-      )
-        return null;
       const { becomes, filesPutBy } = questionAfterEdit(
         {
           seq: before.seq,

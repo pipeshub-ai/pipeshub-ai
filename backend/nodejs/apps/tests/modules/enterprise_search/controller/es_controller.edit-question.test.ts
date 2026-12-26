@@ -1183,68 +1183,62 @@ describe('es_controller editing the last question', () => {
       })
     })
 
-    for (const [how, error] of [['cannot be saved', new Error('database is down')], ['lost the chat to another run', new LeaseLostError('run-1')]] as const) {
-      it(`puts the question back when its new answer ${how}, unless it was written again since`, async () => {
-        for (const later of [undefined, 'A later edit']) {
-          sinon.restore()
-          const save = sinon.stub(searchUtils, 'handleRegenerationSuccess')
-          const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
-          const row = () => run.messages().filter((m) => m.messageType === 'user_query').at(-1)!
-          save.callsFake(async () => {
-            expect(row().content).to.equal('What changed in v2?')
-            if (later) await searchUtils.updateUserQueryContent(String(row()._id), later, String(row().sessionId), ORG)
-            throw error
-          })
+    const CHANGED = CARD_ANSWERS.replace('Pop', 'Jazz')
+    for (const [what, options] of [
+      ['an edited question', { edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] }],
+      ['an edited card turn', { edit: 'What changed in v2?', turn: 'card' }],
+      ["a card's changed answers", { turn: 'card', answers: CHANGED }],
+    ] as Array<[string, Parameters<typeof editFlow>[0]]>) {
+      it(`writes ${what} with the new answer`, async () => {
+        const run = await start(options)
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+        expect(rowsOf(run).slice(-2)).to.deep.equal([`user_query: ${options.answers ?? options.edit}`, 'bot_response: Two things.'])
+      })
+
+      for (const [how, error] of [['cannot be saved', new Error('database is down')], ['lost the chat to another run', new LeaseLostError('run-1')]] as const)
+        it(`leaves ${what}, its files and the old answer as they were when the new answer ${how}`, async () => {
+          const save = sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(error)
+          const run = await start(options)
+          const [rows, files] = [rowsOf(run), lastQuestionFiles(run)]
           run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
           await end(run)
+          expect(save.calledOnce).to.equal(true)
+          expect(rowsOf(run)).to.deep.equal(rows)
+          expect(lastQuestionFiles(run)).to.deep.equal(files)
+        })
 
-          expect([lastQuestion(run), lastQuestionFiles(run)]).to.deep.equal(later ? [later, ['rec-b']] : [FIRST_QUESTION, ['rec-a']])
-        }
-      })
+      for (const [how, finish] of [
+        ['its answer', (run: Run) => run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))],
+        ['its failure', (run: Run) => run.ai.send('RUN_ERROR', { runId: RUN, message: 'The model is down.', code: 'stream_error' })],
+        ['a broken stream', (run: Run) => run.ai.breakConnection(new TypeError('terminated'))],
+      ] as const)
+        it(`writes nothing of ${what} nor ${how} once another run took the chat, and says so`, async () => {
+          const run = await start(options)
+          await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
+          const [rows, files, status] = [rowsOf(run), lastQuestionFiles(run), run.conversation().status]
+          finish(run)
+          if (how !== 'a broken stream') run.ai.finish()
+          await run.res.ended
+          await run.done
+          await settle()
+          expect(rowsOf(run)).to.deep.equal(rows)
+          expect(lastQuestionFiles(run)).to.deep.equal(files)
+          expect(run.conversation().status, 'the chat is as the other run has it').to.equal(status)
+          expect(run.conversation().title).to.equal(FIRST_QUESTION)
+          expect(run.res.eventsOf('RUN_ERROR').at(-1)?.data.message).to.be.a('string')
+          if (how === 'its answer') expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal('This answer was stopped. Ask again.')
+        })
     }
 
-    for (const [what, options, stored, changed] of [
-      ['the question', { edit: 'What changed in v2?' }, FIRST_QUESTION, 'What changed in v2?'],
-      ["a card's answers", { turn: 'card', answers: CARD_ANSWERS.replace('Pop', 'Jazz') }, CARD_ANSWERS, CARD_ANSWERS.replace('Pop', 'Jazz')],
-    ] as const)
-      for (const error of [new Error('database is down'), new LeaseLostError('run-1')])
-        for (const taken of [false, true])
-          it(`${taken ? 'leaves' : 'puts back'} ${what} when the new answer is not saved (${error.name}) and ${taken ? 'another run took the chat since' : 'no other run took the chat'}`, async () => {
-            const save = sinon.stub(searchUtils, 'handleRegenerationSuccess')
-            const run = await start(options)
-            const chat = () => (run.conversation() as unknown as { get(path: string): unknown }).get('activeRunId')
-            save.callsFake(async () => {
-              expect(lastQuestion(run)).to.equal(changed)
-              expect(chat(), 'this run took the chat').to.be.a('string')
-              // It is done already: that it holds the chat no more changes nothing.
-              if (taken) await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2', status: 'Complete' } })
-              throw error
-            })
-            run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
-            await end(run)
-
-            expect(save.calledOnce).to.equal(true)
-            expect(lastQuestion(run)).to.equal(taken ? changed : stored)
-          })
-
-    for (const [what, options, stored] of [
-      ['question', { edit: 'What changed in v2?', files: [FILE_B] }, FIRST_QUESTION],
-      ["card's answers", { turn: 'card', answers: CARD_ANSWERS.replace('Pop', 'Jazz') }, CARD_ANSWERS],
-    ] as Array<[string, Parameters<typeof editFlow>[0], string]>)
-      for (const known of [true, false])
-        it(`writes neither the changed ${what} nor its answer once ${known ? 'another run took the chat' : 'no run is known'}, and says so`, async () => {
-          if (!known) sinon.stub(searchUtils, 'reserveRun').resolves(null)
-          const run = await start(options)
-          if (known) await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
-          const [rows, status] = [rowsOf(run), run.conversation().status]
-          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
-          await end(run)
-
-          expect([lastQuestion(run), lastQuestionFiles(run)]).to.deep.equal([stored, []])
-          expect(rowsOf(run)).to.deep.equal(rows)
-          expect(run.conversation().status, 'the chat is as the other run has it').to.equal(status)
-          expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.equal('This answer was stopped. Ask again.')
-        })
+    it('asks nothing when the chat got another owner, or was deleted, since the request was let in', async () => {
+      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      const run = await start({ edit: 'What changed in v2?' })
+      await end(run)
+      expect(run.ai.streamCalls).to.have.length(0)
+      expect(rowsOf(run)).to.deep.equal([`user_query: ${FIRST_QUESTION}`, 'bot_response: An older answer.'])
+      expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1)
+    })
 
     for (const turn of ['plain', 'card'] as const)
       it(`keeps the edited question with its answer when the saved answer of a ${turn} turn cannot be shown`, async () => {

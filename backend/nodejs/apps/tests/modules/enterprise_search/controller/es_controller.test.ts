@@ -493,7 +493,9 @@ describe('Enterprise Search Controller', () => {
     // The run reservation writes the session itself; these tests don't care. The real
     // reservation is covered in utils.persistence.test.ts and es_controller.streaming.test.ts.
     if (!(searchUtils.reserveRun as any).restore) {
-      sinon.stub(searchUtils, 'reserveRun').resolves(null)
+      sinon.stub(searchUtils, 'reserveRun').resolves({ sessionId: VALID_OID, runId: 'run-1', previousStatus: 'Complete' })
+      sinon.stub(searchUtils, 'releaseRun').resolves()
+      sinon.stub(getConversationRepository(), 'holdRun').resolves(true)
     }
     // The run heartbeat is covered in utils.persistence.test.ts. These fake streams never close, so the real
     // one would keep a 60 s interval alive after the test and log into whichever test file runs next.

@@ -158,6 +158,7 @@ export async function appendPlainFollowUp(
     conversation,
     userRow,
     run: {
+      ...(input.gate.hold && { hold: input.gate.hold }),
       requestedBy: authorUserId,
       inReplyTo: userRow._id,
       ...sentRunId(body),

@@ -2510,6 +2510,18 @@ export class MongoConversationRepository implements ConversationRepository {
     ).lean();
   }
 
+  async holdRun(
+    r: Pick<RunReservation, 'sessionId' | 'runId'>,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const held = await ChatSession.updateOne(
+      { _id: r.sessionId, orgId: ambientOrg(), activeRunId: r.runId },
+      { $set: { lastActivityAt: Date.now() } },
+      { ...opts(tx), timestamps: false },
+    );
+    return held.matchedCount === 1;
+  }
+
   async touchRun(id: string, runId?: string): Promise<void> {
     await ChatSession.updateOne(
       {

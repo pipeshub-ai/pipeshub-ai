@@ -2951,7 +2951,7 @@ export const saveCompletedTurn = async (
     // With neither a lease nor the caller's unit, one short unit still holds the citations, the answer and the session
     // write, so a failed session write leaves no answer behind.
     const write = <T>(fn: (tx: Tx | null) => Promise<T>): Promise<T> =>
-      run?.lease || session
+      run?.lease || run?.hold || session
         ? turnWrite(run, session, fn)
         : inShortTransaction(fn);
     const insertedMessage = await write(async (dbSession) => {
@@ -3389,6 +3389,8 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
+    /** Written first, in the same unit: both or neither. */
+    before?: (tx: Tx | null) => Promise<void>;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3414,6 +3416,7 @@ export const savePartialConversation = async (
     };
 
     const saved = await turnWrite(run, session, async (dbSession) => {
+      await options?.before?.(dbSession);
       if (options?.replaceMessageId) {
         const updated = await updateMessageById(
           options.replaceMessageId,
@@ -4142,6 +4145,8 @@ export const handleRegenerationSuccess = async (
   answer?: TurnAnswerHooks,
   /** Told once the answer is stored: what fails after it can't undo the turn. */
   onSaved?: () => void,
+  /** Written first, in the same unit as the answer: both or neither. */
+  before?: (tx: Tx | null) => Promise<void>,
 ): Promise<{
   conversation: any;
   savedCitations: CitationDto[];
@@ -4211,6 +4216,7 @@ export const handleRegenerationSuccess = async (
   // one (fenced, replica set) a failed removal aborts it and the write fails as a whole.
   let removedIds: string[] = [];
   const updatedMessage = await turnWrite(run, session, async (dbSession) => {
+    await before?.(dbSession);
     await insertCitations(savedCitations, dbSession);
     const replaced = await updateMessageById(
       messageId,
