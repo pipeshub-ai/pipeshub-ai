@@ -128,7 +128,7 @@ def window_slot(
     return {"turn": turn, "left": left, "limit": limit, "save": can_save}
 
 
-def _whole_lines(part: str, text: str) -> bool:
+def whole_lines(part: str, text: str) -> bool:
     """Whether ``part`` stands in ``text`` on lines of its own: "No." is not a repeat of a line that holds "No."."""
     return f"\n{part}\n" in f"\n{text}\n"
 
@@ -138,9 +138,9 @@ def with_addition(earlier: str, reply: str) -> str:
     saving nothing: both, so nothing is lost; one of them alone only when it holds the other word for word. A
     reworded repeat is shown twice, which is better than losing a line of it."""
     kept, added = earlier.strip(), reply.strip()
-    if not kept or _whole_lines(kept, added):
+    if not kept or whole_lines(kept, added):
         return reply
-    if not added or _whole_lines(added, kept):
+    if not added or whole_lines(added, kept):
         return earlier
     return f"{kept}\n\n{added}"
 

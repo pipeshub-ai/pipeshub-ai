@@ -717,9 +717,14 @@ async def test_a_step_that_cannot_be_paid_for_keeps_the_answer_the_run_had() -> 
     world, saved = _world()
     world.admit(text=ASK, max_turns=15)
     _, port = scripted(reply("", BAD), reply(PASTED), reply("never"))
-    done = await world.run(world.kernel(Ledgered(port, FakeWrapUp(can_hold=False), allow=2), wrap=_rules()))
+    presenter = _Ending()
+    model = Ledgered(port, FakeWrapUp(can_hold=False), allow=2, scope="org")
+    done = await world.run(world.kernel(model, wrap=_rules(), presenter=presenter))
 
     assert done.status == "completed" and await _answer(world) == PASTED
+    # The reader is told that money, and whose, stopped the saving.
+    assert _final(world) == {"outcome": "answered", "truncatedBy": "budget"}
+    assert presenter.seen[-1].truncated_by == "budget" and presenter.seen[-1].budget_scope == "org"
 
 
 async def test_a_step_that_says_nothing_keeps_the_answer_the_run_had() -> None:
@@ -1489,7 +1494,39 @@ async def test_money_running_out_after_a_closing_reply_was_continued_twice_keeps
     done = await world.run(world.kernel(model, wrap=_rules(), review=_SendsBack()))  # type: ignore[arg-type]
 
     assert done.status == "completed" and await _final_text(world) == PASTED
-    assert _final(world) == {"outcome": "answered"}
+    assert _final(world) == {"outcome": "answered", "truncatedBy": "budget"}
+
+
+@pytest.mark.parametrize("hit", [None, 3, 4, 5])
+async def test_a_later_answer_that_repeats_the_earlier_one_shows_it_once_after_a_resume_too(hit: int | None) -> None:
+    """Crash after the closing reply that is sent back (3), the work after it (4) and the final answer (5)."""
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    final = f"{PASTED}\n\nThe flight cap is 900 USD."
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("No."), reply("", CALC), reply(final))
+    presenter = _Ending()
+
+    def kernel() -> Any:  # noqa: ANN401
+        return world.kernel(port, wrap=_rules(), review=_SendsBack("No."), presenter=presenter)  # type: ignore[arg-type]
+
+    if hit is not None:
+        with armed({"worker.model.after_response_commit": Arm(Raise(Crash), Nth(hit))}):
+            await world.crash(kernel())
+    _ = await world.run(kernel())
+
+    assert await _answer(world) == final and presenter.seen[-1].answer_holds == PASTED
+
+
+async def test_an_earlier_answer_that_is_only_part_of_a_later_line_stays_where_it_was() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(
+        reply("", BAD), reply("The cap is 250"), reply("No."), reply("", CALC), reply("The cap is 2500 USD after all.")
+    )
+    presenter = _Ending()
+    _ = await world.run(world.kernel(port, wrap=_rules(), review=_SendsBack("No."), presenter=presenter))  # type: ignore[arg-type]
+
+    assert presenter.seen[-1].answer_holds is None
 
 
 CORRECTED = "The corrected write-up: the hotel cap is 250 USD a night and the flight cap is 900 USD"

@@ -324,6 +324,7 @@ from harness_core.kernel.durable.wrap import (
     note_of,
     refused_in_save_round,
     rounds_by_spend,
+    whole_lines,
     window_slot,
     with_addition,
 )
@@ -933,7 +934,6 @@ class _ClaimedRun:
         # turn is told.
         self._save_turn: int | None = None
         self._save_drew = False
-        self._answer_holds: str | None = None
         self._closing_note: str | None = None
         # Which limit that turn is for (BUDGETEND).
         self._cut_short: CutShort | None = None
@@ -1417,8 +1417,8 @@ class _ClaimedRun:
             except _CutShort as cut:
                 held = self.k.wrap_up is not None and self.k.wrap_up.held
                 if await self._still_closes_failed_save(turn) is not None:
-                    # The answer it was ending with stands.
-                    await self._keep_answer(turn)
+                    # The answer it was ending with stands, and says which limit stopped the saving.
+                    await self._keep_answer(turn, truncated_by=cut.reason)
                 if self._save_turn == turn and cut.reason == "budget" and self._cut_short != "budget" and held:
                     # The money ran out before the file was saved: the file is paid from the reserve.
                     self._cut_short = "budget"
@@ -1534,10 +1534,16 @@ class _ClaimedRun:
         text = decode_assistant(await self.renderer.blob(response.message_ref)).text
         return await self._cut_off_before(source) + text
 
-    async def _keep_answer(self, turn: int) -> NoReturn:
-        """A closing step the run could not take, or that said nothing: it ends on the answer it had."""
-        self._answer_holds = await self._answer_before_closing()
-        done = await self._complete_with(turn - 1, self._answer_holds, reason="closing_failed", leaves_input=True)
+    async def _keep_answer(self, turn: int, *, truncated_by: CutShort | None = None) -> NoReturn:
+        """A closing step the run could not take, or that said nothing: it ends on the answer it had.
+        ``truncated_by``: the limit that stopped the step, when one did."""
+        done = await self._complete_with(
+            turn - 1,
+            await self._answer_before_closing(),
+            reason="closing_failed",
+            truncated_by=truncated_by,
+            leaves_input=True,
+        )
         assert done is not None, "leaves queued input for the next run"
         raise _Halt(done)
 
@@ -2773,6 +2779,7 @@ class _ClaimedRun:
         events = await self._this_run_events()
         try:
             texts, tool_calls = await self._assistant_turns()
+            held = await self._held_in(answer if answer is not None else (texts[-1] if texts else ""))
         except Exception as exc:
             self.log.warning(
                 "presentation.failed", stage="finalize", errorType=type(exc).__name__
@@ -2789,7 +2796,7 @@ class _ClaimedRun:
             truncated_by,
             self._journaled_budget_scope() if truncated_by == "budget" else None,
             await self._saved_while_ending(events) if truncated_by is not None else (),
-            self._held_in(answer if answer is not None else (texts[-1] if texts else "")),
+            held,
         )
         settled = await self._post_run(ending)
         await self._prepare_after(ending)
@@ -2963,11 +2970,7 @@ class _ClaimedRun:
         for turn in range(closing.turns[0], self.run.turn + 1):
             if any(a.saved for a in await self._save_attempts(turn)):
                 return reply
-        earlier = await self._answer_before_closing()
-        answer = with_addition(earlier, reply)
-        # The final answer now says ``earlier``, so it is shown there and not where it was first said too.
-        self._answer_holds = earlier
-        return answer
+        return with_addition(await self._answer_before_closing(), reply)
 
     async def _note_before_ending(self, turn: int, response: ResponseRecord, message: AssistantMessage) -> str | None:
         """What to tell a run that is ending by itself after its latest attempt to save failed. ``None``: it ends."""
@@ -3141,11 +3144,15 @@ class _ClaimedRun:
             return await self._turns_exhausted(self._final_turn, reason=self._cut_short or "turns")
         return await self._terminate(Fail(_error_type(failed.error_type)), "failed", "error")
 
-    def _held_in(self, final: str) -> str | None:
-        """The earlier answer the run's ending carries, only when ``final`` really says it: one sent back to work
-        after a closing reply answers anew, and the earlier text then stays where it was first said."""
-        held = self._answer_holds
-        return held if held and held.strip() in final else None
+    async def _held_in(self, final: str) -> str | None:
+        """The answer the run had given before the closing of a failed save, only when ``final`` really says it: it is
+        then shown there and not where it was first said too. Read from the journal, so a resumed attempt decides
+        the same; a run sent back to work that answers anew leaves the earlier text where it was."""
+        closing = self._closing_steps()
+        if closing is None or closing.reason is not None:
+            return None
+        held = await self._answer_before_closing()
+        return held if held.strip() and whole_lines(held.strip(), final.strip()) else None
 
     async def _answered_anew(self) -> bool:
         """Whether the run's last words are a reply to work that followed the closing of a failed save, and not
