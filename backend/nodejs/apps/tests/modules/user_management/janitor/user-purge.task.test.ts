@@ -207,6 +207,7 @@ describe('userPurge janitor task', () => {
 
   afterEach(() => {
     delete process.env.USER_PURGE_GRACE_SECONDS;
+    setProjectRepository();
   });
 
   it('stamps deletedAt on legacy soft-deleted users and does not purge them', async () => {

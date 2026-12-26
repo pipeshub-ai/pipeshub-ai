@@ -297,7 +297,8 @@ export async function leaveGroups(
 /**
  * Before an account a delete removed comes back: its groups, tokens and password end again, as a delete that stopped may
  * not have come to them. The project memberships stay, with the projects' own lists. `account` is as it was read; one
- * that is live by now is left alone. Any failure keeps the account from coming back.
+ * that is live by now is left alone. Any failure keeps the account from coming back. When another invite restores it
+ * while this one runs, a password the person saved since stays: only the one found before the look at the account goes.
  */
 export async function endEarlierAccess(
   account: UserDto,
@@ -305,11 +306,13 @@ export async function endEarlierAccess(
 ): Promise<void> {
   if (!removedByDelete(account)) return;
   const { orgId, _id: userId, email } = account;
+  const credentials = getCredentialRepository();
+  const earlier = (await credentials.find(userId, orgId))?.hashedPassword;
   const now = await getUserRepository().getAny(orgId, userId);
   if (!now?.isDeleted) return;
   await leaveGroups(now, rsAvailable);
   await revokeUserAccess(orgId, userId);
-  await getCredentialRepository().clearPassword(userId, email);
+  if (earlier) await credentials.clearPassword(userId, email, earlier);
 }
 
 /** Takes a removed account out of its projects, in one transaction with the check that it is still removed, as above. */

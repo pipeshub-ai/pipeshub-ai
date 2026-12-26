@@ -17,6 +17,7 @@ import { PgResetLinkRepository } from '../../src/libs/repositories/reset-link/pg
 import { PgUnitOfWork } from '../../src/libs/repositories/pg';
 import { PgUserRepository } from '../../src/libs/repositories/user/pg';
 import { getProjectRepository } from '../../src/libs/repositories/project';
+import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
 import { setUserRepository } from '../../src/libs/repositories/user';
 import {
   MAX_ORG_ADMINS,
@@ -24,7 +25,7 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
-import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
 import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
@@ -532,6 +533,47 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
         }));
 
+        it('a password saved after another invite restored the person stays when a slower invite ends their earlier access', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = await account(org);
+          const savePassword = (hash: string) => inOrg(org, () => port.savePassword(u._id, org, hash, '10.0.0.1'), u._id);
+          const password = async () => (await inOrg(org, () => port.find(u._id, org), u._id))?.hashedPassword;
+          const remove = () => inOrg(org, () => users.markDeleted(org, u._id, { deletedBy: a }), a);
+          const endAccess = async () => {
+            const removed = (await inOrg(org, () => users.getAny(org, u._id), a))!;
+            return inOrg(org, () => endEarlierAccess(removed, false), a);
+          };
+          await savePassword('hash-before');
+          await remove();
+          const reached = gate();
+          const released = gate();
+          setSessionFamilyRepository({
+            revokeForUser: async () => {
+              reached.open();
+              await released.opened;
+              return 0;
+            },
+          } as never);
+          try {
+            const slower = endAccess();
+            await reached.opened;
+            await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+            await savePassword('hash-after');
+            released.open();
+            await slower;
+            expect(await password()).to.equal('hash-after');
+
+            // With nobody else about, the earlier one goes.
+            await remove();
+            await endAccess();
+            expect(await password()).to.equal(undefined);
+          } finally {
+            released.open();
+            setSessionFamilyRepository();
+          }
+        });
+
         it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
           const org = await world.newOrg();
           const a = await world.adminOf(org);
@@ -569,12 +611,17 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           const demoting = inOrg(org, () => saveUserEnsuringOrgRetainsAdmin(org, a, { role: 'member' }, false), b).then(() => {
             demoted = true;
           });
-          await new Promise((resolve) => setTimeout(resolve, 300));
-          const demotedMeanwhile = demoted;
-          park.release();
+          try {
+            await waitUntil('the demotion waits on the row lock, or is done', async () =>
+              demoted || (await count(
+                "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%identity.user_lock_live%'",
+              )) > 0);
+            expect(demoted, 'the demotion finished before the projects moved').to.equal(false);
+          } finally {
+            park.release();
+            await demoting;
+          }
           expect((await del.done).status).to.equal('deleted');
-          await demoting;
-          expect(demotedMeanwhile).to.equal(false);
           expect((await inOrg(org, () => getProjectRepository().getLive(project._id), b))?.userId).to.equal(a);
         });
 

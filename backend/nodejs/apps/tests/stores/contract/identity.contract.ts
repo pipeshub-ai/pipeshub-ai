@@ -267,6 +267,11 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const u = await person(org);
       await credentials.savePassword(u._id, org, 'hash-value', 'ip');
       await users.markDeleted(org, u._id);
+      await credentials.clearPassword(u._id, u.email, 'an-earlier-hash');
+      expect((await credentials.find(u._id, org))?.hashedPassword, 'another password is stored now').to.equal('hash-value');
+      await credentials.clearPassword(u._id, u.email, 'hash-value');
+      expect((await credentials.find(u._id, org))?.hashedPassword).to.equal(undefined);
+      await credentials.savePassword(u._id, org, 'hash-value', 'ip');
       await credentials.clearPassword(u._id, u.email);
       expect((await credentials.find(u._id, org))?.hashedPassword).to.equal(undefined);
       await credentials.deleteForUser(u._id, u.email);

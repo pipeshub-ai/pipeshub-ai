@@ -27,11 +27,13 @@ import {
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
 import { UserGroups } from '../../src/modules/user_management/schema/userGroup.schema';
-import { handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
+import { getCredentialRepository } from '../../src/libs/repositories/credential';
 import { getProjectRepository } from '../../src/libs/repositories/project';
+import { setSessionFamilyRepository } from '../../src/libs/repositories/session-family';
 import { asRequestUser } from '../helpers/request-org-context';
 import { MongoGroupRepository } from '../../src/libs/repositories/group/mongo';
 import { setUserRepository, type UserRepository } from '../../src/libs/repositories/user';
@@ -845,6 +847,45 @@ describe('MongoDB code paths against a real MongoDB', function () {
       expect([again, await memberOf()]).to.deep.equal(['refused', 1]);
     }));
 
+    it('a password saved after another invite restored the person stays when a slower invite ends their earlier access', async () => {
+      const orgId = await newOrg();
+      const a = String((await newUser(orgId, 'admin'))._id);
+      const u = await newUser(orgId, 'member');
+      const id = String(u._id);
+      const users = new MongoUserRepository();
+      const credentials = getCredentialRepository();
+      const password = async () => (await credentials.find(id, orgId))?.hashedPassword;
+      await credentials.savePassword(id, orgId, 'hash-before', '10.0.0.1');
+      await asRequestUser({ orgId }, () => users.markDeleted(orgId, id, { deletedBy: a }));
+      const removed = (await users.getAny(orgId, id))!;
+      const reached = gate();
+      const released = gate();
+      setSessionFamilyRepository({
+        revokeForUser: async () => {
+          reached.open();
+          await released.opened;
+          return 0;
+        },
+      } as never);
+      try {
+        const slower = asRequestUser({ orgId }, () => endEarlierAccess(removed, rsAvailable));
+        await reached.opened;
+        await users.restoreByEmails(orgId, [u.email]);
+        await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
+        released.open();
+        await slower;
+        expect(await password()).to.equal('hash-after');
+
+        // With nobody else about, the earlier one goes.
+        await asRequestUser({ orgId }, () => users.markDeleted(orgId, id, { deletedBy: a }));
+        await asRequestUser({ orgId }, async () => endEarlierAccess((await users.getAny(orgId, id))!, rsAvailable));
+        expect(await password()).to.equal(undefined);
+      } finally {
+        released.open();
+        setSessionFamilyRepository();
+      }
+    });
+
     it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {
       const users = new MongoUserRepository();
       const org = await newOrg();
@@ -879,7 +920,15 @@ describe('MongoDB code paths against a real MongoDB', function () {
         await newUser(orgId, 'admin');
         const u = String((await newUser(orgId, 'member'))._id);
         const project = await getProjectRepository().create(orgId, u, { name: 'Handed over', tools: [] });
-        const park = parkAfter(new MongoUserRepository(), 'holdLiveAdmin');
+        // A write to an account another transaction holds is refused at once here, and the demotion tries again.
+        let refused = 0;
+        const users = new MongoUserRepository();
+        const update = users.updateProfile.bind(users);
+        users.updateProfile = (...args) => update(...args).catch((error: unknown) => {
+          refused += 1;
+          throw error;
+        });
+        const park = parkAfter(users, 'holdLiveAdmin');
         const del = race.start(orgId, a, u);
         await del.parked;
         del.release();
@@ -888,12 +937,14 @@ describe('MongoDB code paths against a real MongoDB', function () {
         const demoting = saveUserEnsuringOrgRetainsAdmin(orgId, a, { role: 'member' }, rsAvailable).then(() => {
           demoted = true;
         });
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        const demotedMeanwhile = demoted;
-        park.release();
+        try {
+          await waitUntil('the demotion is refused the held account, or is done', async () => refused > 0 || demoted);
+          expect(demoted, 'the demotion finished before the projects moved').to.equal(false);
+        } finally {
+          park.release();
+          await demoting;
+        }
         expect((await del.done).status).to.equal('deleted');
-        await demoting;
-        expect(demotedMeanwhile).to.equal(false);
         expect((await asRequestUser({ orgId }, () => getProjectRepository().getLive(project._id)))?.userId).to.equal(a);
       });
 

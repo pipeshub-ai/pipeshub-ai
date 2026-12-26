@@ -250,9 +250,16 @@ export class MongoCredentialRepository implements CredentialRepository {
     return rows.map((c) => c.userId);
   }
 
-  async clearPassword(userId: string, _email: string): Promise<void> {
+  async clearPassword(
+    userId: string,
+    _email: string,
+    storedHash?: string,
+  ): Promise<void> {
     await UserCredentials.updateOne(
-      { userId },
+      {
+        userId,
+        ...(storedHash !== undefined && { hashedPassword: storedHash }),
+      },
       { $unset: { hashedPassword: '' } },
     );
   }

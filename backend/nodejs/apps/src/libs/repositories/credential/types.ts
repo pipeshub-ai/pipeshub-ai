@@ -106,9 +106,14 @@ export interface CredentialRepository {
   blockedUserIds(orgId: string, among?: string[]): Promise<string[]>;
   /**
    * The account at this address was removed (mark it removed first): its password goes
-   * once no live account is left at the address.
+   * once no live account is left at the address. With `storedHash`, only while that is still the stored password: one
+   * saved since stays.
    */
-  clearPassword(userId: string, email: string): Promise<void>;
+  clearPassword(
+    userId: string,
+    email: string,
+    storedHash?: string,
+  ): Promise<void>;
   /** The removed account's credential is dropped too (sample accounts). */
   deleteForUser(userId: string, email: string): Promise<void>;
   /**
