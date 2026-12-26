@@ -873,16 +873,14 @@ URI has its own TLS with the public CAs. External Redis uses TLS with `redis.cli
 MongoDB with `mongodb+srv://` or `tls=true` in the URI (a private CA: `&tlsCAFile=/etc/pipeshub/store-tls/ca.crt`), and
 Kafka by default (`kafka.external.ssl`, public CAs only). Kafka brokers must be host names or IPv4 addresses.
 
-The app stores the Kafka settings it first started with, and the stored ones win. An image newer than release 1.3.0
-takes a later change of `kafka.external.ssl` for the same brokers: with SASL in both directions, without SASL only to
-turn TLS on. Any other change of it is refused where the chart can see the running release; `helm template` and GitOps
-without cluster access do not, and there the app keeps its old setting, so traffic can stay unencrypted although the
-values say TLS.
+An external Kafka's brokers, TLS and login come from these values at every start, as one set: change any of them and
+upgrade. Pointing at another cluster leaves the events still queued in the old one, and its consumer offsets, behind.
 
-The Qdrant and Neo4j TLS settings need an application image newer than release 1.3.0, which reads them. With the
-default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or a digest, add
-`external-store-tls` to `image.capabilities`. No release up to 1.3.0 has it, and the chart
-refuses those unless TLS is off (or, for Neo4j, the URI is `neo4j+s://`).
+The Qdrant and Neo4j TLS settings and an external Kafka need an application image newer than release 1.3.0, which reads
+them. With the default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or
+a digest, add `external-store-tls` (Qdrant, Neo4j) or `kafka-env-config` (Kafka) to `image.capabilities`. No release up to
+1.3.0 has either, and the chart refuses those (external Qdrant and Neo4j work there with TLS off, or for Neo4j a
+`neo4j+s://` URI).
 
 With External Secrets, an `existingSecret` that names the Secret this release creates must have each of its keys in
 `remoteRefs` or `extraRemoteRefs`.
@@ -930,18 +928,20 @@ one upgrade with this version, so going back in that first upgrade is not asked 
 MongoDB replica set also needs `mongodb.auth.replicaSetKey`, as its Secret went with the subchart.
 
 A standalone subchart MongoDB claim would be deleted with the subchart, so the upgrade is also refused until it is
-annotated `helm.sh/resource-policy=keep`. Moving a release to an external Kafka, from the chart's Kafka or from Redis
-Streams, is refused, and so is turning an external Kafka off again: the app keeps the Kafka settings it first stored,
-and queued events are not moved. To change, install anew on empty stores: an uninstall keeps the Redis claims (and an
-external Redis is untouched), so the stored Kafka settings would come back. These Kafka refusals read the running release:
-Argo CD, `helm template` and other renders without cluster access are not protected by them.
+annotated `helm.sh/resource-policy=keep`; a MongoDB StatefulSet whose `persistentVolumeClaimRetentionPolicy.whenDeleted`
+is `Delete` must be set to `Retain` first. Moving a release to an external Kafka, from the chart's Kafka or from Redis
+Streams, is refused, and so is turning an external Kafka off again: queued events are not moved. To change, install anew
+on empty stores (an uninstall keeps the Redis claims, and an external Redis is untouched, so empty those too). These
+Kafka refusals read the running release: Argo CD, `helm template` and other renders without cluster access are not
+protected by them, and `helm rollback` runs none of them. A rollback across such a move leaves the app's stored Kafka
+record on the external brokers, because it is replaced only while `kafka.external.enabled` is set; the chart has no
+command to correct it, so upgrade forward again.
 
 Where the chart can read the cluster it also refuses a Secret or key named for an external store that is not there.
 With `--create-namespace`, create the namespace and the Secrets first. `helm template`, a client-side dry run and
 Argo CD cannot read the cluster: there the chart renders without these checks, and it cannot check that the data was
 moved, that a standalone claim is annotated, or that the Secrets exist. Check those yourself before you sync a running
 release.
-The app keeps the Kafka broker list it first stored, so changing `kafka.external.brokers` later has no effect.
 
 ### Redis databases and Redis Cluster
 

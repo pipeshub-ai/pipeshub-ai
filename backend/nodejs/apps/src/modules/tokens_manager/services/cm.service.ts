@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -81,6 +82,20 @@ export interface KafkaConfig {
     password: string;
   };
 }
+
+export const KAFKA_CONFIG_FROM_ENV = 'KAFKA_CONFIG_FROM_ENV';
+
+/**
+ * Whether brokers, TLS and login come from the environment at every start, as one set (the Helm chart sets this for an
+ * external Kafka). Only "true" says so; any other value stops the service, as in the Python services.
+ */
+export const kafkaConfigFromEnv = (): boolean => {
+  const value = process.env[KAFKA_CONFIG_FROM_ENV] ?? '';
+  if (value !== '' && value !== 'true') {
+    throw new Error(`${KAFKA_CONFIG_FROM_ENV} must be "true" or unset`);
+  }
+  return value === 'true';
+};
 
 /**
  * SEC-D-06: the broker login the environment declares wins over a stored one for the same brokers, so an install
@@ -282,6 +297,25 @@ export class ConfigService {
     return null;
   }
 
+  // The environment is the whole configuration. The record follows it, for whatever reads the record only.
+  private async storeDeclaredKafkaConfig(
+    fromEnv: KafkaConfig,
+  ): Promise<KafkaConfig> {
+    const brokers = fromEnv.brokers.map((b) => b.trim()).filter(Boolean);
+    if (brokers.length === 0) {
+      throw new Error(`${KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS`);
+    }
+    const declared: KafkaConfig = { ...fromEnv, brokers };
+    const stored = await this.getEncryptedConfig<KafkaConfig>(
+      configPaths.broker.kafka,
+      declared,
+    );
+    if (!isDeepStrictEqual(stored, declared)) {
+      await this.saveConfigToEtcd(configPaths.broker.kafka, declared);
+    }
+    return declared;
+  }
+
   // Kafka Configuration (supports standard Kafka and AWS MSK with SASL/SCRAM)
   public async getKafkaConfig(): Promise<KafkaConfig> {
     const fromEnv: KafkaConfig = {
@@ -298,6 +332,9 @@ export class ConfigService {
         },
       }),
     };
+    if (kafkaConfigFromEnv()) {
+      return this.storeDeclaredKafkaConfig(fromEnv);
+    }
     const config = await this.getEncryptedConfig<KafkaConfig>(
       configPaths.broker.kafka,
       fromEnv,

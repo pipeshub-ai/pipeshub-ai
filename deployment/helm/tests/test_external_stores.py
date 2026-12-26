@@ -22,7 +22,7 @@ from test_node_logging import CHART, SECRETS
 PARSING = ["--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log"]
 # No release has this capability yet: a build that does is named by its own tag.
 NEWER = ["--set", "image.tag=1.4.0", "--set",
-         "image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness\\,external-store-tls"]
+         "image.capabilities=sandbox-broker\\,secret-key-file\\,agent-harness\\,external-store-tls\\,kafka-env-config"]
 CA = ["--set", "storeTls.ca.secretName=ca"]
 MONGO = ["--set", "mongodb.enabled=false", "--set", "mongodb.external.enabled=true", "--set", "mongodb.external.existingSecret=my-mongo"]
 NEO4J = ["--set", "neo4j.enabled=false", "--set", "neo4j.external.enabled=true", "--set", "neo4j.external.existingSecret=my-neo",
@@ -30,7 +30,7 @@ NEO4J = ["--set", "neo4j.enabled=false", "--set", "neo4j.external.enabled=true",
 QDRANT = ["--set", "qdrant.external.enabled=true", "--set", "qdrant.external.existingSecret=my-qdrant",
           "--set", "qdrant.external.host=vectors.example.com", *NEWER]
 KAFKA = ["--set", "messageBroker.type=kafka", "--set", "kafka.external.enabled=true",
-         "--set", "kafka.external.brokers=k1.example.com:9096", "--set", "kafka.external.existingSecret=my-kafka"]
+         "--set", "kafka.external.brokers=k1.example.com:9096", "--set", "kafka.external.existingSecret=my-kafka", *NEWER]
 REDIS = ["--set", "redis.enabled=false", "--set", "redis.external.enabled=true", "--set", "redis.external.host=cache.example.com",
          "--set", "redis.external.existingSecret=my-redis", "--set", "redis.auth.password="]
 
@@ -796,38 +796,61 @@ class RefusalConditionsTest(SwitchingBase):
         left = workload("main", {"pipeshub.ai/external-stores": "kafka"}, [])
         self.assertIn("turn kafka.external off", self.upgrade("--set-json", left).stderr)
 
-    def test_a_kafka_tls_change_the_app_would_ignore_is_refused(self) -> None:
-        def ran(ssl: str, brokers: str = "kafka-1:9096") -> list[str]:
-            env = [{"name": "MESSAGE_BROKER", "value": "kafka"}, {"name": "KAFKA_BROKERS", "value": brokers},
-                   {"name": "KAFKA_SSL", "value": ssl}]
-            return ["--set-json", "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [{"env": env}]}}}})]
-
-        nobody = ["--set", "kafka.external.saslMechanism=none"]
-        brokers = [*KAFKA, "--set", "kafka.external.brokers=kafka-1:9096"]
-        newer = [*brokers, "--set", "image.tag=1.4.0"]
-        off = ["--set", "kafka.external.ssl=false"]
-        for name, args, why in (
-                ("no SASL, TLS off", [*newer, *nobody, *off, *ran("true")], "never turns TLS off without SASL"),
-                ("an image that does not follow", [*brokers, "--set", "image.tag=1.3.0", *ran("false")],
-                 "use an image newer than release 1.3.0"),
-                ("other brokers", [*newer, *ran("false", "was:9092")], "change TLS on its own")):
-            with self.subTest(name):
-                refused = self.upgrade(*args)
+    def test_external_kafka_is_read_from_the_environment_by_an_image_that_can(self) -> None:
+        got = env(pods(render(*KAFKA))["ci-pipeshub-ai"])
+        self.assertEqual(got["KAFKA_CONFIG_FROM_ENV"]["value"], "true")
+        for image in (["image.tag=1.3.0"], ["image.tag=slim", "image.capabilities=auto"], ["image.capabilities=external-store-tls"]):
+            with self.subTest(image=image):
+                refused = helm(*KAFKA, *[a for value in image for a in ("--set", value)])
                 self.assertNotEqual(refused.returncode, 0, "accepted")
-                self.assertIn("the app keeps the TLS setting it stored", refused.stderr)
-                self.assertIn(why, refused.stderr)
+                self.assertIn("kafka-env-config", refused.stderr)
+        labelled = re.search(r'LABEL ai\.pipeshub\.capabilities="([^"]+)"', (CHART.parents[2] / "Dockerfile").read_text(encoding="utf-8"))
+        self.assertIn("kafka-env-config", labelled[1].split(","))
+        auto = env(pods(render(*KAFKA[:-len(NEWER)], "--set", "image.tag=1.4.0"))["ci-pipeshub-ai"])
+        self.assertEqual(auto["KAFKA_CONFIG_FROM_ENV"]["value"], "true")
+        bundled = env(pods(render("--set", "messageBroker.type=kafka", "--set", "kafka.enabled=true"))["ci-pipeshub-ai"])
+        self.assertNotIn("KAFKA_CONFIG_FROM_ENV", bundled)
 
-        def said(value: str) -> list[str]:
-            return ["--set-json", "extraEnv=" + json.dumps([{"name": "KAFKA_SSL", "value": value}])]
-
-        # The app now turns TLS on without SASL too; and an extraEnv entry the pods ran with is no change.
-        for name, args in (("unchanged", [*newer, *nobody, *ran("true")]), ("no SASL, TLS on", [*newer, *nobody, *ran("false")]),
-                           ("with SASL", [*newer, *off, *ran("true")]),
-                           ("extraEnv differs", [*newer, *nobody, *off, *said("true"), *ran("true")])):
-            with self.subTest(name):
-                done = self.upgrade(*args)
+    def test_any_change_of_the_kafka_settings_is_taken(self) -> None:
+        ran = [{"name": "MESSAGE_BROKER", "value": "kafka"}, {"name": "KAFKA_BROKERS", "value": "was:9092"},
+               {"name": "KAFKA_SSL", "value": "true"}]
+        app = ["--set-json", "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [{"env": ran}]}}}})]
+        for change in (["kafka.external.ssl=false"], ["kafka.external.saslMechanism=none"], ["kafka.external.brokers=new:9096"]):
+            with self.subTest(change=change):
+                done = self.upgrade(*KAFKA, "--set", change[0], *app)
                 self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("The app stores the Kafka settings", self.notes(*KAFKA))
+
+    def test_the_data_volume_is_the_one_the_running_mongodb_mounts(self) -> None:
+        def running(volume: str, path: str, claim: str) -> list[str]:
+            labels = {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb"}
+            spec = {"volumes": [{"name": volume, "persistentVolumeClaim": {"claimName": claim}}],
+                    "containers": [{"name": "mongodb", "volumeMounts": [{"name": volume, "mountPath": path}]}]}
+            workload = {"kind": "Deployment", "metadata": {"name": "olddb", "labels": labels}, "spec": {"template": {"spec": spec}}}
+            return ["--set-json", "probeWorkloads=" + json.dumps([workload]), "--set", f"probeClaim.metadata.name={claim}",
+                    "--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
+
+        # fullnameOverride and persistence.name both left out of the upgrade: the live mount still says which it is.
+        moved = self.upgrade(*MONGO, "--set", "mongodb.external.dataMoved=true", *running("db", "/bitnami/mongodb", "olddb"))
+        self.assertIn("annotate pvc olddb helm.sh/resource-policy=keep", moved.stderr)
+        other = self.upgrade("--set", "mongodb.architecture=replicaset", *running("backup", "/backup", "extra"))
+        self.assertEqual(other.returncode, 0, other.stderr)
+
+    def test_a_statefulset_that_deletes_its_claims_stops_the_move(self) -> None:
+        def running(policy: str | None) -> list[str]:
+            labels = {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb"}
+            spec: dict = {"template": {"spec": {}}}
+            if policy:
+                spec["persistentVolumeClaimRetentionPolicy"] = {"whenDeleted": policy, "whenScaled": "Retain"}
+            return ["--set-json", "probeWorkloads=" + json.dumps(
+                [{"kind": "StatefulSet", "metadata": {"name": "ci-mongodb", "labels": labels}, "spec": spec}])]
+
+        move = [*MONGO, "--set", "mongodb.external.dataMoved=true"]
+        refused = self.upgrade(*move, *running("Delete"))
+        self.assertIn("mongodb.persistentVolumeClaimRetentionPolicy.whenDeleted=Retain", refused.stderr)
+        for policy in ("Retain", None):
+            with self.subTest(policy=policy):
+                done = self.upgrade(*move, *running(policy))
+                self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_no_new_right_is_needed_to_read_secrets(self) -> None:
         templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())

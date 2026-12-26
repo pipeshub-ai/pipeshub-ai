@@ -43,11 +43,19 @@ the second a workload that is gone.
 {{- /* Only a standalone Deployment's data volume: replica set members are StatefulSets, and either may mount more. */ -}}
 {{- /* The subchart's own value, which the chart does not set. */ -}}
 {{- $data := list "datadir" (dig "name" "datadir" (.Values.mongodb.persistence | default dict)) -}}
+{{- $paths := list "/bitnami/mongodb" (dig "mountPath" "/bitnami/mongodb" (.Values.mongodb.persistence | default dict)) -}}
 {{- range $running -}}
   {{- $labels := .metadata.labels | default dict -}}
   {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") -}}
+    {{- /* What the running container mounts as its data says so whatever these values name the volume. */ -}}
+    {{- $mounted := list -}}
+    {{- range dig "template" "spec" "containers" list .spec -}}
+      {{- if eq .name "mongodb" -}}
+        {{- range .volumeMounts | default list -}}{{- if has .mountPath $paths -}}{{- $mounted = append $mounted .name -}}{{- end -}}{{- end -}}
+      {{- end -}}
+    {{- end -}}
     {{- range dig "template" "spec" "volumes" list .spec -}}
-      {{- if and .persistentVolumeClaim (has .name $data) -}}{{- $names = append $names .persistentVolumeClaim.claimName -}}{{- end -}}
+      {{- if and .persistentVolumeClaim (or (has .name $data) (has .name $mounted)) -}}{{- $names = append $names .persistentVolumeClaim.claimName -}}{{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
@@ -213,7 +221,7 @@ that does not match the direction is refused, and going back to the chart's own 
 {{- end -}}
 {{- /* The app keeps the broker list it first stored, so it would go on using the Kafka it left. */ -}}
 {{- if and (has "kafka" $recorded) (not (include "pipeshub-ai.external.kafka" .)) -}}
-  {{- fail "This release uses an external Kafka, and these values turn kafka.external off: the app keeps the broker list it stored, and events still queued there would be left behind. That move is not supported: keep kafka.external, or install anew on empty stores. Nothing was changed." -}}
+  {{- fail "This release uses an external Kafka, and these values turn kafka.external off: events still queued there would be left behind. That move is not supported: keep kafka.external, or install anew on empty stores. Nothing was changed." -}}
 {{- end -}}
 {{- range $store := list "mongodb" "redis" "neo4j" "qdrant" -}}
   {{- $external := (index $.Values $store).external | default dict -}}
@@ -414,6 +422,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- if ne $broker "kafka" -}}
     {{- fail "kafka.external.enabled=true requires messageBroker.type=kafka." -}}
   {{- end -}}
+  {{- include "pipeshub-ai.external.needsImage" (dict "root" . "cap" "kafka-env-config" "setting" "kafka.external") -}}
   {{- $_ := required "kafka.external.brokers is required: a comma-separated host:port list" .Values.kafka.external.brokers -}}
   {{- range splitList "," (toString .Values.kafka.external.brokers) -}}
     {{- if contains "[" . -}}
@@ -433,7 +442,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- end -}}
     {{- $_ := required "kafka.external.existingSecret is required: a Secret holding the username and password (kafka.external.usernameKey, passwordKey)" .Values.kafka.external.existingSecret -}}
   {{- end -}}
-  {{- /* The app keeps the broker list it first stored (only the login follows the environment), so it would stay on the deleted Kafka. */ -}}
+  {{- /* The chart's Kafka goes with this upgrade, and the events still queued in it. */ -}}
   {{- $bundled := false -}}
   {{- if .Release.IsUpgrade -}}
     {{- $bundled = include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson -}}
@@ -445,46 +454,26 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- end -}}
   {{- end -}}
   {{- if $bundled -}}
-    {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew on empty stores." -}}
+    {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: queued events would be left behind. Keep the chart's Kafka, or install anew on empty stores." -}}
   {{- end -}}
-  {{- /* On Redis Streams the app has stored a Kafka record with no brokers, which wins over these. */ -}}
+  {{- /* The events still queued in Redis Streams are not moved. */ -}}
   {{- if .Release.IsUpgrade -}}
     {{- $env := include "pipeshub-ai.external.liveAppEnv" . | fromJson -}}
     {{- $broker := get $env "MESSAGE_BROKER" -}}
     {{- if and $broker (ne (toString (get $broker "value")) "kafka") -}}
       {{- $runs := ternary "a broker named by valueFrom, which cannot be read" (printf "%q" (toString (get $broker "value"))) (hasKey $broker "valueFrom") -}}
-      {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
-    {{- end -}}
-    {{- /*
-    The stored TLS setting wins over the environment. An app newer than 1.3.0 takes it from KAFKA_SSL again for the same
-    brokers: either way with a login (SASL), only to turn TLS on without one. extraEnv's own value, if the pods ran
-    with it, is no change.
-    */ -}}
-    {{- $was := dig "KAFKA_SSL" "value" "" $env | toString -}}
-    {{- $now := ternary "false" "true" (eq (toString .Values.kafka.external.ssl) "false") -}}
-    {{- $own := get (include "pipeshub-ai.external.extraEnvMap" . | fromJson) "KAFKA_SSL" | toString -}}
-    {{- if and $was (ne $was $now) (ne $was $own) -}}
-      {{- $release := include "pipeshub-ai.external.release" . -}}
-      {{- $ran := list -}}
-      {{- range splitList "," (dig "KAFKA_BROKERS" "value" "" $env | toString) }}{{- $ran = append $ran (trim .) }}{{- end -}}
-      {{- $set := list -}}
-      {{- range splitList "," (toString .Values.kafka.external.brokers) }}{{- $set = append $set (trim .) }}{{- end -}}
-      {{- $why := "" -}}
-      {{- if and $release (semverCompare "<= 1.3.0" $release) -}}
-        {{- $why = "this image does not take a new one: use an image newer than release 1.3.0" -}}
-      {{- else if ne (join "," (sortAlpha $ran)) (join "," (sortAlpha $set)) -}}
-        {{- $why = "it takes a new one for the same brokers only: change TLS on its own" -}}
-      {{- else if and (eq $sasl "none") (eq $now "false") -}}
-        {{- $why = "it never turns TLS off without SASL" -}}
-      {{- end -}}
-      {{- if $why -}}
-        {{- fail (printf "kafka.external.ssl changes to %s, but the app keeps the TLS setting it stored (%s), and %s, or set kafka.external.ssl=%s. Nothing was changed." $now $was $why $was) -}}
-      {{- end -}}
+      {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- /* The Bitnami standalone claim is part of the manifest, so turning the subchart off deletes it with the data. */ -}}
 {{- if and .Release.IsUpgrade (not .Values.mongodb.enabled) (include "pipeshub-ai.external.mongodb" .) -}}
+  {{- range (include "pipeshub-ai.live.objects" (dict "root" . "kind" "StatefulSet") | fromJson).items -}}
+    {{- $labels := .metadata.labels | default dict -}}
+    {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") (eq (dig "persistentVolumeClaimRetentionPolicy" "whenDeleted" "" .spec) "Delete") -}}
+      {{- fail (printf "Turning the bundled MongoDB off deletes StatefulSet %s, which deletes its volume claims and their data. First upgrade with the bundled MongoDB still on and mongodb.persistentVolumeClaimRetentionPolicy.whenDeleted=Retain. Nothing was changed." .metadata.name) -}}
+    {{- end -}}
+  {{- end -}}
   {{- range $claimName := (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names -}}
     {{- $claim := include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $claimName) | fromJson -}}
     {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
@@ -598,6 +587,8 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 # External Kafka. TLS verifies against the public CAs only.
 {{- $brokers := list }}
 {{- range splitList "," (toString $k.brokers) }}{{- $brokers = append $brokers (trim .) }}{{- end }}
+- name: KAFKA_CONFIG_FROM_ENV
+  value: "true"
 - name: KAFKA_BROKERS
   value: {{ join "," $brokers | quote }}
 - name: KAFKA_SSL

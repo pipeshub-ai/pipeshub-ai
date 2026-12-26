@@ -299,6 +299,18 @@ def with_node_endpoint(document: ConfigValue, url: str) -> ConfigValue:
 # How stale the cached endpoints document may be when rewrite_node_served_url compares a signed URL's origin with it.
 _STORED_ORIGIN_MAX_AGE_S = 60.0
 
+_KAFKA_CONFIG_FROM_ENV = "KAFKA_CONFIG_FROM_ENV"
+
+
+def _kafka_config_from_env() -> bool:
+    """Whether brokers, TLS and login come from the environment as one set, whatever is stored (the Helm chart sets this
+    for an external Kafka). Only "true" says so; any other value is refused, as in the Node service."""
+    value = os.getenv(_KAFKA_CONFIG_FROM_ENV) or ""
+    if value not in ("", "true"):
+        raise ValueError(f'{_KAFKA_CONFIG_FROM_ENV} must be "true" or unset')
+    return value == "true"
+
+
 class ConfigurationService:
     """Service to manage configuration using etcd or Redis store with caching."""
 
@@ -382,6 +394,11 @@ class ConfigurationService:
 
     async def get_config(self, key: str, default: ConfigValue = None, use_cache: bool = False, *, raise_on_error: bool = False, keep_in_cache: bool = True, max_age_seconds: float | None = None) -> ConfigValue:
         """Get a configuration value (see ``_get_config_stored``); the Node-served endpoints follow ``PIPESHUB_NODE_ENDPOINT``."""
+        if key == config_node_constants.KAFKA.value and _kafka_config_from_env():
+            declared = self._get_env_fallback(key)
+            if declared is None:
+                raise ValueError(f"{_KAFKA_CONFIG_FROM_ENV}=true needs KAFKA_BROKERS")
+            return declared
         value = await self._get_config_stored(
             key, default, use_cache=use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache, max_age_seconds=max_age_seconds,
         )

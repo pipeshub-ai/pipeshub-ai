@@ -288,7 +288,7 @@ LABEL ai.pipeshub.sandbox-plane.version="2"
 # and the app's /api/v1/health/ready route (the chart probes readiness there only when ready-probes is listed),
 # and TLS to a Qdrant or Neo4j with a private CA (QDRANT_TLS_*, NEO4J_TLS_*).
 # release_tooling_test.sh keeps install.sh's list equal to this one.
-LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls"
+LABEL ai.pipeshub.capabilities="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # Which build this image is; each service returns it from /health. Declared
 # last so a new commit rebuilds only these layers. With no build args the

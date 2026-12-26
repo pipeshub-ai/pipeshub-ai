@@ -2043,7 +2043,7 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- $caps := splitList "," $listed -}}
 {{- if has "auto" $caps -}}
 {{- $caps = concat $caps (list "sandbox-broker" "agent-harness") -}}
-{{- if include "pipeshub-ai.tagReadsKeyFile" .root -}}{{- $caps = concat $caps (list "secret-key-file" "external-store-tls") -}}{{- end -}}
+{{- if include "pipeshub-ai.tagReadsKeyFile" .root -}}{{- $caps = concat $caps (list "secret-key-file" "external-store-tls" "kafka-env-config") -}}{{- end -}}
 {{- end -}}
 {{- if has .cap $caps }}true{{ end -}}
 {{- end -}}

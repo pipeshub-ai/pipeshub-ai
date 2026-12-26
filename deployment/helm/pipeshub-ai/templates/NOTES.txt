@@ -585,9 +585,8 @@ does, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
 {{- end }}
 {{- if include "pipeshub-ai.external.kafka" . }}
 
-External Kafka: The app stores the Kafka settings it first started with. A later change of kafka.external.ssl takes
-effect for the same brokers on an image newer than release 1.3.0; without SASL it only turns TLS on (chart README,
-"External stores").
+External Kafka: the app reads brokers, TLS and login from these values at every start. Pointing at another cluster
+leaves the events still queued in the old one behind.
 {{- end }}
 {{- if and (include "pipeshub-ai.external.kafka" .) (eq (toString .Values.kafka.external.ssl) "false") (eq (toString .Values.kafka.external.saslMechanism) "plain") }}
 

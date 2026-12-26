@@ -1,0 +1,33 @@
+{
+  "comment": "How KAFKA_CONFIG_FROM_ENV is read, by the Node and the Python services alike. Both test suites use this table.",
+  "cases": [
+    {
+      "value": null,
+      "means": "stored"
+    },
+    {
+      "value": "",
+      "means": "stored"
+    },
+    {
+      "value": "true",
+      "means": "environment"
+    },
+    {
+      "value": "TRUE",
+      "means": "refused"
+    },
+    {
+      "value": "false",
+      "means": "refused"
+    },
+    {
+      "value": "1",
+      "means": "refused"
+    },
+    {
+      "value": " true",
+      "means": "refused"
+    }
+  ]
+}

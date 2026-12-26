@@ -695,6 +695,58 @@ describe('tokens_manager/services/cm.service', () => {
         expect(result.sasl).to.be.undefined
       })
 
+      describe('with KAFKA_CONFIG_FROM_ENV=true', () => {
+        const stored = { brokers: ['old:9092'], ssl: true, sasl: { mechanism: 'plain', username: 'u', password: 'p' } }
+        beforeEach(() => {
+          process.env.KAFKA_CONFIG_FROM_ENV = 'true'
+          process.env.KAFKA_BROKERS = 'a:9092, b:9092'
+          process.env.KAFKA_SSL = 'false'
+          delete process.env.KAFKA_USERNAME
+          mockKvStore.get.resolves('encrypted:' + JSON.stringify(stored))
+        })
+        afterEach(() => {
+          delete process.env.KAFKA_CONFIG_FROM_ENV
+        })
+
+        it('takes brokers, TLS off and no login as one set, and stores it', async () => {
+          const declared = { brokers: ['a:9092', 'b:9092'], ssl: false }
+          expect(await configService.getKafkaConfig()).to.deep.equal(declared)
+          expect(mockKvStore.set.calledOnce).to.equal(true)
+          expect(mockKvStore.set.firstCall.args[1]).to.equal('encrypted:' + JSON.stringify(declared))
+        })
+
+        it('writes nothing when the record already says the same', async () => {
+          mockKvStore.get.resolves('encrypted:' + JSON.stringify({ brokers: ['a:9092', 'b:9092'], ssl: false }))
+          await configService.getKafkaConfig()
+          expect(mockKvStore.set.called).to.equal(false)
+        })
+
+        it('reads the variable as the Python services do', async () => {
+          const table = require('../../../fixtures/kafka-config-from-env.json') as {
+            cases: { value: string | null; means: 'stored' | 'environment' | 'refused' }[]
+          }
+          for (const { value, means } of table.cases) {
+            if (value === null) delete process.env.KAFKA_CONFIG_FROM_ENV
+            else process.env.KAFKA_CONFIG_FROM_ENV = value
+            let brokers: string[] | undefined
+            let failed = ''
+            await configService.getKafkaConfig().then(
+              (config) => (brokers = config.brokers),
+              (error: Error) => (failed = error.message),
+            )
+            if (means === 'refused') expect(failed, String(value)).to.contain('KAFKA_CONFIG_FROM_ENV')
+            else expect(brokers, String(value)).to.deep.equal(means === 'stored' ? stored.brokers : ['a:9092', 'b:9092'])
+          }
+        })
+
+        it('refuses without brokers rather than use the stored ones', async () => {
+          delete process.env.KAFKA_BROKERS
+          let failed = ''
+          await configService.getKafkaConfig().catch((error: Error) => (failed = error.message))
+          expect(failed).to.contain('KAFKA_BROKERS')
+        })
+      })
+
       it('should include SASL config when KAFKA_USERNAME is set', async () => {
         mockKvStore.get.resolves(null)
         process.env.KAFKA_BROKERS = 'broker:9092'
