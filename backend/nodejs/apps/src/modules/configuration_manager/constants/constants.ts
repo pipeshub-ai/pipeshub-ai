@@ -3,6 +3,7 @@ export const storageTypes = {
   S3: 's3',
   GCP: 'gcp',
   AZURE_BLOB: 'azureBlob',
+  GCS: 'gcs',
 };
 
 export const authTypes = {

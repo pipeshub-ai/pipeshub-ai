@@ -2,6 +2,7 @@ import {
   etcdTlsFromEnv,
   type EtcdTlsFiles,
 } from '../../../libs/keyValueStore/etcd-tls';
+import { kvStoreName } from '../../../libs/config/kv-store-name';
 import { StoreType } from '../../../libs/keyValueStore/constants/KeyValueStoreType';
 import {
   cipherRing,
@@ -68,7 +69,7 @@ export const isPlaceholderSecretKey = (value: string): boolean => {
 export const loadConfigurationManagerConfig =
   (): ConfigurationManagerConfig => {
     // Determine store type from KV_STORE_TYPE env variable (defaults to redis)
-    const kvStoreType = process.env.KV_STORE_TYPE?.toLowerCase() || 'redis';
+    const kvStoreType = kvStoreName(process.env);
     const storeType =
       kvStoreType === 'redis'
         ? StoreType.Redis
