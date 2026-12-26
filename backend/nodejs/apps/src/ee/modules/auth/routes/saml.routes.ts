@@ -513,7 +513,10 @@ export function createSamlRouter(container: Container): Router {
           return redirectSamlError(req, res, 'sign_in_next_step');
         }
 
-        await sessionService.completeAuthentication(samlSession);
+        const signedIn = { userId: user._id, orgId };
+        await forOrg(orgId, 'saml-sign-in', () =>
+          sessionService.completeAuthentication(samlSession, signedIn),
+        );
         // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
         const lifecycleRefusal =
           (await orgLifecycle().orgLifecycleHook?.signInRefusal(user._id, {

@@ -365,6 +365,8 @@ const connectLinkCompleteSchema = z.object({
   body: z.object({
     code: z.string().min(1).max(4000),
     state: z.string().min(1).max(4000),
+    // What `authorize` gave the browser that started; without it the connector service refuses the sign-in.
+    browserKey: z.string().max(200).optional(),
   }),
 });
 

@@ -54,11 +54,15 @@ export interface CredentialRepository {
     orgId: string,
     maxAttempts: number,
   ): Promise<CredentialDto | null>;
-  /** Resets the counter to zero only while it still reads `reservedCount` and the credential is not locked. */
+  /**
+   * Sets the counter to `to` (zero when not given) only while it still reads `reservedCount` and the credential is not
+   * locked. `reservedCount - 1` gives back the one attempt and keeps the ones before it.
+   */
   releaseAttempt(
     userId: string,
     orgId: string,
     reservedCount: number,
+    to?: number,
   ): Promise<void>;
   incrementWrongCount(
     userId: string,

@@ -630,11 +630,19 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T5c a member invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
+    it('T5b2 a member cannot bring back a person an admin removed: refused, nothing written', async () => {
+      const refused = await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] });
+      expect(refused.status).to.equal(403);
+      expect(refused.body.error.message).to.equal('Only an admin can bring back a person who was removed. Ask an admin to invite them.');
+      expect(audits()).to.deep.equal([]);
+      expect(dan.isDeleted).to.equal(true);
+    });
+
+    it('T5c an admin invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
       dan.role = 'admin';
       fillAdminsTo(MAX_ORG_ADMINS);
-      expect((await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] })).status).to.equal(200);
-      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: max._id, target: dan._id }]);
+      expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [dan.email] })).status).to.equal(200);
+      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: ada._id, target: dan._id }]);
       expect([dan.isDeleted, dan.role, adminCount()]).to.deep.equal([false, 'member', MAX_ORG_ADMINS]);
     });
 

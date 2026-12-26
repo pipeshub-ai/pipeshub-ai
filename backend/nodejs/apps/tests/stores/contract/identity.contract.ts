@@ -127,6 +127,19 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(0);
     });
 
+    it('releaseAttempt gives back one attempt and keeps the ones before it when told the count to leave', async () => {
+      const org = await fx.newOrg();
+      const uid = await acct(org);
+      await credentials.savePassword(uid, org, 'hash-value', '1.1.1.1');
+      for (let i = 0; i < 3; i++) await credentials.reserveAttempt(uid, org, MAX);
+      await credentials.releaseAttempt(uid, org, 2, 1); // stale: count is 3
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(3);
+      await credentials.releaseAttempt(uid, org, 3, 2);
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(2);
+      await credentials.releaseAttempt(uid, org, 2, -1); // never below zero
+      expect((await credentials.find(uid, org))!.wrongCredentialCount).to.equal(0);
+    });
+
     it('incrementWrongCount counts even for a blocked credential', async () => {
       const org = await fx.newOrg();
       const uid = await acct(org);
