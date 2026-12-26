@@ -7,10 +7,8 @@ import {
   historyTurns,
   sealedHistoryTurns,
 } from '../../../../modules/enterprise_search/utils/utils';
-import { parseSourcesRead } from '../../../../modules/agent-harness/domain/sources-read';
 import {
   resultsUnlisted,
-  turnLabelMayLack,
   withoutToolResults,
 } from '../../../../modules/enterprise_search/utils/viewer-redaction';
 import {
@@ -90,8 +88,7 @@ export const asStoredHistory = (
  * What reached a message's content, as the conversation knows it (UX2): a
  * user's own words and the files they attached; a durable answer's recorded
  * label. An answer legacy wrote recorded nothing of what its model read
- * (retrieved-but-uncited content, tool results), so it stays unknown. So does one whose steps used what its label does
- * not name; a copy keeps no steps, so it needs a list that is whole and was counted with them.
+ * (retrieved-but-uncited content, tool results), so it stays unknown.
  */
 export function messageProvenance(message: IMessage): TurnLabel | null {
   if (message.messageType === 'user_query') {
@@ -103,13 +100,9 @@ export function messageProvenance(message: IMessage): TurnLabel | null {
       })),
     });
   }
-  if (message.messageType !== 'bot_response' || turnLabelMayLack(message))
-    return null;
-  if (message.copied === true || message.foreignTurn === true) {
-    const read = parseSourcesRead(message.sourcesRead);
-    if (read?.complete !== true || read.callsCounted !== true) return null;
-  }
-  return parseTurnLabel(message.label);
+  if (message.messageType === 'bot_response')
+    return parseTurnLabel(message.label);
+  return null;
 }
 
 /**

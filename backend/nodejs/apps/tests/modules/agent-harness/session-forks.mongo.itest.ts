@@ -177,8 +177,6 @@ function mongoForkBackend(): MongoForkBackend {
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
     },
-    history: async (orgId, sessionId) =>
-      (await inMongoTransaction((tx) => new HarnessHistorySource().read({ orgId, sessionId }, tx))).messages,
     memoryOff: async (sessionId) =>
       (await ChatSession.findById(sessionId).select('+memoryOn').lean<{ memoryOn?: boolean }>())?.memoryOn === false,
     unshare: async (sessionId, userId) => {

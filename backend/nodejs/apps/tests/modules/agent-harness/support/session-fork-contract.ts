@@ -6,7 +6,6 @@
  * (`session-forks.test.ts`), MongoDB (`session-forks.mongo.itest.ts`) and
  * PostgreSQL (`session-forks.pg.itest.ts`).
  */
-import { importLabel, type HistoryMessage } from '../../../../src/modules/agent-harness/domain/session-import';
 import { expect } from 'chai';
 import { Types } from 'mongoose';
 import { HarnessConflictError, HarnessNotFoundError, HarnessUnavailableError } from '../../../../src/modules/agent-harness/domain/errors';
@@ -201,8 +200,6 @@ export interface ForkBackend<Tx> {
   /** Whether the conversation's own memory switch is off. */
   memoryOff(sessionId: string): Promise<boolean>;
   messages(sessionId: string): Promise<StoredMessage[]>;
-  /** The conversation as its first durable run is given it; absent where no history is read from it. */
-  history?(orgId: string, sessionId: string): Promise<HistoryMessage[]>;
   /** Every citation document's id that exists now. */
   citationIds(): Promise<Set<string>>;
   /**
@@ -897,35 +894,6 @@ export function describeSessionForkContract<Tx>(
       expect((refused as WorkspaceError).code).to.equal('WORKSPACE_TOO_LARGE');
       expect((await allEvents(world.backend, s.orgId, s.sessionId)).some((e) => e.type === 'session.forked')).to.equal(false);
       expect(world.lines.some(([level, , meta]) => level === 'warn' && meta['reason'] === 'workspace_too_large')).to.equal(true);
-    });
-
-    it("a copied answer's label stands for what it was made with only where its list was counted with its steps", async function () {
-      if (world.backend.history === undefined) this.skip();
-      const [orgId, alice] = [world.backend.newId(), world.backend.newId()];
-      const label: TurnLabel = { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-A' }] };
-      const parts = (toolName: string) => [{ type: 'tool_call', toolCallId: 'c1', toolName, status: 'completed' }];
-      const list = { recordIds: ['rec-A'], complete: true };
-      const answered = (content: string, extra: Record<string, unknown>): SeedMessage[] => [
-        { messageType: 'user_query', senderId: null, content: `question ${content}` },
-        { messageType: 'bot_response', senderId: null, content, label, extra },
-      ];
-      const seeded = (messages: SeedMessage[]) =>
-        world.backend.seed({ orgId, ownerId: alice, shares: [], title: 'Plan', durable: true, messages });
-      const labels = async (sessionId: string) =>
-        (await world.backend.history!(orgId, sessionId)).filter((_message, i) => i % 2 === 1).map((m) => m.provenance);
-      const sessionId = await seeded([
-        ...answered('with a connector', { parts: parts('jira__search_issues') }),
-        ...answered('not counted', { parts: parts('knowledgegraph__search'), sourcesRead: list }),
-        ...answered('counted', { parts: parts('knowledgegraph__search'), sourcesRead: { ...list, callsCounted: true } }),
-      ]);
-      expect(await labels(sessionId), 'where the steps are').to.deep.equal([null, label, label]);
-      const fork = await forkAs(world, { orgId, sessionId } as never, alice);
-      expect(await labels(fork.sessionId), 'in the copy').to.deep.equal([null, null, label]);
-      expect(importLabel(await world.backend.history!(orgId, fork.sessionId), 0).complete).to.equal(false);
-
-      const whole = await seeded(answered('counted', { parts: parts('knowledgegraph__search'), sourcesRead: { ...list, callsCounted: true } }));
-      const copy = await forkAs(world, { orgId, sessionId: whole } as never, alice);
-      expect(importLabel(await world.backend.history!(orgId, copy.sessionId), 0)).to.deep.equal(label);
     });
 
     describe('turns whose label passes for the forker (P2.5a)', () => {

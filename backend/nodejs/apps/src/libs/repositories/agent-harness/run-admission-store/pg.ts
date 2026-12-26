@@ -1212,7 +1212,7 @@ export class PgRunAdmissionStore
     return inOrgRead(orgId, async (k) => {
       const runs = await runDocs(
         k,
-        `/* pipeshub:harness.runs_labelled_turns */ SELECT doc ${OTHERS_LABELLED}`,
+        `/* pipeshub:harness.runs_labelled_turns */ SELECT jsonb_build_object('runId', doc->'runId', 'label', doc->'label') AS doc ${OTHERS_LABELLED}`,
         othersLabelled(orgId, sessionId, actorId, MAX_VISIBLE_RUNS),
       );
       return runs.map((run) => ({
@@ -1234,6 +1234,22 @@ export class PgRunAdmissionStore
         othersLabelled(orgId, sessionId, actorId, limit),
       );
       return rows.map((row) => row.run_id);
+    });
+  }
+
+  async holdsOtherAnswers(orgId: string, sessionId: string): Promise<boolean> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ held: boolean }>(
+        `/* pipeshub:harness.chat_holds_other_answers */ SELECT EXISTS (
+          SELECT 1 FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text
+            AND (m.harness->'copied' = 'true'::jsonb OR m.harness->'foreignTurn' = 'true'::jsonb
+              OR (m.message_type = 'bot_response' AND NOT EXISTS (
+                SELECT 1 FROM harness.runs r
+                WHERE r.org_id = $1 AND r.session_id = $2::text AND r.run_id = m.harness->>'runId')))) AS held`,
+        [orgId, sessionId],
+      );
+      return rows[0]?.held !== false;
     });
   }
 
