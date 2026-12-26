@@ -109,7 +109,8 @@ MAX_ATTEMPTS = 3
 # database outage under backoff.
 MAX_TICK_ERRORS = 10
 STARTUP_GRACE_SECONDS = 60.0
-# Between ticks that did work, and while idle or not leader.
+# Between ticks that did work, and while idle or not leader. A tick that ended a
+# pass with failures is followed by a longer, growing wait (``_complete``).
 BUSY_INTERVAL_SECONDS = 2.0
 # Longest extra wait after a tick while indexing is busy (see LoopShare); the
 # leader lease outlasts it many times over.
@@ -350,6 +351,8 @@ class EntityIndexRebuilder:
         self.named_entities_enabled = named_entities_enabled or (
             lambda: platform_settings.is_named_entity_extraction_enabled(config_service, raise_on_error=True)
         )
+        # How long the loop waits after this tick before the pass it ended with failures runs again; 0 when none did.
+        self.retry_wait_seconds = 0.0
         self._cleanup_checked_at: int | None = None
         self._named_by_org: dict[str, bool] = {}
         self._named_read_at: int | None = None
@@ -383,6 +386,7 @@ class EntityIndexRebuilder:
     async def tick(self) -> str:
         """``not_leader``, ``idle``, ``entity_cleanup``, ``connector``,
         ``facets``, ``taxonomy``, ``sweep``, or ``settings`` (only orgs' settings were read, more are to come)."""
+        self.retry_wait_seconds = 0.0
         if not await self.lock.try_acquire():
             return "not_leader"
         if await self._reconcile_entity_cleanup():
@@ -891,6 +895,9 @@ class EntityIndexRebuilder:
                 EntityIndexState.ATTEMPTS: attempts,
                 EntityIndexState.FAILURES: 0,
             })
+            # At the busy interval every attempt of a short pass would be spent within seconds of one outage.
+            # MAX_ATTEMPTS keeps the longest wait inside the leader lease, so no other replica retries early.
+            self.retry_wait_seconds = IDLE_INTERVAL_SECONDS * _BACKOFF_FACTOR ** attempts
             return
         # Recorded as done so the loop moves on, with the evidence kept: the
         # failed entities are rewritten when their records are next indexed,
@@ -1227,10 +1234,14 @@ async def resolve_entity_store(app_container: Any) -> EntityVectorStore | None: 
     return store
 
 
-async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float) -> None:
+async def _sleep_watching_model(store: EntityVectorStore | None, seconds: float, since: object = None) -> None:
     """Sleep ``seconds``, returning early once the configured embedding model
-    changes, so the next tick runs the passes under the new marker."""
-    start = await store.embedding_config_version() if store is not None else None
+    changes, so the next tick runs the passes under the new marker. ``since``:
+    the version read before the tick, so a change during it or the pause after
+    it ends the sleep too; without one, the version now."""
+    start = since
+    if start is None and store is not None:
+        start = await store.embedding_config_version()
     remaining = seconds
     while remaining > 0:
         step = min(MODEL_CHECK_SECONDS, remaining)
@@ -1262,6 +1273,7 @@ async def run_entity_index_rebuild_loop(
     try:
         while True:
             interval = IDLE_INTERVAL_SECONDS
+            model = None
             try:
                 if lock is None:
                     redis_config = await MessagingUtils._get_redis_config(app_container)
@@ -1290,10 +1302,11 @@ async def run_entity_index_rebuild_loop(
                     logger.warning("entity_index_rebuild: entity store unavailable; skipping tick")
                 else:
                     pacer.begin()
+                    model = await rebuilder.store.embedding_config_version()
                     outcome = await rebuilder.tick()
                     backoff = 1
                     if outcome not in ("idle", "not_leader"):
-                        interval = BUSY_INTERVAL_SECONDS
+                        interval = rebuilder.retry_wait_seconds or BUSY_INTERVAL_SECONDS
                         await pacer.pause()
             except asyncio.CancelledError:
                 raise
@@ -1304,7 +1317,7 @@ async def run_entity_index_rebuild_loop(
                     lock = None
                 backoff = min(backoff * _BACKOFF_FACTOR, _MAX_BACKOFF_MULTIPLIER)
                 interval = IDLE_INTERVAL_SECONDS * backoff
-            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval)
+            await _sleep_watching_model(rebuilder.store if rebuilder else None, interval, since=model)
     finally:
         if rebuilder is not None:
             rebuilder.close()

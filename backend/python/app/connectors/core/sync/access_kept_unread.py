@@ -14,6 +14,9 @@ anyone access, unless the processor noted that this sync confirmed it:
 
 So a connector that keeps something and says nothing keeps the limit. What was emptied, removed or closed gives nobody
 access, so it never holds the limit.
+
+shortcut: one full sync has to confirm everything (``FullSyncSeen`` lives for one sync), so where a rate limit outlasts the
+client's retries in every sync, the limit stays. Go on in the same run after a wait if a large connector is seen to keep it.
 """
 
 from __future__ import annotations

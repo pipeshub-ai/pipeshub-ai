@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import { SessionService, SessionData } from '../../../../src/modules/auth/services/session.service';
+import * as credentialRepository from '../../../../src/libs/repositories/credential';
 
 /** Parallel mocha can load error classes twice; name/code are stable across copies. */
 function expectRedisNotInitialized(error: unknown): void {
@@ -11,6 +13,9 @@ function expectRedisNotInitialized(error: unknown): void {
   expect(err.code).to.equal('REDIS_ERROR');
   expect(err.message).to.include('Redis service is not initialized');
 }
+
+// The token itself is never in a key's name.
+const KEY = `session:${createHash('sha256').update('abc-123').digest('hex')}`;
 
 describe('SessionService', () => {
   let sessionService: SessionService;
@@ -73,7 +78,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.set.calledOnce).to.be.true;
       const [key, data, options] = mockRedisService.set.firstCall.args;
-      expect(key).to.match(/^session:/);
+      expect(key).to.match(/^session:[0-9a-f]{64}$/);
       expect(data.userId).to.equal('user1');
       expect(data.email).to.equal('test@example.com');
       expect(options.ttl).to.equal(3600);
@@ -121,7 +126,7 @@ describe('SessionService', () => {
       const result = await sessionService.getSession('abc-123');
 
       expect(result).to.deep.equal(sessionData);
-      expect(mockRedisService.get.calledOnceWith('session:abc-123')).to.be.true;
+      expect(mockRedisService.get.calledOnceWith(KEY)).to.be.true;
     });
 
     it('should return null for a non-existent session', async () => {
@@ -158,7 +163,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.set.calledOnce).to.be.true;
       const [key, data, options] = mockRedisService.set.firstCall.args;
-      expect(key).to.equal('session:abc-123');
+      expect(key).to.equal(KEY);
       expect(data.currentStep).to.equal(1);
       expect(options.ttl).to.equal(3600);
     });
@@ -192,9 +197,30 @@ describe('SessionService', () => {
       await sessionService.completeAuthentication(session);
 
       expect(session.isAuthenticated).to.be.true;
-      expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.be
+      expect(mockRedisService.delete.calledOnceWith(KEY)).to.be
         .true;
     });
+
+    for (const [name, credential, released] of [
+      ['clears the earlier wrong attempts of the account signed in', { wrongCredentialCount: 9 }, [['user1', 'org1', 9]]],
+      ['leaves an account without wrong attempts alone', { wrongCredentialCount: 0 }, []],
+      ['completes for an account that has no password or code', null, []],
+    ] as const) {
+      it(name, async () => {
+        mockRedisService.delete.resolves();
+        const credentials = { find: sinon.stub().resolves(credential), releaseAttempt: sinon.stub().resolves() };
+        sinon.stub(credentialRepository, 'getCredentialRepository').returns(credentials as any);
+
+        await sessionService.completeAuthentication(
+          { token: 'abc-123', userId: 'NOT_FOUND', email: 'test@example.com' },
+          { userId: 'user1', orgId: 'org1' },
+        );
+
+        expect(credentials.find.args).to.deep.equal([['user1', 'org1']]);
+        expect(credentials.releaseAttempt.args).to.deep.equal(released);
+        expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.equal(true);
+      });
+    }
 
     it('should throw error when session token is missing', async () => {
       const session: SessionData = {
@@ -217,7 +243,7 @@ describe('SessionService', () => {
 
       await sessionService.deleteSession('abc-123');
 
-      expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.be
+      expect(mockRedisService.delete.calledOnceWith(KEY)).to.be
         .true;
     });
 
@@ -243,7 +269,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.increment.calledOnce).to.be.true;
       const [key, options] = mockRedisService.increment.firstCall.args;
-      expect(key).to.equal('session:abc-123');
+      expect(key).to.equal(KEY);
       expect(options.ttl).to.equal(3600);
     });
 

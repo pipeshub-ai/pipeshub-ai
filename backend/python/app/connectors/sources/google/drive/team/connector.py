@@ -3303,7 +3303,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         connector is then limited to its creator (`skips_permission_writes`).
 
         shortcut: any member's listing answers for their shared drive, though a member who cannot see a limited folder
-        does not list what is in it; note who listed the drive if such a file is ever missed."""
+        does not list what is in it: a file in one, settled or not, then counts as gone. Note who listed the drive, and ask
+        about what they cannot see, if such a file is ever missed."""
         if not self._sync_ledger.unlink_safe or record.external_record_id in self._sync_ledger.failed_ids:
             return False
         if not self._record_passes_sync_filters(record):
