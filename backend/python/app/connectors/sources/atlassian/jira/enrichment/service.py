@@ -10,11 +10,11 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     Account,
     account_confirmed_lately,
-    account_of,
     check_account,
     discover_custom_field_ids,
     filled_field_ids,
     list_is_unconfirmed,
+    note_answer,
     sign_in_of,
 )
 from app.connectors.sources.atlassian.jira.enrichment.field_lists import (
@@ -249,7 +249,11 @@ async def enrich_ticket_llm_context(
             )
             own_fields, unconfirmed = site_fields(connector_id), list_is_unconfirmed(connector_id)
             signed_in = sign_in_of(connector_id)
-            answers: list[HTTPResponse] = []
+            accounts: list[Account] = []
+
+            def answered(response: HTTPResponse) -> None:
+                accounts.append(note_answer(connector_id, response, signed_in))
+
             issues_map = await batch_fetch_issues(
                 ds,
                 is_cloud=is_cloud,
@@ -257,25 +261,30 @@ async def enrich_ticket_llm_context(
                 issue_ids=[str(ticket.external_record_id)],
                 discovered_custom_ids=field_ids,
                 must_read=True,
-                on_answer=answers.append,
+                on_answer=answered,
             )
             issue = issues_map.get(str(ticket.external_record_id))
+            account = accounts[-1] if accounts else Account.UNKNOWN
 
             async def confirmed() -> bool:
-                account = await check_account(ds, is_cloud=is_cloud, connector_id=connector_id)
-                return account is Account.CONFIRMED
+                asked = await check_account(ds, is_cloud=is_cloud, connector_id=connector_id)
+                return asked is Account.CONFIRMED
 
             if not issue:
                 # An expired token sees no private issue either, so the issue is called gone only for a confirmed account,
                 # and only when the token confirmed is the one the search used.
-                gone = await account_is_confirmed(connector_id, confirmed) and sign_in_of(connector_id) == signed_in
+                gone = account is Account.CONFIRMED or (
+                    account is Account.UNKNOWN and await account_is_confirmed(connector_id, confirmed)
+                )
+                gone = gone and sign_in_of(connector_id) == signed_in
                 return _with_notice(base_context, NOT_RETURNED_LINE if gone else NOT_READ_LINE)
         if own_fields is not None and not unconfirmed:  # else a line already says that fields may be missing
             # An expired token still finds a public issue, perhaps without all its fields. The answer mostly names its
             # account; when it does not, Jira is asked only if it has not confirmed the account in the last minutes.
-            account = account_of(answers[-1])
+            # The wait has the time left as its own limit: running into the deadline would lose the values already read.
+            time_left = deadline - asyncio.get_running_loop().time()
             trusted = account is Account.CONFIRMED or (account is Account.UNKNOWN and (
-                account_confirmed_lately(connector_id) or await account_is_confirmed(connector_id, confirmed)
+                account_confirmed_lately(connector_id) or await account_is_confirmed(connector_id, confirmed, time_left)
             ))
             unconfirmed = not trusted or sign_in_of(connector_id) != signed_in
         custom_ids = filled_field_ids(issue, field_ids)
@@ -290,7 +299,7 @@ async def enrich_ticket_llm_context(
                 async with asyncio.timeout_at(deadline):
                     found = await batch_fetch_issues(
                         ds, is_cloud=is_cloud, issue_ids=sorted(keys),
-                        discovered_custom_ids={}, by_key=True,
+                        discovered_custom_ids={}, by_key=True, on_answer=answered,
                     )
                 key_ids = {str(i["key"]): str(i["id"]) for i in found.values() if i.get("key")}
             except Exception as exc:

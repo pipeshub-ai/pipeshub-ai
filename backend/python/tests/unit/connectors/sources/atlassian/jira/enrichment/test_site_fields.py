@@ -1034,3 +1034,109 @@ async def test_a_read_that_fails_after_new_credentials_sets_no_wait(known: bool)
     await asyncio.gather(old, first, return_exceptions=True)
 
     assert "c1" not in field_lists._next_try and "c1" not in field_lists._first_wait
+
+
+# --- every answer that names an account is remembered ---
+
+UNSURE = _response(None, status=503)
+CLOUD_NAME, ANONYMOUS = {"x-aaccountid": "a1"}, {"x-ausername": "anonymous"}
+EPIC = _field(1, "Epic Link", custom="com.pyxis.greenhopper.jira:gh-epic-link")
+
+
+def _key_lookup(headers: dict) -> Callable[..., Awaitable[MagicMock]]:
+    issue = _response({"issues": [{"id": "1", "fields": {**SEARCH, "customfield_1": "PROJ-9"}}]})
+
+    async def search(*_: object, **asked: object) -> MagicMock:
+        return _response({"issues": []}, headers=headers) if asked["fields"] == ["summary"] else issue
+    return search
+
+
+ANSWERS = {
+    "issue found": lambda h: {"search": _response({"issues": [{"id": "1", "fields": SEARCH}]}, headers=h)},
+    "issue missing": lambda h: {"search": _response({"issues": []}, headers=h)},
+    "search refused": lambda h: {"search": _response({}, status=403, headers=h)},
+    "key lookup": lambda h: {"search": _key_lookup(h)},
+    "list refused": lambda h: {"listing": _response(None, status=503, headers=h)},
+    "empty list": lambda h: {"listing": _response([], headers=h)},
+    "profile refused": lambda h: {"search": NO_ISSUE, "account": _response(None, status=403, headers=h)},
+}
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("answer", ANSWERS)
+@pytest.mark.parametrize("headers", [ANONYMOUS, CLOUD_NAME, {}], ids=["signed out", "signed in", "not named"])
+async def test_an_answer_that_names_its_account_is_remembered(connector: Connectors, answer: str, headers: dict) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    _make_old()
+    field_discovery._confirmed_at["c1"] -= 500
+    before = field_discovery._confirmed_at["c1"]
+    ds = _with(_site([EPIC, AREA], SEARCH), **{"account": UNSURE, **ANSWERS[answer](headers)})
+    if "list" not in answer:
+        _with(ds, listing=UNSURE)
+    await _open(ds, connector_name=connector)
+    await _settled()
+    after = field_discovery._confirmed_at.get("c1")
+    if headers == ANONYMOUS:
+        assert after is None
+    elif headers == CLOUD_NAME:
+        assert after is not None and after > before
+    else:
+        assert after == before
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize("headers", [ANONYMOUS, CLOUD_NAME], ids=["signed out", "signed in"])
+async def test_an_answer_to_replaced_credentials_is_not_remembered(connector: Connectors, headers: dict) -> None:
+    await _open(_site([AREA], SEARCH), connector_name=connector)
+
+    async def search(*_: object, **__: object) -> MagicMock:
+        field_lists.signed_in_again("c1")
+        if headers == ANONYMOUS:
+            field_discovery._confirmed_at["c1"] = 1.0
+        return _response({"issues": [{"id": "1", "fields": SEARCH}]}, headers=headers)
+
+    await _open(_with(_site([AREA], SEARCH), search=search, account=UNSURE), connector_name=connector)
+    assert field_discovery._confirmed_at.get("c1") == (1.0 if headers == ANONYMOUS else None)
+
+
+@pytest.mark.asyncio
+async def test_a_signed_out_answer_is_not_forgotten_by_the_next_open() -> None:
+    await _open(_site([AREA], SEARCH))
+    ds = _with(_site([AREA], SEARCH), account=UNSURE)
+    assert await _open(ds) == SHOWN
+    _with(ds, **ANSWERS["issue found"](ANONYMOUS))
+    assert await _open(ds) == f"{SHOWN}\n{UNCONFIRMED_LINE}"
+    _with(ds, **ANSWERS["issue found"]({}))
+    assert await _open(ds) == f"{SHOWN}\n{UNCONFIRMED_LINE}"
+    _with(ds, **ANSWERS["issue found"](CLOUD_NAME))
+    assert await _open(ds) == SHOWN
+    _with(ds, **ANSWERS["issue found"]({}))
+    assert await _open(ds) == SHOWN
+
+
+@pytest.mark.asyncio
+@EITHER
+@pytest.mark.parametrize(("headers", "account", "text"), [(ANONYMOUS, ACCOUNT, UNREAD), (CLOUD_NAME, UNSURE, GONE_SHOWN)])
+async def test_the_search_itself_can_say_whether_a_missing_issue_is_gone(
+    connector: Connectors, headers: dict, account: MagicMock, text: str,
+) -> None:
+    await _open(_site([AREA], SEARCH), connector_name=connector)
+    ds = _with(_site([AREA], {}), account=account, **ANSWERS["issue missing"](headers))
+    assert await _open(ds, connector_name=connector) == text
+    ds.get_current_user.assert_not_awaited()
+
+
+@EITHER
+@pytest.mark.parametrize(("search", "seconds"), [(10, 10.5), (29.8, 30), (29.9999, 30)])
+def test_the_account_wait_ends_with_the_open_and_keeps_what_was_read(connector: Connectors, search: float, seconds: float) -> None:
+    async def run() -> tuple[float, str]:
+        await _open(_site([AREA], SEARCH), connector_name=connector)
+        field_discovery._confirmed_at.clear()
+        started = asyncio.get_running_loop().time()
+        opened = await _open(_with(_site([AREA], {}), search=_after(search, FOUND), account=_hang), connector_name=connector)
+        return asyncio.get_running_loop().time() - started, opened
+
+    with asyncio.Runner(loop_factory=_FakeClock) as runner:
+        assert runner.run(run()) == (pytest.approx(seconds, abs=1e-6), f"{SHOWN}\n{UNCONFIRMED_LINE}")

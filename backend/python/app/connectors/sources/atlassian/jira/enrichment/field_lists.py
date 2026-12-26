@@ -102,8 +102,11 @@ def signed_in_again(connector_id: str) -> None:
     _first_wait.pop(connector_id, None)
 
 
-async def account_is_confirmed(connector_id: str, check: Callable[[], Coroutine[Any, Any, bool]]) -> bool:
-    """``check``, or when it is slow, whether the account was confirmed in the last minutes. A slow check goes on for the next open."""
+async def account_is_confirmed(
+    connector_id: str, check: Callable[[], Coroutine[Any, Any, bool]], time_left: float = ACCOUNT_WAIT_S,
+) -> bool:
+    """``check``, or when it is slow, whether the account was confirmed in the last minutes. A slow check goes on for the
+    next open. ``time_left`` is what the open may still wait."""
     task = _shared("account", connector_id, check)
-    done, _ = await asyncio.wait({task}, timeout=ACCOUNT_WAIT_S)
+    done, _ = await asyncio.wait({task}, timeout=max(0.0, min(ACCOUNT_WAIT_S, time_left)))
     return task.result() if done else account_confirmed_lately(connector_id)

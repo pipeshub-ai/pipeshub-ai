@@ -254,9 +254,11 @@ names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
   allowed) gets none.
 - **An issue found with a token that is not signed in** (a public one) is shown with the line that the ticket may have more
   fields, as is one found while the token was replaced. The search's answer mostly names its account; when it does not,
-  `/myself` is asked, but only if Jira has not confirmed the account in the last 10 minutes.
-- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once `GET /myself`
-  confirms the account. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
+  `/myself` is asked, but only if Jira has not confirmed the account in the last 10 minutes. An open waits at most half a
+  second for that, and never past its 30 seconds. Every answer that names its account, failed ones too, renews those 10
+  minutes, or ends them when it is signed out.
+- **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once the
+  search's answer names the account or `GET /myself` confirms it. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
   one, the issue counts as not read.
 
 Jira Data Center and the other sources (Linear, GitHub, Salesforce) register no custom fields: each needs its own adapter
