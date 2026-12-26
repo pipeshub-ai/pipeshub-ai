@@ -14,6 +14,10 @@ from app.connectors.sources.atlassian.jira.enrichment.service import (
     enrich_ticket_llm_context,
     is_jira_connector,
 )
+from app.connectors.sources.atlassian.jira.enrichment.site_fields import (
+    NOT_READ_LINE,
+    NOT_RETURNED_LINE,
+)
 from app.models.entities import OriginTypes, RecordType, TicketRecord
 
 
@@ -364,14 +368,15 @@ class TestEnrichTicketLlmContext:
         assert merged == base
 
     @pytest.mark.asyncio
-    async def test_returns_base_when_issue_not_found(self):
+    async def test_keeps_the_stored_text_and_says_so_when_jira_no_longer_returns_the_issue(self):
         config_service = AsyncMock()
         ticket = _ticket_record()
         base = "Record: PROJ-1\nTicket Information:\n* Status: Open\n"
+        account = AsyncMock(return_value=MagicMock(status=200, json=MagicMock(return_value={"accountId": "a1"})))
 
         with patch(
             "app.connectors.sources.atlassian.jira.enrichment.service._get_data_source",
-            new=AsyncMock(return_value=MagicMock()),
+            new=AsyncMock(return_value=MagicMock(get_current_user=account, get_current_user_v2=account)),
         ), patch(
             "app.connectors.sources.atlassian.jira.enrichment.service._discover_custom_fields",
             new=AsyncMock(return_value={}),
@@ -381,10 +386,11 @@ class TestEnrichTicketLlmContext:
         ):
             merged = await enrich_ticket_llm_context(base, ticket, config_service)
 
-        assert merged == base
+        assert merged == base + NOT_RETURNED_LINE
+        assert NOT_READ_LINE not in merged
 
     @pytest.mark.asyncio
-    async def test_returns_base_when_format_raises(self):
+    async def test_keeps_the_stored_text_and_says_the_fields_were_not_read_when_enrichment_raises(self):
         config_service = AsyncMock()
         ticket = _ticket_record()
         base = "Record: PROJ-1\nTicket Information:\n* Status: Open\n"
@@ -405,7 +411,7 @@ class TestEnrichTicketLlmContext:
         ):
             merged = await enrich_ticket_llm_context(base, ticket, config_service)
 
-        assert merged == base
+        assert merged == base + NOT_READ_LINE
 
 
 @pytest.fixture(autouse=True)
