@@ -310,6 +310,23 @@ def test_route_behaviour_is_unchanged(scenario) -> None:
     assert actual == _load()[scenario[0]]
 
 
+FAILED_TOOL_SAVES = [s for s in SCENARIOS if s[0].startswith(("update-toolsets-fail-", "update-mcp-fail-"))]
+
+
+@pytest.mark.usefixtures("org_wide_service_account_agents", "default_chat_hooks", "default_caller_policy")
+@pytest.mark.parametrize("scenario", FAILED_TOOL_SAVES, ids=[s[0] for s in FAILED_TOOL_SAVES])
+def test_a_save_of_tools_that_fails_leaves_the_stored_agent_as_it_was(scenario) -> None:
+    untouched = InMemoryGraph()
+    _seed(untouched)
+
+    record = _run(scenario)
+
+    assert record["status"] == 500
+    stored = record["nodes"][AGENTS]["private"]
+    assert "updatedBy" not in stored and "updatedAtTimestamp" not in stored
+    assert stored == untouched.nodes[AGENTS]["private"]
+
+
 def test_golden_has_no_stale_scenarios() -> None:
     assert set(_load()) == {s[0] for s in SCENARIOS}
 

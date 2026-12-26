@@ -408,7 +408,7 @@ class TestUpdateAttachments:
     def test_failed_toolset_save_keeps_the_old_toolsets(
         self, client, graph, failing, collection, how, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_toolset(graph)
         real = getattr(graph, failing)
 
@@ -450,7 +450,7 @@ class TestUpdateAttachments:
     def test_failure_between_old_unlinks_finishes_on_the_new_toolsets(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_toolset(graph)
         graph.add_node("agentToolsets", {"_key": "ts-old2", "name": "github"})
         graph.add_edge("agentHasToolset", {"_from": f"{AGENTS}/private", "_to": "agentToolsets/ts-old2"})
@@ -484,7 +484,7 @@ class TestUpdateAttachments:
     def test_failure_removing_old_nodes_keeps_the_new_toolsets_linked(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_toolset(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -509,7 +509,7 @@ class TestUpdateAttachments:
 
     @pytest.mark.parametrize("rollback_undoes_writes", [True, False], ids=["transactional", "auto_commit"])
     def test_failed_removal_of_every_toolset_keeps_them(self, client, graph, rollback_undoes_writes) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_toolset(graph)
         graph.fail("delete_all_edges_for_node")
 
@@ -522,7 +522,7 @@ class TestUpdateAttachments:
     def test_removing_every_toolset_still_cleans_up_when_old_nodes_fail_to_delete(
         self, client, graph, rollback_undoes_writes,
     ) -> None:
-        graph.rollback_undoes_writes = rollback_undoes_writes
+        graph.rollback_undoes_writes = graph.honours_explicit = rollback_undoes_writes
         self._seed_toolset(graph)
         real = graph.delete_nodes
         failed: list[str] = []
@@ -1624,14 +1624,19 @@ class TestUnboundServiceAgentKnowledgeByNonOwner:
         assert response.status_code == 200
         assert asked == []
 
-    def test_a_bound_service_agent_is_not_limited(self, client, service_agent, monkeypatch) -> None:
-        """A bound agent searches as its service account, not as the owner."""
+    def test_a_bound_service_agent_takes_what_the_editor_can_open(self, client, service_agent, monkeypatch) -> None:
+        """A bound agent searches as its service account, not as the owner, so an editor may give it what they can open."""
         service_agent.nodes[AGENTS]["shared"]["serviceAccountUserId"] = "u-account"
+        service_agent.let_open("bob", "conn-owner-only", "g9")
         asked = self._role(monkeypatch, CallerRole(CallerRoleStatus.VALID, "member"))
+        kept, added = self.ADDED["knowledge"]
 
-        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json=self.ADDED)
+        response = client.put("/api/v1/agent/shared", headers=as_user("bob"), json={
+            "knowledge": [kept, {**added, "filters": {"recordGroups": ["g9"]}}],
+        })
 
         assert response.status_code == 200
+        assert self._connectors(service_agent) == {"conn-1", "conn-owner-only"}
         assert asked == []
 
     def test_a_regular_agent_is_not_limited(self, client, service_agent, monkeypatch) -> None:

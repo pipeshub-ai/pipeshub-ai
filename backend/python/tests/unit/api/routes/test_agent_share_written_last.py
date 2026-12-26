@@ -97,8 +97,8 @@ def test_a_share_that_fails_leaves_the_agent_unshared(opening: dict[str, Any]) -
     graph.fail("batch_create_edges")
     assert _save(graph, "private", {**REMOVE, **opening}) >= 500
     assert not _shared(graph, "private")
-    # One transaction writes all of a conversion, so its removals are undone with it.
-    assert _links(graph) == ({node for _, node in LINKS.values()} if "isServiceAccount" in opening else set())
+    # One transaction writes all of a save that names tools, so its removals are undone with it.
+    assert _links(graph) == {node for _, node in LINKS.values()}
     assert _document(graph) == ("before", False), "saving again converts and shares it"
 
 
