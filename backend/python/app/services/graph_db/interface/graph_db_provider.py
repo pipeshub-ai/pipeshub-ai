@@ -9254,6 +9254,7 @@ class IGraphDBProvider(ABC):
         transaction: str | None = None,
         *,
         include_service_accounts: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get users in an organization with pagination and search.
@@ -9268,6 +9269,7 @@ class IGraphDBProvider(ABC):
                 in the answer. Off by default, because this is the directory of
                 people and a service account's id is what binds an agent to it.
                 Only an organisation administrator may turn it on.
+            raise_on_error (bool): Raise a failed read instead of answering no users.
 
         Returns:
             Tuple[List[Dict], int]: (List of users, total count)

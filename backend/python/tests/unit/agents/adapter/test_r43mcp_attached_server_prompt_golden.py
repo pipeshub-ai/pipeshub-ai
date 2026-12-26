@@ -19,8 +19,9 @@ GOLDEN = Path(__file__).parent / "goldens" / "r43mcp_attached_server_prompt.txt"
 # Measured at landing: 16,086 chars with the two servers; 797 more than lazy_with_pinned (no server, a jira group).
 # R43MCP-FU-4 named both ways in (`fetch_tools` on the server's toolset, or `search_tools`): +74, 16,160 and 871.
 # R47LIVE-FU-1 tied a fitting server to the first step alongside knowledge: +158, 16,318 and 1,029.
-PROMPT_CHAR_CEILING = 16_500
-ADDED_CHARS_MAX = 1_100
+# The rule on who a write goes to and the lookup it names: +393, 16,806 and 1,422 (lazy_with_pinned can write to nobody).
+PROMPT_CHAR_CEILING = 16_900
+ADDED_CHARS_MAX = 1_500
 
 
 def _sections(prompt: str) -> str:

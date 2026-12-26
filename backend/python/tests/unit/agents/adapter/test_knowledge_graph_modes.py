@@ -41,6 +41,7 @@ _ENTITY_TOOLS = {
     "knowledgegraph__find_records_by_value",
     "knowledgegraph__search_by_entities",
     "knowledgegraph__find_records_by_person",
+    "knowledgegraph__find_members",
 }
 _KG_MODE_FLAGS = {
     KnowledgeGraphMode.OFF: {CONFIG.KNOWLEDGE_GRAPH_TOOLS: False},
@@ -119,6 +120,7 @@ class TestToolsPerMode:
         assert runtime.tool_registry.has("knowledgegraph__search_entities")
         assert not runtime.tool_registry.has("knowledgegraph__search_by_entities")
         assert not runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        assert not runtime.tool_registry.has("knowledgegraph__find_members")
         for name, schema in _kg_schemas(runtime).items():
             assert not _PEOPLE_WORDS.search(schema), f"{name} still offers people or companies"
         system, _schemas = _surface(mode, agent, runtime, goal)
@@ -134,6 +136,7 @@ class TestToolsPerMode:
         assert "'person', 'organization'" in schemas["knowledgegraph__search_entities"]
         assert "colleagues, companies" in _entities_paragraph(_surface(mode, agent, runtime, goal)[0])
         assert runtime.tool_registry.has("knowledgegraph__find_records_by_value")
+        assert runtime.tool_registry.has("knowledgegraph__find_members")
 
 
 class TestEntityTypesPerMode:

@@ -49,8 +49,8 @@ def _names(tools: list[Any]) -> set[str]:
 def test_the_knowledge_graph_tools_offered_drop_by_two() -> None:
     _, _, before = _build(record_query=False)
     _, _, after = _build(record_query=True)
-    assert len(before) == 9 and {BY_ENTITY, BY_PERSON, BY_VALUE} <= _names(before) and FIND_RECORDS not in _names(before)
-    assert len(after) == 7
+    assert len(before) == 10 and {BY_ENTITY, BY_PERSON, BY_VALUE} <= _names(before) and FIND_RECORDS not in _names(before)
+    assert len(after) == 8
     assert _names(after) == (_names(before) - {BY_ENTITY, BY_PERSON, BY_VALUE}) | {FIND_RECORDS}
 
 

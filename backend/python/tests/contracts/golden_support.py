@@ -413,6 +413,7 @@ def answer_people_lookups(graph: Any, user_key: str) -> None:  # noqa: ANN401 - 
         return_value={"user_key": user_key, "apps": [], "record_group_ids": []}
     )
     graph.find_users = AsyncMock(return_value=[])
+    graph.get_organization_users = AsyncMock(return_value=([], 0))
 
 
 def _config_service() -> FakeConfigurationService:

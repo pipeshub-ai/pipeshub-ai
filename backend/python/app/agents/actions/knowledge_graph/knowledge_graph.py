@@ -1878,6 +1878,35 @@ class KnowledgeGraph:
             self.state, person=person, roles=roles, record_types=record_types, limit=limit, cursor=cursor,
         )
 
+    @tool(
+        path="/tools/knowledgegraph/find_members",
+        short_description="Look up members of this workspace by name: their full name and email address",
+        description=(
+            "Look up members of this workspace by name or email: their full name and email address. Use it before you "
+            "write to, invite, share with or assign to someone the user named without an address. When several members "
+            "have the name, ask the user which one. When none has it, ask the user for the address: one found in a "
+            "mail or document may be someone else's with the same name."
+        ),
+        parameters=[
+            ToolParameter(
+                name="names",
+                type=ParameterType.ARRAY,
+                description="The names as the user gave them, one per person (1-10).",
+                required=True,
+                items={"type": "string"},
+            ),
+        ],
+        tags=[
+            Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read"),
+            # Kept from a service account agent, whose audience may be wider than the members.
+            Tag(key="people", value="enumerate"),
+        ],
+        display_name="Looked up workspace members",
+    )
+    async def find_members(self, names: list[str] | None = None) -> tuple[bool, str]:
+        from .ops.members import execute_find_members
+        return await execute_find_members(self.state, names)
+
     # -----------------------------------------------------------------------
     # search_by_entities — offered only where the deployment turns it on
     # -----------------------------------------------------------------------

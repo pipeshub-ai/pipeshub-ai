@@ -114,8 +114,9 @@ _MID_CHAR_CEILINGS: dict[str, int] = {
     "run_code_no_web":       9_200,
     "composed_agents":      14_900,
     # 8,732 on main. The "Today (UTC): <date>" line a request that gives no time
-    # gets, as these fixtures do, adds 25 chars: 8,757.
-    "service_only":          8_800,
+    # gets, as these fixtures do, adds 25 chars: 8,757. The rule on who a write
+    # goes to: 8,994.
+    "service_only":          9_050,
     "lazy_with_pinned":     16_000,
     "kb_with_full_record":  15_100,
     # Code knowledge graph fixtures: these carry the gated "Navigating Code"
@@ -168,7 +169,8 @@ _FRONTIER_CHAR_CEILINGS: dict[str, int] = {
     "kb_plus_service_tools": 11_750,
     "run_code_no_web":       6_350,
     "composed_agents":      12_050,
-    "service_only":          6_150,
+    # 6,256 with the rule on who a write goes to.
+    "service_only":          6_300,
     "lazy_with_pinned":     13_100,
     # 12,276 with the search-again rule and the citation link rule.
     "kb_with_full_record":  12_400,

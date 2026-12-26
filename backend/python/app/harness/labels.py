@@ -310,6 +310,7 @@ def known_tools() -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     # entity, a person or a value, an entity-scoped search and the timeline. ``find_records`` (totals and groups) and
     # ``find_co_mentioned_entities`` report on records they do not list, which the chat loop's label names and the
     # citation state does not hold: they stay unknown. An entity search's apps are surfaced ids too (``note_named``).
+    # The member lookup stays unknown too: it shows the organization's own names and addresses, and no record to name.
     records = (INTERNAL_SEARCH_TOOL_NAMES - {INTERNAL_SEARCH_DELEGATE_NAME}) | {
         FETCH_RECORD_TOOL_NAME,
         SUMMARIZE_TOOL_NAME,

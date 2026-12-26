@@ -246,7 +246,7 @@ def test_lb2_a_tool_whose_results_carry_no_record_content_keeps_it_complete(name
     assert run.label() == label_of(())
 
 
-@pytest.mark.parametrize("name", ["jira__get_issue", "goldendrive__read_file", "mcp_x__anything", "web_fetch"])
+@pytest.mark.parametrize("name", ["jira__get_issue", "goldendrive__read_file", "mcp_x__anything", "web_fetch", "knowledgegraph__find_members"])
 def test_lb2_any_other_tool_outcome_makes_it_incomplete(name: str) -> None:
     run = _Run()
     run.calls(SEARCH, name)
