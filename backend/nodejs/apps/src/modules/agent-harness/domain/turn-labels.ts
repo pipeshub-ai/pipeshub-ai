@@ -134,6 +134,8 @@ export const labelPasses = (
 export interface LabelledTurn {
   id: string;
   label: TurnLabel | null;
+  /** When its run was admitted, which is when it was given the chat's earlier answers; absent where it is not a run. */
+  admittedAt?: number;
 }
 
 const ANSWER_EVENT = 'x.pipeshub.answer.finalized';

@@ -1815,6 +1815,7 @@ export class InMemoryExecutionStore
       .map((run) => ({
         id: run.runId,
         label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
+        admittedAt: run.createdAt,
       }));
   }
 
