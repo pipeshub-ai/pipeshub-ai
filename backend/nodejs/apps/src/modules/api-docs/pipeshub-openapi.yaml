@@ -14320,7 +14320,7 @@ components:
         `narrowed` reaches a search, beside `noSources`.
         This mirrors the active selection shown in the UI and is distinct from the
         machine-readable `filters` field used for retrieval scoping.
-        On a saved user message it is what the request sent as `appliedFilters`. When the
+        On a saved user message it is what the request sent as `appliedFilters`, with its `recordIds` among `records`. When the
         request sent none, it holds the ids the turn was narrowed to in `filters`, without
         names, and it is absent when the request sent no `filters` either (in an agent chat:
         the agent's own knowledge). A list the request left out stays absent (in an agent
@@ -14373,6 +14373,13 @@ components:
             does the same. Sent as `true` beside `noSources`, no source is searched even once the chat has left its
             project. When the request sent no `appliedFilters`, the server sets it from `filters`
             and `noSources`. Absent on older messages and in other chats.
+        limitedFurther:
+          type: boolean
+          readOnly: true
+          description: |
+            True when the question was also limited by `filters.people` or `filters.entityFilters` that are not stored
+            here. The MCP server's chat tool can't repeat them, so its follow-up is answered with 422. Absent otherwise;
+            ignored in a request.
         people:
           type: array
           maxItems: 5
@@ -61178,7 +61185,9 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them.").
+            may have been removed, or you may no longer have access to them."). Also when the last
+            question was limited by people or entity filters that are not stored with it
+            (`limitedFurther`), which the chat tool can't repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens, where a turn that has nothing else to
@@ -68675,7 +68684,9 @@ paths:
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
             and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them.").
+            may have been removed, or you may no longer have access to them."). Also when the last
+            question was limited by people or entity filters that are not stored with it
+            (`limitedFurther`), which the chat tool can't repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens.

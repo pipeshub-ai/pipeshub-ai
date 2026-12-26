@@ -2,6 +2,7 @@ import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope, asksNoSources } from './project-context';
+import { filtersWithRecordIds } from './stored-scope';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -155,21 +156,6 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
-
-/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
-export const filtersWithRecordIds = (
-  body: Record<string, unknown>,
-): Record<string, unknown> => {
-  const filters = (body.filters as Record<string, unknown> | undefined) || {};
-  const recordIds: unknown[] = Array.isArray(body.recordIds)
-    ? body.recordIds
-    : [];
-  if (recordIds.length === 0) return filters;
-  const records: unknown[] = Array.isArray(filters.records)
-    ? filters.records
-    : [];
-  return { ...filters, records: [...new Set([...records, ...recordIds])] };
-};
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (
