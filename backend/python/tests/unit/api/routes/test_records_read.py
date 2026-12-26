@@ -15,8 +15,12 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes import records as route
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.blocks import BlockType
+from app.modules.authz import chat_content_access
 from app.modules.demo_data import access as demo_access
+from app.utils.fetch_full_record import STORAGE_ERROR, UNAVAILABLE
+from app.utils.user_messages import DATABASE_UNREACHABLE
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -104,6 +108,14 @@ class TestAccess:
         graph.check_access.assert_awaited_once()
         assert fetch.await_args.kwargs["accessible"] == {"r-1"}
 
+    async def test_a_store_that_failed_mid_read_is_a_503_not_no_record(self) -> None:
+        request, _, _ = _request()
+        failed = {"ok": False, "not_available_ids": ["r-1"], "unavailable_reasons": {"r-1": "storage_error"}}
+        with patch.object(route, "_fetch_multiple_records_impl", AsyncMock(return_value=failed)), \
+                pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
+
     async def test_no_access_to_the_thread_record_is_the_same_404(self) -> None:
         request, _, _ = _request(access=False)
         thread = AsyncMock()
@@ -118,6 +130,56 @@ class TestAccess:
                 pytest.raises(HTTPException) as err:
             await _read(request)
         assert err.value.status_code == 404
+
+
+class TestChatFiles:
+    """A chat's file is the installed chat access's to open, whatever the graph says of it alone."""
+
+    FILES = (
+        {"connectorId": "attachments_o-1", "connectorName": "ATTACHMENTS", "recordType": "FILE"},
+        {"connectorId": "sandbox", "connectorName": "CODING_SANDBOX", "recordType": "ARTIFACT"},
+    )
+
+    @staticmethod
+    def _installed(monkeypatch: pytest.MonkeyPatch, *, opens: bool) -> AsyncMock:
+        access = MagicMock(graph_grants_chat_content=False, can_read_chat_content=AsyncMock(return_value=opens))
+        monkeypatch.setattr(chat_content_access, "get_chat_content_access", lambda: access)
+        return access.can_read_chat_content
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_opens_is_read_without_a_graph_grant(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        asked = self._installed(monkeypatch, opens=True)
+        fetch = AsyncMock(return_value={"ok": True, "records": [_record("r-1", "in the file")]})
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+        assert "in the file" in body["content"]
+        assert fetch.await_args.kwargs["accessible"] == {"r-1"}
+        assert (asked.await_args.kwargs["user_id"], asked.await_args.kwargs["org_id"]) == ("u-1", "o-1")
+
+    @pytest.mark.parametrize("doc", FILES)
+    async def test_a_file_the_chat_does_not_open_is_the_same_404(
+        self, monkeypatch: pytest.MonkeyPatch, doc: dict[str, str],
+    ) -> None:
+        request, graph, _ = _request(access=False)
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **doc})
+        self._installed(monkeypatch, opens=False)
+        fetch = AsyncMock()
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.detail) == (404, "Record not found")
+        fetch.assert_not_awaited()
+
+    async def test_a_check_that_cannot_be_made_is_a_503(self) -> None:
+        request, graph, _ = _request()
+        graph.get_document = AsyncMock(return_value={"id": "r-1", "orgId": "o-1", **self.FILES[0]})
+        InMemoryRecordAccess().fail_with(PermissionVerificationUnavailableError()).serve(graph)
+        with pytest.raises(HTTPException) as err:
+            await _read(request)
+        assert (err.value.status_code, err.value.headers) == (503, {"Retry-After": "5"})
 
 
 class TestRecordMode:
@@ -256,6 +318,29 @@ class TestRecordMode:
             body = await _read(request)
 
         assert "preparing" not in body
+
+    async def test_a_store_that_failed_with_no_records_is_the_503_with_the_outage_sentence(self) -> None:
+        """The reader answers a failed graph or blob read with a reason, not an exception: it is still an outage."""
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": STORAGE_ERROR},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch), pytest.raises(HTTPException) as err:
+            await _read(request)
+
+        assert (err.value.status_code, err.value.detail) == (503, DATABASE_UNREACHABLE)
+
+    async def test_a_record_that_is_not_there_still_reads_no_record_found(self) -> None:
+        request, _, _ = _request()
+        fetch = AsyncMock(return_value={
+            "ok": False, "records": [], "not_indexed_records": {}, "unavailable_reasons": {"r-1": UNAVAILABLE},
+        })
+
+        with patch.object(route, "_fetch_multiple_records_impl", fetch):
+            body = await _read(request)
+
+        assert body["content"] == "No record found"
 
     async def test_the_first_page_may_start_a_parse_and_a_later_page_never_does(self) -> None:
         request, _, _ = _request()
@@ -453,3 +538,24 @@ class TestOverHttp:
         user = {**USER, "isOAuth": True, "oauthScopes": ["semantic:write"]}
         client = self._client(user, request.app.container)
         assert client.get("/api/v1/records/r-1/read").status_code == 403
+
+
+def test_the_spec_documents_both_answers_of_a_record_without_content() -> None:
+    """The spec names the retryable 503 of a failed store read on both record routes (Node keeps an upstream 503 and its
+    Retry-After), and keeps the 200 `No record found` of an indexed record with no stored content: clients, the MCP
+    tool among them, key on that literal."""
+    from pathlib import Path
+
+    import yaml
+
+    spec = yaml.safe_load(
+        (Path(__file__).resolve().parents[5] / "nodejs/apps/src/modules/api-docs/pipeshub-openapi.yaml").read_text()
+    )
+    content = spec["paths"]["/connectors/record/{recordId}/content"]["get"]["responses"]
+    assert "No record found" in content["200"]["description"]
+    assert "failed in a store" in content["503"]["description"] and "Retry-After" in content["503"]["headers"]
+    assert "502" not in content
+    schema = spec["components"]["schemas"]["GetRecordContentResponseSchema"]["description"]
+    assert "No record found" in schema and "`503`" in schema
+    blocks = spec["paths"]["/connectors/record/{recordId}/blocks/{blockIndex}"]["get"]["responses"]
+    assert "a store failed" in blocks["503"]["description"] and "502" not in blocks

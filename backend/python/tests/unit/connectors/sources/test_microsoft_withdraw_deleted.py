@@ -259,10 +259,12 @@ async def test_outlook_absent_account_found_disabled_is_withdrawn() -> None:
 @pytest.mark.parametrize("failure", [_odata_error(429), _odata_error(500), RuntimeError("down")])
 async def test_outlook_absent_account_that_cannot_be_confirmed_keeps_access(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _outlook(["a", "x"], [_page([_graph_user("a")])], status=failure)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("x" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    # A skipped part the next sync reads again: a WARNING naming the account; the run's end line decides the alert.
+    logged_line(caplog.records, logging.WARNING, "user x", "keeping the access")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 @pytest.mark.asyncio
@@ -337,10 +339,11 @@ async def test_sharepoint_stale_listing_with_a_matching_count_withdraws_nobody()
 @pytest.mark.parametrize("failure", [_odata_error(429), _odata_error(500)])
 async def test_sharepoint_absent_account_that_cannot_be_confirmed_keeps_access(failure: Exception, caplog: pytest.LogCaptureFixture) -> None:
     c, stored = _sharepoint(["a", "x"], [_app_user("a")], status=failure)
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await c._sync_users()
     assert set(stored) == {"a", "x"}
-    assert any("x" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    logged_line(caplog.records, logging.WARNING, "user x", "keeping the access")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
 @pytest.mark.asyncio

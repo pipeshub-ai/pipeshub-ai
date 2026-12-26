@@ -32,6 +32,18 @@ if TYPE_CHECKING:
     from app.connectors.sources.gitlab.connector import GitLabConnector
 
 
+def token_user_id_of(c: Any) -> int | None:
+    """The numeric GitLab id the connector's token signs in as this run, else the one read at start-up.
+
+    A connector stays cached across a sign-in as another account, so the start-up id may name the earlier account;
+    it is kept as it is because the token-id memory records it as a former one.
+    """
+    token_id = getattr(c, "_token_account_id", None)
+    if isinstance(token_id, str) and token_id.isdigit():
+        return int(token_id)
+    return c._gitlab_user_id
+
+
 def _filter_op_val(f: Any) -> str:
     """Lower-cased string value of a Filter's operator."""
     op = f.operator
@@ -322,7 +334,7 @@ class UsersSync:
                 return False, 0
 
         for i, group_path in enumerate(group_paths, start=1):
-            self.logger.info(
+            self.logger.debug(
                 "syncing users for configured group %s/%s (%s)",
                 i, len(group_paths), group_path,
             )
@@ -395,7 +407,7 @@ class UsersSync:
                     total_member_rows_seen += n_rows
                 else:
                     total_projects_skipped += 1
-            self.logger.info(
+            self.logger.debug(
                 "Group %s subgroup-expansion: %s/%s project(s) walked, %s member row(s) "
                 "(running unique members: %s)",
                 group_path, group_projects_walked, total,
@@ -406,7 +418,7 @@ class UsersSync:
         if configured:
             self._project_read_started = get_epoch_timestamp_in_ms()
         for i, project_path in enumerate(project_paths, start=1):
-            self.logger.info(
+            self.logger.debug(
                 "syncing users for configured project %s/%s (%s)",
                 i, len(project_paths), project_path,
             )
@@ -419,7 +431,7 @@ class UsersSync:
                 any_success = True
                 total_projects_synced += 1
                 total_member_rows_seen += n_rows
-                self.logger.info("Configured project %s: members_all returned %s row(s)", project_path, n_rows)
+                self.logger.debug("Configured project %s: members_all returned %s row(s)", project_path, n_rows)
             else:
                 total_projects_skipped += 1
         if configured:
@@ -492,7 +504,7 @@ class UsersSync:
                         self.logger.warning("Group missing ID, skipping")
                         total_groups_skipped += 1
                         continue
-                    self.logger.info(
+                    self.logger.debug(
                         "syncing users for group %s/%s id=%s", i, total, group_id
                     )
                     members_res = await c.runtime.ds_call(
@@ -502,7 +514,7 @@ class UsersSync:
                     )
                     if not members_res.success:
                         self._cut()
-                        self.logger.info("Error in fetching members for group %s", group_id)
+                        self.logger.warning("Error in fetching members for group %s", group_id)
                         total_groups_skipped += 1
                         continue
                     for member in members_res.data:
@@ -557,7 +569,7 @@ class UsersSync:
                         self.logger.warning("Project missing ID, skipping")
                         total_projects_skipped += 1
                         continue
-                    self.logger.info(
+                    self.logger.debug(
                         "syncing users for project %s/%s id=%s", i, total, project_id
                     )
                     members_res = await c.runtime.ds_call(
@@ -658,7 +670,7 @@ class UsersSync:
             enriched[member_id] = user_obj
             done = len(enriched)
             if done - last_progress_logged >= progress_every or done == total:
-                self.logger.info("Enriching GitLab members: %s/%s done", done, total)
+                self.logger.debug("Enriching GitLab members: %s/%s done", done, total)
                 last_progress_logged = done
 
         self.logger.info("Enriched %s GitLab members with full user objects", len(enriched))
@@ -673,10 +685,11 @@ class UsersSync:
         python-gitlab SDK constructor coupling.
         """
         c = self.c
-        if not c.creator_email or c._gitlab_user_id is None:
+        token_user_id = token_user_id_of(c)
+        if not c.creator_email or token_user_id is None:
             return None
         return SimpleNamespace(
-            id=c._gitlab_user_id,
+            id=token_user_id,
             username=(c.creator_email.split("@")[0] or "creator"),
             name=c.creator_email,
             public_email=c.creator_email,
@@ -779,11 +792,11 @@ class UsersSync:
             if (
                 not user_email
                 and creator_holds_token
-                and c._gitlab_user_id is not None
-                and member_id == c._gitlab_user_id
+                and token_user_id_of(c) is not None
+                and member_id == token_user_id_of(c)
             ):
                 user_email = c.creator_email
-                self.logger.info(
+                self.logger.debug(
                     "Resolved creator AppUser %r via PipesHub identity "
                     "(public_email not set on GitLab profile, gitlab id=%s).",
                     user_email, member_id,

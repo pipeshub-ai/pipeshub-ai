@@ -88,3 +88,10 @@ def test_named_entity_zone_falls_back_to_utc(bad: str) -> None:
 
     assert _zone(bad).key == "UTC"
     assert _reference_label(1_700_000_000_000, bad).startswith("2023-11-1")
+
+
+def test_agent_today_start_is_the_day_a_durable_run_was_admitted() -> None:
+    from app.agents.actions.knowledge_graph.ops.time_range import agent_today_start
+
+    now = datetime(2026, 10, 7, 0, 5, tzinfo=timezone.utc)
+    assert agent_today_start({"admitted_on": "2026-10-06"}, now=now) == datetime(2026, 10, 6, tzinfo=timezone.utc)

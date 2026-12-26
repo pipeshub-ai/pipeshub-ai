@@ -244,6 +244,28 @@ describe('libs/db unit of work', () => {
       expect(c.v).to.equal(1)
     })
 
+    for (const [name, opts, inSavepoint] of [
+      ['a read unit', {}, false], ['a write unit', { write: true }, false], ['a savepoint', { write: true }, true],
+    ] as const) {
+      it(`a unit that catches a reply timeout still fails, sends nothing more and drops the connection (${name})`, async () => {
+        // node-pg rejects a timed-out query but keeps the connection: a late reply could leave the transaction usable for COMMIT
+        const pool = new FakePool((t) => { if (t.startsWith('/* pipeshub:a.slow')) throw new Error('Query read timeout'); return {} })
+        const e = await inOrg('o', () => rtFor(pool).withUow(opts, async (tx) => {
+          const slow = () => tx.query('/* pipeshub:a.slow */ SELECT 1')
+          try {
+            await (inSavepoint ? tx.savepoint('s', slow) : slow())
+          } catch (x) {
+            if (!(x instanceof ConnectionLost)) throw x  // a body that swallows the loss
+          }
+          return 'ok'
+        })).catch((x) => x)
+        expect(e).to.be.instanceOf(ConnectionLost)
+        const after = pool.calls.slice(pool.calls.findIndex((c) => c.text.startsWith('/* pipeshub:a.slow')) + 1).map((c) => c.text)
+        expect(after).to.deep.equal([])
+        expect(pool.released).to.deep.equal([true])
+      })
+    }
+
     it('destroys the connection when ROLLBACK itself fails', async () => {
       const pool = new FakePool((t) => { if (t === 'ROLLBACK') throw new Error('boom'); if (t.startsWith('/* pipeshub:a.b')) throw pgError('23505'); return {} })
       const e = await inOrg('o', () => rtFor(pool).withUow({}, body({ v: 0 }))).catch((x) => x)

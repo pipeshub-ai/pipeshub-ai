@@ -120,7 +120,7 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
         grants = [g for g in grants if g[0] != "gatedApp"]  # the connector gate's reads of App grants seed nothing
         assert grants == [("granted", "")] * 4, grants
         assert "(granted:Record OR granted:RecordGroup) AND granted.connectorId = $connectorId" in query
-        assert "RETURN collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
+        assert "collect(DISTINCT elementId(seed)) AS seeds" in query  # the walk below the seeds is read a level at a time
     else:
         grants = re.findall(rf"FOR (\w+)(?:, \w+)? IN 1\.\.1 ANY \w+(?:\._id)? {_PERMISSION}\s+(?:FILTER|RETURN)", query)
         assert grants.count("granted") == 4, grants
@@ -129,7 +129,9 @@ async def test_every_grant_seeds_the_walk_whether_on_a_record_or_a_record_group(
             " AND granted.connectorId == @connectorId"
         )
         assert query.count(seed_filter) == 4
-        assert re.search(rf"FOR record IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        assert re.search(rf"FOR record, kh_we IN 0\.\.\d+ INBOUND seed {_INHERIT}\b", query)
+        # the walk stops where the check could not climb back up, and returns only nodes under a hierarchy parent
+        assert "PRUNE " in query and "kh_we != null AND (" in query and "FILTER kh_we == null OR" in query
 
 
 @pytest.mark.asyncio

@@ -43,6 +43,8 @@ So memory depended on one model decision, made mid-turn, under wording that argu
      `remember` correction (`MemoryService.replaced`): a memory the run was given is superseded (kept for audit, no
      longer recalled), and a pending proposal of this turn is withdrawn, the new fact taking over what that proposal
      replaced (none, or the memory it corrected), so a chain of corrections in one turn still retires the first.
+     A correction whose memory was replaced or deleted before the turn settled replaces nothing: it waits for its
+     person (ADR-MEM-03, "A correction that waits").
    - **No secrets.** A fact the secret redactor would change is dropped, never kept masked. The prompt also rules
      out credentials and sensitive personal details unless the person asks.
    - **Bounded.** One call on the run's own transport (charged to the run's ledger, as its turns are), a small

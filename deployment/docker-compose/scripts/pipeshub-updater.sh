@@ -138,9 +138,9 @@ published() {
   local body tag_re
   body="$(curl -fsS --max-time 20 -H 'Accept: application/vnd.github+json' "$RELEASES_API/v$1" 2>/dev/null)" || return 1
   tag_re="\"tag_name\": *\"v${1//./\\.}\""
-  printf '%s' "$body" | grep -Eq "$tag_re" \
-    && printf '%s' "$body" | grep -Eq '"draft": *false' \
-    && printf '%s' "$body" | grep -Eq '"prerelease": *false'
+  printf '%s' "$body" | grep -E "$tag_re" >/dev/null \
+    && printf '%s' "$body" | grep -E '"draft": *false' >/dev/null \
+    && printf '%s' "$body" | grep -E '"prerelease": *false' >/dev/null
 }
 
 # Moves the request out of the app's reach before reading it, so it cannot be swapped for a link or a pipe
@@ -156,7 +156,7 @@ take_request() {
     # The app creates the file, then writes it; a write that has not landed yet lands in the moved file.
     local n=0
     while [[ ! -s "$TAKEN" ]] && (( n++ < 5 )); do sleep 1; done
-    head -c 32 "$TAKEN" | head -n 1 | tr -d ' \t\r\n' || true
+    head -c 32 "$TAKEN" | sed -n 1p | tr -d ' \t\r\n' || true
   fi
   rm -rf "$TAKEN"
 }
@@ -166,29 +166,79 @@ take_request() {
 clear_inbox() { find "$INBOX" -mindepth 1 -maxdepth 1 ! -name request -exec rm -rf {} + 2>/dev/null || true; }
 
 # 0 while the lock's owner is still running.
+# A lock is stale only when that is known: its process is gone, or started after the lock was written.
 busy() {
   local pid started
   pid="$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null || true)"
   started="$(sed -n 2p "$LOCK_DIR/owner" 2>/dev/null || true)"
-  [[ "$pid" =~ ^[0-9]+$ && -n "$started" && "$(proc_start "$pid")" == "$started" ]]
+  # no owner to judge: it is being written, unless it has stayed that way for a minute
+  if [[ ! "$pid" =~ ^[0-9]+$ ]]; then [[ -z "$(find "$LOCK_DIR/owner" -mmin +1 2>/dev/null)" ]]; return; fi
+  ps -p "$pid" >/dev/null 2>&1 || kill -0 "$pid" 2>/dev/null || [[ -d "/proc/$pid" ]] || return 1
+  [[ -n "$started" && "$(proc_start "$pid")" == "$started" ]] || older_than_lock "$pid"
 }
 
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; } # args: pid -> when it started, or ""
+# 0 when the process was already running when the lock was written. An earlier copy of this helper wrote the start time
+# in its own language and time zone, so the texts can differ for a live owner. A later process given the owner's pid
+# is younger than the file. Unknown counts as older: the lock is kept.
+older_than_lock() { # args: pid
+  local t d=0 h=0 m s written sampled
+  # The clock first: a stall before ps then makes the process look older than the file, never younger.
+  sampled="$(date +%s)"
+  written="$(stat -c %Y "$LOCK_DIR/owner" 2>/dev/null || stat -f %m "$LOCK_DIR/owner" 2>/dev/null || true)"
+  t="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' ' || true)" # [[days-]hours:]minutes:seconds
+  [[ "$sampled" =~ ^[0-9]+$ ]] || return 0
+  [[ "$t" =~ ^(([0-9]+-)?[0-9]+:)?[0-9]+:[0-9]+$ && "$written" =~ ^[0-9]+$ ]] || return 0
+  if [[ "$t" == *-* ]]; then d="${t%%-*}"; t="${t#*-}"; fi
+  s="${t##*:}"; t="${t%:*}"; m="${t##*:}"
+  if [[ "$t" == *:* ]]; then h="${t%:*}"; fi
+  (( ((10#$d * 24 + 10#$h) * 60 + 10#$m) * 60 + 10#$s + 2 >= sampled - written ))
+}
+
+# args: pid -> when it started, or "". In one language and time zone, or a lock taken from a login shell looks stale
+# to a run started by the system (and the other way round).
+proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
+
+owner_lines() { printf '%s\n%s\n' "$1" "$(proc_start "$1")"; } # args: owner pid
+own_lock() { [[ "$(sed -n 1p "$LOCK_DIR/owner" 2>/dev/null)" == "$1" ]]; } # args: owner pid
+
+# The owner appears complete or not at all, and only if there is none: a link fails when the name is taken. So the run
+# that made the directory, however late, and a run that found it without an owner cannot both succeed.
+publish_owner() { # args: owner pid
+  local new="$LOCK_DIR/owner.$$" rc=1
+  owner_lines "$1" >"$new" 2>/dev/null || return 1
+  # a file system without hard links: exclusive create still lets only one run make the file
+  if ln "$new" "$LOCK_DIR/owner" 2>/dev/null || (set -C; cat "$new" >"$LOCK_DIR/owner") 2>/dev/null; then rc=0; fi
+  rm -f "$new"
+  return "$rc"
+}
 
 # 0 when this run holds the lock. The owner is a pid and its start time: after a reboot the pid can belong to
-# another process, which started later, so the lock is taken over. A ps without lstart (busybox) reads every
-# lock as stale; systemd and launchd never start a second run while one is going, so that only loses the guard.
+# another process, which started later, so the lock is taken over.
+# Taking over never removes the directory: two runs can judge the same owner dead, and the slower one must not remove
+# the lock the faster one holds by then. One run at a time (takeover/) replaces the owner, and only the one it judged.
 lock() { # args: [owner pid] (default: this run, and the lock goes when it exits)
-  local pid="${1:-$$}"
-  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    # A lock made a moment ago may not have its owner written yet.
-    [[ -s "$LOCK_DIR/owner" ]] || sleep 1
+  local pid="${1:-$$}" seen claim="$LOCK_DIR/takeover"
+  if mkdir "$LOCK_DIR" 2>/dev/null; then
+    publish_owner "$pid" || return 1
+  # A lock made a moment ago may not have its owner written yet.
+  elif [[ ! -s "$LOCK_DIR/owner" ]] && sleep 1 && [[ ! -e "$LOCK_DIR/owner" ]]; then
+    publish_owner "$pid" || return 1
+  else
+    seen="$(cat "$LOCK_DIR/owner" 2>/dev/null || true)"
     busy && return 1
-    rm -rf "$LOCK_DIR"
-    mkdir "$LOCK_DIR" 2>/dev/null || return 1
+    if ! mkdir "$claim" 2>/dev/null; then
+      echo "Could not take over the lock: another run is doing so, or was cut short. If no backup or upgrade is running, remove $LOCK_DIR" >&2
+      return 1
+    fi
+    if [[ "$(cat "$LOCK_DIR/owner" 2>/dev/null || true)" != "$seen" ]] \
+      || ! owner_lines "$pid" >"$claim/owner" || ! mv -f "$claim/owner" "$LOCK_DIR/owner"; then
+      rm -rf "$claim"
+      return 1
+    fi
+    rmdir "$claim"
   fi
-  printf '%s\n%s\n' "$pid" "$(proc_start "$pid")" >"$LOCK_DIR/owner"
-  [[ -n "${1:-}" ]] || trap 'rm -rf "$LOCK_DIR"' EXIT
+  own_lock "$pid" || return 1
+  [[ -n "${1:-}" ]] || trap 'if own_lock "$$"; then rm -rf "$LOCK_DIR"; fi' EXIT
 }
 
 # rollback.sh goes back to the last line here: the release that ran. Not IMAGE_TAG as such: a rolling tag (slim,
@@ -272,11 +322,11 @@ save_settings() {
 # user can write (a sticky folder such as /tmp aside). The root helper runs files from here unattended.
 world_writable() {
   local d="$COMPOSE_DIR"
-  find "$COMPOSE_DIR" \( -path "$INBOX" -o -path "$OUTBOX" \) -prune -o -perm -0002 ! -type l -print 2>/dev/null | head -1
+  find "$COMPOSE_DIR" \( -path "$INBOX" -o -path "$OUTBOX" \) -prune -o -perm -0002 ! -type l -print 2>/dev/null | sed -n 1p
   while [[ "$d" != / ]]; do
     d="$(dirname "$d")"
     find "$d" -maxdepth 0 -perm -0002 ! -perm -1000 -print 2>/dev/null
-  done | head -1
+  done | sed -n 1p
 }
 
 skip() { # args: why -> no watcher (one set up earlier is removed); the app shows the upgrade command instead

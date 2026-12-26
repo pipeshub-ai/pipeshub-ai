@@ -24,7 +24,9 @@ import {
   type ArtifactCopier,
 } from '../utils/fork-artifacts';
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
+import { isTemporarySession } from '../utils/temporary-chat';
 import { envFlag } from '../../../libs/utils/env-flags';
+import { callerIdentityOf } from '../../../libs/types/caller-identity';
 import {
   assertOnlyOwnersRowsFrom,
   copyBranchTurnArtifacts,
@@ -255,6 +257,12 @@ export const createCompareBranchHandler =
       const { userMessageId } = req.body as { userMessageId: string };
       const parent = await loadParent(req);
       assertNotShared(parent);
+      // The branch is an ordinary chat: it would outlive the temporary one.
+      if (isTemporarySession(parent)) {
+        throw new BadRequestError(
+          'Compare models is not available in temporary chats',
+        );
+      }
       const question = await repo().findMessage(
         parent._id,
         parent.orgId,
@@ -268,7 +276,15 @@ export const createCompareBranchHandler =
       await discardWithArtifacts(parent, actor, req, artifacts, true);
       await sweepStaleBranches(actor, req, artifacts);
       const { conversation } = await unitOfWork.run((tx) =>
-        createCompareBranch(parent, question, actor.userId, actor.orgId, tx),
+        createCompareBranch(
+          parent,
+          question,
+          actor.userId,
+          actor.orgId,
+          tx,
+          repo(),
+          callerIdentityOf(req),
+        ),
       );
       // After the commit: a redaction that cleared the parent after the copy read it. A branch whose repair failed is
       // removed, never kept with what the copy read.

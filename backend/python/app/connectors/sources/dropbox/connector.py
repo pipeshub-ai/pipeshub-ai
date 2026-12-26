@@ -118,6 +118,7 @@ from app.ee.permission_sync.dropbox_access import DropboxGrants
 from app.ee.permission_sync.dropbox_team import (
     DropboxPermissionsMixin,
     _next_cursor,
+    member_grant_id,
 )
 
 # Model imports
@@ -327,6 +328,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         self.connector_name = Connectors.DROPBOX
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
 
 
 
@@ -463,9 +465,12 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     parents.note_gone(entry.path_lower)
                 return None
 
-            if not (self._pass_date_filters(entry, modified_after, modified_before, created_after, created_before)
-                    and self._pass_extension_filter(entry)):
+            in_date_range = self._pass_date_filters(
+                entry, modified_after, modified_before, created_after, created_before
+            )
+            if not (in_date_range and self._pass_extension_filter(entry)):
                 self.logger.debug(f"Skipping item {entry.name} (ID: {entry.id}): outside the sync filters.")
+                self.progress.note_filtered("date" if not in_date_range else "extension")
                 self._note_delete_outcome(await apply_out_of_scope_entry(
                     self.data_entities_processor, self.connector_id, entry.id, self.logger,
                 ))
@@ -999,10 +1004,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -1010,10 +1015,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -1072,6 +1077,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             known_shared_folders = frozenset(plan)
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -1089,6 +1095,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         # The member's Dropbox id, not their email; the error's type and frames, not its text.
                         log_unexpected(self.logger, f"Sync of Dropbox member {user.source_user_id} failed", result)
                         self._health.skipped(f"files of Dropbox member {user.source_user_id}", error_kind(result))
+                # Counted before the auth check below: these users were attempted.
+                self.progress.advance_units("user", len(batch))
                 if self._health.auth_error is not None:
                     return
 
@@ -1193,7 +1201,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             if not await self._held_by_suspended_member(folder_id, live):
                 return False
-            self.logger.info(f"Shared folder '{name}' ({folder_id}) is held by a suspended member; keeping it as stored")
+            self.logger.debug(f"Shared folder '{name}' ({folder_id}) is held by a suspended member; keeping it as stored")
             self._kept_folders.add(folder_id)
             await self._keep_stored_group(folder_id)
         except Exception as e:
@@ -1273,7 +1281,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 continue
             if external_id in self._kept_folders or await self._keep_shared_folder(external_id, group.get("groupName"), plan):
                 continue
-            self.logger.info(f"Shared folder '{group.get('groupName')}' ({external_id}) is gone for every synced member; deleting it")
+            self.logger.debug(f"Shared folder '{group.get('groupName')}' ({external_id}) is gone for every synced member; deleting it")
             await self.data_entities_processor.on_record_group_deleted(
                 external_group_id=external_id, connector_id=self.connector_id, trash_live_records=True,
             )
@@ -1306,7 +1314,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     self.connector_id, folder.folder_id
                 )
                 if stored is not None:
-                    self.logger.info(f"Shared folder '{folder.name}' ({folder.folder_id}) is in no member's Dropbox; deleting it")
+                    self.logger.debug(f"Shared folder '{folder.name}' ({folder.folder_id}) is in no member's Dropbox; deleting it")
                     await self.data_entities_processor.on_record_group_deleted(
                         external_group_id=folder.folder_id, connector_id=self.connector_id, trash_live_records=True,
                     )
@@ -1449,13 +1457,13 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             user_id: The Dropbox team member ID of the user to sync.
             user_email: The email of the user to sync.
         """
-        self.logger.info(f"Starting Dropbox sync with yield for member {user_id}")
-        self.logger.info(f"Will sync {len(shared_folder_ids)} shared folder(s) as {user_id}")
+        self.logger.debug(f"Starting Dropbox sync with yield for member {user_id}")
+        self.logger.debug(f"Will sync {len(shared_folder_ids)} shared folder(s) as {user_id}")
         for folder_id in [None, *shared_folder_ids]:
             await self._sync_namespace(user_id, user_email, folder_id, known_shared_folders)
             if self._health.auth_error is not None:
                 return
-        self.logger.info(f"Completed all Dropbox sync loops for user {user_id}")
+        self.logger.debug(f"Completed all Dropbox sync loops for user {user_id}")
 
     async def _sync_namespace(
         self, user_id: str, user_email: str, folder_id: str | None, known_shared_folders: frozenset[str],
@@ -1496,7 +1504,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         relisting = older or cursor is None
         listed: set[str] = set()
         held = restart = False
-        self.logger.info(f"Starting sync loop for: {sync_log_name} (cursor: {bool(cursor)})")
+        entries_read = 0
+        self.logger.debug(f"Starting sync loop for: {sync_log_name} (cursor: {bool(cursor)})")
         while True:
             try:
                 async with self.rate_limiter:
@@ -1526,7 +1535,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 return
 
             entries = result.data.entries
-            self.logger.info(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
+            entries_read += len(entries)
+            self.logger.debug(f"[{sync_log_name}] Got {len(entries)} entries. Has_more: {result.data.has_more}")
             page_problems = len(self._health.problems)
             updates = []
             async for _record, _permissions, record_update in self._process_dropbox_items_generator(
@@ -1560,7 +1570,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 lambda record: self._team_item_still_exists(record, user_id), self.logger,
             )
             self._note_delete_outcome(outcome)
-        self.logger.info(f"Completed sync loop for: {sync_log_name}")
+        self.logger.info(f"Completed sync loop for: {sync_log_name} | entries={entries_read}")
 
     async def _write_updates(self, updates: List[RecordUpdate], sync_log_name: str) -> None:
         """Write a page's records in the order Dropbox listed them.
@@ -1574,7 +1584,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         async def flush() -> None:
             if batch:
-                self.logger.info(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
+                self.logger.debug(f"[{sync_log_name}] Processing batch of {len(batch)} records.")
                 await self.data_entities_processor.on_new_records(list(batch))
                 batch.clear()
 
@@ -1706,7 +1716,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             listed = {m.profile.team_member_id for m in members.raw}
             for user in gone:
                 if user.source_user_id not in listed:
-                    self.logger.info(f"Member {user.source_user_id} left the team; removing their Dropbox home")
+                    self.logger.debug(f"Member {user.source_user_id} left the team; removing their Dropbox home")
                     await self.data_entities_processor.on_record_group_deleted(
                         external_group_id=user.source_user_id, connector_id=self.connector_id,
                         trash_live_records=True,
@@ -1821,7 +1831,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             sharing_sync_point = await self.dropbox_cursor_sync_point.read_sync_point(sharing_sync_key)
 
             if not sharing_sync_point.get('cursor'):
-                self.logger.info("Initializing cursor for sharing events...")
+                self.logger.debug("Initializing cursor for sharing events...")
                 activity_log_missing = await self._initialize_event_cursor(sharing_sync_key, EventCategory.sharing) \
                     or activity_log_missing
             else:
@@ -1869,7 +1879,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_key, {"cursor": response.data.cursor, **pending}
                 )
-                self.logger.info(f"✓ Initialized cursor for {category} from {current_time}")
+                self.logger.debug(f"✓ Initialized cursor for {category} from {current_time}")
                 return None
             error = response.error if not response.success else 'No cursor returned'
             self.logger.warning(f"Could not initialize cursor for {category}: {error_kind(error)}")
@@ -2002,7 +2012,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 cursor = members_continue.data.cursor
                 has_more = getattr(members_continue.data, 'has_more', False)
 
-            self.logger.info(
+            self.logger.debug(
                 f"Fetched {len(all_users_list)} users and {len(all_groups_list)} groups "
                 f"for folder '{folder_name}'"
             )
@@ -2026,6 +2036,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             }
 
             permissions_list = []
+            await self._check_outside_members(all_users_list, f"team folder {folder_id}")
 
             for user_info in all_users_list:
                 access_level_tag = user_info.access_type._tag
@@ -2033,6 +2044,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
                 user_permission = Permission(
                     email=user_info.user.email,
+                    external_id=member_grant_id(user_info.user),
                     type=permission_type,
                     entity_type=EntityType.USER
                 )
@@ -2051,7 +2063,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # Submit to processor
             await self.data_entities_processor.on_new_record_groups([(record_group, permissions_list)])
-            self.logger.info(f"Successfully synced record group '{folder_name}' ({folder_id})")
+            self.logger.debug(f"Successfully synced record group '{folder_name}' ({folder_id})")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error creating record group for folder '{folder_name}' ({folder_id}): {type(e).__name__}", e)
@@ -2115,6 +2127,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             has_more = True
             latest_cursor_to_save = cursor
+            events_read = 0
 
             while has_more:
                 try:
@@ -2125,12 +2138,14 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                         self.logger.warning(f"Error fetching team folder event log: {error_kind(response.error)}")
                         if is_cursor_reset(response.error):
                             await self._initialize_event_cursor(sync_point_key, EventCategory.team_folders)
+                            self.logger.info("Read the team folder changes", extra={"events": events_read, "cursor_reset": True})
                             return
                         self._health.skipped("team folder changes", error_kind(response.error))
                         break
 
                     events = response.data.events
-                    self.logger.info(f"Processing {len(events)} team folder events.")
+                    self.logger.debug(f"Processing {len(events)} team folder events.")
+                    events_read += len(events)
 
                     for event in events:
                         try:
@@ -2147,6 +2162,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     log_unexpected(self.logger, f"Error in record group sync loop: {type(e).__name__}", e)
                     has_more = False
 
+            self.logger.info("Read the team folder changes", extra={"events": events_read})
             if latest_cursor_to_save:
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_point_key,
@@ -2191,7 +2207,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(f"Creating record group for team folder '{folder_name}' (ID: {folder_id})")
+        self.logger.debug(f"Creating record group for team folder '{folder_name}' (ID: {folder_id})")
 
         # Find team admin user
         team_admin_user = None
@@ -2206,7 +2222,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
         try:
             await self._create_and_sync_single_record_group(folder_id, folder_name, team_admin_user)
-            self.logger.info(f"Successfully processed team_folder_create event for '{folder_name}'")
+            self.logger.debug(f"Successfully processed team_folder_create event for '{folder_name}'")
         except Exception as e:
             log_unexpected(self.logger, f"Error processing team_folder_create event for folder '{folder_name}' ({folder_id}): {type(e).__name__}", e)
 
@@ -2227,7 +2243,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(f"Renaming record group {folder_id} from '{old_name}' to '{new_name}'")
+        self.logger.debug(f"Renaming record group {folder_id} from '{old_name}' to '{new_name}'")
 
         try:
             await self.data_entities_processor.update_record_group_name(folder_id, new_name, old_name, self.connector_id)
@@ -2242,7 +2258,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             self.logger.warning("Could not extract folder_id from team_folder_permanently_delete event")
             return
 
-        self.logger.info(f"Deleting record group '{folder_name}' ({folder_id})")
+        self.logger.debug(f"Deleting record group '{folder_name}' ({folder_id})")
 
         try:
             # Team folder events run before the drive sync reaches the folder's files.
@@ -2275,7 +2291,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             return
 
-        self.logger.info(
+        self.logger.debug(
             f"Status change for record group '{folder_name}' ({folder_id}): "
             f"{old_status} -> {new_status}"
         )
@@ -2283,7 +2299,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         try:
             # If changing TO active from any other status, treat as creation/reactivation
             if new_status == 'active':
-                self.logger.info(
+                self.logger.debug(
                     f"Folder '{folder_name}' is now active. Syncing as new/reactivated record group."
                 )
 
@@ -2291,14 +2307,14 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # If changing FROM active to any other status (archived, etc.), treat as deletion
             elif old_status == 'active':
-                self.logger.info(
+                self.logger.debug(
                     f"Folder '{folder_name}' is no longer active. Deleting record group."
                 )
                 await self._handle_record_group_deleted_event(event)
 
             # For other status transitions (e.g., archived -> permanently_deleted), log but don't act
             else:
-                self.logger.info(
+                self.logger.debug(
                     f"Status change from {old_status} to {new_status} for '{folder_name}'. "
                     f"No action needed (folder was already inactive)."
                 )
@@ -2345,7 +2361,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     )
                 except ApiError as e:
                     # That member cannot open it (moved out of their view, access removed): ask the next.
-                    self.logger.info(f"Member {team_member_id} could not open record {record.id}: {type(e).__name__}")
+                    self.logger.debug(f"Member {team_member_id} could not open record {record.id}: {type(e).__name__}")
                     last_error = e
                     continue
                 raise_for_stream_fetch(
@@ -2418,10 +2434,10 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
         """
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Dropbox records")
+            self.logger.debug(f"Starting reindex for {len(records)} Dropbox records")
 
             # Ensure Dropbox client is initialized
             if not self.data_source:
@@ -2452,12 +2468,12 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 # A folder that moved is stored at its new path now, so no later listing sees the move: the
                 # paths below it are rewritten here.
                 await self._repath_moved_folders()
-                self.logger.info(f"Updated {len(updated)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated)} records in DB that changed at source")
 
             # Publish reindex events for non-updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non-updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non-updated records")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during Dropbox reindex: {type(e).__name__}", e)
@@ -2542,7 +2558,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
 
             # Check if deleted
             if isinstance(entry, DeletedMetadata):
-                self.logger.info(f"Record {record.id} has been deleted at source")
+                self.logger.debug(f"Record {record.id} has been deleted at source")
                 return None
 
             # Written even when name, revision and place are unchanged: its members may have changed alone.
@@ -2556,7 +2572,7 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             )
             if not record_update or not record_update.record:
                 return None
-            self.logger.info(f"Record {external_id} has changed at source. Updating.")
+            self.logger.debug(f"Record {external_id} has changed at source. Updating.")
             record_update.record.id = record.id
             return record_update
 

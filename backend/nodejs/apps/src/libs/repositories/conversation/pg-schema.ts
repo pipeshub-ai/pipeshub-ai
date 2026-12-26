@@ -20,6 +20,8 @@ const FILTER_ITEM = [
   'extension',
   'mimeType',
   'mentioned',
+  'picked',
+  'redacted',
 ] as const;
 const FILTER_KEYS = [
   'apps',
@@ -41,6 +43,9 @@ export const shapeAppliedFilters = (v: unknown): Obj => ({
       list((v as Obj)[k]).map((i) => pick(i, FILTER_ITEM)),
     ]),
   ),
+  ...(isObj(v) && typeof v.narrowed === 'boolean'
+    ? { narrowed: v.narrowed }
+    : {}),
   // Kept only when the turn sent them, as the document schemas do (no default).
   ...(isObj(v) && Array.isArray(v.people)
     ? {
@@ -66,8 +71,15 @@ export const shapeFollowUp = (q: unknown): Obj =>
   pick(q, ['question', 'confidence', 'reasoning']);
 
 export const shapeMessageMetadata = (v: unknown): Obj | null =>
-  nonEmpty(pick(v, ['processingTimeMs', 'modelVersion', 'aiTransactionId'])) ??
-  null;
+  nonEmpty(
+    pick(v, [
+      'processingTimeMs',
+      'modelVersion',
+      'aiTransactionId',
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      'partAuthorId',
+    ]),
+  ) ?? null;
 
 export const shapeAttachment = (a: unknown): Obj =>
   pick(a, [
@@ -99,6 +111,10 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourcesRead',
   ]);
   const v = isObj(m) ? m : {};
+  if (Array.isArray(v.filesPutBy))
+    out.filesPutBy = v.filesPutBy.map((f) =>
+      pick(f, ['recordId', 'userId', 'assumed']),
+    );
   if (isObj(v.errorStop))
     out.errorStop = pick(v.errorStop, ['scope', 'reason']);
   if (isObj(v.command)) {
@@ -121,7 +137,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
 }
 
 export const shapeReference = (r: unknown): Obj =>
-  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata']);
+  pick(r, ['name', 'id', 'type', 'app', 'webUrl', 'metadata', 'redacted']);
 
 export const shapeTool = (t: unknown): Obj =>
   pick(t, ['toolName', 'toolResult']);

@@ -121,6 +121,7 @@ async def build_chat_environment(
         "chatMode": run.chat_mode,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "conversationId": run.session_id,
         "projectInstructions": None,

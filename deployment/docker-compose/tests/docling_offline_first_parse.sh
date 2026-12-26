@@ -86,7 +86,7 @@ start_stub() { # internal network with a stub Hub; log in $WORK/hub.log
     -v "$HERE/docling_stub_hub.py:/stub.py:ro" -v "$WORK/hub.log:/hub.log" "$IMAGE" /stub.py 8080 /hub.log >/dev/null || return 1
   docker run -d --name "$P-redis" --network "$P-net" --memory 64m --cpus 0.25 redis:7.4-bookworm redis-server --save '' --appendonly no >/dev/null || return 1
   local n=0 why
-  until docker exec "$P-redis" redis-cli ping 2>/dev/null | grep -q PONG; do
+  until docker exec "$P-redis" redis-cli ping 2>/dev/null | grep PONG >/dev/null; do
     if why="$(container_failure "$P-redis")"; then echo "redis did not become ready: $why" >&2; return 1; fi
     n=$((n+1)); [[ $n -gt 100 ]] && { echo "redis did not become ready within 30 s" >&2; return 1; }; sleep 0.3
   done

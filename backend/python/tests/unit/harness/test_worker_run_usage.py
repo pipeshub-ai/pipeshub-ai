@@ -8,11 +8,12 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
-from typing import override
+from typing import TYPE_CHECKING, override
 
 import pytest
 
 from app import harness_main
+from app.harness.livebus_node import NodeLiveBus
 from app.harness.run_usage import RunUsagePort
 from tests.unit.harness.test_r46lane_fu3_worker_closes_sessions import (  # noqa: F401 - the fixtures
     _Claimer,
@@ -20,6 +21,9 @@ from tests.unit.harness.test_r46lane_fu3_worker_closes_sessions import (  # noqa
     sessions,
     stubbed_worker,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _EVENTS: list[str] = []
 
@@ -101,3 +105,36 @@ def test_a_drained_worker_starts_run_usage_before_the_first_claim_and_stops_it_a
     monkeypatch.setattr(harness_main, "RunClaimer", _SigtermClaimer)
     _run()
     assert _EVENTS == ["usage.start", "claimer.start", "claimer.stop", "usage.stop"]
+
+
+@pytest.mark.usefixtures("stubbed_worker", "sessions", "usage")
+@pytest.mark.parametrize(("mode", "node"), [("postgres", True), ("standalone", False)])
+def test_a_worker_publishes_live_text_and_command_output_where_node_reads_them(
+    monkeypatch: pytest.MonkeyPatch, mode: str, node: bool
+) -> None:
+    """The live bus: without a Redis server both channels go to Node, for the loop's runs and the engines'."""
+    given: dict[str, dict[str, object]] = {}
+
+    def keeping(name: str, build: Callable[..., object]) -> Callable[..., object]:
+        def built(*args: object, **kwargs: object) -> object:
+            given[name] = kwargs
+            return build(*args, **kwargs)
+
+        return built
+
+    monkeypatch.setenv("REDIS_MODE", mode)
+    monkeypatch.setattr(harness_main, "RunClaimer", _SigtermClaimer)
+    for name in ("PipesHubRuntimeAssembler", "engine_worker"):
+        monkeypatch.setattr(harness_main, name, keeping(name, getattr(harness_main, name)))
+
+    async def serve() -> None:
+        driver = keeping("driver", _Driver)
+        await asyncio.wait_for(harness_main.run_worker(driver_type=driver, capabilities=object()), 30)  # pyright: ignore[reportArgumentType]
+
+    asyncio.run(serve())
+    chat = given["driver"]["live"]
+    activity = [given[name]["activity"] for name in ("PipesHubRuntimeAssembler", "engine_worker")]
+    assert isinstance(chat, NodeLiveBus) is node
+    assert [isinstance(bus, NodeLiveBus) for bus in activity] == [node, node]
+    if node:
+        assert activity[0] is activity[1] is not chat

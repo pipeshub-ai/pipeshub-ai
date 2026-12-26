@@ -5,6 +5,7 @@ import {
   journalPayloadSealContext,
   journalSealContext,
 } from '../../../../modules/agent-harness/domain/journal';
+import { erasedPin } from '../../../../modules/agent-harness/domain/erased-run';
 import { parseContentRef } from '../../../../modules/agent-harness/domain/run-content';
 import { sessionWorkspaceId } from '../../../../modules/agent-harness/domain/workspace';
 import {
@@ -14,7 +15,7 @@ import {
 import { platformRunKeyDigest } from '../../../../modules/agent-harness/adapters/crypto/platform-run-key-digest';
 import { SessionStoreEraser } from '../../../../modules/agent-harness/ports/session-erasure';
 import { MAJORITY_WRITE } from '../durable-transaction/mongo';
-import { chunks, ERASE_BATCH } from './batches';
+import { chunks, ERASE_BATCH, PIN_BATCH } from './batches';
 import { SESSION_RUNS_BATCH } from '../session-erasure/mongo';
 import {
   AgentAdmissionReceiptModel,
@@ -190,35 +191,95 @@ export class MongoSessionStoreEraser implements SessionStoreEraser {
       },
       MAJORITY_WRITE,
     );
-    // A run's turn label names the records its answer drew on (P2.5a): it goes with the content. Its follow-up
-    // suggestions are model text drawn from the conversation (CLEANUP-1): they are emptied, not unset, because
-    // `storeFollowups` writes only where none are stored, so a suggestion call still in flight cannot put them back.
-    const runInputs = await AgentRunModel.updateMany(
-      {
-        orgId,
-        sessionId,
-        $or: [
-          { input: { $ne: null } },
-          { agentDefinition: { $ne: null } },
-          { label: { $exists: true } },
-          { followups: { $ne: [] } },
-        ],
-      },
-      {
-        $set: { input: null, agentDefinition: null, followups: [] },
-        $unset: { label: '' },
-      },
-      MAJORITY_WRITE,
-    );
     return {
       events: events.modifiedCount,
       v1Events: v1Events.deletedCount,
       receipts,
       admissionReceipts: admissionReceipts.deletedCount,
       forkRecords: forkRecords.deletedCount,
-      runInputs: runInputs.modifiedCount,
+      ...(await this.eraseRunText(orgId, sessionId)),
       runKeys: await this.digestLegacyRunKeys(orgId, sessionId),
     };
+  }
+
+  async eraseRunText(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ runInputs: number }> {
+    // First, so a run counted below has nothing left to erase if the step stops in between.
+    await this.erasePins(orgId, sessionId);
+    const runs = { orgId, sessionId };
+    const skills = 'engineProfile.skills';
+    await AgentRunModel.updateMany(
+      { ...runs, [`${skills}.0`]: { $exists: true } },
+      { $set: { [skills]: [] } },
+      MAJORITY_WRITE,
+    );
+    // A run's turn label names the records its answer drew on (P2.5a): it goes with the content. Its follow-up
+    // suggestions are model text drawn from the conversation (CLEANUP-1): they are emptied, not unset, because
+    // `storeFollowups` writes only where none are stored, so a suggestion call still in flight cannot put them back.
+    // `trigger` stays: it marks a scheduled run.
+    const cleared = await AgentRunModel.updateMany(
+      {
+        ...runs,
+        $or: [
+          { input: { $ne: null } },
+          { agentDefinition: { $ne: null } },
+          { label: { $exists: true } },
+          { repository: { $exists: true } },
+          { gates: { $exists: true } },
+          { turnRows: { $exists: true } },
+          { resolved: { $exists: true } },
+          { 'trigger.scheduleName': { $exists: true } },
+          { followups: { $ne: [] } },
+        ],
+      },
+      {
+        $set: { input: null, agentDefinition: null, followups: [] },
+        $unset: {
+          label: '',
+          repository: '',
+          gates: '',
+          turnRows: '',
+          resolved: '',
+          'trigger.scheduleName': '',
+        },
+      },
+      MAJORITY_WRITE,
+    );
+    return { runInputs: cleared.modifiedCount };
+  }
+
+  /** The pin is canonical JSON text, which an update cannot rebuild, so it is read, reduced and written back. */
+  private async erasePins(orgId: string, sessionId: string): Promise<void> {
+    const pinned = await AgentRunModel.find(
+      { orgId, sessionId, pinned: { $type: 'string' } },
+      { _id: 0, runId: 1 },
+    )
+      .read('primary')
+      .batchSize(SESSION_RUNS_BATCH)
+      .lean<Array<{ runId: string }>>();
+    for (const batch of chunks(pinned, PIN_BATCH)) {
+      const runs = await AgentRunModel.find(
+        { orgId, runId: { $in: batch.map((run) => run.runId) } },
+        { _id: 0, runId: 1, pinned: 1 },
+      )
+        .read('primary')
+        .lean<Array<{ runId: string; pinned: string }>>();
+      const changed = runs
+        .map((run) => ({ ...run, erased: erasedPin(run.pinned) }))
+        .filter((run) => run.erased !== run.pinned);
+      if (changed.length === 0) continue;
+      await AgentRunModel.bulkWrite(
+        changed.map((run) => ({
+          updateOne: {
+            filter: { orgId, runId: run.runId },
+            update: { $set: { pinned: run.erased } },
+          },
+        })),
+        { ordered: false, ...MAJORITY_WRITE },
+      );
+    }
   }
 
   /**

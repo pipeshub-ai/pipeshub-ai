@@ -41,6 +41,7 @@ from app.services.resource_governor.record_concurrency import (
 )
 from app.services.resource_governor.record_memory import (
     DeclaredMemoryReader,
+    MemoryFigures,
     MemoryReader,
     MemorySample,
 )
@@ -110,11 +111,13 @@ class PolicyRead:
 
 @dataclass(frozen=True)
 class TickResult:
-    """``limits``: what to write for each pool the tick owns (already ``min`` with the policy's memory target). ``reasons``: why, per pool."""
+    """``limits``: what to write for each pool the tick owns (already ``min`` with the policy's memory target). ``reasons``: why, per pool.
+    ``memory``: the figures each pool was sized by, for the log."""
 
     limits: Mapping[Pool, int]
     reasons: Mapping[Pool, str]
     deferred: frozenset[Pool]
+    memory: Mapping[Pool, MemoryFigures] = field(default_factory=dict)
 
 
 @dataclass
@@ -293,6 +296,7 @@ class RecordTick:
             for pool, unlanded in unlanded_by_pool.items():
                 owed_after[pool] = owed_after.get(pool, 0) + unlanded
         plan: list[tuple[Pool, PoolSignals, GateLoad]] = []
+        figures: dict[Pool, MemoryFigures] = {}
         for pool in RECORD_POOLS:
             load, before = loads.get(pool), previous.loads.get(pool)
             if load is None or before is None or period is None:
@@ -302,6 +306,8 @@ class RecordTick:
             state = policy.state.get(pool)
             unlanded = unlanded_by_pool[pool]
             memory = self._memory.read(pool, owed_after)  # None: no figure, so the controller defers the pool
+            if memory is not None:
+                figures[pool] = memory
             limit_now = max(1, current[pool])
             signals = PoolSignals(
                 now=now, in_use=load.in_use, keys=key_signals, mem_raw=policy.snapshot.mem_pressure_raw,
@@ -359,7 +365,7 @@ class RecordTick:
         previous.writes_errors = writes.errors_total
         previous.lead_total = lead.total
         self._owned = frozenset(owned)
-        return TickResult(limits, reasons, frozenset(deferred))
+        return TickResult(limits, reasons, frozenset(deferred), figures)
 
     # -- readings -------------------------------------------------------------------------------------------------------
     def _key_signals(self, keys: KeysReading, previous: _Previous, admissions_after: dict[str, tuple[int, int]]) -> tuple[KeySignals, ...]:
