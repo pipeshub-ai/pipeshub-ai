@@ -75,6 +75,16 @@ async def test_every_candidate_is_judged_in_one_call() -> None:
     assert outcome.verdicts["r0"].quote == "the assignee is Ravi Shankar"
 
 
+async def test_known_fields_that_fill_the_budget_leave_out_the_last_candidates_not_every_passage() -> None:
+    text = "Ticket is assigned to Ravi. "
+    big = [Candidate(f"r{i}", {"attributes": {"Area": ["option " * 20] * 40}}, [text * 40]) for i in range(10)]
+    model = _Model(_reply({"id": "c1", "verdict": "supports", "quote": "assigned to Ravi"}))
+    outcome = await judge.judge(_getter(model), CONDITIONS, big)
+    assert outcome.ran and outcome.of("r0") is Verdict.SUPPORTS and outcome.of("r9") is Verdict.UNCLEAR
+    prompt = judge.build_prompt(CONDITIONS, judge._budget(CONDITIONS, big))
+    assert len(prompt) <= judge.INPUT_TOKEN_BUDGET * 4 and "(no passage)" not in prompt and "Candidate c2" in prompt
+
+
 async def test_never_more_than_ten_candidates_and_the_prompt_fits_its_token_budget() -> None:
     model = _Model(_reply())
     big = [Candidate(f"r{i}", {"title": "t"}, ["word " * 2000] * 5) for i in range(15)]

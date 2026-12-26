@@ -191,6 +191,7 @@ import {
   withProjectsLeft,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
+import { checkOwnedSoon } from '../../projects/services/project-access-mark';
 import {
   ProjectFileAccessService,
   type TakenAccess,
@@ -906,6 +907,7 @@ export class UserController {
           new ServiceUnavailableError(USER_REACTIVATE_NOT_FINISHED),
         );
       }
+      await checkOwnedSoon(user.orgId, user._id);
       res.status(200).json({ message: USER_REACTIVATED_MESSAGE });
     } catch (error) {
       next(error);
@@ -3412,6 +3414,7 @@ export class UserController {
         error,
       );
     }
+    await checkOwnedSoon(orgId, userId);
     return failed;
   }
 

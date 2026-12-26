@@ -14,9 +14,13 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
-from app.config.constants.arangodb import CollectionNames
+from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import org_of
-from app.harness.knowledge.directory import GraphPublicationDirectory, split_container
+from app.harness.knowledge.directory import (
+    GraphPublicationDirectory,
+    PublicationStoreError,
+    split_container,
+)
 from app.harness.knowledge.graph import Doc, doc, docs, graph_of, text
 from app.services.featureflag.platform_settings import is_knowledge_publications_enabled
 from app.services.graph_db.interface.graph_db_provider import (
@@ -110,8 +114,11 @@ class KnowledgePublications:
     # ---- principals and containers
 
     async def _user_key(self, user_id: str, org_id: str) -> str | None:
-        """The user's graph key when they are a user of this org."""
-        user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
+        """The user's graph key when they are a user of this org; a failed read raises."""
+        try:
+            user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
+        except Exception as error:
+            raise PublicationStoreError("the user was not read") from error
         if user is None or org_of(user) not in (org_id, None):
             return None
         return text(user, "id", "_key")
@@ -120,6 +127,7 @@ class KnowledgePublications:
         """The user as an audience is matched against; ``None`` when they are not a user of this org."""
         if not user_id:
             return None
+        # A failed read must not pass for a person who does not exist or is in no team: they would lose what is published.
         user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
         if user is None or org_of(user) not in (org_id, None):
             return None
@@ -219,10 +227,15 @@ class KnowledgePublications:
 
     async def admitting(self, principal: Principal) -> tuple[Publication, ...]:
         """The live publications whose audience holds ``principal`` and whose container still exists."""
+        return tuple(publication for publication, _ in await self._admitting_containers(principal))
+
+    async def _admitting_containers(self, principal: Principal) -> list[tuple[Publication, Container]]:
+        """``admitting``, each publication with its container."""
         live = admitting(principal, await self.directory.list_for_org(principal.org_id), self._now())
-        kept: list[Publication] = []
+        kept: list[tuple[Publication, Container]] = []
         for publication in live:
-            if await self.container(principal.org_id, publication.container_id) is None:
+            container = await self.container(principal.org_id, publication.container_id)
+            if container is None:
                 # Its container was deleted (a missed erasure, a connector removal): it grants nothing, and goes.
                 logger.warning(
                     "publications.container_missing orgId=%s publicationId=%s choice=erase",
@@ -230,8 +243,8 @@ class KnowledgePublications:
                 )
                 await self.erase_container(principal.org_id, publication.container_id)
                 continue
-            kept.append(publication)
-        return tuple(kept)
+            kept.append((publication, container))
+        return kept
 
     async def container_records(self, org_id: str, container: Container, cap: int) -> dict[str, str]:
         """``virtualRecordId → recordId`` of the container's live records, at most ``cap``."""
@@ -291,6 +304,33 @@ class KnowledgePublications:
             readable |= set((await self._graph.check_access(key, org_id, node_ids=rids[start:start + _PAGE])).node_ids)
         return {vid: rid for vid, rid in records.items() if rid in readable}
 
+    async def containers_for(
+        self, user_id: str | None, org_id: str, filters: Mapping[str, Any] | None = None
+    ) -> list[Container]:
+        """The containers published to the user that ``filters`` admit; none with publications off."""
+        if not await self.enabled():
+            return []
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return []
+        found: dict[str, Container] = {}
+        for _, container in await self._admitting_containers(principal):
+            if self._in_grant(container, filters):
+                found.setdefault(container.id, container)
+        return list(found.values())
+
+    async def collections_for(self, user_id: str | None, org_id: str) -> list[str]:
+        """The whole collections published to the user, by id. A published part of one never stands for the collection,
+        and a hidden one stays out, as it does from the user's own list."""
+        found: list[str] = []
+        for container in await self.containers_for(user_id, org_id):
+            if container.collection != CollectionNames.APPS.value:
+                continue
+            app = doc(await self._graph.get_document(container.key, CollectionNames.APPS.value, raise_on_error=True))
+            if app is not None and app.get("type") == Connectors.KNOWLEDGE_BASE.value and not app.get("isHidden"):
+                found.append(container.key)
+        return found
+
     @staticmethod
     def _in_grant(container: Container, filters: Mapping[str, Any] | None) -> bool:
         scope = requested_scope_ids(dict(filters or {}))
@@ -336,14 +376,27 @@ class KnowledgePublications:
     ) -> dict[str, ReadGrant]:
         """``read_decisions`` with the publication that decided each (H4: a record served through it carries it).
         The principal, its live publications and each one's container records are read once for all of them, not
-        once per record."""
+        once per record. When the publications cannot be read, the reader's own records are decided and the others
+        are left out, as nobody could say; with none of their own among the ids, the failure is raised."""
         grants: dict[str, ReadGrant] = {rid: ReadGrant("own") for rid in record_ids if rid in own}
         rest = [rid for rid in record_ids if rid not in own]
         if not rest:
             return grants
+        try:
+            return grants | await self._published_grants(user_id, org_id, rest)
+        except Exception as error:
+            if not grants:
+                raise
+            logger.warning(
+                "publications.read_failed orgId=%s errorType=%s choice=own_access_only", org_id, type(error).__name__
+            )
+            return grants
+
+    async def _published_grants(self, user_id: str | None, org_id: str, rest: list[str]) -> dict[str, ReadGrant]:
+        """The decision of each record the reader holds no access of their own to."""
         principal = await self.principal(user_id, org_id)
         if principal is None:
-            return grants | {rid: ReadGrant("denied") for rid in rest}
+            return {rid: ReadGrant("denied") for rid in rest}
         held: list[tuple[Publication, frozenset[str]]] = []
         for publication in await self.admitting(principal):
             container = await self.container(org_id, publication.container_id)
@@ -351,10 +404,12 @@ class KnowledgePublications:
                 records = await self.published_records(org_id, publication, container, MAX_PUBLISHED_RECORDS)
                 held.append((publication, frozenset(records.values())))
         now = self._now()
-        for rid in rest:
-            covering = [publication for publication, records in held if rid in records]
-            grants[rid] = grant_read(own=False, covering=covering, principal=principal, now_ms=now)
-        return grants
+        return {
+            rid: grant_read(
+                own=False, covering=[p for p, records in held if rid in records], principal=principal, now_ms=now
+            )
+            for rid in rest
+        }
 
     async def disclosed(self, user_id: str, org_id: str, record_ids: Sequence[str]) -> set[str]:
         """The records among ``record_ids`` a live publication discloses to the user now, for answers or in full; none
