@@ -887,6 +887,19 @@ export class InMemoryExecutionStore
     this.sessionsOpenToProject.add(scope(orgId, sessionId));
   }
 
+  /** `ChatSessionRepository.readByOthers` over the shares above. */
+  async readByOthers(
+    orgId: string,
+    sessionId: string,
+  ): Promise<boolean | null> {
+    const key = scope(orgId, sessionId);
+    if (!this.sessionOwners.has(key)) return null;
+    return (
+      (this.sessionShares.get(key)?.size ?? 0) > 0 ||
+      this.sessionsOpenToProject.has(key)
+    );
+  }
+
   /** The role lookup the conversation module answers, over the shares above. */
   async roleOf(
     sessionScope: SessionExecutionScope,
@@ -1789,6 +1802,36 @@ export class InMemoryExecutionStore
     sessionId: string,
     actorId: string,
   ): Promise<LabelledTurn[]> {
+    return this.othersLabelled(orgId, sessionId, actorId)
+      .slice(0, MAX_VISIBLE_RUNS)
+      .map((run) => ({
+        id: run.runId,
+        label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
+      }));
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    return this.othersLabelled(orgId, sessionId, actorId)
+      .slice(0, limit)
+      .map((run) => run.runId);
+  }
+
+  /** It keeps no messages: a chat here has only the answers of its own runs. */
+  async holdsOtherAnswers(): Promise<boolean> {
+    return false;
+  }
+
+  /** What `labelledTurns` lists, newest first. */
+  private othersLabelled(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+  ): HarnessRun[] {
     return this.rootRuns(orgId, sessionId)
       .filter(
         (run) =>
@@ -1797,12 +1840,7 @@ export class InMemoryExecutionStore
           !pinsHistory(run) &&
           this.labels.get(scope(orgId, run.runId))?.complete === true,
       )
-      .reverse()
-      .slice(0, MAX_VISIBLE_RUNS)
-      .map((run) => ({
-        id: run.runId,
-        label: copy(this.labels.get(scope(orgId, run.runId)) ?? null),
-      }));
+      .reverse();
   }
 
   async storeFollowups(

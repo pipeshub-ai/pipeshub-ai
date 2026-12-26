@@ -104,4 +104,18 @@ describe('a Compare branch of a chat others wrote in while it was shared', () =>
       undefined,
     ])
   })
+
+  it("keeps an answer's label only where it names what the answer's steps used: the branch may not have the steps", async () => {
+    const label = { complete: true, sources: [] }
+    const used = (toolName: string) => [{ type: 'tool_call', toolCallId: 'c', toolName, status: 'completed' }]
+    const answer = (seq: number, toolName: string) =>
+      row(seq, { messageType: 'bot_response', content: toolName, requestedBy: DANA, label, parts: used(toolName) })
+    const { appended, repo } = fakeRepo([answer(1, 'knowledgegraph__search'), answer(2, 'jira__search_issues')])
+    const source = { _id: SOURCE, orgId: ORG, userId: DANA, initiator: DANA, title: 't', modelInfo: {} }
+    await createCompareBranch(source as never, { _id: 'q', seq: 3 }, DANA, ORG, null, repo as never)
+    expect(appended.map((r) => [r.content, r.label])).to.deep.equal([
+      ['knowledgegraph__search', label],
+      ['jira__search_issues', undefined],
+    ])
+  })
 })

@@ -270,9 +270,12 @@ async def test_wp83_fu3_11_cross_tenant_one_org_s_list_never_clears_or_holds_ano
 
 def test_wp83_fu3_13_every_chat_run_marks_what_its_sub_agents_and_code_read_there() -> None:
     from app.harness.assembly import assembler
+    from app.harness.engines import durable
 
     wired = "mark_org_only_reads(sandbox.hooks.registry, review, env.context.tool_state)"
     assert wired in inspect.getsource(assembler) and "review=page_review(policy, log)" in inspect.getsource(assembler)
+    # An engine's shell reaches its allowed websites with no call of the run's.
+    assert "sites=SitesOnRecord(live.sites," in inspect.getsource(durable)
     assert PublicReachability.of(["intranet.acme.com"]).declares and PublicReachability.of(["203.0.113.0/24"]).declares
     assert UNREADABLE.declares and not PublicReachability.of([]).declares
 

@@ -31,6 +31,12 @@ export const MAX_LABEL_MEMORIES = 500;
 /** Foreign runs one admission checks at most, newest first; older ones stay stubs. */
 export const MAX_VISIBLE_RUNS = 100;
 
+/**
+ * The most turns of others admission judges by their stored answers: one from before the newest `MAX_VISIBLE_RUNS` says
+ * what those were made with too. A chat with this many passes none.
+ */
+export const MAX_JUDGED_RUNS = 500;
+
 /** Child runs below this depth are not read: their part of a label is unknown. */
 export const MAX_LABEL_CHILD_DEPTH = 3;
 
@@ -269,16 +275,35 @@ export function readOutsideContent(
 const holds = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+const PROVENANCE_EVENT = 'x.pipeshub.provenance.recorded';
+
+/**
+ * Whether the event records a connector's call that went out and failed: it counts as something the run read that no
+ * list names. An older worker records it and a refused one alike as `connector`, naming readers: an answered call has
+ * none.
+ */
+export const isFailedConnectorCall = ({
+  type,
+  data,
+}: Pick<JournalEvent, 'type' | 'data'>): boolean =>
+  type === PROVENANCE_EVENT &&
+  (data?.['rule'] === 'connector_failed' ||
+    (data?.['rule'] === 'connector' &&
+      (data['provenance'] as { readers?: unknown } | undefined)?.readers !==
+        'unknown'));
+
 /**
  * Whether what these events gave a model may rest on reads no label names: a skill or a memory whose label does not
- * say `unnamedReads: false`, or turns taken over from another chat mode, which never say it. A child run's own reads
+ * say `unnamedReads: false`, turns taken over from another chat mode, which never say it, or a connector's call that
+ * failed. A child run's own reads
  * are in its own journal, which the caller reads too.
  */
 export function mayLackReads(
   events: ReadonlyArray<Pick<JournalEvent, 'type' | 'data'>>,
 ): boolean {
   return events.some(({ type, data }) => {
-    if (type === 'session.imported') return true;
+    if (type === 'session.imported' || isFailedConnectorCall({ type, data }))
+      return true;
     const given =
       type === CITATIONS_EVENT
         ? data?.['skillLabels']

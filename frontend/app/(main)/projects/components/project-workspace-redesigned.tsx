@@ -145,13 +145,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. `rest`: answers
-   *  to a save, which hold the whole project. */
+  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. */
   const changesRef = useRef({ tools: 0, scope: 0, rest: 0 });
   /** Whether a save of the list is under way: what a reload answers may be from before it. */
   const savingRef = useRef({ tools: false, scope: false });
   /** Reloads asked for so far, and the newest one shown. */
   const reloadsRef = useRef({ asked: 0, shown: 0 });
+  /** A reload left a list out because it was being edited here: if that edit fails, the list is asked for again. */
+  const listLeftOutRef = useRef(false);
 
   /** Shows `detail` as saved. What is in `changed` stays as it is here (`rest`: all but the lists): it is newer than `detail`. */
   const showDetail = useCallback(
@@ -183,17 +184,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const reloadIfChanged = useCallback(
     async (error: unknown) => {
       // 503: the access check, or a server that stopped answering, may have changed what a source or tool here is sent as.
-      if (!isProcessedError(error) || ![409, 503].includes(error.statusCode ?? 0)) return;
+      const outOfDate = isProcessedError(error) && [409, 503].includes(error.statusCode ?? 0);
+      if (!outOfDate && !listLeftOutRef.current) return;
       const before = { ...changesRef.current };
       const reload = ++reloadsRef.current.asked;
       const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
       if (!detail || reload < reloadsRef.current.shown) return;
       reloadsRef.current.shown = reload;
-      showDetail(detail, {
-        tools: savingRef.current.tools || changesRef.current.tools !== before.tools,
-        scope: savingRef.current.scope || changesRef.current.scope !== before.scope,
-        rest: changesRef.current.rest !== before.rest,
-      });
+      const tools = savingRef.current.tools || changesRef.current.tools !== before.tools;
+      const scope = savingRef.current.scope || changesRef.current.scope !== before.scope;
+      listLeftOutRef.current = tools || scope;
+      showDetail(detail, { tools, scope, rest: changesRef.current.rest !== before.rest });
     },
     [projectId, showDetail],
   );
@@ -256,8 +257,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   /** A PATCH response, minus tool or knowledge scope lists that newer local changes have already moved past. */
   const applyServerProject = useCallback(
     (updated: ProjectDetail) => {
-      const pendingScope = scopeRef.current;
       changesRef.current.rest += 1;
+      const pendingScope = scopeRef.current;
       setProject({
         ...updated,
         tools: toolsRef.current,
@@ -899,7 +900,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                 isSavingInstructions={isSavingInstructions}
                 onInstructionsDraftChange={setInstructionsDraft}
                 onStartEditInstructions={() => {
-                  // They may have changed since the page opened.
+                  // Not the text of when the page was opened: a reload may have brought another person's.
                   setInstructionsDraft(project.instructions ?? '');
                   setIsEditingInstructions(true);
                 }}

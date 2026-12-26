@@ -6603,12 +6603,30 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
      {
       "apiToolsetTools": [],
-      "isServiceAccount": true,
       "shareWithOrg": true
      },
      "k-alice",
@@ -6622,6 +6640,17 @@
      "private",
      "k-alice",
      "org-1"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "isServiceAccount": true
+     }
     ],
     {}
    ],
@@ -6758,6 +6787,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -8195,6 +8225,25 @@
     {}
    ],
    [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8315,20 +8364,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8398,20 +8433,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-2"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8470,20 +8491,6 @@
     {}
    ],
    [
-    "commit_transaction",
-    [
-     "txn-3"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
-    ],
-    {}
-   ],
-   [
     "get_edges_from_node",
     [
      "agentInstances/private",
@@ -8530,20 +8537,6 @@
       }
      ],
      "agentHasSkill"
-    ],
-    {}
-   ],
-   [
-    "commit_transaction",
-    [
-     "txn-4"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -8621,7 +8614,7 @@
    [
     "commit_transaction",
     [
-     "txn-5"
+     "txn-1"
     ],
     {}
    ],
@@ -8687,7 +8680,7 @@
     {}
    ]
   ],
-  "committed": 5,
+  "committed": 1,
   "edges": {
    "agentHasKnowledge": [
     {
@@ -8786,6 +8779,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -9264,6 +9258,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9281,13 +9301,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -9442,6 +9455,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -9614,6 +9628,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9635,13 +9675,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -9674,24 +9707,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentKnowledge/<uuid-1>",
-     "agentHasKnowledge"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentKnowledge"
     ],
     {}
    ]
@@ -9767,8 +9782,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -9930,6 +9944,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -9951,13 +9991,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -10023,14 +10056,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasKnowledge"
     ],
     {}
    ]
@@ -10106,8 +10131,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -10281,6 +10305,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -10308,13 +10358,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -10528,6 +10571,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -10694,6 +10738,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -10711,13 +10781,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -10880,6 +10943,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -11019,6 +11083,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11046,13 +11136,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -11133,42 +11216,6 @@
      "txn-1"
     ],
     {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentMcpServers/<uuid-1>",
-     "agentHasMcpServer"
-    ],
-    {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentMcpServers/<uuid-1>",
-     "mcpServerHasTool"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-2>"
-     ],
-     "agentTools"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentMcpServers"
-    ],
-    {}
    ]
   ],
   "committed": 0,
@@ -11191,7 +11238,6 @@
      "_to": "agentToolsets/ts-old"
     }
    ],
-   "mcpServerHasTool": [],
    "permission": [
     {
      "_from": "users/k-alice",
@@ -11243,8 +11289,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -11372,6 +11417,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11389,13 +11460,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -11437,14 +11501,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasMcpServer"
     ],
     {}
    ]
@@ -11520,8 +11576,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -11859,6 +11914,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -11886,13 +11967,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -12140,6 +12214,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -16281,6 +16356,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -16298,13 +16399,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -16480,6 +16574,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {
@@ -16613,6 +16708,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -16639,13 +16760,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -16724,42 +16838,6 @@
      "txn-1"
     ],
     {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentToolsets/<uuid-1>",
-     "agentHasToolset"
-    ],
-    {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentToolsets/<uuid-1>",
-     "toolsetHasTool"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-2>"
-     ],
-     "agentTools"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentToolsets"
-    ],
-    {}
    ]
   ],
   "committed": 0,
@@ -16833,8 +16911,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -16962,6 +17039,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -16979,13 +17082,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -17035,14 +17131,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasToolset"
     ],
     {}
    ]
@@ -17118,8 +17206,7 @@
      "systemPrompt": "old prompt",
      "tags": [
       "a"
-     ],
-     "updatedBy": "k-alice"
+     ]
     },
     "sa": {
      "_key": "sa",
@@ -17258,6 +17345,32 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
+    "update_node",
+    [
+     "private",
+     "agentInstances",
+     {
+      "updatedAtTimestamp": "<ts>"
+     }
+    ],
+    {}
+   ],
+   [
+    "get_agent",
+    [
+     "private",
+     "org-1"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -17297,13 +17410,6 @@
      "private",
      "k-alice",
      "org-1"
-    ],
-    {}
-   ],
-   [
-    "begin_transaction",
-    [
-     "<collections>"
     ],
     {}
    ],
@@ -17629,6 +17735,7 @@
      "tags": [
       "a"
      ],
+     "updatedAtTimestamp": "<ts>",
      "updatedBy": "k-alice"
     },
     "sa": {

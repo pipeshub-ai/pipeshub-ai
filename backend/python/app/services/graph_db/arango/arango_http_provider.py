@@ -349,6 +349,7 @@ from app.services.graph_db.common.utils import (
     EntityCandidateRows,
     PermittedEntityRows,
     agent_refs_by_id,
+    agents_using_by_id,
     ancestor_chain_rows,
     build_connector_stats_response,
     check_records_matching_ids,
@@ -28178,13 +28179,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "scan_cap": cap,
+                # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+                # caller that grows the cap scan the same candidates again.
+                "scan_cap": cap + 1,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+        return RecordCandidates(keys[:cap], capped=bool(found.get("capped")) or len(keys) > cap, walk=walk,
                                 walk_capped=walk_capped)
 
     async def get_recent_record_keys(
@@ -34409,20 +34412,23 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         )
         return agent_refs_by_id(rows)
 
-    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[str]:
+    async def check_connector_in_use(self, connector_id: str, transaction: str | None = None) -> list[dict[str, Any]]:
         """
         Check if a connector is currently in use by any active agents.
 
         Finds agentKnowledge nodes referencing the given connectorId and returns
-        the names of non-deleted agents linked to them via agentHasKnowledge edges.
+        the names of non-deleted agents of the bound organization linked to them via agentHasKnowledge edges.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id: Connector ID to check.
             transaction: Optional transaction ID.
 
         Returns:
-            List of agent names using the connector. Empty list if not in use.
+            One entry per agent: ``id``, ``name``, and what says whom it searches as
+            (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
+        org_id = current_org_id()
         try:
             knowledge_query = f"""
             FOR k IN {CollectionNames.AGENT_KNOWLEDGE.value}
@@ -34442,13 +34448,18 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 LET agent = DOCUMENT(edge._from)
                 FILTER agent != null
                     AND agent.isDeleted != true
-                RETURN DISTINCT {{agentId: agent._id, agentName: agent.name}}
+                LET kh_cdoc = NOT_NULL(agent.createdBy, "") != "" ? DOCUMENT(CONCAT('{CollectionNames.USERS.value}/', agent.createdBy)) : null
+                FILTER {aql_user_in_org("kh_cdoc", "@org_id")}
+                RETURN DISTINCT {{
+                    agentId: agent._key, agentName: agent.name, createdBy: agent.createdBy,
+                    isServiceAccount: agent.isServiceAccount, serviceAccountUserId: agent.serviceAccountUserId
+                }}
             """
             agents = await self.http_client.execute_aql(agent_query, bind_vars={
-                "knowledge_ids": knowledge_ids,
+                "knowledge_ids": knowledge_ids, "org_id": org_id,
             }, txn_id=transaction)
 
-            return dedupe_agents_by_id(agents)
+            return agents_using_by_id(agents)
 
         except Exception:
             raise
