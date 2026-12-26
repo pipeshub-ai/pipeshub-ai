@@ -9165,20 +9165,52 @@ class DataSourceEntitiesProcessor:
         if await self.skips_permission_writes(connector_id):
             return
         async with self.data_store_provider.transaction() as tx_store:
-            edges = await tx_store.get_edges_from_node(
-                f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
-                raise_on_error=True,
-            )
-            for edge in edges:
-                parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
-                if not parent_id:
-                    continue
-                if parent_collection == CollectionNames.RECORD_GROUPS.value:
-                    await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
-                else:
-                    await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
-        if edges:
+            inherited = await self._drop_inherit_edges(tx_store, record_id)
+        if inherited:
             await self._access_changed([connector_id])
+
+    async def forget_record_place(self, record: Record) -> bool:
+        """Take a stored record out of the folder ``record`` names, or off its group's root, and stop it inheriting,
+        until a sync places it again. It stays in its group and keeps its own grants. Nothing is written when the
+        record is gone or was placed elsewhere since ``record`` was read. Returns whether it was written."""
+        if await self.skips_permission_writes(record.connector_id):
+            return False
+        async with self.data_store_provider.transaction() as tx_store:
+            stored = await tx_store.get_record_by_external_id(
+                record.connector_id, record.external_record_id, raise_on_error=True
+            )
+            if (
+                stored is None or stored.id != record.id
+                or stored.parent_external_record_id != record.parent_external_record_id
+                or stored.record_group_id != record.record_group_id
+            ):
+                return False
+            await self._drop_inherit_edges(tx_store, stored.id)
+            if stored.parent_external_record_id:
+                await tx_store.delete_parent_child_edge_to_record(stored.id)
+                await tx_store.batch_update_nodes(
+                    [{"id": stored.id, "externalParentId": None}], CollectionNames.RECORDS.value
+                )
+                unplaced = stored.model_copy(update={"parent_external_record_id": None, "inherit_permissions": False})
+                await self._link_record_to_group(unplaced, stored.record_group_id, tx_store, stored)
+        await self._access_changed([record.connector_id])
+        return True
+
+    async def _drop_inherit_edges(self, tx_store: TransactionStore, record_id: str) -> bool:
+        """Remove the record's edges to what it inherits from; whether it had any. A failed read raises."""
+        edges = await tx_store.get_edges_from_node(
+            f"{CollectionNames.RECORDS.value}/{record_id}", CollectionNames.INHERIT_PERMISSIONS.value,
+            raise_on_error=True,
+        )
+        for edge in edges:
+            parent_collection, _, parent_id = str(edge.get("_to") or "").partition("/")
+            if not parent_id:
+                continue
+            if parent_collection == CollectionNames.RECORD_GROUPS.value:
+                await tx_store.delete_inherit_permissions_relation_record_group(record_id, parent_id)
+            else:
+                await tx_store.delete_inherit_permissions_relation_record(record_id, parent_id)
+        return bool(edges)
 
     async def drop_indexed_copies(self, records: list[Record], connector_id: str) -> None:
         """Take records out of search until they are indexed again, then queue that: their stored copy holds

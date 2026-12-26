@@ -719,6 +719,13 @@ class FakeEntitiesProcessor:
         if record is not None:
             self.stopped_inheriting.add(record.external_record_id)
 
+    async def forget_record_place(self, record: Record) -> bool:
+        stored = self.records.get(record.external_record_id)
+        if stored is None or stored.parent_external_record_id != record.parent_external_record_id:
+            return False
+        stored.parent_external_record_id, stored.inherit_permissions = None, False
+        return True
+
     async def delete_group_permission_from_record(self, record_id: str, group_external_id: str, connector_id: str) -> None:
         record = self.by_id(record_id)
         if record is not None:

@@ -2478,6 +2478,97 @@ class TestForeignSharedDrive:
         source.files_list.assert_not_awaited()
         assert self._stopped(connector) == [] and self.ROOT_MARKER not in state
 
+    @staticmethod
+    def _google_says(status: int, reason: str = "x") -> object:
+        from googleapiclient.errors import HttpError
+
+        content = json.dumps({"error": {"code": status, "errors": [{"reason": reason}]}}).encode()
+        return HttpError(MagicMock(status=status, reason="x"), content)
+
+    def _reported_removed(self, connector, *, parent: str | None, file: object, place: object, drive: str = "own-drive") -> tuple:
+        """A stored item one member's feed reports removed, and what Google answers that member."""
+        self._store(connector)
+        stored = MagicMock(id="rec-1", external_record_id="file-1", external_record_group_id=drive, connector_id="conn-1",
+                           parent_external_record_id=parent)
+        dep = connector.data_entities_processor
+        dep.get_record_by_external_id = AsyncMock(return_value=stored)
+        inherits = {"rec-1"}
+        dep.inheritance_when_unreadable = AsyncMock(side_effect=lambda _c, record_id: record_id in inherits)
+        dep.forget_record_place = AsyncMock(side_effect=lambda record: inherits.discard(record.id) or True)
+        dep.delete_permission_from_record = AsyncMock()
+
+        async def answer(what: object) -> dict:
+            if isinstance(what, Exception):
+                raise what
+            return what
+
+        source = MagicMock(
+            files_get=AsyncMock(side_effect=lambda fileId, **_: answer(file if fileId == "file-1" else place)),  # noqa: N803
+            drives_get=AsyncMock(side_effect=lambda **_: answer(place)),
+        )
+        return stored, source
+
+    @pytest.mark.parametrize("parent", ["folder-F", None], ids=["in-a-folder", "at-the-root"])
+    @pytest.mark.parametrize("drive", ["own-drive", "0APG"], ids=["own", "foreign"])
+    async def test_an_item_reported_removed_by_one_who_still_opens_its_stored_place_leaves_that_place(
+        self, connector, parent, drive
+    ) -> None:
+        place = {"id": parent, "driveId": drive} if parent else {"id": drive}
+        stored, source = self._reported_removed(connector, parent=parent, file=self._google_says(404), place=place, drive=drive)
+        user = self._user("bob@example.com")
+        connector._foreign_drives_reached = {("0APG", "bob@example.com")}
+
+        for _ in range(2):  # a second report asks Google nothing
+            await connector._drop_reporters_grant(stored, user, {user.email: source}, drive)
+
+        connector.data_entities_processor.forget_record_place.assert_awaited_once_with(stored)
+        assert source.files_get.await_count + source.drives_get.await_count == 2
+        # Only the reporter's own grant goes.
+        assert {c.kwargs["user_email"] for c in
+                connector.data_entities_processor.delete_permission_from_record.await_args_list} == {"bob@example.com"}
+
+    @pytest.mark.parametrize("parent", ["folder-F", None], ids=["lost-the-folder", "left-the-drive"])
+    @pytest.mark.parametrize("answer", [(404, "notFound"), (403, "insufficientFilePermissions")], ids=["404", "403"])
+    async def test_an_item_whose_reporter_lost_its_folder_or_drive_too_keeps_its_place(self, connector, parent, answer) -> None:
+        stored, source = self._reported_removed(
+            connector, parent=parent, file=self._google_says(404), place=self._google_says(*answer)
+        )
+        user = self._user("bob@example.com")
+
+        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+
+        connector.data_entities_processor.forget_record_place.assert_not_awaited()
+
+    @pytest.mark.parametrize("which", ["file", "place"])
+    @pytest.mark.parametrize("failure", [(403, "userRateLimitExceeded"), (429, "rateLimitExceeded"), (500, "backendError"), None],
+                             ids=["rate-limit-403", "429", "500", "timeout"])
+    async def test_an_answer_that_is_not_definite_keeps_the_place_and_the_change_is_read_again(
+        self, connector, which, failure
+    ) -> None:
+        error = self._google_says(*failure) if failure else TimeoutError("no answer")
+        answers = {"file": self._google_says(404), "place": {"id": "folder-F", "driveId": "own-drive"}, which: error}
+        stored, source = self._reported_removed(connector, parent="folder-F", **answers)
+        user = self._user("bob@example.com")
+
+        with pytest.raises(type(error)):
+            await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+
+        connector.data_entities_processor.forget_record_place.assert_not_awaited()
+
+    @pytest.mark.parametrize("gone", [True, False], ids=["already-deleted", "still-opens-it"])
+    async def test_a_deleted_item_or_one_the_reporter_still_opens_is_not_moved(self, connector, gone) -> None:
+        stored, source = self._reported_removed(
+            connector, parent="folder-F", file={"id": "file-1"}, place={"id": "folder-F", "driveId": "own-drive"}
+        )
+        if gone:
+            connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        user = self._user("bob@example.com")
+
+        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
+
+        connector.data_entities_processor.forget_record_place.assert_not_awaited()
+        assert source.files_get.await_count == (0 if gone else 1)
+
     async def test_a_new_item_of_an_own_drive_with_a_hidden_folder_keeps_the_viewers_own_grant(self, connector) -> None:
         metadata = self._own_drive_viewer(connector, None, inherits=False)
 

@@ -1203,6 +1203,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         await self.data_entities_processor.delete_permission_from_record(
             record_id=record.id, user_email=user.email, connector_id=record.connector_id
         )
+        await self._forget_place_the_reporter_contradicts(record, user, sources, drive_id)
         if drive_id:
             return
         items, pending, seen = [record], [record.external_record_id], set()
@@ -1227,6 +1228,57 @@ class GoogleDriveWorkspacePermissionsMixin:
                     f"{item.record_name} ({_failure_summary(e)}); it is checked again on later runs"
                 )
                 await self._park_holder_recheck(item.external_record_id, None)
+
+    async def _forget_place_the_reporter_contradicts(
+        self,
+        record: Record,
+        user: AppUser,
+        sources: dict[str, GoogleDriveDataSource],
+        drive_id: str | None,
+    ) -> None:
+        """A shared drive item inherits from where it is stored. When the user who reported it removed gets "not found"
+        for it but still opens the folder it is stored in (or, for one at the root, the drive), it is not there any
+        more: it leaves that place and inherits nothing until a reader who is shown its folder places it. One who lost
+        the folder or the drive as well says nothing about the item. Any answer but those raises, so the change is
+        read again."""
+        drive_id = drive_id or record.external_record_group_id
+        if not drive_id or not (
+            drive_id in self._listed_shared_drive_ids
+            or any(reached == drive_id for reached, _ in self._foreign_drives_reached)
+        ):
+            return
+        stored = await self.data_entities_processor.get_record_by_external_id(
+            connector_id=self.connector_id, external_record_id=record.external_record_id
+        )
+        if stored is None or stored.external_record_group_id != drive_id:
+            return
+        # Also what a second report of a proven item finds, so it asks Google nothing.
+        if not await self.data_entities_processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, stored.id):
+            return
+        source = sources.get(user.email)
+        if source is None:
+            source = sources[user.email] = await self._build_user_drive_data_source(user)
+        try:
+            await source.files_get(fileId=stored.external_record_id, supportsAllDrives=True, fields="id")
+            return
+        except HttpError as e:
+            if is_permission_denied_403(e):
+                return
+            if e.resp.status != HttpStatusCode.NOT_FOUND.value:
+                raise
+        folder_id = stored.parent_external_record_id
+        try:
+            if folder_id:
+                place = await source.files_get(fileId=folder_id, supportsAllDrives=True, fields="id,driveId")
+                there = place.get("id") == folder_id and place.get("driveId") == drive_id
+            else:
+                there = (await source.drives_get(driveId=drive_id, fields="id")).get("id") == drive_id
+        except HttpError as e:
+            if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                return
+            raise
+        if there:
+            await self.data_entities_processor.forget_record_place(stored)
 
     async def _park_holder_recheck(self, file_id: str, reader_email: str | None) -> None:
         """List an item whose holders' check failed (see `_process_drive_item` and `_drop_reporters_grant`), with the
@@ -1579,7 +1631,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         Nothing is decided from a listing that failed or came back short. A drive is marked done only when every such
         item was read; one stopped partway goes on after the last item read, and one with an item whose read failed is
         compared again from the start next run. A drive without a synced Manager is not compared and stays unmarked."""
-        if not self._shared_drives_listed or await self._copies_no_source_access():
+        if await self._copies_no_source_access() or not self._shared_drives_listed:
             return
         stored = await self.drive_delta_sync_point.read_sync_point(ROOT_ITEMS_CHECK_SYNC_POINT_KEY) or {}
         done, after = set(json.loads(stored.get("drives") or "[]")), json.loads(stored.get("after") or "{}")

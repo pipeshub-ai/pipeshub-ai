@@ -1375,6 +1375,28 @@ async def test_an_owner_lookup_that_fails_holds_the_change_for_next_sync(ws: Wor
     assert "a1" not in ws.records.records
 
 
+@pytest.mark.parametrize("first", [ALICE, BOB])
+@pytest.mark.parametrize("parent", ["sd-1", "dir"], ids=["at-the-root", "in-a-folder"])
+async def test_a_shared_drive_file_deleted_for_good_is_deleted_whoever_reports_it_first(
+    ws: Workspace, first: str, parent: str
+) -> None:
+    """Every member gets "not found" for it and still opens its folder, as for a file moved out of their reach."""
+    ws.records.active_users.sort(key=lambda u: u.email != first)
+    ws.world.add_drive("sd-1", "Engineering", {ALICE: "reader", BOB: "organizer"})
+    ws.world.folder("dir", "dir", parent="sd-1")
+    ws.world.add_item("sd-f1", "spec.txt", parent=parent)
+    ws.world.add_item("sd-f2", "kept.txt", parent=parent)
+    await ws.sync()
+    assert "sd-f1" in ws.records.records
+
+    ws.world.delete("sd-f1")
+    await ws.sync()
+
+    assert "sd-f1" not in ws.records.records
+    kept = ws.records.records["sd-f2"]
+    assert kept.inherit_permissions and kept.parent_external_record_id == (None if parent == "sd-1" else parent)
+
+
 async def test_an_organizer_leaving_a_shared_drive_does_not_delete_its_files(ws: Workspace) -> None:
     ws.world.add_drive("sd-1", "Engineering", {ALICE: "organizer", BOB: "organizer"})
     ws.world.add_item("sd-f1", "spec.txt", parent="sd-1", perms=[{"type": "user", "role": "organizer", "emailAddress": ALICE}])

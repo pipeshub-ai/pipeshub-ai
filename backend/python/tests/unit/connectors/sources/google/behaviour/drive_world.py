@@ -759,9 +759,14 @@ class DriveWorld:
         return paginate(drives, req.query, default_size=self.page_size, key="drives")
 
     def _drives_get(self, req: ApiRequest) -> object:
-        if req.query.get("useDomainAdminAccess") != "true" or self._caller(req) != self.admin_email:
-            return google_error(403, "forbidden")
         drive = self.drives.get(req.path.split("/drives/")[1])
+        if req.query.get("useDomainAdminAccess") != "true":
+            # Without the admin flag a drive answers its own members only.
+            if drive is None or not self.drive_role(drive["id"], self._caller(req)):
+                return google_error(404, "notFound")
+            return {"id": drive["id"], "name": drive["name"]}
+        if self._caller(req) != self.admin_email:
+            return google_error(403, "forbidden")
         # Another organization's drive is not this admin's to see, unless the admin is a member of it: the flag
         # opens the domain's drives without refusing a member.
         if drive is None or (drive.get("foreign") and not self.drive_role(drive["id"], self.admin_email)):

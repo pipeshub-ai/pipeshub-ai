@@ -35,6 +35,14 @@ def notify(events) -> Iterator[AsyncMock]:
         yield mock
 
 
+def _placed_record(parent: str | None) -> FileRecord:
+    return FileRecord(
+        id="rec-1", external_record_id="ext-1", record_name="a.txt", record_type=RecordType.FILE, version=0,
+        origin=OriginTypes.CONNECTOR, connector_name=Connectors.GOOGLE_DRIVE_WORKSPACE, connector_id=CONNECTOR,
+        external_record_group_id="drive-1", record_group_id="rg-1", parent_external_record_id=parent, is_file=True,
+    )
+
+
 def _processor(tx_store, events) -> DataSourceEntitiesProcessor:
     async def commit(*_exc_info) -> bool:
         events.append("commit")
@@ -385,6 +393,41 @@ class TestRemovalsDropTheConnector:
 
         tx.delete_inherit_permissions_relation_record_group.assert_awaited_once_with("rec-1", "rg-1")
         tx.delete_inherit_permissions_relation_record.assert_not_called()
+
+    @pytest.mark.parametrize("parent", ["folder-1", None], ids=["in-a-folder", "at-the-root"])
+    async def test_a_record_taken_out_of_its_place_keeps_its_group_and_its_own_grants(self, notify, events, parent) -> None:
+        tx = AsyncMock()
+        record = _placed_record(parent)
+        tx.get_record_by_external_id = AsyncMock(return_value=record)
+        above = "records/parent-1" if parent else "recordGroups/rg-1"
+        tx.get_edges_from_node = AsyncMock(return_value=[{"_from": "records/rec-1", "_to": above}])
+        proc = _processor(tx, events)
+        proc._link_record_to_group = AsyncMock()
+
+        assert await proc.forget_record_place(record) is True
+
+        if parent:
+            tx.delete_inherit_permissions_relation_record.assert_awaited_once_with("rec-1", "parent-1")
+            tx.delete_parent_child_edge_to_record.assert_awaited_once_with("rec-1")
+            tx.batch_update_nodes.assert_awaited_once_with([{"id": "rec-1", "externalParentId": None}], "records")
+            linked = proc._link_record_to_group.await_args.args[0]
+            assert (linked.parent_external_record_id, linked.inherit_permissions) == (None, False)
+        else:
+            tx.delete_inherit_permissions_relation_record_group.assert_awaited_once_with("rec-1", "rg-1")
+            tx.batch_update_nodes.assert_not_awaited()
+        tx.batch_delete_edges.assert_not_awaited()
+        _dropped_after_commit(events)
+
+    @pytest.mark.parametrize("stored", ["deleted", "placed-elsewhere"])
+    async def test_a_record_deleted_or_placed_again_since_it_was_read_is_left_alone(self, notify, events, stored) -> None:
+        tx = AsyncMock()
+        tx.get_record_by_external_id = AsyncMock(return_value=None if stored == "deleted" else _placed_record("folder-2"))
+        proc = _processor(tx, events)
+
+        assert await proc.forget_record_place(_placed_record("folder-1")) is False
+
+        assert [c[0] for c in tx.mock_calls] == ["get_record_by_external_id"]
+        notify.assert_not_called()
 
     async def test_record_that_inherits_nothing_has_nothing_to_stop(self, notify, events) -> None:
         tx = AsyncMock()
