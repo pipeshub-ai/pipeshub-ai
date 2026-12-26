@@ -108,7 +108,7 @@ async def test_a_failed_run_keeps_its_objects_until_two_newer_revisions_complete
 
 
 async def test_revisions_written_within_one_storage_second_are_ordered_by_their_manifests(store: NodePaidResultStore) -> None:
-    """QA-S7a-1: Azure and S3 list write times in whole seconds, so five quick revisions tie on them."""
+    """Azure and S3 list write times in whole seconds, so five quick revisions tie on them."""
     org = new_org()
     base = int(time.time() * 1000)
     for i in range(1, 6):
@@ -124,7 +124,7 @@ async def test_revisions_written_within_one_storage_second_are_ordered_by_their_
 
 
 async def test_a_record_delete_while_a_parse_is_paying_leaves_nothing(store: NodePaidResultStore) -> None:
-    """QA-S7a-2 on real storage: the late result and the late manifest of a deleted record never land."""
+    """On real storage, the late result and the late manifest of a deleted record never land."""
     from app.services.paid_cache.cache import PaidResultCache
     from app.services.paid_cache.keys import CacheKey
 
