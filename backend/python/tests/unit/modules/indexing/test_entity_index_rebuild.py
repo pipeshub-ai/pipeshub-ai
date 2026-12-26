@@ -1039,6 +1039,87 @@ class TestLoop:
         assert busy < idle
         assert store.version_reads > 0
 
+    @staticmethod
+    async def _sleeps_of(graph: FakeGraph, store: FakeStore, count: int) -> list[float]:
+        """The loop's first ``count`` waits after its startup grace, over real ticks."""
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > count:
+                raise asyncio.CancelledError
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), \
+             patch.object(mod, "MODEL_CHECK_SECONDS", float("inf")), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+        return sleeps[1:]
+
+    async def test_a_pass_with_failures_waits_longer_before_each_retry(self) -> None:
+        """At the busy interval, one short outage of the embedding provider used up every attempt within seconds."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+
+        # Each attempt is two ticks: the record groups (none), then the records.
+        waits = await self._sleeps_of(graph, store, 6)
+
+        busy, idle = mod.BUSY_INTERVAL_SECONDS, mod.IDLE_INTERVAL_SECONDS
+        assert waits == [busy, idle * 2, busy, idle * 4, busy, busy]
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+
+    async def test_a_model_changed_during_the_pause_after_a_tick_ends_the_retry_wait(self) -> None:
+        """The sleep took the version it found as its start, so a change just before it cost the whole retry wait."""
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        store.fail_ids = {"r1"}
+        version = "a"
+        store.embedding_config_version = AsyncMock(side_effect=lambda: version)  # type: ignore[method-assign]
+        sleeps: list[float] = []
+
+        async def _sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 3:
+                raise asyncio.CancelledError
+
+        async def _pause(_self: object) -> None:
+            nonlocal version
+            if len(sleeps) == 2:  # after the tick that ended the pass with failures
+                version = "b"
+
+        container = MagicMock()
+        container.logger = MagicMock(return_value=logging.getLogger("entity-index-test"))
+        container.entity_vector_store = AsyncMock(return_value=store)
+        container.config_service = MagicMock(return_value=None)
+        with patch.object(mod.asyncio, "sleep", _sleep), patch.object(mod.LoopShare, "pause", _pause), \
+             patch.object(mod, "VectorMembershipBackfillLeaderLock", lambda *_args, **_kwargs: FakeLock()), \
+             patch.object(mod.MessagingUtils, "_get_redis_config", AsyncMock(return_value=MagicMock())):
+            with pytest.raises(asyncio.CancelledError):
+                await mod.run_entity_index_rebuild_loop(container, graph)
+
+        # One check of the model, then the next tick: not the rest of the retry wait.
+        assert sleeps[1:] == [mod.BUSY_INTERVAL_SECONDS, mod.MODEL_CHECK_SECONDS, mod.BUSY_INTERVAL_SECONDS]
+
+    async def test_a_clean_pass_keeps_the_busy_interval(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app()
+        graph.sources[(RECORDS, "app-1")] = [_rec("r1")]
+        assert await self._sleeps_of(graph, store, 2) == [mod.BUSY_INTERVAL_SECONDS] * 2
+
+    def test_the_longest_retry_wait_stays_inside_the_leader_lease(self) -> None:
+        """Past the lease another replica would take over and retry at once."""
+        from app.modules.indexing.vector_membership_backfill import _LEADER_TTL_SECONDS
+
+        assert mod.IDLE_INTERVAL_SECONDS * mod._BACKOFF_FACTOR ** (MAX_ATTEMPTS - 1) < _LEADER_TTL_SECONDS
+
     async def test_failed_ticks_leave_one_change_listener_and_none_once_the_loop_ends(self) -> None:
         """Failed ticks keep the one rebuilder, so listeners (and the rebuilders they would keep alive) do not pile up
         while the store keeps failing, and it stops following the change feed once the loop ends."""

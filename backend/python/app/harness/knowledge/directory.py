@@ -130,9 +130,11 @@ class GraphPublicationDirectory:
         return publication if publication is not None and publication.org_id == org_id else None
 
     async def _list(self, filters: Doc) -> list[Publication]:
-        found = (
-            from_document(d) for d in docs(await self._graph.get_nodes_by_filters(PUBLICATIONS, filters, raise_on_error=True))
-        )
+        try:
+            rows = await self._graph.get_nodes_by_filters(PUBLICATIONS, filters, raise_on_error=True)
+        except Exception as error:
+            raise PublicationStoreError("the publications were not read") from error
+        found = (from_document(d) for d in docs(rows))
         return sorted((p for p in found if p is not None), key=lambda p: p.id)
 
     async def list_for_container(self, org_id: str, container_id: str) -> list[Publication]:

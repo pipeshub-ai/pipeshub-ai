@@ -4,7 +4,9 @@
  * with them. Store-neutral: only the repository interfaces are used.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { ValidationError } from '../../../src/libs/errors/validation.error';
+import { VersionConflictError } from '../../../src/libs/repositories/errors';
 import type { NewOrgIds, NewOrgWithAdmin, OrgRepository } from '../../../src/libs/repositories/org/types';
 import type { ProjectRepository } from '../../../src/libs/repositories/project/types';
 import type { ConnectorsConfigRepository } from '../../../src/libs/repositories/connectors-config/types';
@@ -16,8 +18,12 @@ import type { GroupRepository } from '../../../src/libs/repositories/group/types
 import type { CredentialRepository } from '../../../src/libs/repositories/credential/types';
 import type { OrgAuthConfigRepository } from '../../../src/libs/repositories/org-auth-config/types';
 import type { Tx, UnitOfWork } from '../../../src/libs/repositories/uow';
+import { setProjectRepository } from '../../../src/libs/repositories/project';
+import { ProjectKnowledgeBaseService } from '../../../src/modules/projects/services/project-kb.service';
+import * as connectorUtils from '../../../src/modules/tokens_manager/utils/connector.utils';
 import { getIdentityPort } from '../../../src/libs/repositories/identity';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import { runWithRequestContext } from '../../../src/libs/context/request-context';
 
 /** What the organisation, metrics and lookup suites need. */
 export interface OrgFixture {
@@ -45,6 +51,8 @@ export interface RestFixture extends OrgFixture {
   connectors: ConnectorsConfigRepository;
   slack: SlackThreadRepository;
   delegation: DelegationRepository;
+  /** Runs `meanwhile` inside a project save, after it read the project (default: both at once, for a store that locks the row). */
+  whileSaving?: <T>(save: () => Promise<T>, meanwhile: () => Promise<unknown>) => Promise<T>;
   /** The organisation a Slack link is saved for, where the store does not take it from the bound one (default: the identity port's). */
   installOrg?: () => Promise<string | null>;
 }
@@ -77,7 +85,7 @@ export function describeRestContract(fx: RestFixture): void {
   describeOrgContract(fx);
   describeMetricsContract(fx);
   describeLookupContract(fx);
-  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg });
+  describeRemainingContract(fx, { projects, connectors, slack, delegation, users, groups, aclVersions: fx.aclVersions, installOrg: fx.installOrg, whileSaving: fx.whileSaving });
 }
 
 const orgInput = (extra: Record<string, unknown> = {}): Omit<NewOrgWithAdmin, 'ids'> => ({
@@ -245,7 +253,7 @@ export function describeOrgContract(fx: OrgFixture): void {
 
 export function describeRemainingContract(
   fx: OrgFixture,
-  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null> },
+  r: { projects: ProjectRepository; connectors: ConnectorsConfigRepository; slack: SlackThreadRepository; delegation: DelegationRepository; users: UserRepository; groups: GroupRepository; aclVersions: boolean; installOrg?: () => Promise<string | null>; whileSaving?: RestFixture['whileSaving'] },
 ): void {
   const { projects, connectors, slack, delegation } = r;
 
@@ -260,6 +268,57 @@ export function describeRemainingContract(
       expect(p.linkedKnowledgeBaseId).to.equal(null);
       expect(await projects.getLive(p._id)).to.deep.include({ _id: p._id, name: 'Alpha' });
       expect(await projects.getDeleted(p._id)).to.equal(null);
+    });
+
+    it('keeps the note that access is to be checked: set only over the one it was, listed, and in no read of the project', async () => {
+      const org = fx.newId();
+      const owner = fx.newId();
+      const made = [];
+      for (const name of ['One', 'Two', 'Three']) made.push(await projects.create(org, owner, { ...base, name }));
+      made.sort((a, b) => (a._id < b._id ? -1 : 1));
+      const [one, two, three] = made.map((p) => p._id) as [string, string, string];
+      const list = async (never: boolean, limit = 10, after?: string) =>
+        (await projects.listAccessToCheck(org, never, limit, after)).map((p) => [p.projectId, p.mark]);
+
+      expect(await list(true), 'nothing to check without a collection').to.deep.equal([]);
+      for (const p of made) await projects.claimLinkedKb(p._id, null, `kb-${p._id}`, p);
+      expect(await list(true)).to.deep.equal([[one, null], [two, null], [three, null]]);
+      expect(await list(true, 1, one)).to.deep.equal([[two, null]]);
+      expect(await list(false)).to.deep.equal([]);
+
+      const before = await projects.getLive(one);
+      expect(await projects.accessMark(one)).to.equal(null);
+      expect(await projects.moveAccessMark(one, '', '1:a'), 'never checked is not checked').to.equal(false);
+      expect(await projects.moveAccessMark(one, null, '1:a')).to.equal(true);
+      expect(await projects.moveAccessMark(one, null, '2:b'), 'another one came first').to.equal(false);
+      expect(await projects.moveAccessMark(two, null, '1:c')).to.equal(true);
+      expect(await projects.moveAccessMark(two, '1:c', '')).to.equal(true);
+      expect(await projects.accessMark(one)).to.equal('1:a');
+      expect(await projects.accessMark(two)).to.equal('');
+      expect(await list(false)).to.deep.equal([[one, '1:a']]);
+      expect(await list(true)).to.deep.equal([[three, null]]);
+      // One that waits is listed once its time has come.
+      expect(await projects.moveAccessMark(one, '1:a', `wait:${Date.now() + 60_000}:1:0:`)).to.equal(true);
+      expect(await list(false)).to.deep.equal([]);
+      expect(await list(true)).to.deep.equal([[three, null]]);
+      const over = `wait:${Date.now() - 1}:1:0:`;
+      expect(await projects.moveAccessMark(one, (await projects.accessMark(one))!, over)).to.equal(true);
+      expect(await list(false)).to.deep.equal([[one, over]]);
+      expect(await projects.moveAccessMark(one, over, '1:a')).to.equal(true);
+      const together = await Promise.all(['3:x', '3:y'].map((m) => projects.moveAccessMark(one, '1:a', m)));
+      expect(together.filter(Boolean), 'one of two at once').to.have.length(1);
+
+      // Nothing else of the project changes, its version and time included, and no read or write gives it out.
+      expect(await projects.getLive(one)).to.deep.equal(before);
+      const listed = await projects.list(org, owner, { scope: 'mine', includeArchived: true, teamIds: [], skip: 0, limit: 10 });
+      const saved = await projects.update(one, { name: 'Renamed' });
+      const shared = await projects.upsertMembers(one, [{ principalId: fx.newId(), principalType: 'user', role: 'viewer' }], owner);
+      for (const p of [...listed.rows, saved, shared]) expect(JSON.stringify(p)).to.not.match(/access_?mark|3:[xy]/i);
+
+      await projects.markDeleted(three, owner);
+      expect(await projects.accessMark(three)).to.equal(undefined);
+      expect(await projects.moveAccessMark(three, null, '1:d')).to.equal(false);
+      expect(await list(true)).to.deep.equal([]);
     });
 
     it('lists by scope, pinned first, filters archived, escapes search, pages', async () => {
@@ -503,6 +562,20 @@ export function describeRemainingContract(
       expect(await projects.removeMember(fx.newId(), u, 'user')).to.equal(null);
     });
 
+    it('two people taken off at once: a removal is stored or refused as a conflict, and never undoes the other', async () => {
+      const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Two at once' });
+      const viewer = (principalId: string) => ({ principalId, principalType: 'user' as const, role: 'viewer' as const });
+      for (let round = 0; round < 5; round++) {
+        await projects.upsertMembers(p._id, [viewer(u), viewer(v)], owner);
+        const results = await Promise.allSettled([u, v].map((id) => projects.removeMember(p._id, id, 'user')));
+        const stay = [u, v].filter((_, i) => results[i]!.status === 'rejected');
+        for (const r of results) if (r.status === 'rejected') expect(r.reason).to.be.instanceOf(VersionConflictError);
+        expect((await projects.getLive(p._id))?.members.map((m) => m.principalId)).to.deep.equal(stay);
+        for (const id of stay) expect((await projects.removeMember(p._id, id, 'user'))?.members).to.deep.equal([]);
+      }
+    });
+
     it('finds projects with a linked collection for a member, pulls a person out, lists accessible ids', async () => {
       const org = fx.newId();
       const owner = fx.newId();
@@ -587,6 +660,138 @@ export function describeRemainingContract(
       expect((await projects.claimLinkedKb(p._id, winner?.linkedKnowledgeBaseId ?? null, 'k9'))?.linkedKnowledgeBaseId).to.equal('k9');
     });
 
+    it('links a collection only while the sharing is as it was read', async () => {
+      const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'S' });
+      const claim = async (kb: string, seen: Awaited<ReturnType<typeof projects.getLive>>) => {
+        const before = (await projects.getLive(p._id))!.linkedKnowledgeBaseId ?? null;
+        return (await projects.claimLinkedKb(p._id, before, kb, seen!))?.linkedKnowledgeBaseId ?? null;
+      };
+      const member = (principalId: string, role: 'viewer' | 'editor', principalType: 'user' | 'team' = 'user') =>
+        projects.upsertMembers(p._id, [{ principalId, principalType, role }], owner);
+
+      let seen = await projects.getLive(p._id);
+      expect(await claim('k0', seen), 'private, no members').to.equal('k0');
+      const changes: Array<[string, () => Promise<unknown>]> = [
+        ['a first member', () => member(u, 'viewer')],
+        ['another role', () => member(u, 'editor')],
+        ['a team', () => member('team-graph-id', 'viewer', 'team')],
+        ['open to the organization', () => projects.update(p._id, { visibility: 'org' })],
+        ['private again', () => projects.update(p._id, { visibility: 'private' })],
+        ['a member less', () => projects.removeMember(p._id, u, 'user')],
+        ['a team less', () => projects.removeMember(p._id, 'team-graph-id', 'team')],
+      ];
+      for (const [i, [label, change]] of changes.entries()) {
+        await change();
+        expect(await claim('late', seen), label).to.equal(null);
+        seen = await projects.getLive(p._id);
+        expect(await claim(`k${String(i + 1)}`, seen), `${label}, read again`).to.equal(`k${String(i + 1)}`);
+      }
+
+      // Another member in the place of the first one, and a change that is not about sharing.
+      await member(u, 'viewer');
+      seen = await projects.getLive(p._id);
+      await projects.removeMember(p._id, u, 'user');
+      await member(v, 'viewer');
+      expect(await claim('late', seen), 'another member').to.equal(null);
+      seen = await projects.getLive(p._id);
+      await projects.update(p._id, { name: 'renamed' });
+      expect(await claim('k-renamed', seen), 'a new name').to.equal('k-renamed');
+
+      await projects.markDeleted(p._id, owner);
+      expect(await projects.claimLinkedKb(p._id, 'k-renamed', 'late', seen!), 'deleted').to.equal(null);
+    });
+
+    const whileSaving =
+      r.whileSaving ??
+      (async <T>(save: () => Promise<T>, meanwhile: () => Promise<unknown>) => (await Promise.all([save(), meanwhile()]))[0]);
+    const undone: Array<[string, (id: string, org: string, owner: string, u: string) => Promise<unknown>, string | null]> = [
+      ['a role lowered', (id, _org, owner, u) => projects.upsertMembers(id, [{ principalId: u, principalType: 'user', role: 'viewer' }], owner), 'viewer'],
+      ['a deleted user taken out', (_id, org, _owner, u) => projects.removeUserFromAll(org, u), null],
+      ['the project given to one of its members', (_id, org, owner, u) => projects.transferOwner(org, owner, u), null],
+    ];
+    for (const [label, meanwhile, roleLeft] of undone) {
+      it(`removing a member at the same moment does not undo ${label}`, async () => {
+        const [org, owner, u, v] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+        const p = await projects.create(org, owner, { ...base, name: 'Older members' });
+        await projects.upsertMembers(
+          p._id,
+          [
+            { principalId: u, principalType: 'user', role: 'editor' },
+            { principalId: v, principalType: 'user', role: 'viewer' },
+          ],
+          owner,
+        );
+        const remove = () => projects.removeMember(p._id, v, 'user');
+        const removed = await whileSaving(
+          () =>
+            remove().then(
+              () => true,
+              (error) => {
+                expect(error).to.be.instanceOf(VersionConflictError);
+                return false;
+              },
+            ),
+          () => meanwhile(p._id, org, owner, u),
+        );
+        const roles = async () => new Map((await projects.getLive(p._id))!.members.map((m) => [m.principalId, m.role]));
+        expect((await roles()).get(u) ?? null).to.equal(roleLeft);
+        expect((await roles()).has(v)).to.equal(!removed);
+        await remove();
+        expect([...(await roles()).keys()]).to.deep.equal(roleLeft ? [u] : []);
+      });
+    }
+
+    const overlaps: Array<[string, (id: string, u: string, owner: string) => ReturnType<ProjectRepository['update']>, string | null, boolean]> = [
+      ['made private', (id) => projects.update(id, { visibility: 'private' }), 'WRITER', false],
+      ['a member removed', (id, u) => projects.removeMember(id, u, 'user'), null, true],
+      ['an editor made a viewer', (id, u, owner) => projects.upsertMembers(id, [{ principalId: u, principalType: 'user', role: 'viewer' }], owner), 'READER', true],
+    ];
+    // Not in a `describe` of their own: a suite that registers some blocks by name would leave it out.
+    for (const [label, save, roleLeft, orgLeft] of overlaps) {
+      it(`a collection linked during a save ends with the access the project gives: ${label}`, async () => {
+        const [org, owner, u] = [fx.newId(), fx.newId(), fx.newId()];
+        const p = await projects.create(org, owner, { ...base, name: 'Overlap' });
+        await projects.update(p._id, { visibility: 'org' });
+        await projects.upsertMembers(p._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner);
+        const seen = (await projects.getLive(p._id))!;
+
+        // The collection as the first upload made it: shared the way the project was read.
+        const access = new Map([[owner, 'OWNER'], [u, 'WRITER']]);
+        const teams = new Set([`all_${org}`]);
+        const connector = sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake((async (_uri: string, method: string, _headers: unknown, body: any) => {
+          for (const id of body?.userIds ?? []) {
+            if (method === 'POST') access.set(id, body.role);
+            else access.delete(id);
+          }
+          for (const id of body?.teamIds ?? []) {
+            if (method === 'POST') teams.add(id);
+            else teams.delete(id);
+          }
+          const permissions = [...[...access].map(([userId, role]) => ({ id: userId, userId, role })), ...[...teams].map((id) => ({ id }))];
+          return { statusCode: 200, data: { permissions } };
+        }) as never);
+        setProjectRepository(projects);
+        try {
+          const saved = await whileSaving(
+            () => save(p._id, u, owner),
+            () => projects.claimLinkedKb(p._id, null, 'kb-overlap', seen),
+          );
+          // As in a request: only a signed-in user gives access to a project's files.
+          await runWithOrgContext(makeOrgContext({ orgId: org, userId: owner, kind: 'user', source: 'jwt' }), () =>
+            runWithRequestContext({ rootId: 'overlap', orgId: org, userId: owner }, () =>
+              ProjectKnowledgeBaseService.syncMemberPermissions({ connectorBackend: 'http://connectors', jwtSecret: 'overlap-secret', scopedJwtSecret: 'overlap-secret' } as never, {}, saved!)));
+        } finally {
+          setProjectRepository();
+          connector.restore();
+        }
+
+        // Not linked: the first upload removes that collection and starts again.
+        if (!(await projects.getLive(p._id))!.linkedKnowledgeBaseId) return;
+        expect([access.get(owner), access.get(u) ?? null, teams.size === 1]).to.deep.equal(['OWNER', roleLeft, orgLeft]);
+      });
+    }
+
     it('bumps the activity time', async () => {
       const p = await projects.create(fx.newId(), fx.newId(), { ...base, name: 'T' });
       await new Promise((r) => setTimeout(r, 5));
@@ -612,6 +817,8 @@ export function describeRemainingContract(
         expect(await projects.removeMember(p._id, owner, 'user'), 'removeMember').to.equal(null);
         expect(await projects.isLiveWithoutTeamMembers(p._id), 'isLiveWithoutTeamMembers').to.equal(false);
         expect(await projects.claimLinkedKb(p._id, null, 'kb-stolen'), 'claimLinkedKb').to.equal(null);
+        expect(await projects.accessMark(p._id), 'accessMark').to.equal(undefined);
+        expect(await projects.moveAccessMark(p._id, null, '1:a'), 'moveAccessMark').to.equal(false);
         await projects.touchActivity(p._id);
         expect(await projects.markDeleted(p._id, owner), 'markDeleted').to.equal(null);
       });

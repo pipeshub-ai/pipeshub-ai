@@ -4239,13 +4239,15 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     # A clean run that found a dependency down, not a crash loop: its
                     # growing delay bounds how often it returns while the outage lasts.
                     if not e.keeps_delivery_count:
-                        await concurrency.clear_delivery_count(self, stable_message_id)
+                        with timing.cancel_noted():
+                            await concurrency.clear_delivery_count(self, stable_message_id)
                 else:
                     # A re-queue has a failure count of zero; only this counter
                     # stops it coming back for ever.
-                    cycles, backstop_tripped = await concurrency.record_delivery(
-                        self, stable_message_id
-                    )
+                    with timing.cancel_noted():
+                        cycles, backstop_tripped = await concurrency.record_delivery(
+                            self, stable_message_id
+                        )
                     if backstop_tripped:
                         timing.note(reason="backstop")
                         await give_up(
@@ -4255,10 +4257,11 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                         )
                         return False
                 try:
-                    await self._requeue_message(
-                        topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
-                        **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
-                    )
+                    with timing.cancel_noted():
+                        await self._requeue_message(
+                            topic, parsed_message, stable_message_id, retry_count=0, delay_s=e.delay_s,
+                            **concurrency.first_admission_kwargs(e), drop_outage=parse_returned,
+                        )
                 except Exception as requeue_error:
                     # Kept for redelivery below.
                     timing.note(disposition="retry", reason="requeue_failed")
@@ -4275,7 +4278,8 @@ class IndexingKafkaConsumer(IMessagingConsumer):
                     )
                     return False
             # Published again: a failed commit or a revoked partition says so on index.end, not "requeued".
-            await self.__settle_noted(message, in_flight)
+            with timing.cancel_noted():
+                await self.__settle_noted(message, in_flight)
             return False
         except concurrency.RecordNeedsMoreMemory as e:
             # No retry could fit it: the record ends with the reason (its size and the limit), not a bare error name.

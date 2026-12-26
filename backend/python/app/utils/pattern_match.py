@@ -2565,13 +2565,14 @@ async def _caller_admits(
     graph_provider: IGraphDBProvider, org_id: str, user_id: str, caller_user_id: str, record_ids: list[str],
     *, publications: "PublicationReads | None",
 ) -> set[str]:
-    """The ids the read gate lets a search by *user_id* on behalf of *caller_user_id* show; raises when it cannot say."""
+    """The ids the read gate lets a search by *user_id* on behalf of *caller_user_id* show, without those nobody could
+    decide on; raises when it can say nothing."""
     from app.harness.knowledge.read_gate import RecordReadGate
     from harness_core.knowledge.publications import permits
 
     gate = RecordReadGate(graph_provider, org_id, user_id, caller_user_id=caller_user_id, publications=publications)
-    decisions = await gate.decide_many(record_ids)
-    return {rid for rid, decision in decisions.items() if permits(decision, "answer")}
+    grants = await gate.decide_grants(record_ids)
+    return {rid for rid, grant in grants.items() if permits(grant.decision, "answer")}
 
 
 async def _viewer_email_for(

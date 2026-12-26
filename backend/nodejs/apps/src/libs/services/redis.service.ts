@@ -199,10 +199,17 @@ export class RedisService implements ICacheService {
     }
   }
 
-  async increment(key: string, options: CacheOptions = {}): Promise<number> {
+  /** Adds `by` (one when not given) to a counter and returns it. */
+  async increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     try {
       const fullKey = this.buildKey(key, options.namespace);
-      const result = await this.client.incr(fullKey);
+      const result =
+        options.by === undefined
+          ? await this.client.incr(fullKey)
+          : await this.client.incrby(fullKey, options.by);
 
       if (options.ttl !== undefined) {
         await this.client.expire(fullKey, options.ttl);
@@ -312,11 +319,14 @@ export class InProcessCacheService implements ICacheService {
   }
 
   /** INCR whose expiry is set when the counter is created; later increments do not extend it (RedisService.increment refreshes the TTL on every call). */
-  increment(key: string, options: CacheOptions = {}): Promise<number> {
+  increment(
+    key: string,
+    options: CacheOptions & { by?: number } = {},
+  ): Promise<number> {
     this.sweep();
     const k = this.key(key, options.namespace);
     const e = this.live(k);
-    const next = e === undefined ? 1 : Number(e.value) + 1;
+    const next = (e === undefined ? 0 : Number(e.value)) + (options.by ?? 1);
     this.entries.set(k, {
       value: String(next),
       // No ttl: no expiry, as RedisService.increment (INCR alone sets none). A finite expiry is fixed when the counter is created, but a

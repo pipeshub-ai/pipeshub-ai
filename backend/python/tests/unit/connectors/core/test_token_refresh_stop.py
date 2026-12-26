@@ -236,10 +236,11 @@ async def test_stop_waits_for_a_timer_that_was_cancelled_before_it(scanning) -> 
     assert stored["credentials"]["refresh_token"] == "rt-new"
 
 
-@pytest.mark.parametrize("error", [None, ConnectionError("provider away")], ids=["saved", "failed"])
-async def test_the_end_line_of_a_stopped_refresh_says_how_the_exchange_ended(scanning, caplog, error) -> None:
+@pytest.mark.parametrize("fails", [False, True], ids=["saved", "failed"])
+async def test_the_end_line_of_a_stopped_refresh_says_how_the_exchange_ended(scanning, caplog, fails) -> None:
     caplog.set_level(logging.INFO, logger=scanning.service.logger.name)
-    scanning.provider.error = error
+    if fails:
+        scanning.provider.error = ConnectionError("provider away")
     await scanning.service.start(wait_for_initial_refresh=False)
     await asyncio.wait_for(scanning.provider.spent.wait(), 5)
     stopping = asyncio.create_task(scanning.service.stop())
@@ -248,10 +249,10 @@ async def test_the_end_line_of_a_stopped_refresh_says_how_the_exchange_ended(sca
     await asyncio.wait_for(stopping, 5)
 
     [end] = [record for record in caplog.records if record.getMessage() == EVENT_END]
-    if error is None:
-        assert end.outcome == "success"
-    else:
+    if fails:
         assert end.error_type == "ConnectionError"
+    else:
+        assert end.outcome == "success"
     assert scanning.refreshes[0].cancelled()
     assert scanning.after == []
 
