@@ -414,13 +414,15 @@ export async function newestMatchingAnswers(
   let before: unknown;
   while (out.length < limits.answers) {
     const wanted = limits.answers - out.length;
+    const rest = [
+      ...(filter.$and ?? []),
+      ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
+      ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
+    ];
     const rows = await ChatSessionMessage.find(
       asQueryFilter<IChatSessionMessageDocument>({
-        $and: [
-          filter,
-          ...(full.length > 0 ? [{ sessionId: { $nin: full } }] : []),
-          ...(before !== undefined ? [{ _id: { $lt: before } }] : []),
-        ],
+        ...filter,
+        ...(rest.length > 0 && { $and: rest }),
       }),
     )
       .sort({ _id: -1 })
