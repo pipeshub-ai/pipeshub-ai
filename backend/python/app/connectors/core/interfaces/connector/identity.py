@@ -24,6 +24,10 @@ IDENTITY_NAMESPACES: dict[str, frozenset[str]] = {
     }),
 }
 
+# Internal source keys start with ``~``, which no connector id and no namespace does: a per-connector key for an id that is
+# not an account id here, and the key of a person the merge job has folded (``graph_db/common/people_merge.py``).
+LOCAL_KEY_PREFIX = "~local:"
+
 _NAMESPACE_OF: dict[str, str] = {name: ns for ns, names in IDENTITY_NAMESPACES.items() for name in names}
 
 
@@ -37,10 +41,20 @@ def legacy_source_key(connector_id: str, source_id: str) -> str:
     return f"{connector_id}:{source_id}"
 
 
-def person_source_key(connector_name: object, connector_id: str, source_id: str) -> str:
-    """The key a person a connector names by ``source_id`` is stored under."""
+def local_source_key(connector_id: str, source_id: str) -> str:
+    """The key of a person that a connector in a namespace names by an id that is not the namespace's account id (a
+    fallback id read from another field). Per connector, and outside every key range the people merge job reads, so
+    the job never folds it into an account it may not be."""
+    return f"{LOCAL_KEY_PREFIX}{connector_id}:{source_id}"
+
+
+def person_source_key(connector_name: object, connector_id: str, source_id: str, *, account_id: bool = True) -> str:
+    """The key a person a connector names by ``source_id`` is stored under. ``account_id`` is False when the connector
+    read the id from a field other than the source's account id: in a namespace that id keeps a per-connector key."""
     namespace = identity_namespace(connector_name)
-    return f"{namespace}:{source_id}" if namespace else legacy_source_key(connector_id, source_id)
+    if namespace is None:
+        return legacy_source_key(connector_id, source_id)
+    return f"{namespace}:{source_id}" if account_id else local_source_key(connector_id, source_id)
 
 
 def connectors_in(namespace: str) -> frozenset[str]:

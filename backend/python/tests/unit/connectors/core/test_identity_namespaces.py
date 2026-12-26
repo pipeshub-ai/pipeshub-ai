@@ -166,3 +166,47 @@ async def test_another_connectors_old_key_is_left_to_the_merge_job() -> None:
     store.people[old.id] = old
     await _link(store, _ticket(Connectors.JIRA, "jira-1", "acc-1"))
     assert sorted(p.source_key for p in store.people.values()) == ["atlassian-cloud:acc-1", "conf-1:acc-1"]
+
+
+# An id from a Cloud payload's fallback fields (``userKey``, ``key``, ``name``) is not an account id: it names nobody
+# across products, so it keeps a key of its connector's own, one the merge job never folds.
+
+
+def _cloud_ticket_named_by(user: dict, connector: Connectors, connector_id: str) -> TicketRecord:
+    from app.connectors.sources.atlassian.core.people import jira_user, ticket_people
+
+    people = ticket_people(None, jira_user(user, {}), None)
+    return TicketRecord(record_type=RecordType.TICKET, **people, **_base(connector, connector_id, 1))
+
+
+def _cloud_page_named_by(user: dict, connector: Connectors, connector_id: str) -> WebpageRecord:
+    from app.connectors.sources.atlassian.core.people import confluence_people
+
+    return WebpageRecord(record_type=RecordType.CONFLUENCE_PAGE, **confluence_people({"history": {"createdBy": user}}),
+                         **_base(connector, connector_id, 2))
+
+
+async def test_a_fallback_id_keeps_a_key_of_its_connector_on_jira_and_on_confluence() -> None:
+    store = _PeopleStore()
+    await _link(store, _cloud_ticket_named_by({"key": "jdoe", "displayName": "J"}, Connectors.JIRA, "jira-1"),
+                _cloud_page_named_by({"userKey": "jdoe", "displayName": "J"}, Connectors.CONFLUENCE, "conf-1"))
+    keys = sorted(p.source_key for p in store.people.values())
+    assert keys == ["~local:conf-1:jdoe", "~local:jira-1:jdoe"]
+
+
+async def test_an_account_id_from_the_same_payloads_takes_the_namespace_key() -> None:
+    store = _PeopleStore()
+    await _link(store, _cloud_ticket_named_by({"accountId": "acc-1", "key": "jdoe"}, Connectors.JIRA, "jira-1"),
+                _cloud_page_named_by({"accountId": "acc-1", "userKey": "jdoe"}, Connectors.CONFLUENCE, "conf-1"))
+    assert [p.source_key for p in store.people.values()] == ["atlassian-cloud:acc-1"]
+
+
+async def test_a_fallback_id_on_data_center_keeps_the_plain_key() -> None:
+    store = _PeopleStore()
+    await _link(store, _cloud_ticket_named_by({"key": "jdoe"}, Connectors.JIRA_DATA_CENTER, "dc-1"))
+    assert [p.source_key for p in store.people.values()] == ["dc-1:jdoe"]
+
+
+def test_a_fallback_id_key_is_outside_every_range_the_merge_job_reads() -> None:
+    key = identity.local_source_key("jira-1", "jdoe")
+    assert not key.startswith(("jira-1:", f"{ATLASSIAN_CLOUD}:", "~merged:"))

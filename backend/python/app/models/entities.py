@@ -534,6 +534,9 @@ class SourcePerson(BaseModel):
     display_name: str | None = None
     # Bots, apps and system accounts: never linked as a document's person.
     is_service_account: bool = False
+    # False when ``source_id`` was read from a field other than the source's account id (an Atlassian Cloud payload
+    # without ``accountId``): such an id keeps a per-connector person key (``connector/identity.py``).
+    is_account_id: bool = True
 
     @property
     def identifiable(self) -> bool:
@@ -1840,6 +1843,9 @@ class TicketRecord(Record):
     is_email_hidden: bool = False # this means reporters, assignees... emails are hidden and represents connector's native id
     assignee_source_id: list[str] | None = Field(default_factory=list) # this means reporters  source ids in the connector system
     reporter_source_id:str | None=None
+    # Source ids above that are not the source's account id (see ``SourcePerson.is_account_id``). Set by the connector
+    # for the write it is making; never stored.
+    local_source_ids: frozenset[str] = Field(default_factory=frozenset, exclude=True, repr=False)
     # Epoch ms the ticket was resolved or closed in the source (Jira's
     # resolution date, GitHub's and GitLab's closed_at); None while open.
     resolved_at: int | None = None

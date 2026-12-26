@@ -92,6 +92,8 @@ class PersonLink:
     source_id: str | None = None
     source_timestamp: int | None = None
     display_name: str | None = None
+    # False when ``source_id`` is not the source's account id (``SourcePerson.is_account_id``).
+    is_account_id: bool = True
 
 
 class PeopleStore(Protocol):
@@ -153,13 +155,15 @@ def _ticket_links(ticket: TicketRecord) -> list[PersonLink]:
         assignee_name = ticket.assignee if len(assignee_ids) == 1 else None
         links = [
             PersonLink(EntityRelations.ASSIGNED_TO, source_id=sid, display_name=assignee_name,
-                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at))
+                       source_timestamp=_first(ticket.assignee_source_timestamp, ticket.source_updated_at),
+                       is_account_id=sid not in ticket.local_source_ids)
             for sid in assignee_ids
         ]
         if ticket.reporter_source_id:
             links.append(PersonLink(
                 EntityRelations.REPORTED_BY, source_id=ticket.reporter_source_id, display_name=ticket.reporter_name,
                 source_timestamp=_first(ticket.reporter_source_timestamp, ticket.source_created_at),
+                is_account_id=ticket.reporter_source_id not in ticket.local_source_ids,
             ))
         return links
     return [
@@ -223,7 +227,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     ]
     links = [
         PersonLink(role, email=person.email, source_id=person.source_id,
-                   source_timestamp=timestamp, display_name=person.display_name)
+                   source_timestamp=timestamp, display_name=person.display_name, is_account_id=person.is_account_id)
         for role, person, timestamp in named
         if person is not None and person.identifiable
     ]
@@ -231,7 +235,7 @@ def _source_people_links(record: Record) -> list[PersonLink]:
     owned = {_PersonResolver.identity(link) for link in links if link.edge_type is EntityRelations.OWNED_BY}
     links.extend(
         PersonLink(EntityRelations.SHARED_WITH, email=person.email, source_id=person.source_id,
-                   source_timestamp=updated, display_name=person.display_name)
+                   source_timestamp=updated, display_name=person.display_name, is_account_id=person.is_account_id)
         for person in record.shared_with or []
         if person.identifiable
         and _PersonResolver.identity(PersonLink(EntityRelations.SHARED_WITH, person.email, person.source_id)) not in owned
@@ -313,8 +317,11 @@ class _PersonResolver:
         if link.edge_type not in _PERSON_NODE_ROLES or not (source_id or email):
             return None
         org_id, connector_id = self._record.org_id, self._record.connector_id
-        source_key = person_source_key(self._record.connector_name, connector_id, source_id) if source_id else None
-        legacy_key = legacy_source_key(connector_id, source_id) if source_id else None
+        source_key = person_source_key(
+            self._record.connector_name, connector_id, source_id, account_id=link.is_account_id,
+        ) if source_id else None
+        # An id that is not an account id never had, and never takes, a key the merge job folds.
+        legacy_key = legacy_source_key(connector_id, source_id) if source_id and link.is_account_id else None
         # Read first: an upsert of a node that exists still takes its write lock
         # inside the sync transaction, so popular outsiders would serialise syncs.
         # A failed read raises, as for members. By email first: the node an
