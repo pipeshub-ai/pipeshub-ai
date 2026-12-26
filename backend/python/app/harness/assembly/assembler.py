@@ -227,6 +227,7 @@ from harness_core.memories import (
     UnavailableMemorySource,
 )
 from harness_core.memories.packet import (
+    GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketContextHost,
@@ -257,6 +258,7 @@ if TYPE_CHECKING:
     from pydantic import JsonValue
 
     from app.agents.agent_loop.mcp_lazy import LazyMcpServers
+    from app.config.configuration_service import ConfigurationService
     from app.control_plane.runtime.types import ItemLoad
     from app.harness.assembly.command_run import CommandDirector
     from app.harness.assembly.deep import DeepDelegation, DeepDirector, SubAgentResult
@@ -267,7 +269,12 @@ if TYPE_CHECKING:
     from app.harness.assembly.tool_environment import ToolEnvironment
     from app.harness.assembly.tool_sources import ToolSource
     from app.harness.journal_node import NodeClaim
-    from app.harness.memory_packet import IndexPacketSearch, NodePacketHost
+    from app.harness.journal_node.client import AttemptRoute
+    from app.harness.memory_packet import (
+        IndexPacketSearch,
+        NodePacketHost,
+        SearchRanker,
+    )
     from app.harness.run_policy.ports import RunPolicy
     from app.harness.write_identity.disclosure import WriteIdentitySettings
     from app.modules.memory_index.search import MemorySearch
@@ -732,12 +739,13 @@ class PipesHubRuntimeAssembler:
                 # as beyond its ledger account, and whether the run may spend at all (``RunUsagePort``).
                 usage = await run_usage().begin(run, model, log)
                 memory = run_memory(run, claim, log)
-                packet = run_packet(run, claim, self._memory_search)
+                packet = run_packet(run, claim, self._memory_search, self._services.config_service)
                 workspace = await self._run_code_workspace(claim, run)
                 # Before the tools load: who the run's writes are from (OWD-18, an extension point).
                 await write_identity_port().prepare(run, env, policy, log)
                 tools = await load_run_tools(
                     self._services, container, env, run, claim, memory=memory, workspace=workspace, log=log,
+                    packet=packet,
                     # A sub-agent has the fixed tools its parent named and no search to list a server's with.
                     lazy_mcp=mcp_at_first_use(policy.tool_disclosure(), deep=run.deep or run.sub_agent is not None),
                 )
@@ -1296,6 +1304,7 @@ async def load_run_tools(
     memory: _RunMemory | None = None,
     workspace: RunCodeWorkspace | None = None,
     log: HarnessLog | None = None,
+    packet: _RunPacket | None = None,
     check_skills: bool = True,
     plan: bool = True,
     forget: bool = True,
@@ -1352,7 +1361,7 @@ async def load_run_tools(
     if remember is not None:
         sourced.append(remember)
         by_source["memory"] = 1
-    recall = recall_memories_tool(memory, registry, env.context.tool_state)
+    recall = recall_memories_tool(memory, registry, env.context.tool_state, packet=packet, log=log)
     if recall is not None:
         sourced.append(recall)
         by_source["memory"] = by_source.get("memory", 0) + 1
@@ -1840,18 +1849,33 @@ def remember_tool(memory: _RunMemory | None, registry: ToolRegistry) -> SourcedT
 
 
 def recall_memories_tool(
-    memory: _RunMemory | None, registry: ToolRegistry, tool_state: MutableMapping[str, Any]
+    memory: _RunMemory | None, registry: ToolRegistry, tool_state: MutableMapping[str, Any], *,
+    packet: _RunPacket | None = None, log: HarnessLog | None = None,
 ) -> SourcedTool | None:
     """Registers ``recall_memories`` (ADR-MEM-03 D3) for a run with a memory pin, offered to the loop and an engine
-    alike through the run's tool gateway. Its results' labels go where the run journals the labels of earlier-written
-    content (``SKILL_LABELS_STATE``, journaled as the call's ``skillLabels``), so where the journal cannot record them
-    the tool is not offered. Its own output names no record: what it found joins the turn's label through them."""
+    alike through the run's tool gateway, and for a run with the pre-run packet (memory v2 B2), which it also searches
+    for passages of the person's earlier conversations (the engine assembler passes none). Its results' labels go where
+    the run journals the labels of earlier-written content (``SKILL_LABELS_STATE``, journaled as the call's
+    ``skillLabels``), so where the journal cannot record them the tool is not offered. Its own output names no record:
+    what it found joins the turn's label through them."""
     from app.agents.agent_loop.skills.labelled_manager import SKILL_LABELS_STATE
 
     labels = tool_state.get(SKILL_LABELS_STATE)
-    if memory is None or not isinstance(labels, list):
+    if (memory is None and packet is None) or not isinstance(labels, list):
         return None
-    registry.register_tool(RecallMemoriesTool(memory.source, labels, zone=memory.zone))
+    passages = None
+    if packet is not None:
+        from app.harness.memory_packet import NodePacketHost
+        from harness_core.memories.passage_recall import PassageRecall
+
+        passages = PassageRecall(
+            NodePacketHost(packet.route, via="tool"), packet.search, ranker=packet.ranker, zone=packet.zone, log=log,
+        )
+    zone = memory.zone if memory is not None else packet.zone if packet is not None else None
+    registry.register_tool(RecallMemoriesTool(
+        memory.source if memory is not None else None, labels, zone=zone, passages=passages,
+        given=packet.given if packet is not None else (),
+    ))
     return SourcedTool(
         RECALL_MEMORIES_TOOL, f"{PLATFORM}@memory/{RECALL_MEMORIES_TOOL}", None, provenance=NO_CONTENT_RULE
     )
@@ -1944,10 +1968,16 @@ class _RunPacket:
     host: NodePacketHost
     search: IndexPacketSearch
     zone: tzinfo | None
+    route: AttemptRoute
+    # The reranker ``recall_memories`` orders its passages by (memory v2 B2).
+    ranker: SearchRanker | None = None
+    # References of the packet notes the model was sent: ``recall_memories`` does not serve them again.
+    given: set[str] = dataclasses.field(default_factory=set[str])
 
 
 def run_packet(
-    run: RunContext, claim: NodeClaim, memory_search: Callable[[], Awaitable[MemorySearch]] | None
+    run: RunContext, claim: NodeClaim, memory_search: Callable[[], Awaitable[MemorySearch]] | None,
+    config_service: Callable[[], ConfigurationService] | None = None,
 ) -> _RunPacket | None:
     """A packet only for a person's own top-level run, under a Node that serves it (its deployment turned it on): never a
     child run (a sub-agent, a ``code_task`` engine child) nor a run a schedule or trigger fired, whose input may be an
@@ -1964,10 +1994,16 @@ def run_packet(
     ):
         return None
     # The index's code (vector stores, embedders) loads only with a packet to serve (P0.9).
-    from app.harness.memory_packet import LOGGER, IndexPacketSearch, NodePacketHost
+    from app.harness.memory_packet import (
+        LOGGER,
+        IndexPacketSearch,
+        NodePacketHost,
+        SearchRanker,
+    )
 
     search = IndexPacketSearch(memory_search, org_id=run.org_id, actor_id=run.actor_id, logger=logging.getLogger(LOGGER))
-    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone))
+    ranker = SearchRanker(config_service(), run.org_id) if config_service is not None else None
+    return _RunPacket(NodePacketHost(route), search, resolve_zone(run.timezone), route, ranker)
 
 
 def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) -> tuple[PreRunStep, ...]:
@@ -1982,7 +2018,8 @@ def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) ->
 def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) -> Any:  # noqa: ANN401 - the run's turn shaper
     if packet is None:
         return shaper
-    return PacketContextShaper(shaper, MemoryPacketResolver(packet.host, zone=packet.zone), log=log)
+    resolver = GivenPassages(MemoryPacketResolver(packet.host, zone=packet.zone), packet.given)
+    return PacketContextShaper(shaper, resolver, log=log)
 
 
 def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:
@@ -1992,8 +2029,8 @@ def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: Harness
         return standing
     passages = MemoryPacketResolver(packet.host, zone=packet.zone)
     if standing is None:
-        return passages
-    return RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)])
+        return GivenPassages(passages, packet.given)
+    return GivenPassages(RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)]), packet.given)
 
 
 def _viewed(shaper: Any, workspace: RunCodeWorkspace | None) -> Any:  # noqa: ANN401 - the run's turn shaper

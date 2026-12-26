@@ -160,6 +160,19 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
       expect([...passed]).to.deep.equal(['run-of-bobs']);
     });
 
+    it("a recalled passage's reference (memory v2 B2) is no kept memory: another reader never sees the answer, by design", async () => {
+      const passage = `passage:sha256:${'a'.repeat(64)}:0-120`;
+      const events = [
+        event('x.pipeshub.answer.finalized', { label: { complete: true, sources: [], integrity: 'first_party' } }),
+        event('x.pipeshub.citations.recorded', { skillLabels: [{ skill: `memory:${passage}`, label: { complete: true, sources: [] } }] }),
+      ];
+      const label = runLabel(events, 'run-1');
+      expect(label?.memories).to.deep.equal([passage]);
+      expect(parseTurnLabel(label)).to.deep.equal(label);
+      const passed = await service().passingAnswers(bob, [{ id: 'run-recalled', label: label as TurnLabel }]);
+      expect([...passed]).to.deep.equal([]);
+    });
+
     it('an erased memory never passes, even for a reader who could open where it was learned', async () => {
       const turns = [{ id: 'run-here', label: holding(['m-here']) }];
       expect([...(await service().passingAnswers(bob, turns))]).to.deep.equal(['run-here']);
