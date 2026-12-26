@@ -4432,8 +4432,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const linkedIds = (row: Record<string, any>): string[] =>
           ((row.citations ?? []) as Array<{ citationId?: unknown }>).map((c) => String(c.citationId));
 
-        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
-          this.timeout(30_000);
+        /** A unit that takes a card and then its answer, and a redaction that takes them the other way round, at once. */
+        const metAtTheCard = async () => {
           // No other run holds the chat: none could be reserved then.
           const w = await proseWorld({ status: 'Complete' });
           const before = await rowOf(w, w.readOnly._id);
@@ -4453,19 +4453,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
               // It takes the answers and waits for the card; the answer below is then asked for the other way round.
               redaction = repo.redactRecordText(w.org, ['gone']);
               redaction.catch(() => undefined);
-              if (fx.redactionWaits) await fx.redactionWaits();
+              // One that never waits did not meet the unit: `met` says so, and the rows still have to be right.
+              if (fx.redactionWaits) await fx.redactionWaits().catch(() => undefined);
               else await new Promise((resolve) => setTimeout(resolve, 500));
             }
             expect(await repo.replaceMessage(w.readOnly._id, w.org, botMsg('the new answer', { sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>), tx)).to.not.equal(null);
           }, { org: w.org, user: w.user });
           await redaction;
           stop();
+          return { w, met: deadlocks + attempts - 1 };
+        };
+
+        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
+          this.timeout(30_000);
+          const { w } = await metAtTheCard();
           const rows = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
           expect(rows.map((r) => r._id)).to.not.include(w.card._id);
           expect((await rowOf(w, w.readOnly._id)).content, 'it reads another record only').to.equal('the new answer');
           expect((await rowOf(w, w.mixed._id)).content).to.equal('');
           expect(JSON.stringify(rows)).to.not.include('185k');
-          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
+        });
+
+        it('and the two do meet: one of them is stopped and runs again', async function () {
+          if (!fx.transactional) this.skip();
+          this.timeout(30_000);
+          expect((await metAtTheCard()).met).to.be.greaterThan(0);
         });
 
         it('goes whole though it cited and read a kept record too: its text, steps, reasoning, follow-ups, references and sources', async () => {
