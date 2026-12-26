@@ -123,10 +123,8 @@ describe('a chat continued by the MCP chat tool', () => {
     });
 
     /** The older route's filters without the mark that keeps the question in its project. */
-    const sources = ({ older }: { older: unknown }) => {
-      const { strictScope: _strict, ...rest } = older as Record<string, unknown>;
-      return rest;
-    };
+    const sources = ({ older }: { older: unknown }) =>
+      Object.fromEntries(Object.entries(older as Record<string, unknown>).filter(([key]) => key !== 'strictScope'));
 
     it('every source of a project chat turned off stays off, in the next follow-up too', async () => {
       for (const appliedFilters of [
@@ -146,15 +144,22 @@ describe('a chat continued by the MCP chat tool', () => {
       }
     });
 
-    it("a project chat nobody narrowed goes on with the project's own sources, as listed, and stores them", async () => {
+    it("a project chat nobody narrowed goes on with the project as it is now, and stores what was shown", async () => {
       const people = [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }];
-      const stored = { apps: [], kb: [node(A), node(B)], narrowed: false, people };
+      const stored = { apps: [], kb: [node(A)], narrowed: false, people };
       const { body } = await inProject([{ appliedFilters: stored }]);
-      const filters = { apps: [], kb: [A, B], people: [{ roles: ['author'], ids: ['p-1'] }] };
       expect(body.appliedFilters).to.deep.equal(stored);
-      expect(asked(body, project)).to.deep.equal({ durable: filters, older: filters, strictScope: true });
-      expect(asked(body).older, 'the project is not loaded').to.deep.equal(filters);
-      expect(asked((await turn([{ appliedFilters: storedScopeOf(body) }])).body).older, 'the chat left its project').to.deep.equal(filters);
+      // Asked as the page asks: no source named, so the project's own lists are read, below app level and those added since too.
+      const live = { ...project, knowledgeScope: { apps: [], kb: [A, B], records: ['r-1'] } };
+      const run = asked(body, live);
+      expect(run.durable).to.equal(null);
+      expect(sources(run)).to.deep.equal({ apps: [], kb: [A, B], records: ['r-1'], people: [{ roles: ['author'], ids: ['p-1'] }] });
+      const swapped = { ...project, knowledgeScope: { apps: [], kb: [B] } };
+      expect(sources(asked(body, swapped)), 'a source taken out of the project').to.deep.include({ kb: [B] });
+      expect(asked(body), 'the project is not loaded').to.deep.include({ strictScope: true });
+      expect(sources(asked(body))).to.deep.include({ apps: [], kb: [] });
+      const left = asked((await turn([{ appliedFilters: storedScopeOf(body) }])).body);
+      expect(sources(left), 'the chat left its project').to.deep.include({ apps: [], kb: [A] });
     });
 
     it('a project question with no source to name keeps to its project, also when that is not loaded', async () => {
@@ -189,18 +194,84 @@ describe('a chat continued by the MCP chat tool', () => {
       expect((await turn([onlyNames])).body, 'none before it').to.deep.equal({ query: 'next', createdAfter: '2026-02-02' });
     });
 
-    it('outside a project a question that only names sources decides, unless it names every source picked before', async () => {
-      const names = (...ids: string[]) => ({ appliedFilters: { apps: [], kb: ids.map((id) => node(id, true)) } });
-      const picks = (...ids: string[]) => ({ appliedFilters: { apps: [], kb: ids.map((id) => node(id)) } });
-      for (const sessionType of ['chat', 'agent']) {
-        const filtersOf = async (...rows: object[]) => (await turn(rows, undefined, 'mcp', ME, { sessionType })).body.filters;
-        expect(await filtersOf(names(A), picks(A)), 'it may have been picked still').to.deep.equal({ apps: [], kb: [A] });
-        expect(await filtersOf(names(A, B), picks(A))).to.deep.equal({ apps: [], kb: [A] });
-        expect(await filtersOf(names(B), picks(A)), 'the pick was removed').to.equal(undefined);
-        expect(await filtersOf(names(B), picks(A, B)), 'one of the picks was removed').to.equal(undefined);
-        expect(await filtersOf(names(B), picks())).to.equal(undefined);
-        expect(await filtersOf(names(A), {}, picks(A)), 'nothing picked in between').to.equal(undefined);
+    describe('the question that decides what a follow-up is limited to', () => {
+      const lists = (kb: object[], more: object = {}) => ({ appliedFilters: { apps: [], kb, ...more } });
+      const picks = (...ids: string[]) => lists(ids.map((id) => node(id)));
+      const names = (...ids: string[]) => lists(ids.map((id) => node(id, true)));
+      const namesOnly = (...ids: string[]) => lists(ids.map((id) => ({ ...node(id, true), picked: false })));
+      /** A question asked in a project: it says whether the sources were narrowed. */
+      const inside = {
+        picks: (...ids: string[]) => lists(ids.map((id) => node(id)), { narrowed: true }),
+        off: lists([], { narrowed: true }),
+        own: lists([node(A), node(B)], { narrowed: false }),
+      };
+      /** Stores no lists: asked of the web in a project, or with nothing picked outside one. */
+      const silent = {};
+      const dated = { appliedFilters: { createdAfter: '2026-01-01' } };
+      const NOTHING = 'nothing', PROJECT_OWN = "the project's own", EVERYTHING = 'everything';
+      type Outcome = string | string[];
+
+      const outcome = (body: Record<string, unknown>): Outcome => {
+        const filters = body.filters as { kb?: string[]; strictScope?: boolean } | undefined;
+        if (body.noSources === true) return NOTHING;
+        if (filters?.kb?.length) return filters.kb;
+        // With the project loaded it is expanded; without one nothing is searched.
+        if (filters?.strictScope === true) return PROJECT_OWN;
+        return EVERYTHING;
+      };
+
+      // [the caller's questions, newest first; in the project; outside one]
+      const cases: [string, object[], Outcome, Outcome][] = [
+        ['picked', [picks(A)], [A], [A]],
+        ['picked in a project', [inside.picks(A)], [A], [A]],
+        ['every project source off', [inside.off], NOTHING, NOTHING],
+        ['a project nobody narrowed', [inside.own], PROJECT_OWN, [A, B]],
+        ['nothing stored', [silent], PROJECT_OWN, EVERYTHING],
+        // A question without lists.
+        ['off, then without lists', [silent, inside.off], NOTHING, NOTHING],
+        ['off, then without lists many times', [silent, dated, silent, inside.off], NOTHING, NOTHING],
+        ['picked in a project, then without lists', [silent, inside.picks(A)], [A], [A]],
+        ['picked in a project, then dates only', [dated, inside.picks(A)], [A], [A]],
+        ['nobody narrowed, then without lists', [silent, inside.own], PROJECT_OWN, [A, B]],
+        ['picked outside a project, then without lists', [silent, picks(A)], [A], EVERYTHING],
+        // A question that only names sources with @.
+        ['names one, nothing before', [names(A)], PROJECT_OWN, EVERYTHING],
+        ['picked, then names it: it may be picked still', [names(A), picks(A)], [A], [A]],
+        ['picked, then names it and another', [names(A, B), picks(A)], [A], [A]],
+        ['picked, then names it and says it is not picked', [namesOnly(A), picks(A)], [A], EVERYTHING],
+        ['picked, then names another', [names(B), picks(A)], [A], EVERYTHING],
+        ['two picked, then names one', [names(B), picks(A, B)], [A, B], EVERYTHING],
+        ['picked, then another, then the first again', [names(A), names(B), picks(A)], [A], EVERYTHING],
+        ['picked, named twice', [names(A), names(A), picks(A)], [A], [A]],
+        ['picked, then none, then names it', [names(A), silent, picks(A)], [A], EVERYTHING],
+        ['off, then names one', [names(B), inside.off], NOTHING, NOTHING],
+        ['off, then names one and says it is not picked', [namesOnly(B), silent, inside.off], NOTHING, NOTHING],
+        // A newer question that says decides alone.
+        ['off, then picked', [picks(B), inside.off], [B], [B]],
+        ['picked, then off', [inside.off, picks(A)], NOTHING, NOTHING],
+        ['picked, then nobody narrowed', [silent, inside.own, inside.picks(A)], PROJECT_OWN, [A, B]],
+      ];
+      for (const [title, rows, within, outside] of cases) {
+        it(title, async () => {
+          expect(outcome((await inProject(rows)).body), 'in the project').to.deep.equal(within);
+          expect(outcome((await turn(rows)).body), 'outside a project').to.deep.equal(outside);
+        });
       }
+
+      it('is found behind more questions than one read holds, and the next follow-up keeps the same', async () => {
+        const web = Array.from({ length: 70 }, () => silent);
+        const { body, asked: reads } = await turn([...web, inside.off]);
+        expect(reads).to.have.length(2);
+        expect(outcome(body)).to.equal(NOTHING);
+        expect(outcome((await turn([{ appliedFilters: storedScopeOf(body) }, ...web, inside.off])).body)).to.equal(NOTHING);
+      });
+
+      it("decides an agent's chat as one outside a project", async () => {
+        const filtersOf = async (...rows: object[]) => (await turn(rows, undefined, 'mcp', ME, { sessionType: 'agent', projectId: PROJECT })).body.filters;
+        expect(await filtersOf(names(A), picks(A))).to.deep.equal({ apps: [], kb: [A] });
+        expect(await filtersOf(names(B), picks(A))).to.equal(undefined);
+        expect(await filtersOf(silent, picks(A))).to.equal(undefined);
+      });
     });
 
     it('a source stored without its id: left out beside one that is open, and refused alone', async () => {

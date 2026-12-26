@@ -117,7 +117,7 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
-  /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
+  /** For one named with @: whether it is also part of the chat's own selection. Older rows only say so when it is. */
   picked?: boolean;
   /** In a copy of another person's question: a source its copier could not open, with no id. */
   redacted?: boolean;
