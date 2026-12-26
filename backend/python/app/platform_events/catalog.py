@@ -70,6 +70,7 @@ FIELDS: dict[str, str] = {
     "error_class": "class of the failure, from the closed set of app.utils.error_class; None when it succeeded",
     "error_code": "class name of the error",
     "event_type": "event type of the broker message",
+    "expected": "whether the caller said beforehand that this answer is a normal one for the request, such as a cache miss",
     "external_references": "references to names no file in the repo defines",
     "files_without_facts": "files whose stored facts could not be read",
     "fresh_until": "time.monotonic() of this process past which the count is too old to serve; None with no count",
@@ -1524,6 +1525,13 @@ _event(
     "connector",
 )
 _event(
+    "connector.sync.start_refused",
+    "A request to sync met a run in progress at the concurrency limit and was recorded on that run (live_run_recorded), or met a run a person asked to stop and was dropped (live_run_stopped), or was a full sync that met a live run and was recorded as a catch-up only (live_run_full_not_recorded); no run was stopped or queued over it. trigger is the caller: event, boot or failed_start",
+    "connector",
+    "reason",
+    "trigger",
+)
+_event(
     "graph.schema.not_ensured",
     "The connector service could not ensure the graph schema at start, after its retries",
 )
@@ -1787,6 +1795,7 @@ _event(
     "status_class",
     "duration_seconds",
     "library",
+    "expected",
 )
 _event(
     "db.pool.sampled",
@@ -1795,4 +1804,9 @@ _event(
     "pool_size",
     "pool_idle",
     "pool_max",
+)
+_event(
+    "outbound_address.refused",
+    "Something asked to connect to an address the deployment never reaches for a customer (a connector, model, MCP or sign-in server's host, or a page to fetch). kind: metadata (link-local or cloud metadata), loopback (this machine) or private (any other address or name that is not public). Never the address or the host name",
+    "kind",
 )

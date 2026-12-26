@@ -1742,6 +1742,9 @@ legacy docker mode. Listens on loopback; admits only that caller's calls.
       value: {{ printf "%s-%s" $root.Release.Namespace $root.Release.Name | quote }}
     - name: SANDBOX_DATA_VOLUME
       value: {{ $root.Values.sandboxBroker.dataVolume | default "pipeshub_sandbox_data" | quote }}
+    # The engine images the broker may run have this registry's names: the proxy lets it pull and start no others.
+    - name: HARNESS_ENGINE_IMAGE_REGISTRY
+      value: {{ include "pipeshub-ai.engineImageRegistry" $root | quote }}
     {{- else }}
     - name: DOCKER_PROXY_TOKEN
       valueFrom:

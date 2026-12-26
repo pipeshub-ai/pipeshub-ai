@@ -299,12 +299,18 @@ class EgressProxy:
             request = checked.request
             self._report_hidden(binding, checked.hidden)
         destination = check_destination(target, binding.policy)
-        granted = self.push_grants.admit(inspected, target, binding, git) if git is not None else None
+        # A repository or registry configured as https: a plain request to its port would carry the credential unsealed.
+        in_clear = not secure and target.port == HTTPS_PORT and destination.upstream is None
+        granted = self.push_grants.admit(inspected, target, binding, git, in_clear=in_clear) if git is not None else None
         if git is not None:
             check_git_request(inspected, target.path, granted[0] if granted is not None else git)
         routes = (
             (granted[1],) if granted is not None else credential_routes(request, target, binding, self._foreign_to(binding))
         )
+        if in_clear and any(
+            route.injection in (CredentialInjection.BASIC, CredentialInjection.SUBSTITUTE) for route in routes
+        ):
+            raise EgressRefused(R.SCHEME_NOT_ALLOWED, "a credential for this port is sent over https only", host=target.host)
         credentials = [(route, await self._token(route, binding)) for route in routes]
         substitutions = [
             (route.placeholder, token) for route, token in credentials if route.injection is CredentialInjection.SUBSTITUTE
