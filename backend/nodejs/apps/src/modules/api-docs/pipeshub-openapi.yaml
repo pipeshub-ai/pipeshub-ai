@@ -63667,6 +63667,12 @@ paths:
             node without `id`, `name`, `nodeType` or `connector`, or with an empty `id`, `name` or `nodeType`; `visibility` or `chatSharing` not one of
             its values.
 
+            Also when a source that is new to the project is sent without a name (`HTTP_BAD_REQUEST`, "Each new
+            source needs a name. Pick the source again and save."). When `visibility: private` was sent and this
+            save had already taken the organization's access to the project's files away, the message says so:
+            nothing was saved. Send the save again with the name; to give the access back, send `visibility: org`
+            after it.
+
             Also returned, before authentication, when a query value, or any string in a JSON or form-encoded body, looks like markup to the app-wide XSS filter: an HTML tag, a script tag, `<iframe`, `<object`, `<embed` or `<svg` tag, a word starting with `on` followed by `=` (meant for inline event handlers such as `onerror=`, it also catches plain text such as `one=1`), a `javascript:` or `data:text/html` URL, an encoded script tag (`&lt;script`, `%3cscript`), or any string longer than 100,000 characters (`HTTP_BAD_REQUEST`, "HTML tags, scripts, and XSS content are not allowed in ...", naming the field or query parameter; a string over 100,000 characters is refused as too long instead). A JSON body that does not parse is refused the same way, also before authentication (`HTTP_BAD_REQUEST`, "The request body is not valid JSON.").
           content:
             application/json:

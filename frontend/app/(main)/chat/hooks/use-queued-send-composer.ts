@@ -5,7 +5,7 @@ import { useChatStore } from '@/app/(main)/chat/store';
 /**
  * Ties the composer's box to the slot: a text given back (an edited queued question, a refused send) goes into the box,
  * before what was typed there since, and the slot knows whether the box holds text, so a queued question is edited only
- * into an empty one. Queued questions never sit in the box. Texts given back to the paired slot come into this box too.
+ * into an empty one that is free. Queued questions never sit in the box. Texts given back to the paired slot come into this box too.
  * While `paused` (the box holds an earlier question being edited) a text given back waits on its slot.
  */
 export function useQueuedSendComposer(
@@ -14,7 +14,8 @@ export function useQueuedSendComposer(
   setText: Dispatch<SetStateAction<string>>,
   paused = false,
 ): void {
-  const hasText = text.trim().length > 0;
+  // An edit holds the box also while its text is empty: a second question given back would replace the one that waits.
+  const hasText = paused || text.trim().length > 0;
   useEffect(() => {
     if (slotId && useChatStore.getState().slots[slotId]) useChatStore.getState().updateSlot(slotId, { composerHasText: hasText });
   }, [slotId, hasText]);

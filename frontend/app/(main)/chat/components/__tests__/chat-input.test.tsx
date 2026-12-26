@@ -1760,11 +1760,37 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       });
       type('Edited question');
       fireEvent.keyDown(composer(), { key: 'Enter' });
+      // The box can still be typed in while the check runs.
+      type('Edited question, again');
       act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      type('For the other chat');
       await act(async () => check.resolve({ breadcrumbs: [] }));
 
       expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
-      expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question');
+      expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
+    });
+
+    it('stays open for a file that is still uploading when the check ends, and then goes with it', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const upload = deferred<ReturnType<typeof ref>>();
+      renderInput({ onUploadFile: vi.fn(() => upload.promise), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => pick(pdf()));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(composer().value).toBe('Edited question');
+      await act(async () => upload.resolve(ref('rec-late')));
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question', attachments: [ref('rec-late')] },
+      );
     });
 
     it('stays in the edit when its files and those set aside are more than one message takes', async () => {

@@ -140,6 +140,28 @@ export function filtersToRestore(
   return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
 }
 
+/** A source deleted since a question was asked: shown and left out like any the person can't open, with no name. */
+const deletedMeta = (node: AppliedFilterNode): CollectionMeta => ({
+  name: '',
+  nodeType: node.nodeType,
+  connector: node.connector,
+  ancestorIds: useChatStore.getState().collectionMetaCache[node.id]?.ancestorIds ?? [],
+  unavailable: true,
+  refusedAt: Date.now(),
+});
+
+/**
+ * The questions of a chat read just now mark sources as deleted: a check that found one open before does not hold any
+ * more, also for a question that is not the latest. Only a check made from here on can lift it.
+ */
+export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | undefined>): void {
+  const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();
+  const gone = asked
+    .flatMap((applied) => BUCKETS.flatMap((bucket) => applied?.[bucket] ?? []))
+    .filter((node) => node.deleted === true && selectable(true)(node) && known[node.id]?.unavailable === false);
+  if (gone.length > 0) setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
+}
+
 /**
  * Put a stored message's selection back in the composer, with the names its
  * pills need. A saved-agent or project chat narrows its own apps and
@@ -188,15 +210,7 @@ export function restoreAppliedFilters(
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
       if (node.deleted) {
-        // Shown and left out like any source the person can't open, with no name.
-        meta[node.id] = {
-          name: '',
-          nodeType: node.nodeType,
-          connector: node.connector,
-          ancestorIds: store.collectionMetaCache[node.id]?.ancestorIds ?? [],
-          unavailable: true,
-          refusedAt: Date.now(),
-        };
+        meta[node.id] = deletedMeta(node);
         continue;
       }
       // A scope an API caller sent is stored by id alone; the pill then looks its name up.

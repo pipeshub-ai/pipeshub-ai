@@ -17,6 +17,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import type { AppliedFilterNode } from '@/chat/types';
 import { clearSessionCache } from '@/lib/api/session-cache';
 import { askedAgainHere, checkSources, sourceChecksDone } from '../check-sources';
+import { noteDeletedSources } from '../restore-applied-filters';
 import { isPlainChat, nothingOpenIn, openTurnScope, picksAreClosed, withoutClosedSources } from '../open-scope';
 
 const refusal = (statusCode: number) => ({ type: ErrorType.NOT_FOUND, message: 'no', statusCode });
@@ -79,6 +80,20 @@ describe('checkSources', () => {
     hub.getNodeChildren.mockRejectedValue(refusal(404));
     await checkSources(turn);
     expect(nothingOpenIn(turn, meta())).toBe(true);
+  });
+
+  it('a chat read since that marks a source as deleted closes it again, also in an older question, until a new check', async () => {
+    await checkSources({ apps: [node('gone')] });
+    useChatStore.setState({ collectionMetaCache: { gone: { ...node('gone'), unavailable: false }, open: { ...node('open'), unavailable: false } } });
+    const older = { apps: [{ ...node('gone'), deleted: true }], kb: [] };
+    noteDeletedSources([older, null, { apps: [node('open')], kb: [] }]);
+    expect(meta().gone).toMatchObject({ name: '', unavailable: true });
+    expect(meta().open?.unavailable).toBe(false);
+    expect(openTurnScope(older)).toBeNull();
+
+    hub.getNodeChildren.mockResolvedValue({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    await checkSources(older);
+    expect(openTurnScope(older)?.apps).toEqual([node('gone')]);
   });
 
   it('gives a source that opens again its name and place back, and keeps those it has', async () => {

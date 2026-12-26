@@ -1797,14 +1797,18 @@ export function ChatInput({
   // ── Execute message action (regenerate or edit query) ──
   // Runs the action as the box is by then, after its sources were asked about again.
   const runActionRef = useRef<(asked: NonNullable<ActiveMessageAction>) => void>(() => undefined);
-  const askingSourcesForRef = useRef<ActiveMessageAction>(null);
+  // `words`: the edit's as they are now, since they can still be changed while its sources are asked about.
+  const askingSourcesRef = useRef<{ action: NonNullable<ActiveMessageAction>; words: string } | null>(null);
+  const editWords = useCallback(() => {
+    const words = stripMentionPads(message, retainedMentions(message, mentions)).trim();
+    return quotedExcerpt ? formatQuotedSelection(quotedExcerpt, words) : words;
+  }, [message, mentions, quotedExcerpt]);
   const executeMessageAction = useCallback((sourcesAsked = false) => {
-    if (!activeMessageAction || askingSourcesForRef.current === activeMessageAction) return;
+    if (!activeMessageAction || askingSourcesRef.current?.action === activeMessageAction) return;
 
     const isEdit = activeMessageAction.type === 'editQuery';
     const af = activeMessageAction.appliedFilters;
-    const editedText = isEdit ? stripMentionPads(message, retainedMentions(message, mentions)).trim() : '';
-    const nextQuery = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, editedText) : editedText;
+    const nextQuery = isEdit ? editWords() : '';
     // An empty edit has no question to answer; stay in edit mode so the text can be fixed.
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
@@ -1827,13 +1831,14 @@ export function ChatInput({
       const asked = originalFilters ?? state.settings.filters;
       if (isPlainChat(state, regenSlotId) && !looksInNoSource(state.settings) && nothingOpenIn(asked, state.collectionMetaCache)) {
         // Access can be given back: asked once more while the edit is still open, and refused only if it still can't.
-        askingSourcesForRef.current = activeMessageAction;
+        const asking = { action: activeMessageAction, words: nextQuery };
+        askingSourcesRef.current = asking;
         void askedAgainHere(asked, regenSlotId).then((here) => {
-          askingSourcesForRef.current = null;
+          if (askingSourcesRef.current === asking) askingSourcesRef.current = null;
           if (here) runActionRef.current(activeMessageAction);
           // The switch to another chat closed the edit: its words wait in the box of the chat they were written in.
           else if (activeSlotId && useChatStore.getState().activeSlotId !== activeSlotId) {
-            useChatStore.getState().updateSlot(activeSlotId, { composerRestore: nextQuery });
+            useChatStore.getState().updateSlot(activeSlotId, { composerRestore: asking.words });
           }
         });
         return;
@@ -1871,10 +1876,13 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat, t]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, editWords, uploadedFiles, leaveEditFiles, isAgentChat, t]);
   useEffect(() => {
+    const asking = askingSourcesRef.current;
+    if (asking && asking.action === activeMessageAction) asking.words = editWords();
     runActionRef.current = (asked) => {
-      if (activeMessageAction === asked) executeMessageAction(true);
+      // A file added meanwhile is still on its way: the edit stays open, as when it is submitted.
+      if (activeMessageAction === asked && !waitForUploads()) executeMessageAction(true);
     };
   });
 

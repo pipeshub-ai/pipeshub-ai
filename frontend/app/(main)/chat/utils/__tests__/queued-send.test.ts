@@ -309,4 +309,12 @@ describe('the box', () => {
     expect(box).toBe('refused\ntyping');
     expect(slot(slotId).composerRestore).toBeNull();
   });
+
+  it('is not free for a queued question while an earlier one is edited in it, also with its text cleared', () => {
+    const slotId = streamingChat();
+    const hook = renderHook(({ paused }) => useQueuedSendComposer(slotId, '', vi.fn(), paused), { initialProps: { paused: true } });
+    expect(slot(slotId).composerHasText).toBe(true);
+    hook.rerender({ paused: false });
+    expect(slot(slotId).composerHasText).toBe(false);
+  });
 });

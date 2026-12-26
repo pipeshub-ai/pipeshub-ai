@@ -315,6 +315,48 @@ class TestAListingDiscoversABoundedNumberOfServers:
 
         run_on_virtual_time(main)
 
+    @pytest.mark.parametrize(("closing_seconds", "third_is_listed", "took"), [(4, True, 8), (30, False, 15)])
+    def test_a_connection_still_closing_keeps_its_slot(
+        self, monkeypatch: pytest.MonkeyPatch, closing_seconds: int, third_is_listed: bool, took: int,
+    ) -> None:
+        async def main() -> None:
+            from app.agents.mcp.models import MCPToolInfo
+
+            started: list[str] = []
+            open_now = most = 0
+
+            async def _discover(instance: dict, auth: dict, owner: str, cfg: object, **kwargs: Any) -> tuple:  # noqa: ANN401
+                nonlocal open_now, most
+                started.append(instance["_id"])
+                open_now += 1
+                most = max(most, open_now)
+                try:
+                    if len(started) <= 2:
+                        try:
+                            await asyncio.sleep(60)
+                        finally:
+                            await asyncio.sleep(closing_seconds)
+                finally:
+                    open_now -= 1
+                return [MCPToolInfo(name="t", namespaced_name=f"mcp_{instance['_id']}_t")], auth
+
+            monkeypatch.setattr(mcp_servers, "LISTING_DISCOVERY_CONCURRENCY", 2)
+            monkeypatch.setattr(mcp_servers, "LISTING_DISCOVERY_BUDGET_SECONDS", 4)
+            monkeypatch.setattr(mcp_servers, "LISTING_DISCOVERY_DEADLINE_SECONDS", 15)
+            loop = asyncio.get_running_loop()
+            began = loop.time()
+            with patch.object(mcp_servers, "discover_tools_for_owner", new=_discover):
+                instances = await _list_my_servers(_listing_store(3))
+
+            assert loop.time() - began == pytest.approx(took)
+            assert most == 2
+            assert len(started) == (3 if third_is_listed else 2)
+            assert sum(bool(entry["tools"]) for entry in instances) == int(third_is_listed)
+            await asyncio.sleep(40)
+            assert open_now == 0
+
+        run_on_virtual_time(main)
+
     async def test_a_server_over_its_own_budget_is_named_as_slow(self, monkeypatch: pytest.MonkeyPatch) -> None:
         async def _discover(instance: dict, auth: dict, owner: str, cfg: object, **kwargs: Any) -> tuple:  # noqa: ANN401
             await asyncio.sleep(5)
