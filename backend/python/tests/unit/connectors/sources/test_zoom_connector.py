@@ -2426,6 +2426,7 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         dep = connector.data_entities_processor
         dep.get_app_user_links = AsyncMock(return_value=[])
         dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        dep.owe_full_sync = AsyncMock()
         accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
         dep.source_accounts = MagicMock(return_value=accounts)
         listing = SourceUserListing(includes_inactive=False)
@@ -2449,6 +2450,8 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         await accounts.ensure_loaded()
         assert accounts.holds("guest@example.org", "zu-guest-new")
         assert not accounts.holds("guest@example.org", "zu-guest-old")
+        # The holder's own grants went too when the later meeting was read first: a full sync writes them again.
+        assert dep.owe_full_sync.await_count == (order == "present_first")
 
 
     @pytest.mark.asyncio
