@@ -374,6 +374,8 @@ export const CROSS_TENANT_ROUTES: Readonly<Record<string, CrossTenantRow>> = {
   [`POST ${INTERNAL}/runs/:runId/memories`]: attempt(fenced),
   // ADR-MEM-03 D3: `recall_memories`, the run-bound token's run only.
   [`GET ${INTERNAL}/runs/:runId/memories/search`]: { ...attempt(), query: 'q=qa26' },
+  // Memory v2 B1: the pre-run packet's gate, the run-bound token's run only.
+  [`POST ${INTERNAL}/runs/:runId/memories/packet`]: attempt(() => ({ ...fenced(), contentKeys: [] })),
   // ADR-MEM-04: `forget_memory`'s check before its card, and the forget its person's approval makes.
   [`GET ${INTERNAL}/runs/:runId/memories/:memoryId/forgettable`]: attempt(),
   [`POST ${INTERNAL}/runs/:runId/memories/:memoryId/forget`]: attempt(() => ({
