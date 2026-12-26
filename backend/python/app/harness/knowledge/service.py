@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.core.org_context import org_of
-from app.harness.knowledge.directory import GraphPublicationDirectory, split_container
+from app.harness.knowledge.directory import (
+    GraphPublicationDirectory,
+    PublicationStoreError,
+    split_container,
+)
 from app.harness.knowledge.graph import Doc, doc, docs, graph_of, text
 from app.services.featureflag.platform_settings import is_knowledge_publications_enabled
 from app.services.graph_db.interface.graph_db_provider import (
@@ -108,8 +112,11 @@ class KnowledgePublications:
     # ---- principals and containers
 
     async def _user_key(self, user_id: str, org_id: str) -> str | None:
-        """The user's graph key when they are a user of this org."""
-        user = doc(await self._graph.get_user_by_user_id(user_id, org_id=org_id))
+        """The user's graph key when they are a user of this org; a failed read raises."""
+        try:
+            user = doc(await self._graph.get_user_by_user_id(user_id, raise_on_error=True, org_id=org_id))
+        except Exception as error:
+            raise PublicationStoreError("the user was not read") from error
         if user is None or org_of(user) not in (org_id, None):
             return None
         return text(user, "id", "_key")
@@ -258,11 +265,11 @@ class KnowledgePublications:
             after: str | None = None
             while len(found) < cap:
                 records = await self._graph.get_records_by_record_group(
-                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after,
+                    container.key, container.connector_id, org_id, -1, limit=_PAGE, after_key=after, raise_on_error=True,
                 )
                 # Typed records do not carry virtualRecordId (FileRecord drops it), so it is read by id.
                 vids: Doc = (
-                    doc(await self._graph.get_virtual_record_ids_for_record_ids([r.id for r in records])) or {}
+                    doc(await self._graph.get_virtual_record_ids_for_record_ids([r.id for r in records], raise_on_error=True)) or {}
                     if records
                     else {}
                 )

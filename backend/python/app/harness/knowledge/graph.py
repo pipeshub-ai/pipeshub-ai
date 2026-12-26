@@ -60,9 +60,12 @@ class PublicationGraph(Protocol):
         *,
         limit: int | None = ...,
         after_key: str | None = ...,
+        raise_on_error: bool = ...,
     ) -> list[Record]: ...
 
-    async def get_virtual_record_ids_for_record_ids(self, record_ids: list[str]) -> object: ...
+    async def get_virtual_record_ids_for_record_ids(
+        self, record_ids: list[str], *, raise_on_error: bool = ...
+    ) -> object: ...
 
 
 def graph_of(provider: object) -> PublicationGraph:

@@ -20,6 +20,7 @@ from app.utils.pattern_match import (
     merge_pattern_match_results,
     render_pattern_match_coverage_note,
 )
+from harness_core.knowledge.publications import ReadGrant
 from tests.unit.utils.grep_world import (
     CALLER,
     ORG,
@@ -65,6 +66,21 @@ async def merge(world: GrepWorld, raw: list[dict], *, caller: str | None = None,
 
 
 # ---- an agent's caller ------------------------------------------------------------------------------------------------
+
+
+async def test_unread_publications_keep_the_callers_own_matches(world: GrepWorld) -> None:
+    class Unread(OwnOnlyPublications):
+        async def read_grants(self, user_id: str | None, org_id: str, record_ids: Any, *, own: Any) -> dict:  # noqa: ANN401
+            if not own.intersection(record_ids):
+                raise RuntimeError("publications unavailable")
+            return {rid: ReadGrant("own") for rid in record_ids if rid in own}
+
+    for v in ("v1", "v2"):
+        world.add(v, "c1", "falcon")
+    world.grant(READER, "v1", "v2")
+    world.grant(CALLER, "v2")
+    entries, _ = await merge(world, hits(world, "v1", "v2"), caller=CALLER, publications=Unread())
+    assert names(world, entries) == ["v2"]
 
 
 async def test_merge_gate_runs_before_cap(world: GrepWorld) -> None:
