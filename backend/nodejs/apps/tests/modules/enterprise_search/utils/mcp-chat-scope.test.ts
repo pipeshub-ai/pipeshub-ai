@@ -175,20 +175,32 @@ describe('a chat continued by the MCP chat tool', () => {
       }
     });
 
-    it('a question that does not say which sources the chat is on leaves it to the one before it', async () => {
+    it('a project question that does not say which sources the chat is on leaves it to the one before it', async () => {
       const onlyNames = { appliedFilters: { apps: [], kb: [node(B, true)], createdAfter: '2026-02-02' } };
       const others = Array.from({ length: 60 }, () => ({ authorUserId: OTHER }));
       const limited = { appliedFilters: { apps: [], kb: [node(A)], createdAfter: '2026-01-01' } };
-      for (const run of [(rows: object[]) => turn(rows), inProject]) {
-        const { body } = await run([onlyNames, ...others, limited]);
-        expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
-        expect(body.createdAfter, "the latest question's dates").to.equal('2026-02-02');
-      }
+      const { body } = await inProject([onlyNames, ...others, limited]);
+      expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
+      expect(body.createdAfter, "the latest question's dates").to.equal('2026-02-02');
       // In a project: a question asked of the web stores no scope.
       expect(asked((await inProject([{}, limited])).body, project).older).to.deep.equal({ apps: [], kb: [A] });
       expect(asked((await inProject([{}, { appliedFilters: { apps: [], kb: [], narrowed: true } }])).body, project).older)
         .to.deep.include({ apps: [], kb: [] });
       expect((await turn([onlyNames])).body, 'none before it').to.deep.equal({ query: 'next', createdAfter: '2026-02-02' });
+    });
+
+    it('outside a project a question that only names sources decides, unless it names every source picked before', async () => {
+      const names = (...ids: string[]) => ({ appliedFilters: { apps: [], kb: ids.map((id) => node(id, true)) } });
+      const picks = (...ids: string[]) => ({ appliedFilters: { apps: [], kb: ids.map((id) => node(id)) } });
+      for (const sessionType of ['chat', 'agent']) {
+        const filtersOf = async (...rows: object[]) => (await turn(rows, undefined, 'mcp', ME, { sessionType })).body.filters;
+        expect(await filtersOf(names(A), picks(A)), 'it may have been picked still').to.deep.equal({ apps: [], kb: [A] });
+        expect(await filtersOf(names(A, B), picks(A))).to.deep.equal({ apps: [], kb: [A] });
+        expect(await filtersOf(names(B), picks(A)), 'the pick was removed').to.equal(undefined);
+        expect(await filtersOf(names(B), picks(A, B)), 'one of the picks was removed').to.equal(undefined);
+        expect(await filtersOf(names(B), picks())).to.equal(undefined);
+        expect(await filtersOf(names(A), {}, picks(A)), 'nothing picked in between').to.equal(undefined);
+      }
     });
 
     it('a source stored without its id: left out beside one that is open, and refused alone', async () => {
