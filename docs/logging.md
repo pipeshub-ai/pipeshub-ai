@@ -394,6 +394,9 @@ consumer's or the boot job's OrgContext. So every line of a run, the connector's
 | `sync_run.start` | INFO | `sync_type` (`full`, `incremental`) |
 | `sync_run.end` | INFO; WARNING for `partial`, for `parts_failed` or a lost lease; a failure at its class's level, except an incomplete sync (below) | `sync_type`, `duration_ms`, `outcome`, `reason`, `full_sync_cut_short=true` when the next sync runs in full, the run's counts and `backoff_wait_ms` (below); on failure the `log_failure` fields |
 | `sync_run.refused` | INFO | `reason` (the admission) |
+| `sync_start.refused` | INFO; WARNING for `live_run_full_not_recorded` | `reason`: `live_run_recorded` (a request at the concurrency limit met a run in progress and was recorded on it, nothing queued), `live_run_stopped` (the run was asked to stop: the request is dropped) or `live_run_full_not_recorded` (a full sync met a run in progress: the catch-up is recorded as an incremental one and the full sync is not); `trigger`: `event`, `boot` or `failed_start`. Counted as `pipeshub_activity_total{activity="sync_start_refused_<trigger>",status="<reason>"}` |
+| `sync_start.queue_read_failed` | WARNING | the `log_failure` fields: the connector's row could not be read when its request was queued; the request is redelivered (event handler) or logged (boot, failed start) |
+| `sync_start.queue_write_failed` | WARNING | the `log_failure` fields: a write that records or queues the request failed; handled as above |
 | `sync_run.superseded` | WARNING | `outcome=failure`: the run's heartbeat found the connector no longer its own (another run started, or another process marked this one failed after it showed no progress for the stale window). The run stops and writes no status |
 | `sync_run.start_failed` | the failure's level | the `log_failure` fields |
 | `sync_step.failed` | ERROR, WARNING for an optional step | `step` (`status_write`, `idle_write`, `drain`, `unlink`, …), the `log_failure` fields |

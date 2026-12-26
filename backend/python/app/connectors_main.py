@@ -73,6 +73,7 @@ from app.connectors.core.sync.resume_claim import (
     own_clock_only,
     pod_clock_starts,
     publish_status_metrics,
+    queue_behind_run,
     resume_without_claim,
     store_clock_ready,
     store_decided,
@@ -158,9 +159,6 @@ from app.modules.demo_data.router import demo_data_router
 from app.plugins import load_plugins
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
-    ConsumerType,
-    MessageBrokerType,
-    Topic,
     get_message_broker_type,
 )
 from app.services.messaging.kafka.utils.utils import KafkaUtils
@@ -756,16 +754,8 @@ async def _queue_failed_start(graph_provider: IGraphDBProvider, logger: logging.
     on QUEUED. A covered one is left alone, since a flag would make the run already serving it repeat, and so is a connector
     that could not be built: the drain would re-publish an init that fails the same way."""
     try:
-        await graph_provider.update_node(
-            connector_id,
-            CollectionNames.APPS.value,
-            {
-                "status": AppStatus.QUEUED.value,
-                ConnectorStateKeys.PENDING_RESYNC: True,
-                "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
-                "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
+        # Not over a run in progress (``queue_behind_run`` records the request on it instead): a blind QUEUED stopped that run.
+        await queue_behind_run(graph_provider, connector_id, logger=logger, trigger="failed_start")
     except asyncio.CancelledError:
         raise
     except Exception as e:

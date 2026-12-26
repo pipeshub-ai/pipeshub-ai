@@ -1524,6 +1524,13 @@ _event(
     "connector",
 )
 _event(
+    "connector.sync.start_refused",
+    "A request to sync met a run in progress at the concurrency limit and was recorded on that run (live_run_recorded), or met a run a person asked to stop and was dropped (live_run_stopped), or was a full sync that met a live run and was recorded as a catch-up only (live_run_full_not_recorded); no run was stopped or queued over it. trigger is the caller: event, boot or failed_start",
+    "connector",
+    "reason",
+    "trigger",
+)
+_event(
     "graph.schema.not_ensured",
     "The connector service could not ensure the graph schema at start, after its retries",
 )
