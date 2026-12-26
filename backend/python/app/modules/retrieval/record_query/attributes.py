@@ -215,11 +215,14 @@ def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a 
 
 def judged_words(d: AttributeDefinition, asked: Iterable[str], held: Container[str]) -> list[str]:
     """An enum condition's words as the judge reads them beside rows that show options by label. An option id is named
-    only when one of those rows holds the option (``held``): no other option's name is the asker's to learn of."""
+    only when one of those rows holds the option (``held``): no other option's name is the asker's to learn of. One
+    whose label another option shares stays an id: by label, a row of the other option would read as the one asked."""
     out: list[str] = []
     for word in asked:
         stored = canonical_keyword(word)
         label = d.enum_label(word) if stored in held else None
+        if label is not None and len(d.enum_options_named(label)) > 1:
+            label = None
         if label is not None:
             out.append(label)
         if label is None or any(option != stored for option in d.enum_options_named(word)):

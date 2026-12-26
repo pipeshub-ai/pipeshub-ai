@@ -441,7 +441,7 @@ async def execute_find_records(
         result.page_stopped = False
     recall = None if _no_recall(query) else await finish_recall(
         state["graph_provider"], context, result, recall_task, correlation_id=qid,
-        people_and_companies=policy.people_and_companies,
+        people_and_companies=policy.people_and_companies, attributes=binding,
     )
     if result.not_classified and state.get("config_service") is not None:
         # As a search does: records this query met that wait for classification
@@ -457,8 +457,7 @@ async def execute_find_records(
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})
         note_retrieved_by(state, "entity", graph_record_refs([{"_key": k} for k in keys]))
     ranked = await _run_text(state, context, query, result, qid)
-    # The recall check reads rows of its own, as stored: only here do they get the attribute values the asker may see.
-    shown = [attr.resolve_row(r, binding) for r in (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]]
+    shown = (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:

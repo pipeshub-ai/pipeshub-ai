@@ -7,6 +7,7 @@ the asker's own words, and a restricted enum's option names never show anywhere.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 from typing import Any
@@ -28,7 +29,6 @@ from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.judge import JudgeOutcome
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
-from app.modules.retrieval.record_query.recall import RecallCheck
 from app.utils.clock import use_clock
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -260,30 +260,36 @@ def test_rows_ranked_by_the_text_step_show_options_by_label() -> None:
     _no_stored_id(text)
 
 
-async def _judged(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, asked: list[str]) -> tuple[str, dict[str, Any], str]:
-    """The conditions and the row the judge reads, and the answer, for a possible match as the recall check returns it:
-    the stored row, its claims not resolved."""
-    seen: dict[str, Any] = {}
+async def _judged(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], *held: dict[str, Any],
+) -> tuple[str, list[dict[str, Any]], str]:
+    """The conditions and the rows the judge reads, and the answer. Search finds records that hold ``held`` and no
+    priority: only their text can say that one, so the recall check decides on the attributes and leaves it open."""
+    seen: dict[str, Any] = {"conditions": "", "known": []}
+    rows = [{**_row(20 + i, {TIER.key: BUG, **values}), "ticket": None} for i, values in enumerate(held)]
+    world["provider"].rows += rows
 
     async def judge(model: Any, conditions: str, candidates: list[Any], **kw: Any) -> Any:  # noqa: ANN401
-        seen.update(conditions=conditions, known=candidates[0].known)
+        seen.update(conditions=conditions, known=[c.known for c in candidates])
         return JudgeOutcome(ran=False, error="no_model")
 
-    row = {**_row(1, {TYPE.key: BUG, AREAS.key: ["a1", GONE], TIER.key: BUG}, due=_day("2026-12-01")), "sortTs": 0}
-    monkeypatch.setattr(op, "_no_recall", lambda _query: False)
-    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))
-    monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=RecallCheck(searched=1, possible=[row])))
+    async def hits() -> list[str]:
+        return [r["_key"] for r in rows]
+
+    monkeypatch.setattr(op, "start_search", lambda *_, **__: asyncio.ensure_future(hits()))
     monkeypatch.setattr(op.judge_module, "judge", judge)
-    text = await _find(world, where=[{"field": TYPE.key, "in": asked}, {"field": AREAS.key, "missing": False}], limit=0)
+    text = await _find(world, where=[asked, {"field": "priority", "in": ["HIGHEST"]}], limit=0)
     return seen["conditions"], seen["known"], text
 
 
 async def test_the_judge_reads_the_options_of_a_stored_row_by_label(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conditions, known, text = await _judged(world, monkeypatch, ["Bug"])
+    conditions, known, text = await _judged(
+        world, monkeypatch, {"all_of": [{"field": TYPE.key, "in": ["Bug"]}, {"field": AREAS.key, "missing": False}]},
+        {TYPE.key: BUG, AREAS.key: ["a1", GONE]})
     assert '"in":["Bug"]' in conditions
-    assert known["attributes"] == {"Type": "Bug", "Area": [attr.UNKNOWN_OPTION, "Web"]}
+    assert [k["attributes"] for k in known] == [{"Type": "Bug", "Area": [attr.UNKNOWN_OPTION, "Web"]}]
     assert '"Type":"Bug"' in text
     _no_stored_id(conditions + json.dumps(known) + text)
 
@@ -291,8 +297,28 @@ async def test_the_judge_reads_the_options_of_a_stored_row_by_label(
 async def test_the_judge_is_told_the_name_of_an_asked_id_only_if_its_rows_hold_the_option(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    conditions, _, text = await _judged(world, monkeypatch, [BUG, CHORE])
+    conditions, _, text = await _judged(world, monkeypatch, {"field": TYPE.key, "in": [BUG, CHORE]}, {TYPE.key: BUG})
     assert f'"in":["Bug","{CHORE}"]' in conditions and "Chore" not in conditions + text
+
+
+@pytest.mark.parametrize(("asked", "kept"), [
+    ({"field": TYPE.key, "in": ["Bug"]}, ["Bug"]),
+    ({"not": {"field": TYPE.key, "in": ["Bug"]}}, ["Feature", None]),
+])
+async def test_the_recall_check_decides_an_option_condition_on_what_the_record_holds(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, asked: dict[str, Any], kept: list[str | None],
+) -> None:
+    _, known, _ = await _judged(world, monkeypatch, asked, {TYPE.key: BUG}, {TYPE.key: FEATURE}, {})
+    assert sorted(str((k.get("attributes") or {}).get("Type")) for k in known) == sorted(map(str, kept))
+
+
+async def test_an_option_whose_label_another_shares_stays_an_id_for_the_judge(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """a1 and a3 are both "Web": by label, a record of a1 would read as the one the condition leaves out."""
+    conditions, known, _ = await _judged(
+        world, monkeypatch, {"not": {"field": AREAS.key, "in": ["a3"]}}, {AREAS.key: ["a1"]}, {AREAS.key: ["a3"]})
+    assert '"in":["a3"]' in conditions and [k["attributes"] for k in known] == [{"Area": ["Web"]}]
 
 
 def test_the_judge_reads_both_meanings_of_a_word_that_is_an_id_and_a_label() -> None:

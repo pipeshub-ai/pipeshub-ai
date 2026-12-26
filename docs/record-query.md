@@ -956,7 +956,7 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -1016,7 +1016,10 @@ with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
   record id or virtual record id only, and a candidate is a row the access
   check already admitted, so nothing the user cannot open is sent. The
   whole prompt is held under `INPUT_TOKEN_BUDGET` (5,000 estimated tokens)
-  by cutting the longest passages first.
+  by cutting the longest passages first; where the known fields alone leave
+  a candidate nothing to quote from, the last candidates are not sent and
+  stay unclear. An enum option is given by its label, and by its id where
+  another option shares the label or no candidate holds the option.
 - **Model**: the `query`-role model at low effort, picked as
   `search_by_entities`' name check picks it (`get_llm_for_role`, which
   falls back to the default model when the role is unassigned); the chat's
