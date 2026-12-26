@@ -293,6 +293,21 @@ def test_a_long_collection_that_ended_during_the_stall_is_named() -> None:
     assert "none of 0.1s or longer ended during this stall" in watch.describe(0.5, here)
 
 
+def test_a_short_collection_in_progress_does_not_hide_the_long_one_before_it() -> None:
+    clock = _Clock()
+    watch = loop_lag_monitor._CollectorWatch(clock)
+    watch.on_gc("start", {"generation": 2})
+    clock.now += 6.0
+    watch.on_gc("stop", {"generation": 2})
+    clock.now += 1.0
+    watch.on_gc("start", {"generation": 0})
+
+    assert watch.describe(7.0, threading.get_ident()) == (
+        "generation 0 in progress for 0.0s on the loop's thread; "
+        "generation 2 ran for 6.0s on the loop's thread and ended 1.0s ago"
+    )
+
+
 @pytest.mark.asyncio
 async def test_the_collector_is_hooked_once_and_only_for_a_watchdog(logger, monkeypatch) -> None:
     watch = loop_lag_monitor._CollectorWatch()

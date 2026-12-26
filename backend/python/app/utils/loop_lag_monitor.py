@@ -119,18 +119,26 @@ class _CollectorWatch:
         running = self._running
         last = self._last_long
         now = self._clock()
+
+        def where(thread_id: int) -> str:
+            return "the loop's thread" if thread_id == loop_thread_id else "another thread"
+
+        parts = []
         if running is not None:
             generation, thread_id, started = running
-            where = "the loop's thread" if thread_id == loop_thread_id else "another thread"
-            return f"generation {generation} in progress for {now - started:.1f}s on {where}"
+            parts.append(f"generation {generation} in progress for {now - started:.1f}s on {where(thread_id)}")
+        else:
+            parts.append("none in progress")
+        # Said beside one in progress too: a short collection that has just begun must not hide the long one before it.
         if last is not None and last[3] >= now - stalled_for:
             generation, thread_id, started, ended = last
-            where = "the loop's thread" if thread_id == loop_thread_id else "another thread"
-            return (
-                f"none in progress; generation {generation} ran for {ended - started:.1f}s on {where} "
+            parts.append(
+                f"generation {generation} ran for {ended - started:.1f}s on {where(thread_id)} "
                 f"and ended {now - ended:.1f}s ago"
             )
-        return f"none in progress; none of {_LONG_COLLECTION_SECONDS}s or longer ended during this stall"
+        elif running is None:
+            parts.append(f"none of {_LONG_COLLECTION_SECONDS}s or longer ended during this stall")
+        return "; ".join(parts)
 
 
 _collector = _CollectorWatch()
