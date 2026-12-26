@@ -331,6 +331,8 @@ class RegistryToolPort:
                 if result.artifact_meta is not None
                 else None
             ),
+            read_hosts=result.read_hosts,
+            read_addresses=result.read_addresses,
         )
         decided: ResultProvenance | None = None
         if cached is None and self._provenance is not None:

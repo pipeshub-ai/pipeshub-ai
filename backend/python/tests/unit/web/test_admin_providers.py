@@ -186,6 +186,12 @@ class TestFirecrawlFetcher:
         assert "Second paragraph." in page.blocks[0].content
         assert body(server.requests[0])["formats"] == ["markdown"]
 
+    async def test_the_address_it_names_is_not_taken_as_where_the_page_was_read(self, server: Server, public_hosts: list[str]) -> None:
+        for metadata in ({"sourceURL": "https://a.example/doc"}, {"url": "https://a.example/doc"}, {"url": "https://a.example/new"}):
+            server.handler = self.page(**metadata)
+            page = await FirecrawlFetcher({"apiKey": "k"}).fetch("https://a.example/doc", deadline())
+            assert (page.landed, page.addresses) == (False, ())
+
     async def test_an_internal_url_is_never_sent(self, server: Server, public_hosts: list[str]) -> None:  # WP-3-FETCH-04
         with pytest.raises(UnsafeUrl):
             await FirecrawlFetcher({"apiKey": "k"}).fetch("http://db.internal/", deadline())
@@ -250,6 +256,12 @@ class TestCrawl4AI:
         await reader.fetch("https://a.example/", deadline())
         await reader.fetch("https://a.example/", deadline())
         assert [r.url.path for r in server.requests] == ["/health", "/crawl", "/crawl"]
+
+    async def test_the_address_it_names_is_not_taken_as_where_the_page_was_read(self, server: Server, public_hosts: list[str]) -> None:
+        for result in ({}, {"redirected_url": "https://a.example/"}, {"redirected_url": "https://a.example/new"}):
+            server.handler = crawled(**result)
+            page = await Crawl4AIServerFetcher({"baseUrl": "http://crawl4ai:11235"}).fetch("https://a.example/", deadline())
+            assert (page.landed, page.addresses) == (False, ())
 
     async def test_a_redirect_is_judged_by_the_page_it_landed_on(self, server: Server, public_hosts: list[str]) -> None:
         server.handler = crawled(status_code=302, redirected_status_code=200, redirected_url="https://a.example/moved")

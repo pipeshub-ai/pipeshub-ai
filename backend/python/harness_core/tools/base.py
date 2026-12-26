@@ -206,6 +206,12 @@ class ToolOutput:
     retry_after_s: float | None = None
     cause: BaseException | None = None
     """The exception behind a failed output; the executor logs it once. Never shown to the model."""
+    read_hosts: tuple[str, ...] = ()
+    """The hosts a page fetch read from: the one it was asked for, the ones it was redirected
+    to and those of the images sent with the page. Set by
+    the fetch itself, never read out of the text; the run's review of the page decides by them. Never shown or stored."""
+    read_addresses: tuple[str, ...] = ()
+    """The addresses that page fetch connected to, redirects included; empty when it cannot tell. As ``read_hosts``."""
     end_fields: Mapping[str, object] = field(default_factory=dict)
     """For the executor's ``tool_call.end`` line: ``reason``, ``error_class``, ``status``,
     ``mcp_reason`` (other keys are dropped). Enums and ids only, never arguments or content."""

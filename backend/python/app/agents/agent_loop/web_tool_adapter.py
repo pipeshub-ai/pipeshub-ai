@@ -26,6 +26,7 @@ import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from app.agent_loop_lib.core.messages import ImagePart, TextPart
 from app.agent_loop_lib.core.types import Source
@@ -46,6 +47,7 @@ from app.utils.tool_handlers import ToolHandlerRegistry
 from app.web.addresses import web_addresses
 from app.web.budget import WEB_BUDGET_KEY, WebBudget
 from app.web.search import FREE_PROVIDERS
+from app.web.tools.fetch_url import resolve_tiny_ref_url
 from app.web.tools.views import web_view
 
 if TYPE_CHECKING:
@@ -54,6 +56,8 @@ if TYPE_CHECKING:
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agents.agent_loop.context import AgentContext
+    from app.utils.chat_helpers import CitationRefMapper
+    from app.web.models import LoadedImage
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +117,7 @@ _WEB_TOOL_SHORT_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-ImageLoader = Callable[[list[str]], Awaitable[list[str | None]]]
+ImageLoader = Callable[[list[str]], Awaitable["list[LoadedImage | None]"]]
 
 
 _ADD_PROVIDER = "The free search engines often refuse servers. An admin can add a search provider in Workspace > Web Search."
@@ -150,7 +154,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         max_images: int = 0,
     ) -> None:
         """``image_loader`` (``fetch_url`` only, when an admin has web images turned on) reads
-        up to ``max_images`` of a page's images as ``data:`` URIs; each failed one is None."""
+        up to ``max_images`` of a page's images; each failed one is None."""
         # Search and fetch change nothing anywhere; their requests carry what the model chose (a query, a URL) to a host
         # outside the organization (FG2). The flow guard never holds them: a query goes only to the search provider, and
         # after a private read a fetch opens only an address the run was given (`app.web.addresses`).
@@ -203,6 +207,16 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if not is_web_payload(payload):
             return output
 
+        shown, images = await self._shown(output, payload)
+        if self._tool_name != FETCH_URL:
+            return shown
+        hosts = _read_hosts(kwargs.get("url"), payload, self._context.tool_state.get("citation_ref_mapper"), images)
+        addresses = _read_addresses(payload, images)
+        return dataclasses.replace(shown, read_hosts=hosts, read_addresses=addresses)
+
+    async def _shown(self, output: ToolOutput, payload: dict[str, Any]) -> "tuple[ToolOutput, list[LoadedImage]]":
+        """The result as the model and the citations read it, with the page images read for it; ``output`` as it is
+        when it cannot be formatted."""
         tool_state = self._context.tool_state
         web_addresses(tool_state).note_result(payload)
         handler = ToolHandlerRegistry.get_handler(payload)
@@ -217,7 +231,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
             formatted_blocks = await handler.format_message(payload, handler_context)
         except Exception:
             logger.exception("WebToolAdapter: format_message failed for %s", self.name)
-            return output
+            return output, []
 
         records = handler.extract_records(payload, org_id=self._context.org_id)
         accumulate_web_records(tool_state, records)
@@ -228,11 +242,11 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
             if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
         ]
         if not text_parts:
-            return output
+            return output, []
 
         sources = [Source(url=rec.get("url"), title=rec.get("title")) for rec in records if rec.get("url")]
         text = "\n".join([*text_parts, *_footer(payload, tool_state)])
-        images = await self._page_images(payload)
+        images, loaded = await self._page_images(payload)
         if any(isinstance(part, ImagePart) for part in images):
             data: str | list[Part] = [TextPart(text=text), *images]
         else:
@@ -242,27 +256,68 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if view is not None:
             # `result_view` finds the card by the returned string, or a list's first text part.
             self._views[data if isinstance(data, str) else text] = view
-        return ToolOutput(success=True, data=data, sources=sources)
+        return ToolOutput(success=True, data=data, sources=sources), loaded
 
-    async def _page_images(self, payload: dict[str, Any]) -> list["Part"]:
-        """The page's first images as parts after the image admission check, for a model that
+    async def _page_images(self, payload: dict[str, Any]) -> "tuple[list[Part], list[LoadedImage]]":
+        """The page's first images as parts after the image admission check, and as they were read, for a model that
         reads images. None for a model that does not: the page's text already describes them,
         and a note per image would say nothing the model asked about."""
         if self._image_loader is None or self._max_images <= 0 or not self._context.is_multimodal_llm:
-            return []
+            return [], []
         urls = [
             image["url"] for image in payload.get("images") or []
             if isinstance(image, dict) and isinstance(image.get("url"), str)
         ][: self._max_images]
         if not urls:
-            return []
+            return [], []
         try:
-            uris = [uri for uri in await self._image_loader(urls) if uri]
+            loaded = [image for image in await self._image_loader(urls) if image is not None]
         except Exception:
             logger.warning("WebToolAdapter: page images could not be read for %s", self.name, exc_info=True)
-            return []
-        # Already decoded in full as they were read (`fetch_image_data_uri`).
-        return await admitted_image_parts(uris, self._context, source="on the page", verified=True) if uris else []
+            return [], []
+        if not loaded:
+            return [], []
+        # Already decoded in full as they were read (`fetch_image`).
+        uris = [image.data_uri for image in loaded]
+        return await admitted_image_parts(uris, self._context, source="on the page", verified=True), loaded
+
+
+def _host_name(host: str | None) -> str | None:
+    """``host`` in the form an address is declared in, an internationalised name included; None for no usable host."""
+    try:
+        return (host.encode("idna").decode("ascii") if host else None) or None
+    except ValueError:
+        return None
+
+
+def _url_host(url: object) -> str | None:
+    try:
+        return urlsplit(url).hostname if isinstance(url, str) else None
+    except ValueError:
+        return None
+
+
+def _read_hosts(
+    asked: object, payload: dict[str, Any], ref_mapper: "CitationRefMapper | None", images: "list[LoadedImage]",
+) -> tuple[str, ...]:
+    """The hosts a page and the ``images`` sent with it were read from: the address the call asked for (a citation ref
+    stands for its link), every redirect and the page's own. Empty when one cannot be read, or the reader cannot tell
+    where it landed, so nothing is concluded from half of it."""
+    if payload.get("landing_unknown") or any(not image.hosts for image in images):
+        return ()
+    link = resolve_tiny_ref_url(asked, ref_mapper) if isinstance(asked, str) else None
+    hosts = [_host_name(host) for host in (
+        _url_host(link), *(payload.get("read_hosts") or ()), _url_host(payload.get("url")),
+        *(host for image in images for host in image.hosts),
+    )]
+    known = [host for host in hosts if host is not None]
+    return tuple(dict.fromkeys(known)) if len(known) == len(hosts) else ()
+
+
+def _read_addresses(payload: dict[str, Any], images: "list[LoadedImage]") -> tuple[str, ...]:
+    """The addresses the page and the ``images`` sent with it were read from; empty when one of them names none."""
+    reads = [tuple(payload.get("read_addresses") or ()), *(image.addresses for image in images)]
+    return tuple(dict.fromkeys(address for read in reads for address in read)) if all(reads) else ()
 
 
 def _footer(payload: dict[str, Any], tool_state: dict[str, Any]) -> list[str]:
