@@ -2414,42 +2414,36 @@ describe('the reader check: who may see an answer', () => {
       expect((await read(BOB, card, w)).row).to.include({ messageType: 'tool_call' }).and.have.property('answerHidden')
     })
 
-    it('a failed run and a question card belong to their sender; one that is nobody\'s is shown to no one', async () => {
+    describe('that names only its sender, or nobody', () => {
       const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
-      const WHY = 'CANARY-WHY'
-      const WHICH = 'CANARY-WHICH'
-      const named = (who: object): Array<ReaderRow & Record<string, unknown>> => {
-        const row = { sessionId: ROOM, orgId: ORG, createdAt: T1, ...who }
-        return [
-          { _id: nextId(), messageType: 'error', content: WHY, labelVer: nextId(), ...row },
-          {
-            _id: nextId(),
-            messageType: 'tool_call',
-            content: '',
-            tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: WHICH }] } }],
-            ...row,
-          },
-        ]
+      const CANARY = 'CANARY-7Q2'
+      const failedRun = { messageType: 'error', content: CANARY }
+      const card = {
+        messageType: 'tool_call',
+        content: '',
+        tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: CANARY }] } }],
       }
-      for (const [who, theirs] of [
-        [{ senderId: CAROL }, CAROL],
-        [{ requestedBy: NOBODY }, undefined],
-        [{}, DANA],
-      ] as const) {
-        const rows = named(who)
-        for (const labelRule of [true, false]) {
-          const w = world(rows)
-          w.deps.labelRule = async () => labelRule
-          // Nothing was said in the chat before these rows.
-          w.deps.rowsUpTo = async () => []
-          for (const person of [DANA, CAROL, BOB]) {
-            const view = await readerView(reader(person), session, rows, { deps: w.deps, member: true, perRecordView })
-            const [failure, card] = view.rows.map((row) => JSON.stringify(row))
-            const says = `${JSON.stringify(who)} read by ${person}, label rule ${String(labelRule)}`
-            expect(failure!.includes(WHY), says).to.equal(person === theirs)
-            // Without the label rule the per-record view alone decides on a card.
-            if (labelRule) expect(card!.includes(WHICH), says).to.equal(person === theirs)
-          }
+      for (const [kind, shape] of [['failed run', failedRun], ['question card', card]] as const) {
+        for (const [who, by, theirs] of [
+          ['its sender alone is shown to them and to no one else', { senderId: CAROL }, CAROL],
+          ["that it is nobody's is shown to no one", { requestedBy: NOBODY }, undefined],
+          ["no one is its owner's", {}, DANA],
+        ] as const) {
+          it(`a ${kind} that names ${who}`, async () => {
+            const row = { _id: nextId(), ...shape, labelVer: nextId(), sessionId: ROOM, orgId: ORG, createdAt: T1, ...by }
+            for (const labelRule of [true, false]) {
+              // Without the label rule the per-record view alone decides on a card.
+              if (!labelRule && kind === 'question card') continue
+              const w = world([row])
+              w.deps.labelRule = async () => labelRule
+              // Nothing was said in the chat before this row.
+              w.deps.rowsUpTo = async () => []
+              for (const person of [DANA, CAROL, BOB]) {
+                const view = await readerView(reader(person), session, [row], { deps: w.deps, member: true, perRecordView })
+                expect(JSON.stringify(view.rows).includes(CANARY), `read by ${person}, label rule ${String(labelRule)}`).to.equal(person === theirs)
+              }
+            }
+          })
         }
       }
     })

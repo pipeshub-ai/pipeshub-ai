@@ -16,6 +16,7 @@ import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configura
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { rowAuthorOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { ownersRunFailures } from '../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -3416,6 +3417,31 @@ export function describeConversationContract(fx: ConversationFixture): void {
           ]);
           const read = (await repo.listMessages(chat._id, { orgId: org, withSenders: true })).slice(-3).map((r) => names(r.dto));
           expect(read).to.deep.equal([{ requestedBy: dora }, { senderId: dora }, {}]);
+        });
+
+        // As the reader check reads a row (`listMessageLabels`), and whose it takes it for (`rowAuthorOf`).
+        const judgedAs = async (row: (carl: string) => NewMessage): Promise<{ author: unknown; carl: string; bob: string }> => {
+          const org = fx.newId(), bob = fx.newId(), carl = fx.newId();
+          const chat = await open(org, bob, {}, userMsg('q'));
+          await repo.appendMessages(chat._id, org, [botMsg('theirs', { senderId: carl } as Partial<NewMessage>)]);
+          const [stored] = await repo.appendMessages(chat._id, org, [row(carl)]);
+          const labels = await repo.listMessageLabels(org, [stored!._id]);
+          return { author: rowAuthorOf(labels.get(stored!._id)!, bob), carl, bob };
+        };
+
+        it('the reader check takes a failed run that names only its sender for theirs', async () => {
+          const { author, carl } = await judgedAs((by) => failedRun({ senderId: by } as Partial<NewMessage>));
+          expect(author).to.equal(carl);
+        });
+
+        it('the reader check takes a question card that names only its sender for theirs', async () => {
+          const { author, carl } = await judgedAs((by) => card({ senderId: by } as Partial<NewMessage>));
+          expect(author).to.equal(carl);
+        });
+
+        it("the reader check takes a row that is nobody's for nobody's, not for the owner's", async () => {
+          const { author, bob } = await judgedAs(() => failedRun());
+          expect(author).to.equal(NOBODY).and.not.equal(bob);
         });
 
         it("in a chat handed over it is its question's, else the owner's of that time", async () => {
