@@ -66857,7 +66857,9 @@ paths:
         team connector without an access limit, but not widen or lift its
         limit. They may add one only with a limit, to items they can open,
         and with access to that connector; adding it whole is the owner's or
-        an administrator's call, also when it was on the agent before.
+        an administrator's call, also when it was on the agent before. An
+        added connector they have no access to is answered with 400, like one
+        that does not exist.
 
         **Success response**
 
@@ -66949,7 +66951,8 @@ paths:
           description: |
             Another save changed the agent's knowledge, tools or service account, or turned it into a
             service-account agent, while this one was under way. Nothing of this save
-            is stored. Read the agent again, then save again.
+            is stored. Read the agent again, then save again. A save that changes the tools and is sent
+            twice can get this for the second one: the first is stored.
           content:
             application/json:
               schema:
@@ -67207,7 +67210,9 @@ paths:
         written before anything is published: a failure part-way leaves the live version as it
         was, and trying again finishes the rollback. A version that searches a source that is
         gone or that the caller cannot open, and that is not on the agent now, is refused with
-        400. Only the agent's editors.
+        400. On a service-account agent bound to a service account, an editor who is neither its
+        owner nor an administrator also needs to open every folder and record the version adds.
+        Only the agent's editors.
       operationId: rollbackAgentVersion
       security:
         - bearerAuth: []
@@ -67239,7 +67244,9 @@ paths:
           description: |
             The version can't be saved as the agent is now: it searches a source that is gone or that the caller
             can't open and that is not on the agent now, or it lets a service-account agent search more of such a
-            source. Nothing was changed.
+            source. On a bound service-account agent, for an editor who is neither its owner nor an administrator, also
+            a folder or record that is gone or that they can't open and that the agent is not limited to now. Nothing
+            was changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ErrorResponse' }

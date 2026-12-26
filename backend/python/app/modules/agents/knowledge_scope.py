@@ -555,6 +555,11 @@ async def keep_hidden_titles(
 KnowledgeCheck = Callable[..., Awaitable[Any]]
 
 
+def _for_everybody(app: dict[str, Any]) -> bool:
+    """A team connector without an access limit: everybody may be given it, but what is in it is open to each in part."""
+    return app.get("scope") == ConnectorScope.TEAM.value and app.get("accessLimit") is None and not _is_collection(app)
+
+
 async def sources_not_open_to(
     graph_provider: IGraphDBProvider,
     incoming: dict[str, dict[str, Any]],
@@ -564,12 +569,13 @@ async def sources_not_open_to(
     org_id: str,
     *,
     is_admin: bool,
+    needs_access: bool = False,
 ) -> tuple[list[str], list[str]]:
     """Of what a save adds to an agent, the source ids and the folder, record group and record ids that do not exist in the
     organization or that the caller cannot open; the two are never told apart. ``incoming`` is ``_parse_knowledge_sources``'
     output. What is already on the agent is left out: an editor can save an agent somebody else gave a source. A connector
     everyone may be given (team scope, no limit) only has to exist, connected or not; one that is being deleted no longer
-    does. A failed read raises."""
+    does, and with ``needs_access`` the caller must have access to it as well. A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     source_ids = {str(k["connectorId"]).strip() for k in stored} | set(incoming)
     on_agent = {str(k["connectorId"]).strip() for k in stored}
@@ -595,6 +601,8 @@ async def sources_not_open_to(
             user_id, org_id, is_admin=is_admin, strict=True,
         )
     }
+    if needs_access:
+        private += [cid for cid, a in apps.items() if _for_everybody(a)]
     limited = {cid for cid in not_listed if apps.get(cid, {}).get("accessLimit") is not None}
     asked = [*added, *nodes]
     opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
@@ -738,31 +746,22 @@ async def team_reach_grows(
     graph_provider: IGraphDBProvider,
     incoming: dict[str, dict[str, Any]],
     stored_knowledge: Sequence[object],
-    user_key: str,
     org_id: str,
 ) -> bool:
     """Whether a save lets a service agent search more of a team connector without an access limit than its editor may
-    decide: a limit widened or lifted, such a connector added whole, or one added with a limit that the editor has no
-    access to; the items of that limit are ``sources_not_open_to``'s to check. Everybody may be given such a connector, but
-    each person finds only their own items in it, and the agent finds its account's. Access to the connector is not access
-    to every item, so it carries neither a wider limit nor the whole connector, also not once it was removed from the
-    agent. A failed read raises."""
+    decide: a limit widened or lifted, or such a connector added whole. Everybody may be given such a connector, but each
+    person finds only their own items in it, and the agent finds its account's. Access to the connector is not access to
+    every item, so it carries neither, also not once the connector was removed from the agent. One added with a limit is
+    ``sources_not_open_to``'s to check, with ``needs_access``. A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     wider, _ = _limit_changes(incoming, stored)
     on_agent = {str(k["connectorId"]).strip() for k in stored}
-    added = {cid for cid in incoming if cid not in on_agent}
-    if not wider and not added:
-        return False
-    team = {
-        str(a.get("_key") or a.get("id"))
-        for a in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=sorted(wider | added))
-        if a.get("scope") == ConnectorScope.TEAM.value and a.get("accessLimit") is None and not _is_collection(a)
-    }
-    whole = {cid for cid, limit in source_reach(incoming.values()).items() if limit is None}
-    if (wider | (added & whole)) & team:
-        return True
-    asked = sorted(added & team)
-    return bool(asked) and not set(asked) <= (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids
+    whole = {cid for cid, limit in source_reach(incoming.values()).items() if limit is None and cid not in on_agent}
+    grown = sorted(wider | whole)
+    return bool(grown) and any(
+        _for_everybody(a)
+        for a in await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=grown)
+    )
 
 
 async def limits_widened_unseen(

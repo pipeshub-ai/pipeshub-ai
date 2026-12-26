@@ -124,10 +124,10 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
-    # `check_sources(incoming, stored_knowledge)` refuses the sources, folders and records a save adds that the caller
-    # cannot open, in the words of one that does not exist. It runs before every other check of the sources, so none
-    # of those can answer the two differently.
-    check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `check_sources(incoming, stored_knowledge, by_editor=...)` refuses the sources, folders and records a save adds that the
+    # caller cannot open, in the words of one that does not exist. `by_editor`: an editor who is not the owner saves an
+    # agent that searches as its service account, so what they add must be theirs to open unless they are an admin.
+    check_sources: Callable[..., Awaitable[None]] | None = None
     # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
     closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
     # `check_limits(incoming, stored_knowledge)` refuses, on a service agent, a save that lets it search more of a source
@@ -174,9 +174,11 @@ class AgentService:
         if self._hooks.check_mcp_tools is not None:
             await self._hooks.check_mcp_tools(mcp_servers_with_tools)
 
-    async def _check_sources(self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+    async def _check_sources(
+        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool = False,
+    ) -> None:
         if self._hooks.check_sources is not None:
-            await self._hooks.check_sources(incoming, stored_knowledge)
+            await self._hooks.check_sources(incoming, stored_knowledge, by_editor=by_editor)
 
     async def _settled_sources(self, source_ids: list[str], *, keep_closed: bool) -> list[str]:
         """The sources of a service agent for its own rule to check: those the caller can open. The rule words a source
@@ -208,10 +210,10 @@ class AgentService:
             self._add_log_fields(**fields)
 
     async def _team_reach_grows(
-        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], user_key: str, org_key: str,
+        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], org_key: str,
     ) -> bool:
         try:
-            return await team_reach_grows(self._graph, incoming, stored_knowledge, user_key, org_key)
+            return await team_reach_grows(self._graph, incoming, stored_knowledge, org_key)
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
             raise AgentError(
@@ -809,14 +811,11 @@ class AgentService:
 
         # A bound one searches with its account's access. An editor who is neither does not give it more of a team
         # connector: the connector is there for everybody, what is in it is not.
-        if (
-            "knowledge" in body
-            and agent.get("isServiceAccount")
-            and agent.get("serviceAccountUserId")
-            and perm.get("user_role") != "OWNER"
-            and await self._team_reach_grows(
-                _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], user_key, org_key,
-            )
+        by_editor = bool(
+            agent.get("isServiceAccount") and agent.get("serviceAccountUserId") and perm.get("user_role") != "OWNER"
+        )
+        if "knowledge" in body and by_editor and await self._team_reach_grows(
+            _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], org_key,
         ):
             await self._admin_check(
                 detail=(
@@ -842,7 +841,9 @@ class AgentService:
         if "knowledge" in body:
             if final_service_account and self._hooks.check_limits is not None:
                 await self._hooks.check_limits(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
-            await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
+            await self._check_sources(
+                _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], by_editor=by_editor,
+            )
 
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(

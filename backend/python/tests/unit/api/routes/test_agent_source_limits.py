@@ -18,6 +18,7 @@ from app.modules.agents.service.models import AgentActor, AgentPatch
 from tests.support.agent_routes import (
     AGENTS,
     PERMISSION,
+    USERS,
     USERS_COLL,
     InMemoryGraph,
     as_user,
@@ -621,7 +622,7 @@ def test_an_editor_with_access_does_not_lift_a_limit_by_removing_and_adding_the_
 
 @pytest.mark.usefixtures("a_member_saves")
 @pytest.mark.parametrize(("opens", "status"), [
-    (["drive-team", "open-item"], 200), (["drive-team"], 400), (["open-item"], 403), ([], 403),
+    (["drive-team", "open-item"], 200), (["drive-team"], 400), (["open-item"], 400), ([], 400),
 ], ids=["both", "only the connector", "only the item", "neither"])
 def test_an_editor_adds_a_team_connector_limited_to_items_they_can_open(
     client: TestClient, graph: InMemoryGraph, opens: list[str], status: int,
@@ -631,6 +632,18 @@ def test_an_editor_adds_a_team_connector_limited_to_items_they_can_open(
 
     assert _put(client, "bob", agent, {"records": ["open-item"]})[0] == status
     assert _knowledge(graph, agent) == ({"drive-team": {"records": ["open-item"]}} if status == 200 else {})
+
+
+@pytest.mark.usefixtures("a_member_saves")
+def test_a_team_connector_without_access_reads_like_one_that_does_not_exist(client: TestClient, graph: InMemoryGraph) -> None:
+    graph.let_open("bob", "open-item")
+    agent = _edited_by_bob(graph, "sa-bound", None)
+    answers = set()
+    for source in ("drive-team", "no-such-source"):
+        body = {"knowledge": [{"connectorId": source, "filters": {"records": ["open-item"]}}]}
+        response = client.put(f"/api/v1/agent/{agent}", headers=as_user("bob"), json=body)
+        answers.add((response.status_code, response.json()["detail"].replace(source, "<source>")))
+    assert answers == {(400, "Invalid request: Knowledge source(s) not found: <source>.")}
 
 
 @pytest.mark.usefixtures("a_member_saves")
@@ -659,6 +672,36 @@ def test_a_team_connector_that_cannot_be_checked_is_not_added(client: TestClient
     assert status == 503
     assert "couldn't be checked" in detail
     assert _knowledge(graph, agent) == {}
+
+
+@pytest.mark.usefixtures("a_member_saves")
+@pytest.mark.parametrize(("user", "opens", "status"), [
+    ("bob", ["drive-team"], 400), ("bob", ["hr"], 400), ("bob", ["drive-team", "hr"], 201), ("alice", [], 201), ("admin", [], 201),
+], ids=["no access to the folder", "no access to the connector", "access to both", "the owner", "an administrator"])
+@pytest.mark.parametrize("removed", [True, False], ids=["connector removed since", "another folder chosen since"])
+def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
+    graph: InMemoryGraph, user: str, opens: list[str], status: int, removed: bool,
+) -> None:
+    client, _ = make_client(graph, extra_users={"admin": {**USERS["bob"], "role": "admin"}})
+    agent = _edited_by_bob(graph, "sa-bound", {"recordGroups": ["hr"]})
+    assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "one"}).status_code == 200
+    if removed:
+        assert _put(client, "alice", agent)[0] == 200
+    else:
+        _store_limit(graph, agent, "drive-team", {"recordGroups": ["other"]})
+        status = status if user != "bob" else 403
+    before = _knowledge(graph, agent)
+    graph.let_open("bob", *opens)
+
+    role = CallerRole(CallerRoleStatus.VALID, "admin" if user == "admin" else "member")
+    with patch("app.api.routes.agent._enrich_agent_models", new_callable=AsyncMock), \
+         patch("app.api.routes.agent.fetch_caller_role", AsyncMock(return_value=role)):
+        response = client.post(f"/api/v1/agent/{agent}/versions/1/rollback", headers=as_user(user), json={})
+
+    assert response.status_code == status
+    if status == 400:
+        assert response.json()["detail"] == NOT_BACK[1]
+    assert _knowledge(graph, agent) == ({"drive-team": {"recordGroups": ["hr"]}} if status == 201 else before)
 
 
 @pytest.mark.usefixtures("a_member_saves")

@@ -1722,12 +1722,12 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    async def checked(check: KnowledgeCheck, *args: object) -> Any:  # noqa: ANN401 - what `check` answers
+    async def checked(check: KnowledgeCheck, *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
         # Outside the try: trying again does not help a request with no organization or person.
         user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:
             return await check(
-                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request),
+                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request), **options,
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
@@ -1736,8 +1736,9 @@ def _write_hooks(
                 status_code=503,
             ) from e
 
-    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
-        sources, nodes = await checked(sources_not_open_to, incoming, stored_knowledge)
+    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        needs_access = by_editor and not is_request_admin(request)
+        sources, nodes = await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=needs_access)
         if sources:
             raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
         if nodes:
@@ -1758,7 +1759,12 @@ def _write_hooks(
                 status_code=400,
             )
 
-    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        if by_editor and not is_request_admin(request):
+            # What the version adds goes by the rule of a save, its folders and records too.
+            if any(await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=True)):
+                raise AgentError(not_brought_back, status_code=400)
+            return
         # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
         on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
         if await closed_sources([cid for cid in incoming if cid not in on_agent]):
