@@ -225,6 +225,8 @@ def test_a_call_whose_address_utf_8_cannot_hold_is_journaled_with_its_numbers() 
     assert [r["url"].split("#")[0] for r in refs] == ["https://example.com/\ufffd"] and refs[0]["ref"]
     assert delta["webLinks"] == [{"page": "", "links": ["https://onyx.app/docs"]}]
     assert "toolRecords" not in delta
+    read = cast("list[dict[str, Any]]", delta["webRecords"])
+    assert read and all(record["url"] == "" for record in read), "never another address than the one it was read at"
 
 
 @pytest.mark.parametrize("served_by", ["port", "gateway"])

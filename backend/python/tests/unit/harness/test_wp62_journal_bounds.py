@@ -315,6 +315,21 @@ def test_a_trimmed_delta_keeps_the_newest_entry_it_cannot_name() -> None:
     assert citation_provenance(data).readers == "unknown"
 
 
+def test_a_trimmed_delta_with_text_utf_8_cannot_hold_names_every_source_or_says_it_cannot() -> None:
+    from app.harness.citations import _FIELD_MAX_ITEMS, bound_delta
+    from app.harness.labels import citation_sources
+
+    live = [_live(i, 10) for i in range(_FIELD_MAX_ITEMS + 5)]
+    live[0]["metadata"]["note"] = "half \ud800 pair"
+    data: dict[str, Any] = {"finalResults": live}
+    before = citation_sources(data)
+    bound_delta(data, log=MagicMock())
+    canonical_json(data)
+    assert data["finalResults"], "trimmed, not given up"
+    after = citation_sources(data)
+    assert before.complete and (not after.complete or after.sources == before.sources)
+
+
 def test_trimmed_web_records_keep_their_addresses_and_external_integrity() -> None:
     from app.harness.knowledge.provenance import WEB, untrusted_in
     from app.harness.labels import citation_provenance

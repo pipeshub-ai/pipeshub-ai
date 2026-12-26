@@ -179,6 +179,11 @@ def test_a_link_two_tools_found_is_one_source_before_and_after_a_replay() -> Non
     assert (len(live.sources), len(replayed.sources)) == (1, 1)
 
 
+def test_two_refs_the_event_cannot_hold_stay_two_sources() -> None:
+    refs = [fact_wire(SourceGathered(link, "web", link))["ref"] for link in ("https://e.com/\ud800", "https://e.com/\ud801")]
+    assert refs[0] != refs[1]
+
+
 def test_a_fact_with_text_the_event_cannot_hold_is_still_recorded() -> None:
     link = "https://example.com/\ud800"
     source = fact_wire(SourceGathered(link, "web" * 100, link, "A \ud800 page"))

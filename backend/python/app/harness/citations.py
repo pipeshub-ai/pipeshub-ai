@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, cast
 from app.models.citation_source import is_live_record_id
 from app.utils.record_access import read_as_agent
 from app.web.addresses import WEB_ADDRESSES_KEY, WebAddresses, web_addresses
+from harness_core.contracts.canonical_json import CanonicalJsonError
 from harness_core.journal.bounds import CONTAINER_MAX_ITEMS, json_items
 from harness_core.kernel.core.usage_source import MAIN_SOURCE
 from harness_core.kernel.durable.driver import (
@@ -468,10 +469,14 @@ def _holds_link(link: str) -> bool:
 def bound_delta(data: dict[str, Any], *, log: HarnessLog, call_id: str | None = None) -> None:
     """``data`` as the event can hold it, in place: text UTF-8 holds, within ``DELTA_MAX_ITEMS`` and
     ``DELTA_MAX_BYTES``, logged whenever it was over."""
+    whole = {field: copy(value) for field, value in data.items()}
     try:
         _hold_to_bounds(data, log=log, call_id=call_id)
-    except UnicodeEncodeError:
-        clean = _sendable(data)
+    except (UnicodeEncodeError, CanonicalJsonError):
+        clean = _sendable(whole)  # not ``data``: what the first try dropped from it is not accounted for yet
+        for page, sent in zip(whole.get("webRecords") or (), clean.get("webRecords") or (), strict=True):
+            if isinstance(page, dict) and isinstance(url := page.get("url"), str) and not encodable(url):
+                sent["url"] = ""  # another address is not where the page was read
         data.clear()
         data.update(clean)
         _hold_to_bounds(data, log=log, call_id=call_id)
