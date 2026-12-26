@@ -2569,6 +2569,11 @@ export async function streamRegenerateForSlot(
   const threadAgentId = slotAgentId ?? agentIdFromUrl;
 
   const regenCtxKey = ctxKeyFromAgent(threadAgentId ?? null);
+  // The tools picked when the regenerate was asked: leaving the chat while the models load clears the pick, and none
+  // picked means all of them.
+  const { agentStreamTools: agentToolsSel, projectScope } = useChatStore.getState();
+  const regenProjectId = slot.projectId ?? projectScope?.projectId ?? null;
+  const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
   let resolvedModel: ModelOverride | null =
     modelOverride ?? getEffectiveModel(regenCtxKey);
   if (!resolvedModel) {
@@ -3004,9 +3009,6 @@ export async function streamRegenerateForSlot(
     if (threadAgentId) {
       const { chatMode } = buildStreamRequestModeFields(store.settings, true);
       const agentApiChatMode = streamChatModeToAgentApiChatMode(chatMode);
-      // Read agent tools from the store at regen time so the correct tool set
-      // is used even when the user changed the selection between turns.
-      const agentToolsSel = useChatStore.getState().agentStreamTools;
       // `null` → everything selected: omit `tools` entirely (`undefined`)
       // rather than exploding the full catalog — an exploded list both
       // defeats the backend's "no filter = every configured toolset"
@@ -3043,10 +3045,7 @@ export async function streamRegenerateForSlot(
       );
     } else {
       const { chatMode } = buildStreamRequestModeFields(store.settings, false);
-      // Universal agent mode: read current tool selection at regen time
       const isUniversalAgent = store.settings.queryMode === 'agent';
-      const regenProjectId = slot.projectId ?? useChatStore.getState().projectScope?.projectId ?? null;
-      const toolsSel = assistantStreamTools(useChatStore.getState(), regenProjectId);
       // null → "all tools": left out, as a normal send does. A list without a web_search entry turns
       // web search off, and the catalog has none. Array → explicit subset.
       // Strip instanceId prefix from internal keys before putting on the wire.

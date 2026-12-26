@@ -123,4 +123,37 @@ describe('sending before the model list has loaded', () => {
 
     expect(streamMessageForSlot.mock.calls[0][2]).not.toHaveProperty('temporary');
   });
+
+  it.each([
+    ['the project', { projectScope: null }],
+    ['the chat', { activeSlotId: null }],
+  ])('keeps the actions and sources picked in a project when %s is left while the send waits', async (_, left) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    useChatStore.setState((state) => ({
+      activeSlotId: slotId,
+      settings: { ...state.settings, queryMode: 'agent' },
+      universalAgentToolCatalogFullNames: ['jira.create_issue'],
+      projectScope: { projectId: 'p1', toolCatalogFullNames: ['jira.create_issue'], knowledgeDefaults: { apps: ['a', 'b'], kb: [] } } as never,
+      projectKnowledgeScope: { apps: ['a'], kb: [] },
+      projectStreamTools: [],
+    }));
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState(left);
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request).toMatchObject({ projectId: 'p1', filters: { apps: ['a'] } });
+      expect(request.agentStreamTools).toEqual([]);
+    } finally {
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.setState({ universalAgentToolCatalogFullNames: [] });
+    }
+  });
 });

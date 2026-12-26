@@ -225,6 +225,46 @@ export function resolveAssistantFiltersForChatSubmit(
   return resolveAssistantFiltersFromSlot(slot, settings);
 }
 
+type ComposerPicks = Pick<
+  ReturnType<typeof useChatStore.getState>,
+  | 'projectScope'
+  | 'projectKnowledgeScope'
+  | 'projectKnowledgeScopeRestoredFor'
+  | 'projectStreamTools'
+  | 'universalAgentStreamTools'
+  | 'universalAgentToolCatalogFullNames'
+  | 'agentStreamTools'
+  | 'agentToolCatalogFullNames'
+  | 'agentKnowledgeScope'
+  | 'agentKnowledgeDefaults'
+>;
+
+/**
+ * What the composer had picked when a question was sent, if its chat or project was left before it could go out:
+ * leaving clears the picks, and nothing picked means everything. Undefined while the chat is still open.
+ */
+function picksLeftBehind(
+  slotId: string,
+  asked: ReturnType<typeof useChatStore.getState>
+): ComposerPicks | undefined {
+  const now = useChatStore.getState();
+  const projectOf = (state: ComposerPicks) => state.projectScope?.projectId ?? state.projectKnowledgeScopeRestoredFor;
+  const project = projectOf(asked);
+  if (now.activeSlotId === slotId && (!project || projectOf(now) === project)) return undefined;
+  return {
+    projectScope: asked.projectScope,
+    projectKnowledgeScope: asked.projectKnowledgeScope,
+    projectKnowledgeScopeRestoredFor: asked.projectKnowledgeScopeRestoredFor,
+    projectStreamTools: asked.projectStreamTools,
+    universalAgentStreamTools: asked.universalAgentStreamTools,
+    universalAgentToolCatalogFullNames: asked.universalAgentToolCatalogFullNames,
+    agentStreamTools: asked.agentStreamTools,
+    agentToolCatalogFullNames: asked.agentToolCatalogFullNames,
+    agentKnowledgeScope: asked.agentKnowledgeScope,
+    agentKnowledgeDefaults: asked.agentKnowledgeDefaults,
+  };
+}
+
 /** The agent a slot talks to: the thread's own, else the one in the URL. */
 function effectiveAgentIdForSlot(slot: ChatSlot): string | undefined {
   const urlParams =
@@ -264,11 +304,11 @@ export function buildStreamChatRequestForSlot(
   /**
    * `agentMode`: send as agent mode whatever the composer is set to, as an approval answer is. `mentionIds`: the
    * sources the question names, when there is no `outgoingMessage` to say so (a queued question). `resend`: the scope
-   * a stored question is asked again with, instead of the composer's.
+   * a stored question is asked again with, instead of the composer's. `picks`: used instead of what is picked now.
    */
-  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters }
+  options?: { agentMode?: boolean; mentionIds?: readonly string[]; resend?: AppliedFilters; picks?: ComposerPicks }
 ): StreamChatRequest | null {
-  const currentState = useChatStore.getState();
+  const currentState = { ...useChatStore.getState(), ...options?.picks };
   const currentSlot = currentState.slots[slotId];
   if (!currentSlot) return null;
 
@@ -1540,7 +1580,9 @@ export function buildExternalStoreConfig(
       waiting(false);
       if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
-      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
+      const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message, undefined, {
+        picks: picksLeftBehind(targetSlotId, currentState),
+      });
       if (!request) return;
 
       if (msgAttachments) {

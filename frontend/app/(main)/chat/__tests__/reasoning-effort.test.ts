@@ -426,6 +426,29 @@ describe('streamRegenerateForSlot — reasoningEffort forwarding', () => {
     }
   });
 
+  it.each(['assistant', 'agent'])('keeps the tools picked in an %s chat that is left while the models load', async (kind) => {
+    const { apiClient } = await import('@/lib/api');
+    const send = kind === 'agent' ? 'streamAgentRegenerate' : 'streamRegenerate';
+    const asked = vi.spyOn(ChatApi, send).mockResolvedValue(undefined);
+    const slotId = regenSlot(kind === 'agent' ? 'agent-1' : null);
+    if (kind === 'assistant') useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+    useChatStore.setState({ projectScope: { projectId: 'p1' } as never, projectStreamTools: [], agentStreamTools: [] });
+    vi.mocked(apiClient.get).mockImplementation(async () => {
+      useChatStore.getState().setProjectScope(null);
+      useChatStore.getState().hydrateAgentChatResources(null);
+      throw new Error('models down');
+    });
+    try {
+      await streamRegenerateForSlot(slotId, 'a1', null);
+      expect(useChatStore.getState()).toMatchObject({ projectStreamTools: null, agentStreamTools: null });
+      expect(asked.mock.calls[0].at(-1)).toMatchObject(kind === 'agent' ? { tools: [] } : { agentStreamTools: [] });
+    } finally {
+      vi.mocked(apiClient.get).mockReset();
+      asked.mockRestore();
+      useChatStore.setState({ projectScope: null, projectStreamTools: null, agentStreamTools: null });
+    }
+  });
+
   it('leaves answers out of an ordinary regenerate', async () => {
     registerModel(ASSISTANT_CTX, { isReasoning: false });
     expect(await regenerate(null)).not.toHaveProperty('answers');
