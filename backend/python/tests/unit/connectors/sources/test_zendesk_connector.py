@@ -4285,13 +4285,14 @@ class TestNoHelpCenter:
     """Zendesk answers 404 for the Help Center of an account that has none."""
 
     @staticmethod
-    def _refused(zendesk_connector, processor, status, stored_groups) -> None:
+    def _refused(zendesk_connector, processor, status, stored_groups, stored_articles=()) -> None:
         _ready(zendesk_connector).list_categories = AsyncMock(
             return_value=_make_response(success=False, status_code=status, error="refused")
         )
         processor.get_nodes_by_filters = AsyncMock(
             return_value=[{"externalGroupId": g} for g in stored_groups]
         )
+        processor.get_records_by_record_type = AsyncMock(return_value=list(stored_articles))
 
     async def test_an_account_without_one_was_read_in_full(
         self, zendesk_connector, mock_data_entities_processor
@@ -4318,6 +4319,19 @@ class TestNoHelpCenter:
 
         assert zendesk_connector.full_sync_coverage().complete is False
         assert zendesk_connector._skipped_this_sync == ["Help Center"]
+
+    async def test_an_article_stored_without_a_section_counts_as_unread(
+        self, zendesk_connector, mock_data_entities_processor
+    ) -> None:
+        self._refused(zendesk_connector, mock_data_entities_processor, 404, ["7"], [MagicMock()])
+
+        assert await zendesk_connector._sync_help_center_articles() == 0
+
+        assert zendesk_connector.full_sync_coverage().complete is False
+        assert zendesk_connector._skipped_this_sync == ["Help Center"]
+        mock_data_entities_processor.get_records_by_record_type.assert_awaited_once_with(
+            zendesk_connector.connector_id, RecordType.WEBPAGE
+        )
 
     async def test_a_404_after_a_page_of_categories_counts_as_unread(
         self, zendesk_connector, mock_data_entities_processor

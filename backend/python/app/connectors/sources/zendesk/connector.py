@@ -2238,13 +2238,18 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         return next_start
 
     async def _stores_help_center(self) -> bool:
-        """Whether a category or section is stored. Then a 404 may be a Help Center this account can no
-        longer read, so it counts as unread and nothing is removed for it."""
+        """Whether a category, section or article is stored. Then a 404 may be a Help Center this account
+        can no longer read, so it counts as unread and nothing is removed for it."""
         groups = await self.data_entities_processor.get_nodes_by_filters(
             CollectionNames.RECORD_GROUPS.value, {"connectorId": self.connector_id},
             ["externalGroupId"], raise_on_error=True,
         )
-        return any(str(g.get("externalGroupId")).startswith(("category_", "section_")) for g in groups)
+        if any(str(g.get("externalGroupId")).startswith(("category_", "section_")) for g in groups):
+            return True
+        # An article whose section was not listed is stored without one (_article_to_record).
+        return bool(await self.data_entities_processor.get_records_by_record_type(
+            self.connector_id, RecordType.WEBPAGE
+        ))
 
     async def _sync_help_center_sections(self) -> bool:
         """Publish the Help Center tree: category -> section -> subsection.
