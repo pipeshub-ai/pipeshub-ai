@@ -163,7 +163,7 @@ const deletedMeta = (node: AppliedFilterNode): CollectionMeta => ({
 
 /**
  * The questions of a chat read just now mark sources as deleted: a check that found one open before does not hold any
- * more, also for a question that is not the latest. Only a check made from here on can lift it.
+ * more, also for a question that is not the latest. Only a check made from here on can lift it (`refusedAt`).
  */
 export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | undefined>): void {
   const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();

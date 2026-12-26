@@ -1770,6 +1770,55 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
     });
 
+    it.each([['another chat', false], ['another chat and back', true]])(
+      'keeps its files with its words for its own chat when %s is opened during that check',
+      async (_label, back) => {
+        const slotId = openActiveConversation();
+        const check = deferred<unknown>();
+        loseSource(() => check.promise);
+        const onDeleteFile = vi.fn();
+        renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', {
+            messageId: 'msg-3', text: 'Original question', appliedFilters: LOST, attachments: [ref('rec-a')],
+          });
+        });
+        await act(async () => pick(pdf()));
+        type('Edited question');
+        fireEvent.keyDown(composer(), { key: 'Enter' });
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        if (back) act(() => useChatStore.setState({ activeSlotId: slotId }));
+        await act(async () => check.resolve({ breadcrumbs: [] }));
+
+        expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+        expect(onDeleteFile).not.toHaveBeenCalled();
+        const { queue, composerRestore } = useChatStore.getState().slots[slotId];
+        expect(queue).toMatchObject([{ query: 'Edited question', attachments: [ref('rec-a'), ref('rec-new')], failed: expect.any(String) }]);
+        expect(composerRestore ?? null).toBeNull();
+      },
+    );
+
+    it('is not kept when the person closes it during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      const onDeleteFile = vi.fn();
+      renderInput({ onUploadFile: vi.fn(async () => ref('rec-new')), onDeleteFile });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      await act(async () => pick(pdf()));
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(onDeleteFile).toHaveBeenCalledWith('rec-new');
+      expect(useChatStore.getState().slots[slotId]).not.toMatchObject({ composerRestore: expect.any(String) });
+      expect(useChatStore.getState().slots[slotId].queue ?? []).toEqual([]);
+    });
+
     it('stays open for a file that is still uploading when the check ends, and then goes with it', async () => {
       const slotId = openActiveConversation();
       const check = deferred<unknown>();

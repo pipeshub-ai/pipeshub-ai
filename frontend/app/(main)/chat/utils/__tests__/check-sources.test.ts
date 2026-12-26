@@ -96,6 +96,19 @@ describe('checkSources', () => {
     expect(openTurnScope(older)?.apps).toEqual([node('gone')]);
   });
 
+  it('a check made before the chat was read does not lift its mark when it answers after it', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    hub.getNodeChildren.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    useChatStore.setState({ collectionMetaCache: { gone: { ...node('gone'), unavailable: false } } });
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
+    const earlier = checkSources({ apps: ['gone'] });
+    vi.setSystemTime(2_000);
+    noteDeletedSources([{ apps: [{ ...node('gone'), deleted: true }], kb: [] }]);
+    answer({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    await earlier;
+    expect(meta().gone?.unavailable).toBe(true);
+  });
+
   it('gives a source that opens again its name and place back, and keeps those it has', async () => {
     const refused = { ...closed, nodeType: 'record', ancestorIds: [] };
     useChatStore.setState({ collectionMetaCache: { back: refused, placed: { ...refused, name: 'Known', ancestorIds: ['kb-2'] } } });
