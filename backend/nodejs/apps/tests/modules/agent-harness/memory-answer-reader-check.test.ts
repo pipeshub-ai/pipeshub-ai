@@ -167,6 +167,23 @@ describe('agent-harness: the reader check of memory-derived answers (ADR-MEM-06 
       expect([...(await service().passingAnswers(bob, turns))]).to.deep.equal([]);
     });
 
+    it('tells its caller when a check could not be made, and never for an answer that simply does not pass', async () => {
+      let isTold = false;
+      const told = async (viewer: CitationViewer, turns: Parameters<SharedCitationService['passingAnswers']>[1], by = service()) => {
+        isTold = false;
+        await by.passingAnswers(viewer, turns, () => {
+          isTold = true;
+        });
+        return isTold;
+      };
+      const plain = [{ id: 'run-plain', label: holding([], 'r-closed') }];
+      const held = [{ id: 'run-private', label: holding(['m-private']) }];
+      expect(await told(bob, plain)).to.equal(false);
+      expect(await told(bob, held)).to.equal(false);
+      expect(await told({ ...bob, authorization: undefined }, plain), 'no credential').to.equal(true);
+      expect(await told(bob, held, new SharedCitationService(records)), 'no memory store').to.equal(true);
+    });
+
     it('a memory\'s own record sources must pass for the reader', async () => {
       await world.keep(ORG, 'm-secret', 'alice', 'shared-session', holding([], 'r-closed'));
       const passed = await service().passingAnswers(bob, [{ id: 'run-secret', label: holding(['m-secret']) }]);

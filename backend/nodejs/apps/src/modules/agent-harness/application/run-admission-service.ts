@@ -241,6 +241,9 @@ type CheckedHistory = Pick<
   | 'sourcesGivenThrough'
 >;
 
+/** With `shownRuns`: the other participants' runs whose answers the reader check shows the sender; absent where nothing checks. */
+type HistoryChecked = CheckedHistory & { shownRuns?: ReadonlySet<string> };
+
 /** What a turn's question picks to search, for the check of what its sender can open; undefined when it picks nothing. */
 const picksOf = ({
   appliedFilters,
@@ -625,11 +628,8 @@ export class RunAdmissionService {
       }
     }
     // Before the policy steps: a turn whose history leaves answers out is given no memory that could carry them.
-    const checked = withQuestionSources(
-      await this.checkedHistory(request),
-      request,
-      this.questionSources,
-    );
+    const { shownRuns, ...history } = await this.checkedHistory(request);
+    const checked = withQuestionSources(history, request, this.questionSources);
     Object.assign(command, checked);
     if (checked.pinnedHistory !== undefined)
       request = { ...request, pinnedHistory: checked.pinnedHistory };
@@ -641,7 +641,7 @@ export class RunAdmissionService {
     if (decision.classicRequested === true) decided.classicRequested = true;
     const [policy, visible] = await Promise.allSettled([
       this.policy.run(decided),
-      this.visibleRuns(request),
+      this.visibleRuns(request, shownRuns),
     ]);
     if (
       policy.status === 'rejected' &&
@@ -762,7 +762,7 @@ export class RunAdmissionService {
       | 'pinnedHistory'
       | 'regenerate'
     >,
-  ): Promise<CheckedHistory> {
+  ): Promise<HistoryChecked> {
     const check = this.senderHistory();
     if (check === undefined) return {};
     const isCommand = turn.input.sandboxCommand !== undefined;
@@ -804,6 +804,7 @@ export class RunAdmissionService {
     if (history === null) return {};
     const { withheld, given, through } = history;
     return {
+      shownRuns: new Set(history.shownRuns),
       ...(!isCommand && {
         sourcesGiven: given,
         ...(through !== undefined && { sourcesGivenThrough: through }),
@@ -940,7 +941,7 @@ export class RunAdmissionService {
     // A queued command keeps no history of its own: what its sender may still be told is checked as it starts.
     let checked: CheckedHistory;
     try {
-      checked = await this.checkedHistory({
+      const { shownRuns: _shown, ...history } = await this.checkedHistory({
         orgId: command.orgId,
         actorId: command.actorId,
         input: command.input,
@@ -949,6 +950,7 @@ export class RunAdmissionService {
           : {}),
         ...(command.sessionId !== null ? { sessionId: command.sessionId } : {}),
       });
+      checked = history;
     } catch (error) {
       throw error instanceof AdmissionRefusal ? error.error : error;
     }
@@ -1112,9 +1114,13 @@ export class RunAdmissionService {
    * remembered: the run pins them, the next admission asks again. Read before
    * the store's transaction (the check is a call to the record authority); a
    * turn that ends after this read is simply not among them. Any failure
-   * lists none.
+   * lists none. With `shownRuns`, only those the reader check shows the sender too:
+   * the check a run that goes on after a wait is held to (`checkGivenHistory`).
    */
-  private async visibleRuns(request: SubmitDurableRun): Promise<string[]> {
+  private async visibleRuns(
+    request: SubmitDurableRun,
+    shownRuns?: ReadonlySet<string>,
+  ): Promise<string[]> {
     if (
       request.sessionId === undefined ||
       request.steerOnly === true ||
@@ -1162,7 +1168,9 @@ export class RunAdmissionService {
       },
       candidates,
     );
-    return [...passed].sort();
+    return [...passed]
+      .filter((runId) => shownRuns?.has(runId) !== false)
+      .sort();
   }
 
   /** An unreadable setting reads as off: a collaborator is refused, never let through unchecked. */

@@ -110,12 +110,13 @@ export const senderHistoryCheck =
         : (rowAuthorOf(row, ownerId) ?? ownerId);
     const isOwn = (row: Row): boolean => authorOf(row) === actorId;
     // Whose rows the turn's model is given as they are: the sender's own, and in a chat of theirs those of another
-    // person that no `senderId` names, which a copy keeps and a chat's history takes for its owner's. A Compare branch
-    // is nobody else's, so its history keeps the ones that name a sender too.
+    // person that it was copied with. A Compare branch is nobody else's, so its history keeps the ones that name a
+    // sender too. Any other row that names another person is that person's turn in this chat.
     const isGiven = (row: Row): boolean =>
       isOwn(row) ||
       (actorId === ownerId &&
-        (row.senderId == null || session.session.compareOf != null));
+        ((row.copied === true && row.senderId == null) ||
+          session.session.compareOf != null));
     const through = Math.max(0, ...stored.map((row) => row.seq));
     const rows = beforeTurnOf(stored, leaving);
     // A turn asked again keeps the sources its stored question picked.
@@ -124,6 +125,7 @@ export const senderHistoryCheck =
     if (!stored.some(isAnswer))
       return {
         given: await picksGiven(filters, { recordIds: [], complete: true }),
+        shownRuns: [],
         through,
       };
 
@@ -157,6 +159,27 @@ export const senderHistoryCheck =
       },
     );
 
+    const shownRuns = stored.flatMap((row, i) => {
+      const seen = judged[i];
+      return isAnswer(row) &&
+        !isOwn(row) &&
+        row.runId !== undefined &&
+        seen !== undefined &&
+        !isHidden(seen) &&
+        !cut.answers.has(i)
+        ? [row.runId]
+        : [];
+    });
+    // Past the deadline an ask still under way has not said that it got no answer.
+    const unchecked =
+      (known.unsettled?.size ?? 0) > 0 ||
+      (known.publishedUnread?.size ?? 0) > 0 ||
+      Date.now() >= known.deadline;
+    const checked = {
+      shownRuns,
+      ...(unchecked && { unchecked: true as const }),
+    };
+
     const hidden: string[] = [];
     const shown = new Map<Row, Row>();
     stored.forEach((row, i) => {
@@ -189,6 +212,7 @@ export const senderHistoryCheck =
             ? given
             : withSourcesLeft(given, await givenBy(stored.slice(rows.length))),
         ),
+        ...checked,
         through,
       };
     }
@@ -218,6 +242,7 @@ export const senderHistoryCheck =
           .slice(0, 32),
       },
       given: await picksGiven(filters, givenBy(rows.filter(isGiven))),
+      ...checked,
       through,
     };
   };
