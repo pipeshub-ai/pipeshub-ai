@@ -25,7 +25,11 @@ from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.api.connection_limit import connection_apps
+from app.api.connection_limit import (
+    connection_apps,
+    connector_outside_connection,
+    refuse_new_source_with_connection_limit,
+)
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.service import OAuthScopes
 from app.connectors.api.router import (
@@ -250,9 +254,10 @@ def _repo(request: Request, key: str) -> store.Repo:
         raise HTTPException(status_code=400, detail=f"Invalid repository key ({exc.reason}): use 8-64 letters, digits, - or _") from exc
 
 
-def _existing(request: Request, key: str) -> store.Repo:
+async def _existing(request: Request, key: str) -> store.Repo:
+    """The caller's repository, or 404: one a connected app's limit leaves out answers as one that does not exist."""
     repo = _repo(request, key)
-    if not repo.exists():
+    if not repo.exists() or await _outside_limit(repo, await _connectors_in_limit(request)):
         raise HTTPException(status_code=404, detail="Repository not found")
     return repo
 
@@ -322,8 +327,8 @@ async def _kick(request: Request, repo: store.Repo, connector_id: str, incarnati
 
 
 async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnation: str | None = None) -> None:
-    """Start a sync of ``connector_id`` and stamp the kick; with ``incarnation``, the stamp lands only on that repository, never on one
-    registered again under the key."""
+    """Start a sync of ``connector_id`` and stamp the kick. The stamp lands only on that connector's repository and, with ``incarnation``, only on
+    that one, never on one registered again under the key."""
     dispatcher = get_dispatcher()
     if dispatcher is None:
         return  # the connector's own schedule will still pick the files up
@@ -332,7 +337,7 @@ async def _kick_org(org_id: str, repo: store.Repo, connector_id: str, incarnatio
     # early restart, and must not report the started sync as refused.
     try:
         # not save_meta: a repository deleted meanwhile stays deleted
-        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, kickedAt=get_epoch_timestamp_in_ms())
+        await asyncio.to_thread(repo.update_meta, incarnation=incarnation, only_connector_id=connector_id, kickedAt=get_epoch_timestamp_in_ms())
     except Exception as exc:
         log_failure(logger, "local_repo.kick_stamp_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
@@ -380,6 +385,10 @@ async def _status(request: Request, repo: store.Repo, *, with_limits: bool = Fal
         else:
             out["state"] = "syncing"
             out.pop("error", None)
+    # A connector id is never used twice: still inside the limit here means that everything above was read from the repository the caller may see.
+    limit = connection_limit(request.state.user)
+    if limit is not None and await _outside_limit(repo, frozenset(limit.get("apps") or ())):
+        raise HTTPException(status_code=404, detail="Repository not found")
     return out
 
 
@@ -387,7 +396,7 @@ async def _status_of_sync(request: Request, repo: store.Repo, *, with_limits: bo
                           incarnation: str | None = None) -> dict[str, Any]:
     org_id, user_id = _caller(request)
     meta = await _guarded(repo.meta) if incarnation is None else await _guarded(repo.meta_of, incarnation)
-    if meta is None:
+    if meta is None or connector_outside_connection(request, str(meta.get("connectorId") or "")):  # the key may be another repository's by now
         raise HTTPException(status_code=404, detail="Repository not found")
     file_count = await _guarded(repo.file_count)
     generation, committed_at = int(meta.get("generation", 0)), int(meta.get("committedAt", 0))
@@ -467,7 +476,10 @@ async def _indexing(request: Request, org_id: str, user_id: str, connector_id: s
         elif graph_state == "ready" and code_changed_at > (built_at or 0):
             # built_at is when the last build STARTED (the code graph's lastEdgeBuildAt): a build that began before the last upload cannot have
             # seen it, however late it finished.
-            # Every record is done, but the last build predates the files pushed since: the build has not been asked for yet.
+            # Every record is done, but the last build predates the files pushed since. A build is asked for only when a record of the repository
+            # finishes indexing, so a commit that changed code the sync then wrote no record for (bytes it already held) is owed one nobody asks
+            # for: ask here. The mark makes the graph pending, so the next poll does not ask again, and the reconciler starts the build.
+            await _ask_for_owed_build(graph, org_id, user_id, connector_id)
             out["codeGraph"], state = "stale", "indexing"
     if state == "ready" and files_pushed and not total:
         state = "indexing"  # records of the synced files are not visible yet: never "ready" with nothing to read
@@ -519,10 +531,26 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
         if not repos:
             return "no_code", None  # no readable code file: nothing for a graph to be built from
         state = await BuildStateStore(graph).read(org_id, repos[0].group_id)
-        return graph_status(state).value, (state.last_build if state else None)
+        # A build that found nothing new keeps the watermark (last_build) but has still seen the code pushed before it began.
+        seen = max((t for t in (state.last_build, state.last_check) if t is not None), default=None) if state else None
+        return graph_status(state).value, seen
     except Exception as exc:
         log_failure(logger, "local_repo.graph_status_unreadable", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
         return "unknown", None
+
+
+async def _ask_for_owed_build(graph: Any, org_id: str, user_id: str, connector_id: str) -> None:  # noqa: ANN401
+    """Mark this connector's code graph as owed a build. A failure is logged and left to the next status read."""
+    from app.agents.actions.code_graph.repos import list_code_repos
+    from app.modules.code_graph.build_state import BuildStateStore
+
+    try:
+        for code_repo in await list_code_repos(graph, org_id, user_id):
+            if code_repo.connector_id == connector_id:
+                await BuildStateStore(graph).mark_requested(org_id, connector_id, code_repo.group_id, get_epoch_timestamp_in_ms())
+                return
+    except Exception as exc:
+        log_failure(logger, "local_repo.graph_build_request_failed", exc, include_error_text=False, level=logging.WARNING, connector_id=connector_id)
 
 
 # --------------------------------------------------------------------------------------------- calls
@@ -530,11 +558,16 @@ async def _graph_status(graph: Any, org_id: str, user_id: str, connector_id: str
 async def register(request: Request, repo_key: str, body: RegisterBody | None = None) -> JSONResponse:
     repo = _repo(request, repo_key)
     org_id, user_id = _caller(request)
+    visible = await _connectors_in_limit(request)
+    if await _outside_limit(repo, visible):  # a new repository, or one the limit leaves out: one answer for both
+        await refuse_new_source_with_connection_limit(request)
     name = (body.name if body and body.name else None) or "local-repository"
     # Connector names are unique per user; two clones with one folder name must both register.
     instance_name = f"{name} [{hashlib.sha256(repo_key.encode()).hexdigest()[:10]}]"  # of the whole key: keys may share a prefix
     async with _user_register_locks.setdefault((org_id, user_id), asyncio.Lock()), _register_locks.setdefault(str(repo.dir), asyncio.Lock()):
         meta = await asyncio.to_thread(repo.meta)
+        if visible is not None and meta.get("connectorId") not in visible:  # removed, or registered again, while this call waited for the locks
+            await refuse_new_source_with_connection_limit(request)
         if repo.exists():
             await _guarded(repo.file_count)  # a repository whose state cannot be used is refused before anything is created or turned on
         graph = await get_graph_provider(request)
@@ -542,6 +575,8 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
         if instance is not None and instance.get("status") == "DELETING":
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_deleting", "message": "This repository is being deleted"})
         created = instance is None
+        if created:  # a repository the limit names whose connector is gone: the connector made for it would be a new one
+            await refuse_new_source_with_connection_limit(request)
         if created and not repo.exists() and await asyncio.to_thread(repo.user_repos) >= repo.limits["maxReposPerUser"]:
             raise HTTPException(status_code=409, detail={"reasonCode": "repository_limit", "limit": repo.limits["maxReposPerUser"],
                                                          "message": f"You already have {repo.limits['maxReposPerUser']} repositories on this server, the most one person may keep. Remove one first."})
@@ -561,14 +596,14 @@ async def register(request: Request, repo_key: str, body: RegisterBody | None = 
             await toggle_connector_instance(meta["connectorId"], _as_json_request(request, {"type": "sync"}), graph)
         if not created and meta.get("name") != name and body and body.name:
             await update_connector_instance_name(meta["connectorId"], _as_json_request(request, {"instanceName": instance_name}), graph)
-            if not await asyncio.to_thread(repo.update_meta, name=name):
+            if not await asyncio.to_thread(repo.update_meta, only_connector_id=repo.only_connector_id, name=name):
                 raise HTTPException(status_code=404, detail="Repository not found")
     return JSONResponse(status_code=201 if created else 200, content={**await _status(request, repo, with_limits=True), "created": created})
 
 
 @router.post("/{repo_key}/manifest", dependencies=[WRITE])
 async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     if len(body.files) > repo.limits["maxManifestEntries"]:
         raise HTTPException(status_code=413, detail={"reasonCode": "too_many_entries", "limit": repo.limits["maxManifestEntries"],
                                                      "message": f"At most {repo.limits['maxManifestEntries']} manifest entries per call"})
@@ -584,7 +619,7 @@ async def manifest(request: Request, repo_key: str, body: ManifestBody) -> dict[
 
 @router.put("/{repo_key}/files", dependencies=[WRITE])
 async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     lim = repo.limits
     size = sum(len(f.content.encode("utf-8", "replace")) for f in body.files)
     # One file may be as large as the body allows (a data file that no parser limits); a batch of several is held to the batching advice.
@@ -602,7 +637,7 @@ async def upload(request: Request, repo_key: str, body: UploadBody) -> dict[str,
 
 @router.post("/{repo_key}/commit", dependencies=[WRITE])
 async def commit(request: Request, repo_key: str, body: CommitBody | None = None) -> JSONResponse:
-    repo = _existing(request, repo_key)
+    repo = await _existing(request, repo_key)
     org_id, _ = _caller(request)
     once = _Kick()
     # The repository this call commits: one removed and registered again under the key meanwhile is another, and this call answers 404 rather
@@ -620,10 +655,10 @@ async def commit(request: Request, repo_key: str, body: CommitBody | None = None
     # not save_meta: a repository deleted while the commit waited stays deleted
     # Every store call from here goes through _guarded: a repository another process holds is the retryable 503 and one removed meanwhile the 404,
     # never a 500 for a commit whose build was already queued.
-    if not await _guarded(repo.update_meta, incarnation=incarnation, clientExcluded=reasons):
+    if not await _guarded(repo.update_meta, incarnation=incarnation, only_connector_id=repo.only_connector_id, clientExcluded=reasons):
         raise HTTPException(status_code=404, detail="Repository not found")
     meta = await _guarded(repo.meta_of, incarnation)
-    if meta is None:
+    if meta is None or connector_outside_connection(request, str(meta.get("connectorId") or "")):
         raise HTTPException(status_code=404, detail="Repository not found")
     published = (await _guarded(repo.commit_status_of, incarnation))["committedEpoch"] >= status["requestedEpoch"]
     if meta.get("connectorId") and published and once.claim():
@@ -645,16 +680,24 @@ async def _connectors_in_limit(request: Request) -> frozenset[str] | None:
 
 async def _outside_limit(repo: store.Repo, visible: frozenset[str] | None) -> bool:
     """Whether a limit hides the repository. Its status counts its whole connector, so only a limit that names that
-    connector whole shows it."""
+    connector whole shows it. One inside the limit is bound to the connector checked: ``repo`` then changes nothing of a repository that
+    another process or request registers under the key later (``store.Repo.only_connector_id``)."""
+    if visible is None:
+        return False
     # the connector is named by repo.json: no database is opened, so a damaged manifest cannot hide a repository from the limit's list
-    return visible is not None and (await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")).get("connectorId") not in visible
+    try:
+        connector_id = (await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")).get("connectorId")
+    except store.StoreError:
+        return True  # no connector can be named, so no limit names it
+    if connector_id not in visible:
+        return True
+    repo.only_connector_id = connector_id
+    return False
 
 
 @router.get("/{repo_key}", dependencies=[READ])
 async def status(request: Request, repo_key: str) -> dict[str, Any]:
-    repo = _existing(request, repo_key)
-    if await _outside_limit(repo, await _connectors_in_limit(request)):
-        raise HTTPException(status_code=404, detail="Repository not found")
+    repo = await _existing(request, repo_key)
     return await _status(request, repo, failed_files=True)
 
 
@@ -703,8 +746,11 @@ async def list_repos(request: Request) -> dict[str, Any]:
 @router.delete("/{repo_key}", dependencies=[Depends(require_scopes(OAuthScopes.CODE_WRITE))])
 async def remove(request: Request, repo_key: str) -> JSONResponse:
     repo = _repo(request, repo_key)
+    visible = await _connectors_in_limit(request)
+    if await _outside_limit(repo, visible):
+        raise HTTPException(status_code=404, detail="Repository not found")
     if not repo.exists():
-        if not await asyncio.to_thread(repo.dir.exists):
+        if visible is not None or not await asyncio.to_thread(repo.dir.exists):  # a leftover names no connector, so no limit names it
             raise HTTPException(status_code=404, detail="Repository not found")
         # a leftover with no repo.json (a removal or a creation that was cut off): there is nothing to name a connector, and the folder goes
         await asyncio.to_thread(repo.destroy)
@@ -718,10 +764,14 @@ async def remove(request: Request, repo_key: str) -> JSONResponse:
             meta = await asyncio.to_thread(store.read_json_object, repo.dir / "repo.json")
         except store.StoreError:
             meta = {}  # repo.json itself cannot be read: the directory goes, and no connector can be named
-    if meta.get("connectorId") and await _instance(request, meta["connectorId"]) is not None:
-        await delete_connector_instance(meta["connectorId"], request, await get_graph_provider(request))
+    # From here on the call deletes this connector and its files only: the key may be registered again at any moment.
+    connector_id = meta.get("connectorId")
+    if visible is not None and connector_id not in visible:
+        raise HTTPException(status_code=404, detail="Repository not found")
+    if connector_id and await _instance(request, connector_id) is not None:
+        await delete_connector_instance(connector_id, request, await get_graph_provider(request))
     try:
-        await asyncio.to_thread(repo.destroy)
+        await asyncio.to_thread(repo.destroy, connector_id)
     except store.StoreError as exc:
         raise HTTPException(status_code=500, detail="The repository was removed from the index, but its files could not be removed from the server") from exc
     return JSONResponse(status_code=202, content={"repoKey": repo_key, "state": "deleting"})

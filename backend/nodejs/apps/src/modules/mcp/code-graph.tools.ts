@@ -21,6 +21,7 @@ interface ToolResult {
 
 /** The slice of McpServer this module uses, so tests can pass a recorder. */
 export interface ToolRegistrar {
+  /** Declare `annotations.readOnlyHint: true` on a tool that only reads, or it is hidden while write tools are off. */
   registerTool(
     name: string,
     config: {

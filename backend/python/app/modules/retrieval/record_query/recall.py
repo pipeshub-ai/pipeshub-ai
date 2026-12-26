@@ -22,9 +22,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import spawn_in_request
-from app.modules.retrieval.entity_permissions import admitted_node_ids
+from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query.engine import WINDOW, ParentAdmission
 from app.modules.retrieval.record_query.evaluate import (
     EDGE_ENTITY_TYPES,
     ROLE_CARRIERS,
@@ -102,7 +103,8 @@ def recall_terms(query: RecordQuery, names: Mapping[str, str]) -> list[str]:
             terms += [names[i] for i in cond.organization.ids if i in names]
         elif isinstance(cond, EntityCondition) and cond.entity.id in names:
             terms.append(names[cond.entity.id])
-        elif (isinstance(cond, FieldCondition) and cond.in_ and cond.field not in _NOT_SEARCH_TERMS
+        elif (isinstance(cond, FieldCondition) and cond.in_ and not cond.attribute
+              and cond.field not in _NOT_SEARCH_TERMS
               and field_spec(cond.field).kind in (FieldKind.VALUE, FieldKind.TEXT)):
             terms += [v.replace("_", " ").lower() for v in cond.in_]
         elif isinstance(cond, MentionCondition):
@@ -130,13 +132,21 @@ def search_time_range(query: RecordQuery) -> dict[str, int] | None:
 
 
 def start_search(query: RecordQuery, names: Mapping[str, str], search: Search, *,
-                 deadline_seconds: float = RECALL_DEADLINE_SECONDS) -> asyncio.Task[list[str]] | None:
-    """The bounded search, started so it runs beside the engine; None when
-    the query has nothing search can look for."""
-    terms = recall_terms(query, names)
-    if not terms:
+                 add_names: Callable[[], Awaitable[None]] | None = None,
+                 deadline_seconds: float = RECALL_DEADLINE_SECONDS) -> asyncio.Task[list[str] | None] | None:
+    """The bounded search, started so it runs beside the engine; None, or a task that answers None, when
+    the query has nothing search can look for. ``add_names`` completes ``names`` first, in the same time."""
+    if add_names is None and not recall_terms(query, names):
         return None
-    return spawn_in_request(asyncio.wait_for(search(" ".join(terms), search_time_range(query)), deadline_seconds))
+    time_range = search_time_range(query)
+
+    async def run() -> list[str] | None:
+        if add_names is not None:
+            await add_names()
+        terms = recall_terms(query, names)
+        return await search(" ".join(terms), time_range) if terms else None
+
+    return spawn_in_request(asyncio.wait_for(run(), deadline_seconds))
 
 
 def _asks_for_people(query: RecordQuery) -> bool:
@@ -177,11 +187,13 @@ async def reconcile(
         timeout_seconds=timeout, within=candidate_filters(context.row_scopes),
     )
     kept = [k.id for k in found.keys]
-    admitted = await admitted_node_ids(graph, context, kept)
-    ids = [i for i in kept if i in admitted]
+    proof = await admit(graph, context, kept)
     rows = await graph.get_record_query_rows(
-        context.org_id, record_ids=ids, pushdown=pushed, timeout_seconds=timeout,
-    ) if ids else []
+        context.org_id, admitted=proof, pushdown=pushed, timeout_seconds=timeout,
+    ) if proof.ids else []
+    if rows and (pushed.get("facts") or {}).get("parents"):
+        # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
+        await ParentAdmission(graph, context, WINDOW).settle(rows)
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(
         graph, context.org_id, {str(r.get("connectorId") or "") for r in rows},
@@ -202,7 +214,7 @@ async def reconcile(
     by_connector = Counter(str(r.get("connectorName") or "?") for r in check.possible)
     logger.info(
         "record query %s recall: searched=%d outside=%d in_scope=%d admitted=%d possible=%d by_connector=%s "
-        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(ids),
+        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(proof.ids),
         len(check.possible), dict(by_connector), dict(kinds), (time.monotonic() - started) * 1000,
     )
     return check
@@ -210,7 +222,7 @@ async def reconcile(
 
 async def finish_recall(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult,
-    task: asyncio.Task[list[str]] | None, *, correlation_id: str = "", people_and_companies: bool = False,
+    task: asyncio.Task[list[str] | None] | None, *, correlation_id: str = "", people_and_companies: bool = False,
 ) -> RecallCheck:
     """The recall check once the engine is done: never an error for the
     whole call; a failed or late search says the check did not run."""
@@ -218,6 +230,8 @@ async def finish_recall(
         return RecallCheck(skipped="no_terms")
     try:
         hits = await task
+        if hits is None:
+            return RecallCheck(skipped="no_terms")
         return await asyncio.wait_for(
             reconcile(graph, context, result, hits, correlation_id=correlation_id,
                       people_and_companies=people_and_companies),

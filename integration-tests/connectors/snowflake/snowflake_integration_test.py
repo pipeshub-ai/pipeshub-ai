@@ -51,6 +51,7 @@ from connectors.snowflake.snowflake_source_helper import (  # type: ignore[impor
 )
 from helper.graph_provider import GraphProviderProtocol
 from helper.graph_provider_utils import wait_for_sync_completion
+from helper.source_removal import group_removed
 from helper.storage_incremental import (
     restart_sync,
     settle_record_baseline,
@@ -300,6 +301,6 @@ class TestSnowflakeConnector:
         after = await graph_provider.count_records(connector_id)
         # The table and its two columns.
         assert after == before - 3, f"TC-REVOKE-001: expected {before - 3} records, got {after}"
-        groups = set(await graph_provider.fetch_record_group_names(connector_id))
-        assert snowflake_connector["hidden_schema"] not in groups, f"TC-REVOKE-001: schema group kept: {groups}"
+        schema = f"{snowflake_source.database}.{snowflake_connector['hidden_schema']}"
+        assert await group_removed(graph_provider, connector_id, schema), f"TC-REVOKE-001: schema group {schema} kept"
         logger.info("TC-REVOKE-001 passed")

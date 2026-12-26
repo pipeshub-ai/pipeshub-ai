@@ -1,0 +1,195 @@
+"""Memory v2 B1 (PipesHub): Node's packet gate as the run's ``PacketHost``, the worker's memory index as its
+``PacketSearch``, the assembler's choice of which runs get a packet, and the flow rule's memory fact."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import httpx
+import pytest
+
+from app.harness.assembly.assembler import packet_steps, run_notes, run_packet
+from app.harness.labels import SessionSourceLedger
+from app.harness.memories import MEMORY_PACKET
+from app.harness.memory_packet import IndexPacketSearch, NodePacketHost
+from app.modules.memory_index.index import MemoryHit
+from app.modules.memory_index.passages import passages
+from app.modules.memory_index.search import FoundPart, SearchAnswer, SearchOutcome
+from harness_core.journal.types import JournalEvent, JournalUnavailable
+from harness_core.logs import HarnessLog
+from harness_core.memories.packet import (
+    PACKET_SLOT,
+    MemoryPacketResolver,
+    MemoryPacketStep,
+    PacketCandidate,
+    PacketOff,
+    PacketUnavailable,
+    RoutedNoteResolver,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+LOG = HarnessLog.named("tests.memory_packet")
+KEY = "b" * 64
+LONG = " ".join(f"word{n}" for n in range(1200))
+
+
+class Route:
+    """An attempt route answering the packet route from ``answers`` (one per call), recording the bodies sent."""
+
+    def __init__(self, *answers: object) -> None:
+        self.answers = list(answers)
+        self.bodies: list[dict[str, Any]] = []
+
+    def log(self, name: str) -> HarnessLog:
+        return HarnessLog.named(name)
+
+    async def post(self, suffix: str, *, body: dict[str, Any], operation: str) -> httpx.Response:
+        assert (suffix, operation) == ("/memories/packet", "memory.packet")
+        self.bodies.append(body)
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        status, payload = answer if isinstance(answer, tuple) else (200, answer)
+        return httpx.Response(status, json=payload)
+
+
+def _part(text: str, key: str = KEY, **over: object) -> dict[str, object]:
+    return {"contentKey": key, "text": text, "speaker": "user", "saidAt": 1_767_225_600_000, "origin": "unknown", **over}
+
+
+async def test_np1_the_probe_reads_the_sequence_or_off_and_an_outage_raises() -> None:
+    assert await NodePacketHost(Route({"outcome": "checked", "seq": 9, "parts": []})).probe() == 9  # type: ignore[arg-type]
+    assert await NodePacketHost(Route({"outcome": "off"})).probe() is None  # type: ignore[arg-type]
+    for answer in ({"outcome": "incomplete"}, (503, {"error": "x"}), {"outcome": "checked"}, JournalUnavailable("down"), (200, [])):
+        with pytest.raises(PacketUnavailable):
+            await NodePacketHost(Route(answer)).probe()  # type: ignore[arg-type]
+    route = Route({"outcome": "checked", "seq": 1, "parts": []})
+    await NodePacketHost(route).probe()  # type: ignore[arg-type]
+    assert route.bodies == [{"contentKeys": []}]
+
+
+async def test_np2_serve_cuts_only_a_passage_the_index_would_write_from_the_words_node_read() -> None:
+    first = passages(LONG)[0]
+    route = Route({"outcome": "checked", "seq": 1, "parts": [_part(LONG)]})
+    served = await NodePacketHost(route).serve([  # type: ignore[arg-type]
+        PacketCandidate(KEY, *first),
+        PacketCandidate(KEY, 0, len(LONG)),
+        PacketCandidate(KEY, 3, 9),  # a span no passage has: stale or forged, never cut
+        PacketCandidate("c" * 64, 0, 4),  # not served: left out, unnamed
+    ])
+    assert [(p.candidate.start, p.candidate.end) for p in served] == [first, (0, len(LONG))]
+    assert served[0].text == LONG[first[0]:first[1]] and served[0].origin == "unknown"
+    assert route.bodies == [{"contentKeys": [KEY, "c" * 64]}]
+
+
+async def test_np3_serve_asks_fifty_keys_a_call_and_memory_turned_off_meanwhile_is_off() -> None:
+    keys = [f"{n:064x}" for n in range(60)]
+    route = Route({"outcome": "checked", "seq": 1, "parts": [_part("hi", k) for k in keys[:50]]},
+                  {"outcome": "checked", "seq": 1, "parts": [_part("hi", k) for k in keys[50:]]})
+    served = await NodePacketHost(route).serve([PacketCandidate(k, 0, 2) for k in keys])  # type: ignore[arg-type]
+    assert len(served) == 60 and [len(b["contentKeys"]) for b in route.bodies] == [50, 10]
+    # Memory turned off since the probe is "off", never "the gate allowed nothing".
+    with pytest.raises(PacketOff):
+        await NodePacketHost(Route({"outcome": "off"})).serve([PacketCandidate(KEY, 0, 2)])  # type: ignore[arg-type]
+    with pytest.raises(PacketUnavailable):
+        await NodePacketHost(Route({"outcome": "checked", "parts": [_part("hi", saidAt="x")]})).serve(  # type: ignore[arg-type]
+            [PacketCandidate(KEY, 0, 2)])
+
+
+class _Search:
+    def __init__(self, answer: SearchAnswer | Exception) -> None:
+        self.answer = answer
+        self.asked: list[tuple[Any, ...]] = []
+
+    async def search(
+        self, org_id: str, partition: Any, query: str, *, authority_seq: int, limit: int, speakers: Sequence[str] = (),  # noqa: ANN401
+    ) -> SearchAnswer:
+        self.asked.append((org_id, str(partition), query, authority_seq, limit, tuple(speakers)))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def _found(*spans: tuple[int, int]) -> tuple[FoundPart, ...]:
+    return tuple(FoundPart(MemoryHit(KEY, "part", 1, span, "t", "personal", "active")) for span in spans)
+
+
+async def test_np4_the_index_search_is_the_person_s_own_partition_and_says_when_it_cannot_vouch() -> None:
+    search = _Search(SearchAnswer(SearchOutcome.RESULTS, (), _found((0, 5))))
+
+    async def factory() -> Any:  # noqa: ANN401
+        return search
+
+    packet = IndexPacketSearch(factory, org_id="org-1", actor_id="alice", logger=LOG._logger)  # type: ignore[attr-defined]
+    found = await packet.search("venue", 7, 20)
+    assert found.outcome == "results" and found.complete and found.candidates == (PacketCandidate(KEY, 0, 5),)
+    # Only the person's own words: assistant answers (not served yet) never take the search's places.
+    assert search.asked == [("org-1", "person:alice", "venue", 7, 20, ("user",))]
+    search.answer = SearchAnswer(SearchOutcome.RESULTS, ("index_lagging",), _found((0, 5)))
+    assert not (await packet.search("venue", 7, 20)).complete
+    search.answer = SearchAnswer(SearchOutcome.INCOMPLETE, ("dense_unavailable", "lexical_unavailable"), ())
+    assert (await packet.search("venue", 7, 20)).outcome == "incomplete"
+    search.answer = RuntimeError("store said: secret query text")
+    with pytest.raises(PacketUnavailable):
+        await packet.search("venue", 7, 20)
+
+
+def _claim(*, features: Sequence[str] = (MEMORY_PACKET,), run_kind: str = "top", trigger: object = None) -> Any:  # noqa: ANN401
+    return SimpleNamespace(
+        attempt_route=Route({"outcome": "off"}),
+        spec=SimpleNamespace(run_kind=run_kind),
+        trigger_context=trigger,
+        journal_accepts=lambda name: name in features,
+    )
+
+
+def _run(**over: object) -> Any:  # noqa: ANN401
+    base = {"org_id": "org-1", "actor_id": "alice", "run_id": "run-1", "sub_agent": None, "timezone": None,
+            "previous_conversations": ({"role": "user_query", "content": "planning the offsite"},
+                                       {"role": "bot_response", "content": "sure"})}
+    return SimpleNamespace(**{**base, **over})
+
+
+async def _search() -> Any:  # noqa: ANN401
+    raise AssertionError("not searched here")
+
+
+def test_np5_only_a_person_s_own_top_level_run_under_a_node_that_serves_it_gets_a_packet() -> None:
+    assert run_packet(_run(), _claim(), _search) is not None
+    assert run_packet(_run(), _claim(), None) is None, "no memory index in this process"
+    assert run_packet(_run(), _claim(features=()), _search) is None, "Node does not serve the packet"
+    assert run_packet(_run(), _claim(run_kind="child"), _search) is None
+    assert run_packet(_run(sub_agent=object()), _claim(), _search) is None
+    assert run_packet(_run(), _claim(trigger={"kind": "schedule"}), _search) is None
+    (step,) = packet_steps(run_packet(_run(), _claim(), _search), _run(), LOG)
+    assert isinstance(step, MemoryPacketStep) and step._previous == "planning the offsite"
+    assert packet_steps(None, _run(), LOG) == ()
+
+
+def test_np6_the_run_s_notes_route_passages_to_the_packet_and_the_rest_to_the_standing_note() -> None:
+    packet = run_packet(_run(), _claim(), _search)
+    assert isinstance(run_notes(None, packet, LOG), MemoryPacketResolver)
+    memory = SimpleNamespace(source=object(), zone=None, recalled=True)
+    assert isinstance(run_notes(memory, packet, LOG), RoutedNoteResolver)  # type: ignore[arg-type]
+    assert run_notes(None, None, LOG) is None
+
+
+def _event(seq: int, type_: str, data: dict[str, Any], run_id: str = "run-1") -> JournalEvent:
+    return JournalEvent(org_id="org-1", session_id="s1", stream_id="s1", seq=seq, run_id=run_id, type=type_,
+                        critical=False, ts="2026-01-01T00:00:00.000Z", writer="worker", data=data)
+
+
+def test_np7_a_run_given_passages_makes_its_session_private_for_the_flow_rule() -> None:
+    ledger = SessionSourceLedger()
+    ledger.apply([
+        _event(1, "run.admitted", {"runKind": "interactive", "principalRef": "user:alice"}),
+        _event(2, "loop.state_saved", {"slots": {PACKET_SLOT: {"outcome": "none", "text": "x"}}}),
+    ])
+    assert ledger.source_records("run-1") == frozenset()
+    ledger.apply([_event(3, "loop.state_saved", {"slots": {PACKET_SLOT: {
+        "outcome": "results", "note": {"key": "memory.packet.run-1", "refs": ["packet:header", f"passage:{KEY}:0-5"],
+                                       "hash": "sha256:" + "0" * 64}}}})])
+    assert ledger.source_records("run-1") == frozenset({"memory:user:alice"})

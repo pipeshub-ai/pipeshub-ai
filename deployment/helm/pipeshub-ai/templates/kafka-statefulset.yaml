@@ -60,6 +60,9 @@ spec:
         {{- include "pipeshub-ai.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: kafka
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:

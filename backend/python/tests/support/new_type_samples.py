@@ -183,10 +183,27 @@ def not_a_msg() -> bytes:
     return (MSG_FIXTURES / "not-a-MSG-file.msg").read_bytes()
 
 
+def make_eml(text: str) -> bytes:
+    """A mail with encoded and folded headers, a plain and an HTML version, and one attachment."""
+    return (
+        "From: =?utf-8?B?SsO2cmc=?= <joerg@x.test>\r\nTo: \"To, Person\" <to@x.test>,\r\n second@x.test\r\n"
+        "Cc: cc@x.test\r\nBcc: hidden@x.test\r\nDate: Tue, 3 Feb 2026 10:00:00 +0530\r\n"
+        "Subject: =?iso-8859-1?Q?Gr=F6=DFe?= <x>\r\nMIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=mixed\r\n\r\n"
+        "--mixed\r\nContent-Type: multipart/alternative; boundary=alt\r\n\r\n"
+        "--alt\r\nContent-Type: text/plain\r\n\r\nplain version\r\n"
+        f"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<html><body><p>{text}</p></body></html>\r\n--alt--\r\n"
+        "--mixed\r\nContent-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n"
+        "Content-Disposition: attachment; filename*=utf-8''R%C3%A9sum%C3%A9%3C1%3E.pdf\r\n\r\n"
+        "QVRUQUNIRUQtQw==\r\n--mixed--\r\n"
+    ).encode()
+
+
 def one_of_each(sentinel: str) -> dict[str, bytes]:
     """One real file per new type, named by its extension."""
     return {
         "msg": msg_with_html_body(),
+        "eml": make_eml(sentinel),
         "odt": make_odt(sentinel),
         "rtf": make_rtf(sentinel),
         "xlsm": make_xlsm(sentinel),

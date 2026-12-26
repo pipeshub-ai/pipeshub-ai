@@ -59,6 +59,17 @@ async def test_a_creator_stand_in_or_an_unknown_account_holds_no_grant() -> None
 
 
 
+async def test_a_relink_for_a_known_user_links_that_user_not_another_holder_of_the_address() -> None:
+    """A new account at a removed one's address: until the removal arrives, both hold it and a lookup can answer the old one."""
+    graph = SourceAccountGraph("c1", "org1", MagicMock())
+    tx = MagicMock(get_nodes_by_field_in=AsyncMock(return_value=[]), set_directory_link=AsyncMock(),
+                   get_users_by_emails=AsyncMock(return_value={"a@x.io": MagicMock(id="old")}))
+    await graph.relink(tx, ["a@x.io"], user_key="new")
+    tx.set_directory_link.assert_awaited_once_with("new", "c1", "a@x.io", "org1")
+    await graph.relink(tx, ["a@x.io", "nobody@x.io"])      # a sync knows addresses only
+    assert [c.args[0] for c in tx.set_directory_link.await_args_list] == ["new", "old"]
+
+
 async def test_an_account_write_that_fails_leaves_no_account_known() -> None:
     """The transaction rolls the accounts back, so a later grant must read the store again rather than trust them."""
     from app.config.constants.arangodb import Connectors

@@ -9,8 +9,15 @@ import {
   silentHarnessLogger,
 } from '../application/harness-log';
 import { MemoryService } from '../application/memory-service';
+import {
+  MAX_PACKET_KEYS,
+  type MemoryPacketService,
+} from '../application/memory-packet';
 import { AttemptClaims } from '../domain/authority';
-import { HarnessUnauthorizedError } from '../domain/errors';
+import {
+  HarnessUnauthorizedError,
+  HarnessUnavailableError,
+} from '../domain/errors';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
 import { attemptClaims, transportError } from './internal-controller';
 
@@ -31,6 +38,17 @@ export const searchMemoriesSchema = z.object({
   params: runParams,
   query: z
     .object({ ...attempt, q: z.string().trim().min(1).max(500) })
+    .strict(),
+});
+
+/** Memory v2 B1: the passages the worker's memory index found for the run's request, to be gated; none: a probe. */
+export const memoryPacketSchema = z.object({
+  params: runParams,
+  body: z
+    .object({
+      ...attempt,
+      contentKeys: z.array(z.string().min(1).max(128)).max(MAX_PACKET_KEYS),
+    })
     .strict(),
 });
 
@@ -84,7 +102,19 @@ export class AgentHarnessMemoryController {
     private readonly memories: MemoryService,
     private readonly authority: HarnessAuthority,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    private readonly packets: MemoryPacketService | null = null,
   ) {}
+
+  /** Memory v2 B1: served only while this Node names `memory_packet` on its claims, which needs the service bound. */
+  packet = this.handle(async (claims, req) => {
+    const { body } = memoryPacketSchema.parse(req);
+    const { contentKeys, ...fenced } = body;
+    await this.authority.authorizeAttempt(claims, fenced);
+    if (this.packets === null) {
+      throw new HarnessUnavailableError('The memory packet is not served here');
+    }
+    return this.packets.serve(claims.orgId, claims.runId, contentKeys);
+  });
 
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);

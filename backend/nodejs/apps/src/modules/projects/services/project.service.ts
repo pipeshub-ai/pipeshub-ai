@@ -328,6 +328,7 @@ export class ProjectService {
     patch: UpdateProjectInput,
     callerTeamIds: string[] = [],
     extension?: ProjectUpdateExtension,
+    expected?: ProjectPatch,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -385,7 +386,7 @@ export class ProjectService {
     const movesAccess =
       patch.visibility !== undefined && patch.visibility !== project.visibility;
     if (movesAccess) refuseUnkeptAclVersions();
-    const saved = await this.write(projectId, changes);
+    const saved = await this.write(projectId, changes, expected);
     if (movesAccess) {
       await bumpAclVersions('project', orgId, [projectId]);
     }
@@ -396,8 +397,12 @@ export class ProjectService {
   private static async write(
     projectId: string,
     changes: ProjectPatch,
+    expected?: ProjectPatch,
   ): Promise<ProjectDto> {
-    const saved = await getProjectRepository().update(projectId, changes);
+    const repository = getProjectRepository();
+    const saved = await (expected
+      ? repository.update(projectId, changes, expected)
+      : repository.update(projectId, changes));
     if (!saved) {
       throw new NotFoundError('Project not found');
     }
@@ -799,11 +804,8 @@ export class ProjectService {
    * corresponding graph permission — the pull below only touches Mongo.
    */
   /**
-   * Returns projects where the user is a member AND a linked KB exists —
-   * used by `deleteUser` to revoke KB permissions *before* pulling
-   * memberships. Finding first, revoking, then pulling guarantees that a
-   * failed revocation leaves the membership intact so a retry still finds
-   * the projects.
+   * Returns projects where the user is a member AND a linked KB exists: the
+   * collections a restored account keeps its access to.
    */
   static async findProjectsWithLinkedKbForUser(
     orgId: string,
@@ -814,8 +816,8 @@ export class ProjectService {
 
   /**
    * Pulls the user from every project's `members` array in this org.
-   * Call **after** any KB permission revocations that depend on finding
-   * the membership — see `findProjectsWithLinkedKbForUser`.
+   * Their access to the projects' files ends separately, before it
+   * (`ProjectFileAccessService.endForRemoval`).
    */
   static async removeUserFromAllProjects(
     orgId: string,

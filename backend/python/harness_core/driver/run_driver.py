@@ -91,6 +91,7 @@ if TYPE_CHECKING:
         ImportedHistory,
         InputRenderer,
         LoopDirector,
+        NoteResolver,
         PostRunStep,
         PreRunGate,
         PreRunStep,
@@ -167,6 +168,8 @@ class AssembledRuntime:
     restore: RunRestore | None = None
     inputs: InputRenderer | None = None
     history: ImportedHistory | None = None
+    # The text of the host's resolved notes (the standing note of a run given memories), asked on every compile.
+    notes: NoteResolver | None = None
     # A shared session's run (SS2): whose turns its model sees, as the host pinned it.
     audience: HistoryAudience | None = None
     # The host pinned that others read the conversation: earlier runs reach the model as their question and final
@@ -351,6 +354,7 @@ class RunDriver:
                 restore=runtime.restore,
                 inputs=runtime.inputs,
                 history=runtime.history,
+                notes=runtime.notes,
                 audience=runtime.audience,
                 answers_only_history=runtime.answers_only_history,
                 pinned_history=runtime.pinned_history,

@@ -6,6 +6,7 @@ import { defaultConversationEdition } from '../../../../../src/modules/enterpris
 import {
   conversationExtensions,
   useConversationExtensions,
+  viewWriters,
 } from '../../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { defaultTurnExtension } from '../../../../../src/modules/enterprise_search/services/conversation/turn/default-turn-extension'
 import { RecordPermissionChatContentAccess } from '../../../../../src/modules/enterprise_search/services/conversation/sharing/chat-content-access'
@@ -39,6 +40,21 @@ describe('conversation edition defaults', () => {
     expect(await ext.lifecycle.userDeleted('o', 'u', {} as never)).to.deep.equal({})
     // Nothing reacts to the chats a project delete took.
     expect(await ext.events.chatsDeletedWithProject({ orgId: 'o', projectId: 'p', projectName: 'P', deletedBy: 'u', chatIds: ['c'], access: { userId: 'u', members: [], visibility: 'private' } })).to.equal(undefined)
+  })
+
+  it('by default a row, and a saved failure, name who wrote or asked for it only to that person', () => {
+    const rows = [
+      { _id: 'q', authorUserId: 'ann', senderId: 'ann' },
+      { _id: 'a', requestedBy: { toString: () => 'ann' } },
+      { _id: 'old' },
+    ]
+    expect(viewWriters(rows, 'ann')).to.deep.equal(rows)
+    expect(viewWriters(rows, 'bob')).to.deep.equal([{ _id: 'q', senderId: 'ann' }, { _id: 'a' }, { _id: 'old' }])
+
+    const chat = { userId: 'bob', failedRunBy: 'ann', conversationErrors: [{ message: 'busy', requestedBy: 'ann' }, { message: 'slow', requestedBy: 'bob' }] }
+    expect(conversationExtensions().views.viewRunFailures(chat, 'bob')).to.deep.equal({
+      userId: 'bob', conversationErrors: [{ message: 'busy' }, { message: 'slow', requestedBy: 'bob' }],
+    })
   })
 
   it('the default turn extension answers with the target and adds nothing to the payload', async () => {

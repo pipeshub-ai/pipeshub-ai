@@ -15,7 +15,7 @@ the source.
   TC-LNSIM-FAIL-002  One 429 RATELIMITED on the listings: waited out, the run succeeds and equals the source [I]
   TC-LNSIM-FAIL-003  A lasting 403 on each operation in turn (a change waiting at the source for that operation to read):
                      nothing the source still has is lost, nobody gains, the next clean sync equals the source [I]
-  TC-LNSIM-FAIL-004  OUTCOME, known gap: a run whose issue listing was refused is still reported as succeeded [I]
+  TC-LNSIM-FAIL-004  OUTCOME: a run whose issue listing was refused ends partial; the next sync equals the source [I]
   TC-LNSIM-FAIL-005  A 503 that outlives the retries (teams, issues, projects, the id listings): same safety [I]
   TC-LNSIM-FAIL-006  Broken cursors (more pages and no cursor, a repeated cursor, a refused cursor) on the issue listing:
                      nothing lost, next clean sync equals the source [H, I]
@@ -91,10 +91,12 @@ class TestLinearSimFailure:
         assert succeeded(await w.start(workspace()))
         silent = []
         for op in [o for o in sorted(SYNC_OPERATIONS) if o not in ("organization", "document")]:
+            await w.wait_indexed()  # what the last case left waiting must not meet this fault
             before = await w.records()
             w.ops(*CHANGES[op])
             w.faults(op_fault(op, 403))
             await w.sync(full=True)
+            await w.wait_indexed()  # indexing alone reads the changed ticket's text (``issue``)
             if not w.fired():
                 silent.append(op)
             w.clear_faults() if w.fired() else w.sim.clear_faults()
@@ -110,9 +112,9 @@ class TestLinearSimFailure:
         w.faults(op_fault("issues", 403))
         outcome = await w.sync()
         w.clear_faults()
-        # Known gap: a team whose issues could not be read does not fail the run (connector.py:946-960 reports it with a
-        # notification and goes on).
-        assert succeeded(outcome), "known gap fixed: assert not succeeded here and update LINEAR_SIM_ITS.md"
+        assert outcome == "partial", f"a run that could not read a team's issues ended {outcome}"
+        assert succeeded(await w.sync())
+        await w.assert_matches_source("the sync after the issues could be read again")
 
     async def test_tc_lnsim_fail_005_a_503_that_outlives_the_retries(self, linear_world: LinearWorld) -> None:
         w = linear_world
@@ -131,6 +133,7 @@ class TestLinearSimFailure:
     async def test_tc_lnsim_fail_006_broken_cursors(self, linear_world: LinearWorld, mode: str) -> None:
         w = linear_world
         assert succeeded(await w.start(many(130, other=6)))
+        await w.wait_indexed()
         before = await w.records()
         w.ops({"op": "add_issue", "team": "BIG", "title": "waiting for the listing", "creator": "alice"})
         w.faults(core=({"match": {"path_regex": "^/graphql$"}, "effect": {"type": "page_token", "mode": mode}},))

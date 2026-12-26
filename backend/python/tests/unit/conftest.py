@@ -68,6 +68,14 @@ def _fresh_connector_name_cache() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _fresh_model_queries() -> None:
+    """The search route keeps a model's versions of a query per process; a test must not search with another's."""
+    search = sys.modules.get("app.api.routes.search")
+    if search is not None:
+        search._model_queries.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_last_read_knowledge_graph_flags() -> None:
     """A failed settings read answers the org's last good read (``knowledge_graph_flags``); a test must not see another's."""
     platform_settings = sys.modules.get("app.services.featureflag.platform_settings")

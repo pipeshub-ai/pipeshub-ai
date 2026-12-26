@@ -1470,8 +1470,8 @@ class TestNotionIncremental:
     ) -> None:
         """TC-INCR-PAGE-005: an archived page leaves scope after a full sync.
 
-        Asserted as *out of scope*, not deleted: the connector never removes records, so the
-        document survives while its BELONGS_TO edge does not get rebuilt.
+        Asserted as *out of scope*, not deleted: its record goes to the trash with its edges, and a
+        full sync of the workspace can outlast the purge that removes it.
         """
         connector_id = notion_connector["connector_id"]
         await wait_past_checkpoint(graph_provider, connector_id, "page")

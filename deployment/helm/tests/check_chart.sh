@@ -70,8 +70,8 @@ VARIANTS=(
   "local-postgres-exporter|${LOCAL[*]} --set postgresExporter.enabled=true --set postgresExporter.dataSource=pg.example:5432/pipeshub?sslmode=require --set postgresExporter.passwordSecret.name=pg-monitor"
   "local-metrics-bind|${LOCAL[*]} --set metrics.bind=0.0.0.0"
   "local-extras|${LOCAL[*]} --set networkPolicy.enabled=true ${INGRESS[*]}"
-  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j"
-  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app"
+  "local-external-secrets|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.redisPassword=pipeshub/redis --set secretManagement.externalSecrets.remoteRefs.neo4jPassword=pipeshub/neo4j --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"
+  "local-existing-secrets|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app"
   "defaults-dind|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
   "hardened-dind|--set hardened=true --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
   "compat-kafka-builtin-mongo|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set messageBroker.type=kafka --set mongodb.enabled=false --set mongodb.builtin.enabled=true"
@@ -84,6 +84,8 @@ VARIANTS=(
   "dind-run-cap|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set config.sandboxMaxRunTimeoutS=900"
   "dind-live-off|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.enabled=false"
   "dind-live-tuned|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set sandbox.dind.liveLimit.memHigh=0.85 --set sandbox.dind.liveLimit.cpuThrottle=0.3 --set sandbox.capacity.memoryOvercommit=2"
+  "openshift|-f values-openshift.yaml ${INGRESS[*]} --set ingress.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "k3s|-f values-k3s.yaml ${INGRESS[*]} --set ingress.enabled=true"
   "cloud|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b ${INGRESS[*]}"
   "cloud-kafka|--set hardened=true -f values-cloud.yaml --set config.sandboxMode=e2b --set messageBroker.type=kafka ${INGRESS[*]}"
   "external-daemon-2-pods|${EXTERNAL[*]} --set replicaCount=2"
@@ -94,12 +96,21 @@ VARIANTS=(
   "external-daemon-max-total-float|${EXTERNAL[*]} --set replicaCount=2 --set-string sandbox.capacity.maxTotal=4.0"
   "external-daemon-1-pod|${EXTERNAL[*]} --set replicaCount=1"
   "external-daemon-range|${EXTERNAL[*]} --set replicaCount=1 --set-string replicaRange.min=1 --set-string replicaRange.max=3"
+  "broker-dind-3-pods|--set config.sandboxMode=broker --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set replicaCount=3 --set sandbox.capacity.maxTotal=12 --set sandbox.capacity.minTotal=3"
+  "broker-external-2-pods|--set config.sandboxMode=broker ${EXTERNAL[*]} --set replicaCount=2 --set sandbox.capacity.maxTotal=10"
+  "broker-dind-1-pod|--set config.sandboxMode=broker --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set replicaCount=1"
   "eks|-f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-hardened|--set hardened=true -f values-eks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az|--set hardened=true -f values-eks.yaml -f values-eks-single-az.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set-string nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string mongodb.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string redis.builtin.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string qdrant.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set-string neo4j.nodeSelector.topology\\.kubernetes\\.io/zone=us-east-1a --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "eks-parsing|-f values-eks.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]}"
   "eks-single-az-parsing|-f values-eks.yaml -f values-eks-single-az.yaml --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com ${INGRESS[*]} --set redis.builtin.enabled=false --set redis.external.enabled=true --set redis.external.host=redis.example.internal --set redis.clientTls.enabled=true"
   "hardened-parsing|--set hardened=true --set parsing.enabled=true --set config.internalRoutesTrustedCidrs=10.244.0.0/16 --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
+  "gke|-f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-hardened|--set hardened=true -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "gke-released-image|--set hardened=true --set image.capabilities=none -f values-gke.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks|-f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-hardened|--set hardened=true -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
+  "aks-released-image|--set hardened=true --set image.capabilities=none -f values-aks.yaml --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-ai-secrets --set config.frontendPublicUrl=https://pipeshub.example.com --set config.allowedOrigins=https://pipeshub.example.com --set httpRoute.hostnames={pipeshub.example.com} --set httpRoute.connectorHostnames={connect.example.com}"
   "old-image-local|-f values-local.yaml --set hardened=false --set image.capabilities=none"
   "old-image-hardened-dind|--set hardened=true --set image.capabilities=none --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany}"
 )
@@ -115,6 +126,7 @@ if ! python3 -m unittest discover -s ../tests -p 'test_*.py' >"$OUT/unittest.log
   cat "$OUT/unittest.log"; failed=1
 fi
 python3 ../tests/check_values_refs.py . || failed=1
+bash ../tests/kind_setup_data_test.sh || failed=1
 
 for entry in "${VARIANTS[@]}"; do
   name="${entry%%|*}"
@@ -190,8 +202,9 @@ if [[ -f "$OUT/old-image-local.yaml" ]]; then
   expect old-image-hardened-dind 'value: "docker"' present 'name: SANDBOX_MODE'
   expect old-image-hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' absent
   expect old-image-hardened-dind 'name: SECRET_KEY_FILE' absent
-  # This release's image (the default): the file form, the broker when hardened, the harness on.
-  expect local-neo4j 'name: SECRET_KEY_FILE' present
+  # image.capabilities=auto: the broker when hardened, the harness on. values-local.yaml runs a moving tag, which says
+  # nothing about the image, so SECRET_KEY is a variable (test_secret_safety.py covers the file form).
+  expect local-neo4j 'name: SECRET_KEY_FILE' absent
   expect local-neo4j 'value: "true"' present 'name: AGENT_HARNESS_WORKER_ENABLED'
   expect hardened-dind 'name: ci-pipeshub-ai-sandbox-broker' present
 fi
@@ -396,7 +409,7 @@ fi
 
 # MongoDB topology per preset: data-bearing members, arbiters, and the
 # connection string the app gets. Local is a single-node replica set; the
-# harness preset (cloud) and EKS are three data members with no arbiter, and
+# harness preset (cloud), EKS and OpenShift are three data members with no arbiter, and
 # only arbiter-free sets get w=majority. The chart default keeps its PSA set.
 mongo_topology() { # variant, members, arbiters, "majority" | "no-majority"
   local doc="$OUT/$1.yaml" got
@@ -434,6 +447,7 @@ mongo_topology local-neo4j 1 0 majority
 mongo_topology local-arangodb 1 0 majority
 mongo_topology cloud 3 0 majority
 mongo_topology eks 3 0 majority
+mongo_topology openshift 3 0 majority
 mongo_topology defaults-dind 2 1 no-majority
 
 # D1: the Docker daemon (privileged DinD) lives in the sandbox-broker pod, never
@@ -603,6 +617,53 @@ expect_env dind-capacity-zeros SANDBOX_MAX_PER_ORG '"0"'
 expect_env defaults-dind SANDBOX_SLOT_WAIT_S missing
 expect_env external-daemon-range SANDBOX_CAPACITY_DIVISOR '"3"'
 
+# ADR-CAP-02: on the broker paths the broker enforces the ceiling on every sandbox of its daemon, sized from that
+# daemon with the app's variables, so sandbox.capacity.maxTotal and the sizing knobs reach the broker; each app pod
+# sharing that daemon takes its share (the divisor, with the broker's memory share), never a ceiling of its own.
+broker_env() { # variant name, variable -> "missing" or the env entry as JSON
+  python3 - "$OUT/$1.yaml" "$2" <<'PY'
+import json, sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "Deployment"]
+pod = next(d for d in docs if d["metadata"]["name"] == "ci-pipeshub-ai-sandbox-broker")["spec"]["template"]["spec"]
+broker = next(c for c in pod["containers"] if c["name"] == "sandbox-broker")
+entry = next((e for e in broker.get("env") or [] if e["name"] == sys.argv[2]), None)
+if entry is not None:
+    ref = (entry.get("valueFrom") or {}).get("resourceFieldRef")
+    if ref is not None and ref["containerName"] not in {c["name"] for c in pod["containers"]}:
+        print(f"no {ref['containerName']} container in the broker pod")
+        sys.exit(0)
+print("missing" if entry is None else json.dumps(entry.get("value", entry.get("valueFrom")), sort_keys=True))
+PY
+}
+expect_broker_env() { # variant, name, expected
+  local doc="$OUT/$1.yaml" got
+  [[ -f "$doc" ]] || return 0
+  got="$(broker_env "$1" "$2")"
+  if [[ "$got" == "$3" ]]; then echo "ok $1: broker $2 = $3"; else echo "!! $1: broker $2 is $got, expected $3"; failed=1; fi
+}
+expect_broker_env broker-dind-3-pods SANDBOX_HOST_MEMORY_BYTES '{"resourceFieldRef": {"containerName": "dind", "divisor": "1", "resource": "limits.memory"}}'
+expect_broker_env broker-dind-3-pods SANDBOX_HOST_CPU_MILLIS '{"resourceFieldRef": {"containerName": "dind", "divisor": "1m", "resource": "limits.cpu"}}'
+expect_broker_env broker-dind-3-pods SANDBOX_MEMORY_SHARE '"0.9"'
+expect_broker_env broker-dind-3-pods SANDBOX_MAX_TOTAL '"12"'
+expect_broker_env broker-dind-3-pods SANDBOX_MIN_TOTAL '"3"'
+expect_broker_env broker-dind-3-pods SANDBOX_CAPACITY_DIVISOR missing
+expect_env broker-dind-3-pods SANDBOX_CAPACITY_DIVISOR '"3"'
+expect_env broker-dind-3-pods SANDBOX_MEMORY_SHARE '"0.9"'
+expect_env broker-dind-3-pods SANDBOX_MAX_TOTAL missing
+expect_env broker-dind-3-pods SANDBOX_HOST_MEMORY_BYTES missing
+expect_env broker-dind-3-pods SANDBOX_MIN_TOTAL '"3"'
+expect_broker_env broker-external-2-pods SANDBOX_MAX_TOTAL '"10"'
+expect_broker_env broker-external-2-pods SANDBOX_HOST_MEMORY_BYTES missing
+expect_broker_env broker-external-2-pods SANDBOX_MEMORY_SHARE missing
+expect_env broker-external-2-pods SANDBOX_CAPACITY_DIVISOR '"2"'
+expect_env broker-external-2-pods SANDBOX_MAX_TOTAL missing
+expect_env broker-external-2-pods SANDBOX_MEMORY_SHARE missing
+expect_broker_env broker-dind-1-pod SANDBOX_MAX_TOTAL missing
+expect_env broker-dind-1-pod SANDBOX_CAPACITY_DIVISOR missing
+# The chart's default replicaCount is 2: each pod takes half.
+expect_env broker-netpol SANDBOX_CAPACITY_DIVISOR '"2"'
+expect_broker_env broker-netpol SANDBOX_MAX_TOTAL missing
+
 # Live limit: on the dind sidecar the app reads the sidecar's own cgroup,
 # exported by a loop in the dind container and served by docker-proxy; never
 # the node. Turned off, the dind container is exactly as without it.
@@ -726,8 +787,8 @@ fi
 
 # Secrets sourced outside the chart must not need qdrant.apiKey in values.
 for entry in \
-  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app" \
-  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key"; do
+  "existing secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.existingSecrets.enabled=true --set secretManagement.existingSecrets.appSecretName=pipeshub-app --set mongodb.auth.existingSecret=pipeshub-app --set redis.auth.existingSecret=pipeshub-app" \
+  "external secrets without qdrant.apiKey|${LOCAL[*]} --set secretManagement.externalSecrets.enabled=true --set secretManagement.externalSecrets.secretStoreRef.name=vault --set secretManagement.externalSecrets.remoteRefs.secretKey=pipeshub/secret-key --set secretManagement.externalSecrets.remoteRefs.mongodbPassword=pipeshub/mongo --set secretManagement.externalSecrets.remoteRefs.mongodbReplicaSetKey=pipeshub/mongo-rs-key --set mongodb.auth.existingSecret=ci-pipeshub-ai-secrets --set redis.auth.existingSecret=ci-pipeshub-ai-secrets"; do
   name="${entry%%|*}"
   read -r -a args <<<"${entry#*|}"
   if helm template ci . "${args[@]}" >/dev/null 2>"$OUT/accepted.err"; then
@@ -789,6 +850,7 @@ REFUSED=(
   "parsing object names colliding with the app names|equals the main application's name|${LOCAL[*]} --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set nameOverride=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-parsing"
   "parsing object names colliding, shorter override|equals the main application's name|${LOCAL[*]} --set parsing.enabled=true --set config.internalRoutesPublicAccess=log --set nameOverride=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-parsing"
   "external daemon shared by more pods than the capacity split allows|splits its capacity at most 64 ways|${EXTERNAL[*]} --set replicaCount=1 --set-string replicaRange.min=1 --set-string replicaRange.max=65"
+  "broker daemon shared by more pods than the capacity split allows|share the sandbox broker's Docker daemon|--set config.sandboxMode=broker --set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set replicaCount=1 --set-string replicaRange.min=1 --set-string replicaRange.max=65"
   "run-time cap set through extraEnv|Set config.sandboxMaxRunTimeoutS instead|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set extraEnv[0].name=SANDBOX_MAX_RUN_TIMEOUT_S --set-string extraEnv[0].value=900"
   "local sandbox with a string false flag|refuses it unless config.sandboxAllowLocal=true|${LOCAL[*]} --set-string config.sandboxAllowLocal=false"
   "harness metrics with nowhere to write|needs metrics.harness.remoteWrite.url|--set sandbox.dind.enabled=true --set persistence.accessModes={ReadWriteMany} --set metrics.harness.enabled=true"
@@ -895,6 +957,10 @@ check_notes "external 2 pods" has "each pod uses 1/2 of its capacity" "${EXTERNA
 check_notes "external 2 pods maxTotal 0" has "each pod uses 1/2 of its capacity" "${EXTERNAL[@]}" --set replicaCount=2 --set-string sandbox.capacity.maxTotal=0
 check_notes "external 2 pods maxTotal 4" lacks "each pod uses 1/2" "${EXTERNAL[@]}" --set replicaCount=2 --set sandbox.capacity.maxTotal=4
 check_notes "external run cap" has "SANDBOX_MAX_RUN_TIMEOUT_S=900" "${EXTERNAL[@]}" --set config.sandboxMaxRunTimeoutS=900
+BROKER=(--set config.sandboxMode=broker --set sandbox.dind.enabled=true --set replicaCount=3)
+check_notes "broker sized" has "The broker sizes its ceiling on sandboxes from the \`dind\` sidecar's limits" "${BROKER[@]}"
+check_notes "broker maxTotal 12" has "The broker runs at most 12 sandboxes at once" "${BROKER[@]}" --set sandbox.capacity.maxTotal=12
+check_notes "broker 3 pods" has "Each application pod runs at most 1/3 of it, and never fewer than one" "${BROKER[@]}"
 
 # The eksctl config: it parses, and the parsing node group carries the taint and label and
 # a max that fits the pods the chart sizes for it.

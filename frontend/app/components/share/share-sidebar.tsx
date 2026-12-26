@@ -401,7 +401,9 @@ export function ShareSidebar({
       }
 
       const names = selectedItems.map((s) => s.name).join(', ');
-      toast.success(t('shareSidebar.accessShared'), { description: t('shareSidebar.sharedWith', { names }) });
+      const sharedWith = t('shareSidebar.sharedWith', { names });
+      if (adapter.sharedHint) toast.success(sharedWith, { description: adapter.sharedHint });
+      else toast.success(t('shareSidebar.accessShared'), { description: sharedWith });
 
       setSelectedItems([]);
       updateSearchQuery('');
@@ -737,6 +739,11 @@ export function ShareSidebar({
                     );
                   })}
                 </Flex>
+              )}
+              {adapter.teamNotice && selectedItems.some((s) => s.type === 'team') && (
+                <Text as="p" size="1" color="gray" role="status" style={{ marginTop: 'var(--space-2)' }}>
+                  {adapter.teamNotice}
+                </Text>
               )}
               {adapter.notice && (
                 <Flex

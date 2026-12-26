@@ -18,12 +18,12 @@ import sys
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator
 
-REGISTRY_VERSION: Final = 7
+REGISTRY_VERSION: Final = 9
 # An extension an existing type gained after it was first indexable, with the version that did: the re-queue runs
 # again for it so a record the gate refused before is taken back, with no change to the type's own routing.
 EXTENSION_ADDED_IN: Final = {
@@ -72,6 +72,7 @@ class Route(StrEnum):
     CODE = "code"
     LIBREOFFICE_DOCX = "libreoffice_docx"
     MSG = "msg"
+    EML = "eml"
     PLAIN_TEXT = "plain_text"
 
 
@@ -131,7 +132,7 @@ class FileType:
     since: int = 1  # the REGISTRY_VERSION that made it indexable
     route_since: int = 1  # the REGISTRY_VERSION that gave its extension a dispatch branch
     # A FILE stored as text/plain is read as this type, not as text: what was read as text before
-    # was the package's raw bytes. False for log/cfg, which stay on the text path they had.
+    # was the package's raw bytes. False for log/cfg/eml, which stay on the text path they had.
     wins_over_text_plain: bool = False
     # Checked for a password by its extension or mime wherever it is routed. Off for dotx/potx,
     # which are checked only when read as themselves, so a cell read as another type stays as it was.
@@ -201,6 +202,9 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     "image/jpg": _roles("gate", "parse", "ext_hint"),
     "image/webp": _GPT_X,
     "image/svg+xml": _GPT_X,
+    "image/gif": _GPT_X,
+    "image/bmp": _GPT_X,
+    "image/tiff": _GPT_X,
     "image/heic": _PARSE,
     "image/heif": _PARSE,
     "application/epub+zip": _roles("gate", "parse"),
@@ -270,6 +274,7 @@ _MIME_ROLES: dict[str, frozenset[MimeRole]] = {
     f"{_DOCX_BASE}.template": _ALL,
     f"{_PPTX_BASE}.template": _ALL,
     "application/vnd.ms-outlook": _ALL,
+    "message/rfc822": _ALL,
     "application/vnd.oasis.opendocument.text": _ALL,
     "application/rtf": _ALL,
     "text/rtf": _ALL,
@@ -317,14 +322,24 @@ _EXT_HINT_OVERRIDES: dict[str, str] = {
 }
 
 
-def requeue_extensions_since(version: int) -> frozenset[str] | None:
-    """The extensions a re-queue from registry *version* must look at, or None when it must look at every refused record.
+class RequeueScope(NamedTuple):
+    """What a re-queue from an older registry version looks at: the records the gate judges by an extension an existing
+    type gained since, and the records it reads as a type made indexable or routed since (by extension or by mime). A
+    refused record of any other type is as it was, and stays so."""
 
-    When no type became indexable or routed after *version*, the only news is an extension an existing type gained
-    (``EXTENSION_ADDED_IN``): a refused record of any other extension is as it was, and stays so."""
-    if any(max(ft.since, ft.route_since) > version for ft in FILE_TYPES):
-        return None
-    return frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version)
+    extensions: frozenset[str]
+    type_keys: frozenset[str]
+
+    def covers(self, judged_extension: object, type_key: str | None) -> bool:
+        return str(judged_extension or "").lstrip(".").lower() in self.extensions or type_key in self.type_keys
+
+
+def requeue_scope_since(version: int) -> RequeueScope:
+    """The ``RequeueScope`` of a re-queue from registry *version*."""
+    return RequeueScope(
+        extensions=frozenset(ext for ext, added in EXTENSION_ADDED_IN.items() if added > version),
+        type_keys=frozenset(ft.key for ft in FILE_TYPES if max(ft.since, ft.route_since) > version),
+    )
 
 
 def _offer(**kw: object) -> FileType:
@@ -486,6 +501,16 @@ FILE_TYPES: tuple[FileType, ...] = (
                   "application/xml-svg"),
            mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
            file_mime_map=True, upload=True),
+    # Read as PNG (``ImageParser.parse_image``): vision models refuse these media types. A TIFF gives one image per frame.
+    _offer(key="gif", format="gif", extensions=("gif",), mimes=("image/gif",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="bmp", format="bmp", extensions=("bmp",), mimes=("image/bmp",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
+    _offer(key="tiff", format="tiff", extensions=("tiff", "tif"), mimes=("image/tiff",),
+           mime_indexable=True, tier="heavy", mime_tier="heavy", route=Route.IMAGE, legacy_parser=True,
+           file_mime_map=True, upload=True, since=8, route_since=8),
     FileType(key="heic", format="heic", extensions=("heic",), mimes=("image/heic",),
              filter=FilterRole.OFFER_LEGACY, preview=True, legacy_parser=True, file_mime_map=True,
              upload=True),
@@ -547,6 +572,10 @@ FILE_TYPES: tuple[FileType, ...] = (
     _new(key="msg", format="msg", extensions=("msg",), mimes=("application/vnd.ms-outlook",),
          tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.MSG,
          blocks_like="html"),
+    # A row stored as text/plain keeps the text path it had (wins_over_text_plain=False): a mail's source is text.
+    _new(key="eml", format="eml", extensions=("eml",), mimes=("message/rfc822",), wins_over_text_plain=False,
+         tier="light", mime_tier="light", kind="text", mime_kind="text", route=Route.EML,
+         blocks_like="html", since=9, route_since=9),
     _new(key="odt", format="odt", extensions=("odt",), mimes=("application/vnd.oasis.opendocument.text",),
          tier="heavy", mime_tier="heavy", kind="docling_docx", mime_kind="docling_docx",
          route=Route.LIBREOFFICE_DOCX, odf_container=True, libreoffice_from="odt", blocks_like="docx"),
@@ -668,10 +697,7 @@ FILE_TYPES: tuple[FileType, ...] = (
     _stored("jpm", "image/jpm"),
     _stored("jxl", "image/jxl"),
     _stored("jxs", "image/jxs"),
-    FileType(key="gif", extensions=("gif",), mimes=("image/gif",), file_mime_map=True, upload=True),
-    _stored("bmp", "image/bmp"),
     _stored("ico", "image/x-icon"),
-    _stored("tiff", "image/tiff"),
     _stored("psd", "image/vnd.adobe.photoshop"),
     _stored("avif", "image/avif"),
     _stored("jxr", "image/jxr"),
@@ -1125,7 +1151,7 @@ def parse_format(mime_type: str | None, extension: str | None) -> str | None:
     if ft is not None and ft.since == 1 and ext_format:
         return ext_format
     if isinstance(mime_type, str) and (fmt := _FORMAT_BY_MIME.get(normalize_mime(mime_type))):
-        return fmt
+        return None if fmt == "eml" and normalize_extension(extension) in _NOT_MAIL_EXTENSIONS else fmt
     return ext_format
 
 
@@ -1140,7 +1166,8 @@ def blocks_like(extension: str | None) -> str | None:
 _LEGACY_ORDER: Final = (
     Route.PDF, Route.EPUB, Route.DOCX, Route.DOC, Route.XLSX, Route.XLS, Route.CSV, Route.TSV,
     Route.HTML, Route.PPTX, Route.PPT, Route.MD, Route.MDX, Route.TXT, Route.SQL_TABLE,
-    Route.SQL_VIEW, Route.JSON, Route.YAML, Route.IMAGE, Route.MSG, Route.LIBREOFFICE_DOCX, Route.PLAIN_TEXT,
+    Route.SQL_VIEW, Route.JSON, Route.YAML, Route.IMAGE, Route.MSG, Route.EML, Route.LIBREOFFICE_DOCX,
+    Route.PLAIN_TEXT,
 )
 _GOOGLE_ROUTES: Final = frozenset({Route.GOOGLE_SLIDES, Route.GOOGLE_DOCS, Route.GOOGLE_SHEETS})
 
@@ -1352,6 +1379,11 @@ def is_bounded_text(extension: object) -> bool:
     return ft is not None and ft.prep is Prep.CAPPED_TEXT
 
 
+# Files `mimetypes` labels as a mail that are none: web archives and news articles. The mime names nothing on them, so
+# their extension alone decides, and a connector's guess does not turn them into mails.
+_NOT_MAIL_EXTENSIONS: Final = frozenset({"mht", "mhtml", "nws"})
+
+
 @dataclass(frozen=True, slots=True)
 class GateDecision:
     supported: bool
@@ -1428,6 +1460,10 @@ def gate_decision(
             size_bytes=size_bytes, disabled=disabled,
         )
         return replace(decision, envelope=envelope)
+    if not is_code_file and isinstance(mime, str) and normalize_mime(mime) == "message/rfc822":
+        named = code_extension(extension, file_path, record_name)
+        if isinstance(named, str) and normalize_extension(named) in _NOT_MAIL_EXTENSIONS:
+            mime = "unknown"
     # The size rule follows the file's name when the record has no extension of its own (an
     # event may carry an empty one); the reader is the dispatch's, judged below.
     unlabelled = extension is None or extension in ("", "unknown")
@@ -1531,8 +1567,8 @@ _UNNAMED_MIMES: Final = frozenset({"", "text/plain", "application/octet-stream",
 def stored_mime_for_new_file(mime_type: str | None, name: str | None) -> str | None:
     """The mime a connector stores for a file it saves for the first time.
 
-    A .log/.cfg sent as text/plain, octet-stream or nothing (a desktop stamp, a guess_type answer)
-    gets its own mime, which the old text path never read, so it is read as capped text. Any
+    A .log/.cfg/.eml sent as text/plain, octet-stream or nothing (a desktop stamp, a guess_type
+    answer) gets its own mime, which the old text path never read, so its own reader reads it. Any
     other file keeps what its connector sent.
     """
     extension = name.rsplit(".", 1)[-1] if isinstance(name, str) and "." in name else None
@@ -1549,7 +1585,7 @@ def mime_to_store(incoming: str | None, name: str | None, stored: str | None, *,
 
     A new file gets the new-file rule. A stored row keeps the mime its connector sends, as it always
     did, with two exceptions: a row already under its type's own mime keeps it when the connector
-    sends text/plain or no mime again, and a .log/.cfg stored as text/plain keeps text/plain. So a
+    sends text/plain or no mime again, and a .log/.cfg/.eml stored as text/plain keeps text/plain. So a
     row that was not indexed before keeps its mime, and only the re-queue migration brings it back.
     """
     own = stored_mime_for_new_file(incoming, name)
@@ -1565,7 +1601,7 @@ def mime_to_store(incoming: str | None, name: str | None, stored: str | None, *,
 def keeps_stored_mime(stored_mime: str | None, new_mime: str | None, name: str | None) -> bool:
     """Whether a re-synced file keeps the mime its row was stored under instead of *new_mime*.
 
-    A .log/.cfg stored as text/plain before it had a mime of its own is read as text, as it always
+    A .log/.cfg/.eml stored as text/plain before it had a mime of its own is read as text, as it always
     was; moving it to its own mime would re-index it onto another reader.
     """
     ft = _BY_MIME.get(normalize_mime(new_mime)) if isinstance(new_mime, str) else None

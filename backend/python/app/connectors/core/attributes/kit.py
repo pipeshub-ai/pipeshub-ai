@@ -1,0 +1,226 @@
+"""The shared half of every connector adapter: definitions pass, values of the first chunk, visibility, coverage.
+
+An adapter (``source.AttributeSource``) says what its source's fields are and how one value reads; everything else
+is here, so every connector keys, bounds, hides and writes its attributes the same way:
+
+- keys are ``<connector id>/<source field id>`` from the field's immutable id, so a rename keeps the key;
+- definitions are ordered by the source's stable field order and bounded with a count, never cut silently;
+- the values of the first chunk come from the payload the sync's list call already returned;
+- visibility is decided by ``visibility.field_visibility`` and fails closed;
+- nothing here writes a shared name, a mapping, a person, an organisation or an edge.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
+
+from app.connectors.core.attributes.visibility import field_visibility
+from app.modules.attributes import keys
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore, plan
+from app.modules.attributes.definition import (
+    ANY_SOURCE,
+    ORG_SCOPE,
+    AttributeDefinition,
+    InvalidAttribute,
+)
+from app.modules.attributes.values_pass import CHUNK_SIZE
+from app.utils import error_class
+from app.utils.logging_fields import log_event
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping, Sequence
+
+    from app.config.configuration_service import ConfigurationService
+    from app.connectors.core.attributes.source import AttributeSource
+    from app.modules.attributes.values_pass import ChunkRead
+
+logger = logging.getLogger(__name__)
+
+#: Catalog attributes per connector instance: the catalog is looked up by name, never listed, so a source's every
+#: filterable field fits well below it.
+MAX_DEFINITIONS_PER_CONNECTOR = 10_000
+#: Fields the list call asks for: each one is a field in every record of every page, so one values chunk.
+MAX_FETCHED_FIELDS = CHUNK_SIZE
+FIRST_CHUNK = 1
+_EMPTY = ("", [])
+
+
+class DefinitionsUnreadable(ValueError):
+    """The source's definitions answer is not a list of objects. Read as "no fields", it would delete every attribute
+    the catalog holds for the connector, so the whole pass is refused instead."""
+
+
+class NotAList(DefinitionsUnreadable):
+    def __init__(self, type_name: str) -> None:
+        super().__init__(f"a {type_name}, not a list")
+        self.type_name = type_name
+
+
+class NotObjects(DefinitionsUnreadable):
+    def __init__(self, malformed: int, total: int) -> None:
+        super().__init__(f"{malformed} of {total} items are not objects")
+        self.malformed = malformed
+        self.total = total
+
+
+def read_definitions(pages: Iterable[object]) -> list[Mapping[str, Any]]:
+    """Every item of every page of the definitions answer; one page that is not a list of objects refuses them all,
+    since skipping items one by one would drop from the catalog fields the source still has."""
+    out: list[Mapping[str, Any]] = []
+    for page in pages:
+        if not isinstance(page, list):
+            raise NotAList(type(page).__name__)
+        malformed = sum(1 for item in page if not isinstance(item, dict))
+        if malformed:
+            raise NotObjects(malformed, len(page))
+        out.extend(page)
+    return out
+
+
+@dataclass(frozen=True)
+class DefinitionsPass:
+    """One pass over the source's definitions.
+
+    ``left_out``: attributes past ``MAX_DEFINITIONS_PER_CONNECTOR``. ``refused``: fields whose id the key grammar
+    cannot hold. ``fetched``: the fields the list call asks for, by source field id, in the source's order."""
+
+    definitions: tuple[AttributeDefinition, ...]
+    left_out: int = 0
+    refused: int = 0
+    fetched: Mapping[str, AttributeDefinition] = field(default_factory=dict)
+
+    @property
+    def restricted(self) -> int:
+        return sum(1 for d in self.definitions if d.fails_closed)
+
+
+def source_field_id(definition: AttributeDefinition) -> str:
+    """The source's own id of a field the kit keyed (one key part, decoded)."""
+    return keys.decode_part(definition.field_id)
+
+
+def record_values(source: AttributeSource, record: Mapping[str, Any],
+                  fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
+    """A record's values by catalog key, for the ``fetched`` fields (by source field id). A field the record leaves
+    empty is left out, so an empty map clears what the record held."""
+    fields = source.record_fields(record)
+    out: dict[str, Any] = {}
+    for field_id, definition in fetched.items():
+        raw = fields.get(field_id)
+        if raw is None or raw in _EMPTY:
+            continue
+        if isinstance(raw, list):
+            value: Any = [v for v in (source.plain_value(item) for item in raw) if v not in (None, "")]
+            if not value:
+                continue
+        else:
+            value = source.plain_value(raw)
+            if value in (None, ""):
+                continue
+        out[definition.key] = value
+    return out
+
+
+@dataclass(frozen=True)
+class AttributeKit:
+    source: AttributeSource
+    connector_id: str
+    connector_name: str
+
+    def __post_init__(self) -> None:
+        if self.connector_id in (ANY_SOURCE, ORG_SCOPE):
+            # A connector's fields are facts about its source: they never take a shared or an org scope.
+            raise InvalidAttribute(f"a connector adapter cannot write scope {self.connector_id!r}")
+
+    def definitions(self, fields: Iterable[Mapping[str, Any]], *, max_definitions: int = MAX_DEFINITIONS_PER_CONNECTOR,
+                    max_fetched: int = MAX_FETCHED_FIELDS) -> DefinitionsPass:
+        specs = []
+        for raw in fields:
+            spec = self.source.field_spec(raw)
+            if spec is not None and spec.field_id and spec.label.strip():
+                specs.append(spec)
+        specs.sort(key=lambda s: self.source.field_order(s.field_id))
+        out: list[AttributeDefinition] = []
+        left_out = refused = 0
+        for spec in specs:
+            if len(out) >= max_definitions:
+                left_out += 1
+                continue
+            try:
+                key = keys.make_key(self.connector_id, spec.field_id)
+                out.append(AttributeDefinition(
+                    key=key, label=spec.label, type=spec.type, connector_name=self.connector_name,
+                    connector_id=self.connector_id, aliases=spec.aliases,
+                    visibility=field_visibility(spec, self.source.record_audiences),
+                    cardinality=spec.cardinality, enum_values=spec.enum_values, row_only=spec.row_only,
+                ))
+            except (InvalidAttribute, keys.InvalidKey):
+                refused += 1
+        return DefinitionsPass(tuple(out), left_out, refused, self.fetched(out, max_fetched=max_fetched))
+
+    def fetched(self, definitions: Iterable[AttributeDefinition], *,
+                max_fetched: int = MAX_FETCHED_FIELDS) -> dict[str, AttributeDefinition]:
+        """The fields the list call asks for: the first ``max_fetched`` in the source's order."""
+        ordered = sorted(definitions, key=lambda d: self.source.field_order(source_field_id(d)))
+        return {source_field_id(d): d for d in ordered[:max_fetched]}
+
+    def values(self, record: Mapping[str, Any], fetched: Mapping[str, AttributeDefinition]) -> dict[str, Any]:
+        return record_values(self.source, record, fetched)
+
+    async def register(self, config: ConfigurationService, org_id: str, fields: Iterable[Mapping[str, Any]],
+                       **bounds: int) -> DefinitionsPass:
+        """The definitions pass, saved as the connector's catalog scope. A save that fails raises."""
+        found = self.definitions(fields, **bounds)
+        await GenerationalCatalogStore(config).save_scope(org_id, self.connector_id, found.definitions)
+        log_event(logger, "attributes.adapter.registered", level=logging.DEBUG, connector_id=self.connector_id,
+                  definitions=len(found.definitions), left_out=found.left_out, refused=found.refused,
+                  restricted=found.restricted, fetched=len(found.fetched))
+        return found
+
+    async def write_first_chunk(self, data_store: Any, fetched: Iterable[AttributeDefinition],  # noqa: ANN401
+                                reads: Sequence[ChunkRead], log: logging.Logger) -> bool:
+        """Values chunk 1 of records just upserted, as connector claims. False when the write failed: the records'
+        values are then unknown until a later read writes them, and the chunk stays out of ``indexed``."""
+        if not reads:
+            return True
+        try:
+            await data_store.write_claim_chunk(self.connector_id, FIRST_CHUNK, [d.key for d in fetched], reads)
+        except Exception as e:
+            error_class.log_failure(log, f"{self.source.log_name}.claims.chunk_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id, chunk=FIRST_CHUNK, records=len(reads))
+            return False
+        return True
+
+    async def record_coverage(self, config: ConfigurationService, org_id: str,
+                              definitions: Iterable[AttributeDefinition], fetched: Iterable[AttributeDefinition], *,
+                              complete: bool, log: logging.Logger) -> None:
+        """The coverage of every defined key, not only the fetched ones, so a filter on any of them is never answered
+        as a missing attribute. A key reads ``indexed`` only while every pass since it became indexed read it: chunk 1
+        (the ``fetched`` keys) is ``indexed`` once one pass read every record with its values and wrote every claim,
+        and a key this pass did not read is ``building`` (or ``not_fetched`` past the last chunk). Places are by
+        position, so a field added ahead of others pushes the last one out of the fetched window; records read while it
+        is out hold no value for it, so it must neither stay ``indexed`` nor bring ``indexed`` back when it returns. A
+        write that fails is logged: the next pass writes it again."""
+        ordered = list(definitions)
+        read = {d.key for d in fetched}
+        done = {FIRST_CHUNK} if complete else set()
+
+        def mutate(current: dict[str, str]) -> dict[str, str]:
+            out = {}
+            for key, planned in plan(ordered, done).items():
+                if key not in read:
+                    out[key] = BUILDING if planned == INDEXED else planned
+                elif planned == BUILDING and current.get(key) == INDEXED:
+                    out[key] = INDEXED
+                else:
+                    out[key] = planned
+            return out
+
+        try:
+            await CoverageStore(config).update(org_id, self.connector_id, mutate)
+        except Exception as e:
+            error_class.log_failure(log, f"{self.source.log_name}.claims.coverage_failed", e, include_error_text=False,
+                                    connector_id=self.connector_id)

@@ -19,7 +19,6 @@ Targets the remaining uncovered lines to achieve 95%+ coverage by testing:
   general exception after attachment get, HttpError on message get re-raise
 - _run_full_sync() pagination (nextPageToken), thread error continue,
   attachment processing in full sync, history_id fetch failure
-- _find_previous_message_in_thread() batch_records match, no match
 - _process_history_changes() sibling relation error, message addition errors,
   dedup messagesAdded + labelsAdded, no message_id in deletion
 - _run_sync_with_history_id() change processing updates latest_history_id
@@ -859,64 +858,6 @@ class TestStreamAttachmentRecordEdgeCases:
 
 
 # ===========================================================================
-# _run_full_sync - pagination, thread error, attachment in full sync
-# (lines 1725, 1758, 1787-1831)
-# ===========================================================================
-
-
-# ===========================================================================
-# _find_previous_message_in_thread - batch_records branch (lines 2002-2003)
-# ===========================================================================
-
-
-class TestFindPreviousMessageBatchRecords:
-    @pytest.mark.asyncio
-    async def test_batch_record_no_match_falls_through_to_db(self):
-        """batch_records exist but none match, falls through to DB lookup."""
-        connector = _make_connector()
-        connector.data_store_provider = _make_mock_data_store_provider(
-            existing_record=None
-        )
-        connector.gmail_data_source.users_threads_get = AsyncMock(
-            return_value={
-                "messages": [
-                    {"id": "msg-1", "internalDate": "1000"},
-                    {"id": "msg-2", "internalDate": "2000"},
-                ],
-            }
-        )
-
-        batch_record = MagicMock()
-        batch_record.external_record_id = "msg-other"  # does NOT match msg-1
-        batch_record.id = "batch-other"
-
-        with patch.object(connector, "_get_fresh_datasource", new_callable=AsyncMock):
-            result = await connector._find_previous_message_in_thread(
-                "t1", "msg-2", "2000", [(batch_record, [])]
-            )
-        assert result is None  # Not found in batch or DB
-
-    @pytest.mark.asyncio
-    async def test_null_internal_date(self):
-        """current_internal_date is None."""
-        connector = _make_connector()
-        connector.gmail_data_source.users_threads_get = AsyncMock(
-            return_value={
-                "messages": [
-                    {"id": "msg-1", "internalDate": "1000"},
-                    {"id": "msg-2", "internalDate": "2000"},
-                ],
-            }
-        )
-        with patch.object(connector, "_get_fresh_datasource", new_callable=AsyncMock):
-            result = await connector._find_previous_message_in_thread(
-                "t1", "msg-2", None
-            )
-        # current_date=0 so msg-1 internalDate=1000 >= 0, won't be "before"
-        assert result is None
-
-
-# ===========================================================================
 # _process_history_changes - sibling relation error, message errors
 # (lines 2165-2166, 2188-2190)
 # ===========================================================================
@@ -1001,11 +942,6 @@ class TestCheckAndFetchUpdatedFileRecordEdgeCases:
 
         with patch.object(
             connector,
-            "_find_previous_message_in_thread",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.object(
-            connector,
             "_process_gmail_attachment",
             new_callable=AsyncMock,
             return_value=mock_update,
@@ -1038,11 +974,6 @@ class TestCheckAndFetchUpdatedFileRecordEdgeCases:
         mock_update.is_updated = False
 
         with patch.object(
-            connector,
-            "_find_previous_message_in_thread",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.object(
             connector,
             "_process_gmail_attachment",
             new_callable=AsyncMock,
@@ -1093,11 +1024,6 @@ class TestCheckAndFetchUpdatedFileRecordEdgeCases:
 
         with patch.object(
             connector,
-            "_find_previous_message_in_thread",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.object(
-            connector,
             "_process_gmail_attachment",
             new_callable=AsyncMock,
             return_value=mock_update,
@@ -1131,11 +1057,6 @@ class TestCheckAndFetchUpdatedFileRecordEdgeCases:
         )
 
         with patch.object(
-            connector,
-            "_find_previous_message_in_thread",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.object(
             connector,
             "_process_gmail_attachment",
             new_callable=AsyncMock,
@@ -1180,11 +1101,6 @@ class TestCheckAndFetchUpdatedFileRecordEdgeCases:
         mock_attach_update.new_permissions = []
 
         with patch.object(
-            connector,
-            "_find_previous_message_in_thread",
-            new_callable=AsyncMock,
-            return_value=None,
-        ), patch.object(
             connector,
             "_process_gmail_message",
             new_callable=AsyncMock,
@@ -1467,8 +1383,7 @@ class TestProcessGmailMessageInternalDate:
         msg["internalDate"] = None
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.record.source_created_at is not None
 
@@ -1479,8 +1394,7 @@ class TestProcessGmailMessageInternalDate:
         msg["internalDate"] = "not-a-number"
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.record.source_created_at is not None
 
@@ -1491,8 +1405,7 @@ class TestProcessGmailMessageInternalDate:
         msg = _make_gmail_message(message_id="m-long-subj", subject=long_subject)
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert len(result.record.record_name) <= 255
 
@@ -1506,8 +1419,7 @@ class TestProcessGmailMessageInternalDate:
         ]
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.record.record_name == "(No Subject)"
 
@@ -1520,8 +1432,7 @@ class TestProcessGmailMessageInternalDate:
             from_email="User Name <USER@TEST.COM>",
         )
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.new_permissions == []
 
@@ -1586,8 +1497,7 @@ class TestProcessGmailMessageExistingRecordChange:
         )
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.is_new is False
         assert result.is_updated is True
@@ -1608,8 +1518,7 @@ class TestProcessGmailMessageExistingRecordChange:
         msg = _make_gmail_message(message_id="m-noattr", label_ids=["INBOX"])
 
         result = await connector._process_gmail_message(
-            "user@test.com", msg, "t1", None
-        )
+            "user@test.com", msg, "t1")
         assert result is not None
         assert result.is_new is False
 
@@ -1779,3 +1688,45 @@ class TestReindexRecordsCoverage:
             await connector.reindex_records([rec1, rec2])
         connector.data_entities_processor.on_new_records.assert_called_once()
         connector.data_entities_processor.reindex_existing_records.assert_called_once()
+
+
+class TestReindexReadsOnlyTheMessage:
+    """Re-reading a stored mail costs one messages.get: the mailbox sync writes the
+    thread's SIBLING edges, so the reindex path has no reason to read the thread."""
+
+    @pytest.mark.asyncio
+    async def test_reindex_reads_no_thread(self) -> None:
+        connector = _make_connector()
+        connector._get_fresh_datasource = AsyncMock()
+        connector.gmail_data_source.users_messages_get = AsyncMock(return_value=_make_gmail_message())
+        connector.gmail_data_source.users_threads_get = AsyncMock(return_value={"messages": []})
+        record = MagicMock()
+        record.id = "rec-1"
+        record.external_record_id = "msg-1"
+
+        await connector._check_and_fetch_updated_mail_record("org-1", record, "u@e.com")
+
+        assert connector.gmail_data_source.users_messages_get.await_count == 1
+        assert connector.gmail_data_source.users_threads_get.await_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("external_id, message", [
+        ("msg-1~1", {"has_attachments": True}),
+        ("drive-file-1", {"has_drive_attachment": True}),
+    ], ids=["attachment", "drive-file"])
+    async def test_attachment_reindex_reads_no_thread(self, external_id, message) -> None:
+        connector = _make_connector()
+        connector._get_fresh_datasource = AsyncMock()
+        connector.gmail_data_source.users_messages_get = AsyncMock(return_value=_make_gmail_message(**message))
+        connector.gmail_data_source.users_threads_get = AsyncMock(return_value={"messages": []})
+        record = MagicMock()
+        record.id = "rec-1"
+        record.external_record_id = external_id
+        record.parent_external_record_id = "msg-1"
+
+        with patch.object(connector, "_process_gmail_attachment", new_callable=AsyncMock, return_value=None) as built:
+            await connector._check_and_fetch_updated_file_record("org-1", record, "u@e.com")
+
+        built.assert_awaited_once()
+        assert connector.gmail_data_source.users_messages_get.await_count == 1
+        assert connector.gmail_data_source.users_threads_get.await_count == 0

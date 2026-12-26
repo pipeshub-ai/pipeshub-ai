@@ -34,6 +34,7 @@ MODULE_LABELS = {
     "app.query_main": "query",
     "app.docling_main": "docling",
     "app.parsing_main": "parsing",
+    "app.paid_calls_main": "paid_calls",
     "app.extraction_main": "extraction",
     "app.harness_main": "harness",
     "app.model_gateway_main": "model_gateway",

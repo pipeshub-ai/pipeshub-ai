@@ -75,7 +75,7 @@ class GmailWorkspacePermissionsMixin:
                     if not page_token:
                         break
 
-                    self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
+                    self.logger.debug(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
 
                 except Exception as e:
                     self.logger.error(f"Error fetching groups page: {error_text(e)}", exc_info=True)

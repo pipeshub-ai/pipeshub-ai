@@ -51,6 +51,7 @@ from app.model_gateway_main import control_plane_pin
 from app.modules.agents.qna.tool_system import code_execution_enabled
 from app.sandbox.roots import operator_root
 from app.sandbox_broker_main import warm_pool_max
+from app.utils.env_flags import env_flag
 from tests.cohesion.support import REPO_ROOT
 from tests.support.mcp_tool_admission import mcp_approvals_required  # noqa: F401 - the fixture, used by name
 from tests.unit.agents.adapter.conftest import make_context
@@ -117,7 +118,8 @@ PROBES: dict[str, Callable[[], object]] = {
     "MCP_ALLOW_CUSTOM_STDIO": custom_stdio_allowed,
     "PIPESHUB_ENABLE_SKILLS": skills_enabled,
     "PIPESHUB_ENABLE_CODE_EXECUTION": lambda: code_execution_enabled({}),  # type: ignore[arg-type]
-    "PIPESHUB_SKILLS_AUTO_APPROVE": lambda: skills_manager_config().auto_approve,
+    # Ignored by the governor; still parsed with the one vocabulary, only to log that it is ignored.
+    "PIPESHUB_SKILLS_AUTO_APPROVE": lambda: env_flag("PIPESHUB_SKILLS_AUTO_APPROVE"),
     "PIPESHUB_SKILLS_WRITE_APPROVAL": lambda: skills_manager_config().write_approval,
     "PIPESHUB_SKILLS_LEARNING_ENABLED": lambda: skills_manager_config().learning_enabled,
     "PIPESHUB_AGENT_TRANSPORT": _transport_provider,

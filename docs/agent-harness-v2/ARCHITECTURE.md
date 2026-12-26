@@ -71,7 +71,7 @@ Those jobs give the harness five non-negotiable properties. Every design choice 
 
 | Area | M (customers today) | H (durable branch) |
 |---|---|---|
-| Run lifetime | One HTTP request = one agent run. Python rebuilds the agent per request; Node saves the answer after the stream ends | Durable runs: admission transaction, outbox, claim, fenced journal commits, Redis LiveBus, Node projection. Steering, Slack and MCP surfaces run durably |
+| Run lifetime | One HTTP request = one agent run. Python rebuilds the agent per request; Node saves the answer after the stream ends | Durable runs: admission transaction, outbox, claim, fenced journal commits, LiveBus (Redis; without a Redis server, Node's memory), Node projection. Steering, Slack and MCP surfaces run durably |
 | Gating | — | Org Labs flag, kill switch, durability probe, env switches (off by default in compose) |
 | Chat modes on the durable path | — | `auto`, `quick`, `react`, assistant `internal_search`/`web_search`. **`deep` and `planExecute` are legacy only** |
 | Sandboxes | Per-request `SandboxManager`; Docker sibling containers via the mounted Docker socket (Helm: privileged DinD); files copied as tar; deleted at end of request | Same code, hardened. **Durable runs get no sandbox** (`sandboxProfile: 'none'` pinned) |
@@ -726,7 +726,7 @@ another person's turn.**
 | Concern | Rule |
 |---|---|
 | Roles | owner, collaborator (may send turns), commenter, viewer. Today's `read` → viewer, `write` → collaborator (today `write` grants nothing beyond `read`) |
-| Whose permissions | Each root run acts as **its sender** ∩ the agent's grant. Earlier turns by other people enter the model's context only if their labels pass for this sender; otherwise as a stub ("an earlier answer you cannot see") |
+| Whose permissions | Each root run acts as **its sender** ∩ the agent's grant. Earlier turns by other people enter the model's context only if their labels pass for this sender; otherwise as a stub ("an earlier answer you cannot see"). The sender's own earlier answers are checked before each turn too (`SenderHistoryCheck`): one their chat now hides from them is left empty, and the run is then given only those checked turns (`pinned_history`). |
 | What viewers see | Citations re-checked per viewer (C-6, exists); **artifacts checked per viewer too** (today they are shown without a check — gap) |
 | Concurrency | One active run per session. Only the run's actor steers it; another collaborator's message is queued as `next_run` and becomes their own run (journal records `by` on `input.queued`) |
 | Approvals | Only the run's actor approves (an extension may name other approvers); owner and admins may deny or cancel, never approve for someone else |
@@ -803,6 +803,14 @@ sequenceDiagram
   N-->>P: child.completed → parent merges fork, folds citations
 ```
 
+The LiveBus carries what a watcher sees before it is committed: answer text and command output. It is best effort:
+the journal supplies whatever it loses. A worker writes it to Redis Streams, which every Node process reads. On an
+install without a Redis server (`REDIS_MODE=postgres` or `inprocess`) the worker posts the frames to Node's internal
+listener instead (`POST …/internal/runs/{runId}/live`, on the attempt token, which supplies the run and the
+organization), and the Node process that takes them keeps them in memory, up to a size per run and in total, until the
+run ends, its chat is erased or an hour passes without a frame. Such a Node names `live_frames` on the claim; a worker
+posts to no other. A stream served by another Node process shows the answer when it is committed.
+
 ### 5.3 Tool call from an engine, with approval
 
 ```mermaid
@@ -869,7 +877,8 @@ Deleting a conversation, or reaching the org's retention period, enqueues an era
 
 1. Destroy the session's workspace data key (crypto-shred): workspace objects and engine state become
    unreadable at once.
-2. Delete messages, citations, artifacts and their blobs, and LiveBus streams.
+2. Delete messages, citations, artifacts and their blobs, and LiveBus streams (in Redis, or held in
+   the memory of the Node process that runs the job).
 3. Journal envelopes stay as tombstones (ids, types, sizes) so the fold and the audit chain stay valid;
    their sealed payloads are deleted.
 4. The audit chain records the erasure with ids and counts only.

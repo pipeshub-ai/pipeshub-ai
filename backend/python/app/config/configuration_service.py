@@ -920,6 +920,7 @@ class ConfigurationService:
 
     async def create_config_if_absent(
         self, key: str, value: str | int | float | bool | dict | list, *, ttl_seconds: int | None = None,
+        keep_in_cache: bool = True,
     ) -> bool:
         """Atomically create ``key`` only if it does not already exist.
 
@@ -932,12 +933,17 @@ class ConfigurationService:
 
         ``ttl_seconds`` makes the store expire the key (Redis ``EX``, an etcd
         lease), which is what lets it serve as a lock a crashed holder can't keep.
+        ``keep_in_cache``: see `get_config`.
         """
         check_key_name(key)
         created = await self.store.create_key(key, value, overwrite=False, ttl=ttl_seconds)
         if created:
             with self._cache_lock:
-                self._remember(key, value)
+                if keep_in_cache:
+                    self._remember(key, value)
+                else:
+                    self._bump(key)
+                    self.cache.pop(key, None)
             self.logger.info("Created config key %s (was absent)", key)
             await self._publish_cache_invalidation(key)
         else:
@@ -1036,6 +1042,24 @@ class ConfigurationService:
             else:
                 self._bump(key)
                 self.cache.pop(key, None)
+        await self._publish_cache_invalidation(key)
+
+    async def delete_config_if_unchanged(self, key: str, snapshot: ConfigSnapshot) -> None:
+        """Delete ``key`` only if it still holds the bytes ``snapshot`` read (:meth:`read_config_for_update`); otherwise
+        raise ``ConfigConflict``, having deleted nothing. A snapshot of an absent key deletes nothing: a value stored
+        since was never read. A store that can't be reached raises ``ConfigStoreUnavailable`` (503)."""
+        check_key_name(key)
+        if not snapshot.raw:
+            return
+        try:
+            deleted = await self.store.compare_and_delete(key, bytes(snapshot.raw))
+        except ConfigStoreUnavailable:
+            raise
+        except ConnectionError as e:
+            raise ConfigStoreUnavailable.caused_by(key, e) from e
+        self._evict(key)
+        if not deleted:
+            raise ConfigConflict(key)
         await self._publish_cache_invalidation(key)
 
     async def update_config(

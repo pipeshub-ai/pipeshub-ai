@@ -26,6 +26,7 @@ delete require.cache[CONTROLLER_PATH]
 const { handleMCPRequest } = require(CONTROLLER_PATH) as typeof import('../../../../src/modules/mcp/controller/mcp.controller')
 import { CODE_GRAPH_INSTRUCTIONS, CODE_GRAPH_TOOL_NAMES } from '../../../../src/modules/mcp/code-graph.tools'
 import { McpToolCatalog } from '../../../../src/modules/mcp/tool-catalog'
+import * as entityTools from '../../../../src/modules/mcp/entity.tools'
 import * as agentCallRecorder from '../../../../src/libs/middlewares/agent-call-hooks'
 import path from 'path'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
@@ -1826,6 +1827,36 @@ describe('MCP Controller — handleMCPRequest', () => {
       expect(res.json.firstCall.args[0].error.message).to.contain('pipeshub_search tool is turned off')
       expect(res.set.called).to.equal(false)
       expect(createOpts).to.equal(undefined)
+    })
+
+    it("hides this app's write tools while write tools are off, and keeps its read tools", async () => {
+      const tools: Record<string, any> = {}
+      mcpServerExports.createMCPServer = sinon.stub().callsFake(() => ({
+        server: {
+          _registeredTools: tools,
+          registerTool: (name: string, config: any) => {
+            tools[name] = { ...config, remove: () => { removed.push(name); delete tools[name] } }
+          },
+          connect: sinon.stub().resolves(),
+          server: {},
+        },
+      }))
+      sinon.stub(entityTools, 'callerEntityCapabilities').resolves({ ...entityTools.ALL_ENTITY_CAPABILITIES })
+      sinon.stub(entityTools, 'registerEntityTools').callsFake((server) => {
+        server.registerTool('pipeshub_entity_merge', { description: 'Merge.' }, async () => ({ content: [] }))
+        server.registerTool('pipeshub_entity_peek', { description: 'Peek.', annotations: { readOnlyHint: true } }, async () => ({ content: [] }))
+        return ['pipeshub_entity_merge', 'pipeshub_entity_peek']
+      })
+      const list = { jsonrpc: '2.0', id: 1, method: 'tools/list' }
+      // Not in the catalog (a mount someone forgot to add there): the listing filter still hides it.
+      expect((await McpToolCatalog.isWriteTool())('pipeshub_entity_merge'), 'unknown to the catalog').to.equal(false)
+      await handleMCPRequest(appConfig)(createMockRequest({ user: { userId: 'w-off', orgId: 'o1' }, body: list }), policyRes({ allowWriteTools: false }), createMockNext())
+      expect(removed).to.deep.equal(['pipeshub_entity_merge'])
+      expect(Object.keys(tools)).to.include('pipeshub_entity_peek').and.not.include('pipeshub_entity_merge')
+
+      removed = []
+      await handleMCPRequest(appConfig)(createMockRequest({ user: { userId: 'w-on', orgId: 'o1' }, body: list }), policyRes(), createMockNext())
+      expect(removed, 'write tools on: nothing hidden').to.deep.equal([])
     })
 
     it('builds the server without chat when an admin turned pipeshub_chat off', async () => {

@@ -581,7 +581,8 @@ describe('a regenerate whose stream drops', () => {
     await run;
     expect(slot(slotId)).toMatchObject({ isStreaming: false, regenerateMessageId: null });
     expect(texts(slotId)).toEqual([['user', 'Hello'], ['assistant', 'Hi there.']]);
-    expect(toasts()).toEqual([CHAT_STREAM_ERROR_MESSAGES.interrupted]);
+    expect(slot(slotId).regenerateFailure?.text).toBe(CHAT_STREAM_ERROR_MESSAGES.interrupted);
+    expect(toasts()).toEqual([]);
   });
 
   it('that failed on the server shows the stored failure in the answer', async () => {

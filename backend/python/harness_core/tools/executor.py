@@ -375,6 +375,9 @@ class ToolExecutor:
     def _log_end(ended: _Ended, tool: "Tool | None", *, raised: BaseException | None = None) -> None:
         output = None if raised is not None else ended.output
         fields = {key: output.end_fields.get(key) for key in _END_FIELD_KEYS} if output is not None else {}
+        if output is not None and ended.outcome == "failure":
+            # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
+            fields["error_code"] = known_code(output.error_code)
         cause = raised or (output.cause if output is not None and ended.outcome == "failure" else None)
         log_tool_call_end(
             outcome=ended.outcome, reason=ended.reason, cause=cause, deny_reason=ended.deny_reason,

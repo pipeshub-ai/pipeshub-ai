@@ -29,7 +29,7 @@ from app.sources.client.http.send_ambiguity import (
     note_status,
     resend_permitted,
 )
-from app.sources.client.resilience import parse_retry_after
+from app.sources.client.resilience import parse_retry_after, report_source_answered
 
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 
@@ -80,6 +80,7 @@ class SendReportHandler(BaseMiddleware):
             note_httpx_failure(request.method, exc)
             raise
         note_status(request.method, response.status_code)
+        report_source_answered(response.status_code)
         retry_after = parse_retry_after(response.headers)
         if is_throttle(response.status_code, retry_after):
             # The account this call spends, a sync's or an agent tool call's, backs off as a whole (G-31).

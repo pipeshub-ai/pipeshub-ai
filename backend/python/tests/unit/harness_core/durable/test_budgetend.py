@@ -15,16 +15,17 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 
 from harness_core.budget.errors import BudgetExhausted
+from harness_core.budget.run_budget import ANSWER_RESERVE_S
 from harness_core.budget.wrap_up import WrapUpSize
 from harness_core.contracts import dump_contract, validate_contract
 from harness_core.contracts.generated.run_spec import RunSpec
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.journal.children import child_result_document
-from harness_core.kernel.core.messages import ToolMessage
+from harness_core.kernel.core.messages import ToolMessage, UserMessage
 from harness_core.kernel.core.tokens import count_tokens
 from harness_core.kernel.core.turn_limit import cut_short_note
 from harness_core.kernel.durable import ToolExecution
-from harness_core.kernel.durable.ports import ModelFailed
+from harness_core.kernel.durable.ports import ModelFailed, TurnPlan
 from harness_core.kernel.durable.slots import (
     CUT_SHORT_SLOT,
     FINAL_ANSWER_SLOT,
@@ -33,7 +34,7 @@ from harness_core.kernel.durable.slots import (
 from harness_core.testing import armed
 from harness_core.testing.run_spec import minimal_run_spec
 from tests.unit.harness_core.context.kernel_support import WINDOW, compiler, looked_up
-from tests.unit.harness_core.durable.support import Crash, World, reply, scripted
+from tests.unit.harness_core.durable.support import RUN, Crash, World, reply, scripted
 
 if TYPE_CHECKING:
     from harness_core.context.ports import CompactionRequest, CompactionSummary
@@ -313,3 +314,94 @@ async def test_wp56_stop_2_a_resumed_attempt_still_names_the_shared_budget_that_
     assert _final(world) == {"outcome": "answered", "truncatedBy": "budget"}
     ending = presenter.endings[-1]
     assert (ending.truncated_by, ending.budget_scope) == ("budget", "pool-b")
+
+
+# ---- messages that wait for a turn of their own when a limit cuts the run short ----
+
+
+def _queue_on_call(port: ScriptedModelPort, world: World, nth: int, *texts: str, seconds: float = 0) -> None:
+    """Queues ``texts`` while the ``nth`` model call runs, which takes ``seconds``."""
+    original = port.sample
+
+    async def sample(call: ModelCall, on_delta: Any) -> SampledTurn:  # noqa: ANN401
+        if len(port.calls) + 1 == nth:
+            for text in texts:
+                _ = world.journal.queue_input(RUN, text)
+            _ = world.clock.advance(seconds)
+        return await original(call, on_delta)
+
+    port.sample = sample  # type: ignore[method-assign]
+
+
+def _asked(call: ModelCall) -> list[str]:
+    return [str(m.content) for m in call.messages if isinstance(m, UserMessage) and str(m.content).startswith("q")]
+
+
+def _timed_world(seconds: float) -> World:
+    world = _lookup_world()
+    pinned = cast("dict[str, Any]", dump_contract(minimal_run_spec(max_turns=12)))
+    pinned["budgets"]["calendarDeadline"] = (world.clock.now() + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    world.admit(text="what is the travel cap", spec=validate_contract(RunSpec, pinned))
+    return world
+
+
+async def test_waiting_messages_are_read_by_the_answer_only_turn_of_a_spent_budget() -> None:
+    """The budget runs out on the call after a tool, and on the first call of the taken message."""
+    for allow, replies in ((2, [reply("", ("lookup", {"q": "a"}))]), (1, [])):
+        world = _lookup_world()
+        world.admit(text="what is the travel cap", max_turns=12)
+        _, port = scripted(reply("the essay"), *replies, reply(ANSWER))
+        _queue_on_call(port, world, 1, "q1", "q2", "q3")
+        wrap = FakeWrapUp()
+        done = await world.run(world.kernel(Ledgered(port, wrap, allow=allow), wrap_up=wrap))  # type: ignore[arg-type]
+        assert done.status == "completed"
+        assert _final(world) == {"outcome": "answered", "truncatedBy": "budget"}
+        assert port.calls[-1].tool_choice == "none" and wrap.drawn == 1
+        assert _asked(port.calls[-1]) == ["q1", "q2", "q3"]
+        assert world.journal.pending_inputs(RUN) == []
+
+
+async def test_waiting_messages_are_read_by_the_answer_only_turn_of_a_run_out_of_time() -> None:
+    world = _timed_world(ANSWER_RESERVE_S + 10)
+    _, port = scripted(reply("the essay"), reply("", ("lookup", {"q": "a"})), reply(ANSWER))
+    _queue_on_call(port, world, 1, "q1", "q2", "q3")
+    _queue_on_call(port, world, 2, seconds=20)
+    done = await world.run(world.kernel(port))
+    assert done.status == "completed"
+    assert _final(world) == {"outcome": "answered", "truncatedBy": "time"}
+    assert _asked(port.calls[-1]) == ["q1", "q2", "q3"]
+    assert world.journal.pending_inputs(RUN) == []
+
+
+async def test_waiting_messages_are_taken_together_when_an_answer_leaves_too_little_time() -> None:
+    world = _timed_world(ANSWER_RESERVE_S + 10)
+    _, port = scripted(reply("the essay"), reply(ANSWER))
+    _queue_on_call(port, world, 1, "q1", "q2", "q3", seconds=20)
+    assert (await world.run(world.kernel(port))).status == "completed"
+    assert _asked(port.calls[-1]) == ["q1", "q2", "q3"]
+
+
+async def test_waiting_messages_are_taken_together_when_no_reserve_can_be_held() -> None:
+    world = _lookup_world()
+    world.admit(text="what is the travel cap", max_turns=12)
+    _, port = scripted(reply("the essay"), reply(ANSWER))
+    _queue_on_call(port, world, 1, "q1", "q2", "q3")
+    wrap = FakeWrapUp(can_hold=False)
+    done = await world.run(world.kernel(Ledgered(port, wrap, allow=2), wrap_up=wrap))  # type: ignore[arg-type]
+    assert done.status == "completed"
+    assert _final(world) == {"outcome": "answered"}
+    assert _asked(port.calls[-1]) == ["q1", "q2", "q3"]
+
+
+async def test_waiting_messages_are_read_when_the_strategy_ends_the_run() -> None:
+    class Ends:
+        def before(self, turn: int, state: Any, previous: Any) -> TurnPlan:  # noqa: ANN401
+            return TurnPlan(cut_short="budget") if turn == 2 else TurnPlan()
+
+    world = _lookup_world()
+    world.admit(text="what is the travel cap", max_turns=12)
+    _, port = scripted(reply("the essay"), reply(ANSWER))
+    _queue_on_call(port, world, 1, "q1", "q2", "q3")
+    assert (await world.run(world.kernel(port, director=Ends()))).status == "completed"
+    assert _asked(port.calls[-1]) == ["q1", "q2", "q3"]
+    assert world.journal.pending_inputs(RUN) == []

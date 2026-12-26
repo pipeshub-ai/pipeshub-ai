@@ -97,6 +97,7 @@ function conversation() {
     createdAt: now,
     updatedAt: now,
     access: { isOwner: true, accessLevel: 'OWNER' },
+    durable: true,
     activeRunId: null,
     messages: [
       message('msg-user-pf17', 'user_query', QUESTION),

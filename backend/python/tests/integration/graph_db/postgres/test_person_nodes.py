@@ -112,7 +112,7 @@ async def test_a_full_page_of_email_mates_is_read_by_the_plain_statement(world, 
 async def test_the_record_query_refuses_on_postgresql(world) -> None:
     a, _ = world
     with pytest.raises(NotImplementedInPostgres):
-        await a.get_record_query_rows(a.org, record_ids=["r1"], pushdown=None)
+        await a.get_record_query_rows(a.org, admitted=None, pushdown=None)
 
 
 async def test_the_asked_nodes_and_their_email_mates_are_read_in_one_snapshot(world, monkeypatch: pytest.MonkeyPatch) -> None:

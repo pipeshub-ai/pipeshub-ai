@@ -23,10 +23,12 @@ both.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app.config.constants.arangodb import CollectionNames
 from helper.mongo_store import records_folder
 
 if TYPE_CHECKING:
@@ -36,6 +38,9 @@ if TYPE_CHECKING:
     from helper.vector_store import VectorStoreProbe
 
 logger = logging.getLogger("cross-store")
+
+_STORE_TIMEOUT = 180
+_POLL_INTERVAL = 5
 
 
 @dataclass(frozen=True)
@@ -47,6 +52,7 @@ class RecordFootprint:
     """
 
     record_name: str
+    record_id: str
     virtual_record_id: str
     org_id: str
     # Where both blob storage and MongoDB filed this record's content.
@@ -113,6 +119,7 @@ async def capture_footprint(
 
     footprint = RecordFootprint(
         record_name=record_name,
+        record_id=str(record.get("id") or record.get("_key")),
         virtual_record_id=virtual_record_id,
         org_id=org_id,
         storage_prefix=prefix,
@@ -133,40 +140,44 @@ async def assert_fully_deleted(
     mongo: "MongoStoreProbe",
     *,
     storage_vendor: str = "local",
-    timeout: int = 180,
+    timeout: int = _STORE_TIMEOUT,
 ) -> None:
-    """All four stores have let go of this record.
+    """All four stores have let go of this record, within *timeout* for the graph.
+
+    The graph goes first, and its delete is what tells the other three to clean
+    up, so they get a while of their own once it is done, and a single look when
+    it never happens.
 
     Every store is checked even after one fails, so a failure reports the whole
     picture rather than the first thing that went wrong. Knowing that the graph
     is clean but three stores are not is a different bug from one store lagging.
     """
     failures: list[str] = []
+    cleanup_timeout = min(timeout, _STORE_TIMEOUT)
 
     try:
-        await graph.assert_record_not_exists(
-            footprint.connector_id or "", footprint.record_name
-        )
+        await _assert_left_the_graph(footprint, graph, timeout)
     except AssertionError as exc:
         failures.append(f"graph: {exc}")
+        cleanup_timeout = 0
 
     try:
         await vector.assert_embeddings_gone(
-            footprint.virtual_record_id, timeout=timeout
+            footprint.virtual_record_id, timeout=cleanup_timeout
         )
     except AssertionError as exc:
         failures.append(f"vector database: {exc}")
 
     try:
         await blob.assert_blobs_gone(
-            footprint.storage_prefix, storage_vendor, timeout=timeout
+            footprint.storage_prefix, storage_vendor, timeout=cleanup_timeout
         )
     except AssertionError as exc:
         failures.append(f"blob storage: {exc}")
 
     try:
         await mongo.assert_documents_under_path_gone(
-            footprint.storage_prefix, timeout=timeout
+            footprint.storage_prefix, timeout=cleanup_timeout
         )
     except AssertionError as exc:
         failures.append(f"MongoDB: {exc}")
@@ -178,6 +189,28 @@ async def assert_fully_deleted(
             f"{len(failures)} of 4 stores.\n\n{joined}\n\n"
             f"Footprint before the delete: {footprint}"
         )
+
+
+async def _assert_left_the_graph(
+    footprint: RecordFootprint, graph: GraphProviderProtocol, timeout: int
+) -> None:
+    """The record's node goes within *timeout*, whether it is live or in the trash."""
+    deadline = asyncio.get_event_loop().time() + timeout
+    while True:
+        # A failed read raises: an outage must not pass for a delete.
+        node = await graph.get_document(
+            footprint.record_id, CollectionNames.RECORDS.value, raise_on_error=True
+        )
+        if node is None:
+            return
+        if asyncio.get_event_loop().time() >= deadline:
+            break
+        await asyncio.sleep(_POLL_INTERVAL)
+    where = "in the trash" if node.get("isDeleted") is True else "live"
+    raise AssertionError(
+        f"record {footprint.record_id} is still there after {timeout}s, {where} "
+        f"(deletedAtTimestamp {node.get('deletedAtTimestamp')}, purgeAttempts {node.get('purgeAttempts')})"
+    )
 
 
 def _virtual_id_of(record: Any) -> str | None:

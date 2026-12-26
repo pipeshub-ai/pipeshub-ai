@@ -235,3 +235,56 @@ describe('agent harness memory controller refusals (P7.3)', () => {
     });
   });
 });
+
+describe('agent harness memory packet route (memory v2 B1)', () => {
+  const packetRequest = (body: Record<string, unknown>) =>
+    ({
+      params: { runId: 'run-1' },
+      query: {},
+      body,
+      method: 'POST',
+      baseUrl: '/internal',
+      path: '/runs/run-1/memories/packet',
+      harnessAttempt: claims,
+    }) as never;
+  const controllerWith = (packets: unknown) => {
+    const authority = { authorizeAttempt: sinon.stub().resolves() };
+    const controller = new AgentHarnessMemoryController(
+      {} as never,
+      authority as never,
+      { warn: sinon.spy(), info: sinon.spy(), error: sinon.spy(), debug: sinon.spy() } as never,
+      packets as never,
+    );
+    const res = { status: sinon.stub(), json: sinon.spy() };
+    res.status.returns(res);
+    return { controller, authority, res };
+  };
+
+  it("serves the token's own run and org, never one the body names", async () => {
+    const serve = sinon.stub().resolves({ outcome: 'checked', seq: 3, parts: [] });
+    const { controller, authority, res } = controllerWith({ serve });
+    const next = sinon.spy();
+    await controller.packet(packetRequest({ attemptId: 'a-1', fence: 1, contentKeys: ['k1'] }), res as never, next);
+    expect(next.called).to.equal(false);
+    expect(authority.authorizeAttempt.firstCall.args[1]).to.deep.equal({ attemptId: 'a-1', fence: 1 });
+    expect(serve.firstCall.args).to.deep.equal(['org-1', 'run-1', ['k1']]);
+    expect(res.json.firstCall.args[0]).to.deep.equal({ outcome: 'checked', seq: 3, parts: [] });
+  });
+
+  it('a Node that does not serve the packet answers unavailable; too many keys or another field is a 400', async () => {
+    const unbound = controllerWith(null);
+    const next = sinon.spy();
+    await unbound.controller.packet(packetRequest({ attemptId: 'a-1', fence: 1, contentKeys: [] }), unbound.res as never, next);
+    expect((next.firstCall.args[0] as BaseError).statusCode).to.equal(503);
+    const bound = controllerWith({ serve: sinon.stub() });
+    for (const body of [
+      { attemptId: 'a-1', fence: 1, contentKeys: Array.from({ length: 51 }, (_, n) => `k${n}`) },
+      { attemptId: 'a-1', fence: 1, contentKeys: [], orgId: 'org-2' },
+    ]) {
+      const refused = sinon.spy();
+      await bound.controller.packet(packetRequest(body), bound.res as never, refused);
+      expect((refused.firstCall.args[0] as BaseError).statusCode).to.equal(400);
+    }
+  });
+});
+

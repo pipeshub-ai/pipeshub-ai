@@ -87,7 +87,7 @@ from app.modules.parsers.csv.csv_parser import (
     cap_tables,
     delimited_text,
 )
-from app.modules.parsers.email.msg_to_html import msg_to_html
+from app.modules.parsers.email.msg_parser import MAIL_TO_HTML
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
@@ -163,7 +163,16 @@ from app.utils.libreoffice_convert import (
     LibreOfficeCouldNotReadFileError,
     convert_with_libreoffice,
 )
-from app.utils.llm import get_embedding_model_config, get_llm, get_llm_for_role
+from app.utils.llm import (
+    LLMUnavailableError,
+    ModelNotAllowedError,
+    get_embedding_model_config,
+    get_llm,
+    get_llm_for_role,
+    load_ai_models,
+    require_placement,
+    vision_model_config,
+)
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import enhance_tables_with_llm
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -385,8 +394,39 @@ class Processor:
         await self._pipeline().apply(ctx)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
-    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None) -> AsyncGenerator[Dict[str, Any], None]:
-        """Process image content, yielding phase completion events."""
+    async def _any_model_reads_images(self, record_id: str) -> bool:
+        """Whether a configured model can read images, by the rule image descriptions and VLM OCR follow.
+
+        One a placement rule refuses reads none: counted, the image would be indexed with nothing to read it instead
+        of waiting for a model that can.
+        """
+        try:
+            ai_models = await load_ai_models(self.config_service, raise_on_error=True)
+        except Exception as e:
+            raise AISettingsUnavailableError(
+                "Could not read the workspace's AI settings", record_id=record_id,
+            ) from e
+        found = vision_model_config(ai_models)
+        if found is None:
+            return False
+        model_type, config = found
+        try:
+            await require_placement(self.config_service, config.get("provider", ""), config, model_type=model_type)
+        except ModelNotAllowedError as e:
+            log_failure(
+                self.logger, "image.reader_not_allowed", e, level=logging.WARNING, include_error_text=False,
+                record_id=record_id,
+            )
+            return False
+        return True
+
+    async def process_image(self, record_id, content, virtual_record_id, event_type: Optional[str] = None, prev_virtual_record_id: Optional[str] = None, image_type: str | None = None) -> AsyncGenerator[Dict[str, Any], None]:
+        """Process image content, yielding phase completion events.
+
+        *image_type* is the type the dispatch read off the record's extension or mime. It picks the parser before the
+        stored mime does: a source that stored a generic mime (``application/octet-stream``) for a ``.bmp`` reaches
+        here by its extension, and its mime names no parser.
+        """
         try:
             # Initialize image parser
             self.logger.debug("Processing image content")
@@ -399,10 +439,20 @@ class Processor:
             if record is None:
                 raise RecordDeletedError(record_id)
 
-            _ , config = await self._get_llm_for_role(
-                "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
-            )
-            is_multimodal_llm = config.get("isMultimodal")
+            try:
+                _, config = await self._get_llm_for_role(
+                    "indexing", reasoning_effort="low", sdk_retries=INDEXING_SDK_RETRIES,
+                )
+            except (IndexingError, LLMUnavailableError):
+                raise  # an outage, no model at all, or a placement refusal keeps its own answer
+            except Exception as e:
+                # An indexing model that cannot be built reads no images; a configured model that does may still.
+                log_failure(
+                    self.logger, "image.indexing_model_unbuilt", e, level=logging.WARNING, include_error_text=False,
+                    record_id=record_id,
+                )
+                config = {}
+            is_multimodal_llm = bool(config.get("isMultimodal")) or await self._any_model_reads_images(record_id)
 
             embedding_config = await get_embedding_model_config(self.config_service)
             is_multimodal_embedding = embedding_config.get("isMultimodal") if embedding_config else False
@@ -441,9 +491,12 @@ class Processor:
                     ) from e
 
             mime_type = record.get("mimeType")
-            if mime_type is None:
-                raise Exception("No mime type present in the record from graph db")
-            extension = get_extension_from_mimetype(mime_type)
+            if image_type in self.parsers:
+                extension = image_type
+            else:
+                if mime_type is None:
+                    raise Exception("No mime type present in the record from graph db")
+                extension = get_extension_from_mimetype(mime_type)
 
             parser = self.parsers.get(extension)
             if not parser:
@@ -580,7 +633,9 @@ class Processor:
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
             # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
-            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed = await processor.parse_document_with_page_ocr(
+                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId,
+            )
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
@@ -667,9 +722,9 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except (IndexingError, NonRetryableError):
-            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
-            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
+        except (IndexingError, NonRetryableError, LLMUnavailableError):
+            # A deliberate stop (a table model call refused for good, or one the record waits to repeat) is not a Docling
+            # failure: reported as one after PARSING_COMPLETE, it became a counted error and the classifier never saw the stop.
             raise
         except Exception as e:
             # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.
@@ -2093,23 +2148,24 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        extension: str = "msg",
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        note_parse("msg")
+        note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, msg_to_html, content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:
-            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
-            text = await read_text(content, recordName)
+            # Not a real mail: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName) if is_content_rejection(unreadable) else None
             if text is None:
                 raise
             async for event in self._read_as_text(
-                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+                recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, unreadable,
             ):
                 yield event
             return

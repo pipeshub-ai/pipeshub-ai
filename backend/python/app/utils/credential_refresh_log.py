@@ -51,6 +51,7 @@ EVENT_STRIKE = "credential_refresh.strike"
 EVENT_DEAUTHENTICATED = "credential_refresh.deauthenticated"
 EVENT_DEAUTHENTICATE_FAILED = "credential_refresh.deauthenticate_failed"
 EVENT_APP_DISABLED_EVENT_FAILED = "credential_refresh.app_disabled_event_failed"
+EVENT_REVOKED_MARK_FAILED = "credential_refresh.revoked_mark_failed"
 EVENT_SKIPPED = "credential_refresh.skipped"
 
 JOB = "credential_refresh"

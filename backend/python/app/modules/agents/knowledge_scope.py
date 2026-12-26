@@ -412,6 +412,30 @@ async def hide_names_the_viewer_cannot_open(
     return {str(k.get("connectorId")) for k in refused}
 
 
+async def hide_closed_own_collections(
+    graph_provider: IGraphDBProvider, agents: Iterable[tuple[object, Sequence[object]]], user_key: str, org_id: str,
+    logger: Logger,
+) -> None:
+    """Show, in place, the id instead of the name of every collection the viewer can no longer open in an agent they made
+    themselves. ``agents``: each agent's ``createdBy`` with its knowledge. A failed lookup opens nothing, so it hides the
+    name. An admin is asked too: the role alone opens no collection. The titles saved in ``filters`` stay: the viewer chose
+    them, and a save would lose them. Agents made by others are left as they are."""
+    mine = [
+        k for created_by, knowledge in agents if user_key and created_by == user_key
+        for k in knowledge or [] if isinstance(k, dict) and _is_collection(k)
+    ]
+    if not mine:
+        return
+    try:
+        opens = {str(a.get("_key") or a.get("id")) for a in await graph_provider.get_gated_apps(user_key, org_id)}
+    except Exception as e:
+        error_class.log_failure(logger, "agent.route.failed", e, op="read_open_collections", include_error_text=False)
+        opens = set()
+    for k in mine:
+        if str(k.get("connectorId") or "") not in opens:
+            k["name"] = k["displayName"] = k.get("connectorId")
+
+
 async def with_current_limits(graph_provider: IGraphDBProvider, knowledge: Sequence[object]) -> None:
     """Set, in place, each source's ``accessLimit`` to its connector's as it is now. A published version (and so an export
     of one) froze the limit its sources had then; a connector limited since must be weighed as it is. A connector that
@@ -517,6 +541,51 @@ async def keep_hidden_titles(
         chosen = [i for key in ("recordGroups", "records") for i in filters.get(key) or [] if isinstance(i, str)]
         nodes += [dict(titles[i]) for i in dict.fromkeys(chosen) if i in titles and i not in present]
         incoming[cid]["filters"] = {**filters, "nodes": nodes}
+
+
+async def sources_not_open_to(
+    graph_provider: IGraphDBProvider,
+    incoming: dict[str, dict[str, Any]],
+    stored_knowledge: Sequence[object],
+    user_id: str,
+    user_key: str,
+    org_id: str,
+    *,
+    is_admin: bool,
+) -> tuple[list[str], list[str]]:
+    """Of what a save adds to an agent, the source ids and the folder, record group and record ids that do not exist in the
+    organization or that the caller cannot open; the two are never told apart. ``incoming`` is ``_parse_knowledge_sources``'
+    output. What is already on the agent is left out: an editor can save an agent somebody else gave a source. A connector
+    everyone may be given (team scope, no limit) only has to exist, connected or not. A failed read raises."""
+    stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
+    source_ids = {str(k["connectorId"]).strip() for k in stored} | set(incoming)
+    on_agent = {str(k["connectorId"]).strip() for k in stored}
+    kept_nodes = {i for k in stored for ids in (_narrowed_to(k, source_ids) or {}).values() for i in ids}
+    added = [cid for cid in incoming if cid not in on_agent]
+    nodes = list(dict.fromkeys(
+        i for k in incoming.values() for ids in (_narrowed_to(k, source_ids) or {}).values() for i in ids
+        if i not in kept_nodes
+    ))
+    apps = {
+        str(a.get("_key") or a.get("id")): a
+        for a in (await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=added) if added else [])
+    }
+    private = [
+        cid for cid, a in apps.items()
+        if (_is_collection(a) or a.get("scope") == ConnectorScope.PERSONAL.value) and a.get("createdBy") not in (user_id, user_key)
+    ]
+    # Every added id gets the same two lookups, whether it exists or not.
+    not_listed = {
+        str(k["connectorId"]) for k in await _refused_sources(
+            graph_provider, [[{"connectorId": cid, "accessLimit": "asked"} for cid in added]],
+            user_id, org_id, is_admin=is_admin, strict=True,
+        )
+    }
+    limited = {cid for cid in not_listed if apps.get(cid, {}).get("accessLimit") is not None}
+    asked = [*added, *nodes]
+    opens = (await graph_provider.check_access(user_key, org_id, node_ids=asked)).node_ids if asked else frozenset()
+    closed = limited | {cid for cid in private if cid not in opens}
+    return [cid for cid in added if cid not in apps or cid in closed], [i for i in nodes if i not in opens]
 
 
 async def hide_gone_nodes(
@@ -665,6 +734,7 @@ __all__ = [
     "AgentScope",
     "UnreadableSourceLimitError",
     "admit_caller_project_collections",
+    "hide_closed_own_collections",
     "hide_gone_nodes",
     "hide_names_the_viewer_cannot_open",
     "keep_gone_nodes",

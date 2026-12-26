@@ -218,8 +218,14 @@ class AgentRunTiming:
                     "llm_calls": ledger.call_count,
                     "tokens_in": sum(u.input_tokens for u in usages),
                     "tokens_out": sum(u.output_tokens for u in usages),
-                    "cache_read_tokens": sum(u.cache_read_tokens for u in usages),
                 }
+                known = [u for u in usages if u.cache_known]
+                if known:  # no call reported its cache: the counts are unknown, not 0
+                    line |= {
+                        "cache_read_tokens": sum(u.cache_read_tokens for u in known),
+                        "cache_write_tokens": sum(u.cache_write_tokens for u in known),
+                        "cache_write_1h_tokens": sum(u.cache_write_1h_tokens for u in known),
+                    }
             if result is not None:
                 line |= {"end_event": result.end_event or None, "error_class": result.error_class}
                 if not result.success and not result.cancelled:

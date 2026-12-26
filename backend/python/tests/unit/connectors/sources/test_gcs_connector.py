@@ -32,6 +32,8 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
 )
 from app.models.entities import FileRecord, RecordGroupType, User
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 
 
 # ---------------------------------------------------------------------------
@@ -1198,6 +1200,32 @@ class TestSyncBucket95:
         connector._process_records_with_retry = AsyncMock()
         await connector._sync_bucket("bucket")
         connector._process_records_with_retry.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_sync_bucket_logs_one_summary(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.gcs.bucket_summary")
+        caplog.set_level(logging.DEBUG, logger="test.gcs.bucket_summary")
+        objects_data = {
+            "Contents": [
+                {"Key": "a.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 100},
+                {"Key": "b.txt", "LastModified": "2025-06-01T00:00:00Z", "Size": 200},
+            ],
+            "IsTruncated": False,
+        }
+        connector.data_source = MagicMock()
+        connector.data_source.list_blobs = AsyncMock(return_value=_make_response(True, objects_data))
+        connector.record_sync_point = MagicMock()
+        connector.record_sync_point.read_sync_point = AsyncMock(return_value=None)
+        connector.record_sync_point.update_sync_point = AsyncMock()
+        connector._process_gcs_object = AsyncMock(return_value=(MagicMock(), []))
+        connector._ensure_parent_folders_exist = AsyncMock()
+        connector._process_records_with_retry = AsyncMock()
+
+        await connector._sync_bucket("bucket")
+
+        logged_line(caplog.records, logging.DEBUG, "Processing 2 objects from bucket bucket")
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Listed the bucket"))
+        assert (fields["bucket"], fields["records_listed"], fields["complete"]) == ("bucket", 2, True)
 
     @pytest.mark.asyncio
     async def test_sync_bucket_with_extension_filter(self, connector):

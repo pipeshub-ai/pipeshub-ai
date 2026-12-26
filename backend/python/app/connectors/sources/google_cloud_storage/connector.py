@@ -712,11 +712,12 @@ class GCSConnector(BaseConnector):
         await self._create_record_groups_for_buckets(buckets_to_sync, bucket_ts_map)
 
         # Sync each bucket
+        self.progress.set_units("bucket", 0, sum(1 for b in buckets_to_sync if b))
         for bucket_name in buckets_to_sync:
             if not bucket_name:
                 continue
             try:
-                self.logger.info(f"Syncing bucket: {bucket_name}")
+                self.logger.debug(f"Syncing bucket: {bucket_name}")
                 await self._sync_bucket(bucket_name)
             except Exception as e:
                 # The text of a Google or network error can name the project, the account or a URL.
@@ -727,6 +728,8 @@ class GCSConnector(BaseConnector):
                 self._sync_incomplete = True
                 self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
                 continue
+            finally:
+                self.progress.advance_units("bucket")
 
         await self._report_bucket_problems([b for b in buckets_to_sync if b])
         self.logger.info("GCS full sync completed.")
@@ -889,11 +892,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -901,11 +904,11 @@ class GCSConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -1009,7 +1012,7 @@ class GCSConnector(BaseConnector):
         sync_filters = self.sync_filters if hasattr(self, 'sync_filters') and self.sync_filters else FilterCollection()
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for bucket {bucket_name}: {scope.describe()}")
         recorded = await recorded_record_ids(self.data_entities_processor, self.connector_id, bucket_name)
         listed: set[str] = set()
         unrecorded: list[dict] = []
@@ -1018,6 +1021,7 @@ class GCSConnector(BaseConnector):
             prefix_listed, prefix_complete = await self._sync_bucket_prefix(bucket_name, prefix, scope, recorded, unrecorded)
             listed |= prefix_listed
             complete = complete and prefix_complete
+        self.logger.info("Listed the bucket", extra={"bucket": bucket_name, "records_listed": len(listed), "complete": complete})
         self._sort_listing_problems(bucket_name, scope.list_prefixes)
         # One pass after every prefix: a rename into a folder listed later is
         # still stored under its old path until that folder is processed.
@@ -1095,7 +1099,7 @@ class GCSConnector(BaseConnector):
 
         extensions_filter = sync_filters.get(SyncFilterKey.FILE_EXTENSIONS)
         if extensions_filter and not extensions_filter.is_empty():
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for bucket {bucket_name}: "
                 f"operator={extensions_filter.operator_value}, extensions={extensions_filter.value}"
             )
@@ -1149,12 +1153,12 @@ class GCSConnector(BaseConnector):
 
                     objects_data = response.data
                     if not objects_data or "Contents" not in objects_data:
-                        self.logger.info(f"No objects found in bucket {bucket_name}")
+                        self.logger.debug(f"No objects found in bucket {bucket_name}")
                         has_more = False
                         continue
 
                     objects = objects_data["Contents"]
-                    self.logger.info(
+                    self.logger.debug(
                         f"Processing {len(objects)} objects from bucket {bucket_name}"
                     )
 
@@ -1167,13 +1171,17 @@ class GCSConnector(BaseConnector):
                             is_folder = key.endswith("/")
 
                             if not (scope.includes_folder(key) if is_folder else scope.includes_file(key)):
+                                if not is_folder:
+                                    self.progress.note_filtered("folder")
                                 continue
 
                             if not is_folder and not extension_passes_filter(sync_filters, get_file_extension(key)):
                                 self.logger.debug(f"Skipping {key}: excluded by the file extensions filter")
+                                self.progress.note_filtered("extension")
                                 continue
 
                             if not self._pass_date_filters(obj, *user_date_filters):
+                                self.progress.note_filtered("date")
                                 continue
 
                             # Kept before processing: an object that fails to process still exists.
@@ -1427,7 +1435,7 @@ class GCSConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from GCS
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_key} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1446,14 +1454,14 @@ class GCSConnector(BaseConnector):
                 if existing_record and (
                     existing_record.id in self._moved_record_ids or await self._still_in_bucket(existing_record)
                 ):
-                    self.logger.info(
+                    self.logger.debug(
                         f"New document: {normalized_key} is a copy of {existing_record.external_record_id}, not a move"
                     )
                     existing_record = None
 
                 if existing_record:
                     self._moved_record_ids[existing_record.id] = existing_record.external_record_id
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_key} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -1835,10 +1843,10 @@ class GCSConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} GCS records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} GCS records")
 
             if not self.data_source:
                 self.logger.error("GCS connector is not initialized.")
@@ -1864,11 +1872,11 @@ class GCSConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} records")
 
         except Exception as e:
             self.logger.error(f"Error during GCS reindex: {e}", exc_info=True)
@@ -2050,11 +2058,12 @@ class GCSConnector(BaseConnector):
             self.logger.warning("No buckets to sync")
             return
 
+        self.progress.set_units("bucket", 0, sum(1 for b in buckets_to_sync if b))
         for bucket_name in buckets_to_sync:
             if not bucket_name:
                 continue
             try:
-                self.logger.info(f"Incremental sync for bucket: {bucket_name}")
+                self.logger.debug(f"Incremental sync for bucket: {bucket_name}")
                 await self._sync_bucket(bucket_name)
             except Exception as e:
                 log_skipped_failure(
@@ -2063,6 +2072,8 @@ class GCSConnector(BaseConnector):
                 )
                 self._bucket_problems.setdefault(bucket_name, ("sync_failed", type(e).__name__))
                 continue
+            finally:
+                self.progress.advance_units("bucket")
 
         await self._report_bucket_problems([b for b in buckets_to_sync if b])
         self.logger.info("GCS incremental sync completed.")

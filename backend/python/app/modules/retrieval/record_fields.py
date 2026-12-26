@@ -18,6 +18,12 @@ from app.config.constants.arangodb import EntityRelations
 from app.connectors.core.base.data_processor.record_people import SINGLE_PERSON_EDGES
 from app.models.entities import DeliveryStatus, Priority, Status
 from app.models.work_state import StateCategory
+from app.modules.retrieval.record_types import (
+    DEAL_TYPES,
+    PROJECT_TYPES,
+    TICKET_TYPES,
+    WORK_ITEM_TYPES,
+)
 
 if TYPE_CHECKING:
     from app.modules.record_index.packs import PackRegistry
@@ -42,6 +48,9 @@ class Store(str, Enum):
     PROJECT = "project"  # the Project node the record IS_OF_TYPE
     WORK = "work"  # the Ticket or Project node, whichever the record has
     EDGE = "edge"
+    # The record's PARENT_CHILD parent of its own family, read with the row and kept only once the access check
+    # admits it: a parent the asker cannot open reads as no parent.
+    PARENT = "parent"
     DERIVED = "derived"  # computed from other fields, never stored
 
 
@@ -57,14 +66,21 @@ class RecordField:
     # Several values a record (labels, releases): "in" matches when any of
     # them is wanted, and a grouping counts the record under each.
     multi: bool = False
+    # A date field some sources fill with a calendar date (a due date) stored as its UTC midnight: such a value is
+    # compared as that date, so "today" is the asker's date and not their local day as instants.
+    calendar_dates: bool = False
+    # The key the record query row carries the value under, in the row's part for ``store`` (``ROW_SECTIONS``);
+    # None: the row uses ``property``. The providers rename some properties when they build a row.
+    row_key: str | None = None
+    # An empty string stored for the field is read as no value.
+    blank_is_missing: bool = False
+
+    @property
+    def row_name(self) -> str | None:
+        return self.row_key or self.property
 
 
 DEAL_OUTCOMES = ("WON", "LOST", "OPEN")
-_TICKETS = frozenset({"TICKET", "CASE"})
-_DEALS = frozenset({"DEAL"})
-# Releases and iterations are stored as projects are and carry the same fields.
-_PROJECTS = frozenset({"PROJECT", "RELEASE", "ITERATION"})
-_WORK = _TICKETS | _PROJECTS | frozenset({"PULL_REQUEST"})
 
 FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("source", FieldKind.VALUE, Store.RECORD, "connectorName", None,
@@ -75,51 +91,56 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
     RecordField("container", FieldKind.RECORD, Store.RECORD, "recordGroupId", None,
                 description="a container: a Jira project, Linear team, queue, channel, folder or account; nested "
                             "ones included. A Linear project is a PROJECT record, not a container"),
-    RecordField("created", FieldKind.DATE, Store.RECORD, "sourceCreatedAtTimestamp", None),
-    RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None),
-    RecordField("status", FieldKind.VALUE, Store.TICKET, "status", _TICKETS, tuple(s.value for s in Status),
+    RecordField("created", FieldKind.DATE, Store.RECORD, "sourceCreatedAtTimestamp", None, row_key="createdAt"),
+    RecordField("updated", FieldKind.DATE, Store.RECORD, "sourceLastModifiedTimestamp", None,
+                row_key="updatedAt"),
+    RecordField("status", FieldKind.VALUE, Store.TICKET, "status", TICKET_TYPES, tuple(s.value for s in Status),
                 description="the status normalised across systems"),
-    RecordField("source_status", FieldKind.TEXT, Store.TICKET, "sourceStatus", _TICKETS,
+    RecordField("source_status", FieldKind.TEXT, Store.TICKET, "sourceStatus", TICKET_TYPES,
                 description="the status as the source system names it"),
-    RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", _TICKETS, tuple(p.value for p in Priority)),
-    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", _TICKETS),
-    RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", _TICKETS),
-    RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", _WORK,
+    RecordField("priority", FieldKind.VALUE, Store.TICKET, "priority", TICKET_TYPES, tuple(p.value for p in Priority)),
+    RecordField("resolved", FieldKind.DATE, Store.TICKET, "resolvedAtTimestamp", TICKET_TYPES, row_key="resolvedAt"),
+    RecordField("due", FieldKind.DATE, Store.TICKET, "dueDateTimestamp", TICKET_TYPES, calendar_dates=True,
+                row_key="dueAt"),
+    RecordField("state_category", FieldKind.VALUE, Store.WORK, "stateCategory", WORK_ITEM_TYPES,
                 tuple(c.value for c in StateCategory),
                 description="the source's status mapped to a category every source shares: "
                             + ", ".join(c.value for c in StateCategory)),
     # No fixed values: a connector may store its own type name, which a query must still reach.
-    RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", _TICKETS,
+    RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),
-    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", _TICKETS, multi=True),
-    RecordField("component", FieldKind.VALUE, Store.TICKET, "components", _TICKETS, multi=True,
+    RecordField("labels", FieldKind.VALUE, Store.TICKET, "labels", TICKET_TYPES, multi=True),
+    RecordField("component", FieldKind.VALUE, Store.TICKET, "components", TICKET_TYPES, multi=True,
                 description="the components the source files the item under"),
-    RecordField("release", FieldKind.VALUE, Store.TICKET, "fixVersions", _TICKETS, multi=True,
+    RecordField("release", FieldKind.VALUE, Store.TICKET, "fixVersions", TICKET_TYPES, multi=True,
                 description="the fix versions or releases the source lists"),
-    RecordField("iteration", FieldKind.VALUE, Store.TICKET, "iterations", _TICKETS, multi=True,
+    RecordField("iteration", FieldKind.VALUE, Store.TICKET, "iterations", TICKET_TYPES, multi=True,
                 description="the iterations the source lists (Jira sprints, Linear cycles, GitLab iterations)"),
-    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", _TICKETS,
-                description="the milestone the source sets"),
-    RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", _TICKETS,
-                description="the story points the source stores"),
-    RecordField("project_status", FieldKind.TEXT, Store.PROJECT, "status", _PROJECTS,
+    RecordField("milestone", FieldKind.VALUE, Store.TICKET, "milestone", TICKET_TYPES,
+                description="the milestone the source sets", blank_is_missing=True),
+    RecordField("points", FieldKind.NUMBER, Store.TICKET, "storyPoints", TICKET_TYPES,
+                description="the normalised estimate, one number per item: the source's story points, estimate or "
+                            "weight; where a source has several estimate fields it can combine them (the first one "
+                            "filled). A source's own estimate field by its exact name is an attribute"),
+    RecordField("project_status", FieldKind.TEXT, Store.PROJECT, "status", PROJECT_TYPES,
                 description="a project's, release's or iteration's status as its source names it"),
-    RecordField("health", FieldKind.VALUE, Store.PROJECT, "health", _PROJECTS,
+    RecordField("health", FieldKind.VALUE, Store.PROJECT, "health", PROJECT_TYPES,
                 description="a project's health as its source reports it: "
                             + ", ".join(d.value for d in DeliveryStatus if d is not DeliveryStatus.UNKNOWN)),
-    RecordField("progress", FieldKind.NUMBER, Store.PROJECT, "progress", _PROJECTS,
+    RecordField("progress", FieldKind.NUMBER, Store.PROJECT, "progress", PROJECT_TYPES,
                 description="the share of a project's work done, 0 to 1"),
-    RecordField("start_date", FieldKind.DATE, Store.PROJECT, "startDateTimestamp", _PROJECTS,
-                description="when a project, release or iteration starts"),
-    RecordField("target_date", FieldKind.DATE, Store.PROJECT, "targetDateTimestamp", _PROJECTS,
-                description="the target date the source stores for a project, release or iteration"),
-    RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", _PROJECTS,
-                description="when a project, release or iteration finished"),
-    RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", _DEALS),
-    RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", _DEALS),
-    RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, _DEALS, DEAL_OUTCOMES,
+    RecordField("start_date", FieldKind.DATE, Store.PROJECT, "startDateTimestamp", PROJECT_TYPES,
+                description="when a project, release or iteration starts", calendar_dates=True, row_key="startAt"),
+    RecordField("target_date", FieldKind.DATE, Store.PROJECT, "targetDateTimestamp", PROJECT_TYPES,
+                description="the target date the source stores for a project, release or iteration",
+                calendar_dates=True, row_key="targetAt"),
+    RecordField("completed", FieldKind.DATE, Store.PROJECT, "completedAtTimestamp", PROJECT_TYPES,
+                description="when a project, release or iteration finished", row_key="completedAt"),
+    RecordField("amount", FieldKind.NUMBER, Store.DEAL, "amount", DEAL_TYPES),
+    RecordField("close_date", FieldKind.DATE, Store.DEAL, "closeDate", DEAL_TYPES, calendar_dates=True),
+    RecordField("deal_outcome", FieldKind.VALUE, Store.DERIVED, None, DEAL_TYPES, DEAL_OUTCOMES,
                 description="WON, LOST or OPEN, from the deal's closed and won flags"),
-    RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, _TICKETS,
+    RecordField("resolution_days", FieldKind.NUMBER, Store.DERIVED, None, TICKET_TYPES,
                 description="whole days from created to resolved"),
     RecordField("person", FieldKind.PERSON, Store.EDGE, None, None,
                 description="a person in a role on the record"),
@@ -127,23 +148,39 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 description="an organisation the record is for or names"),
     RecordField("linked_to", FieldKind.RECORD, Store.EDGE, None, None,
                 description="another record this one links to, in either direction"),
+    RecordField("parent", FieldKind.RECORD, Store.PARENT, None, None, row_key="parent",
+                description="the record directly above this one in its source's hierarchy (a story's epic, a "
+                            'sub-task\'s story, a page\'s parent page): "in": [record ids] is their direct children '
+                            '(as inside at depth 1), "missing": true is records with no parent you can open'),
 )}
 
 # Fields only an extension's resolution names, never offered to the model. They
 # are kept out of FIELDS, so the find_records description, describe, the record
 # index and domain-pack aliases never list them; only their exact name reaches them.
 INTERNAL_FIELDS: dict[str, RecordField] = {f.name: f for f in (
-    RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", _TICKETS, multi=True,
+    RecordField("iteration_id", FieldKind.VALUE, Store.TICKET, "iterationIds", TICKET_TYPES, multi=True,
                 description="the external record ids of the ITERATION records a ticket's iterations name"),
 )}
+
+# The part of a record query row that holds each node's fields; a ``Store.RECORD`` field is on the row itself.
+ROW_SECTIONS: dict[Store, str] = {Store.TICKET: "ticket", Store.PROJECT: "project", Store.DEAL: "deal"}
 
 # Other names a question may use for a field or a record type: a source's own name for it. A domain pack may add
 # aliases (``app.modules.record_index.packs``); these always win over them.
 FIELD_ALIASES: dict[str, str] = {
     "issue_type": "item_type", "label": "labels", "components": "component",
     "fix_version": "release", "fix_versions": "release", "releases": "release",
-    "sprint": "iteration", "cycle": "iteration", "iterations": "iteration", "story_points": "points",
+    "sprint": "iteration", "cycle": "iteration", "iterations": "iteration",
 }
+# No alias lands a source's own field name on a field that may combine several source fields (``points``): a question
+# about that one source field would get the combined number. The source field stays reachable as an attribute.
+
+# Words a question uses for the hierarchy; ``describe`` answers them with how to ask for it. Not field aliases: a
+# child is the inverse of a parent, so ``{"field": "child"}`` must not read as ``parent``.
+HIERARCHY_WORDS: frozenset[str] = frozenset({
+    "parent", "epic", "epics", "sub-task", "sub-tasks", "subtask", "subtasks", "sub_task", "sub_tasks", "child",
+    "children", "sub-issue", "sub-issues", "subissue", "subissues", "sub_issue", "sub_issues",
+})
 # ``story`` is not a record type, it is an item_type.
 RECORD_TYPE_ALIASES: dict[str, str] = {"ISSUE": "TICKET"}
 LIST_FIELDS: tuple[str, ...] = tuple(f.name for f in FIELDS.values() if f.multi)
@@ -244,6 +281,7 @@ __all__ = [
     "EDGES_FROM_PERSON",
     "FIELDS",
     "FIELD_ALIASES",
+    "HIERARCHY_WORDS",
     "LIST_FIELDS",
     "ORGANIZATION_EDGES",
     "PERSON_EDGES",
@@ -253,6 +291,7 @@ __all__ = [
     "ROLE_ALIASES",
     "ROLE_EDGES",
     "ROLE_OF_EDGE",
+    "ROW_SECTIONS",
     "FieldKind",
     "RecordField",
     "Store",

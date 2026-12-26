@@ -50,6 +50,7 @@ import type {
 import { getGroupRepository } from '../../../libs/repositories/group';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { getActivityRepository } from '../../../libs/repositories/activity';
+import { OWNER_DEACTIVATED } from '../../../libs/repositories/oauth-token';
 import { getPictureRepository } from '../../../libs/repositories/picture';
 import {
   assertRasterImage,
@@ -133,12 +134,12 @@ import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
 import { AuthService } from '../services/auth.service';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { passwordValidator } from '../../auth/utils/passwordValidator';
-import { SALT_ROUNDS } from '../../auth/controller/userAccount.controller';
-import bcrypt from 'bcryptjs';
 import {
-  DEMO_ACCOUNT_DOMAIN,
-  clearRemovedSampleAccount,
+  prepareStartingPassword,
+  saveStartingCredential,
+} from '../services/starting-password.service';
+import {
+  releaseRemovedSampleAddress,
   isDemoAccountEmail,
 } from '../services/demo-accounts.service';
 
@@ -173,9 +174,13 @@ import {
   handOverUserApps,
   revokeUserAccess,
   revokeUserSessions,
+  undoHandOver,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
-import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import {
+  ProjectFileAccessService,
+  type TakenAccess,
+} from '../services/project-file-access.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -259,6 +264,17 @@ export const USER_REACTIVATE_NOT_FINISHED =
 
 export const USER_DELETE_NOT_RECORDED =
   "We couldn't delete this user just now. They are still a member; please try again in a moment.";
+
+/** What an invite finds at an address. The same tests as `processInvites`: a started erasure refuses the invite. */
+const inviteAddressStatus = (
+  user: UserDto,
+): 'member' | 'invited' | 'removed' | 'erasing' => {
+  if (user.isDeleted) {
+    return user.purge?.requestedAt === undefined ? 'removed' : 'erasing';
+  }
+  return user.hasLoggedIn ? 'member' : 'invited';
+};
+
 export const USER_BEING_PURGED =
   'This account is being permanently deleted; try again later.';
 export const USER_PROMOTED_DURING_DELETE =
@@ -805,7 +821,7 @@ export class UserController {
       await revokeUserSessions(orgId, userId, 'user_deactivated');
       await (
         this.tokenRevoker ?? oauthUserTokenRevoker
-      ).revokeEveryTokenForUser(userId);
+      ).revokeEveryTokenForUser(userId, OWNER_DEACTIVATED);
       return (
         (await this.deactivation?.deactivate(orgId, userId, byUserId)) ?? {
           cancelledRuns: 0,
@@ -1014,39 +1030,9 @@ export class UserController {
     next: NextFunction,
   ): Promise<void> {
     try {
-      // A starting password creates a sign-in-ready account without SMTP.
-      // It is allowed only for the bundled demo personas: connector
-      // permissions attach to an email address, so an admin who could set a
-      // password for a real colleague's address would inherit everything
-      // that colleague is allowed to see. The demo domain is IANA-reserved
-      // and can never belong to a real person.
-      const { password, ...userFields } = req.body as {
-        password?: string;
-        email?: string;
-        [field: string]: unknown;
-      };
-      if (password !== undefined) {
-        if (!isDemoAccountEmail(userFields.email)) {
-          throw userRefusal(
-            new BadRequestError(
-              `A starting password can only be set for demo accounts (@${DEMO_ACCOUNT_DOMAIN}); invite real users so they choose their own`,
-            ),
-            'password_not_allowed',
-          );
-        }
-        if (!passwordValidator(password)) {
-          throw new BadRequestError(
-            'Password must be at least 8 characters with an uppercase letter, a lowercase letter, a number and a special character, and no longer than 72 bytes',
-          );
-        }
-      }
-      // Hashed before anything is written: a hash that fails here costs
-      // nothing, whereas one that failed after the user was saved would leave
-      // an account with no way to sign in and no way to retry creating it.
-      const hashedPassword =
-        password !== undefined
-          ? await bcrypt.hash(password, SALT_ROUNDS)
-          : undefined;
+      const { userFields, hashedPassword } = await prepareStartingPassword(
+        req.body as { email?: string; password?: string },
+      );
       const fields = {
         ...userFields,
         role: resolveOptionalUserRole(req.body.role),
@@ -1066,14 +1052,14 @@ export class UserController {
           'email_taken',
         );
       }
-      // Before the removed sample account is cleared: a refused or failed check must leave it for a later invite to restore.
+      // Before the removed sample account gives up its address: a refused or failed check must leave it for a later invite to restore.
       await assertSeatFor();
       if (isDemoAccountEmail(email)) {
-        // The cleanup hard-deletes a removed sample account, so a create the
-        // cap will refuse must not get this far. The locked check at the
-        // write stays the one that counts.
+        // A removed sample account that gives up its address can no longer be
+        // restored by an invite, so a create the cap will refuse must not get
+        // this far. The locked check at the write stays the one that counts.
         if (fields.role === 'admin') await assertCanPromoteAdmin(orgId);
-        await clearRemovedSampleAccount(email, orgId);
+        await releaseRemovedSampleAddress(email, orgId);
       }
 
       // Persist the account and its credential before anything that is hard
@@ -1084,6 +1070,8 @@ export class UserController {
       // still have applied, so the undo takes the membership back either way;
       // before it, there is nothing to take back.
       let groupWriteAttempted = false;
+      // True once this request is known to have written the account's credential: the undo discards only that.
+      let credentialWritten = false;
       let newUser!: UserDto;
       const rsAvailable = this.config.rsAvailable === 'true';
       // The undo could not safely remove a live account, so it stays: a create
@@ -1203,7 +1191,7 @@ export class UserController {
           );
         }
         try {
-          if (hashedPassword !== undefined) {
+          if (credentialWritten) {
             await getCredentialRepository().discardForUser(
               newUser._id,
               newUser.email,
@@ -1239,12 +1227,17 @@ export class UserController {
       }
       if (hashedPassword !== undefined) {
         try {
-          await getCredentialRepository().createWithPassword({
-            userId: newUser._id,
-            orgId: newUser.orgId,
-            hashedPassword,
-            ipAddress: req.ip,
-          });
+          // Only the store's own answer sets it: after a throw nothing is discarded that is not known to be ours.
+          credentialWritten =
+            (await saveStartingCredential(newUser, hashedPassword, req.ip)) ===
+            'created';
+          // The account was saved just now, so a password already there is not one this admin chose: answering 201
+          // would leave an account that cannot sign in with the password sent.
+          if (!credentialWritten) {
+            throw new InternalServerError(
+              'The starting password could not be stored',
+            );
+          }
         } catch (credentialError) {
           await undoSavedAccount('its credential was not');
           throw credentialError;
@@ -2036,29 +2029,6 @@ export class UserController {
     );
   }
 
-  /**
-   * The deleted user's KB permission on each project they are a member of. It waits on the connectors service, so
-   * the delete runs it before it changes anything of its own; the memberships are pulled later
-   * (`ProjectService.removeUserFromAllProjects`), so a failed revocation leaves them for the retry to find.
-   */
-  protected async revokeDeletedUserProjectAccess(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-  ): Promise<void> {
-    const projectsWithLinkedKb =
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-    for (const project of projectsWithLinkedKb) {
-      await ProjectKnowledgeBaseService.revokePrincipalPermission(
-        this.config,
-        req.headers as Record<string, string>,
-        project,
-        userId,
-        'user',
-      );
-    }
-  }
-
   private async handOverConversations(
     orgId: string,
     userId: string,
@@ -2079,6 +2049,8 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    // Gives back what has been taken or moved so far, for a failure after it.
+    let undo: (() => Promise<void>) | undefined;
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2154,7 +2126,16 @@ export class UserController {
 
       // The steps that wait on the connectors service come next, before anything of theirs changes: when that service
       // is down or hung the delete fails here and the account is left as it was, not live and half stripped.
-      await this.revokeDeletedUserProjectAccess(req, orgId, userId);
+      // Their own access to project files; on a service token, as the administrator may have no say over a project.
+      let taken: TakenAccess[] | undefined;
+      const { config } = this;
+      undo = () =>
+        ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      taken = await ProjectFileAccessService.endForRemoval(
+        config,
+        orgId,
+        userId,
+      );
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
 
@@ -2165,17 +2146,16 @@ export class UserController {
       await getGroupRepository().removeFromAll(orgId, userId);
 
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
-      const { heirUserId, handedOverProjects } = await deactivateUser(
-        orgId,
-        userId,
-        {
-          actorUserId: idOf(actorIdRaw),
-          reason: 'delete',
-          deleteData,
-        },
-      );
-
-      await ProjectService.removeUserFromAllProjects(orgId, userId);
+      const handOver = await deactivateUser(orgId, userId, {
+        actorUserId: idOf(actorIdRaw),
+        reason: 'delete',
+        deleteData,
+      });
+      undo = async () => {
+        await undoHandOver(orgId, userId, handOver);
+        await ProjectFileAccessService.giveBack(config, orgId, userId, taken);
+      };
+      const { heirUserId, handedOverProjects } = handOver;
 
       // Before the user is marked deleted, so a failed erasure leaves the
       // user deletable and a retry reaches the keys again.
@@ -2217,6 +2197,18 @@ export class UserController {
           'not_member',
         );
       }
+      // Theirs to get back by a restore from here on.
+      undo = undefined;
+      // Only now, as nothing puts them back in a project when a removal fails. Left in one, a removed account cannot use it.
+      try {
+        await ProjectService.removeUserFromAllProjects(orgId, userId);
+      } catch (error) {
+        this.logger.error('A removed account is still listed in projects', {
+          orgId,
+          userId,
+          error,
+        });
+      }
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
       void notify(USER_REMOVED, {
@@ -2249,6 +2241,7 @@ export class UserController {
 
       res.json({ message: 'User deleted successfully', ...deletedUserFields });
     } catch (error) {
+      await undo?.();
       auditUserRefusal('user.delete', error, {
         target: req.params.id as string,
         targetIsUser: true,
@@ -2568,10 +2561,14 @@ export class UserController {
       }
 
       if (result.mailFailed.length > 0) {
-        throw mailFailureError(
+        const failure = mailFailureError(
           { statusCode: result.mailErrorCode ?? 500, data: undefined },
           'send the invitations',
         );
+        // A count, never the addresses: this message is logged.
+        if (result.refusedReason !== undefined)
+          failure.message += ` Not added for lack of seats: ${String(result.refused.length)}. ${result.refusedReason}`;
+        throw failure;
       }
 
       res.status(200).json({
@@ -2604,9 +2601,11 @@ export class UserController {
   }
 
   /**
-   * Says which of the given addresses already belong to this organisation, so
-   * the invite form can warn before anything is sent. Addresses that would get
-   * a fresh invite are left out of the answer. Sends nothing and changes nothing.
+   * Says which of the given addresses already have an account in this
+   * organisation, removed ones included (an invite brings those back), so the
+   * invite form can warn before anything is sent. Addresses that would get a
+   * new account are left out of the answer. Removed accounts are named to an
+   * administrator only. Sends nothing and changes nothing.
    */
   async checkInviteStatus(
     req: AuthenticatedUserRequest,
@@ -2627,6 +2626,11 @@ export class UserController {
         );
       }
       const orgId = await this.resolveInviteCheckOrgId(req);
+      // Asked whatever is found, so the time an answer takes says nothing about an address.
+      const seesRemoved = await isUserOrgAdmin(
+        String(req.user.userId),
+        String(currentOrgContext().orgId),
+      );
       const candidates = this.normalizeEmails(
         emails.filter((email): email is string => typeof email === 'string'),
       ).filter((email) => isValidEmail(email) && !isServiceAccountEmail(email));
@@ -2635,14 +2639,15 @@ export class UserController {
         candidates.length === 0
           ? []
           : (await getUserRepository().listByEmails(orgId, candidates)).filter(
-              // A removed account is not here; a service account is not a person, so it is not "already here".
-              (user) => !user.isDeleted && user.kind !== 'service',
+              // A service account is not a person, so it is not "already here".
+              (user) =>
+                user.kind !== 'service' && (!user.isDeleted || seesRemoved),
             );
 
       res.status(200).json({
         existing: existing.map((user) => ({
           email: user.email,
-          status: user.hasLoggedIn ? 'member' : 'invited',
+          status: inviteAddressStatus(user),
         })),
       });
     } catch (error) {
@@ -2889,6 +2894,7 @@ export class UserController {
     const foundGroups = hasGroups
       ? await foundGroupIds(groupIds, (id) => groups.get(orgId, id))
       : new Set<string>();
+    const readAt = Date.now();
     const found = (await users.listByEmails(orgId, emails)).filter(
       (user) => user.kind !== 'service',
     );
@@ -2950,6 +2956,18 @@ export class UserController {
     // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
     if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
       throw new ConflictError(USER_BEING_PURGED);
+    }
+
+    // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
+    // nobody is restored and the invite can be sent again.
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+        readAt,
+      );
     }
 
     if (deletedUsers.length > 0) {
@@ -3274,9 +3292,14 @@ export class UserController {
         },
         usersMails: [email],
         subject,
-        templateData: isPasswordAuthEnabled
-          ? { invitee, orgName }
-          : { invitee, orgName, link: `${this.config.frontendUrl}/sign-in` },
+        templateData: {
+          invitee,
+          orgName,
+          ...(rejoin && { rejoin }),
+          ...(!isPasswordAuthEnabled && {
+            link: `${this.config.frontendUrl}/sign-in`,
+          }),
+        },
         ...(isPasswordAuthEnabled && {
           passwordResetLinkFor: { userId, orgId: orgId, email },
         }),

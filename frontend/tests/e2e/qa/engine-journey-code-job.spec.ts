@@ -121,7 +121,7 @@ test('QA-J2: a code job waits on the person in Jobs and Needs you, runs its writ
   const card = outputs.getByTestId('artifact-card').filter({ hasText: file });
   await expect(card).toBeVisible({ timeout: 60_000 });
   const downloaded = page.waitForEvent('download', { timeout: 60_000 });
-  await card.getByRole('button', { name: 'Download artifact' }).click();
+  await card.getByRole('button', { name: `Download ${file}` }).click();
   const download = await downloaded;
   expect(download.suggestedFilename()).toBe(file);
   expect(readFileSync(await download.path(), 'utf8')).toBe(content);

@@ -17,10 +17,14 @@ from harness_core.tools.tags import TAG_EFFECT_READ
 
 if TYPE_CHECKING:
     from collections.abc import MutableSequence
+    from datetime import tzinfo
 
     from harness_core.memories.ports import MemorySource
 
 RECALL_MEMORIES_TOOL: Final = "recall_memories"
+#: What a found memory's entry in the run's label list is named, before its id. The list's other entries are named by
+#: skill, and a skill's name holds only a-z, 0-9 and "-", so none can look like a memory's.
+MEMORY_LABEL_PREFIX: Final = "memory:"
 MAX_QUERY_CHARS: Final = 500
 NOTHING_FOUND: Final = "No remembered note matches that. Say so, or ask the user, rather than guess."
 # Memory could not be checked: never "nothing found", which would read an outage as an absence.
@@ -32,11 +36,14 @@ CHECK_UNAVAILABLE_NOTE: Final = (
 
 class RecallMemoriesTool(Tool):
     """``labels``: the run's list of the labels of earlier-written content handed to the model; the host builds the
-    tool only where its journal records them."""
+    tool only where its journal records them. ``zone``: the person's, for the day each note was learned."""
 
-    def __init__(self, source: MemorySource, labels: MutableSequence[dict[str, Any]]) -> None:
+    def __init__(
+        self, source: MemorySource, labels: MutableSequence[dict[str, Any]], *, zone: tzinfo | None = None
+    ) -> None:
         self._source = source
         self._labels = labels
+        self._zone = zone
 
     @property
     @override
@@ -91,12 +98,19 @@ class RecallMemoriesTool(Tool):
             return ToolOutput(success=True, data=check_unavailable(CHECK_UNAVAILABLE_NOTE))
         if not found:
             return ToolOutput(success=True, data=NOTHING_FOUND)
-        rendered = render_memories(found)
+        rendered = render_memories(found, zone=self._zone)
         for memory in rendered.shown:
-            entry = {"memory": memory.memory_id, "label": dict(memory.label)}
+            entry = {"skill": f"{MEMORY_LABEL_PREFIX}{memory.memory_id}", "label": dict(memory.label)}
             if entry not in self._labels:
                 self._labels.append(entry)
         return ToolOutput(success=True, data=rendered.text)
 
 
-__all__ = ["CHECK_UNAVAILABLE_NOTE", "MAX_QUERY_CHARS", "NOTHING_FOUND", "RECALL_MEMORIES_TOOL", "RecallMemoriesTool"]
+__all__ = [
+    "CHECK_UNAVAILABLE_NOTE",
+    "MAX_QUERY_CHARS",
+    "MEMORY_LABEL_PREFIX",
+    "NOTHING_FOUND",
+    "RECALL_MEMORIES_TOOL",
+    "RecallMemoriesTool",
+]

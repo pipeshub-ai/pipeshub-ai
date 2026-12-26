@@ -1212,6 +1212,26 @@ export class MongoUserRepository implements UserRepository {
     return stale.map((r) => String(r._id));
   }
 
+  async releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null> {
+    const session = sessionOf(tx);
+    try {
+      const row = await Users.findOneAndUpdate(
+        { _id: id, orgId, email, isDeleted: true },
+        { $set: { email: replacement } },
+        { returnDocument: 'after', ...(session ? { session } : {}) },
+      );
+      return row ? dto(row) : null;
+    } catch (error) {
+      throw mapMongoError(error);
+    }
+  }
+
   async setDisabledByEmailDomain(
     orgId: string,
     domain: string,
