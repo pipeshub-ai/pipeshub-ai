@@ -13,6 +13,7 @@ The grant on each Zoom user's own record group (``ZoomConnector._build_record_gr
 from Zoom: it says whose meetings the group holds, so it stays in the free connector.
 """
 
+from datetime import datetime, timezone
 from typing import Optional
 
 from app.connectors.sources.zoom.models import (
@@ -22,6 +23,18 @@ from app.connectors.sources.zoom.models import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.utils.error_class import error_text
+
+
+def _epoch_ms(value: str) -> int | None:
+    """A report time (ISO 8601) in epoch ms; None when it cannot be read, which the account check treats as unknown:
+    an address shown with another account it cannot order against is granted to nobody."""
+    try:
+        moment = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp() * 1000)
 
 
 class ZoomPermissionsMixin:
@@ -83,13 +96,30 @@ class ZoomPermissionsMixin:
             participants_read = False
             self.logger.warning("Zoom: failed to fetch participants: %s", error_text(exc))
         # A signed-in participant from another Zoom account is never listed; its participant_user_id names its account,
-        # so its address passing to another account is caught before these grants are written.
+        # so its address passing to another account is caught before these grants are written. The report names the
+        # account as it was at the meeting, so the join time goes with it: past meetings are read in no set order, and
+        # one held before the address passed on must not take it back from the account that holds it now.
         listed = set(self._user_emails.values())
-        outsiders = [(p.user_email.strip().lower(), p.participant_user_id) for p in participants
+        outsiders = [(p.user_email.strip().lower(), p.participant_user_id, _epoch_ms(p.join_time)) for p in participants
                      if p.participant_user_id and directory_whole and p.user_email.strip()
                      and p.user_email.strip().lower() not in listed]
-        if outsiders and not await self.data_entities_processor.source_accounts(self.connector_id).before_grants(outsiders):
-            raise RuntimeError("The stored users could not be read; the meeting's grants are not written this run")
+        if outsiders:
+            accounts = self.data_entities_processor.source_accounts(self.connector_id)
+            if not await accounts.before_grants(outsiders):
+                raise RuntimeError("The stored users could not be read; the meeting's grants are not written this run")
+            # Two accounts in one meeting may name one address, and one entry per address is kept below: the entry of
+            # the account that holds it goes first. Only the order: the processor judges the grant before it writes it.
+            others = {(email, account) for email, account, _ in outsiders if not accounts.holds(email, account)}
+            participants = sorted(
+                participants, key=lambda p: (p.user_email.strip().lower(), p.participant_user_id) in others)
+        # A signed-in participant whose address a listed user holds, under another Zoom account than that user's, is
+        # not that user: the listing says who holds the address now, so the other account's meeting is granted to no one.
+        ids_by_email: dict[str, set[str]] = {}
+        for user_id, email in self._user_emails.items():
+            ids_by_email.setdefault(email, set()).add(user_id)
+        participants = [p for p in participants if not (
+            p.participant_user_id and (ids := ids_by_email.get(p.user_email.strip().lower()))
+            and p.participant_user_id not in ids)]
         self._add_participant_permissions(perms, participants, seen_emails)
 
         # 3 — alt-hosts → READ

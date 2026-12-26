@@ -8,6 +8,7 @@ import { Logger } from '../../../libs/services/logger.service';
 import { ProjectService } from '../../projects/services/project.service';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { withoutReadAsAgent } from '../../agent-harness/domain/sources-read';
+import { sourcesGivenToOthers } from '../../agent-harness/domain/sources-given';
 import { FOREIGN_TURN_STUB } from '../../agent-harness/domain/session-audience';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import type {
@@ -37,6 +38,7 @@ import {
 import { detachCopiedRuns } from './copied-runs';
 import {
   messageActor,
+  newReadable,
   othersFiltersFor,
   othersReferencesFor,
   referenceIdsOf,
@@ -67,6 +69,7 @@ import {
   unlabelledAnswers,
   visibilityDeps,
   visibleRows,
+  withEarlierReplies,
   withheldCardAnswer,
   withoutQuote,
   type ReaderRow,
@@ -368,14 +371,20 @@ function withOwnAuthor(
   authorId: string | undefined,
   source: ReaderRow,
 ): IMessage {
+  // Another person's answer: its copy is judged by all that the earlier turns it was given had read.
   if (authorId === undefined)
-    return message.sourcesRead == null
+    return message.sourcesRead == null && message.sourcesGiven == null
       ? message
       : {
           ...message,
-          sourcesRead: withoutReadAsAgent(
-            message.sourcesRead,
-          ) as IMessage['sourcesRead'],
+          ...(message.sourcesRead != null && {
+            sourcesRead: withoutReadAsAgent(
+              message.sourcesRead,
+            ) as IMessage['sourcesRead'],
+          }),
+          ...(message.sourcesGiven != null && {
+            sourcesGiven: sourcesGivenToOthers(message.sourcesGiven),
+          }),
         };
   // A question that is a former owner's, or an older copy's that says nobody's, reads as the owner's without an author
   // too, and naming one would claim its words.
@@ -489,7 +498,7 @@ export async function* messagesUpTo(
   for (let skip = 0; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       sessionId,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       tx,
     );
     const kept = rows.filter((r) => r.dto.seq <= lastSeq);
@@ -872,6 +881,8 @@ export async function copySessionUpToMessage(
           maxSeq: forkPoint.seq,
           limit: FORK_COPY_BATCH_SIZE,
           rowFilter,
+          // What its run read, and whether that is all of it, holds for the copy too.
+          withLabels: true,
         },
         unit,
       );
@@ -1028,14 +1039,15 @@ async function forkerMaySee<R extends object>(
   identity?: CallerIdentity,
 ): Promise<Array<ForkRow<R>>> {
   // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
+  const known = newReadable();
   const verdicts = await visibleRows(
     { userId, orgId, member: true, ...(identity && { identity }) },
     source,
     batch,
-    { member: true, fresh: true, chatsRead: [forkId] },
+    { member: true, fresh: true, chatsRead: [forkId], known },
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
-  const kept = batch.flatMap((row) => {
+  const kept = batch.flatMap((row): Array<ForkRow<R>> => {
     const r = row as unknown as ReaderRow;
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
@@ -1068,15 +1080,26 @@ async function forkerMaySee<R extends object>(
       },
     ];
   });
+  // What another person's run answered before its last reply goes where the forker may read it, with who asked for it.
+  const replied = await withEarlierReplies(
+    { userId, orgId },
+    kept.map((row) => row.stored),
+    kept.map((row) => row.view),
+    { ownerId, known },
+  );
+  const repliedOf = new Map(kept.map((row, i) => [row, replied[i]]));
   const theirs = kept.filter(
     ({ stored }) => !isForkersOwn(stored, ownerId, userId),
   );
   const views = await withSourcesFor(
     { userId, orgId },
-    theirs.map(({ view }) => view),
+    theirs.map((row) => repliedOf.get(row) ?? row.view),
   );
   const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
-  return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
+  return kept.map((row) => ({
+    ...row,
+    view: viewOf.get(row) ?? repliedOf.get(row) ?? row.view,
+  }));
 }
 
 /** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */
@@ -1471,17 +1494,14 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
-/** Whether a row is the chat owner's: its question's or note's author, or whoever asked for it; a row with neither is the owner's. */
+/**
+ * Whether a row is the chat owner's: sent, written or asked for by them, or naming nobody. The sender of a question or
+ * note counts before its author: a chat's hand-over can name an earlier owner as author of what someone else sent.
+ */
 const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
-  const { authorUserId, requestedBy } = row as MessageDto & {
-    authorUserId?: { toString(): string } | null;
-    requestedBy?: { toString(): string } | null;
-  };
-  const by =
-    row.messageType === 'user_query' || row.messageType === 'note'
-      ? authorUserId
-      : requestedBy;
-  return (by?.toString() ?? ownerId) === ownerId;
+  const sender = idOfValue((row as ReaderRow).senderId);
+  const writer = WRITTEN_ROWS.has(row.messageType) ? sender : undefined;
+  return (writer ?? rowAuthorOf(row, sender ?? ownerId)) === ownerId;
 };
 
 const SOMEONE_ELSES_TURN =
@@ -1547,7 +1567,7 @@ export async function replaceTurnWithBranch(
   for (let skip = keep; ; skip += FORK_COPY_BATCH_SIZE) {
     const rows = await repo.listMessages(
       branch._id,
-      { orgId, skip, limit: FORK_COPY_BATCH_SIZE },
+      { orgId, skip, limit: FORK_COPY_BATCH_SIZE, withLabels: true },
       unit,
     );
     if (rows.length > 0) {

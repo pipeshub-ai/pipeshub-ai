@@ -97,5 +97,10 @@ def record_sync_start_not_recorded(connector: str) -> None:
     record_service_activity("connector_service", "sync_start_not_recorded", connector=connector, status="failed")
 
 
+def record_sync_start_refused(connector: str, reason: str, trigger: str) -> None:
+    """One count per refusal, split by the caller that asked (``event``, ``boot``, ``failed_start``) in the activity name, and by reason in the status."""
+    record_service_activity("connector_service", f"sync_start_refused_{trigger}", connector=connector, status=reason)
+
+
 def record_graph_schema_not_ensured() -> None:
     record_service_activity("connector_service", "graph_schema_not_ensured", status="failed")

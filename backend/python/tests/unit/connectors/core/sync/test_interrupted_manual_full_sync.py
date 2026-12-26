@@ -465,6 +465,7 @@ async def _consume(
     graph = AsyncMock()
     graph.get_document = _app_reads(reads or [], doc)
     graph.update_node = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
     graph.batch_upsert_nodes = AsyncMock()
     graph.delete_sync_points_by_connector_id = AsyncMock(return_value=(1, True))
     graph.delete_connector_sync_edges = AsyncMock(return_value=(1, True))
@@ -497,7 +498,7 @@ async def _consume(
 def _queue_writes(graph: AsyncMock) -> list[dict]:
     return [
         c.args[2]
-        for c in graph.update_node.await_args_list
+        for c in [*graph.update_node.await_args_list, *graph.update_node_fields_if_match.await_args_list]
         if c.args[2].get(_OWED) is True or c.args[2].get("status") == AppStatus.QUEUED.value
     ]
 

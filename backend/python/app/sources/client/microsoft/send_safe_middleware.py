@@ -14,11 +14,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, cast, override
 
+import httpx  # type: ignore
 from kiota_authentication_azure.azure_identity_authentication_provider import (  # type: ignore
     AzureIdentityAuthenticationProvider,
 )
 from kiota_http.httpx_request_adapter import HttpxRequestAdapter  # type: ignore
-from kiota_http.kiota_client_factory import KiotaClientFactory  # type: ignore
+from kiota_http.kiota_client_factory import (  # type: ignore
+    DEFAULT_CONNECTION_TIMEOUT,
+    DEFAULT_REQUEST_TIMEOUT,
+    KiotaClientFactory,
+)
 from kiota_http.middleware import BaseMiddleware, RetryHandler  # type: ignore
 
 from app.services.rate_budget import is_throttle, note_throttled
@@ -34,7 +39,6 @@ from app.sources.client.resilience import parse_retry_after, report_source_answe
 GRAPH_DEFAULT_SCOPE = "https://graph.microsoft.com/.default"
 
 if TYPE_CHECKING:
-    import httpx  # type: ignore
     from azure.core.credentials_async import AsyncTokenCredential  # type: ignore
     from kiota_abstractions.authentication import AuthenticationProvider  # type: ignore
     from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
@@ -88,6 +92,17 @@ class SendReportHandler(BaseMiddleware):
         return response
 
 
+def http1_client() -> httpx.AsyncClient:
+    """kiota's default client, on HTTP/1.1: one connection for each open request.
+
+    kiota asks for HTTP/2. Microsoft closes such a connection after 20 to 30 s and would still answer what is open on it,
+    but httpcore drops all of that, so requests sent in parallel fail. As many idle connections are kept as may be open:
+    with httpx's default of 20, more than 20 requests at once would connect anew nearly every time.
+    """
+    timeout = httpx.Timeout(DEFAULT_REQUEST_TIMEOUT, connect=DEFAULT_CONNECTION_TIMEOUT)
+    return httpx.AsyncClient(timeout=timeout, limits=httpx.Limits(max_connections=100, max_keepalive_connections=100))
+
+
 def send_safe_graph_adapter(
     authentication_provider: AuthenticationProvider, *, resilience: ResiliencePolicy | None = None
 ) -> HttpxRequestAdapter:
@@ -99,7 +114,7 @@ def send_safe_graph_adapter(
     ]
     if resilience is not None:
         middleware.append(ResilienceHandler(resilience))
-    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()])
+    client = KiotaClientFactory.create_with_custom_middleware([*middleware, SendReportHandler()], http1_client())
     return HttpxRequestAdapter(authentication_provider=authentication_provider, http_client=client)
 
 
@@ -118,5 +133,6 @@ __all__ = [
     "SendReportHandler",
     "SendSafeRetryHandler",
     "credential_graph_adapter",
+    "http1_client",
     "send_safe_graph_adapter",
 ]

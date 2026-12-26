@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.messaging.kafka.handlers import entity
-from app.services.principal_lifecycle.user_transfer import TransferResult
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
+    HeirNotFoundError,
+    TransferResult,
+)
 
 
 @pytest.fixture
@@ -128,10 +132,18 @@ async def test_a_restored_user_gets_the_hand_over_back_before_a_default_is_looke
     svc._schedule_connector_link = MagicMock()
     assert await svc._handle_user_added(_event(restored=True)) is True
     assert give_back.await_args.args[2:] == ("org-1", "u1", "uk")
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": False}
     assert order == ["give_back", "default_kb"]
     # Any other add of a known user (a rename, an invite resent) reads no record.
     assert await svc._handle_user_added(_event()) is True
     give_back.assert_awaited_once()
+    projects = [{"id": "kb-1", "heirRole": "WRITER"}, {"id": "kb-2", "heirRole": None}]
+    assert await svc._handle_user_added(_event(restored=True, heirUserId="admin1", returnedCollections=projects)) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": "admin1", "returned": {"kb-1": "WRITER", "kb-2": None}, "projects_to_follow": False}
+    assert await svc._handle_user_added(_event(restored=True, returnedCollections=[])) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": {}, "projects_to_follow": False}
+    assert await svc._handle_user_added(_event(restored=True, projectsToFollow=True)) is True
+    assert give_back.await_args.kwargs == {"heir_user_id": None, "returned": None, "projects_to_follow": True}
 
 
 @pytest.mark.parametrize(("kind", "deletes"), [("service", 1), ("human", 0)])
@@ -156,6 +168,30 @@ async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) ->
 async def test_failed_transfer_raises_for_redelivery(steps: dict[str, AsyncMock]) -> None:
     steps["transfer_user_ownership"].side_effect = RuntimeError("graph down")
     with pytest.raises(RuntimeError):
+        await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+
+
+@pytest.mark.parametrize(("kind", "deletes", "gets"), [("service", 1, "everything"), ("human", 0, "project files")])
+async def test_an_heir_removed_or_switched_off_leaves_a_persons_hand_over_to_the_purge(
+    steps: dict[str, AsyncMock], kind: str, deletes: int, gets: str,
+) -> None:
+    """All but the files of the projects the heir has by now. A service account keeps nothing: its name, and with it its
+    graph user, may be used again before the purge."""
+    steps["transfer_user_ownership"].side_effect = [HeirNotActiveError("off"), TransferResult(heir_key="hk", kbs=1)]
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "uk", "kind": kind})
+    # Handled, so it is not delivered again: another delivery would find the same heir.
+    assert await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
+    assert [c.kwargs.get("also_to_inactive") for c in steps["transfer_user_ownership"].await_args_list] == [None, gets]
+    assert steps["transfer_skill_author"].await_count == deletes
+    steps["erase_skill_author"].assert_not_called()
+    shares = [c for c in svc.graph_provider.delete_edges_from.await_args_list if c.args[:3] == ("uk", "users", "permission")]
+    assert len(shares) == deletes
+
+
+async def test_an_heir_the_graph_does_not_have_yet_raises_for_redelivery(steps: dict[str, AsyncMock]) -> None:
+    steps["transfer_user_ownership"].side_effect = HeirNotFoundError("no graph user")
+    with pytest.raises(HeirNotFoundError):
         await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
 
 

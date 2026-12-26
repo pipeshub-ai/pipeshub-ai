@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from app.core.envelope import DuplicateEnvelope, EnvelopeRejected, Inbox, decode_message, open_configured, record_processed
 from app.core.org_context import spawn_detached
 from app.exceptions.non_retryable import NonRetryableError
-from app.services.messaging import message_log
+from app.services.messaging import dead_letters, message_log
 from app.services.messaging.config import MessageHandler, StreamMessage, messaging_env
 from app.services.messaging.error_classifier import MessageErrorClassifier, MessageErrorType
 from app.services.messaging.interface.consumer import IMessagingConsumer
@@ -343,9 +343,8 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         try:
             if await self.__attempts_exhausted(message_id):
                 # Given up on earlier, but that commit failed.
-                message_log.end("dead_letter", reason="attempts_exhausted")
-                await self.__commit_settled(topic_partition, message, message_id)
-                return True
+                message_log.note(reason="attempts_exhausted")
+                return await self.__drop(topic_partition, message, message_id, attempts=messaging_env.max_delivery_attempts)
 
             success, exc = await self.__process_message(message)
 
@@ -360,21 +359,15 @@ class KafkaMessagingConsumer(IMessagingConsumer):
 
             if error_type == MessageErrorType.TERMINAL or not self.retry_manager:
                 # Terminal, or no retry manager (always commit to avoid an infinite loop): dropped.
-                message_log.end("dead_letter")
-                await self.__commit_settled(topic_partition, message, message_id)
-                return True
+                return await self.__drop(topic_partition, message, message_id, attempts=None)
             count, should_dead_letter = await self.__count_failed_attempt(message_id)
             if should_dead_letter:
-                message_log.end("dead_letter", attempt=count)
-                await self.__commit_settled(topic_partition, message, message_id)
-                return True
+                return await self.__drop(topic_partition, message, message_id, attempts=count, attempt=count)
         except Exception as e:
             message_log.note(reason="exception", exc=e)
             count, give_up = await self.__count_failed_attempt(message_id)
             if give_up:
-                message_log.end("dead_letter", attempt=count)
-                await self.__commit_settled(topic_partition, message, message_id)
-                return True
+                return await self.__drop(topic_partition, message, message_id, attempts=count, attempt=count)
 
         # Kafka never re-sends a fetched record on its own, so
         # without this seek the rest of the batch is skipped and
@@ -382,6 +375,22 @@ class KafkaMessagingConsumer(IMessagingConsumer):
         self.__retry_later(topic_partition, message.offset)
         message_log.end("retry", attempt=count)
         return False
+
+    async def __drop(self, topic_partition: "TopicPartition", message: Any, message_id: str, *, attempts: int | None, **facts: object) -> bool:  # noqa: ANN401 - aiokafka ConsumerRecord
+        """Give a message up: ``attempts`` were used up, or None when no retry could help (``facts``: for its log line). It is kept first; if that
+        fails it is not committed, and is read again (False, as for any retry)."""
+        try:
+            await dead_letters.keep_value(
+                message.topic, self.kafka_config.group_id, message_id, message.value,
+                reason=message_log.why("terminal" if attempts is None else "attempts_exhausted"), attempts=attempts or 1,
+            )
+        except Exception as e:
+            self.__retry_later(topic_partition, message.offset)
+            message_log.end("retry", reason="keep_failed", exc=e)
+            return False
+        message_log.end("dead_letter", **facts)
+        await self.__commit_settled(topic_partition, message, message_id)
+        return True
 
     async def __commit_settled(self, topic_partition: "TopicPartition", message: Any, message_id: str) -> None:  # noqa: ANN401 - aiokafka ConsumerRecord
         """Commit a message that is done, terminal or given up on.

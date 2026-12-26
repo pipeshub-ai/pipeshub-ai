@@ -21,15 +21,21 @@ import {
   notLastAnswer,
   assertPinCurrent,
   rootRunDocument,
+  sourcesGivenAsRead,
   rootRunRequirements,
   withAnswersOnlyHistory,
   withPinnedHistory,
+  pinnedTurnConflicts,
+  withoutWithheldHistory,
   sessionJournalFeatures,
   durableSessionOrigin,
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -98,15 +104,13 @@ import {
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { HistorySource } from '../../../../modules/agent-harness/ports/history-source';
-import { JournalEventInput } from '../../../../modules/agent-harness/domain/journal';
 import {
   AccountedConversation,
   EMPTY_LEDGER,
   ImportPlan,
   planSessionImport,
   SessionImportSummary,
-  sessionImportedEvent,
-  historyLabelledEvent,
+  historyEvents,
 } from '../../../../modules/agent-harness/domain/session-import';
 import { SessionImportContent } from '../../../../modules/agent-harness/application/session-import-content';
 import { RunHistoryContent } from '../../../../modules/agent-harness/application/run-history-content';
@@ -165,7 +169,10 @@ import {
   toRun,
   type RunDoc,
 } from '../execution/pg-rows';
-import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const RECEIPT_KEY = 'admission_receipts_pkey';
 const RUN_KEY = 'runs_pkey';
@@ -363,6 +370,7 @@ export class PgRunAdmissionStore
       throw notLastAnswer();
     }
     let previousConversations: Array<Record<string, unknown>> = [];
+    let sourcesGiven = command.sourcesGiven;
     let imported: ImportPlan | null = null;
     let binding: SessionBinding | null = null;
     // The session's counter and ledger as this unit leaves them: the turn's write needs no read of it.
@@ -417,7 +425,7 @@ export class PgRunAdmissionStore
         if (
           command.nextRunId !== undefined ||
           command.regenerate !== undefined ||
-          command.pinnedHistory !== undefined ||
+          pinnedTurnConflicts(activeRun, command) ||
           command.input.sandboxCommand !== undefined
         ) {
           throw new HarnessConflictError(
@@ -427,7 +435,7 @@ export class PgRunAdmissionStore
         }
         const result = waitsAsNextRun(activeRun, command)
           ? await this.enqueueNextRun(
-              { ...command, absoluteDeadlineAt },
+              { ...withoutWithheldHistory(command), absoluteDeadlineAt },
               active,
               now,
               k,
@@ -454,6 +462,7 @@ export class PgRunAdmissionStore
         ? null
         : await readSessionCounter(k, command.orgId, sessionId);
     let input = command.input;
+    let named: Pick<AdmitRunCommand, 'historySources'> = command;
     let turn: UserTurn = {
       query: command.input.query,
       ...appliedScopeOf(command.input),
@@ -475,6 +484,7 @@ export class PgRunAdmissionStore
         asked,
         (binding as SessionBinding).ownerId,
       ));
+      named = withAskedAgainSources(command, broughtWithQuestion(turn));
     }
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives
@@ -482,6 +492,7 @@ export class PgRunAdmissionStore
       const { ownerId } = binding as SessionBinding;
       const ref = { orgId: command.orgId, sessionId, ownerId };
       const history = await this.history.read(ref, tx, accounted);
+      sourcesGiven = sourcesGivenAsRead(command, history.messages);
       previousConversations = withoutSandboxCommands(
         history.messages.flatMap((m) => m.turns),
       );
@@ -575,6 +586,7 @@ export class PgRunAdmissionStore
         now,
       }),
       activeSessionKey: activeSessionKey(command.orgId, sessionId),
+      ...(sourcesGiven !== undefined ? { sourcesGiven } : {}),
       ...(audience !== null ? { sessionRole: audience.sessionRole } : {}),
       // Given what earlier turns' tools returned (a chat nobody else reads, or turns its host pinned so): its answer is marked so.
       // A turn whose host pinned it stores the host's fields on its answer too.
@@ -657,13 +669,13 @@ export class PgRunAdmissionStore
     });
     let importSummary: SessionImportSummary | undefined;
     if (run.harnessMajor === 2) {
-      let importEvent: JournalEventInput[] | undefined;
+      let importEvent = historyEvents(named);
       if (imported !== null) {
         const stored = await this.importContent.store(run, imported, tx);
-        importEvent = [
-          sessionImportedEvent(imported, stored.ref),
-          historyLabelledEvent(stored.ref, imported.label),
-        ];
+        importEvent = historyEvents(named, {
+          plan: imported,
+          ref: stored.ref,
+        });
         importSummary = {
           upToMessageSeq: imported.upToMessageSeq,
           messages: imported.turns.length,

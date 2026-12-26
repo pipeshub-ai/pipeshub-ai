@@ -13,6 +13,7 @@ import pytest
 
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.harness.knowledge.service import KnowledgePublications
+from harness_core.knowledge.publications import ReadGrant
 from tests.support.knowledge_publications import NOW, ORG, Reads
 from tests.support.knowledge_publications import publications_over as _publications
 from tests.support.knowledge_publications import publish as _publish
@@ -192,3 +193,33 @@ async def test_rb_a_failed_user_read_raises_rather_than_reading_as_no_access() -
     gate = RecordReadGate(UserReadFails(access={(READER, "r1")}), ORG, READER, publications=OffPublications())  # type: ignore[arg-type]
     with pytest.raises(ConnectionError):
         await gate.decide_many(["r1"])
+
+
+def _failing_principal(service: KnowledgePublications) -> None:
+    async def principal(user_id: str | None, org_id: str) -> None:
+        raise ConnectionError("graph unavailable")
+
+    service.principal = principal  # type: ignore[method-assign]
+
+
+async def test_rb_unread_publications_decide_the_readers_own_records_and_leave_the_others_open() -> None:
+    graph = CountingGraph(access={(READER, "mine")})
+    service = _publications(graph, {KB: {"shared"}})
+    await _publish(service, KB, {READER}, "full", pid="p1")
+    _failing_principal(service)
+    gate = RecordReadGate(graph, ORG, READER, publications=service)  # type: ignore[arg-type]
+    assert await gate.decide_grants(["mine", "shared"]) == {"mine": ReadGrant("own")}
+    # The read failed, which is not "you may not see it": alone, and wherever every id needs an answer.
+    for ids in (["shared"], ["mine", "shared"]):
+        with pytest.raises(ConnectionError):
+            await gate.decide_many(ids)
+
+
+async def test_rb_unread_publications_never_open_the_creators_records_to_the_caller() -> None:
+    graph = CountingGraph(access={(CREATOR, "both"), (CREATOR, "creators"), (CALLER, "both")})
+    service = _publications(graph, {})
+    _failing_principal(service)
+    gate = RecordReadGate(graph, ORG, CREATOR, caller_user_id=CALLER, publications=service)  # type: ignore[arg-type]
+    assert await gate.decide_grants(["both", "creators"]) == {"both": ReadGrant("own")}
+    with pytest.raises(ConnectionError):
+        await gate.decide_many(["both", "creators"])

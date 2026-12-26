@@ -6,12 +6,14 @@
  * every other one (SS2's rule), so the fork never shows more than its owner
  * could already read. Pure, with opaque ids.
  */
+import { sourcesGivenToOthers, type SourcesGiven } from './sources-given';
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
 import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
+import { allItRead, filesBehindEarlier } from './sources-read';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD } from './memory-parts';
 
@@ -48,8 +50,24 @@ export interface ForkedMessageFields {
   modelInfo?: Record<string, unknown>;
   appliedFilters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  /** What its run read, and whether that is all of it. */
+  label?: unknown;
+  sourcesRead?: unknown;
+  /** What the earlier answers the message's run was given used: the copy is judged by them as the message is. */
+  sourcesGiven?: SourcesGiven;
   /** When the original was said (ms): a copy keeps it, so the parts layer sees the same words, not new ones. */
   createdAt?: number;
+}
+
+/** A finished reply, or a message added after it, as a copy of the answer keeps it. */
+export interface EarlierPart {
+  type: 'text' | 'user_input';
+  content: string;
+  messageSeq?: number;
+  /** `user_input`: who added the message, when the copy's owner did not. */
+  askedBy?: string;
+  /** `user_input`: its files, only on a message the copy's owner added. */
+  attachments?: unknown[];
 }
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
@@ -63,6 +81,11 @@ export interface ForkSourceMessage {
   /** Citations whose stored document still exists. */
   citations: ForkCitationLink[];
   fields: ForkedMessageFields;
+  /**
+   * The replies its run finished before `content`, each followed by the message added next, in order. `othersContent`:
+   * the message as anyone but its sender may copy it.
+   */
+  earlier?: Array<EarlierPart & { othersContent?: string }>;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
@@ -74,6 +97,8 @@ export interface ForkedMessage {
   content: string;
   citations: ForkCitationLink[];
   fields: ForkedMessageFields;
+  /** What the answer's run replied before `content`, where the forker may read it. */
+  earlier?: EarlierPart[];
   /** A stub standing for someone else's turn. */
   foreignTurn: boolean;
   /**
@@ -82,7 +107,20 @@ export interface ForkedMessage {
    * credential, whoever owns the session. Never stored.
    */
   passed?: boolean;
+  /**
+   * The forker's own answer that the chat's page hides from them: its citations are all kept, so that the copy hides
+   * it for what it cites as the page does. Never stored.
+   */
+  hidden?: boolean;
 }
+
+/** What another person's run read, as a copy of its answer keeps it: read as a service agent for them, not for the copier. */
+const readByOther = (sourcesRead: unknown): unknown => {
+  if (typeof sourcesRead !== 'object' || sourcesRead === null)
+    return sourcesRead;
+  const { asAgent: _asAgent, ...read } = sourcesRead as Record<string, unknown>;
+  return read;
+};
 
 /**
  * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
@@ -109,23 +147,122 @@ const stubPair = (
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
- * copy; a turn of another participant that passes the label check is copied without them.
+ * copy; a turn of another participant that passes the label check is copied without them, and its copy is judged by
+ * all that the earlier turns it was given had read.
  */
-function withPeopleOfSenderOnly(
+function copiedFields(
   message: ForkSourceMessage,
   forkerId: string,
   ownerId: string,
 ): ForkedMessageFields {
-  const { appliedFilters } = message.fields;
-  if (appliedFilters === undefined) return message.fields;
+  const senderId = message.senderId ?? ownerId;
+  const { appliedFilters, sourcesGiven, sourcesRead } = message.fields;
   return {
     ...message.fields,
-    appliedFilters: appliedFiltersFor(
-      appliedFilters,
-      message.senderId ?? ownerId,
-      forkerId,
-    ),
+    ...(appliedFilters !== undefined && {
+      appliedFilters: appliedFiltersFor(appliedFilters, senderId, forkerId),
+    }),
+    ...(sourcesGiven !== undefined &&
+      senderId !== forkerId && {
+        sourcesGiven: sourcesGivenToOthers(sourcesGiven),
+      }),
+    ...(sourcesRead !== undefined &&
+      senderId !== forkerId && { sourcesRead: readByOther(sourcesRead) }),
   };
+}
+
+/**
+ * An answer's earlier replies as the copy keeps them: the forker's own messages whole, another person's as they are
+ * given, without their files and with who asked.
+ */
+function earlierFor(
+  message: ForkSourceMessage,
+  forkerId: string,
+  ownerId: string,
+): EarlierPart[] | undefined {
+  const sender = message.senderId ?? ownerId;
+  return message.earlier?.map(({ othersContent, attachments, ...part }) => ({
+    ...part,
+    ...(attachments !== undefined &&
+      (part.askedBy ?? sender) === forkerId && { attachments }),
+    ...(part.type === 'user_input' &&
+      sender !== forkerId && {
+        content: othersContent ?? '',
+        askedBy: part.askedBy ?? sender,
+      }),
+  }));
+}
+
+/** Before an answer's index: what is checked is its earlier replies, not the answer (`foreignAnswers`). */
+const EARLIER = 'earlier:';
+
+const earlierOfAnswer = (index: string): string => `${EARLIER}${index}`;
+
+/** The answer a checked id is about, itself or its earlier replies: the chat's page decides both as one. */
+export const answerOfChecked = (id: string): string =>
+  id.startsWith(EARLIER) ? id.slice(EARLIER.length) : id;
+
+/** Every record an answer's earlier replies may repeat; undefined when that is not known in full. */
+function behindEarlier(message: ForkSourceMessage): string[] | undefined {
+  const read = allItRead(message.fields.sourcesRead);
+  const files = filesBehindEarlier(
+    (message.earlier ?? []).filter((part) => part.type === 'user_input'),
+  );
+  return read === undefined || files === undefined
+    ? undefined
+    : [...new Set([...read, ...files])];
+}
+
+/**
+ * `fields` of another person's answer as a copy with its earlier replies (`withEarlier`) keeps them: the copy leaves the
+ * files of their messages out, so its list names them, for whoever it is shown to next.
+ */
+function withFilesBehind(
+  fields: ForkedMessageFields,
+  message: ForkSourceMessage,
+  withEarlier: boolean,
+): ForkedMessageFields {
+  const recordIds = withEarlier ? behindEarlier(message) : undefined;
+  return recordIds === undefined || message.earlier === undefined
+    ? fields
+    : {
+        ...fields,
+        sourcesRead: { ...(fields.sourcesRead as object), recordIds },
+      };
+}
+
+/**
+ * Other participants' answers whose run replied before its last reply, each with what that run read, and the files of
+ * the messages it replied to, as a label to check. An answer whose list does not name all of it has none, and is copied
+ * with its last reply.
+ */
+export function foreignEarlier(
+  messages: readonly ForkSourceMessage[],
+  forkerId: string,
+  ownerId: string,
+): LabelledTurn[] {
+  return messages.flatMap((message, index) => {
+    const ids =
+      message.messageType === 'bot_response' &&
+      (message.senderId ?? ownerId) !== forkerId &&
+      message.earlier !== undefined
+        ? behindEarlier(message)
+        : undefined;
+    return ids === undefined
+      ? []
+      : [
+          {
+            id: earlierOfAnswer(String(index)),
+            label: {
+              complete: true,
+              sources: ids.map((recordId) => ({
+                kind: 'indexed' as const,
+                recordId,
+              })),
+            },
+          },
+        ];
+  });
 }
 
 /**
@@ -196,7 +333,7 @@ export function forkTranscript(
     turns,
     ({ message, index, answer }) =>
       own(message) ? !left.has(String(index)) : passing.has(String(answer)),
-    ({ message }) => ({
+    ({ message, index, answer }) => ({
       messageType: message.messageType as ForkMessageType,
       // Another person's question goes without the excerpt it quotes: only its author reads that.
       content:
@@ -205,11 +342,25 @@ export function forkTranscript(
           : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: withPartAuthor(
-        withPeopleOfSenderOnly(message, forkerId, ownerId),
+        withFilesBehind(
+          copiedFields(message, forkerId, ownerId),
+          message,
+          passing.has(earlierOfAnswer(String(answer))),
+        ),
         saidByOf(message, ownerId),
       ),
+      ...(message.messageType === 'bot_response' &&
+        message.earlier !== undefined &&
+        (own(message) || passing.has(earlierOfAnswer(String(answer)))) && {
+          earlier: earlierFor(message, forkerId, ownerId),
+        }),
       foreignTurn: false,
       ...(own(message) ? {} : { passed: true }),
+      ...(own(message) &&
+      message.messageType === 'bot_response' &&
+      shown?.has(String(index)) === false
+        ? { hidden: true }
+        : {}),
     }),
     stubPair,
   );
@@ -279,6 +430,19 @@ export function foreignAnswers(
       : [],
   );
 }
+
+/** The transcript a copied answer keeps: only one that replied before `content`, which is its last reply. */
+export const copiedParts = (
+  message: Pick<ForkedMessage, 'content' | 'earlier'>,
+): { parts?: object[] } =>
+  message.earlier === undefined
+    ? {}
+    : {
+        parts: [
+          ...message.earlier,
+          { type: 'text', content: message.content, isFinal: true },
+        ],
+      };
 
 /** Names one fork: who copies which session, under which request key. */
 export interface ForkKey {
