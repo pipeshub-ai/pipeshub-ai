@@ -128,31 +128,31 @@ Passwords and the Qdrant API key in those files must match the containers in the
 
 ### Default stores
 
-Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above.
+Start Redis, Qdrant, Neo4j, and MongoDB. Passwords and keys must match the `.env` files above. `127.0.0.1:` keeps each one to this computer: Docker publishes past the host's firewall otherwise.
 
 **Redis** (config KV and Redis Streams as the event bus):
 
 ```bash
-docker run -d --name redis --restart always -p 6379:6379 redis:7.4.12-bookworm
+docker run -d --name redis --restart always -p 127.0.0.1:6379:6379 redis:7.4.12-bookworm
 ```
 
 **Qdrant** (vectors). The API key must match `QDRANT_API_KEY` in `.env`:
 
 ```bash
-docker run -p 6333:6333 -p 6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
+docker run -p 127.0.0.1:6333:6333 -p 127.0.0.1:6334:6334 -e QDRANT__SERVICE__API_KEY=your_qdrant_secret_api_key qdrant/qdrant:v1.20.2
 ```
 
 **Neo4j** (graph). The password must match `NEO4J_PASSWORD` in `.env`. Neo4j Desktop is fine instead of the container; Bolt stays on `localhost:7687`.
 
 ```bash
-docker run -d --name neo4j --restart always -p 7474:7474 -p 7687:7687 \
+docker run -d --name neo4j --restart always -p 127.0.0.1:7474:7474 -p 127.0.0.1:7687:7687 \
   -e NEO4J_AUTH=neo4j/your_neo4j_password neo4j:5.26.0
 ```
 
 **MongoDB** (sessions and metadata). Username and password must match `MONGO_URI` in `.env`:
 
 ```bash
-docker run -d --name mongodb --restart always -p 27017:27017 \
+docker run -d --name mongodb --restart always -p 127.0.0.1:27017:27017 \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
   -e MONGO_INITDB_ROOT_PASSWORD=password \
   mongo:8.0.17

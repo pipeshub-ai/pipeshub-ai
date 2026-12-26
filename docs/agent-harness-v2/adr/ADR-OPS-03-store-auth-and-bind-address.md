@@ -142,7 +142,8 @@ Cloudflare Tunnel paths.
   NetworkPolicy R41-SUPPLY owns. Follow-up R41OPS-FU-3.
 - **Developer and integration Compose files** (`integration.*`, `hot-reload/*`, `beta/*`) keep their plaintext stores
   and published ports. They are test fixtures CI drives, and changing their stores means changing CI workflows,
-  which is outside this package. Follow-up R41OPS-FU-2.
+  which is outside this package. Follow-up R41OPS-FU-2. The hot-reload files
+  publish their ports to the developer's own computer only (`DEV_BIND_ADDRESS`).
 - **Helm etcd certificate renewal** happened only when a certificate was missing (five-year leaves). Closed by
   R43-SUPPLY (R41OPS-FU-4): Helm cannot read a certificate, so each Secret records its end date
   (`pipeshub.ai/tls-not-after`) at issue; `templates/_etcd_tls.tpl` keeps the set only when all three are there with
