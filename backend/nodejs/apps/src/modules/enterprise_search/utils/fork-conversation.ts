@@ -1320,16 +1320,23 @@ const withoutShortLabel = (
 
 /**
  * The rows of a page as Compare copies them. They keep the run they name, whose journal answers for them there as well;
- * the failed tries, and the steps of another person's answer, stay behind.
+ * the failed tries, and the steps of another person's answer, stay behind. `thread`: the rows as stored, where `rows` are
+ * made of them. What stands for an answer the caller is not shown names no step and no run, so its stored row is asked.
  */
 const copiesFor = (
   from: ChatSessionDto,
   rows: readonly MessageRow[],
   copy: (row: MessageRow, told: ToldAction | undefined) => NewMessage,
+  thread?: readonly MessageRow[],
 ): Promise<NewMessage[]> =>
   Promise.all(
-    rows.map(async (row) => {
-      const stored = { ...row.dto, runId: null };
+    rows.map(async (row, i) => {
+      const standsIn =
+        (row.dto as { foreignTurn?: unknown }).foreignTurn === true;
+      const stored = (standsIn ? thread?.[i]?.dto : undefined) ?? {
+        ...row.dto,
+        runId: null,
+      };
       return copy(
         row,
         await toldOfRow(
@@ -1519,6 +1526,7 @@ export async function createCompareBranch(
       source,
       shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
+      thread,
     );
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
       const batch = copied.slice(at, at + FORK_COPY_BATCH_SIZE);
