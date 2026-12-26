@@ -194,7 +194,7 @@ class CodeSandboxOff(unittest.TestCase):
                 env = app_env(docs)
                 self.assertEqual(env["SANDBOX_MODE"], "")
                 self.assertNotIn("DOCKER_HOST", env)
-                self.assertNotIn("SANDBOX_BROKER_BACKEND", env)
+                self.assertEqual(env["SANDBOX_BROKER_BACKEND"], "")
                 self.assertFalse({"dind", "docker-proxy"} & container_names(docs))
                 self.assertFalse([d for d in docs if d["metadata"]["name"].endswith("sandbox-broker")])
                 self.assertFalse([c for d in docs if (s := pod_spec(d)) for c in s["containers"]
@@ -227,6 +227,24 @@ class CodeSandboxOff(unittest.TestCase):
         env = app_env(render(*RWX, "--set", "config.sandboxMode=docker", "--set", "sandbox.dind.enabled=true"))
         self.assertNotIn("SANDBOX_PIP_INDEX_URL", env)
         self.assertNotIn("SANDBOX_NPM_REGISTRY", env)
+
+    def test_sbx4_only_broker_mode_has_a_broker_and_the_others_say_there_is_none(self) -> None:
+        dind = ["--set", "sandbox.dind.enabled=true"]
+        for mode, extra in (("docker", dind), ("e2b", []), ("off", [])):
+            with self.subTest(mode=mode):
+                env = app_env(render(*RWX, "--set", f"config.sandboxMode={mode}", *extra))
+                self.assertEqual(env["SANDBOX_BROKER_BACKEND"], "")
+        env = app_env(render(*RWX, "--set", "config.sandboxMode=broker", *dind))
+        self.assertTrue(env["SANDBOX_BROKER_BACKEND"].startswith("http://"))
+
+    def test_sbx4_an_address_of_your_own_is_not_masked(self) -> None:
+        off = [*RWX, "--set", "config.sandboxMode=off"]
+        docs = render(*off, "--set", "extraEnv[0].name=SANDBOX_BROKER_BACKEND", "--set", "extraEnv[0].value=http://mine:8095")
+        self.assertEqual(app_env(docs)["SANDBOX_BROKER_BACKEND"], "http://mine:8095")
+        (app,) = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "ci-pipeshub-ai"]
+        (c,) = [c for c in app["spec"]["template"]["spec"]["containers"] if c["name"] == "pipeshub-ai"]
+        self.assertEqual([e["name"] for e in c["env"]].count("SANDBOX_BROKER_BACKEND"), 1)
+        self.assertNotIn("SANDBOX_BROKER_BACKEND", app_env(render(*off, "--set", "extraEnvFrom[0].secretRef.name=mine")))
 
     def test_sbx3_a_mode_with_no_daemon_names_off(self) -> None:
         for mode in ("docker", "broker"):
