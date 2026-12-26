@@ -6233,6 +6233,7 @@ export function hiddenView(row: ReaderRow & Plain): Record<string, unknown> {
     'updatedAt',
     'inReplyTo',
     'requestedBy',
+    'senderId',
   ] as const) {
     if (row[field] !== undefined) out[field] = row[field];
   }

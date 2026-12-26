@@ -2253,6 +2253,13 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('who asked, also when the row names them only as its sender', () => {
+      const a = answer('R says.', { requestedBy: undefined, senderId: CAROL }, { direct: { records: [R] } })
+      const view = hiddenView(a)
+      expect(view).to.not.have.property('requestedBy')
+      expect(view).to.include({ senderId: CAROL, content: '' })
+    })
+
     it('keeps how sure the model was only on an answer shared with the reader, never on one hidden from them', () => {
       const sure = answer('R says revenue grew 12%.', { confidence: 'Very High' }, { direct: { records: [R] } })
       expect(hiddenView(sure)).to.not.have.property('confidence')
