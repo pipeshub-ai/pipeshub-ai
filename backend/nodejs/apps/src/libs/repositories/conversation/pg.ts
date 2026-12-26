@@ -3437,7 +3437,9 @@ export class PgConversationRepository
             requested_by = CASE WHEN $9::text IS NULL THEN m.requested_by END,
             sender_id = CASE WHEN $9::text IS NULL THEN m.sender_id END,
             applied_filters = CASE WHEN $9::text IS NULL THEN m.applied_filters ELSE $10::jsonb END,
-            metadata = CASE WHEN $9::text IS NULL THEN m.metadata ELSE m.metadata - $12::text END,
+            metadata = CASE WHEN $9::text IS NULL AND (NOT $13::boolean OR m.content IS NOT DISTINCT FROM $4) THEN m.metadata
+              WHEN $14::text IS NULL THEN m.metadata - $12::text
+              ELSE COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($12::text, $14::text) END,
             reference_data = CASE WHEN $9::text IS NULL THEN m.reference_data ELSE $11::jsonb END
           WHERE m.org_id = $1 AND m.id = $2::text AND m.session_id = $3::text AND m.message_type = 'user_query'
             AND @{LIVE} RETURNING @{M}, m.content_rev AS content_rev_after`),
@@ -3466,6 +3468,8 @@ export class PgConversationRepository
           asks?.appliedFilters ? JSON.stringify(asks.appliedFilters) : null,
           asks ? JSON.stringify(asks.referenceData) : null,
           PART_AUTHOR_FIELD,
+          writer?.saidBy !== undefined,
+          writer?.saidBy ?? null,
         ],
       );
       if (!rows[0]) return null;
@@ -4290,6 +4294,7 @@ export class PgConversationRepository
           author_user_id: string | null;
           requested_by: string | null;
           foreign_turn: boolean | null;
+          copied: boolean | null;
           msg_metadata: Record<string, unknown> | null;
           removed: boolean;
         }
@@ -4297,7 +4302,7 @@ export class PgConversationRepository
         // The audience through the two share seams (conversation_0017), which an edition that keeps share rows of its own
         // replaces: its people and its teams are then read here as well.
         `/* pipeshub:conversation.current_part_versions */ SELECT m.id, m.session_id, m.content_rev, m.content, m.parts, m.message_type, m.created_at, m.sender_id,
-            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, m.metadata AS msg_metadata,
+            m.author_user_id, m.requested_by, (m.harness->>'foreignTurn')::boolean AS foreign_turn, (m.harness->>'copied')::boolean AS copied, m.metadata AS msg_metadata,
             m.removed_at IS NOT NULL AS removed,
             s.is_deleted, s.is_temporary, s.memory_on, s.user_id, s.agent_key, s.project_id, s.project_visibility,
             s.is_shared, s.is_archived, s.session_type,
@@ -4323,6 +4328,7 @@ export class PgConversationRepository
         ...(r.author_user_id != null ? { authorUserId: r.author_user_id } : {}),
         ...(r.requested_by != null ? { requestedBy: r.requested_by } : {}),
         ...(r.foreign_turn === true ? { foreignTurn: true } : {}),
+        ...(r.copied === true ? { copied: true } : {}),
         ...(r.msg_metadata != null ? { metadata: r.msg_metadata } : {}),
         ...(r.parts !== null && r.parts !== undefined
           ? { parts: r.parts }
@@ -5370,12 +5376,13 @@ export class PgConversationRepository
       );
       if (rows.length === 0) return [];
       // Who wrote the turns that name no author, kept for the memory parts registry only: once the owner changes, nothing
-      // else says it (their text, revision and readers do not change).
+      // else says it (their text, revision and readers do not change). Not an older copy that names nobody: whose words it
+      // holds is not known, so not the leaving owner's either.
       await k.query(
         `/* pipeshub:conversation.transfer_owners_part_authors */ UPDATE conversation.chat_messages m
             SET metadata = COALESCE(m.metadata, '{}'::jsonb) || jsonb_build_object($4::text, $3::text)
           WHERE m.org_id = $1 AND m.session_id = ANY($2::text[]) AND m.sender_id IS NULL
-            AND m.metadata->>$4::text IS NULL
+            AND m.metadata->>$4::text IS NULL AND (m.harness->>'copied') IS DISTINCT FROM 'true'
             AND ((m.message_type = 'user_query' AND m.author_user_id IS NULL)
                  OR (m.message_type = 'bot_response' AND m.requested_by IS NULL))`,
         [k.orgId, rows.map((r) => r.id), from, PART_AUTHOR_FIELD],

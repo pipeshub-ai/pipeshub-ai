@@ -56,6 +56,8 @@ function editFlow(options: {
   question?: string
   /** Files stored with the question. */
   storedFiles?: Array<typeof FILE_A>
+  /** What the stored question says of who said it. */
+  questionFields?: Record<string, unknown>
   /** Who put them there, where that is noted. */
   storedPutBy?: Array<{ recordId: string; userId: string }>
   /** Files the request sends; omitted sends none. */
@@ -106,7 +108,7 @@ function editFlow(options: {
       }
       const turn = options.turn ?? 'plain'
       if (turn !== 'card-without-question') {
-        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy } as never)
+        store.addMessage(session, { messageType: 'user_query', content: options.question ?? FIRST_QUESTION, attachments: options.storedFiles ?? [], filesPutBy: options.storedPutBy, ...options.questionFields } as never)
       }
       if (turn !== 'plain') {
         // The card sits on the reply itself, or in a `tool_call` row of its own.
@@ -167,6 +169,10 @@ function editFlow(options: {
 const lastQuestion = (run: Awaited<ReturnType<typeof startStream>>) =>
   run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.content
 
+/** Whose words the last question holds, for the memory parts registry. */
+const lastQuestionSaidBy = (run: Awaited<ReturnType<typeof startStream>>) =>
+  (run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.metadata as { partAuthorId?: string } | undefined)?.partAuthorId
+
 const filesOf = (row: Record<string, unknown> | undefined): string[] =>
   ((row?.attachments as Array<{ recordId: string }> | undefined) ?? []).map((file) => file.recordId)
 const lastQuestionPutBy = (run: Awaited<ReturnType<typeof startStream>>): unknown =>
@@ -205,6 +211,7 @@ describe('es_controller editing the last question', () => {
     expect(run.ai.streamCalls[0]?.url).to.equal('http://ai.test/api/v1/chat/stream')
     expect(JSON.stringify(run.ai.streamCalls[0])).to.contain('What changed in v2?')
     expect(lastQuestion(run)).to.equal('What changed in v2?')
+    expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
     expect(run.answer()?.content).to.equal('Two things.')
   })
 
@@ -1065,12 +1072,30 @@ describe('es_controller editing the last question', () => {
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+      // By name: a new owner the chat gets in between must not take the words over.
+      expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(lastQuestionPutBy(run), 'as they had been put').to.deep.equal(storedPutBy)
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
       // The error saved after it must not carry the edited title either.
       expect(writtenTitles()).to.deep.equal([])
     })
+
+    for (const [whose, questionFields, expected] of [
+      ["another member's", { metadata: { partAuthorId: '65f000000000000000000abc' } }, '65f000000000000000000abc'],
+      ['nobody known, as in an older copy', { copied: true }, undefined],
+    ] as const) {
+      it(`puts the question back as the words of who said it: ${whose}`, async () => {
+        sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
+        const run = await start({ edit: 'What changed in v2?', questionFields })
+
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+
+        expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+        expect(lastQuestionSaidBy(run)).to.equal(expected)
+      })
+    }
 
     describe('in a chat that was handed over', () => {
       const BOB = 'b0b0b0b0b0b0b0b0b0b0b0b0'

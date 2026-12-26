@@ -92,7 +92,7 @@ async def check_shared_vrid_shows_the_readable_copys_people(store: Store) -> Non
     assert answers[0] == answers[1]
 
 
-# ---- folder trails (review S3 R1-1, R1-2): the trail is the one the record has in the world where no node the
+# ---- folder trails: the trail is the one the record has in the world where no node the
 # reader cannot read ever existed (its children hang from its parents). A hidden folder neither shortens it nor changes it.
 
 VAULT = "vault"
@@ -305,7 +305,7 @@ async def check_two_viewers_see_their_own_trails(store: Store, seeds: range) -> 
     assert differ > 0, "no seed hid a node from Mei that Arjun reads"
 
 
-# ---- named: a trail cut off from its app by hidden nodes still starts at the hit's own app (re-review R2-1)
+# ---- named: a trail cut off from its app by hidden nodes still starts at the hit's own app
 
 def _cut_off_world(case: str) -> World:
     """``B``: the shared folder Q and the file S are Drive-style (no group of their own) under P, a folder of the
