@@ -36,6 +36,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    write_org,
 )
 from tests.support.skill_stores import skill_store
 
@@ -129,6 +130,7 @@ async def provider(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
 
 
 async def _setup(p, org: str) -> None:
+    await write_org(p, org)
     a = skill_store(p, org, "user-a")
     await a.create_skill("it-custom", md("it-custom", "custom v1"))
     await a.update_skill("it-custom", md("it-custom", "custom v2"))

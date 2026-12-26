@@ -40,7 +40,7 @@ def test_registry_lists_decision_providers() -> None:
     ids = {p["providerId"] for p in ai_model_registry.list_providers() if "decision" in p["capabilities"]}
     assert ids == {"openAI", "azureOpenAI", "typesafe", "openRouter", "litellmProxy", "openAICompatible"}
     assert _field_names("typesafe") == ["apiKey", "endpoint", "model", "modelFriendlyName"]
-    assert _field_names("azureOpenAI") == ["endpoint", "apiKey", "model", "deploymentName", "modelFriendlyName"]
+    assert _field_names("azureOpenAI") == ["endpoint", "authMethod", "apiKey", "model", "deploymentName", "modelFriendlyName"]
     assert "apiKey" in _field_names("openAI")
     assert _field_names("openRouter") == ["apiKey", "model", "modelFriendlyName"]
     assert _field_names("litellmProxy") == ["endpoint", "apiKey", "model", "modelFriendlyName"]

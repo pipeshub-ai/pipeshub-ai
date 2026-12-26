@@ -289,6 +289,23 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   describeMemoryPartsContract(partsFixture);
   describePartRegistryContract(partsFixture);
 
+  it('an edit says who wrote the new text on a row whose stored metadata is null', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [row] = await repo.listMessages(s._id, { orgId: org });
+    await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!.dto._id) }, { $set: { metadata: null } });
+    const edited = await inOrg(org, () =>
+      repo.updateUserQueryContent(row!.dto._id, org, s._id, 'edited', undefined, undefined, { userId: user, saidBy: user }),
+    );
+    expect(edited).to.include({ content: 'edited' });
+    expect(edited!.metadata?.partAuthorId).to.equal(user);
+  });
+
   it('without transactions, a put that writes back a lost holder\'s content between the repair\'s check and its delete keeps the holder', async () => {
     const registry = new MongoPartRegistry();
     const org = new mongoose.Types.ObjectId().toHexString();

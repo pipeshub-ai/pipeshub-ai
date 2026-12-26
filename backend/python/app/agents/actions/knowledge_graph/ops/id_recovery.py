@@ -6,9 +6,10 @@ lists the records this conversation already returned and names the closest
 one when the match is clear.
 
 Built only from `known_record_names` (see `remember_record_ids`), which holds
-ids that permission-checked tools already showed this model. Nothing here
-reads a store, so the reply cannot differ between an id that does not exist
-and one this person may not read.
+ids that permission-checked tools already showed this model; the caller passes
+those the person can still read. The ids asked for are never part of that
+check, so the reply cannot differ between an id that does not exist and one
+this person may not read.
 """
 from __future__ import annotations
 
