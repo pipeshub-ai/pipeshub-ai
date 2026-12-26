@@ -24,6 +24,13 @@ from app.sources.client.resilience import (
     parse_retry_after,
     report_source_throttled,
 )
+from app.sources.client.vendor_limits import (
+    also_wait_for,
+    refused_for_own_limits,
+    refused_for_too_long,
+    send_within_limits,
+    until_deadline,
+)
 from app.utils.url_redaction import redact_sensitive_query_params
 
 
@@ -32,7 +39,8 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
 
     The policy is shared with every other request on the same connector, so a 429
     on one request pauses the rest rather than letting each discover the throttle
-    independently.
+    independently. A request with limits of its own (``limit_request``) is sent
+    within those, and its 429 pauses only the requests that share them.
     """
 
     def __init__(self, policy: ResiliencePolicy, **kwargs: Any) -> None:
@@ -42,6 +50,8 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
     @override
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         policy = self._policy
+        send = super().handle_async_request
+        also_wait_for(request, policy.paused_until)
         # One limiter token per HTTP attempt, retries included: the upstream
         # budget counts retries as requests, so exempting them would push the
         # real send rate above the configured limit and cause more throttling.
@@ -53,7 +63,7 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
 
         for attempt in range(policy.max_retries + 1):
             try:
-                response = await super().handle_async_request(request)
+                response = await send_within_limits(request, lambda: send(request))
             except RETRYABLE_NETWORK_ERRORS as exc:
                 last_exc = exc
                 sent = classify_httpx_failure(request.method, exc)
@@ -73,12 +83,13 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
                 return response
             sent = classify_status(request.method, response.status_code)
             permitted = settle_failed_send(sent, f"http_{response.status_code}", unsafe=unsafe)
-            if attempt >= policy.max_retries or not permitted:
+            if attempt >= policy.max_retries or not permitted or refused_for_too_long(request, response):
                 retry_after = parse_retry_after(response.headers)
                 if is_throttle(response.status_code, retry_after):
                     # Not retried here (a connector with its own retry sets max_retries 0), but the throttle
                     # still holds back every other caller of the connector and of its shared budget.
-                    policy.pause(policy.base_delay if retry_after is None else retry_after)
+                    if not refused_for_own_limits(request, response):
+                        policy.pause(policy.base_delay if retry_after is None else retry_after)
                     outlasted = getattr(policy, "on_throttle_outlasted", None)
                     if outlasted is not None:
                         outlasted()
@@ -87,8 +98,12 @@ class ResilientHTTPTransport(httpx.AsyncHTTPTransport):
             note_status = getattr(policy, "note_response_status", None)
             if note_status is not None:
                 note_status(response.status_code, response.headers)
+            retry_after = parse_retry_after(response.headers)
             try:
-                delay = policy.note_retry(attempt, parse_retry_after(response.headers))
+                if refused_for_own_limits(request, response):
+                    delay = until_deadline(request, policy.backoff(attempt, retry_after))
+                else:
+                    delay = policy.note_retry(attempt, retry_after)
                 report_source_throttled(response.status_code, delay)
             except BaseException:
                 # A policy may refuse to wait (an hourly quota spent); the response still holds a connection.

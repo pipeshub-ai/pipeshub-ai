@@ -212,6 +212,10 @@ class ResiliencePolicy:
             # Waiters released together would otherwise resume in lockstep.
             await asyncio.sleep(random.uniform(0, self.base_delay * _GATE_WAKE_JITTER))
 
+    def paused_until(self) -> float:
+        """When the active backoff ends, or the last one ended (a time of the event loop)."""
+        return self._resume_at
+
     def _gate_is_closed(self) -> bool:
         try:
             return self._resume_at > asyncio.get_running_loop().time()

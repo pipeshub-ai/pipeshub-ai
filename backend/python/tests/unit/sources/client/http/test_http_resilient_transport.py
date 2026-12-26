@@ -15,7 +15,9 @@ from app.connectors.core.sync.run_context import (
 )
 from app.sources.client.http.http_resilient_transport import ResilientHTTPTransport
 from app.sources.client.resilience import ResiliencePolicy
+from app.sources.client.vendor_limits import Limit, VendorLimits, limit_request
 from tests.support.log_capture import logged_line
+from tests.support.loop_clock import virtual_loop_time
 
 URL = "https://api.notion.com/v1/users/me"
 
@@ -234,6 +236,55 @@ class TestRetryAfter:
         # Gate deadline was ~2s out at the moment the retry backed off, so any
         # other request on this connector would have parked instead of firing.
         assert gate_while_backing_off[0] == pytest.approx(2.0, abs=0.5)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("max_retries", [0, 1])
+    @pytest.mark.parametrize(("status", "everybody_waits"), [(429, False), (503, True)])
+    async def test_a_429_for_a_requests_own_limits_leaves_the_gate_open(
+        self, transport_factory, monkeypatch, status: int, everybody_waits: bool, max_retries: int
+    ) -> None:
+        """One mailbox's or user's limit is used up, not the connector's. An outage is everybody's."""
+        virtual_loop_time(monkeypatch)
+        policy = _policy(max_retries=max_retries)
+        transport = transport_factory(policy, [_response(status, {"Retry-After": "2"}), _response(200)])
+        request = httpx.Request("GET", URL)
+        limit_request(request, VendorLimits("mailbox", [Limit(guess=4)]))
+
+        await transport.handle_async_request(request)
+
+        assert transport.attempts == max_retries + 1
+        assert (policy._resume_at > 0) is everybody_waits
+
+    @pytest.mark.asyncio
+    async def test_a_429_without_a_wait_is_not_waited_for_past_the_deadline(self, transport_factory, monkeypatch) -> None:
+        virtual_loop_time(monkeypatch)
+        policy = _policy(max_retries=20, base_delay=50.0, max_delay=50.0)
+        monkeypatch.setattr(policy, "backoff", lambda *_: 50.0)
+        transport = transport_factory(policy, [_response(429) for _ in range(21)])
+        request, loop = httpx.Request("GET", URL), asyncio.get_running_loop()
+        limit_request(request, VendorLimits("mailbox", [Limit(guess=4)]))
+        started = loop.time()
+
+        response = await transport.handle_async_request(request)
+
+        assert response.status_code == 429
+        assert loop.time() - started <= 61
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("says", "status", "waited"), [("50", 200, 50), ("90", 429, 0)])
+    async def test_a_429_for_longer_than_a_request_may_wait_is_passed_on_at_once(
+        self, transport_factory, monkeypatch, says: str, status: int, waited: int
+    ) -> None:
+        virtual_loop_time(monkeypatch)
+        transport = transport_factory(_policy(max_delay=60.0), [_response(429, {"Retry-After": says}), _response(200)])
+        request, loop = httpx.Request("GET", URL), asyncio.get_running_loop()
+        limit_request(request, VendorLimits("mailbox", [Limit(guess=4)]))
+        started = loop.time()
+
+        response = await transport.handle_async_request(request)
+
+        assert response.status_code == status
+        assert loop.time() - started == pytest.approx(waited, abs=1)
 
     @pytest.mark.asyncio
     async def test_the_retry_after_wait_is_the_runs_backoff_wait(self, transport_factory) -> None:

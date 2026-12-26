@@ -14,7 +14,9 @@ paces it, as before the budget existed, and the budget is skipped for a while ra
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import os
 import random
 import time
@@ -52,6 +54,7 @@ _STATE_TTL_MS = 600_000
 # Tokens of floor a waiting class may bank: enough to be served next, too few to burst past the classes above it.
 _CREDIT_CAP = 2.0
 _OUTAGE_SKIP_S = 30.0
+_LEARNED_TTL_S = 7 * 86_400
 
 # Returns 0 when a token was taken, else the milliseconds until one could be. ``cs``/``cb`` are the sync and
 # background classes' credit, earned at their floor rate (capped at _CREDIT_CAP); ``ws``/``wb`` say until when a
@@ -167,6 +170,15 @@ class IRateBudget(ABC):
     async def pause(self, account: RateAccount, seconds: float) -> None:
         """Hold every caller of the account back for ``seconds``; never shortens a pause already armed."""
 
+    async def recall(self, name: str) -> dict[str, float] | None:
+        """The numbers ``remember`` last kept under ``name`` (``app.sources.client.vendor_limits``), if any; None when
+        they cannot be read now."""
+        return {}
+
+    async def remember(self, name: str, numbers: dict[str, float]) -> bool:
+        """Keep the vendor limits learned for ``name``, for a week after they last changed. Whether that worked."""
+        return True
+
 
 class RedisRateBudget(IRateBudget):
     def __init__(self, provider: IRedisConnectionProvider | None = None) -> None:
@@ -238,6 +250,38 @@ class RedisRateBudget(IRateBudget):
             _ = await self._eval(_PAUSE_SCRIPT, self._key(account), pause_ms, _STATE_TTL_MS)
         except Exception as exc:  # as take()
             self._outage("pause", exc)
+
+    def _learned_key(self, name: str) -> str:
+        namespace = self._redis().key_namespace
+        return f"{namespace}:{KEY_PREFIX}:learned:{name}" if namespace else f"{KEY_PREFIX}:learned:{name}"
+
+    @override
+    async def recall(self, name: str) -> dict[str, float] | None:
+        if not self._available():
+            return None
+        try:
+            kept = await self._redis().get_client().get(self._learned_key(name))
+        except Exception as exc:  # as take()
+            self._outage("recall", exc)
+            return None
+        try:
+            numbers = json.loads(kept or "{}")
+        except ValueError:
+            return {}
+        if not isinstance(numbers, dict):
+            return {}
+        return {key: n for key, n in numbers.items() if isinstance(n, (int, float)) and 1 <= n < math.inf}
+
+    @override
+    async def remember(self, name: str, numbers: dict[str, float]) -> bool:
+        if not self._available():
+            return False
+        try:
+            _ = await self._redis().get_client().set(self._learned_key(name), json.dumps(numbers), ex=_LEARNED_TTL_S)
+        except Exception as exc:  # as take()
+            self._outage("remember", exc)
+            return False
+        return True
 
 
 _priority: ContextVar[RatePriority | None] = ContextVar("rate_priority", default=None)

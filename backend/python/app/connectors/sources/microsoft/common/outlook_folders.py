@@ -2,7 +2,9 @@
 Outlook Personal and Outlook (team) connectors."""
 
 import functools
+import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextvars import ContextVar
 from email.utils import parseaddr, quote
 from logging import Logger
 from typing import Any, NamedTuple
@@ -40,6 +42,7 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
+from app.sources.client.vendor_limits import limit_request, limits_of
 from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import datetime_to_epoch_ms
 
@@ -92,6 +95,50 @@ def pace_graph_calls(client: MSGraphClient, policy: ResiliencePolicy | None) -> 
             await policy.acquire()
 
         http_client.event_hooks["request"].append(take_slot)
+    return client
+
+
+# The mailbox of a mail request: /v1.0/users/{id}/messages/..., /v1.0/me/mailFolders/..., and the
+# users('{id}')/mailfolders('{id}') form Graph may use in its links. The SDK doubles some slashes.
+_MAILBOX_PATH = re.compile(
+    r"^/+[^/]+/+(?:users/+(?P<id>[^/]+)|users\('(?P<quoted>[^']+)'\)|(?P<me>me))/+(?:messages|mailfolders)\b",
+    re.IGNORECASE,
+)
+# Retry-After of this task's last Graph call when it ended in a 429: the data source passes on only the
+# error text. Set again by every call, so an earlier call's wait is never read.
+_graph_retry_after: ContextVar[str | None] = ContextVar("outlook_graph_retry_after", default=None)
+
+
+def _request_mailbox(path: str) -> str | None:
+    """The mailbox a Graph path reads mail from ("me" for the signed-in user's), None for any other call."""
+    match = _MAILBOX_PATH.match(path)
+    return (match["id"] or match["quoted"] or match["me"]).lower() if match else None
+
+
+def cap_mailbox_calls(client: MSGraphClient, app_id: str, connector_id: str) -> MSGraphClient:
+    """Send the mail calls of ``client`` within what Outlook serves for each mailbox (``vendor_limits``).
+
+    ``app_id`` is the Microsoft app's client id: Outlook counts per app and mailbox.
+    """
+    http_client = _graph_http_session(client)
+    # The SDK reads the signed-in user's mail as /users/{oid}, open_graph_stream as /me: one mailbox.
+    # Without an object id in the token both are "me", which only this connector's calls may share.
+    oid = getattr(client.get_client(), "_user_oid", None)
+    own_mailbox = oid.lower() if isinstance(oid, str) and oid != "me" else f"me:{connector_id}"
+
+    async def limit_mail_call(request: httpx.Request) -> None:
+        _graph_retry_after.set(None)
+        mailbox = _request_mailbox(request.url.path)
+        if mailbox is not None:
+            key = (app_id, own_mailbox if mailbox == "me" else mailbox)
+            limit_request(request, limits_of("outlook-mailbox", key, OutlookSyncConfig.MAILBOX_LIMITS))
+
+    async def keep_retry_after(response: httpx.Response) -> None:
+        if response.status_code == HttpStatusCode.TOO_MANY_REQUESTS.value:
+            _graph_retry_after.set(response.headers.get("Retry-After"))
+
+    http_client.event_hooks["request"].append(limit_mail_call)
+    http_client.event_hooks["response"].append(keep_retry_after)
     return client
 
 
@@ -262,12 +309,12 @@ async def read_child_folders(
 def graph_stream_error(error: Exception, connector: str) -> HTTPException:
     """The stream response for a failed Graph call: a rejected sign-in or a 401 asks to reconnect
     (409), and 403/404/429 keep their meaning. The data source passes on only the error text,
-    so the status is read from it."""
+    so the status is read from it, and a 429's Retry-After from the call itself (cap_mailbox_calls)."""
     if describe_sign_in_error(error):
         return map_source_status(HttpStatusCode.UNAUTHORIZED.value, connector=connector)
     status = graph_error_status(error)
     if status is not None:
-        return map_source_status(status, connector=connector)
+        return map_source_status(status, connector=connector, retry_after=_graph_retry_after.get())
     return to_stream_error(error, connector=connector)
 
 

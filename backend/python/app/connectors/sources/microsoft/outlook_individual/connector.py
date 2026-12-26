@@ -112,6 +112,7 @@ from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookSyncPointKeys,
     OutlookThreadDetection,
     graph_error_status,
+    graph_failure_level,
     is_folder_not_found_error,
     mail_content_revision,
     normalize_conversation_index,
@@ -120,6 +121,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -420,6 +422,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             )
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
 
             # Create Outlook data source client
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
@@ -572,6 +575,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             self._retired_graph_client = self.external_client
             self.external_client = prefer_immutable_ids(ExternalMSGraphClient(delegated_client, mode=GraphMode.DELEGATED))
             pace_graph_calls(self.external_client, self.resilience)
+            cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
 
         return self.external_outlook_client
@@ -2091,7 +2095,7 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         except HTTPException:
             raise
         except Exception as e:
-            self.logger.error(f"Error streaming record {record.id}: {e}")
+            self.logger.log(graph_failure_level(graph_error_status(e)), f"Error streaming record {record.id}: {e}")
             raise graph_stream_error(e, self.display_name) from e
         finally:
             if token is not None:
@@ -2112,7 +2116,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
         ))
 
         if not response.success:
-            self.logger.error(f"Failed to get message {message_id}: {response.error}")
+            self.logger.log(
+                graph_failure_level(graph_error_status(response.error)), f"Failed to get message {message_id}: {response.error}"
+            )
             # MSGraphResponse has no HTTP status — do not invent a 404.
             raise RuntimeError(response.error or f"Failed to get message {message_id}")
 
@@ -2136,8 +2142,9 @@ class OutlookIndividualConnector(OutlookFolderInventoryMixin, BaseConnector):
             await response.aclose()
             response = await open_graph_stream(self.external_client, path)
         if not response.is_success:
-            self.logger.error(
-                f"Failed to download attachment {attachment_id} for message {message_id}: HTTP {response.status_code}"
+            self.logger.log(
+                graph_failure_level(response.status_code),
+                f"Failed to download attachment {attachment_id} for message {message_id}: HTTP {response.status_code}",
             )
         await raise_for_graph_stream(response, self.display_name)
         return response

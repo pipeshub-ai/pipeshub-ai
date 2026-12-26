@@ -3,7 +3,7 @@ import html
 import uuid
 from collections.abc import AsyncGenerator, Awaitable
 from datetime import datetime, timedelta, timezone
-from logging import Logger
+from logging import ERROR, Logger
 from urllib.parse import quote
 
 import httpx
@@ -115,6 +115,7 @@ from app.connectors.sources.microsoft.common.outlook_constants import (
     OutlookSyncPointKeys,
     OutlookThreadDetection,
     graph_error_status,
+    graph_failure_level,
     is_folder_not_found_error,
     is_no_mailbox_error,
     mail_content_revision,
@@ -124,6 +125,7 @@ from app.connectors.sources.microsoft.common.outlook_folders import (
     MailThreadRef,
     OutlookFolderInventoryMixin,
     cap_attachment_indexing,
+    cap_mailbox_calls,
     close_graph_client,
     graph_stream_error,
     iter_graph_stream,
@@ -440,6 +442,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
                     mode=GraphMode.APP,
                     resilience=self.resilience,
                 ))
+                cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
             except ValueError as e:
                 # azure-identity rejects a malformed tenant id or an empty secret before any request.
                 raise ConnectorInitError(
@@ -487,6 +490,7 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             mode=GraphMode.APP,
             resilience=self.resilience,
         ))
+        cap_mailbox_calls(self.external_client, self.credentials.client_id, self.connector_id)
         self.external_outlook_client = OutlookCalendarContactsDataSource(self.external_client)
         self.external_users_client = UsersGroupsDataSource(self.external_client)
 
@@ -3428,9 +3432,8 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         except HTTPException:
             raise
         except Exception as e:
-            self.logger.error(
-                f"❌ Error streaming record {record.id}: {e}", exc_info=True
-            )
+            level = graph_failure_level(graph_error_status(e))
+            self.logger.log(level, f"❌ Error streaming record {record.id}: {e}", exc_info=level == ERROR)
             raise graph_stream_error(e, self.display_name) from e
 
     async def _has_no_mailbox(self, user_id: str, error: object) -> bool:
@@ -3483,7 +3486,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
         )
 
         if not response.success:
-            self.logger.error(f"Failed to get message {message_id}: {response.error}")
+            self.logger.log(
+                graph_failure_level(graph_error_status(response.error)), f"Failed to get message {message_id}: {response.error}"
+            )
             # MSGraphResponse has no HTTP status — do not invent a 404.
             raise RuntimeError(response.error or f"Failed to get message {message_id}")
 
@@ -3503,8 +3508,9 @@ class OutlookConnector(OutlookPermissionsMixin, OutlookFolderInventoryMixin, Bas
             f"/attachments/{quote(attachment_id, safe='')}/$value",
         )
         if not response.is_success:
-            self.logger.error(
-                f"Failed to download attachment {attachment_id} for message {message_id}: HTTP {response.status_code}"
+            self.logger.log(
+                graph_failure_level(response.status_code),
+                f"Failed to download attachment {attachment_id} for message {message_id}: HTTP {response.status_code}",
             )
         await raise_for_graph_stream(response, self.display_name)
         return response
