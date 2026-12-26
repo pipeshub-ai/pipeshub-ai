@@ -14,6 +14,8 @@ from harness_core.budget.memory import InMemoryBudgetLedger
 from harness_core.budget.metered import MeteredTransport
 from harness_core.budget.types import ZERO, Amount, Cap, PinnedBudget, RunAccountRef
 from harness_core.budget.wrap_up import (
+    ROOMY_ANSWERS,
+    TIGHT_SAVING_SHARE,
     WRAP_UP_INPUT_TOKENS,
     WRAP_UP_MIN_INPUT_TOKENS,
     WRAP_UP_MIN_OUTPUT_TOKENS,
@@ -147,3 +149,56 @@ class TestWrapUpReserve(WrapUpContract):
     @pytest.fixture
     def wrap_ups(self) -> LedgerWrapUps:
         return LedgerWrapUps()
+
+
+async def test_two_closing_calls_are_held_apart_and_the_savers_is_drawn_first() -> None:
+    ledger, reserve, _, _, _ = await _world(cap_tokens=1_000_000)
+    assert await reserve.hold(2)
+    saving = reserve.next_size
+    assert saving.output_tokens == 2 * reserve.size.output_tokens
+    held = (await ledger.remaining(RUN)).reserved.tokens
+    assert await reserve.hold() and (await ledger.remaining(RUN)).reserved.tokens == held
+
+    assert reserve.arm()
+    drawn = reserve.take()
+    assert drawn is not None and drawn.granted.tokens == held - reserve.amount.tokens
+    assert reserve.held and reserve.next_size == reserve.size, "the answer's share is still held"
+    await reserve.release()
+    assert (await ledger.remaining(RUN)).reserved.tokens == drawn.granted.tokens
+
+
+async def test_a_smaller_account_holds_half_as_much_again_and_the_saver_draws_the_whole_answer() -> None:
+    clock = ManualClock()
+    ledger, size = InMemoryBudgetLedger(clock), WrapUpSize(WRAP_UP_INPUT_TOKENS, WRAP_UP_OUTPUT_TOKENS)
+    cap = (ROOMY_ANSWERS - 1) * (size.input_tokens + size.output_tokens)
+    await ledger.open_root(RUN, Cap(None, cap))
+    reserve = WrapUpReserve(accounts=ledger, account=RUN, pricing_model=MODEL, ids=SeededIds(1), size=size, clock=clock)
+    assert await reserve.hold(2)
+    one = reserve.amount.tokens
+    held = (await ledger.remaining(RUN)).reserved.tokens
+    assert held == pytest.approx(1.5 * one, rel=0.01) and held <= 0.15 * cap
+
+    assert reserve.next_size == reserve.size, "the step for saving is sized as a whole answer"
+    assert reserve.arm()
+    drawn = reserve.take()
+    assert drawn is not None and drawn.granted.tokens == one
+    assert reserve.next_size == reserve.size.scaled(TIGHT_SAVING_SHARE)
+    assert (await ledger.remaining(RUN)).reserved.tokens == held
+
+
+async def test_the_token_cap_and_not_the_money_cap_says_how_roomy_the_account_is() -> None:
+    clock = ManualClock()
+    ledger, size = InMemoryBudgetLedger(clock), WrapUpSize(WRAP_UP_INPUT_TOKENS, WRAP_UP_OUTPUT_TOKENS)
+    cap = (ROOMY_ANSWERS - 1) * (size.input_tokens + size.output_tokens)
+    await ledger.open_root(RUN, Cap(1_000_000_000, cap))
+    reserve = WrapUpReserve(accounts=ledger, account=RUN, pricing_model=MODEL, ids=SeededIds(1), size=size, clock=clock)
+    assert await reserve.hold(2)
+    assert (await ledger.remaining(RUN)).reserved.tokens == pytest.approx(1.5 * reserve.amount.tokens, rel=0.01)
+
+
+async def test_when_only_one_closing_call_fits_one_is_held() -> None:
+    tight, _, _, _, clock = await _world(cap_tokens=4_000)
+    small = WrapUpReserve(accounts=tight, account=RUN, pricing_model=MODEL, ids=SeededIds(5), size=SIZE, clock=clock)
+    small._sized = True
+    assert await small.hold(2)
+    assert (await tight.remaining(RUN)).reserved.tokens == small.amount.tokens
