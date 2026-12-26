@@ -19,7 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from queue import SimpleQueue
 
@@ -73,7 +73,9 @@ def main() -> int:
             finally:
                 free.put(tests)
 
-        for name, seconds, ran, wrong, output in pool.map(one, names):
+        # Each as it ends: when the job is cut off, the log holds every file that was done by then.
+        for done in as_completed([pool.submit(one, name) for name in names]):
+            name, seconds, ran, wrong, output = done.result()
             total += ran
             if wrong:
                 bad += 1
