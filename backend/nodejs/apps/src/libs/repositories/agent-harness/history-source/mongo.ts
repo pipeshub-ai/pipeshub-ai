@@ -113,7 +113,7 @@ export const accountedOf = (row: LedgerRow | null): AccountedConversation => ({
 
 export class HarnessHistorySource implements HistorySource<Tx> {
   async read(
-    ref: ConversationRef,
+    ref: ConversationRef & { neverHandedOver?: boolean },
     txHandle: Tx | ClientSession,
     accounted?: AccountedConversation,
   ): Promise<ConversationHistory> {
@@ -122,7 +122,12 @@ export class HarnessHistorySource implements HistorySource<Tx> {
     // UX2: the labels say what the imported history read; only the import's label is derived from them.
     const messages = (await getMessages(
       ref.sessionId,
-      { orgId: ref.orgId, withLabels: true, withSenders: true },
+      {
+        orgId: ref.orgId,
+        withLabels: true,
+        withSenders: true,
+        neverHandedOver: ref.neverHandedOver,
+      },
       tx,
     )) as Array<IMessage & { seq: number }>;
     return {

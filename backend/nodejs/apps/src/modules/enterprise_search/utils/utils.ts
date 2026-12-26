@@ -677,6 +677,7 @@ export const getMessages = async (
     withLabels?: boolean;
     /** See `ConversationRepository.listMessages`. */
     withSenders?: boolean;
+    neverHandedOver?: boolean;
     /** More conditions on the rows (`ConversationDetailExtension.rowFilter`). */
     filter?: EditionRowFilter;
   },
@@ -692,6 +693,7 @@ export const getMessages = async (
       order: options.sort === -1 ? 'desc' : 'asc',
       withLabels: options.withLabels,
       withSenders: options.withSenders,
+      neverHandedOver: options.neverHandedOver,
       rowFilter: options.filter,
     },
     tx ?? undefined,

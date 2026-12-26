@@ -22,6 +22,7 @@ import { readByOthers } from '../../../../modules/enterprise_search/utils/earlie
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import { getConversationRepository } from '../../conversation';
 import {
+  HANDED_OVER,
   wasEverAnothers,
   wasFirstAnothers,
   withoutHandOvers,
@@ -211,6 +212,11 @@ export class HarnessChatSessionRepository implements ChatSessionRepository<Tx> {
         (bound.isShared === true && (bound.sharedWith ?? []).length > 0) ||
         wasEverAnothers(withoutHandOvers(bound), String(bound.userId)),
       ...(takenOver(bound) ? { takenOver: true } : {}),
+      ...((bound.metadata as Record<string, unknown> | undefined)?.[
+        HANDED_OVER
+      ] === undefined
+        ? { neverHandedOver: true }
+        : {}),
       readByOthers: readByOthers(bound),
       accounted: accountedOf(bound),
     };
