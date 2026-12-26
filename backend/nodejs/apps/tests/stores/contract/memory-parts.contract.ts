@@ -377,13 +377,12 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         const next = fx.newId(), former = fx.newId();
         const copied = (row: NewMessage, over: object = {}) => ({ ...row, ...over, copied: true }) as NewMessage;
         const noted = { metadata: { partAuthorId: former } };
-        const open_ = openAnswerOf(w.user);
         const chat = async () => {
-          const s = await open(w, {}, [['mine', 'ok']], open_);
+          const s = await open(w, {}, [['mine', 'ok']], labelled);
           await repo.appendMessages(s, w.org, [
-            copied(q('whose is this?')), copied(open_('unknown')),
-            copied(q('whose is that?')), copied(open_('it names who asked'), { requestedBy: former }),
-            copied(q('noted'), noted), copied(open_('noted too'), noted),
+            copied(q('whose is this?')), copied(labelled('unknown')),
+            copied(q('whose is that?')), copied(labelled('it names who asked'), { requestedBy: former }),
+            copied(q('noted'), noted), copied(labelled('noted too'), noted),
           ]);
           return s;
         };
