@@ -703,7 +703,7 @@ async def test_an_account_is_remembered_for_ten_minutes_and_until_it_is_signed_o
 
     async def remembered() -> bool:
         field_lists._reads.clear()
-        checks = asyncio.ensure_future(field_lists.account_is_confirmed("c1", never))
+        checks = asyncio.ensure_future(field_lists.is_signed_in(field_discovery.Answer("c1"), never, float("inf"), ask=True))
         try:
             return await checks
         finally:
@@ -987,10 +987,10 @@ async def test_an_account_check_started_before_new_credentials_is_not_joined() -
         return True
 
     with patch.object(field_lists, "ACCOUNT_WAIT_S", 0.01):
-        await field_lists.account_is_confirmed("c1", with_the_old_token)
+        await field_lists.is_signed_in(field_discovery.Answer("c1"), with_the_old_token, float("inf"), ask=True)
         old = field_lists._reads["account", "c1"]
         field_lists.signed_in_again("c1")
-        assert await field_lists.account_is_confirmed("c1", with_the_new_token) is True
+        assert await field_lists.is_signed_in(field_discovery.Answer("c1"), with_the_new_token, float("inf"), ask=True) is True
     release.set()
     await old
 
@@ -1161,20 +1161,37 @@ def _replaced_token() -> None:
     field_lists.signed_in_again("c1")
 
 
+def _signed_out_answer() -> None:
+    """What a signed-out answer to another open leaves behind."""
+    field_discovery._confirmed_at.pop("c1", None)
+
+
 @pytest.mark.asyncio
 @EITHER
-@pytest.mark.parametrize(("issue", "lookup", "on_lookup", "warned"), [
-    ({}, ANONYMOUS, _nothing, True),
-    (CLOUD_NAME, ANONYMOUS, _nothing, False),
-    ({}, {}, _nothing, False),
-    ({}, CLOUD_NAME, _replaced_token, False),
-], ids=["lookup signed out", "the issue's answer named the account", "neither named", "token replaced after the issue was read"])
-async def test_a_signed_out_key_lookup_casts_doubt_only_on_an_issue_trusted_from_memory(
-    connector: Connectors, issue: dict, lookup: dict, on_lookup: Callable[[], None], warned: bool,
+@pytest.mark.parametrize("named", [True, False], ids=["answer names the account", "answer names none"])
+@pytest.mark.parametrize("event", [_nothing, _replaced_token, _signed_out_answer], ids=["nothing", "token replaced", "signed-out answer"])
+@pytest.mark.parametrize("when", ["before the search", "during the search", "during the key lookup", "before rendering"])
+async def test_whether_more_may_be_missing_is_decided_when_the_ticket_is_shown(
+    connector: Connectors, when: str, event: Callable[[], None], named: bool, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """An answer that names its account stands by itself. One that does not needs a confirmation of the token in use, and
+    that this is still the token it was sent with. Jira does not answer ``/myself`` here."""
     await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
-    ds = _with(_site([], {}), search=_issue_then_lookup(issue, lookup, _nothing, on_lookup), account=UNSURE)
-    assert await _open(ds, connector_name=connector) == (f"{SHOWN}\n{UNCONFIRMED_LINE}" if warned else SHOWN)
+    at = {when: event}
+    monkeypatch.setattr(service, "asked_field_ids", lambda fields: (at.get("before the search", _nothing)(), asked_field_ids(fields))[1])
+    search = _issue_then_lookup(CLOUD_NAME if named else {}, {}, at.get("during the search", _nothing), at.get("during the key lookup", _nothing))
+    ds = _with(_site([], {}), search=search, account=UNSURE)
+
+    async def readable(*_: object) -> set[str]:
+        at.get("before rendering", _nothing)()
+        return set()
+
+    with _connected(ds):
+        service._is_cloud["c1"] = connector == Connectors.JIRA
+        ticket = _ticket(connector_name=connector, parent_external_record_id="2")
+        text = await service.enrich_ticket_llm_context(BASE, ticket, AsyncMock(), readable)
+    warned = event is not _nothing and not named
+    assert text == (f"{SHOWN}\n{UNCONFIRMED_LINE}" if warned else SHOWN)
 
 
 @pytest.mark.asyncio
@@ -1196,3 +1213,11 @@ async def test_a_key_lookup_is_remembered_for_the_token_it_was_sent_with(connect
     ds = _with(ds, search=_issue_then_lookup({}, lookup, _nothing, replaced))
     await _open(ds, connector_name=connector)
     assert field_discovery.account_confirmed_lately("c1") == (lookup == ANONYMOUS)
+
+
+@pytest.mark.asyncio
+@EITHER
+async def test_a_signed_out_key_lookup_puts_an_issue_read_without_a_name_in_doubt(connector: Connectors) -> None:
+    await _open(_site([EPIC, AREA], SEARCH), connector_name=connector)
+    ds = _with(_site([], {}), search=_issue_then_lookup({}, ANONYMOUS, _nothing, _nothing), account=UNSURE)
+    assert await _open(ds, connector_name=connector) == f"{SHOWN}\n{UNCONFIRMED_LINE}"

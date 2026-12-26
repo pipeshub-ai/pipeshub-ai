@@ -9,17 +9,15 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import Connectors
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     Account,
-    account_confirmed_lately,
+    Answer,
     check_account,
     discover_custom_field_ids,
     filled_field_ids,
     list_is_unconfirmed,
-    note_answer,
-    sign_in_of,
 )
 from app.connectors.sources.atlassian.jira.enrichment.field_lists import (
-    account_is_confirmed,
     field_ids_for_open,
+    is_signed_in,
     signed_in_again,
 )
 from app.connectors.sources.atlassian.jira.enrichment.field_registry import (
@@ -56,8 +54,6 @@ from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
-
-    from app.sources.client.http.http_response import HTTPResponse
 
 logger = create_logger("jira_ticket_enrichment")
 
@@ -206,12 +202,6 @@ def _with_notice(context: str, notice: str) -> str:
     return f"{context}{'' if context.endswith(chr(10)) or not context else chr(10)}{notice}"
 
 
-def _noting_accounts(connector_id: str, accounts: list[Account]) -> Callable[[HTTPResponse], None]:
-    """For one request about to be sent: notes the account its answer names, for the credentials now in use."""
-    signed_in = sign_in_of(connector_id)
-    return lambda response: accounts.append(note_answer(connector_id, response, signed_in))
-
-
 async def enrich_ticket_llm_context(
     base_context: str,
     ticket: TicketRecord,
@@ -254,8 +244,7 @@ async def enrich_ticket_llm_context(
                 config_service, connector_id, ticket.connector_name, ds=ds, public_only_for=public_only_for,
             )
             own_fields, unconfirmed = site_fields(connector_id), list_is_unconfirmed(connector_id)
-            signed_in = sign_in_of(connector_id)
-            accounts: list[Account] = []
+            answer = Answer(connector_id)
             issues_map = await batch_fetch_issues(
                 ds,
                 is_cloud=is_cloud,
@@ -263,34 +252,18 @@ async def enrich_ticket_llm_context(
                 issue_ids=[str(ticket.external_record_id)],
                 discovered_custom_ids=field_ids,
                 must_read=True,
-                on_answer=_noting_accounts(connector_id, accounts),
+                on_answer=answer,
             )
             issue = issues_map.get(str(ticket.external_record_id))
-            account = accounts[-1] if accounts else Account.UNKNOWN
 
             async def confirmed() -> bool:
-                asked = await check_account(ds, is_cloud=is_cloud, connector_id=connector_id)
-                return asked is Account.CONFIRMED
+                account = await check_account(ds, is_cloud=is_cloud, connector_id=connector_id)
+                return account is Account.CONFIRMED
 
             if not issue:
-                # An expired token sees no private issue either, so the issue is called gone only for a confirmed account,
-                # and only when the token confirmed is the one the search used.
-                gone = account is Account.CONFIRMED or (
-                    account is Account.UNKNOWN and await account_is_confirmed(connector_id, confirmed)
-                )
-                gone = gone and sign_in_of(connector_id) == signed_in
+                # An expired token sees no private issue either.
+                gone = await is_signed_in(answer, confirmed, deadline, ask=True)
                 return _with_notice(base_context, NOT_RETURNED_LINE if gone else NOT_READ_LINE)
-        from_memory = False
-        if own_fields is not None and not unconfirmed:  # else a line already says that fields may be missing
-            # An expired token still finds a public issue, perhaps without all its fields. The answer mostly names its
-            # account; when it does not, Jira is asked only if it has not confirmed the account in the last minutes.
-            # The wait has the time left as its own limit: running into the deadline would lose the values already read.
-            time_left = deadline - asyncio.get_running_loop().time()
-            from_memory = account is Account.UNKNOWN and account_confirmed_lately(connector_id)
-            trusted = account is Account.CONFIRMED or from_memory or (
-                account is Account.UNKNOWN and await account_is_confirmed(connector_id, confirmed, time_left)
-            )
-            unconfirmed = not trusted or sign_in_of(connector_id) != signed_in
         custom_ids = filled_field_ids(issue, field_ids)
 
         readable: set[str] = set()
@@ -299,19 +272,15 @@ async def enrich_ticket_llm_context(
         key_ids: dict[str, str] = {}
         keys = set(key_only_refs(issue, custom_ids).values())
         if keys:
-            looked_up_by: list[Account] = []
             try:
                 async with asyncio.timeout_at(deadline):
                     found = await batch_fetch_issues(
                         ds, is_cloud=is_cloud, issue_ids=sorted(keys),
-                        discovered_custom_ids={}, by_key=True,
-                        on_answer=_noting_accounts(connector_id, looked_up_by),
+                        discovered_custom_ids={}, by_key=True, on_answer=Answer(connector_id),
                     )
                 key_ids = {str(i["key"]): str(i["id"]) for i in found.values() if i.get("key")}
             except Exception as exc:
                 logger.warning("Jira key lookup failed; naming no key-only references: %s", exc)
-            if from_memory and Account.SIGNED_OUT in looked_up_by:
-                unconfirmed = True  # the issue was perhaps read signed out too
         refs = (
             referenced_issue_ids(issue)
             | ({parent_id} if parent_id else set())
@@ -324,6 +293,10 @@ async def enrich_ticket_llm_context(
                 logger.warning("Jira issue access check failed; naming no other issues: %s", exc)
         if parent_id in readable:
             base_context = full_base
+        # An expired token still finds a public issue, perhaps without all its fields. Decided here, after all that Jira
+        # says during this open. With no list, a line already says that fields may be missing.
+        if own_fields is not None and not unconfirmed:
+            unconfirmed = not await is_signed_in(answer, confirmed, deadline, ask=False)
         issue = restrict_cross_issue_refs(issue, readable, custom_ids, key_ids)
         printed = ticket_line_values(base_context)
         enriched = enrich_from_issue(base_context, issue, custom_ids)

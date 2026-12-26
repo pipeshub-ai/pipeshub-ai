@@ -104,10 +104,32 @@ def _account_of(response: HTTPResponse) -> Account:
     return Account.SIGNED_OUT if "anonymous" in named else Account.CONFIRMED
 
 
+class Answer:
+    """The answer to one request, made just before it is sent. Every answer of Jira is noted here, so that one that is
+    signed out always ends an earlier confirmation; one to credentials since replaced says nothing of the new ones."""
+
+    def __init__(self, connector_id: str) -> None:
+        self.connector_id, self.signed_in = connector_id, sign_in_of(connector_id)
+        self.account = Account.UNKNOWN
+
+    def is_current(self) -> bool:
+        return sign_in_of(self.connector_id) == self.signed_in
+
+    def note(self, account: Account) -> None:
+        self.account = account
+        if account is Account.CONFIRMED and self.is_current():
+            _confirmed_at[self.connector_id] = time.monotonic()
+        elif account is Account.SIGNED_OUT and self.is_current():
+            _confirmed_at.pop(self.connector_id, None)
+
+    def __call__(self, response: HTTPResponse) -> None:
+        self.note(_account_of(response))
+
+
 async def check_account(data_source: JiraDataSource, *, is_cloud: bool, connector_id: str) -> Account:
     """Ask Jira whose account the connector uses. Only a 401 says it is signed out: a site can refuse this read to an
     account that is not, or leave it unanswered. An answer to credentials since replaced says nothing."""
-    signed_in = sign_in_of(connector_id)
+    answer = Answer(connector_id)
     try:
         async with asyncio.timeout(READ_LIMIT_S):
             response = await (data_source.get_current_user() if is_cloud else data_source.get_current_user_v2())
@@ -124,26 +146,8 @@ async def check_account(data_source: JiraDataSource, *, is_cloud: bool, connecto
     except Exception as exc:
         logger.warning("Could not ask Jira which account the connector uses: %s", exc or type(exc).__name__)
         return Account.UNKNOWN
-    if sign_in_of(connector_id) != signed_in:
-        return Account.UNKNOWN
-    _note_account(connector_id, account)
-    return account
-
-
-def note_answer(connector_id: str, response: HTTPResponse, signed_in: int) -> Account:
-    """The account ``response`` names, remembered unless the credentials changed since ``signed_in``. Every answer of Jira
-    goes through here or ``check_account``, so that a signed-out one always ends an earlier confirmation."""
-    account = _account_of(response)
-    if sign_in_of(connector_id) == signed_in:
-        _note_account(connector_id, account)
-    return account
-
-
-def _note_account(connector_id: str, account: Account) -> None:
-    if account is Account.CONFIRMED:
-        _confirmed_at[connector_id] = time.monotonic()
-    elif account is Account.SIGNED_OUT:
-        _confirmed_at.pop(connector_id, None)
+    answer.note(account)
+    return account if answer.is_current() else Account.UNKNOWN
 
 
 def account_confirmed_lately(connector_id: str) -> bool:
@@ -155,21 +159,22 @@ async def _read_field_list(
 ) -> tuple[list[dict[str, Any]], Account]:
     """The site's fields and whose answer they are, asked of ``GET /myself`` when the answer does not say. Raises when the
     credentials were replaced meanwhile: the list is then the old ones', and nothing of it is kept."""
-    signed_in = sign_in_of(connector_id)
+    answer = Answer(connector_id)
     deadline = asyncio.get_running_loop().time() + READ_LIMIT_S
     async with asyncio.timeout_at(deadline):
         response = await (data_source.get_fields() if is_cloud else data_source.get_fields_v2())
-    account = note_answer(connector_id, response, signed_in)
+    answer(response)
     if response.status != HttpStatusCode.OK.value:
         raise FieldListNotRead(f"HTTP {response.status}")
     fields_list = _parse_fields_response(response.json())
     if not fields_list:
         raise FieldListNotRead("no fields in the answer")
-    if account is Account.UNKNOWN and sign_in_of(connector_id) == signed_in:
+    account = answer.account
+    if account is Account.UNKNOWN and answer.is_current():
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout_at(deadline):
                 account = await check_account(data_source, is_cloud=is_cloud, connector_id=connector_id)
-    if sign_in_of(connector_id) != signed_in:
+    if not answer.is_current():
         raise FieldListNotRead("the connector signed in again meanwhile")
     if account is Account.SIGNED_OUT:
         if list_is_unconfirmed(connector_id):  # then it was read signed out as well
