@@ -241,8 +241,8 @@ async def test_the_parsing_service_caps_and_notes_with_the_model_only_in_a_priva
 
     llm = AsyncMock(return_value=(MagicMock(), {}))
     with for_org("org-1", job="test"), \
-         patch("app.modules.parsers.excel.excel_parser.get_llm_for_role", llm), \
-         patch("app.modules.parsers.csv.csv_parser.get_llm_for_role", llm), \
+         patch("app.utils.llm.get_llm_for_role", llm), \
+         patch("app.utils.llm.get_llm_for_role", llm), \
          patch.object(ExcelParser, "create_blocks", create_blocks), \
          patch.object(csv, "get_blocks_from_csv_with_multiple_tables", model_blocks):
         await ExcelParser(MagicMock(), MagicMock()).parse(make_xlsx({"S": [["A"], [1]]}), "a.xlsx")

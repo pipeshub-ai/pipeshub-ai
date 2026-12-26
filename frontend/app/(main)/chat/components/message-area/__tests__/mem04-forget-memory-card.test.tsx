@@ -74,7 +74,7 @@ describe('ADR-MEM-04: the forget_memory card', () => {
     expect(memories.get).toHaveBeenCalledWith('mem_acme');
     const body = screen.getByTestId('memory-forget-summary').textContent ?? '';
     expect(body).toContain('A memory about you');
-    expect(body).toContain("It won't be used again");
+    expect(body).toContain('This deletes the memory. If it comes up in a chat again, it may be saved again.');
     expect(body).not.toContain('mem_acme');
   });
 

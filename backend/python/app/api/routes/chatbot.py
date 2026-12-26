@@ -30,6 +30,7 @@ from app.agents.agent_loop.cancellation.registry import (
 )
 from app.agents.agent_loop.cancellation.validation import validate_run_id
 from app.agents.agent_loop.error_classification import classify_exception
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.agent_loop.protocol import AGUIEventType, frame, resolve_protocol
 from app.agents.agent_loop.protocol.stream_collector import collect_stream_outcome
 from app.agents.agent_loop.skills.graph_store import (
@@ -52,6 +53,7 @@ from app.agents.chat_modes.private_mode import (
 from app.agents.chat_modes.setup import enrich_chat_identity
 from app.api.middlewares.auth import (
     connection_limit,
+    may_receive_measurement_frames,
     require_scopes,
     require_service_token,
 )
@@ -65,7 +67,7 @@ from app.config.constants.ai_models import validate_reasoning_effort
 from app.config.constants.arangodb import CollectionNames, Connectors
 from app.config.constants.service import OAuthScopes, TokenScopes, config_node_constants
 from app.containers.query import QueryAppContainer
-from app.core.org_context import bound_org_id, spawn_in_request
+from app.core.org_context import bound_org_id, org_of, spawn_in_request
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.harness.legacy.errors import ResolvedTurnRefused
 from app.harness.legacy.resolved_request import resolved_turn_for, with_resolved_stages
@@ -152,6 +154,7 @@ from app.services.chat_attachments.uploads import (
     attachment_documents,
     attachment_record_doc,  # noqa: F401 - the upload route's record, read by its tests here
     mark_sent,
+    recorded_uploader,
     uploads_tracked,
     write_attachment_graph,
 )
@@ -189,6 +192,10 @@ from app.utils.attachment_mime_types import (
     TEXT_ATTACHMENT_MIME_TYPES,
 )
 from app.utils.attachment_utils import is_chat_attachment, keep_accessible_attachments
+from app.utils.cloud_identity import (
+    CloudIdentityError,
+    CloudIdentityUnavailableError,
+)
 from app.utils.concurrency import gather_with_concurrency
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
@@ -252,6 +259,9 @@ class ChatQuery(BaseModel):
     timezone: UserTimeZone = None  # IANA timezone id from the client (e.g., "America/New_York")
     currentTime: str | None = None  # ISO 8601 datetime string from the client
     conversationId: str | None = None  # Passed by Node.js layer for background task tracking
+    # The person a service caller relays (a chat bot's user). Only keeps that person's provider prompt cache apart
+    # from the others it relays (``cache_principal``); never the run's identity or its access.
+    callerEmail: str | None = None
     # Author-set instructions from the Project this conversation is linked
     # to (Node `ProjectService.buildContext`). Additive — rendered as its
     # own prompt section, never merged into system_prompt/instructions.
@@ -671,11 +681,11 @@ async def get_llm_for_chat(
             reasoning_effort,
         )
         return llm, llm_config, ai_models_config
-    except (LLMNotConfiguredError, LLMUnavailableError):
+    except (LLMNotConfiguredError, LLMUnavailableError, CloudIdentityError, CloudIdentityUnavailableError):
         # Already says what to do; the "Failed to initialize" prefix would only bury it.
         raise
     except Exception as e:
-        raise ValueError(f"Failed to initialize LLM: {str(e)}")
+        raise ValueError(f"Failed to initialize LLM: {str(e)}") from e
 
 
 # Shown when the chat model fails to start for a reason the classifier doesn't recognise.
@@ -1607,6 +1617,32 @@ async def _records_owned_by(
     }
 
 
+async def _records_of_a_removed(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record_ids: list[str]
+) -> list[dict[str, Any]]:
+    """Of the org's records, those that name as uploader a person whose account is gone, and the OWNER edge with it; none
+    while the account is there."""
+    if not record_ids or await _resolve_user_keys(graph_provider, org_id, [user_id]):
+        return []
+    rows = await await_or_503(graph_provider.get_nodes_by_field_in(
+        CollectionNames.RECORDS.value, "id", record_ids, raise_on_error=True,
+    ))
+    return [
+        {**row, "id": str(row.get("id") or row.get("_key"))}
+        for row in rows if org_of(row) == org_id and recorded_uploader(row) == user_id
+    ]
+
+
+async def _records_theirs_to_give(
+    graph_provider: IGraphDBProvider, org_id: str, grantor_user_id: str, record_ids: list[str]
+) -> set[str]:
+    """The records whose chat grants are the grantor's to give and take: those they own, or, once their account is
+    gone, those that name them."""
+    return await _records_owned_by(graph_provider, org_id, grantor_user_id, record_ids) or {
+        row["id"] for row in await _records_of_a_removed(graph_provider, org_id, grantor_user_id, record_ids)
+    }
+
+
 async def _user_record_pairs(
     graph_provider: IGraphDBProvider, org_id: str, user_ids: list[str], record_ids: list[str]
 ) -> tuple[list[tuple[str, str]], list[dict[str, Any] | None]]:
@@ -1645,12 +1681,8 @@ async def _grant_reader_permissions(
     if not missing and not direct_only:
         return 0
 
-    owned = await _records_owned_by(
-        graph_provider,
-        org_id,
-        grantor_user_id,
-        list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only])),
-    )
+    wanted = list(dict.fromkeys([rid for _, rid in missing] + [rid for (_, rid), _ in direct_only]))
+    owned = await _records_theirs_to_give(graph_provider, org_id, grantor_user_id, wanted)
     ts = get_epoch_timestamp_in_ms()
     edges: list[dict[str, Any]] = [
         {
@@ -1708,7 +1740,7 @@ async def _revoke_reader_permissions(
     if not readers and not also_direct:
         return 0
 
-    owned = await _records_owned_by(
+    owned = await _records_theirs_to_give(
         graph_provider,
         org_id,
         grantor_user_id,
@@ -1822,9 +1854,11 @@ async def _grantor_chat_attachments(
     attachments the grantor uploaded may be shared or unshared through them, never
     a collection file or connector record the grantor happens to own."""
     grantor_keys = await _resolve_user_keys(graph_provider, org_id, [grantor_user_id])
-    return await _owned_chat_attachments(
-        graph_provider, org_id, grantor_keys[0] if grantor_keys else None, record_ids,
-    )
+    if not grantor_keys:
+        ids = list(dict.fromkeys(r for r in record_ids if r))
+        theirs = await _records_of_a_removed(graph_provider, org_id, grantor_user_id, ids)
+        return [row["id"] for row in theirs if is_chat_attachment(row, org_id)]
+    return await _owned_chat_attachments(graph_provider, org_id, grantor_keys[0], record_ids)
 
 
 async def _org_user_keys(
@@ -1896,6 +1930,8 @@ class RecordAccessRequest(BaseModel):
     # With "provenance": answer within this many ms of receipt (the caller's deadline less a margin), without
     # provenance when that is all the time allows. Without it provenance gets PROVENANCE_DEFAULT_SECONDS at most.
     answerWithinMs: int | None = Field(default=None, ge=0, le=int(RECORD_ACCESS_BUDGET_SECONDS * 1000))
+    # Count a placeholder folder the viewer may browse as readable: a source picker offers those too.
+    includePlaceholders: bool = False
 
 
 class InactiveReaderError(Exception):
@@ -1915,13 +1951,15 @@ async def readable_for_reader(
     org_id: str,
     *,
     timeout: float | None = None,
+    include_placeholders: bool = False,
 ) -> dict[str, str]:
     """The nodes among ``node_ids`` (records, record groups, apps) the reader may open, each with its
     current name, by the same ``check_access`` as search. The reader and their grants are read once;
     the ids are then checked ``_RECORD_ACCESS_CHUNK`` at a time, ``_RECORD_ACCESS_PARALLEL`` at once,
     each statement under ``timeout``. A chunk that cannot be checked fails the whole answer
     (``PermissionVerificationUnavailableError``), never a part of it; a removed or switched-off
-    account raises ``InactiveReaderError``. A placeholder is not a record to read."""
+    account raises ``InactiveReaderError``. A placeholder is not a record to read, unless
+    ``include_placeholders`` asks for what the reader may browse."""
     if not node_ids or not user_id or not org_id:
         return {}
     from app.edition_config import user_lookup_scope
@@ -1948,7 +1986,8 @@ async def readable_for_reader(
     async def one(chunk: list[str]) -> dict[str, str]:
         async with gate:
             found = await graph_provider.check_access(user_key, org_id, node_ids=chunk, access=access, **limit)
-        return {node_id: found.names.get(node_id, "") for node_id in found.node_ids - found.placeholder_ids}
+        shown = found.node_ids if include_placeholders else found.node_ids - found.placeholder_ids
+        return {node_id: found.names.get(node_id, "") for node_id in shown}
 
     readable: dict[str, str] = {}
     for part in await asyncio.gather(
@@ -1956,6 +1995,24 @@ async def readable_for_reader(
     ):
         readable.update(part)
     return readable
+
+
+async def published_to_reader(
+    graph_provider: IGraphDBProvider, record_ids: list[str], user_id: str, org_id: str, *, timeout: float,
+) -> set[str] | None:
+    """Of ``record_ids`` (asked, and not the reader's own to open), those a publication discloses to them now; None when
+    that could not be read within ``timeout``: it is said apart, so it takes nothing from what they open themselves."""
+    if not record_ids:
+        return set()
+    from app.harness.knowledge.service import KnowledgePublications
+
+    publications = KnowledgePublications(graph_provider, getattr(graph_provider, "config_service", None))
+    try:
+        async with asyncio.timeout(timeout):
+            return await publications.disclosed(user_id, org_id, record_ids)
+    except Exception as exc:
+        log_failure(logger, "record_access.publications_unread", exc, include_error_text=False)
+        return None
 
 
 def _stored_org(node: Mapping[str, Any]) -> Any:  # noqa: ANN401
@@ -2076,7 +2133,8 @@ async def check_viewer_record_access(
     """Which of these records the viewer named in the service token may read, by
     the same `check_access` as search and `fetch_record`. Node signs the viewer's
     own ids after authenticating them, so a shared chat is rendered for the person
-    looking at it, each readable asked node under its current name. One request
+    looking at it, each readable asked node under its current name. A record only
+    published to the viewer is said apart (`published`), never as readable. One request
     answers for every id of one read (up to `RECORD_ACCESS_MAX_IDS`), says which of
     the rest are deleted, and until when (`validUntil`, epoch ms) the answer holds.
     An access check that cannot answer is a 503, never a guess; a viewer whose
@@ -2106,6 +2164,7 @@ async def check_viewer_record_access(
             readable = await readable_for_reader(
                 graph_provider, set(ids) | {r for rs in by_url.values() for r in rs}, viewer_id, org_id,
                 timeout=ACCESS_CHECK_READ_TIMEOUT_SECONDS,
+                **({"include_placeholders": True} if payload.includePlaceholders else {}),
             )
             if payload.knowledgeLimit is not None and readable:
                 limit = payload.knowledgeLimit.model_dump()
@@ -2116,6 +2175,14 @@ async def check_viewer_record_access(
                 )
                 readable = {r: name for r, name in readable.items() if r not in outside}
             deleted = await deleted_among(graph_provider, [r for r in ids if r not in readable], org_id)
+            # A request limited to some sources reaches only what lies inside them, which a publication does not say.
+            closed = [] if payload.knowledgeLimit is not None else [
+                r for r in ids if r not in readable and r not in deleted
+            ]
+            published = await published_to_reader(
+                graph_provider, closed, viewer_id, org_id,
+                timeout=min(ACCESS_CHECK_READ_TIMEOUT_SECONDS, (budget_ends - asyncio.get_running_loop().time()) / 2),
+            )
     except InactiveReaderError as exc:
         raise HTTPException(status_code=403, detail="The reader's account is not active") from exc
     except (TimeoutError, PermissionVerificationUnavailableError, SelectionTooLargeError) as exc:
@@ -2140,6 +2207,10 @@ async def check_viewer_record_access(
     return {
         **provenance,
         "accessible": accessible,
+        # Not theirs to open, but published to them: the viewer's own answer made from one stays theirs meanwhile.
+        "published": [r for r in closed if published is not None and r in published],
+        # Not theirs to open, and whether one is published to them could not be read.
+        "publishedUnread": closed if published is None else [],
         # Current names, only of the asked nodes the viewer may open, so a shared chat names them as they are now.
         "names": {r: readable[r] for r in ids if r in readable},
         "accessibleUrls": [
@@ -2432,7 +2503,7 @@ async def erase_org(
 
     Node calls it when the org is deleted and from the org's erasure job once every session's erasure completed, again while
     `remaining` and after a crash: artifacts, then chat attachments (sent or not), then skill candidates,
-    then agent versions.
+    then agent versions, then memory's chat nodes.
     """
     org_id = bound_org_id()
     if not org_id:
@@ -2447,9 +2518,9 @@ async def erase_org(
             page=payload.pageLimit,
         )
         logger.info(
-            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d remaining=%s",
+            "org.erased_page artifacts=%d attachments=%d blobs=%d skillCandidates=%d agentVersions=%d chatNodes=%d remaining=%s",
             report.artifacts, report.attachments, report.blobs, report.skill_candidates, report.agent_versions,
-            report.remaining,
+            report.chat_nodes, report.remaining,
         )
         return {
             "attachments": report.attachments,
@@ -3043,6 +3114,8 @@ async def _stream_chat_via_agent_loop(
         "runId": query_info.runId,
         "aclVersion": query_info.aclVersion,
         "is_service_account": bool(user.get("isServiceAccount")),
+        # The request's authenticated caller, never the identity the agent runs as.
+        "cache_principal_id": cache_principal(user, query_info.callerEmail),
         "resolvedFlowRules": resolved.flow if resolved is not None else None,
         "scheduleFiring": scheduled_turn(request.headers),
         "nodeAuthorization": request.headers.get("authorization"),
@@ -3144,7 +3217,15 @@ async def _parse_chat_query(
         search_type=_search_type,
         streaming=streaming,
     )
-    return query_info, resolved
+    return await measurement_frames_decided(request, query_info), resolved
+
+
+async def measurement_frames_decided(request: Request, query_info: "ChatQuery") -> "ChatQuery":
+    """The run's measurement frames carry per-call cache counts: only an admin or a service account keeps the flag.
+    Decided before the response starts, while a token Node refuses can still be answered 401."""
+    if query_info.includeRetrievalContext and not await may_receive_measurement_frames(request):
+        return query_info.model_copy(update={"includeRetrievalContext": False})
+    return query_info
 
 
 @router.post(

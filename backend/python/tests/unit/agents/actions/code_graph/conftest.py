@@ -46,6 +46,7 @@ class FakeGraphProvider:
     """Implements only what the CodeGraph ops call."""
 
     def __init__(self, *, allow_user=USER, deny_records=(), file_roles=None, commits=None) -> None:
+        self.app_types = {CONN: "Local Repository", "conn-jira": "Jira"}
         self.allow_user = allow_user
         self.deny_records = set(deny_records)
         # `fileRole` per record, as `codeFiles` stores it; absent means source.
@@ -162,6 +163,8 @@ class FakeGraphProvider:
                    and all(d.get(k) in vs for k, vs in (in_filters or {}).items()) for d in docs)
 
     async def get_document(self, document_key, collection, raise_on_error=False) -> dict | None:
+        if collection == "apps":            # the record's app, whose type the link rule reads
+            return {"_key": document_key, "type": self.app_types[document_key]} if document_key in self.app_types else None
         return self.records.get(document_key)
 
     async def get_documents_paginated(self, collection, skip=0, limit=50, filters=None,

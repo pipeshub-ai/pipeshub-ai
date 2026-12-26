@@ -1,3 +1,4 @@
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
@@ -147,6 +148,12 @@ export const STOPPED_FRAME = runErrorFrame(
 /** This process is shutting down: the run stopped and its partial answer was saved. */
 export const SHUTDOWN_FRAME = runErrorFrame(
   'PipesHub is restarting. Your answer so far was saved.',
+  'abort',
+);
+
+/** This process is shutting down during a regeneration: the answer it was to replace stays. */
+export const REGENERATE_SHUTDOWN_FRAME = runErrorFrame(
+  CHAT_ERROR_MESSAGES.interrupted,
   'abort',
 );
 
@@ -925,6 +932,11 @@ export class TurnStreamPump {
    */
   markEarlierResults(): void {
     this.o.run = { ...this.o.run, earlierResults: true };
+  }
+
+  /** What the earlier answers the turn's model was given used: the answer the pump writes keeps it. Called with the above. */
+  markSourcesGiven(sourcesGiven: SourcesGiven): void {
+    this.o.run = { ...this.o.run, sourcesGiven };
   }
 
   private claim(): boolean {

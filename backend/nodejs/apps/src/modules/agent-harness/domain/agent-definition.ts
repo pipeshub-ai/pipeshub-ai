@@ -72,6 +72,8 @@ export const agentRunDefinitionSchema = z.object({
         })
         .optional()
         .catch(undefined),
+      // With `unavailable` or `held`: how its tools' full names start after `mcp_`; absent from an older authority.
+      namespace: z.string().min(1).optional().catch(undefined),
       // ADR-OWD-07 D-LAZY-2: granted whole, its tools named and pinned at the run's first use of it; sent only when
       // admission asked for a worker that lists at first use (`mcpFirstUse`).
       atFirstUse: z.boolean().optional().catch(undefined),

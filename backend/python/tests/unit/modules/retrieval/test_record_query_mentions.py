@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -153,7 +154,8 @@ class _Graph:
         ids = sorted(set.intersection(*(set(r) for r in kw["pushdown"].get("records", [[]]))))
         return RecordCandidates([CandidateKey(i, 1) for i in ids])
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         return [{"_key": i, "recordType": "FILE", "connectorName": "ZENDESK", "connectorId": "zd", "people": [],
                  "organizations": [], "links": []} for i in record_ids]
 
@@ -165,6 +167,7 @@ def _everything_readable(monkeypatch: pytest.MonkeyPatch) -> None:
         return frozenset(k for k in keys if readable is None or k in readable)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
 
 
 def _hit(record_id: str, connector_id: str = "zd") -> dict[str, Any]:

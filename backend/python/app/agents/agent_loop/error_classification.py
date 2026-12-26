@@ -41,6 +41,7 @@ from app.services.model_identity.errors import (
     classify_for_user,
     policy_error_from_exception,
 )
+from app.utils.cloud_identity import CloudIdentityError, CloudIdentityUnavailableError
 from app.utils.log_redaction import URL_PATTERN, redact_secrets_in_text
 
 if TYPE_CHECKING:
@@ -212,6 +213,15 @@ def register_answer_error(code: str, message: str) -> None:
 MCP_UNAVAILABLE = "mcp_unavailable"
 _MCP_UNAVAILABLE_MESSAGE = (
     "MCP servers can't be reached right now. Try again in a minute; if it keeps happening, ask your admin."
+)
+
+_SIGN_IN_NOT_SET_UP = (
+    "The selected AI model signs in with this server's cloud identity, and that isn't set up correctly. Try another "
+    "model, or ask a workspace admin to check it in Workspace → AI Models."
+)
+_SIGN_IN_UNAVAILABLE = (
+    "The selected AI model couldn't sign in just now. Try again in a minute; if it keeps happening, ask a workspace "
+    "admin to check it in Workspace → AI Models."
 )
 
 # An unclassified failure of the model call itself still tells the user more
@@ -418,6 +428,19 @@ def _status_phrase(status_code: int) -> str | None:
         return None
 
 
+def _sign_in_problem(exc: BaseException) -> CloudIdentityError | CloudIdentityUnavailableError | None:
+    """Why a keyless model got no token. The token is asked for inside the SDK's request, which wraps the error."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, (CloudIdentityError, CloudIdentityUnavailableError)):
+            return current
+        seen.add(id(current))
+        # Causes only: an error raised while an earlier one was being handled is a failure of its own.
+        current = current.__cause__
+    return None
+
+
 def classify_exception(exc: BaseException) -> tuple[str, str]:
     """`classify_error` for an exception that may already carry a user-facing message.
 
@@ -442,6 +465,11 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
         return exc.code, str(exc)
     if isinstance(exc, LLMNotConfiguredError):
         return "llm_not_configured", str(exc)
+    if (sign_in := _sign_in_problem(exc)) is not None:
+        # Its own text is written for whoever set the model up, and the model check shows it to them.
+        if isinstance(sign_in, CloudIdentityError):
+            return "llm_not_configured", _SIGN_IN_NOT_SET_UP
+        return "server_error", _SIGN_IN_UNAVAILABLE
     if isinstance(exc, MCPInstancesUnavailable):
         return MCP_UNAVAILABLE, _MCP_UNAVAILABLE_MESSAGE
     if isinstance(exc, PermissionVerificationUnavailableError):

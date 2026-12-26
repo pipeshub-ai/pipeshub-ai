@@ -17,6 +17,7 @@ from app.harness.journal_node.client import error_code
 from harness_core.contracts import validate_contract
 from harness_core.journal.types import JournalUnavailable, NewEvent
 from harness_core.memories.recall import MEMORY_SLOT
+from harness_core.memories.render import epoch_ms
 from harness_core.memories.types import (
     MEMORY_KINDS,
     MEMORY_SCOPES,
@@ -42,6 +43,9 @@ RECALLED_EVENT = "x.pipeshub.memory.recalled"
 RUN_NOTICE = "x.pipeshub.run.notice"
 # A Node that accepts the notice below from a worker names this on its claims; an older Node refuses the code.
 MEMORY_UNAVAILABLE_NOTICE = "memory_unavailable_notice"
+# A Node that serves the pre-run memory packet's gate names this on its claims (memory v2 B1); a worker pushes none
+# under any other.
+MEMORY_PACKET = "memory_packet"
 _PATH = "/memories"
 
 
@@ -69,6 +73,8 @@ def _recalled(item: Mapping[str, JsonValue]) -> RecalledMemory:
         kind=kind,
         content=str(item["content"]),
         label=cast("dict[str, JsonValue]", label),
+        # Reader first: a Node that does not send it yet, or sends something else, leaves it unknown.
+        learned_at=epoch_ms(item.get("createdAt")),
     )
 
 
@@ -240,6 +246,7 @@ def source_free(memories: Sequence[RecalledMemory]) -> list[RecalledMemory]:
 
 
 __all__ = [
+    "MEMORY_PACKET",
     "MEMORY_UNAVAILABLE_NOTICE",
     "RECALLED_EVENT",
     "NodeMemorySource",

@@ -18,6 +18,7 @@ from tests.support import plan_gate
 
 from .pg_support import new_org
 from .test_kg_derivation import ctx, edge
+from .test_kg_first_drain import NO_STATS, RESTORE
 from .test_kg_read import _admin, _bound, flip
 from .test_kh_listing_flat import asks, prov, walk
 
@@ -347,7 +348,7 @@ async def test_a_prev_page_and_a_cursor_across_a_change_of_ready_list_what_the_w
 
 
 @pytest.mark.pg_table_lock           # changes the planner statistics of kg.records
-async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch) -> None:
+async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_of_its_depth_index(pg_db, monkeypatch, kg_statistics_held) -> None:
     """EXPLAIN gate: 12,000 records four hops down (under f2), newer than every row within two hops. A page of the default order bounded at two hops, its connector
     ready, never analysed and then analysed: every window reads records_depth_updated by one equality range per depth (no read of the connector's order), and reads
     no more rows than the bound holds plus one a range."""
@@ -367,24 +368,27 @@ async def test_the_default_order_bounded_by_depth_is_answered_by_index_searches_
             seen.append((sql, values))
         return await real(self, sql, values)
     monkeypatch.setattr(kh_listing.HeldProfile, "fetch", spy)
-    for state in ("fresh", "analysed"):
-        if state == "analysed":
-            await _admin("ANALYZE kg.records")
-        seen.clear()
-        with ctx(org):
-            page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
-        assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
-        for sql, values in seen:
-            async def go(tx, sql=sql, values=values) -> list:
-                await tx.fetchrow(kgl.PAGE_PROFILE)
-                return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
+    # The state is set here: another test's ANALYZE leaves statistics that do not know this org, which is neither of the two.
+    try:
+        for state in ("fresh", "analysed"):
+            await _admin("ANALYZE kg.records" if state == "analysed" else NO_STATS)
+            seen.clear()
             with ctx(org):
-                reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_desc", "_depth_updated", "_depth_name"))
-                                                                                  for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
-            bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
-            assert reads and not bad, f"{state}: {bad}"
-            rows = sum(n["Actual Rows"] * n["Actual Loops"] for n in reads)
-            assert rows <= 35 + len(reads), f"{state}: {rows} rows read by {len(reads)} ranges"
+                page = await p.get_knowledge_hub_connector_page_v3(**asks(org, granted_ids=EVERY), limit=50, max_depth=2, **DEFAULT)
+            assert len(page["rows"]) == 35 and seen, (state, len(page["rows"]))       # every row within two hops: g1, f1, r1, r4, x00-x29 and r9 (depth 0)
+            for sql, values in seen:
+                async def go(tx, sql=sql, values=values) -> list:
+                    await tx.fetchrow(kgl.PAGE_PROFILE)
+                    return plan_gate.scans(await tx.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *values), "records")
+                with ctx(org):
+                    reads = [n for n in await pg_db.run(go, custom_plan=True) if any(i.endswith(("_list_updated_desc", "_depth_updated", "_depth_name"))
+                                                                                      for i, _ in plan_gate.bounds(n)) or n["Node Type"] == "Seq Scan"]
+                bad = [f"{n['Node Type']}: {plan_gate.bounds(n)}" for n in reads if not plan_gate.keyed(n, r"\bhdepth = ", r".*records_depth_updated")]
+                assert reads and not bad, f"{state}: {bad}"
+                rows = sum(n["Actual Rows"] * n["Actual Loops"] for n in reads)
+                assert rows <= 35 + len(reads), f"{state}: {rows} rows read by {len(reads)} ranges"
+    finally:
+        await _admin(RESTORE)
 
 
 async def test_a_walk_in_pages_of_two_children_stores_the_same_depths(pg_db, monkeypatch) -> None:

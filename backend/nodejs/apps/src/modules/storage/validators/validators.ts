@@ -2,7 +2,7 @@ import { z } from 'zod';
 import {
   CONNECTOR_DOCUMENT_PAGE_MAX,
   CONNECTOR_VRID_PAGE_MAX,
-  MAX_SIGNED_URL_TTL_SECONDS,
+  MAX_REQUESTED_SIGNED_URL_TTL_SECONDS,
   RELOCATE_MAX_MOVES,
   MAX_MISSING_DOCUMENT_IDS,
   ARTIFACT_MAX_FILES_PER_CALL,
@@ -344,9 +344,10 @@ export const DocumentIdParamsWithVersion = z.object({
       .transform((val) => (val ? Number(val) : undefined))
       .refine(
         (num) =>
-          num === undefined || (num > 0 && num <= MAX_SIGNED_URL_TTL_SECONDS),
+          num === undefined ||
+          (num > 0 && num <= MAX_REQUESTED_SIGNED_URL_TTL_SECONDS),
         {
-          message: `expirationTimeInSeconds must be between 1 and ${MAX_SIGNED_URL_TTL_SECONDS} (7 days)`,
+          message: `expirationTimeInSeconds must be between 1 and ${MAX_REQUESTED_SIGNED_URL_TTL_SECONDS} (7 days)`,
         },
       ),
     // Local storage only: the file identity (ETag) the caller verified; a download of any other file identity answers 412.

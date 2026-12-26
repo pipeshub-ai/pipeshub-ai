@@ -64,6 +64,7 @@ from app.harness.mcp_hub.settings import harness_surface, hub_enabled
 from app.harness.mcp_runner.routing import stdio_target
 from app.harness.mcp_runner.settings import runners_enabled
 from app.utils.logging_fields import log_event
+from harness_core.mcp_hub.annotations import declared_hints
 from harness_core.mcp_hub.types import SessionKey
 
 if TYPE_CHECKING:
@@ -318,8 +319,10 @@ class MCPSessionManager:
         hit = self._cache_hits.get(server.instance_id)
         cached = next((tool for tool in hit.catalog.tools if tool.name == tool_name), None) if hit else None
         live = offered[tool_name]
+        # Hints only: a harness run stores a tool without its other annotations, such as `title` (`mcp_known`).
         if cached is not None and (
-            cached.input_schema != live.input_schema or (cached.annotations or None) != (live.annotations or None)
+            cached.input_schema != live.input_schema
+            or declared_hints(cached.annotations) != declared_hints(live.annotations)
         ):
             raise MCPToolChangedError(
                 f"The {server.display_name} MCP server changed the tool {tool_name} since this chat loaded it, "

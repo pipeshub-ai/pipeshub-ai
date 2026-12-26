@@ -729,6 +729,7 @@ class AzureFilesConnector(BaseConnector):
             # Deleted after the loop: a later share refusing the credentials must leave every record.
             # Only the stale ids wait, so memory holds one share's seen ids at a time.
             stale: list[str] = []
+            self.progress.set_units("share", 0, len(dict.fromkeys(n for n in shares_to_sync if n)))
             for share_name in dict.fromkeys(n for n in shares_to_sync if n):
                 try:
                     self.logger.info(f"Syncing share: {share_name}")
@@ -746,6 +747,7 @@ class AzureFilesConnector(BaseConnector):
                 else:
                     failed_shares.append(share_name)
                 del share_seen
+                self.progress.advance_units("share")
             if stale:
                 await self._delete_records(stale)
 
@@ -832,7 +834,7 @@ class AzureFilesConnector(BaseConnector):
             if node.get("externalRecordId") not in seen and (node.get("_key") or node.get("id"))
         ]
         if stale:
-            self.logger.info(f"Removing {len(stale)} records of items no longer in share {share_name}")
+            self.logger.debug(f"Removing {len(stale)} records of items no longer in share {share_name}")
         return stale
 
     async def _delete_records(self, record_ids: list[str]) -> None:
@@ -863,7 +865,7 @@ class AzureFilesConnector(BaseConnector):
             return set()
         removed: set[str] = set()
         for share_name in sorted({g.get("externalGroupId") for g in groups} - synced - {None, ""}):
-            self.logger.info(f"Removing share {share_name}, which is no longer synced")
+            self.logger.debug(f"Removing share {share_name}, which is no longer synced")
             if await self.data_entities_processor.on_record_group_deleted(share_name, self.connector_id):
                 removed.add(share_name)
             else:
@@ -927,13 +929,13 @@ class AzureFilesConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 modified_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: after {after_dt}")
+                self.logger.debug(f"Applying modified date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(
                     tzinfo=timezone.utc
                 )
                 modified_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying modified date filter: before {before_dt}")
+                self.logger.debug(f"Applying modified date filter: before {before_dt}")
 
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
         if created_date_filter and not created_date_filter.is_empty():
@@ -941,13 +943,13 @@ class AzureFilesConnector(BaseConnector):
             if after_iso:
                 after_dt = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
                 created_after_ms = int(after_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: after {after_dt}")
+                self.logger.debug(f"Applying created date filter: after {after_dt}")
             if before_iso:
                 before_dt = datetime.fromisoformat(before_iso).replace(
                     tzinfo=timezone.utc
                 )
                 created_before_ms = int(before_dt.timestamp() * 1000)
-                self.logger.info(f"Applying created date filter: before {before_dt}")
+                self.logger.debug(f"Applying created date filter: before {before_dt}")
 
         return modified_after_ms, modified_before_ms, created_after_ms, created_before_ms
 
@@ -1110,7 +1112,7 @@ class AzureFilesConnector(BaseConnector):
             filter_value = extensions_filter.value
             operator = extensions_filter.get_operator()
             operator_str = operator.value if hasattr(operator, 'value') else str(operator)
-            self.logger.info(
+            self.logger.debug(
                 f"File extensions filter active for share {share_name}: "
                 f"operator={operator_str}, extensions={filter_value}"
             )
@@ -1142,7 +1144,7 @@ class AzureFilesConnector(BaseConnector):
 
         scope = FolderScope.from_filters(sync_filters)
         if not scope.is_everything:
-            self.logger.info(f"Folder filter for share {share_name}: {scope.describe()}")
+            self.logger.debug(f"Folder filter for share {share_name}: {scope.describe()}")
         list_roots = {p.rstrip("/") for p in scope.list_prefixes}
         chosen_folders = {p for p in list_roots if p}
         batch_records: list[tuple[FileRecord, list[Permission]]] = []
@@ -1275,6 +1277,8 @@ class AzureFilesConnector(BaseConnector):
                                     else scope.includes_file(item_path)
                                 )
                                 if not in_scope:
+                                    if not is_directory:
+                                        self.progress.note_filtered("folder")
                                     continue
 
                                 # Check extension filter
@@ -1282,6 +1286,7 @@ class AzureFilesConnector(BaseConnector):
                                     self.logger.debug(
                                         f"Skipping {item_path}: does not pass extension filter"
                                     )
+                                    self.progress.note_filtered("extension")
                                     continue
 
                                 if not self._pass_date_filters(
@@ -1291,6 +1296,7 @@ class AzureFilesConnector(BaseConnector):
                                     created_after_ms,
                                     created_before_ms,
                                 ):
+                                    self.progress.note_filtered("date")
                                     continue
 
                                 # Seen before processing: an item that fails to
@@ -1609,7 +1615,7 @@ class AzureFilesConnector(BaseConnector):
 
                 # Content changed or missing revision - sync properly from Azure Files
                 if current_revision_id and stored_revision and current_revision_id != stored_revision:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Content change detected: {normalized_path} - externalRevisionId changed from {stored_revision} to {current_revision_id}"
                     )
                 elif not current_revision_id or not stored_revision:
@@ -1643,7 +1649,7 @@ class AzureFilesConnector(BaseConnector):
 
                 if existing_record:
                     is_move = True
-                    self.logger.info(
+                    self.logger.debug(
                         f"Move/rename detected: {normalized_path} - file moved from {existing_record.external_record_id} to {external_record_id}"
                     )
                 else:
@@ -2035,10 +2041,10 @@ class AzureFilesConnector(BaseConnector):
         """Reindex records by checking for updates at source and publishing reindex events."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(
+            self.logger.debug(
                 f"Starting reindex for {len(record_results)} Azure Files records"
             )
 
@@ -2071,13 +2077,13 @@ class AzureFilesConnector(BaseConnector):
 
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB")
 
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(
                     non_updated_records
                 )
-                self.logger.info(
+                self.logger.debug(
                     f"Published reindex events for {len(non_updated_records)} records"
                 )
 

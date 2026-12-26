@@ -20,6 +20,7 @@ import { AgentsApi } from '../../api';
 import type { AgentListRecord } from '../../types';
 import { AgentIndexRow, agentIndexGrid, agentKeyOf } from './agent-index-row';
 import { ImportAgentDialog } from '../import-agent-dialog';
+import { AgentsAwaitingConfirmation } from './agents-awaiting-confirmation';
 import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 
 const DEFAULT_PAGE_SIZE = 50;
@@ -310,6 +311,8 @@ export function AgentsIndex() {
           )}
         </Flex>
       </Flex>
+
+      <AgentsAwaitingConfirmation />
 
       {searchOpen && (
         <Flex

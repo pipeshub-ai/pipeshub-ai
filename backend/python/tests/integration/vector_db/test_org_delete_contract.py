@@ -220,7 +220,7 @@ class _RecordIndexEraseContract:
             await _outside_org(index.ensure_collection())
             for org, n in ((A, 4), (B, 3)):
                 docs = [RecordIndexDocument(org, f"r{i}", 1, "c1", "JIRA", "TICKET", ["status=DONE"]) for i in range(n)]
-                assert (await index.upsert(docs)).completed
+                assert (await index.upsert(docs, fence=1)).completed
             assert await count_org_vectors(A, registry, vector_service, None) == 4
             await delete_org_vectors(logger, A, registry, vector_service, None)
             assert await count_org_vectors(A, registry, vector_service, None) == 0

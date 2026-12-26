@@ -204,7 +204,7 @@ class SqlSyncLifecycleMixin:
         ]
         if not stale:
             return set()
-        self.logger.info(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
+        self.logger.debug(f"Removing {len(stale)} {record_type.value} record(s) nothing lists any more")
         return {external_id for external_id, _ in stale} - await self._remove_in_batches(sorted(stale))
 
     # --- renames ------------------------------------------------------------
@@ -278,7 +278,7 @@ class SqlSyncLifecycleMixin:
                 return {}, {}
         done = {old: renamed[old] for old in moves}
         for old_fqn, new_fqn in sorted(done.items()):
-            self.logger.info(f"Table {old_fqn} is now {new_fqn}; kept its record")
+            self.logger.debug(f"Table {old_fqn} is now {new_fqn}; kept its record")
         return done, moves
 
     async def _finish_interrupted_moves(self, stored: Mapping[str, Any]) -> None:

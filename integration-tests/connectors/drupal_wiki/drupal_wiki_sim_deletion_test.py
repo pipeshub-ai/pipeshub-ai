@@ -4,34 +4,26 @@
 Drupal Wiki on the simulator – what is gone at the source, and a full sync
 ===========================================================================
 
-A page, attachment or space deleted in the wiki must stop being readable in PipesHub; a full sync removes whatever it
-read to be gone, and keeps what it could not read. Where an incremental sync does not see a deletion yet, the test
-names the open pull request that makes it see it, and fails once that gap no longer shows.
+A page, attachment or space deleted in the wiki must stop being readable in PipesHub, after an incremental sync as after
+a full one; a sync keeps what it could not read.
 
-  TC-DWSIM-DEL-001  Pages and an attachment deleted while the connector is disabled: the sync after enabling it still
-                    holds them [#5799]; a full sync removes them
+  TC-DWSIM-DEL-001  Pages and an attachment deleted while the connector is disabled: the sync after enabling it
+                    removes them
   TC-DWSIM-DEL-002  A full sync whose page listing of one space fails persistently removes nothing and does not report
                     success; the next clean full sync matches the wiki
-  TC-DWSIM-DEL-003  A space deleted with its pages: the incremental sync still holds them [#5799]; a full sync removes
-                    pages and space
+  TC-DWSIM-DEL-003  A space deleted with its pages: the incremental sync removes pages and space
   TC-DWSIM-DEL-004  A page sent to the trash from the UI (the trash extension on; hidden, or listed in the trash
-                    space), then restored with lastModified unchanged
-  TC-DWSIM-DEL-005  An attachment deleted while its page's lastModified stays: still held by an incremental sync
-                    [#6082], removed by a full sync
+                    space), then restored with lastModified unchanged: the next incremental sync removes them, then has the
+                    restored one back
+  TC-DWSIM-DEL-005  An attachment deleted while its page's lastModified stays: removed by an incremental sync
   TC-DWSIM-DEL-006  A page deleted whose sub-pages stay (they move one level up)
 """
 
 import pytest
 from connectors.drupal_wiki.sim_instances import HANDBOOK_SPACE, ROOT_PAGE
-from connectors.drupal_wiki.sim_world import SEED_SPECIAL_SPACES, DrupalWorld, gap, succeeded
+from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
 
 PAGE_LIST = r"^/api/rest/scope/api/page$"
-
-
-def gone(pr: str, *records: str) -> dict:
-    """Records of what the wiki no longer has: stored, and read by people, until a full sync unlinks them."""
-    return {"STALE": gap(pr, records=records), "LEAK:stale-record": gap(pr, records=records)}
-
 
 
 @pytest.mark.integration
@@ -46,7 +38,7 @@ class TestDrupalWikiSimDeletion:
         await w._wait_idle()
         w.mutate(("page_delete", {"id": 109}), ("page_delete", {"id": 303}))
         assert succeeded(await w.enable())
-        await w.assert_matches_source("after enabling the connector with pages deleted meanwhile", known=gone("#5799", "page:109", "attachment:5003", "page:303"))
+        await w.assert_matches_source("after enabling the connector with pages deleted meanwhile")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")
 
@@ -71,10 +63,7 @@ class TestDrupalWikiSimDeletion:
         assert succeeded(await w.start())
         w.mutate(("space_delete", {"id": HANDBOOK_SPACE}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after a space was deleted",
-                                      known={**gone("#5799", "page:401", "page:402", "attachment:5005"),
-                                             # the deleted space is still a record group until a full sync
-                                             "STALE-GROUP": gap("#5799", names=[*SEED_SPECIAL_SPACES, "Company Handbook"])})
+        await w.assert_matches_source("after a space was deleted")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")
 
@@ -85,33 +74,21 @@ class TestDrupalWikiSimDeletion:
         assert succeeded(await w.start(knobs={"trash_extension": True, "trashed_visibility": visibility}))
         w.mutate(("page_delete", {"id": 402, "mode": "ui"}), ("page_delete", {"id": 202, "mode": "ui"}))
         assert succeeded(await w.sync())
-        # Listed in the trash space, the page is written under it, where nobody reads it; hidden, it is not seen at all.
-        gaps = (gone("#5799", "page:402", "page:202") if visibility == "hidden"
-                else {"STALE": gap("#5799", records=["page:402", "page:202"])})
-        await w.assert_matches_source(f"after pages went to the trash ({visibility})", known=gaps)
+        await w.assert_matches_source(f"after pages went to the trash ({visibility})")
         assert succeeded(await w.sync(full=True))
-        # In the trash space (a synced space whatever its type) the pages stay, under the trash's grants.
-        await w.assert_matches_source("after a full sync", known=None if visibility == "hidden" else {
-            "STALE": gap("#5799", records=["page:402", "page:202"], spaces=["91"])})
+        await w.assert_matches_source("after a full sync")
         w.mutate(("page_restore", {"id": 202}))
         assert succeeded(await w.sync())
-        # Hidden: the full sync had unlinked the page, and nothing lists it again. In the trash space: it stays filed there.
-        restored = ({"DENIED:open-space": gap("#5799", records=["page:202"])} if visibility == "hidden" else
-                    {"DENIED:open-space": gap("#5799", records=["page:202"]),
-                     "PARENT": gap("#5799", records=["page:202"]),
-                     "STALE": gap("#5799", records=["page:402"], spaces=["91"])})
-        await w.assert_matches_source("after the page was restored (its lastModified did not change)", known=restored)
+        await w.assert_matches_source("after the page was restored (its lastModified did not change)")
         assert succeeded(await w.sync(full=True))
-        await w.assert_matches_source("after a full sync", known=None if visibility == "hidden" else {
-            "STALE": gap("#5799", records=["page:402"], spaces=["91"])})
+        await w.assert_matches_source("after a full sync with the page restored")
 
     async def test_tc_dwsim_del_005_attachment_deleted_under_an_unchanged_page(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world
         assert succeeded(await w.start(knobs={"bumps_last_modified": ["edit"]}))
         w.mutate(("attachment_delete", {"id": 5000}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after an attachment was deleted under a page whose lastModified stayed",
-                                      known=gone("#6082", "attachment:5000"))
+        await w.assert_matches_source("after an attachment was deleted under a page whose lastModified stayed")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")
 
@@ -120,6 +97,6 @@ class TestDrupalWikiSimDeletion:
         assert succeeded(await w.start())
         w.mutate(("page_delete", {"id": ROOT_PAGE}), ("page_edit", {"id": 102, "body_extra": "<p>moved up</p>"}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after a page was deleted and its child edited", known=gone("#5799", "page:101"))
+        await w.assert_matches_source("after a page was deleted and its child edited")
         assert succeeded(await w.sync(full=True))
         await w.assert_matches_source("after a full sync")

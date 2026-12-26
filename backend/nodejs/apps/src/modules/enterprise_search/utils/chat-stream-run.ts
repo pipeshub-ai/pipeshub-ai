@@ -150,6 +150,8 @@ export class ChatStreamRun {
     res.on('close', () => {
       if (!res.writableEnded) this.clientLeft = true;
     });
+    // A close that fired before this run was made (the handler awaited a check first) is not replayed.
+    if (res.destroyed === true && !res.writableEnded) this.clientLeft = true;
   }
 
   /** Adds the conversation and agent to every later line of the request. */

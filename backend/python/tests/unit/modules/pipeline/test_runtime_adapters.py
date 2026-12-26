@@ -1,7 +1,6 @@
 """The runtime's adapters: the deferred publisher, classify's graph-backed IO, and assembly."""
 
 import asyncio
-import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,6 +17,7 @@ from app.modules.pipeline.runtime import PipelineRuntime, build_pipeline_runtime
 from app.modules.pipeline.stage import Deadline
 from app.modules.pipeline.stages.classify_io import GraphClassifyIO
 from app.services.resource_governor.models import ParseTier
+from tests.support.loop_topology import worker_loop
 
 
 def _job(**overrides: object) -> StageJob:
@@ -39,9 +39,6 @@ class TestDeferredPublisher:
 
     @pytest.mark.asyncio
     async def test_publishes_on_the_producers_loop(self) -> None:
-        producer_loop = asyncio.new_event_loop()
-        thread = threading.Thread(target=producer_loop.run_forever, daemon=True)
-        thread.start()
         seen: list[asyncio.AbstractEventLoop] = []
 
         async def send_event(topic: str, event_type: str, payload: dict[str, object], key: str | None = None) -> bool:
@@ -51,14 +48,10 @@ class TestDeferredPublisher:
         producer = MagicMock()
         producer.send_event = send_event
         publisher = DeferredPublisher()
-        publisher.bind(producer, producer_loop)
-        try:
+        with worker_loop() as producer_loop:
+            publisher.bind(producer, producer_loop)
             assert await publisher.send_event("pipeline.classify", "stageJob", {"a": 1}, key="c") is True
             assert seen == [producer_loop]
-        finally:
-            producer_loop.call_soon_threadsafe(producer_loop.stop)
-            thread.join(timeout=5)
-            producer_loop.close()
 
 
 def _record(document: dict[str, object]) -> Record:
@@ -130,13 +123,13 @@ class TestGraphClassifyIO:
         assert [call.kwargs.get("index_summary", True) for call in calls] == [True, False]
 
 
-def _runtime() -> PipelineRuntime:
+def _runtime(graph: AsyncMock | None = None) -> PipelineRuntime:
     sink = MagicMock()
     sink.blob_storage = AsyncMock()
     return build_pipeline_runtime(
         logger=MagicMock(),
         config_service=AsyncMock(),
-        graph=AsyncMock(),
+        graph=graph or AsyncMock(),
         sink=sink,
         document_extraction=AsyncMock(),  # type: ignore[arg-type]
         extraction_client=None,
@@ -162,6 +155,16 @@ def test_the_legacy_settle_of_the_followers_holds_the_record_lease_of_the_runtim
     (its removal of what it created is safe only while no other writer of the same copy is inside the window)."""
     runtime = _runtime()
     assert runtime.follower_enrichment._record_leases is runtime.record_leases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("orgs", "may_run"), [(["org-1"], True), (["org-1", "org-2"], False)])
+async def test_the_coordinator_of_the_runtime_asks_whether_a_run_for_copies_may_start(orgs: list[str], may_run: bool) -> None:
+    graph = AsyncMock(stage_states_by_org=False)
+    graph.get_all_orgs.return_value = [{"_key": key} for key in orgs]
+    graph.get_nodes_by_filters.return_value = []
+    ask = _runtime(graph).coordinator._may_run_for_followers
+    assert ask is not None and await ask() is may_run
 
 
 def test_health_reports_each_stage_with_zeroed_outcomes() -> None:

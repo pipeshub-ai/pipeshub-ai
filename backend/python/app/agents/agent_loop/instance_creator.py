@@ -24,6 +24,7 @@ from app.agents.actions.util.sign_in_rejected import (
 from app.agents.agent_loop.mcp_liveness import toolset_liveness
 from app.agents.tools.factories.base import ToolsetAuthError
 from app.agents.tools.factories.registry import ClientFactoryRegistry
+from app.agents.agent_tool_confirmation import CredentialAccount, credential_account
 from app.harness.credentials.connect import connect_text
 from app.harness.credentials.read_through import record_digest
 from app.harness.credentials.sign_in_rejection import (
@@ -129,6 +130,11 @@ class ToolInstanceCreator:
         # vendor rejected the saved sign-in, which every later call of the request is refused without asking.
         self._record_digests: dict[tuple, str] = self._tool_state.setdefault("_client_record_digests", {})
         self._sign_in_rejected: dict[str, str] = self._tool_state.setdefault(SIGN_IN_REJECTED_STATE, {})
+        # The account each instance's client was built with, which the people-list gate checks a confirmation
+        # against: the record the run uses, not a later read of it.
+        self._credential_accounts: dict[str, CredentialAccount] = self._tool_state.setdefault(
+            "_client_credential_accounts", {}
+        )
 
     @property
     def config_service(self) -> Any:
@@ -250,6 +256,8 @@ class ToolInstanceCreator:
                 self._client_cache[cache_key] = client
                 # What the client was built from: a rejection withdraws the record only if it is still this one.
                 self._record_digests[cache_key] = record_digest(record)
+                if toolset_id:
+                    self._credential_accounts[toolset_id] = credential_account(record)
                 self._log.debug("Cached client for %s (toolset: %s)", app_name, toolset_id)
             except (ToolsetAuthError, ClientConfigError, CredentialRefused):
                 raise
@@ -320,6 +328,11 @@ class ToolInstanceCreator:
         if toolset_id is None or scope is None:
             return None
         return (self._context.org_id, toolset_id, owner_scoped(scope.name)[1])
+
+    def credential_account(self, toolset_id: str | None) -> CredentialAccount | None:
+        """The account the request's client for ``toolset_id`` was built with; None when none was built from a
+        stored record."""
+        return self._credential_accounts.get(toolset_id) if toolset_id else None
 
     def call_gate(self, app_name: str, toolset_id: str | None) -> Callable[[], Awaitable[None]] | None:
         """Awaited before every call of the toolset's tools (QA23-F1, F3): an unconnected toolset is refused

@@ -42,7 +42,7 @@ _NOTIFY = (
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The structure generation is kept only while the scope fields are on."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 @pytest.fixture
@@ -197,7 +197,7 @@ async def test_stamps_that_cannot_be_marked_raise_and_the_cache_is_still_dropped
 async def test_with_the_scope_fields_off_there_is_no_generation_to_move(order: list, monkeypatch: pytest.MonkeyPatch) -> None:
     """Like every structural write: no stamp exists while the scope fields are off, so nothing is bumped. The write and the
     other two refreshes are the same."""
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     monkeypatch.delenv("ACL_FILTER_MODE", raising=False)
     provider = _provider(order)
 

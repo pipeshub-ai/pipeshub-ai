@@ -19,15 +19,17 @@ export interface LicenseStatusView {
   status: LicenseStatus;
   license: LicenseView | null;
   upcoming: LicenseView | null;
-  /** Null while no license has started and enforcement is off: everything works as before license keys. */
+  /** Null only until the first license check, moments after the first start. */
   permissionSync: { allowed: boolean; until: string | null } | null;
   ignored: number;
   /** Any installed key here, ended or upcoming included, is a development key: billing issues one only once. */
   hadDevelopmentKey: boolean;
   /** Any installed key here, ended included, was bought: billing gives a paid install no development key. */
   hadPurchasedKey: boolean;
-  /** Null until enforcement is on; `endsAt` null for an install that needs no grace. */
+  /** Null until the first check; `endsAt` null for an install that needs no grace. */
   upgradeGrace: { endsAt: string | null; affected: boolean | null } | null;
+  /** People holding a seat of the key in force; null when nothing caps seats. */
+  seatLimit: { used: number } | null;
 }
 
 export interface InstallResult {
@@ -55,6 +57,8 @@ export interface SubscriptionView {
   seats: number;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
+  /** The lower seat count that starts at `currentPeriodEnd`; null while no decrease is waiting. */
+  renewalSeats: number | null;
   licenseExpiresAt: string;
 }
 

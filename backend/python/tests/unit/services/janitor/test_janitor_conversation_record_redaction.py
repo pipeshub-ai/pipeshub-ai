@@ -9,6 +9,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.services import paid_results_cleanup
+from app.connectors.services.conversation_redaction_intents import (
+    DIRECTORY,
+    record_redaction_intent,
+    settle_after_delete,
+)
 from app.exceptions.indexing_exceptions import IndexingError
 from app.modules.indexing.conversation_redaction import REDACT_PATH
 from app.scripts.conversation_record_redaction import sweep
@@ -20,7 +26,11 @@ from app.services.janitor.tasks.conversation_record_redaction import (
     ConversationRecordRedactionTask,
     SweepFailedError,
 )
+from app.services.paid_cache.cache import PaidResultCache
+from app.services.paid_cache.keys import CacheKey
+from app.services.paid_cache.locks import InProcessLocks
 from tests.support.config_double import bridge_cas
+from tests.support.paid_cache import MemoryResultStore, record_in_flight
 from tests.unit.services.janitor.support import NOW, FakeGraph, make_ctx
 
 if TYPE_CHECKING:
@@ -108,6 +118,15 @@ def _endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.services.janitor.node_call.mint_service_token", lambda _secret, claims: claims["orgId"])
 
 
+@pytest.fixture(autouse=True)
+def results(monkeypatch: pytest.MonkeyPatch) -> MemoryResultStore:
+    """The deleted records' stored model results."""
+    store = MemoryResultStore()
+    cache = PaidResultCache(store, InProcessLocks())
+    monkeypatch.setattr(paid_results_cleanup.paid_cache_access, "paid_cache_for", lambda *_a, **_k: cache)
+    return store
+
+
 def _config(intents: dict[str, Any] | None = None) -> AsyncMock:
     """The secret Node's token is minted with, and the delete intents the key-value store holds."""
     held = dict(intents or {})
@@ -139,11 +158,11 @@ async def _drain(task: ConversationRecordRedactionTask, graph: Graph, *, dry_run
 
 
 async def _drain_with(
-    task: ConversationRecordRedactionTask, graph: Graph, config: AsyncMock, *, dry_run: bool = False,
+    task: ConversationRecordRedactionTask, graph: Graph, config: AsyncMock, *, dry_run: bool = False, cursor: dict | None = None,
 ) -> dict[str, int]:
     """Every batch of one run, as the runner chains them; the summed counts."""
     totals = {"processed": 0, "deleted": 0, "skipped": 0, "batches": 0}
-    cursor: dict = {}
+    cursor = cursor or {}
     while True:
         result = await task.run_batch(make_ctx(graph, cursor=cursor, dry_run=dry_run, config=config))
         for k in ("processed", "deleted", "skipped"):
@@ -299,8 +318,6 @@ async def test_the_operator_command_runs_every_batch_once_or_one_org() -> None:
 
 async def test_one_org_s_run_never_reaches_another_org_even_when_its_org_is_absent() -> None:
     """A cursor naming an org that is gone falls through to the next org; an explicit --org must not."""
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
     graph = _graph(orgs=["org-b"])
     node = Node({"org-b": ["gone-b"]})
     other = f"{DIRECTORY}org-b/kb1/x"
@@ -315,8 +332,6 @@ async def test_one_org_s_run_never_reaches_another_org_even_when_its_org_is_abse
 async def test_a_delete_intent_is_settled_first_even_when_the_org_holds_no_record_any_more() -> None:
     """Deleting an org's only knowledge base leaves its graph empty: the sweep's guard skips such an org, the intent
     named its records and is settled."""
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
     key = f"{DIRECTORY}org-a/kb1/x"
     config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1", "gone-2"], "requestedAt": 1, "armed": True}})
     node = Node({"org-a": ["gone-1", "gone-2"]})
@@ -328,21 +343,19 @@ async def test_a_delete_intent_is_settled_first_even_when_the_org_holds_no_recor
     assert result.deleted >= 2
 
 
-async def test_a_delete_intent_whose_redaction_fails_stays_and_the_batch_raises_for_the_runner() -> None:
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
+async def test_a_delete_intent_whose_redaction_fails_stays_and_the_batch_raises_for_the_runner(results: MemoryResultStore) -> None:
+    """Its stored model results go all the same: they do not need Node's redaction route."""
+    await _store_result(PaidResultCache(results, InProcessLocks()), "org-a", "gone-1")
     key = f"{DIRECTORY}org-a/kb1/x"
     config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}})
 
     with pytest.raises(IndexingError):
         await ConversationRecordRedactionTask(Node({}, fail=REDACT_PATH)).run_batch(make_ctx(_graph(), config=config))
 
-    assert key in config.held
+    assert key in config.held and results.paths("org-a", "gone-1") == []
 
 
 async def test_an_unarmed_intent_of_a_delete_still_running_is_left_alone() -> None:
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
     key = f"{DIRECTORY}org-a/kb1/x"
     config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["r"], "requestedAt": NOW, "armed": False}})
     node = Node({})
@@ -385,8 +398,6 @@ async def test_node_failing_to_say_what_it_redacted_fails_the_batch() -> None:
 
 
 async def test_an_intent_is_settled_in_a_batch_in_the_middle_of_a_sweep() -> None:
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
     key = f"{DIRECTORY}org-a/kb1/x"
     config = _config({key: {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1"], "requestedAt": 1, "armed": True}})
     node = Node({"org-a": ["live-1"]})
@@ -456,8 +467,6 @@ async def test_a_sweep_that_ended_is_not_run_again_while_the_intents_go_on() -> 
 
 
 async def test_intents_count_only_what_they_redact_and_a_dry_run_counts_them_once() -> None:
-    from app.connectors.services.conversation_redaction_intents import DIRECTORY
-
     key = f"{DIRECTORY}org-a/kb1/x"
     entry = {"orgId": "org-a", "connectorId": "kb1", "recordIds": ["gone-1", "live-1"], "requestedAt": 1, "armed": True}
     graph = _graph("live-1")
@@ -522,3 +531,96 @@ async def test_a_discovery_page_that_keeps_failing_never_holds_back_an_unfinishe
 
     assert node.redacted == [("org-a", ["requested"])]
     assert cursor == {"unfinished": True}
+
+
+def _intent(org: str, *ids: str, **fields: object) -> dict[str, Any]:
+    return {"orgId": org, "connectorId": "kb1", "recordIds": list(ids), "requestedAt": 1, "armed": True, **fields}
+
+
+async def _store_result(cache: PaidResultCache, org: str, record: str, page: str = "p1") -> None:
+    with record_in_flight(org, record):
+        await cache.get_or_compute(CacheKey(org, record, "ocr_page", 1, "m", "p", "q", page), AsyncMock(return_value="text"))
+
+
+async def test_an_intent_keeps_the_ids_not_purged_and_never_holds_back_another_org(
+    monkeypatch: pytest.MonkeyPatch, results: MemoryResultStore,
+) -> None:
+    cache = PaidResultCache(results, InProcessLocks())
+    for org, record in (("org-a", "gone-1"), ("org-a", "gone-2"), ("org-b", "gone-3"), ("org-a", "live-1")):
+        await _store_result(cache, org, record)
+    monkeypatch.setenv("PAID_CACHE_WRITE", "off")      # results stored before it was switched off go too
+    first, second = f"{DIRECTORY}org-a/kb1/x", f"{DIRECTORY}org-b/kb1/x"
+    config = _config({first: _intent("org-a", "gone-1", "gone-2", "live-1"), second: _intent("org-b", "gone-3")})
+    graph, node = _graph("live-1", orgs=["org-a", "org-b"]), Node({"org-a": ["gone-1", "gone-2"], "org-b": ["gone-3"]})
+    purge = results.purge_records
+    refused = {"gone-2"}
+
+    async def partly(org: str, ids: list[str]) -> dict[str, BaseException | None]:
+        done = await purge(org, [i for i in ids if i not in refused])
+        return {**done, **{i: OSError("storage") for i in ids if i in refused}}
+
+    results.purge_records = partly  # type: ignore[method-assign]
+    await _drain_with(ConversationRecordRedactionTask(node), graph, config)
+
+    assert next(ids for org, ids in node.redacted if org == "org-a") == ["gone-1", "gone-2"]
+    assert config.held[first]["recordIds"] == ["gone-2"] and second not in config.held
+    assert results.paths("org-a", "gone-1") == [] == results.paths("org-b", "gone-3") and results.paths("org-a", "gone-2")
+
+    refused.clear()
+    await _drain_with(ConversationRecordRedactionTask(node), graph, config)
+    assert first not in config.held and results.paths("org-a", "gone-2") == []
+    assert results.paths("org-a", "live-1")      # held by the graph: never purged
+
+
+async def test_what_a_parse_stored_after_a_delete_during_a_redis_outage_goes_at_the_next_run(
+    monkeypatch: pytest.MonkeyPatch, results: MemoryResultStore,
+) -> None:
+    class Down(InProcessLocks):
+        degraded = True
+
+    monkeypatch.setenv("PAID_CACHE_WRITE", "on")
+    parsing = PaidResultCache(results, InProcessLocks())
+    await _store_result(parsing, "org-a", "gone-1")
+    healthy = paid_results_cleanup.paid_cache_access.paid_cache_for
+    config, node, graph = _config(), Node({}), _graph()
+    keys = await record_redaction_intent(config, org_id="org-a", connector_id="kb1", record_ids=["gone-1"])
+
+    monkeypatch.setattr(paid_results_cleanup.paid_cache_access, "paid_cache_for", lambda *_a, **_k: PaidResultCache(results, Down()))
+    monkeypatch.setattr("app.connectors.services.conversation_redaction_intents.redact_record_text", AsyncMock())
+    await settle_after_delete(config, graph, logging.getLogger("test"), keys)
+    assert results.paths("org-a", "gone-1") == [] and config.held[keys[0]]["armed"] is True
+    await _store_result(parsing, "org-a", "gone-1", "late")
+    assert results.paths("org-a", "gone-1")
+
+    monkeypatch.setattr(paid_results_cleanup.paid_cache_access, "paid_cache_for", healthy)
+    await _drain_with(ConversationRecordRedactionTask(node), graph, config)
+    assert results.paths("org-a", "gone-1") == [] and keys[0] not in config.held
+
+
+async def test_a_confirmed_intent_and_a_dry_run_purge_nothing(results: MemoryResultStore) -> None:
+    """A confirmed intent is a record delete's, which purges its own: the id may name a live record again."""
+    cache = PaidResultCache(results, InProcessLocks())
+    for record in ("again", "gone-1"):
+        await _store_result(cache, "org-a", record)
+    confirmed, plain = f"{DIRECTORY}org-a/record/x", f"{DIRECTORY}org-a/kb1/x"
+
+    config = _config({confirmed: _intent("org-a", "again", confirmed=True)})
+    await _drain_with(ConversationRecordRedactionTask(Node({})), _graph("again"), config)
+    assert confirmed not in config.held and results.paths("org-a", "again")
+
+    config = _config({plain: _intent("org-a", "gone-1")})
+    await _drain_with(ConversationRecordRedactionTask(Node({})), _graph(), config, dry_run=True)
+    assert plain in config.held and results.paths("org-a", "gone-1")
+
+
+async def test_a_slow_purge_ends_the_page_and_the_next_batch_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.janitor.tasks.conversation_record_redaction.PURGE_SECONDS", 0.0)
+    config = _config({f"{DIRECTORY}org-a/kb1/{i}": _intent("org-a", f"gone-{i}") for i in range(3)})
+    node = Node({})
+    task = ConversationRecordRedactionTask(node)
+
+    first = await task.run_batch(make_ctx(_graph(), config=config))
+    assert len(node.redacted) == 1 and first.more and first.cursor["intents"] == f"{DIRECTORY}org-a/kb1/0"
+
+    await _drain_with(task, _graph(), config, cursor=first.cursor)
+    assert not [k for k in config.held if k.startswith(DIRECTORY)]

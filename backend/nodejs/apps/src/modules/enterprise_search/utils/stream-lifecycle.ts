@@ -30,6 +30,8 @@ export interface ResponseWatchable {
   on(event: 'close', listener: () => void): unknown;
   readonly writableEnded?: boolean;
   readonly writableFinished?: boolean;
+  /** True once the connection is gone; read when the watch begins, since a close that already fired is not replayed. */
+  readonly destroyed?: boolean;
 }
 
 /**
@@ -130,6 +132,9 @@ export function attachUpstreamAbort(
         : onClose(),
     ),
   );
+  // The client left while the handler awaited something before this watch began (an access check): its close fired
+  // before the listener existed and is not replayed, so it counts now.
+  if (res.destroyed === true) onClose();
 
   return {
     signal: controller.signal,

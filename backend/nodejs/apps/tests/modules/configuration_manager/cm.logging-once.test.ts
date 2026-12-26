@@ -27,6 +27,7 @@ import { testControlPlane } from '../control-plane/support/in-memory'
 import { InMemoryHeadRevisions } from '../control-plane/support/head-revisions-contract'
 import AmazonS3Adapter from '../../../src/modules/storage/providers/s3.provider'
 import { StorageUploadError } from '../../../src/libs/errors/storage.errors'
+import { ContainerClient } from '@azure/storage-blob'
 // The S3 settings check reads createS3Service off this exports object at call time.
 const s3Provider = require('../../../src/modules/storage/providers/s3.provider') as typeof import('../../../src/modules/storage/providers/s3.provider')
 
@@ -287,6 +288,36 @@ describe('Configuration manager routes log each failure once', function () {
       // The check's WARN is the failure's record: the vendor's status and code, never its text.
       expect(r.lines.filter((x) => x.service === 'S3HealthCheck' && level(x) === 'warn').map((x) => [x.message, x.status, x.metadata])).to.deep.equal([
         ['S3 upload check failed', 403, { capability: 'upload', code: 'AccessDenied' }],
+      ])
+    } finally {
+      await s.close()
+    }
+  })
+
+  it('an Azure storage save the check refuses is answered 400 by the route: the check\'s WARN is its one line', async () => {
+    const KEY_TEXT = 'Server failed to authenticate the request for account n5a9acct'
+    sinon
+      .stub(ContainerClient.prototype, 'getProperties')
+      .rejects(Object.assign(new Error(KEY_TEXT), { statusCode: 403, code: 'AuthenticationFailed', details: { errorCode: 'AuthenticationFailed' } }))
+    const kv = new MemoryKvStore()
+    const s = await serve(kv, backend.url)
+    try {
+      const r = await send(s, 'POST', '/storageConfig', {
+        storageType: 'azureBlob',
+        accountName: 'n5a9acct',
+        accountKey: Buffer.from('n5a9-not-a-key').toString('base64'),
+        containerName: 'files',
+      })
+      expect(r.status).to.equal(400)
+      expect(JSON.parse(r.text).error.message).to.not.contain(KEY_TEXT)
+      expect(kv.values.size, 'nothing saved').to.equal(0)
+      expect(written(r.lines)).to.not.contain(KEY_TEXT)
+      expect(failureLines(r.lines)).to.deep.equal([])
+      expect(fromController(r.lines)).to.deep.equal([])
+      const end = r.lines.filter((x) => x.message === 'http.request.end')
+      expect(end.map((x) => [x.status, x.error_class, x.outcome])).to.deep.equal([[400, 'bad_request', 'failure']])
+      expect(r.lines.filter((x) => x.service === 'AzureBlobHealthCheck' && level(x) === 'warn').map((x) => [x.message, x.status, x.metadata])).to.deep.equal([
+        ['Azure Blob Storage settings check failed', 403, { outcome: 'refused', code: 'AuthenticationFailed' }],
       ])
     } finally {
       await s.close()

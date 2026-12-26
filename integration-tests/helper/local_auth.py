@@ -11,6 +11,8 @@ import json
 import os
 import time
 import uuid
+import warnings
+from pathlib import Path
 from typing import Tuple
 
 import requests
@@ -97,6 +99,27 @@ def obtain_local_oauth_credentials(base_url: str, timeout: int = 30) -> tuple[st
         base_url, access_token, service_account_id, timeout
     )
     return client_id, client_secret
+
+
+def install_test_license(base_url: str, timeout: int = 30) -> None:
+    """Install the tests' licence, so company-wide connectors copy who can see what from their source.
+
+    It turns on permission sync only, for any number of users. The integration compose files trust its key; any other
+    stack refuses it, and the tests then run with the licence that stack has. Installing it again changes nothing.
+    """
+    base_url = base_url.rstrip("/")
+    resp = requests.post(
+        f"{base_url}/api/v1/license",
+        headers={"Authorization": f"Bearer {obtain_user_session_token(base_url, timeout)}"},
+        json={"license": json.loads(Path(__file__).with_name("test_license.json").read_text())},
+        timeout=timeout,
+    )
+    if resp.status_code >= 400:
+        warnings.warn(
+            f"The test licence was not installed (HTTP {resp.status_code}: {resp.text[:300]}); "
+            "without a licence, company-wide connectors are limited to the person who created them",
+            stacklevel=2,
+        )
 
 
 # Cached in the environment rather than a module global: this module is

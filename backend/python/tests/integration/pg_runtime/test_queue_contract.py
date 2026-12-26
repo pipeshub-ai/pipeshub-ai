@@ -8,6 +8,7 @@ crashed consumer, concurrent claimers, and the indexing consumer's event stream.
 import asyncio
 import json
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from logging import getLogger
@@ -915,6 +916,75 @@ async def test_pg_a_forged_row_is_not_admitted(pg, monkeypatch) -> None:
         assert copied.admission_mac == genuine.admission_mac and not await admitted(copied, "h")
     finally:
         envelope.configure(None)
+
+
+async def test_pg_a_claim_says_when_the_row_was_inserted_not_when_its_transaction_began_or_when_it_was_claimed(pg) -> None:
+    db = await pg.runtime.db()
+
+    async def past(tx, moment: float) -> float:
+        """The database's clock once it is a tenth of a second past ``moment``."""
+        await tx.execute("SELECT pg_sleep(greatest(0, $1::double precision + 0.1 - extract(epoch FROM clock_timestamp())))", moment)
+        return await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+
+    await pg.queue.ensure_group(pg.topic, "g", from_start=True)
+    async with db.runtime_uow(write=True) as tx:
+        began = await tx.fetchval("SELECT extract(epoch FROM now())::double precision")
+        before = await past(tx, began)
+        await PgQueue.publish_in(tx, pg.topic, [(None, "{}")])
+        after = await tx.fetchval("SELECT extract(epoch FROM clock_timestamp())::double precision")
+    async with db.runtime_uow() as tx:
+        claimed_from = await past(tx, after)
+    (plain,) = await pg.queue.claim("g", [pg.topic], "c", 1, 0.0)
+    (ordered,) = await pg.queue.claim("g", [pg.topic], "c", 1, 30.0, ordered=True)
+    assert began < before <= plain.accepted_at <= after < claimed_from
+    assert ordered.accepted_at == plain.accepted_at
+
+
+async def test_pg_a_message_that_only_waited_runs_and_a_copy_written_later_or_a_delete_is_dead_lettered(pg, monkeypatch) -> None:
+    """The indexing consumer, a signature age of two seconds and messages left unread for four."""
+    from app.core import envelope
+    from app.core.org_context import OrgContext
+
+    key = _admission_keys()
+
+    async def keys():  # noqa: ANN202
+        return (key,)
+
+    def signed(record: str, event_type: str = "newRecord") -> str:
+        payload = {"orgId": "org-a", "recordId": record}
+        return json.dumps(envelope.sign(key, pg.topic, payload, OrgContext("org-a", None, "service", "it", "req"), event_type=event_type))
+
+    ran: list[str] = []
+    given_up: list[tuple[str, str]] = []
+
+    class Sink:
+        async def on_message_abandoned(self, message, *, reason, attempts) -> None:
+            given_up.append((message.payload["recordId"], reason))
+
+    async def handler(m: StreamMessage) -> AsyncIterator[PipelineEvent]:
+        ran.append(m.payload["recordId"])
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE)
+
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setenv("ENVELOPE_MAX_AGE_SECONDS", "2")
+    envelope.configure(keys, key)
+    try:
+        await pg.queue.ensure_group(pg.topic, "idx", from_start=True)
+        waited, copied, deleted = signed("waited"), signed("copied"), signed("deleted", "deleteRecord")
+        await _publish_raw(pg, waited)
+        await _publish_raw(pg, deleted)
+        signed_at = max(json.loads(m)["ctx"]["issuedAt"] for m in (waited, copied, deleted))
+        await until(lambda: time.time() - signed_at > envelope.max_age_seconds() + 1)  # issuedAt is in whole seconds
+        await _publish_raw(pg, copied)
+        consumer = PgMessagingConsumer(LOG, pg.config("idx"), indexing=True, disposition_sink=Sink())
+        consumer.queue = pg.queue
+        pg.consumers.append(consumer)
+        await consumer.start(handler)
+        await until(lambda: len(ran) + len(given_up) >= 3)
+    finally:
+        envelope.configure(None)
+    assert ran == ["waited"]
+    assert sorted(given_up) == [("copied", "envelope rejected: stale"), ("deleted", "envelope rejected: stale")]
 
 
 async def test_pg_the_statements_per_delivery_are_counted(pg) -> None:

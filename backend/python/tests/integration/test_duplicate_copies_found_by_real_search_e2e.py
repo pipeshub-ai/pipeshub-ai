@@ -78,7 +78,8 @@ if TYPE_CHECKING:
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(600)]
+# The world writes the membership arrays to reach the container path, which needs SEARCH_CONTAINER_FILTER=on.
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(600), pytest.mark.usefixtures("container_filter_on")]
 
 qdrant_client = pytest.importorskip("qdrant_client")
 from app.services.vector_db.qdrant.config import QdrantConfig  # noqa: E402

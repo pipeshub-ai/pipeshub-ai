@@ -15,6 +15,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import socket
 import threading
@@ -34,6 +35,7 @@ from app.core.envelope import (
     configured_admission_valid,
     ctx_of,
     decode_message,
+    late_fields,
     max_age_seconds,
     new_admission,
     open_configured,
@@ -155,6 +157,23 @@ class RecordHeld(RequeueWithoutAttempt):
     """The record's lease is held by another delivery (a stage rewriting the record, a duplicate): not a reason to pause a consumer."""
 
     pauses_consumer = False
+
+
+class NotDueYet(RequeueWithoutAttempt):
+    """The message carries a ``_retry_not_before`` that has not come: it waits in the queue, not as a failure and holding no slot."""
+
+    counts_toward_backstop = False
+    pauses_consumer = False
+
+
+def _seconds_until_due(payload: dict[str, Any]) -> float:
+    """Seconds until the payload's ``_retry_not_before``; 0 when it has passed, is missing or is malformed (NaN and inf included), as
+    on the Kafka consumer."""
+    try:
+        not_before = float(payload.get("_retry_not_before") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return max(0.0, not_before - time.time()) if math.isfinite(not_before) else 0.0
 
 
 def _retry_base_s() -> float:
@@ -300,9 +319,10 @@ class PgMessagingConsumer(IMessagingConsumer):
         self._paused_until = 0.0         # a stage that asked for hand-backs is not claimed from until then (monotonic seconds)
         self._handbacks: dict[tuple[str, int], int] = {}      # hand-backs per message, for the back-off and the backstop
         self._handback_log: dict[str, int] = {}               # reason -> count since the last summary line
-        # Deliveries this process opened, by (topic, message id, attempts): "aged" when the message passed the age check itself,
-        # "stored" when only a stored admission let it past. Dropped when the delivery settles.
-        self._opened: dict[tuple[str, int, int], str] = {}
+        # Deliveries whose message this process verified, by (topic, message id, attempts): "aged" when the message passed the age
+        # check itself, "stored" when it was past the age and a stored admission or its time in the queue let it past; and whether
+        # the admission is written (``_open``). Dropped when the delivery settles.
+        self._opened: dict[tuple[str, int, int], tuple[str, bool]] = {}
 
     @property
     def _visibility_s(self) -> float:
@@ -664,7 +684,7 @@ class PgMessagingConsumer(IMessagingConsumer):
                     timing.note(disposition="retry", reason="claim_lost")
                 return "failed"
             with _queue_write("nack_failed"):
-                if isinstance(e, DatabaseUnavailable):
+                if isinstance(e, DatabaseUnavailable | NotDueYet):
                     nacked = await self._nack_through_outage(d, delay, str(e))
                 else:
                     nacked = await self._nack(d, delay, str(e), refund=True, reissue=True)
@@ -737,7 +757,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         """The record's end line is written in this message's context and names its record."""
         if seen is not None:
             seen["parsed"] = parsed
-        timing.note(record_id=parsed.payload.get("recordId"), event_type=parsed.eventType)
+        timing.note(record_id=parsed.payload.get("recordId"), event_type=parsed.eventType, **late_fields(parsed))
         timing.describe_record(connector=parsed.payload.get("connectorName"))
 
     def _count_handback(self, key: tuple[str, int]) -> int:
@@ -774,7 +794,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         return True
 
     async def _nack_through_outage(self, d: Delivery, delay: float, error: str) -> bool:
-        """The refunding nack of an outage hand-back, tried again while the outage also fails it. Left to expire instead, the claim
+        """The refunding nack of an outage hand-back or a message not due yet, tried again while an outage fails it. Left to expire instead, the claim
         would hand the row out again with the attempt it counted still spent, and repeated outages would dead-letter good work long
         before the hand-back backstop. The nack is conditional on this claim, as always: False (another consumer took the row once
         its claim lapsed) ends the tries."""
@@ -793,7 +813,7 @@ class PgMessagingConsumer(IMessagingConsumer):
 
     async def _reissued(self, d: Delivery, base: "dict | None" = None) -> "dict | None":
         """The message signed again now, from ``base`` or the stored value; None when it is not renewed (see ``_nack``)."""
-        mode = self._opened.get((d.topic, d.message_id, d.attempts))
+        mode, _ = self._opened.get((d.topic, d.message_id, d.attempts), (None, False))
         if mode == "stored":
             return None
         raw = base
@@ -813,7 +833,8 @@ class PgMessagingConsumer(IMessagingConsumer):
     async def _nack(
         self, d: Delivery, delay: float, error: str, *, refund: bool = False, reissue: bool = False, reissued: "dict | None" = None
     ) -> bool:
-        """Send a delivery back. A delivery this process opened renews its admission in the same statement.
+        """Send a delivery back. A delivery this process opened renews its admission in the same statement (or stores it, when the
+        write of its own failed).
 
         ``reissue``: store the message signed again, for a delivery handed back without an attempt, so an older consumer that
         claims it later still finds a fresh signature. Only a message that passed the age check itself is signed again; one that
@@ -821,7 +842,7 @@ class PgMessagingConsumer(IMessagingConsumer):
         ``reissued``: that value, already signed again by the caller (``_reissued``).
         """
         _note_settled("retry")
-        mode = self._opened.get((d.topic, d.message_id, d.attempts))
+        mode, _ = self._opened.get((d.topic, d.message_id, d.attempts), (None, False))
         kwargs: dict[str, Any] = {}
         raw: Any = None
         if mode is not None or reissue:
@@ -873,24 +894,25 @@ class PgMessagingConsumer(IMessagingConsumer):
         A delivery this process already opened is admitted for every later open (the precision check, then the handler). Otherwise
         a stored admission (a MAC made with the envelope key over this message, group and row) admits it. The admission is written
         at once, so a handler that dies, a lapsed lease or a failed nack redelivers a message already known to have verified.
-        A write that fails raises ``AdmissionWriteError``: the handler must not run without it. A claim is checked when a message is first
+        A write that fails raises ``AdmissionWriteError``: the handler must not run without it, so another open tries the write again,
+        and a hand-back stores the admission with it. A claim is checked when a message is first
         opened (the precision check, or the handler if there is none); a claim lost after that open, before the handler starts or while it
         runs, is not noticed (a second check would cost a write on every delivery), so the delivery stays at-least-once from there.
         """
         key = (d.topic, d.message_id, d.attempts)
-        mode = self._opened.get(key)
+        mode, written = self._opened.get(key, (None, False))
         admitted = mode is not None or await configured_admission_valid(
             d.topic, self.config.group_id, d.message_id, raw, d.admission_ms, d.admission_mac
         )
         result = await opener(admitted)
-        if mode is not None or not record:
+        if written or not record:
             return result
-        self._opened[key] = "aged" if within_lifetime(raw) else "stored"
+        mode = mode or ("aged" if within_lifetime(raw) else "stored")
+        self._opened[key] = (mode, False)
         try:
             stamp = await new_admission(d.topic, self.config.group_id, d.message_id, raw)
             held = True if stamp is None else await self.queue.admit(self.config.group_id, d, *stamp)
         except Exception as e:
-            self._opened.pop(key, None)
             raise AdmissionWriteError(type(e).__name__) from e
         if not held:
             # The write is conditional on this claim: False says another consumer holds the row now, and it is theirs to run. A claim
@@ -898,6 +920,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             self._opened.pop(key, None)
             self._handback_log["claim_lost"] = self._handback_log.get("claim_lost", 0) + 1
             raise ClaimLost(f"{d.topic}:{d.message_id}")
+        self._opened[key] = (mode, True)
         return result
 
     async def _parse_for_sink(self, d: Delivery, *, record: bool = False) -> StreamMessage | None:
@@ -909,7 +932,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             if not isinstance(raw, dict):
                 return None
             return await self._open(
-                d, raw, lambda admitted: open_stream_message(d.topic, raw, StreamMessage, admitted=admitted), record=record
+                d, raw, lambda admitted: open_stream_message(d.topic, raw, StreamMessage, admitted=admitted, accepted_at=d.accepted_at), record=record
             )
         except ClaimLost:
             raise
@@ -991,7 +1014,7 @@ class PgMessagingConsumer(IMessagingConsumer):
             if self.indexing:
                 try:
                     parsed = await self._open(
-                        d, raw, lambda admitted: open_stream_message(d.topic, raw, StreamMessage, admitted=admitted)
+                        d, raw, lambda admitted: open_stream_message(d.topic, raw, StreamMessage, admitted=admitted, accepted_at=d.accepted_at)
                     )
                 except AdmissionWriteError as e:
                     if _database_unavailable(e.__cause__):
@@ -1008,6 +1031,8 @@ class PgMessagingConsumer(IMessagingConsumer):
                     timing.note(reason="unparseable")
                     return False, True, None, "unparseable message"
                 self._remember(parsed, seen)
+                if (wait := _seconds_until_due(parsed.payload)) > 0:
+                    raise NotDueYet("not due yet", delay_s=wait, log_level=logging.DEBUG)
                 parsed.is_final_failure = final
                 # A hand-back is a nack of the same row, so the row names the event across its retries.
                 stamp_delivery_id(parsed.payload, f"{d.topic}:{d.message_id}", parsed.org_ctx)

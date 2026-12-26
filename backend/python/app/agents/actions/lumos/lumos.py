@@ -482,7 +482,7 @@ class Lumos:
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number", required=False, default=1),
             ToolParameter(name="size", type=ParameterType.INTEGER, description="Page size", required=False, default=25),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_users(
         self,
@@ -502,7 +502,7 @@ class Lumos:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="Lumos user ID", required=True),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_user(self, user_id: str) -> tuple[bool, str]:
         return await self._call(
@@ -519,7 +519,7 @@ class Lumos:
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number", required=False, default=1),
             ToolParameter(name="size", type=ParameterType.INTEGER, description="Page size", required=False, default=25),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_accounts(
         self,
@@ -539,7 +539,7 @@ class Lumos:
         parameters=[
             ToolParameter(name="user_id", type=ParameterType.STRING, description="Lumos user ID", required=True),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_user_roles(self, user_id: str) -> tuple[bool, str]:
         return await self._call(
@@ -557,7 +557,7 @@ class Lumos:
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number", required=False, default=1),
             ToolParameter(name="size", type=ParameterType.INTEGER, description="Page size", required=False, default=25),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_groups(
         self,
@@ -578,7 +578,7 @@ class Lumos:
         parameters=[
             ToolParameter(name="group_id", type=ParameterType.STRING, description="Lumos group ID", required=True),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_group(self, group_id: str) -> tuple[bool, str]:
         return await self._call(
@@ -595,7 +595,7 @@ class Lumos:
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number", required=False, default=1),
             ToolParameter(name="size", type=ParameterType.INTEGER, description="Page size", required=False, default=25),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def get_group_members(
         self,
@@ -676,7 +676,7 @@ class Lumos:
             ToolParameter(name="page", type=ParameterType.INTEGER, description="Page number", required=False, default=1),
             ToolParameter(name="size", type=ParameterType.INTEGER, description="Page size", required=False, default=25),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="enumerate")],
     )
     async def list_access_requests(
         self,
@@ -702,7 +702,7 @@ class Lumos:
         parameters=[
             ToolParameter(name="request_id", type=ParameterType.STRING, description="Access request ID", required=True),
         ],
-        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="identity_access"), Tag(key="type", value="read"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def get_access_request(self, request_id: str) -> tuple[bool, str]:
         return await self._call(
