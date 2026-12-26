@@ -282,7 +282,9 @@ Get the name of the secret containing MongoDB credentials
 Get the name of the secret containing Redis credentials
 */}}
 {{- define "pipeshub-ai.redisSecretName" -}}
-{{- if .Values.secretManagement.existingSecrets.enabled }}
+{{- if include "pipeshub-ai.external.redisSecret" . }}
+{{- include "pipeshub-ai.external.redisSecret" . }}
+{{- else if .Values.secretManagement.existingSecrets.enabled }}
 {{- .Values.secretManagement.existingSecrets.redisSecretName | default (include "pipeshub-ai.secretName" .) }}
 {{- else }}
 {{- include "pipeshub-ai.secretName" . }}
@@ -432,7 +434,9 @@ Usage: include "pipeshub-ai.bundledStore" (dict "root" . "store" "mongodb") | fr
 {{/* The key of the Redis password in the app's Secret: the one the bundled Redis reads, when it reads that Secret. */}}
 {{- define "pipeshub-ai.redisPasswordKey" -}}
 {{- $redisStore := include "pipeshub-ai.bundledStore" (dict "root" . "store" "redis") | fromJson -}}
-{{- if and (not (include "pipeshub-ai.createSecrets" .)) (eq ($redisStore.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
+{{- if include "pipeshub-ai.external.redisSecret" . -}}
+{{- .Values.redis.external.passwordKey | default "redis-password" -}}
+{{- else if and (not (include "pipeshub-ai.createSecrets" .)) (eq ($redisStore.existingSecret | default "") (include "pipeshub-ai.redisSecretName" .)) -}}
 {{- $redisStore.passwordKey -}}
 {{- else -}}
 redis-password
@@ -638,12 +642,12 @@ This helper is called during template rendering to fail fast with clear error me
     {{- include "pipeshub-ai.validateKeptSecret" . }}
 
     {{- /* Validate MongoDB credentials */ -}}
-    {{- if and .Values.mongodb.auth.enabled (not .Values.mongodb.auth.rootPassword) }}
+    {{- if and .Values.mongodb.auth.enabled (not .Values.mongodb.auth.rootPassword) (not (include "pipeshub-ai.external.mongodb" .)) }}
       {{- fail "mongodb.auth.rootPassword is required when MongoDB auth is enabled. Set via --set mongodb.auth.rootPassword=<password>" }}
     {{- end }}
     
     {{- /* Validate Redis credentials */ -}}
-    {{- if and .Values.redis.auth.enabled (not .Values.redis.auth.password) }}
+    {{- if and .Values.redis.auth.enabled (not .Values.redis.auth.password) (not (include "pipeshub-ai.external.redisSecret" .)) }}
       {{- fail "redis.auth.password is required when Redis auth is enabled. Set via --set redis.auth.password=<password>" }}
     {{- end }}
     
@@ -668,12 +672,14 @@ This helper is called during template rendering to fail fast with clear error me
     {{- end }}
 
     {{- /* Validate Qdrant API key */ -}}
+    {{- if not (include "pipeshub-ai.external.qdrant" .) }}
     {{- $qdrantApiKey := include "pipeshub-ai.qdrantApiKey" . }}
     {{- if not $qdrantApiKey }}
       {{- fail "qdrant.apiKey is required. Set via --set qdrant.apiKey=\"$(openssl rand -hex 32)\" and keep it for later upgrades." }}
     {{- end }}
     {{- if has $qdrantApiKey (list "api_key" "your_qdrant_api_key" "your_qdrant_secret_api_key" "qdrant") }}
       {{- fail (printf "qdrant.apiKey must not use default placeholder '%s'. Set a secure key via --set qdrant.apiKey=\"$(openssl rand -hex 32)\"; see \"Qdrant API key\" in the chart README." $qdrantApiKey) }}
+    {{- end }}
     {{- end }}
   {{- end }}
 {{- else }}
@@ -782,7 +788,30 @@ the raw daemon API with no policy in between, i.e. root on the node.
     {{- fail "config.sandboxMode is \"docker\" but no Docker daemon is configured, so run_code would fail at runtime. Pick one: (a) --set sandbox.dind.enabled=true to run a Docker-in-Docker sidecar behind the docker-proxy policy sidecar (needs a PRIVILEGED container - see sandbox.dind in values.yaml); (b) --set config.dockerHost=tcp://<host>:2375 to use a daemon you run, behind the same policy proxy (python -m app.docker_proxy_main); (c) --set config.sandboxMode=e2b with an E2B_API_KEY to execute off-cluster; (d) --set config.sandboxMode=local --set config.sandboxAllowLocal=true to run generated code as a subprocess of this pod - NO container isolation, acceptable only for single-tenant development clusters; or (e) --set config.sandboxMode=off to turn code execution off." }}
   {{- end }}
 {{- end }}
+{{- include "pipeshub-ai.dindInAppPodCheck" . }}
 {{- end }}
+
+{{/*
+Refuses a first install that would put the privileged DinD sidecar in the
+application pod only because config.sandboxMode was left empty: a container
+escape there lands on the node beside the app's secrets. An explicit
+sandboxMode=docker is the operator's choice and passes.
+
+An existing release keeps rendering what it runs (ADR-OPS-07), so this fires
+only when the render can see the cluster and the release is not on it.
+`helm template` and GitOps renderers without cluster access report an install
+on every sync and are left alone; so is a render of an installed release that
+reads the cluster but is not an upgrade (`helm template --dry-run=server`).
+*/}}
+{{- define "pipeshub-ai.dindInAppPodCheck" -}}
+{{- $unset := eq (.Values.config.sandboxMode | default "" | toString | trim) "" -}}
+{{- if and .Release.IsInstall .Values.sandbox.dind.enabled $unset (eq (include "pipeshub-ai.sandboxMode" .) "docker") -}}
+{{- /* The release's own Deployment first: whoever may get it but not list Deployments can still render a release that runs. */ -}}
+{{- if and (not (include "pipeshub-ai.live.appDeployment" . | fromJson)) (include "pipeshub-ai.live.cluster" .) -}}
+{{- fail "sandbox.dind.enabled=true with config.sandboxMode unset would run the PRIVILEGED Docker daemon inside the application pod, next to the app's secrets. A new install must choose: (a) --set hardened=true, the profile for new installs, which runs the daemon in the separate sandbox-broker pod; (b) --set config.sandboxMode=broker for that pod alone; or (c) --set config.sandboxMode=docker to accept the daemon in the application pod. (a) and (b) need an image whose image.capabilities lists sandbox-broker; for an older image use (c), or config.sandboxMode=off to turn code execution off. Nothing was installed." -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 Container-runtime sockets on a node. Any of them is as good as the Docker API:
@@ -1255,6 +1284,15 @@ Named defines so a test can hand a check a chosen answer.
 {{- lookup "apps/v1" "Deployment" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
 {{- end -}}
 
+{{/*
+"true" when this render can read the cluster. A list lookup answers with an `items` key even when nothing matches or the
+namespace does not exist yet; without a cluster, lookup answers an empty map. Deployments, because whoever installs the
+chart creates them and renameCheck already lists them on every upgrade.
+*/}}
+{{- define "pipeshub-ai.live.cluster" -}}
+{{- if hasKey (lookup "apps/v1" "Deployment" .Release.Namespace "") "items" -}}true{{- end -}}
+{{- end -}}
+
 {{- define "pipeshub-ai.live.appHpa" -}}
 {{- lookup "autoscaling/v2" "HorizontalPodAutoscaler" .Release.Namespace (include "pipeshub-ai.fullname" .) | toJson -}}
 {{- end -}}
@@ -1315,7 +1353,7 @@ mapping likewise renders, and the pod then waits forever on a key that the
 synced Secret never gets.
 */}}
 {{- define "pipeshub-ai.validateStores" -}}
-{{- if and (not .Values.neo4j.enabled) (not .Values.arango.enabled) -}}
+{{- if and (not .Values.neo4j.enabled) (not .Values.arango.enabled) (not (include "pipeshub-ai.external.neo4j" .)) -}}
   {{- fail "No graph database is enabled. Set neo4j.enabled=true (default) or arango.enabled=true." -}}
 {{- end -}}
 {{- if and (eq (.Values.config.kvStoreType | default "redis") "etcd") (not .Values.etcd.enabled) -}}
@@ -1327,16 +1365,22 @@ synced Secret never gets.
 {{- if and .Values.mongodb.enabled .Values.mongodb.builtin.enabled -}}
   {{- fail "mongodb.enabled and mongodb.builtin.enabled cannot both be true. Use mongodb.enabled=true for the Bitnami subchart (existing installs) or mongodb.enabled=false and mongodb.builtin.enabled=true for the chart-owned replica set (new installs)." -}}
 {{- end -}}
-{{- if and (not .Values.mongodb.enabled) (not .Values.mongodb.builtin.enabled) -}}
+{{- if and (not .Values.mongodb.enabled) (not .Values.mongodb.builtin.enabled) (not (include "pipeshub-ai.external.mongodb" .)) -}}
   {{- fail "MongoDB is not deployed. Set mongodb.enabled=true (Bitnami subchart) or mongodb.builtin.enabled=true (chart-owned replica set)." -}}
 {{- end -}}
 {{- /* The subchart's standalone PVC is dropped from the manifest once
 architecture is replicaset, and Helm would delete it on upgrade. lookup is
 empty under helm template, so this only fires against a live release. */ -}}
 {{- if and .Values.mongodb.enabled (eq (.Values.mongodb.architecture | default "standalone") "replicaset") -}}
-  {{- $standaloneClaim := printf "%s-mongodb" .Release.Name -}}
-  {{- if lookup "v1" "PersistentVolumeClaim" .Release.Namespace $standaloneClaim -}}
-    {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
+  {{- range $standaloneClaim := (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names -}}
+    {{- $claim := include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $standaloneClaim) | fromJson -}}
+    {{- if $claim -}}
+      {{- /* One this release did not create (mongodb.persistence.existingClaim) is not Helm's to delete. */ -}}
+      {{- if ne (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name -}}
+        {{- fail (printf "PVC %s holds data from a standalone MongoDB, and a replica set would start on new, empty claims without it. Keep standalone with --set mongodb.architecture=standalone, or copy the data to the replica set yourself." $standaloneClaim) -}}
+      {{- end -}}
+      {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- if and .Values.secretManagement.externalSecrets.enabled (not .Values.secretManagement.externalSecrets.remoteRefs.secretKey) -}}
@@ -1730,6 +1774,9 @@ legacy docker mode. Listens on loopback; admits only that caller's calls.
       value: {{ printf "%s-%s" $root.Release.Namespace $root.Release.Name | quote }}
     - name: SANDBOX_DATA_VOLUME
       value: {{ $root.Values.sandboxBroker.dataVolume | default "pipeshub_sandbox_data" | quote }}
+    # The engine images the broker may run have this registry's names: the proxy lets it pull and start no others.
+    - name: HARNESS_ENGINE_IMAGE_REGISTRY
+      value: {{ include "pipeshub-ai.engineImageRegistry" $root | quote }}
     {{- else }}
     - name: DOCKER_PROXY_TOKEN
       valueFrom:
@@ -2031,6 +2078,7 @@ Usage: include "pipeshub-ai.imageCan" (dict "root" . "cap" "sandbox-broker")
 {{- $caps := splitList "," $listed -}}
 {{- if has "auto" $caps -}}
 {{- $caps = concat $caps (list "sandbox-broker" "agent-harness") -}}
+{{- if include "pipeshub-ai.tagReadsKeyFile" .root -}}{{- $caps = concat $caps (list "external-store-tls" "kafka-env-config") -}}{{- end -}}
 {{- if include "pipeshub-ai.tagReadsKeyFile" .root -}}{{- $caps = append $caps "secret-key-file" -}}{{- end -}}
 {{- end -}}
 {{- if has .cap $caps }}true{{ end -}}
@@ -2780,6 +2828,7 @@ An extraEnv entry of the same name wins. */}}
 {{- end }}
 
 {{- define "pipeshub-ai.appEnv" }}
+{{- include "pipeshub-ai.outboundEnv" . }}
             # Core environment settings
             - name: PORT
               value: {{ .Values.config.backendPort | quote }}
@@ -3234,6 +3283,9 @@ An extraEnv entry of the same name wins. */}}
               value: "true"
             {{- end }}
             {{- end }}
+            {{- if include "pipeshub-ai.external.neo4j" . }}
+            {{- include "pipeshub-ai.external.neo4jEnv" . | nindent 12 }}
+            {{- end }}
             
             # Message broker config
             - name: MESSAGE_BROKER
@@ -3247,7 +3299,9 @@ An extraEnv entry of the same name wins. */}}
             - name: FAIR_SCHEDULING_LANE_ASSIGNMENT
               value: {{ .Values.messageBroker.laneAssignment | default "assigned" | quote }}
 
-            {{- if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
+            {{- if include "pipeshub-ai.external.kafka" . }}
+            {{- include "pipeshub-ai.external.kafkaEnv" . | nindent 12 }}
+            {{- else if eq (include "pipeshub-ai.brokerType" .) "kafka" }}
             - name: KAFKA_BROKERS
               value: "{{ include "pipeshub-ai.fullname" . }}-kafka:9092"
             {{- if include "pipeshub-ai.kafkaAuthEnabled" . }}
@@ -3276,6 +3330,9 @@ An extraEnv entry of the same name wins. */}}
               value: {{ .Values.celery.resultBackend | default "" | quote }}
             
             # MongoDB config
+            {{- if include "pipeshub-ai.external.mongodb" . }}
+            {{- include "pipeshub-ai.external.mongodbEnv" . | nindent 12 }}
+            {{- else }}
             {{- $isReplicaSet := eq (.Values.mongodb.architecture | default "standalone") "replicaset" }}
             {{- $mongoHost := ternary (printf "%s-mongodb-headless" .Release.Name) (printf "%s-mongodb" .Release.Name) $isReplicaSet }}
             {{- $mongoRsParam := ternary (printf "&replicaSet=%s" (.Values.mongodb.replicaSetName | default "rs0")) "" $isReplicaSet }}
@@ -3315,8 +3372,12 @@ An extraEnv entry of the same name wins. */}}
             # REPLICA_SET_AVAILABLE=true and crash the API at first transaction.
             - name: REPLICA_SET_AVAILABLE
               value: {{ ternary "true" "false" $isReplicaSet | quote }}
+            {{- end }}
             
             # Qdrant config
+            {{- if include "pipeshub-ai.external.qdrant" . }}
+            {{- include "pipeshub-ai.external.qdrantEnv" . | nindent 12 }}
+            {{- else }}
             - name: QDRANT_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -3339,6 +3400,7 @@ An extraEnv entry of the same name wins. */}}
             # index's size with it (docs/deployment/vector-db-sizing.md).
             - name: QDRANT_MEMORY_LIMIT
               value: {{ . | quote }}
+            {{- end }}
             {{- end }}
 
             # Vector DB collection layout. Only read on the first startup that
@@ -3401,6 +3463,7 @@ An extraEnv entry of the same name wins. */}}
             {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
             {{- end }}
             {{- $reranker := .Values.config.reranker | default dict }}
+            {{- $tables := .Values.config.pdfTables | default dict }}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
@@ -3408,7 +3471,13 @@ An extraEnv entry of the same name wins. */}}
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url
                   "RERANKER_MODEL" $reranker.model
-                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat }}
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat
+                  "PDF_TABLE_EXTRACTION" $tables.extraction
+                  "PDF_TABLE_HYBRID_SHADOW" $tables.hybridShadow
+                  "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC" $tables.maxTablesPerDoc
+                  "PDF_TABLE_MODEL_TIMEOUT_S" $tables.timeoutS
+                  "PDF_TABLE_MODEL_DOC_SECONDS" $tables.docSeconds
+                  "PIPESHUB_TABLE_SPOOL_DIR" $tables.spoolDir }}
             {{- range $name, $value := $composeEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}
             - name: {{ $name }}

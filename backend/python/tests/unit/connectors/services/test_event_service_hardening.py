@@ -38,6 +38,7 @@ def _service(doc: dict | None) -> EventService:
     graph = AsyncMock()
     graph.get_document = AsyncMock(return_value=doc)
     graph.update_node = AsyncMock()
+    graph.update_node_fields_if_match = AsyncMock(return_value=True)
     graph.batch_upsert_nodes = AsyncMock()
     graph.delete_sync_points_by_connector_id = AsyncMock(return_value=(1, True))
     graph.delete_connector_sync_edges = AsyncMock(return_value=(1, True))
@@ -47,7 +48,8 @@ def _service(doc: dict | None) -> EventService:
 
 
 def _updates(svc: EventService) -> list[dict]:
-    return [c.args[2] for c in svc.graph_provider.update_node.await_args_list]
+    g = svc.graph_provider
+    return [c.args[2] for c in g.update_node.await_args_list + g.update_node_fields_if_match.await_args_list]
 
 
 class TestADeclinedRequestTheRunningSyncServes:

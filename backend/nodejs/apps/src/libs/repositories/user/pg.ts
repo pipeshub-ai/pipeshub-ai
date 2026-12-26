@@ -35,6 +35,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -77,6 +78,13 @@ const COLS = `u.id, u.org_id, u.slug, u.full_name, u.first_name, u.last_name, u.
   u.description, u.is_disabled, u.restore_op_id, u.role, u.address, u.is_deleted, u.deleted_by, u.deleted_at, u.purge, u.version, u.created_at, u.updated_at`;
 
 function dto(r: UserRow): UserDto {
+  const o = withOpenRestore(r);
+  // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
+  if (o.purge && !o.isDeleted) delete o.purge;
+  return o;
+}
+
+function withOpenRestore(r: UserRow): UserDto {
   const o: Record<string, unknown> = {
     _id: r.id,
     orgId: r.org_id,
@@ -288,8 +296,9 @@ export class PgUserRepository implements UserRepository, Importable {
         );
   }
 
-  getForEdit(orgId: string, id: string): Promise<UserDto | null> {
-    return this.getLive(orgId, id);
+  async getForEdit(orgId: string, id: string): Promise<UserDto | null> {
+    const user = await this.getAny(orgId, id);
+    return user?.isDeleted ? null : user;
   }
 
   async getEmail(
@@ -306,13 +315,13 @@ export class PgUserRepository implements UserRepository, Importable {
 
   async getAny(orgId: string, id: string): Promise<UserDto | null> {
     const oid = oidOf(id);
-    return oid === undefined
-      ? null
-      : this.one(
-          '/* pipeshub:identity.user_get_any */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text LIMIT 1',
-          [oid],
-          orgId,
-        );
+    if (oid === undefined) return null;
+    const [row] = await this.rowsOf(
+      '/* pipeshub:identity.user_get_any */ SELECT @{COLS} FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text LIMIT 1',
+      orgId,
+      [oid],
+    );
+    return row ? withOpenRestore(row) : null;
   }
 
   async getLiveById(id: string): Promise<UserDto | null> {
@@ -725,7 +734,7 @@ export class PgUserRepository implements UserRepository, Importable {
         orgId,
         [emails.map((e) => stripNul(e, 'user', 'email').toLowerCase())],
       )
-    ).map(dto);
+    ).map(withOpenRestore);
   }
 
   async listAdminIds(orgId: string): Promise<string[]> {
@@ -1010,6 +1019,7 @@ export class PgUserRepository implements UserRepository, Importable {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
@@ -1041,6 +1051,9 @@ export class PgUserRepository implements UserRepository, Importable {
                   heirUserId: oidOf(extra.heirUserId) ?? null,
                   ...(extra.handedOverProjects?.length
                     ? { handedOverProjects: extra.handedOverProjects }
+                    : {}),
+                  ...(extra.heirProjectRoles?.length
+                    ? { heirProjectRoles: extra.heirProjectRoles }
                     : {}),
                 }
               : {}),
@@ -1074,14 +1087,78 @@ export class PgUserRepository implements UserRepository, Importable {
     return inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
-        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', deleted_at = NULL, purge = NULL, updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted AND u.purge->'requestedAt' IS NULL",
-        [k.orgId, list, new Date()],
+        "/* pipeshub:identity.user_restore */ UPDATE identity.users u SET is_deleted = false, role = 'member', deleted_at = NULL, purge = coalesce(u.purge, '{}'::jsonb) || jsonb_build_object('restoredAt', $4::bigint), updated_at = $3 WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND u.is_deleted AND u.purge->'requestedAt' IS NULL",
+        [k.orgId, list, new Date(), Date.now()],
       );
       const { rows } = await k.query<UserRow>(
         `/* pipeshub:identity.user_restored */ SELECT ${COLS} FROM identity.users u WHERE u.org_id = $1 AND u.email = ANY($2::text[]) AND NOT u.is_deleted ORDER BY u.id`,
         [k.orgId, list],
       );
-      return rows.map(dto);
+      return rows.map(withOpenRestore);
+    });
+  }
+
+  async setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (oid === undefined) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        "/* pipeshub:identity.user_set_open_restore */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)",
+        [
+          k.orgId,
+          oid,
+          restoredAt,
+          purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
+        ],
+      );
+    });
+  }
+
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.user_take_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}', COALESCE(
+             (SELECT jsonb_agg(r) FROM jsonb_array_elements(u.purge->'heirProjectRoles') r WHERE r->>'projectId' <> $4::text), '[]'::jsonb))
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND u.purge->'heirProjectRoles' @> jsonb_build_array(jsonb_build_object('projectId', $4::text))`,
+        [k.orgId, oid, restoredAt, projectId],
+      );
+      return rowCount === 1;
+    });
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    const oid = oidOf(id);
+    if (oid === undefined) return;
+    await inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      await k.query(
+        `/* pipeshub:identity.user_put_back_heir_project_role */ UPDATE identity.users u SET purge = jsonb_set(u.purge, '{heirProjectRoles}',
+             COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) || $4::jsonb)
+           WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)
+             AND NOT COALESCE(u.purge->'heirProjectRoles', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('projectId', $5::text))`,
+        [k.orgId, oid, restoredAt, JSON.stringify([role]), role.projectId],
+      );
     });
   }
 

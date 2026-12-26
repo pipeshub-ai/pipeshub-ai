@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from './libs/http/proxy-agent';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
 import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
@@ -11,6 +13,7 @@ import {
 import { validateEnvFlags } from './libs/utils/env-flags';
 import { validateAgentHarnessEnvironment } from './modules/agent-harness/config';
 import { enforceStoreAuth, StoreAuthRefused } from './libs/config/store-auth';
+import { SecretKeyRingError } from './libs/encryptor/secret-key-ring';
 import { DataEditionRefused } from './libs/config/data-edition';
 import { StoreRecordRefused } from './libs/config/store-record';
 import axios from 'axios';
@@ -23,6 +26,7 @@ config({ quiet: true });
 enforceTlsFloor();
 applyStoreUmbrella();
 checkStartup();
+assertNativeProxySupport();
 // The imports above created the logger before .env was loaded.
 Logger.applyEnv();
 // Every default-instance axios call, each retry included, writes its upstream.call.end line.
@@ -72,7 +76,8 @@ process.on('SIGINT', () => shutdown.signal('SIGINT'));
     if (
       error instanceof StoreAuthRefused ||
       error instanceof DataEditionRefused ||
-      error instanceof StoreRecordRefused
+      error instanceof StoreRecordRefused ||
+      error instanceof SecretKeyRingError
     )
       logger.error(error.message);
     else logger.error('Failed to start application:', error);

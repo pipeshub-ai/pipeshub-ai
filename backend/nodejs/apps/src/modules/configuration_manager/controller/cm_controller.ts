@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'util';
+import { mailReloadFailed } from '../utils/mailReloadFailed';
 import {
   type StoredConfig,
   NO_CHANGE,
@@ -8,6 +9,10 @@ import {
   replaceConfig,
   updateConfig,
 } from '../../../libs/secrets/updateConfig';
+import {
+  oneSignInChangeAtATime,
+  signInChangeStored,
+} from '../../auth/utils/signInChanges';
 import { configCipher } from '../../../libs/secrets/configCipher';
 import { currentReplaceGrant } from '../../../libs/secrets/replaceUnreadable';
 import {
@@ -35,6 +40,7 @@ import {
 import {
   AZURE_CHECK_FAILED_MESSAGE,
   AZURE_CHECK_UNAVAILABLE_MESSAGE,
+  AZURE_SIGN_IN_BLOCKED_MESSAGE,
   checkAzureBlobAccess,
   AZURE_IDENTITY_CHECK_FAILED_MESSAGE,
   AZURE_IDENTITY_UNAVAILABLE_MESSAGE,
@@ -86,7 +92,7 @@ import {
   secretKeyConfigured,
   secretKeyRing,
 } from '../../../libs/encryptor/secret-key-ring';
-import { RENAMED_SIGN_IN_METHODS } from '../../../edition';
+import { readMicrosoftSettings } from '../utils/microsoftSettings';
 import { loadConfigurationManagerConfig } from '../config/config';
 import {
   readMembership,
@@ -106,6 +112,8 @@ import { dataExplorerEnabled } from '../../data_explorer/switch';
 import { EnvFlagEnvironment } from '../../../libs/utils/env-flags';
 
 import {
+  KAFKA_CONFIG_FROM_ENV,
+  kafkaConfigFromEnv,
   DefaultStorageConfig,
   resolveFrontendPublicUrl,
 } from '../../tokens_manager/services/cm.service';
@@ -531,9 +539,11 @@ export const createStorageConfig =
             const refusedMessage =
               azureCheck === 'noIdentity'
                 ? AZURE_IDENTITY_UNAVAILABLE_MESSAGE
-                : usesIdentity
-                  ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
-                  : AZURE_CHECK_FAILED_MESSAGE;
+                : azureCheck === 'signInBlocked'
+                  ? AZURE_SIGN_IN_BLOCKED_MESSAGE
+                  : usesIdentity
+                    ? AZURE_IDENTITY_CHECK_FAILED_MESSAGE
+                    : AZURE_CHECK_FAILED_MESSAGE;
             markRequestError(res, refused ? 'bad_request' : 'unavailable');
             res.status(refused ? 400 : 503).json({
               error: {
@@ -630,7 +640,8 @@ export const createStorageConfig =
           };
           const gcsCheck = await checkGcsAccess(gcsConfig);
           if (gcsCheck !== 'accepted') {
-            const unavailable = gcsCheck === 'unavailable';
+            const unavailable =
+              gcsCheck === 'unavailable' || gcsCheck === 'metadataUnanswered';
             markRequestError(res, unavailable ? 'unavailable' : 'bad_request');
             res.status(unavailable ? 503 : 400).json({
               error: {
@@ -924,28 +935,32 @@ export const createSmtpConfig =
         throw new BadRequestError(SMTP_SETTINGS_PROBLEM_MESSAGES[problem]);
       }
 
-      if (replacing) {
-        // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
-        // value someone saved meanwhile is theirs, a 409.
-        await updateConfig<Record<string, unknown>>(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          (current) => {
-            if (current !== null) throw new ConfigConflict(configPaths.smtp);
-            return smtpConfig;
-          },
-          { maxAttempts: 1 },
-        );
-      } else {
-        await compareAndSetConfig(
-          keyValueStoreService,
-          cipher,
-          configPaths.smtp,
-          existingRaw,
-          smtpConfig,
-        );
-      }
+      // Stored in turn with the changes that read these settings. The trial against the mail server stays outside:
+      // it can take long, and the write is refused anyway if the settings changed meanwhile.
+      await oneSignInChangeAtATime(async () => {
+        if (replacing) {
+          // updateConfig checks the grant and the fields, swaps against the unreadable bytes once and audits it; a
+          // value someone saved meanwhile is theirs, a 409.
+          await updateConfig<Record<string, unknown>>(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            (current) => {
+              if (current !== null) throw new ConfigConflict(configPaths.smtp);
+              return smtpConfig;
+            },
+            { maxAttempts: 1 },
+          );
+        } else {
+          await compareAndSetConfig(
+            keyValueStoreService,
+            cipher,
+            configPaths.smtp,
+            existingRaw,
+            smtpConfig,
+          );
+        }
+      });
       // What is stored after this write is what is compared, so no second read is needed.
       const changed = !isDeepStrictEqual(
         existing,
@@ -975,6 +990,8 @@ export const createSmtpConfig =
     }
   };
 
+const MAIL_RELOAD_TIMEOUT_MS = 10_000;
+
 /** The mail service caches SMTP settings at startup; tell it to read them again. */
 const reloadMailSmtpConfig = async (
   user: NonNullable<AuthenticatedUserRequest['user']>,
@@ -988,6 +1005,9 @@ const reloadMailSmtpConfig = async (
       Authorization: `Bearer ${await generateFetchConfigAuthToken(user, scopedJwtSecret)}`,
       'Content-Type': 'application/json',
     },
+    timeout: MAIL_RELOAD_TIMEOUT_MS,
+  }).catch((error: unknown) => {
+    throw mailReloadFailed(error);
   });
   if (response.status != 200) {
     throw new BadRequestError('Error setting smtp config');
@@ -1076,6 +1096,8 @@ export const deleteSmtpConfig =
       // explicit replacement is the recovery.
       await getParsedSmtpConfig(keyValueStoreService);
       await keyValueStoreService.delete(configPaths.smtp);
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1130,6 +1152,8 @@ export const setSmtpConfigEnabled =
         configPaths.smtp,
         (current) => ({ ...(current ?? existing), enabled }),
       );
+      // Stored: a slow reload must not hold up the next sign-in or mail change.
+      signInChangeStored(res);
       try {
         await reloadMailSmtpConfig(
           req.user,
@@ -1867,7 +1891,13 @@ export const getEffectivePlatformFeatureFlags =
         res
           .status(200)
           .json({
-            featureFlags: withoutHarnessFlags(featureFlags),
+            featureFlags: {
+              ...withoutHarnessFlags(featureFlags),
+              // Publications that exist can be listed and revoked whatever the switch says; the page needs to know.
+              ...(featureFlags.ENABLE_KNOWLEDGE_PUBLICATIONS === true
+                ? { ENABLE_KNOWLEDGE_PUBLICATIONS: true }
+                : {}),
+            },
             agentHarness: null,
             harnessReconcile: false,
             continuePrivately: false,
@@ -1966,13 +1996,7 @@ async function readMicrosoftAuthConfig(
       ).decrypt(encrypted),
     ) as Record<string, unknown>;
   };
-  const microsoft = await read(configPaths.auth.microsoft);
-  if (!microsoft?.clientId && RENAMED_SIGN_IN_METHODS.azureAd === 'microsoft') {
-    const azureAd = await read(configPaths.auth.azureAD);
-    if (azureAd?.clientId)
-      return { path: configPaths.auth.azureAD, config: azureAd };
-  }
-  return { path: configPaths.auth.microsoft, config: microsoft };
+  return readMicrosoftSettings(read);
 }
 
 export const getMicrosoftAuthConfig =
@@ -1996,6 +2020,19 @@ export const getMicrosoftAuthConfig =
       next(error);
     }
   };
+
+/**
+ * The just-in-time choice of the stored sign-in configuration, for a save that does not name one. Off for a new one:
+ * with it, whoever the provider app admits becomes a member. Off too when the stored record cannot be read.
+ */
+const storedJit = async (read: () => Promise<unknown>): Promise<boolean> => {
+  try {
+    const stored = (await read()) as { enableJit?: unknown } | null | undefined;
+    return stored?.enableJit === true;
+  } catch {
+    return false;
+  }
+};
 
 export const setMicrosoftAuthConfig =
   (keyValueStoreService: KeyValueStoreService) =>
@@ -2023,11 +2060,25 @@ export const setMicrosoftAuthConfig =
         keyValueStoreService,
         configPaths.auth.microsoft,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.microsoft,
-        { clientId, tenantId, authority, enableJit: enableJit ?? true },
+        // The choice comes from the record this write is checked against, so a concurrent save's choice is not lost.
+        async (stored) => ({
+          clientId,
+          tenantId,
+          authority,
+          enableJit:
+            enableJit ??
+            (stored?.clientId
+              ? stored.enableJit === true
+              : await storedJit(
+                  async () =>
+                    (await readMicrosoftAuthConfig(keyValueStoreService))
+                      .config,
+                )),
+        }),
       );
 
       if (await changed())
@@ -2091,11 +2142,15 @@ export const setGoogleAuthConfig =
         keyValueStoreService,
         configPaths.auth.google,
       );
-      await replaceConfig(
+      await updateConfig<StoredConfig>(
         keyValueStoreService,
         configCipher(),
         configPaths.auth.google,
-        { clientId, enableJit: enableJit ?? true },
+        // From the record this write is checked against; off for a new one, as for Microsoft (storedJit).
+        (stored) => ({
+          clientId,
+          enableJit: enableJit ?? stored?.enableJit === true,
+        }),
       );
 
       if (await changed())
@@ -2257,6 +2312,12 @@ export const createKafkaConfig =
   (keyValueStoreService: KeyValueStoreService) =>
   async (req: AuthenticatedUserRequest, res: Response, next: NextFunction) => {
     try {
+      // The next start would undo the change, and the Python services would never see it.
+      if (kafkaConfigFromEnv()) {
+        throw new BadRequestError(
+          `Kafka is configured by the environment (${KAFKA_CONFIG_FROM_ENV}=true): change it there`,
+        );
+      }
       const { brokers, sasl } = req.body;
       await replaceConfig(
         keyValueStoreService,

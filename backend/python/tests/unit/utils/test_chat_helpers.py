@@ -2901,6 +2901,37 @@ class TestGetFlattenedResults:
         assert "block_sub_type" not in by_text["Engineers get a 16-inch laptop."]
 
     @pytest.mark.asyncio
+    async def test_a_heading_stored_with_only_its_level_is_a_heading(self) -> None:
+        """A block that carries a stored ``heading_level`` and no sub-type is still a heading."""
+        title = _make_text_block(index=0, data="Pump manual")
+        title["heading_level"] = 0
+        section = _make_text_block(index=1, data="Key parameters")
+        section["heading_level"] = 2
+        record = _make_record_blob()
+        record["block_containers"]["blocks"] = [title, section]
+        result_set = [
+            {"content": text, "score": 0.9, "metadata": {"virtualRecordId": "vr-1", "blockIndex": i, "isBlockGroup": False}}
+            for i, text in enumerate(["Pump manual", "Key parameters"])
+        ]
+        results = await get_flattened_results(result_set, self._make_blob_store(record), "org-1", False, {"vr-1": record})
+        assert {r["content"]: r.get("block_sub_type") for r in results} == {
+            "Pump manual": "heading", "Key parameters": "heading",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_child_heading_stored_with_only_its_level_is_a_heading(self) -> None:
+        heading = _make_text_block(index=0, data="Key parameters", parent_index=0)
+        heading["heading_level"] = 1
+        item = _make_text_block(index=1, data="Flow rate 40 l/min.", parent_index=0)
+        children = build_group_blocks(
+            [_make_list_group(index=0, children_block_indices=[0, 1])], [heading, item], 0,
+            virtual_record_id="vr-1", record=_make_record_blob(), result={"score": 0.9, "metadata": {}},
+        )
+        by_text = {c["content"]: c for c in children}
+        assert by_text["Key parameters"]["block_sub_type"] == "heading"
+        assert "block_sub_type" not in by_text["Flow rate 40 l/min."]
+
+    @pytest.mark.asyncio
     async def test_a_child_of_a_group_carries_its_sub_type(self) -> None:
         heading = _make_text_block(index=0, data="Laptop models", parent_index=0)
         heading["sub_type"] = "heading"

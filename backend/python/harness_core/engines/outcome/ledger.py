@@ -9,6 +9,7 @@ from these facts and the pinned ``Deliverable``: nothing parses the request agai
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, ClassVar, Literal, cast
@@ -33,6 +34,8 @@ PLACEHOLDER_MAX_BYTES = 1536
 # The most facts one recorded event carries; a research child can make about 150 fetches in a turn.
 MAX_FACTS_PER_EVENT = 500
 MAX_REF_CHARS = 2048
+#: How long a tool's name the event holds.
+MAX_TOOL_CHARS = 256
 ArtifactState = Literal["placeholder", "draft", "final"]
 Writer = Literal["engine", "wrap_up"]
 LimitKind = Literal["budget", "turns", "time", "stall", "provider", "engine_error", "secret_blocked"]
@@ -226,6 +229,32 @@ def workspace_artifacts(
     return found
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _sent(text: str) -> str:
+    """``text`` as the event can hold it: half of a surrogate pair, which JSON from a tool can name, becomes "?"."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _fits(link: str) -> bool:
+    return len(link) <= MAX_REF_CHARS and _sent(link) == link
+
+
+def held(source: SourceGathered) -> SourceGathered:
+    """``source`` as the event holds it, so a source counted from the run and one read back from its journal are equal.
+
+    A ref may be a link, and a changed link opens another page: one the event can't hold becomes its digest, without
+    the tool, so the same link found by two tools stays one source after a replay."""
+    return SourceGathered(
+        source.ref if _fits(source.ref) else f"sha256:{_digest(source.ref)}",
+        _sent(source.tool)[:MAX_TOOL_CHARS],
+        source.url if source.url is not None and _fits(source.url) else None,
+        _sent(source.title)[:300] if source.title is not None else None,
+    )
+
+
 def fact_wire(fact: Fact) -> dict[str, JsonValue]:
     """One fact as ``x.pipeshub.outcome.recorded`` carries it."""
     match fact:
@@ -235,10 +264,11 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
                 **({"bytes": fact.bytes} if fact.bytes is not None else {}), "state": fact.state, "by": fact.by,
             }
         case SourceGathered():
+            source = held(fact)
             return {
-                "kind": fact.kind, "ref": fact.ref[:MAX_REF_CHARS], "tool": fact.tool,
-                **({"url": fact.url[:MAX_REF_CHARS]} if fact.url is not None else {}),
-                **({"title": fact.title[:300]} if fact.title is not None else {}),
+                "kind": source.kind, "ref": source.ref, "tool": source.tool,
+                **({"url": source.url} if source.url is not None else {}),
+                **({"title": source.title} if source.title is not None else {}),
             }
         case NoteSaved():
             return {"kind": fact.kind, "path": fact.path}
@@ -249,7 +279,7 @@ def fact_wire(fact: Fact) -> dict[str, JsonValue]:
         case ChildEnded():
             return {"kind": fact.kind, "runId": fact.run_id, "status": fact.status}
         case SaveRefused():
-            return {"kind": fact.kind, "reason": fact.reason[:200]}
+            return {"kind": fact.kind, "reason": _sent(fact.reason)[:200]}
 
 
 def fact_of(wire: Mapping[str, object]) -> Fact | None:
@@ -357,6 +387,7 @@ __all__ = [
     "workspace_artifacts",
     "fact_of",
     "fact_wire",
+    "held",
     "ledger_from_events",
     "recorded_events",
 ]

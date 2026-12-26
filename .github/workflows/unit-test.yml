@@ -33,6 +33,8 @@ on:
       - 'deployment/sandbox/**'
       # The knowledge-hub sort-field parity test reads it (pr_changes.py python_unit).
       - 'frontend/app/(main)/knowledge-base/sort-fields.json'
+      # Both readers of a dashboard definition run its vectors (test_contract_vectors.py, contract-vectors.test.ts).
+      - 'contracts/dashboards/**'
       # The wait-reason writer inventory test reads the markers the UI matches on.
       - 'frontend/lib/utils/wait-reason.ts'
       - 'frontend/lib/utils/rate-limit-pause.ts'
@@ -43,6 +45,8 @@ on:
       # scopes.config.test.ts reads the shipped MCP_SCOPES list from these.
       - 'backend/env.template'
       - 'deployment/docker-compose/**/*.yml'
+      # test_sec_d_store_auth.py checks the ports this test stack publishes.
+      - 'integration-tests/harness/fault/docker-compose.yml'
       # test_compose_matrix.py reads the supported table and the proxy's settings.
       - 'deployment/docker-compose/ADVANCED_DEPLOYMENT.md'
       - 'deployment/docker-compose/caddy/**'

@@ -1078,6 +1078,9 @@ class IGraphDBProvider(ABC):
     # not (ArangoDB's snapshot), a caller that must see the present reads outside its transaction.
     transaction_sees_later_commits = False
 
+    # Whether stage states are kept by organization (PostgreSQL).
+    stage_states_by_org: bool = False
+
     def serves(self, method: str) -> bool:
         """Whether this store answers the interface method named ``method``.
         True unless the store refuses it (PostgreSQL raises
@@ -2656,7 +2659,9 @@ class IGraphDBProvider(ABC):
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record _keys to virtualRecordIds (e.g. to fetch blob for child records).
@@ -2664,6 +2669,7 @@ class IGraphDBProvider(ABC):
         Args:
             record_ids (List[str]): List of record _keys
             transaction (Optional[str]): Optional transaction context
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Dict[str, str]: Mapping record_id -> virtual_record_id
@@ -4509,6 +4515,8 @@ class IGraphDBProvider(ABC):
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list['Record']:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -4538,6 +4546,7 @@ class IGraphDBProvider(ABC):
                         paginating a result set that mutates while being iterated.
             exclude_statuses (Optional[List[str]]): Status values to exclude, applied
                         on top of status_filters.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             List[Record]: List of properly typed Record instances. Origin is not
@@ -5248,6 +5257,17 @@ class IGraphDBProvider(ABC):
         many active owners stay. A failed read answers 0.
         """
         pass
+
+    @abstractmethod
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
+        and ``team_ids`` (``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
+
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft, owned}``, ``owned`` when
+        the owner ``users`` names holds the role. Until they do, the organization's other owners stay; none does when ``users`` names no
+        owner. None when ``org_id`` has no such project collection. A failure raises."""
 
     @abstractmethod
     async def remove_kb_permission(
@@ -9076,6 +9096,7 @@ class IGraphDBProvider(ABC):
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -9100,6 +9121,7 @@ class IGraphDBProvider(ABC):
             is_org_admin (bool): With org_id, list every team in that
                 organisation (not only the caller's), each with
                 canEdit/canManageMembers/canDelete as for get_team_with_users.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Tuple[List[Dict], int]: (List of teams with members and permissions, total count)
@@ -9561,9 +9583,10 @@ class IGraphDBProvider(ABC):
         return []
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """Run once, off the request path, the read of a user's grants in one App that a flat listing or search starts
-        with, so that its plan is made before a person asks: no browse runs it, and the listing itself walks the whole
-        connector, too much to run as a warm-up. Nothing for a backend with no plan cache to keep. Raises what the read raises."""
+        """Run once, off the request path, the reads of a user's grants in one App that a flat listing or search starts
+        with (one from the App, one from a folder or record group below it), so that their plans are made before a person
+        asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Called
+        with the App's org bound. Nothing for a backend with no plan cache to keep. Raises what the reads raise."""
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;
