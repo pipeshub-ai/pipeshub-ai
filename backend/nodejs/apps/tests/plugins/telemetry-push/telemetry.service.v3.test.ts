@@ -26,14 +26,14 @@ const SDK = {
   outcome: 'success',
 };
 
-// Collection is disabled so constructing the service never starts the real push interval.
+// A push needs the stored switch on; the push loop that this starts is stubbed below.
 const CONFIG = {
   serverUrl: 'http://localhost:3031/collect-metrics',
   apiKey: 'test-api-key',
   installId: INSTALL,
   appVersion: '9.9.9',
   pushIntervalMs: '60000',
-  enableMetricCollection: 'false',
+  enableMetricCollection: 'true',
 };
 
 /** A key-value store that keeps what is written to it. */
@@ -50,7 +50,7 @@ function statefulKvStore(initial: string | null = JSON.stringify(CONFIG)) {
   };
 }
 
-// Start-up reads the stored switch (off here, so no push loop starts) as the consent. Where recording waits for
+// Start-up reads the stored switch as the consent. Where recording waits for
 // consent nothing would be sent after that, and these tests send on purpose.
 const flushAsync = async () => {
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -100,6 +100,9 @@ describe('TelemetryService: usage telemetry v3', () => {
       secretKey: SECRET_KEY,
       algorithm: ALGORITHM,
     } as any);
+    sandbox
+      .stub(TelemetryService.prototype as any, 'startOrStopMetricCollection')
+      .resolves();
     collector = new FakeCollector();
     postStub = sandbox
       .stub(axios, 'post')
@@ -323,8 +326,14 @@ describe('TelemetryService: usage telemetry v3', () => {
     const svc = new TelemetryService(kv as any);
     await flushAsync();
     const writes = kv.set.callCount;
-    // The store answers nothing readable at the moment the secret is to be stored.
-    kv.get.callsFake(async () => null);
+    // The store answers nothing readable at the moment the secret is to be stored; the switch was read before.
+    const stored = flagAbsent(kv.current());
+    let reads = 0;
+    kv.get.callsFake(async (key: string) =>
+      key === configPaths.metricsCollection && reads++ === 0
+        ? stored(key)
+        : null,
+    );
     sdkRequests.inc(
       { service: 'node_api', ...SDK, org: 'org-1', domain: 'acme.com' },
       1,

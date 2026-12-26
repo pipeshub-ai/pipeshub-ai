@@ -241,7 +241,13 @@ start_nodejs() {
     cd /app/backend
     # AsyncLocalStorage without async hooks (PERF-E3) is Node 24's default, and Node 24
     # refuses --experimental-async-context-frame ("bad option"), so the image starts Node with no flag.
-    node dist/index.js &
+    # NODEJS_WORKERS (2 to 8) runs that many API processes behind the same ports: one uses one CPU for its JavaScript.
+    if [[ "${NODEJS_WORKERS:-1}" =~ ^[2-8]$ ]]; then
+        node dist/cluster.js &
+    else
+        [ "${NODEJS_WORKERS:-1}" = 1 ] || log "WARNING: NODEJS_WORKERS=${NODEJS_WORKERS} is not a number from 1 to 8; running one API process"
+        node dist/index.js &
+    fi
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
     

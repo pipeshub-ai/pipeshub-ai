@@ -51,6 +51,11 @@ import * as messageBrokerModule from '../src/libs/services/message-broker.factor
 import * as kvMigrationModule from '../src/libs/keyValueStore/migration/kvStoreMigration.service';
 import * as oauthProviderModule from '../src/libs/services/oauth-token-service.provider';
 import * as rateLimitModule from '../src/libs/middlewares/rate-limit.middleware';
+import * as apiProcessesModule from '../src/libs/services/api-processes';
+import {
+  entityUserWriteJwtGenerator,
+  fetchConfigJwtGenerator,
+} from '../src/libs/utils/createJwt';
 import { RedisConnectionProviderFactory } from '../src/libs/services/redis/connectionProviderFactory';
 import * as redisConnectionProviderFactoryModule from '../src/libs/services/redis/connectionProviderFactory';
 import { TokenManagerContainer } from '../src/modules/tokens_manager/container/token-manager.container';
@@ -965,6 +970,24 @@ describe('Application', () => {
       const guardAt = layerNames.indexOf('operatorKeyGuardMiddleware');
       expect(limiterAt).to.be.greaterThan(-1);
       expect(guardAt).to.be.greaterThan(limiterAt);
+    });
+
+    it('has a settings reload repeated in the other API processes only for a token its route accepts', async () => {
+      const reload = sandbox.spy(apiProcessesModule, 'reloadInOtherProcesses');
+      await new Application().initialize();
+      const [verify] = reload.firstCall.args;
+      const answer = (token: string) =>
+        verify(token).then(() => 'repeated', () => 'left to the route');
+
+      const { jwtSecret, scopedJwtSecret } = mockAppConfig;
+      expect(await answer(fetchConfigJwtGenerator('user', 'org', scopedJwtSecret))).to.equal('repeated');
+      for (const [what, token] of [
+        ['none', ''],
+        ['another secret', fetchConfigJwtGenerator('user', 'org', jwtSecret)],
+        ['another scope', entityUserWriteJwtGenerator('user', 'org', scopedJwtSecret)],
+      ]) {
+        expect(await answer(token!), what).to.equal('left to the route');
+      }
     });
 
     it('writes an access-log line for API requests in any letter case, and none for pages', async () => {

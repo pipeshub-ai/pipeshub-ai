@@ -272,7 +272,7 @@ class TestIndexNotes:
         scan = AsyncMock(return_value=[])
         coverage = PatternMatchCoverage()
         real = exact_text_index._stage_matches
-        with _llm_commands('grep -rci "p99 latency" .'), \
+        with _llm_commands('grep -rciE "p99 latenc(y|ies)" .'), \
                 patch("app.utils.pattern_match.execute_pattern_match_pipeline", scan), \
                 patch.object(exact_text_index, "_stage_matches",
                              lambda stage, text: None if "slow" in text else real(stage, text)):

@@ -1263,6 +1263,33 @@ Two things to know before raising it:
 The other services' `*_UVICORN_WORKERS` variables are already forwarded by Compose but are
 not documented here.
 
+### API processes
+
+The API (Node.js) runs in one process by default, and one process uses one CPU for its
+work. When that CPU stays full, `NODEJS_WORKERS` starts more processes behind the same ports.
+
+| Variable | Values | Default |
+|----------|--------|---------|
+| `NODEJS_WORKERS` | `1` to `8` | `1` |
+
+Each process takes a few hundred MB, and more while files are uploaded. Each also opens its
+own database connections, as it needs them: up to 64 to MongoDB, or up to 13 to PostgreSQL.
+Before raising it:
+
+- It needs Redis. Without one the setting is ignored, with a warning in the log.
+- Local folder sync from a desktop app needs `1`: only the process the app is connected to
+  knows it. So do browsers that cannot open a WebSocket, for live updates.
+- The limit on requests per minute counts in each process, so it allows that many times more.
+  So do most limits per person, such as those on MCP calls a minute or on two file uploads to
+  a chat at once. The limits on signing in hold for all processes together.
+- A process that ends is started again, but one that hangs is not noticed: the others go on
+  answering the health check, and what is connected to it hangs too. Restart the container then.
+- `METRICS_PORT` shows the first process only, and `/metrics` on the internal port the one
+  that happens to answer.
+
+The Compose files in this folder pass the setting on, except those for hot reload, which start
+the API another way. The Helm chart has no value for it: run more replicas of the app there.
+
 ### Query-service flags
 
 | Variable | Values | Default |

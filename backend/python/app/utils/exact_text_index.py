@@ -18,6 +18,7 @@ to the bounded file scan.
 """
 
 import asyncio
+import functools
 import logging
 import re
 import re._parser as sre_parse
@@ -27,7 +28,11 @@ from typing import Any, Protocol
 import regex
 
 from app.agents.actions.storage_search.storage_search import (
+    _ascii_folded,
     _compile_alternatives,
+    _literals_of,
+    _Match,
+    _snippet,
     _split_pipeline_stages,
     grep_stage,
     score_text,
@@ -82,6 +87,12 @@ class IndexStage:
 
     query: str
     regexes: tuple[regex.Pattern[str], ...]
+
+    @functools.cached_property
+    def literals(self) -> list[str]:
+        """The alternatives as plain lowercased text when every one is that, within one line; else empty."""
+        literals = [literal for literal in _literals_of(self.regexes) if literal and "\n" not in literal]
+        return literals if len(literals) == len(self.regexes) else []
 
 
 @dataclass(frozen=True)
@@ -240,11 +251,15 @@ def _collect(texts: dict[str, list[str]], result: LexicalSearchResult) -> None:
                 chunks.append(hit.text)
 
 
-def _stages_met(plan: IndexPlan, chunks: list[str]) -> list[bool] | None:
+def _stages_met(plan: IndexPlan, chunks: list[str], folded: str | None) -> list[bool] | None:
     """Per stage, whether some chunk matches it; None when a check that could
-    decide the record ran out of time."""
+    decide the record ran out of time. *folded* is ``_ascii_folded`` of the
+    chunks joined by newlines, enough to decide a stage of plain texts."""
     met: list[bool] = []
     for stage in plan.stages:
+        if folded is not None and stage.literals:
+            met.append(any(literal in folded for literal in stage.literals))
+            continue
         outcomes = [_stage_matches(stage, chunk) for chunk in chunks]
         if any(outcomes):
             met.append(True)
@@ -255,28 +270,41 @@ def _stages_met(plan: IndexPlan, chunks: list[str]) -> list[bool] | None:
     return met
 
 
-def _rank(plan: IndexPlan, texts: dict[str, list[str]]) -> tuple[list[dict[str, str]], bool, bool]:
+def _rank_plans(
+    plans: list[IndexPlan], texts: dict[str, list[str]],
+) -> list[tuple[list[dict[str, str]], bool, bool]]:
+    """``_rank`` of every plan, each record's text joined and lowercased once for all of them."""
+    joined = {vrid: "\n".join(chunks) for vrid, chunks in texts.items()}
+    folded = {vrid: _ascii_folded(text) for vrid, text in joined.items()}
+    return [_rank(plan, texts, joined, folded) for plan in plans]
+
+
+def _rank(
+    plan: IndexPlan, texts: dict[str, list[str]], joined: dict[str, str], folded: dict[str, str | None],
+) -> tuple[list[dict[str, str]], bool, bool]:
     """Records meeting every stage, as find_records shapes a hit, best first;
     whether more met them than are listed; and whether some record could not
     be checked in time (it is left out, the others are kept)."""
-    ranked: list[tuple[int, int, str, str]] = []
+    regexes = plan.regexes
+    literals = _literals_of(regexes)
+    ranked: list[tuple[int, int, str, _Match]] = []
     unverified = False
     for vrid, chunks in texts.items():
-        met = _stages_met(plan, chunks)
+        met = _stages_met(plan, chunks, folded[vrid])
         if met is None:
             unverified = True
             continue
         if not all(met):
             continue
-        distinct, total, snippet = score_text("\n".join(chunks), plan.regexes)
+        distinct, total, match = score_text(joined[vrid], folded[vrid], regexes, literals)
         # Scoring gives up on a slow regex with 0; the stages were verified,
         # so the record still matches, it is only ranked last.
-        ranked.append((distinct, total, vrid, snippet))
+        ranked.append((distinct, total, vrid, match))
     ranked.sort(key=lambda r: (r[0], r[1]), reverse=True)
     hits: list[dict[str, str]] = []
-    for distinct, total, vrid, snippet in ranked[:MAX_RECORDS_PER_COMMAND]:
+    for distinct, total, vrid, match in ranked[:MAX_RECORDS_PER_COMMAND]:
         hit = {"virtual_record_id": vrid, "matched_terms": str(max(distinct, 1)), "match_count": str(max(total, 1))}
-        if snippet:
+        if snippet := _snippet(match):
             hit["match_preview"] = snippet
         hits.append(hit)
     return hits, len(ranked) > MAX_RECORDS_PER_COMMAND, unverified
@@ -297,7 +325,7 @@ def _partial_records(
         if len(plan.stages) < 2:
             continue
         for vrid, chunks in texts.items():
-            met = _stages_met(plan, chunks)
+            met = _stages_met(plan, chunks, _ascii_folded("\n".join(chunks)))
             # An unchecked record is reported by _rank, not looked up again.
             if met is None or not any(met) or all(met):
                 continue
@@ -417,7 +445,7 @@ async def run_index_pattern_match(
             _collect(texts, follow)
             lookups.append(follow)
 
-    ranked = await asyncio.to_thread(lambda: [_rank(plan, texts) for plan in plans])
+    ranked = await asyncio.to_thread(_rank_plans, plans, texts)
     hits = [plan_hits for plan_hits, _more, _unverified in ranked]
     truncated = any(more for _hits, more, _unverified in ranked)
     logger_instance.info(

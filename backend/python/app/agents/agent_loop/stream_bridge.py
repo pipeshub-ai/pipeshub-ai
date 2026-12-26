@@ -242,9 +242,12 @@ def _merge_coalesced(pending: dict[str, Any], incoming: dict[str, Any]) -> dict[
     name = incoming.get("event")
     field = _COALESCABLE_DELTA_FIELD.get(name)
     if field is None:
-        # Snapshot-style (STATE_DELTA): the newer accumulated snapshot
-        # already supersedes the older one entirely.
-        return incoming
+        # Snapshot-style (STATE_DELTA): each value the newer snapshot sets
+        # supersedes the older one's; one it leaves out (citations that did
+        # not change) stands as the older one set it.
+        data = incoming.get("data") or {}
+        ops = [*((pending.get("data") or {}).get("delta") or ()), *(data.get("delta") or ())]
+        return {**incoming, "data": {**data, "delta": list({op.get("path"): op for op in ops}.values())}}
     merged_data = dict(incoming.get("data") or {})
     merged_data[field] = (pending.get("data") or {}).get(field, "") + merged_data.get(field, "")
     return {**incoming, "data": merged_data}

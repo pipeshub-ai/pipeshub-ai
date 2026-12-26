@@ -82,10 +82,12 @@ class ProtocolFormatter(ABC):
     def answer_delta(
         self, context: "AgentContext", *, chunk: str, accumulated: str,
         citations: list[Any], confidence: str | None = None,
-        raw_length: int = 0, discarded: bool = False,
+        raw_length: int = 0, discarded: bool = False, same_citations: bool = False,
     ) -> list[dict[str, Any]]:
         """`discarded`: the answer as it stands after a model call that
-        failed mid-stream was taken back; it supersedes every earlier delta."""
+        failed mid-stream was taken back; it supersedes every earlier delta.
+        `same_citations`: `citations` are those of the delta before, which a
+        protocol that sends changes leaves out."""
 
     @abstractmethod
     def answer_final(self, context: "AgentContext", *, completion_data: dict[str, Any]) -> list[dict[str, Any]]: ...
@@ -173,7 +175,9 @@ class LegacyFormatter(ProtocolFormatter):
     """Byte-identical to today's hand-built dict literals — the default
     for every request that doesn't explicitly negotiate `agui`."""
 
-    def answer_delta(self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False):
+    def answer_delta(
+        self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False, same_citations: bool = False,
+    ):
         data: dict[str, Any] = {"chunk": chunk, "accumulated": accumulated, "citations": citations}
         if confidence is not None:
             data["confidence"] = confidence
@@ -235,8 +239,12 @@ class AGUIFormatter(ProtocolFormatter):
     exactly mirroring how `complete` supersedes `answer_chunk` today.
     """
 
-    def answer_delta(self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False):
-        value: dict[str, Any] = {"citations": citations, "normalizedAnswer": accumulated, "rawLength": raw_length}
+    def answer_delta(
+        self, context, *, chunk, accumulated, citations, confidence=None, raw_length=0, discarded: bool = False, same_citations: bool = False,
+    ):
+        value: dict[str, Any] = {"normalizedAnswer": accumulated, "rawLength": raw_length}
+        if not same_citations:
+            value = {"citations": citations, **value}
         if confidence is not None:
             value["confidence"] = confidence
         if discarded:

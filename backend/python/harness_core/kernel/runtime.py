@@ -134,6 +134,9 @@ class AgentRuntime:
     derive_events: "bindings.EventDeriver | None" = field(
         default_factory=lambda: bindings.current().event_deriver
     )
+    # A streamed reply's tokens are joined into pieces at least this far
+    # apart (`in_pieces`); 0 passes each token on by itself.
+    piece_interval_s: float = 0.0
 
     def __post_init__(self) -> None:
         if self.hooks is None:

@@ -289,10 +289,10 @@ class _GoesSilent:
         self.units = 0
 
     def transaction(self, **_: object) -> _GoesSilent:
-        self.units += 1
         return self
 
     def _begin(self) -> None:
+        self.units += 1
         if self.units > 1:
             raise TimeoutError
 
@@ -1593,6 +1593,18 @@ async def test_a_pool_refused_for_its_configuration_or_timing_out_raises_the_err
     with pytest.raises(type(refusal)) as raised:
         await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=0, application_name="t", reply_s=15)
     assert raised.value is refusal
+
+
+async def test_a_cached_statement_does_not_expire_on_a_timer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """asyncpg would time each one with ``call_later``, which keeps the context, and so the memory, of the request that prepared it."""
+    from unittest.mock import AsyncMock
+
+    from app.core.db import pool as pool_mod
+
+    driver = AsyncMock()
+    monkeypatch.setattr(pool_mod.asyncpg, "create_pool", driver)
+    await pool_mod.create_pool("postgresql://x@h/db", max_size=2, statement_cache_size=100, application_name="t", reply_s=1)
+    assert driver.await_args.kwargs["max_cached_statement_lifetime"] == 0
 
 
 def test_a_side_pool_refused_while_the_server_starts_is_retried_by_run(monkeypatch: pytest.MonkeyPatch) -> None:

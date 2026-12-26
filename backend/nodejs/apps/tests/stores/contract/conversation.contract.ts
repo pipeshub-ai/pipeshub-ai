@@ -1935,6 +1935,30 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect((await repo.getCitations([id], org)).map((x) => x._id)).to.deep.equal([id]);
     });
 
+    it('createCitations stores many at once: in the order given, each with its own id and its text as it is', async () => {
+      const org = fx.newId();
+      const texts = ['a "quoted", {braced} \\ text', 'NULL', 'two\nlines\t', "it's 100 % ✓ 😀", '{"json": [1, null]}'];
+      const given = texts.map((content, i) => ({
+        ...(i % 2 ? { id: fx.newId() } : {}),
+        content,
+        chunkIndex: i,
+        citationType: `t${i}`,
+        metadata: { orgId: org, recordId: `r${i}`, mimeType: 'm', recordName: content, origin: 'o' },
+      }));
+      const made = await repo.createCitations(given);
+      const stored = await repo.getCitations(made.map((c) => c._id), org);
+      for (const [i, c] of given.entries()) {
+        if (c.id) expect(made[i]!._id).to.equal(c.id);
+        const row = stored.find((r) => r._id === made[i]!._id)!;
+        for (const r of [made[i]!, row]) {
+          expect([r.content, r.chunkIndex, r.citationType, r.metadata.recordId, r.metadata.recordName]).to.deep.equal([
+            c.content, i, c.citationType, `r${i}`, c.metadata.recordName,
+          ]);
+        }
+      }
+      expect(await repo.createCitations([])).to.deep.equal([]);
+    });
+
     it('createCitations refuses a citation without a record id, or with a named id that is not an id', async () => {
       const org = fx.newId();
       const meta = { orgId: org, mimeType: 'm', recordName: 'n', origin: 'o' };

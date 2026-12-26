@@ -263,7 +263,8 @@ class EntityAccessMixin(PgBase):
                                             window=window) for ref in refs]
         edge, colls, scope = ("", (), "none") if typ == EntityType.RECORD.value else _TARGETS[typ]
         # In any order: the first ``limit`` by id, which reads every candidate but answers the same.
-        cap = limit if any_order else ENTITY_CANDIDATE_SCAN_CAP
+        # A record found by its own name is one row, read by its id.
+        cap = limit if any_order else 1 if not edge else ENTITY_CANDIDATE_SCAN_CAP
         dated = (window,) if window is not None else ()
         pages: list[tuple[list, bool]] = []
         # the statement shares one statement timeout: it reads no more candidates than one entity's capped scan did on its own

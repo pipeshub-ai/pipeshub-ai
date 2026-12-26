@@ -22,8 +22,10 @@ import asyncio
 import contextlib
 import ctypes
 import functools
+import itertools
 import json as json_mod
 import logging
+import operator
 import os
 import platform
 import re
@@ -60,7 +62,7 @@ from app.utils.error_class import error_text
 from app.utils.record_access import knowledge_user_id_of
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterable
+    from collections.abc import AsyncIterator, Iterable, Iterator
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
@@ -1238,6 +1240,11 @@ def _resolves_inside(path: str, real_dir: str) -> bool:
 
 def _confined_join(real_dir: str, rel: str) -> str | None:
     """*real_dir*/*rel*, or None when *rel* is absolute or has a '..' component."""
+    if (
+        os.sep == "/" and rel.startswith("./") and rel[-1] != "/" and real_dir and real_dir[-1] != "/"
+        and "/." not in rel and "//" not in rel and "\0" not in rel
+    ):
+        return real_dir + rel[1:]  # grep's "./a/b": nothing in it to normalise
     if not rel or "\0" in rel or os.path.isabs(rel) or ".." in rel.split(os.sep):
         return None
     return os.path.join(real_dir, os.path.normpath(rel))
@@ -2003,6 +2010,8 @@ class _ScoredRecord:
 # lowercase to one, so lowercasing would not line up with the regex engine.
 _ASCII_CASE_EXCEPTIONS = ("İ", "ı", "ſ", "K")
 _REGEX_SPECIAL = frozenset(".^$*+?{}[]|()")
+# The text around a match, and whether more text comes before and after it.
+_Match = tuple[str, bool, bool] | None
 _CASE_FLAGS = regex.IGNORECASE | regex.FULLCASE | regex.VERBOSE | regex.V1
 
 
@@ -2103,70 +2112,84 @@ def _score_record_file(
     *,
     timeout: float = _RANK_MATCH_TIMEOUT_SECS,
     confine_to: str | None = None,
-) -> tuple[int, int, str, int]:
-    """Return (distinct alternatives matched, total matches, snippet, bytes read).
+    literals: list[str | None] | None = None,
+) -> tuple[int, int, _Match, int]:
+    """Return (distinct alternatives matched, total matches, the text for its snippet, bytes read).
 
-    The snippet is taken around the rarest matched alternative — the term
-    that most distinguishes this record, e.g. "billion" rather than the
-    company name that appears everywhere. With *confine_to* (a real path), a
-    file that is a symlink or resolves outside it is not read.
+    With *confine_to* (a real path), a file that is a symlink or resolves
+    outside it is not read. *literals*: see ``_literals_of``.
     """
     try:
         rec = _read_scored_record(full_path, confine_to)
     except OSError:
-        return 0, 0, "", 0
-    distinct, total, snippet = _score_folded(rec.search_text, rec.folded_text, regexes, timeout)
-    return distinct, total, snippet, rec.read
+        return 0, 0, None, 0
+    distinct, total, match = score_text(
+        rec.search_text, rec.folded_text, regexes, literals or _literals_of(regexes), timeout=timeout,
+    )
+    return distinct, total, match, rec.read
+
+
+def _literals_of(regexes: Iterable[regex.Pattern[str]]) -> list[str | None]:
+    """The plain text each regex stands for (``_ascii_literal``), None for one that needs the regex engine."""
+    return [_ascii_literal(rx.pattern, rx.flags) for rx in regexes]
 
 
 def score_text(
     text: str,
+    folded: str | None,
     regexes: list[regex.Pattern[str]],
+    literals: list[str | None],
     *,
     timeout: float = _RANK_MATCH_TIMEOUT_SECS,
-) -> tuple[int, int, str]:
-    """(distinct alternatives matched, total matches, snippet) of *text*.
+) -> tuple[int, int, _Match]:
+    """(distinct alternatives matched, total matches, the text around the rarest one's first match) of *text*.
 
-    A regex that runs past *timeout* scores the text as no match at all.
+    *folded* is ``_ascii_folded(text)`` and *literals* ``_literals_of(regexes)``,
+    so a caller scoring many texts works them out once. A regex that runs past
+    *timeout* scores the text as no match at all.
     """
-    return _score_folded(text, _ascii_folded(text), regexes, timeout)
-
-
-def _score_folded(
-    text: str, folded: str | None, regexes: list[regex.Pattern[str]], timeout: float,
-) -> tuple[int, int, str]:
-    """``score_text`` given *text* lowercased by ``_ascii_folded`` (None when it cannot be)."""
-    distinct = total = 0
-    rarest: tuple[int, tuple[int, int]] | None = None
+    distinct = total = fewest = 0
+    rarest: str | tuple[int, int] = ""
     # Plain terms are counted with str.count on the lowercased text: the same
     # non-overlapping matches finditer finds, at the same offsets.
     try:
-        for rx in regexes:
-            literal = _ascii_literal(rx.pattern, rx.flags) if folded is not None else None
-            if literal is not None:
-                count = folded.count(literal)
+        for rx, literal in zip(regexes, literals):
+            if literal is not None and folded is not None:
+                count, found = folded.count(literal), literal
                 if not count:
                     continue
-                first = folded.find(literal)
-                span = (first, first + len(literal))
             else:
                 matches = list(rx.finditer(text, timeout=timeout, concurrent=True))
                 if not matches:
                     continue
-                count, span = len(matches), matches[0].span()
+                count, found = len(matches), matches[0].span()
             distinct += 1
             total += count
-            if rarest is None or count < rarest[0]:
-                rarest = (count, span)
+            if not fewest or count < fewest:
+                fewest, rarest = count, found
     except TimeoutError:
-        return 0, 0, ""
-    if rarest is None:
-        return 0, 0, ""
-    m_start, m_end = rarest[1]
-    start, end = max(0, m_start - _SNIPPET_RADIUS), min(len(text), m_end + _SNIPPET_RADIUS)
-    snippet = " ".join(text[start:end].split())
-    snippet = f"{'…' if start else ''}{snippet}{'…' if end < len(text) else ''}"
-    return distinct, total, snippet
+        return 0, 0, None
+    if not fewest:
+        return 0, 0, None
+    if isinstance(rarest, str):
+        first = folded.find(rarest)
+        rarest = first, first + len(rarest)
+    # A piece, not the text itself: every ranked record's is held until the shown ones are known.
+    start, end = max(0, rarest[0] - _SNIPPET_RADIUS), min(len(text), rarest[1] + _SNIPPET_RADIUS)
+    return distinct, total, (text[start:end], start > 0, end < len(text))
+
+
+def _snippet(match: _Match) -> str:
+    """The text around *match* on one line, "" for none.
+
+    It is the rarest matched alternative — the term that most distinguishes
+    this record, e.g. "billion" rather than the company name that appears
+    everywhere.
+    """
+    if not match:
+        return ""
+    around, before, after = match
+    return f"{'…' if before else ''}{' '.join(around.split())}{'…' if after else ''}"
 
 
 class _RankBudget:
@@ -2182,31 +2205,33 @@ def _rank_candidates(
     connector_dir: str,
     regexes: list[regex.Pattern[str]],
     shared: _RankBudget | None = None,
-) -> list[tuple[str, str, int, int, str]]:
+) -> list[tuple[str, str, int, int, _Match]]:
     """Order (path, vrid, grep_count) by real matches in the record text.
 
-    Returns (path, vrid, matched_terms, match_count, snippet), best first.
+    Returns (path, vrid, matched_terms, match_count, match), best first;
+    ``_snippet`` gives the text around ``match`` for the few rows shown.
     ``grep -c`` counts matching lines and each record is one line, so its
     count is 0 or 1 for every file and cannot rank anything. Files beyond the
     read or time budget, or outside the connector directory, keep grep's order.
     """
     real_dir = os.path.realpath(connector_dir)
     b = shared or _RankBudget()
-    scored: list[tuple[int, int, int, str, str, str]] = []
-    for order, (path, vrid, grep_count) in enumerate(candidates):
+    literals = _literals_of(regexes)
+    scored: list[tuple[str, str, int, int, _Match]] = []
+    for path, vrid, grep_count in candidates:
         # Lexical here; the read refuses symlinks and anything resolving outside real_dir.
         full_path = _confined_join(real_dir, path)
-        distinct, total, snippet = 0, grep_count, ""
+        distinct, total, match = 0, grep_count, None
         remaining = b.deadline - time.monotonic()
         if regexes and b.bytes > 0 and remaining > 0 and full_path is not None:
-            distinct, total, snippet, read = _score_record_file(
+            distinct, total, match, read = _score_record_file(
                 full_path, regexes, timeout=min(_RANK_MATCH_TIMEOUT_SECS, remaining),
-                confine_to=real_dir,
+                confine_to=real_dir, literals=literals,
             )
             b.bytes -= read
-        scored.append((distinct, total, -order, path, vrid, snippet))
-    scored.sort(reverse=True)
-    return [(path, vrid, d, total, snippet) for d, total, _o, path, vrid, snippet in scored]
+        scored.append((path, vrid, distinct, total, match))
+    scored.sort(key=operator.itemgetter(2, 3), reverse=True)  # ties keep grep's order
+    return scored
 
 
 def _list_stored_files(
@@ -2960,19 +2985,19 @@ class StoragePatternMatch:
                     seen.add(vrid)
                     candidates[cid].append((path, vrid, match_count))
 
-        def _rank_all() -> dict[str, list[tuple[str, str, int, int, str]]]:
+        def _rank_all() -> dict[str, list[tuple[str, str, int, int, _Match]]]:
             # One budget for the whole batch: the per-connector runs ranked in
             # parallel threads, so a budget per connector here would add up
             # serially and outlast the pattern-match timeout.
             shared = _RankBudget()
-            ranked_by: dict[str, list[tuple[str, str, int, int, str]]] = {}
+            ranked_by: dict[str, list[tuple[str, str, int, int, _Match]]] = {}
             for cid, cands in candidates.items():
                 try:
                     ranked_by[cid] = _rank_candidates(cands, outputs[cid][0], _grep_search_regexes(command), shared)
                 except Exception:
                     # Ranking only improves order; never lose the results over it.
                     logger.warning("[find_records] ranking failed, using grep order", exc_info=True)
-                    ranked_by[cid] = [(path, vrid, 0, count, "") for path, vrid, count in cands]
+                    ranked_by[cid] = [(path, vrid, 0, count, None) for path, vrid, count in cands]
             return ranked_by
 
         ranked = await asyncio.to_thread(_rank_all) if any(candidates.values()) else {cid: [] for cid in candidates}
@@ -2982,23 +3007,27 @@ class StoragePatternMatch:
         # look them up a slice at a time, in rank order, rather than all at
         # once; each round asks for every connector's next slice in one query.
         by_id: dict = {}
-        record_ids: dict[str, list[str]] = {}
-        position: dict[str, dict[str, int]] = {}
+
+        def _distinct_ids(rows: list[tuple[str, str, int, int, _Match]]) -> Iterator[str]:
+            seen: set[str] = set()
+            for row in rows:
+                if (record_id := accessible[row[1]]) and record_id not in seen:
+                    seen.add(record_id)
+                    yield record_id
+
+        upcoming = {cid: _distinct_ids(rows) for cid, rows in ranked.items()}
+        asked: dict[str, set[str]] = {cid: set() for cid in ranked}
         next_row = dict.fromkeys(ranked, 0)
-        fetched = dict.fromkeys(ranked, 0)
         records: dict[str, list[dict[str, str]]] = {cid: [] for cid in ranked}
-        for cid, rows in ranked.items():
-            record_ids[cid] = list(dict.fromkeys(accessible[vrid] for _p, vrid, *_rest in rows if accessible[vrid]))
-            position[cid] = {record_id: i for i, record_id in enumerate(record_ids[cid])}
         while True:
             wanted: list[str] = []
             for cid, rows in ranked.items():
                 while next_row[cid] < len(rows) and len(records[cid]) < max_results:
-                    _path, vrid, matched_terms, match_count, snippet = rows[next_row[cid]]
+                    _path, vrid, matched_terms, match_count, match = rows[next_row[cid]]
                     record_id = accessible[vrid]
-                    if record_id and position[cid][record_id] >= fetched[cid]:
-                        batch = record_ids[cid][fetched[cid]:fetched[cid] + 2 * max_results]
-                        fetched[cid] += len(batch)
+                    if record_id and record_id not in asked[cid]:
+                        batch = list(itertools.islice(upcoming[cid], 2 * max_results))
+                        asked[cid].update(batch)
                         wanted.extend(batch)
                         break  # this row again once the batch is in
                     next_row[cid] += 1
@@ -3016,7 +3045,7 @@ class StoragePatternMatch:
                         meta["matched_terms"] = str(matched_terms)
                     if match_count > 1:
                         meta["match_count"] = str(match_count)
-                    if snippet:
+                    if snippet := _snippet(match):
                         meta["match_preview"] = snippet
                     records[cid].append(meta)
             if not wanted:

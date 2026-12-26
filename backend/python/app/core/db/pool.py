@@ -75,6 +75,9 @@ async def create_pool(
             max_inactive_connection_lifetime=idle_seconds,
             connection_class=PooledConnection,  # no reset= here: asyncpg would call _reset() instead and idle_since would stop updating
             statement_cache_size=statement_cache_size,
+            # Never expire: asyncpg would arm a loop timer per statement, and a timer keeps the context it was made in. The request that
+            # prepared the statement, with every record it read, then stayed in memory for those 300 s. The size bounds the cache.
+            max_cached_statement_lifetime=0,
             server_settings={"application_name": application_name},
         )
     except (OSError, asyncpg.PostgresError) as e:  # the pool opens its first min_size connections here

@@ -62,6 +62,7 @@ from app.core.db.errors import (
     UowUsageError,
     WritesRefused,
 )
+from app.core.db.lane import Held, Lane, connection_closed
 from app.core.db.pool import (
     connect_failure,
     create_pool,
@@ -108,6 +109,10 @@ _TXN_CONTROL = re.compile(r"(begin|commit|rollback|end|abort|savepoint|release|s
 _SQL_PREPARE = re.compile(r"(prepare|execute|deallocate)\b")
 # Comments, dollar-quoted bodies (DO blocks, function bodies) and string literals are blanked before looking at statements.
 _SQL_NOISE = re.compile(r"/\*.*?\*/|--[^\n]*|(\$[A-Za-z_]*\$).*?\1|'(?:[^']|'')*'", re.S)
+
+# What a statement of a read unit may leave in its transaction: a setting, a savepoint, a lock, a cursor, a temporary table. Another unit does not go on
+# in a transaction where one ran (app.core.db.lane); a word that means nothing of the kind there costs that unit its round trip, no more.
+_LEAVES = re.compile(r"\bset_config\b|\bset\s+(?:local|session|transaction)\b|\bsavepoint\b|advisory|notify|\bdeclare\b|\btemp(?:orary)?\b", re.I)
 
 _LOCKING_CLAUSE = re.compile(r"\bfor\s+(?:no\s+key\s+)?update\b", re.I)      # a locking read (SELECT ... FOR UPDATE) writes nothing
 _WRITE_SQL = re.compile(r"\b(?:insert\s+into|update\s+(?:only\s+)?[\"\w]|delete\s+from|merge\s+into)", re.I)
@@ -322,6 +327,7 @@ class Tx:
         self.before_commit: list[Callable[[Tx], Awaitable[None]]] = []  # run last, right before COMMIT (after the pre-commit hook)
         self.snapshot = False  # a read-only unit whose statements all read one snapshot (repeatable read or serializable)
         self.read_only = False  # a read unit: nothing it does inside a savepoint needs keeping (Tx.savepoint(discard=True))
+        self.changed = False  # a statement of this unit may have left something in the transaction (_LEAVES): no other unit goes on in it
         self.kg_served: dict[str, bool] = {}  # kg.drainer.serving_apps' answer per connector, kept for a snapshot unit only (its answer cannot change inside it)
         self.kg_epoch: int | None = None  # the org's kg write epoch, once kg.drainer.STATE has read it in a snapshot unit (it cannot change inside it)
         self.access_prefetch: Any = None  # access.Prefetch of the check running in this unit, while it runs
@@ -358,6 +364,8 @@ class Tx:
         # projected only when the capture trigger marked it (kg.wrote)
         if not internal and (hook := self._db.graph_write_hook) is not None and text.graph_dml and hook(self, sql) is not False:
             self.kg_dirty = True
+        if text.leaves or op in ("execute", "executemany"):
+            self.changed = True
         catalog.record(sql, args)
         site = text.site
         t0 = time.perf_counter()
@@ -564,6 +572,7 @@ class _Text(NamedTuple):
     on_graph: bool  # it names the graph schema: a graph call for the metrics
     writes: bool | None  # what _writes answers for a fetch of it
     site: str
+    leaves: bool  # it may leave something in its transaction (_LEAVES)
 
 
 def _refusal(sql: str) -> str | None:
@@ -588,7 +597,8 @@ def _text_memo(sql: str) -> _Text:
 
 
 def _judge(sql: str) -> _Text:
-    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql))
+    return _Text(_refusal(sql), bool(_GRAPH_DML.search(_SQL_NOISE.sub(" ", sql))), _on_graph(sql), _writes("fetch", sql), _site(sql),
+                 bool(_LEAVES.search(_SQL_NOISE.sub(" ", sql))))
 
 
 def _text(sql: str) -> _Text:
@@ -681,6 +691,7 @@ class KernelDB:
         self._home_loop: asyncio.AbstractEventLoop | None = None
         self._side_lock = threading.Lock()
         self._ending: set[asyncio.Task[None]] = set()  # reads whose COMMIT no caller waits for (the loop keeps tasks only weakly)
+        self._lane: Lane | None = None  # the query service's main pool on the home loop: its connections go from unit to unit
         self._side_pools: dict[asyncio.AbstractEventLoop, dict[bool, asyncio.Future[asyncpg.Pool]]] = {}
         self.capabilities: caps_mod.Capabilities | None = None
         self.login: login_check.LoginCheck | None = None
@@ -696,6 +707,8 @@ class KernelDB:
         self._home_loop = asyncio.get_running_loop()
         self._pool = await create_pool(cfg.dsn, max_size=cfg.pool_max, statement_cache_size=cfg.statement_cache_size, application_name=name,
                                        reply_s=_reply_s(cfg.timeout_class), idle_seconds=cfg.pool_idle_seconds, min_size=cfg.pool_min)
+        if cfg.service == "query":
+            self._lane = Lane(self._pool, functools.partial(self._end_later, self._pool), functools.partial(self._acquire, self._pool))
         try:
             self._reserved_pool = await create_pool(cfg.reserved_dsn or cfg.dsn, max_size=RESERVED_POOL_MAX, statement_cache_size=cfg.statement_cache_size,
                                                     application_name=name + "/reserved", reply_s=_reply_s(cfg.timeout_class),
@@ -733,7 +746,7 @@ class KernelDB:
 
     def terminate(self) -> None:
         """Release every pool without awaiting, for a database whose event loop has been closed (nothing is left to run ``close``)."""
-        pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
+        pools, self._pool, self._jobs_pool, self._reserved_pool, self._lane = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None, None
         for p in pools:
             if p is not None:
                 end_pool_of_closed_loop(p)
@@ -742,6 +755,9 @@ class KernelDB:
                 self._drop_side(loop)
 
     async def close(self) -> None:
+        lane, self._lane = self._lane, None
+        if lane is not None:
+            lane.close()
         pools, self._pool, self._jobs_pool, self._reserved_pool = [self._pool, self._jobs_pool, self._reserved_pool], None, None, None
         for p in pools:
             if p is not None:
@@ -918,17 +934,22 @@ class KernelDB:
         limits = await self._limits(org_id)
         statement_ms = min(x for x in (tc.statement_ms, timeout_ms, limits and limits.statement_timeout_ms) if x)
         work_kb = min((x for x in (tc.work_mem_kb, limits and limits.work_mem_kb) if x), default=None)
+
+        def begin_sql() -> str | None:
+            return None if write else read_begin_sql(isolation, _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb,
+                                                                               custom_plan=custom_plan, generic_plan=generic_plan), settings)
+
+        merged = begin_sql()
+        lane = self._lane if pool is self._pool and asyncio.get_running_loop() is self._home_loop else None
+        held: Held | None = None
         t_start = time.perf_counter()
-        deadline = time.monotonic() + (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
+        wait_s = (pool_wait_ms or statement_ms) / 1000  # one bound for the wait, pings and replacements included
         try:
-            con = await pool.acquire(timeout=deadline - time.monotonic())
-            # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
-            while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
-                _terminate(con)
-                await self._release(pool, con)
-                if (left := deadline - time.monotonic()) <= 0:
-                    raise TimeoutError
-                con = await pool.acquire(timeout=left)
+            if lane is not None:
+                held = await lane.take(merged, wait_s)
+                con = held.con
+            else:
+                con = await self._acquire(pool, wait_s)
         except TimeoutError as e:
             raise PoolTimeout("no pooled connection became free in time") from e
         except (OSError, asyncpg.PostgresError) as e:  # the OS or the server refused a new connection
@@ -947,24 +968,30 @@ class KernelDB:
                 pool_max=pool.get_max_size(),
             )
         if timeout_ms and pool_wait_ms is None and statement_ms <= timeout_ms:      # the caller's budget covers the wait for a connection and the statement together
-            statement_ms = max(1, statement_ms - int(waited * 1000))
+            left = max(1, statement_ms - int(waited * 1000))
+            if left != statement_ms:
+                statement_ms = left
+                merged = begin_sql()
         tx = Tx(con, self, klass=klass, idempotent=idempotent, request_id=request_id)
         tx.org_id, tx.role = org_id, role
         tx.statement_limit_ms = statement_ms
         tx.snapshot = isolation != "read_committed"
         tx.read_only = not write
-        txn: asyncpg.transaction.Transaction | _SqlTxn = con.transaction(isolation=isolation, readonly=not write)
+        txn: asyncpg.transaction.Transaction | _SqlTxn = _SqlTxn(con) if merged is not None else con.transaction(isolation=isolation, readonly=not write)
         outcome, ends_later = "rollback", False
         try:
             t_begin = time.perf_counter()
-            merged = None if write else read_begin_sql(isolation, _prologue_args(role, org_id, request_id, statement_ms, tc.lock_ms, work_kb,
-                                                                                  custom_plan=custom_plan, generic_plan=generic_plan), settings)
+            left_open = held is not None and held.open      # a finished read's transaction is still open on the connection
             if merged is not None:
-                txn = _SqlTxn(con)
-                await self._begin_read(con, tx, merged, t_begin)
+                if not left_open:
+                    await self._begin_read(con, tx, merged, t_begin)
+                elif held.start != merged:  # type: ignore[union-attr]
+                    await self._begin_read(con, tx, f"COMMIT; {merged}", t_begin)
                 tx.begun = True
             else:
                 try:
+                    if left_open:
+                        await con.execute("COMMIT")
                     await txn.start()
                 except Exception as e:
                     mapped = self.map_error(e, tx)
@@ -1011,7 +1038,10 @@ class KernelDB:
             raise
         finally:
             tx._close()
-            if ends_later:
+            if ends_later and lane is not None and held is not None:
+                # a later unit may go on in it where every statement has its own snapshot and nothing was changed
+                lane.give(held, merged if isolation == "read_committed" and not tx.changed and not settings else None)
+            elif ends_later:
                 self._end_later(pool, con)
             else:
                 await self._release(pool, con)
@@ -1114,7 +1144,27 @@ class KernelDB:
         finally:
             await self._release(pool, con)
 
+    async def _acquire(self, pool: asyncpg.Pool, timeout: float) -> asyncpg.Connection:
+        """A live connection of ``pool`` within ``timeout`` seconds, else ``TimeoutError``."""
+        deadline = time.monotonic() + timeout
+        con = await pool.acquire(timeout=timeout)
+        # Not a re-run of the unit: nothing of it was sent. Ends: a replaced connection comes back newly opened, so is not pinged.
+        while await went_silent(con, self.cfg.pool_idle_seconds, deadline - time.monotonic()):
+            _terminate(con)
+            await self._give_back(pool, con)  # not freed in the lane: the unit still has its place there, for the next one
+            if (left := deadline - time.monotonic()) <= 0:
+                raise TimeoutError
+            con = await pool.acquire(timeout=left)
+        return con
+
     async def _release(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
+        try:
+            await self._give_back(pool, con)
+        finally:
+            if self._lane is not None and pool is self._pool:
+                self._lane.freed()
+
+    async def _give_back(self, pool: asyncpg.Pool, con: asyncpg.Connection) -> None:
         try:
             await pool.release(con)
         except asyncpg.InterfaceError:
@@ -1197,14 +1247,6 @@ def describe_pg_error(error: Exception, sqlstate: str | None = None) -> tuple[st
     else:
         cls = error_class.classify_error(error)
     return state, cls, {}, True
-
-
-def connection_closed(con: asyncpg.Connection) -> bool:
-    """True when the connection is closed, or asyncpg already took it back into the pool because it died."""
-    try:
-        return con.is_closed()
-    except asyncpg.InterfaceError:
-        return True
 
 
 def _reply_s(klass: str) -> float:

@@ -652,43 +652,61 @@ const citationRecordIdOf = (v: unknown): string | undefined => {
 };
 
 /**
- * One citation row, in the org the unit runs as (the `orgId` inside its metadata is data from the answering service and
- * is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
+ * Citation rows, in one statement, in the org the unit runs as (the `orgId` inside their metadata is data from the answering
+ * service and is kept as given). A citation without a record id, or with a named id that is not a valid id, is refused, as the
  * MongoDB schema refuses it: the answer that names the id could not find a row stored under another one.
  */
+export async function insertCitations(
+  k: PgKernelTx,
+  raws: readonly NewCitation[],
+): Promise<CitationDto[]> {
+  if (!raws.length) return [];
+  const cs = raws.map((raw) => {
+    const c = stripNul(raw, 'conversation', 'citation');
+    const metadata = storedCitationMetadata(c);
+    const { content, dropped } = cleanCitation(c.content, c.metadata);
+    logDroppedCitationFields(dropped, 'postgres');
+    const named = c.id !== undefined ? oidOf(c.id) : undefined;
+    if (c.id !== undefined && named === undefined) {
+      throw new BadRequestError('Invalid citation id');
+    }
+    const recordId = citationRecordIdOf(metadata.recordId);
+    if (recordId === undefined) {
+      throw new BadRequestError('A citation needs a record id');
+    }
+    return { ...c, content, id: named ?? newObjectId(), recordId, metadata };
+  });
+  const { rows } = await k.query<CitationSqlRow>(
+    SQL(`/* pipeshub:conversation.create_citations */ INSERT INTO conversation.citations AS c
+      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
+      SELECT $1::text, n.id, n.content, n.chunk_index, n.citation_type, n.record_id, n.record_name, n.metadata::jsonb, $9::timestamptz, $9::timestamptz
+      FROM unnest($2::text[], $3::text[], $4::int[], $5::text[], $6::text[], $7::text[], $8::text[])
+        AS n(id, content, chunk_index, citation_type, record_id, record_name, metadata)
+      RETURNING @{C}`),
+    [
+      k.orgId,
+      cs.map((c) => c.id),
+      cs.map((c) => c.content),
+      cs.map((c) => c.chunkIndex),
+      cs.map((c) => c.citationType),
+      cs.map((c) => c.recordId),
+      cs.map(({ metadata: m }) =>
+        typeof m.recordName === 'string' ? m.recordName : null,
+      ),
+      cs.map((c) => JSON.stringify(c.metadata)),
+      new Date(),
+    ],
+  );
+  const stored = new Map(rows.map((r) => [r.id, r]));
+  return cs.map((c) => citationDto(stored.get(c.id) as CitationSqlRow, true));
+}
+
+/** One citation row, as {@link insertCitations} stores it. */
 export async function insertCitation(
   k: PgKernelTx,
   raw: NewCitation,
 ): Promise<CitationDto> {
-  const c = stripNul(raw, 'conversation', 'citation');
-  const metadata = storedCitationMetadata(c);
-  const { content, dropped } = cleanCitation(c.content, c.metadata);
-  logDroppedCitationFields(dropped, 'postgres');
-  const named = c.id !== undefined ? oidOf(c.id) : undefined;
-  if (c.id !== undefined && named === undefined) {
-    throw new BadRequestError('Invalid citation id');
-  }
-  const recordId = citationRecordIdOf(metadata.recordId);
-  if (recordId === undefined) {
-    throw new BadRequestError('A citation needs a record id');
-  }
-  const { rows } = await k.query<CitationSqlRow>(
-    SQL(`/* pipeshub:conversation.create_citation */ INSERT INTO conversation.citations AS c
-      (org_id, id, content, chunk_index, citation_type, record_id, record_name, metadata, created_at, updated_at)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING @{C}`),
-    [
-      k.orgId,
-      named ?? newObjectId(),
-      content,
-      c.chunkIndex,
-      c.citationType,
-      recordId,
-      typeof metadata.recordName === 'string' ? metadata.recordName : null,
-      JSON.stringify(metadata),
-      new Date(),
-    ],
-  );
-  return citationDto(rows[0] as CitationSqlRow, true);
+  return (await insertCitations(k, [raw]))[0] as CitationDto;
 }
 
 /** A ledger as stored: its three fields only. */
@@ -4053,11 +4071,7 @@ export class PgConversationRepository
   // ---- citations
   async createCitations(cs: NewCitation[], tx?: Tx): Promise<CitationDto[]> {
     if (!cs.length) return [];
-    return inUnit(tx, { write: true }, async (k) => {
-      const out: CitationDto[] = [];
-      for (const c of cs) out.push(await insertCitation(k, c));
-      return out;
-    });
+    return inUnit(tx, { write: true }, (k) => insertCitations(k, cs));
   }
 
   async getCitations(ids: string[], orgId: string): Promise<CitationDto[]> {

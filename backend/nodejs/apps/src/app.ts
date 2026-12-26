@@ -43,6 +43,10 @@ import {
   localServices,
   readinessHandler,
 } from './modules/tokens_manager/routes/health-ready.route';
+import {
+  isFirstApiProcess,
+  reloadInOtherProcesses,
+} from './libs/services/api-processes';
 import { HttpDrain, trackRequests } from './libs/services/http-drain';
 import { ConfigService } from './modules/tokens_manager/services/cm.service';
 import { createCodeGraphRouter } from './modules/enterprise_search/routes/code-graph.routes';
@@ -83,6 +87,7 @@ import {
 } from './libs/context/envelope';
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
+import { TokenScopes } from './libs/enums/token-scopes.enum';
 import { useRunTokenMinter } from './libs/services/token-class';
 import {
   OutboxDispatcher,
@@ -450,6 +455,11 @@ export class Application {
     this.port = parseInt(process.env.PORT || '3000', 10);
     this.internalListener = internalListenerConfig();
     this.server = this.track(boundedServer(this.app, PUBLIC_READ_LIMITS));
+  }
+
+  /** Answers a request that did not come in on the API's own port (another API process's, index.ts). */
+  handle(req: http.IncomingMessage, res: http.ServerResponse): void {
+    this.app(req, res);
   }
 
   private keepAlive(server: http.Server): http.Server {
@@ -1004,6 +1014,14 @@ export class Application {
     // next(error), which skips every later middleware, so these requests would
     // otherwise never count towards the limit.
     this.app.use(operatorKeyGuardMiddleware);
+    this.app.use(
+      reloadInOtherProcesses((token) =>
+        new AuthTokenService(
+          appConfig.jwtSecret,
+          appConfig.scopedJwtSecret,
+        ).verifyScopedToken(token, TokenScopes.FETCH_CONFIG),
+      ),
+    );
   }
 
   private configureRoutes(): void {
@@ -1550,7 +1568,7 @@ export class Application {
         }
       }
       const metricsPort = process.env.METRICS_PORT;
-      if (metricsPort) {
+      if (metricsPort && isFirstApiProcess()) {
         const metrics = this.keepAlive(createProcessMetricsServer());
         await new Promise<void>((resolve, reject) => {
           metrics.once('error', reject);

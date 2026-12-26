@@ -352,6 +352,9 @@ _SWITCHED_TOOL_NAMES: frozenset[str] = frozenset({SEARCH_BY_ENTITIES_TOOL_NAME, 
 # tool_system.py / react_agent_node's `recursion_limit`); kept as one named
 # constant here rather than a magic number in `create()`.
 _MAX_TURNS = 15
+# A model's tokens reach the client joined into pieces this many seconds apart: 25 a second read as smoothly as one
+# per token, and every piece costs its way to the browser the same, however short it is.
+PIECE_INTERVAL_S = 0.04
 # Deep research searches, reads and cross-checks before answering; its web budget bounds the cost.
 _DEEP_RESEARCH_MAX_TURNS = 30
 MAX_TURNS_ENV_VAR = "PIPESHUB_AGENT_MAX_TURNS"
@@ -975,6 +978,7 @@ class PipesHubAgentFactory:
             cancellation_token=context.cancellation_token,
             checkpoint_store=context.durable_checkpoint_store,
             invocation_journal=context.durable_checkpoint_store,
+            piece_interval_s=PIECE_INTERVAL_S,
         )
         if skill_manager is not None:
             # `hooks` here is the SAME HookRegistry instance now held by

@@ -192,6 +192,13 @@ class TestAnalyzeCoverage:
         assert result["r1"] == (1, 2)
         assert result["r2"] == (1, 3)
 
+    def test_a_kept_total_is_used_for_its_own_record_only(self) -> None:
+        records = {"vr1": _record("r1", [{"type": "TEXT"}] * 2), "vr2": _record("r2", [{"type": "TEXT"}] * 3)}
+        totals: dict[int, int] = {}
+        assert analyze_coverage([_entry("vr1")], records, totals) == {"r1": (0, 2)}
+        assert totals == {id(records["vr1"]): 2}
+        assert analyze_coverage([_entry("vr1"), _entry("vr2")], records, totals) == {"r1": (0, 2), "r2": (0, 3)}
+
     def test_record_with_no_blocks(self) -> None:
         result = analyze_coverage(
             [_entry("vr1", block_index=5)],

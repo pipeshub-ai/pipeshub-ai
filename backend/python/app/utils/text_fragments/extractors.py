@@ -31,6 +31,9 @@ _LINE_BREAK = re.compile(r"[\r\n\u2028\u2029]+")
 # Search-result snippets join disjoint passages with an ellipsis.
 _ELLIPSIS = re.compile(r"\s*(?:\.{3,}|\u2026)\s*")
 # Inline HTML that ends a run of text: a line break or a replaced element.
+_LINE_END_OR_NUL = re.compile(r"[\r\n\0]")
+# What inline markup starts with; text without any of it is itself.
+_INLINE_SYNTAX = re.compile(r"[\n\\`~*_\[<&]")
 _INLINE_BOUNDARY_TAG = re.compile(r"<(?:br|img|svg|video|audio|iframe|object|embed|canvas)\b", re.IGNORECASE)
 
 
@@ -58,6 +61,9 @@ class MarkdownBlockExtractor:
         that needs only some blocks does not pay to parse the rest.
         """
         env: dict = {}
+        if text[:1].isalpha() and not _LINE_END_OR_NUL.search(text):
+            # One line that starts with a letter is a paragraph: no other block starts with one.
+            return [partial(self._inline_token_blocks, text.strip(), env)]
         groups: list[Callable[[], list[str]]] = []
         for token in self._parser.parse(text, env):
             if token.type == "inline":
@@ -69,6 +75,8 @@ class MarkdownBlockExtractor:
         return groups
 
     def _inline_token_blocks(self, content: str, env: dict) -> list[str]:
+        if not _INLINE_SYNTAX.search(content):
+            return [content]
         children = self._parser.inline.parse(content, self._parser, env, [])
         for child in children:
             # What the core `text_join` rule does; escapes and entities are text.

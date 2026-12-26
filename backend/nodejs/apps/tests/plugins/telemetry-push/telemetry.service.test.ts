@@ -320,13 +320,24 @@ describe('TelemetryService', () => {
     });
   });
 
-  // Where recording waits for consent, the stored config above switches it off: each test switches it on again.
+  // A push needs the stored switch on; the push loop that this starts is not under test.
   describe('flush', () => {
+    const SWITCHED_ON = storedConfig({ enableMetricCollection: 'true' });
+
+    async function running(kv = mockKvStore(SWITCHED_ON)) {
+      sandbox
+        .stub(TelemetryService.prototype as any, 'startOrStopMetricCollection')
+        .resolves();
+      const svc = new TelemetryService(kv as any);
+      await flushAsync();
+      // Where the edition has no default push URL, the stored one is not used.
+      (svc as any).metricsServerUrl = VALID_URL;
+      return svc;
+    }
+
     it('should do nothing when the server URL is invalid', async () => {
       const postStub = sandbox.stub(axios, 'post').resolves({ data: {} });
-      const svc = new TelemetryService(mockKvStore() as any);
-      await flushAsync();
-      setCollectionConsent(true);
+      const svc = await running();
 
       (svc as any).metricsServerUrl = '';
       recordEvent('opt_out');
@@ -337,11 +348,7 @@ describe('TelemetryService', () => {
 
     it('should ship buffered events to the events endpoint', async () => {
       const postStub = sandbox.stub(axios, 'post').resolves({ data: {} });
-      const svc = new TelemetryService(mockKvStore() as any);
-      await flushAsync();
-      setCollectionConsent(true);
-      // Where the edition has no default push URL, the stored one is not used.
-      (svc as any).metricsServerUrl = VALID_URL;
+      const svc = await running();
 
       recordEvent('consent_changed', { enabled: false });
       await svc.flush();
@@ -358,9 +365,7 @@ describe('TelemetryService', () => {
 
     it('should not ship when there are no buffered events', async () => {
       const postStub = sandbox.stub(axios, 'post').resolves({ data: {} });
-      const svc = new TelemetryService(mockKvStore() as any);
-      await flushAsync();
-      setCollectionConsent(true);
+      const svc = await running();
 
       await svc.flush();
 
@@ -372,12 +377,61 @@ describe('TelemetryService', () => {
 
     it('should survive a collector error without throwing', async () => {
       sandbox.stub(axios, 'post').rejects(new Error('ECONNREFUSED'));
-      const svc = new TelemetryService(mockKvStore() as any);
-      await flushAsync();
-      setCollectionConsent(true);
+      const svc = await running();
 
       recordEvent('login');
       await svc.flush(); // must not throw
+    });
+
+    it('sends nothing once another process has switched the stored setting off', async () => {
+      const postStub = sandbox.stub(axios, 'post').resolves({ data: {} });
+      const kv = mockKvStore(SWITCHED_ON);
+      const svc = await running(kv);
+
+      kv.get.callsFake(flagAbsent(storedConfig()));
+      recordEvent('login');
+      await svc.flush();
+
+      expect(postStub.called).to.be.false;
+    });
+
+    it('sends nothing while the stored setting cannot be read, and goes on once it can', async () => {
+      const postStub = sandbox.stub(axios, 'post').resolves({ data: {} });
+      const kv = mockKvStore(SWITCHED_ON);
+      const svc = await running(kv);
+      recordEvent('login');
+
+      kv.get.rejects(new Error('store unreachable'));
+      await svc.flush();
+      expect(postStub.called).to.be.false;
+
+      kv.get.callsFake(flagAbsent(SWITCHED_ON));
+      await svc.flush();
+      expect(postStub.called).to.be.true;
+    });
+
+    it('sends an opt-out that waited for a push under way, although the setting is off by then', async () => {
+      const kv = mockKvStore(SWITCHED_ON);
+      const svc = await running(kv);
+      const sent: string[] = [];
+      let finish!: () => void;
+      const answered = new Promise<void>((resolve) => (finish = resolve));
+      sandbox.stub(axios, 'post').callsFake(async (_url, body: any) => {
+        for (const { event } of body.events ?? []) sent.push(event);
+        if (sent.length > 0) await answered;
+        return { data: {} };
+      });
+
+      recordEvent('login');
+      const underWay = svc.flush();
+      while (sent.length === 0) await flushAsync();
+      recordEvent('consent_changed', { enabled: false });
+      const optOut = svc.flush();
+      kv.get.callsFake(flagAbsent(storedConfig()));
+      finish();
+      await Promise.all([underWay, optOut]);
+
+      expect(sent).to.deep.equal(['login', 'consent_changed']);
     });
   });
 

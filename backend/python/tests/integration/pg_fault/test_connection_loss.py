@@ -84,6 +84,9 @@ async def _through_proxy(env: Env, toxiproxy: Toxiproxy, *, direct: bool, **cfg:
     try:
         # through the proxy, this test's own database on this test's own server
         assert await _select(kdb, "SELECT current_database() || ':' || current_setting('port')") == f"{env.db}:{env.cluster.port}"
+        # That read's transaction stays open a moment for the next unit (app.core.db.lane): ended here, so a test's first unit begins its own.
+        kdb._lane.close()
+        await asyncio.gather(*kdb._ending)
         yield kdb
     finally:
         toxiproxy.reset()

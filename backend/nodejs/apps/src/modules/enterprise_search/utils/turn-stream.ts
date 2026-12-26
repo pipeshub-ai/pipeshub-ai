@@ -287,6 +287,8 @@ export class StreamedTranscript {
   private numbered?: NumberedCopy;
   /** Numbered copies are read only for a run someone else watches (`followNumberedCopies`). */
   private followsNumbered = false;
+  /** The last numbered copy that named its citations: the AI backend leaves them out of the ones after it until they change. */
+  private citingFrame?: string;
   /** Where each model call's text began: the part it went into, and that part's length then. */
   private readonly callStarts = new Map<
     string,
@@ -309,11 +311,10 @@ export class StreamedTranscript {
   feed(type: string | undefined, data: string): void {
     if (type === undefined || !TRANSCRIPT_FRAMES.has(type)) return;
     // Only numbered copies of the answer, and only while someone watches: a solo run parses none of them.
-    if (
-      type === 'STATE_DELTA' &&
-      (!this.followsNumbered || !data.includes('/normalizedAnswer'))
-    ) {
-      return;
+    if (type === 'STATE_DELTA') {
+      if (!data.includes('/normalizedAnswer')) return;
+      if (data.includes('"/citations"')) this.citingFrame = data;
+      if (!this.followsNumbered) return;
     }
     // Of the custom events, only a discarded model call.
     if (type === AGUIEventType.CUSTOM && !data.includes(MESSAGE_DISCARDED)) {
@@ -557,14 +558,27 @@ export class StreamedTranscript {
     const text = this.getText();
     // What the AI backend counted: the latest model call's text, from where the asker's answer begins.
     if (rawLength < Array.from(text.slice(this.answerBase())).length) return;
-    const citations = value('/citations');
     this.numbered = {
       text: normalized,
-      citations: Array.isArray(citations)
-        ? citations.flatMap((raw) => toLiveCitation(raw) ?? [])
-        : NO_CITATIONS,
+      citations: this.lastCitations(),
       from: text.length,
     };
+  }
+
+  /** The citations as the AI backend last named them, in this copy or in one before it. */
+  private lastCitations(): readonly LiveCitation[] {
+    if (this.citingFrame === undefined) return NO_CITATIONS;
+    try {
+      const { delta } = JSON.parse(this.citingFrame) as {
+        delta: Array<{ path?: unknown; value?: unknown } | null>;
+      };
+      const cited = delta.find((op) => op?.path === '/citations')?.value;
+      return Array.isArray(cited)
+        ? cited.flatMap((raw) => toLiveCitation(raw) ?? [])
+        : NO_CITATIONS;
+    } catch {
+      return NO_CITATIONS;
+    }
   }
 
   // shortcut: a sub-agent's own steps are left out (the AI backend nests them under its call); add them if stopped delegations need them.

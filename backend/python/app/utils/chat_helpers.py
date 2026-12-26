@@ -74,7 +74,7 @@ from app.models.source_dates import (
     stated_day_ms,
 )
 from app.modules.agents.privacy.ledger import note_named, note_shown
-from app.modules.artifacts.reader import record_artifact_reader
+from app.modules.artifacts.reader import RecordArtifactReader, record_artifact_reader
 from app.modules.qna.prompt_templates import (
     agent_block_group_prompt,
     block_group_prompt,
@@ -1586,6 +1586,7 @@ async def _build_linked_record_context_metadata(
     org_id: str = "",
     lookup_result: dict[str, Any] | None = None,
     type_doc: dict[str, Any] | None = None,
+    record_reader: RecordArtifactReader | None = None,
 ) -> str | None:
     """Build linked-record context (metadata + type fields + summary, no blocks).
 
@@ -1594,7 +1595,8 @@ async def _build_linked_record_context_metadata(
 
     `lookup_result` and `type_doc` are pre-resolved by the caller in one batched
     query each. Both fall back to the per-record path when absent, so a batch
-    miss costs a query rather than losing the field.
+    miss costs a query rather than losing the field. `record_reader` is the
+    batch's reader (``for_batch``).
     """
     base_doc = doc_index.get(record_id)
     if not base_doc or not isinstance(base_doc, dict):
@@ -1605,7 +1607,7 @@ async def _build_linked_record_context_metadata(
         if vrid and blob_store and org_id:
             try:
                 # Only metadata and the summary are used: the blocks need not be decoded.
-                blob_record = await record_artifact_reader(blob_store).read_record(
+                blob_record = await (record_reader or record_artifact_reader(blob_store)).read_record(
                     vrid, org_id, lookup=lookup_result, head_only=True
                 )
             except Exception as e:
@@ -1926,14 +1928,14 @@ async def _resolve_target_metadata(
         # record otherwise pays its own virtual-record mapping query inside
         # read_record, plus its own type-specific get_document.
         blob_lookups: dict[str, dict[str, Any]] = {}
+        record_reader = None
         vrids_to_resolve = [
             id_to_vrid[rid] for rid in out_of_context_ids if rid in id_to_vrid
         ]
         if blob_store and org_id and vrids_to_resolve:
+            record_reader = await record_artifact_reader(blob_store).for_batch()
             try:
-                resolved_lookups = await record_artifact_reader(blob_store).lookup_many(
-                    vrids_to_resolve
-                )
+                resolved_lookups = await record_reader.lookup_many(vrids_to_resolve)
                 # Anything but a mapping means the pre-resolve did not happen;
                 # passing it through would hand the fetch a bogus lookup instead
                 # of letting it resolve the id itself.
@@ -1960,6 +1962,7 @@ async def _resolve_target_metadata(
                     org_id=org_id,
                     lookup_result=blob_lookups.get(id_to_vrid.get(rid) or ""),
                     type_doc=type_docs.get(rid),
+                    record_reader=record_reader,
                 )
                 for rid in out_of_context_ids
             ],
@@ -2676,11 +2679,9 @@ def build_node_relations_info(record: dict[str, Any]) -> str:
         for rel in label_to_rels[label]:
             context_metadata = rel.get("context_metadata")
             if context_metadata:
-                ctx_lines = context_metadata.split("\n")
-                lines.append(f"    - {ctx_lines[0]}")
                 # Indent the remaining fields one tab deeper than the "Record ID"
                 # line so full-metadata records stand apart from id+name-only rows.
-                lines.extend(f"          {ctx_line}" for ctx_line in ctx_lines[1:])
+                lines.append("    - " + context_metadata.replace("\n", "\n          "))
             else:
                 record_id = rel.get("record_id", "")
                 record_name = rel.get("record_name", "Unknown")
@@ -2720,15 +2721,20 @@ _EXTERNAL_PARENT_LINE = "External Parent ID: "
 _LINKED_RECORD_LINE = "* Linked Record ID: "
 _SOURCE_PATH_LINE = "Path: "
 # A deal's org and product lines name each one as ``from records/<id>``.
-_RECORD_REF = re.compile(rf"\bfrom {CollectionNames.RECORDS.value}/([\w-]+)")
+_RECORD_REF_TEXT = f"from {CollectionNames.RECORDS.value}/"
+_RECORD_REF = re.compile(rf"\b{_RECORD_REF_TEXT}([\w-]+)")
 
 
 def _named_record_ids(text: str) -> set[str]:
     ids: set[str] = set()
-    for line in text.split("\n"):
-        if line.startswith(_LINKED_RECORD_LINE):
-            ids.add(line[len(_LINKED_RECORD_LINE):].strip())
-        ids.update(_RECORD_REF.findall(line))
+    # Nearly no text names a record: look for the words before going through the lines.
+    if _LINKED_RECORD_LINE in text:
+        ids.update(
+            line[len(_LINKED_RECORD_LINE):].strip()
+            for line in text.split("\n") if line.startswith(_LINKED_RECORD_LINE)
+        )
+    if _RECORD_REF_TEXT in text:
+        ids.update(_RECORD_REF.findall(text))
     return ids - {""}
 
 
@@ -2768,6 +2774,8 @@ async def _keep_named_records_admitted(
         logger.warning("Record text people check skipped: %s", error_text(exc))
         inside = set()
     for rec in held:
+        if _named_record_ids(rec["context_metadata"]) <= inside:
+            continue
         rec["context_metadata"] = "\n".join(
             line for line in rec["context_metadata"].split("\n")
             if _named_record_ids(line) <= inside

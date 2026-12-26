@@ -1972,7 +1972,7 @@ class TestRankingIsBounded:
 
         rx = RecordingPattern(TimesOut())
 
-        assert _score_record_file(str(path), [rx], timeout=0.2) == (0, 0, "", 5001)
+        assert _score_record_file(str(path), [rx], timeout=0.2) == (0, 0, None, 5001)
         assert rx.timeouts == [0.2]  # the match ran with the caller's timeout, and its timeout scored zero
 
     def test_only_files_inside_the_connector_are_read(self, tmp_path) -> None:
@@ -3099,6 +3099,20 @@ class TestFindRecordsBatch:
         assert ok is True and out == "ab"
         ok, out = await _run_subprocess("cat c/f.txt", cwd=str(tmp_path), confine_to=readable)
         assert ok is False and "Permission denied" in out
+
+
+@pytest.mark.parametrize(("rel", "parts"), [
+    ("./a/record_1.json", ("a", "record_1.json")), ("a/record_1.json", ("a", "record_1.json")),
+    ("./a//b/./c.json", ("a", "b", "c.json")), ("./a/.b/c", ("a", ".b", "c")), ("./a/", ("a",)),
+    ("./a/../b", None), ("./..", None), ("../b", None), ("/etc/passwd", None), (".//etc/passwd", ("etc", "passwd")),
+    ("./a\0b", None), ("", None),
+])
+def test_a_joined_path_stays_under_its_directory(rel, parts) -> None:
+    from app.agents.actions.storage_search.storage_search import _confined_join
+
+    assert _confined_join("/data/real", rel) == (parts and os.path.join("/data/real", *parts))
+
+
 class TestResolvesInside:
     """The containment check behind xargs input and ranking reads refuses a
     symlink anywhere in the path, with openat2 and without it."""

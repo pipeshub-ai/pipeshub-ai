@@ -2561,9 +2561,9 @@ class EntityVectorStore:
             return []
         await self._ensure_initialized()
         query_vec, _ = await self._query_vectors(query)
-        query_norm = math.sqrt(sum(x * x for x in query_vec)) or 1.0
+        query_norm = math.sqrt(math.sumprod(query_vec, query_vec)) or 1.0
         return [
-            sum(x * y for x, y in zip(query_vec, vec)) / (query_norm * (math.sqrt(sum(y * y for y in vec)) or 1.0))
+            math.sumprod(query_vec, vec) / (query_norm * (math.sqrt(math.sumprod(vec, vec)) or 1.0))
             for vec in await self._embed(texts)
         ]
 

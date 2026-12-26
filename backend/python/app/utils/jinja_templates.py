@@ -41,4 +41,6 @@ _ENV.filters["one_line"] = one_line
 def compiled_template(source: str) -> Template:
     """Shared compiled `Template` — safe because `render()` builds its own
     context per call and the template itself is not mutated."""
-    return _ENV.from_string(source)
+    template = _ENV.from_string(source)
+    template.globals = dict(template.globals)  # every render copies them, which is slow from the ChainMap they come in
+    return template

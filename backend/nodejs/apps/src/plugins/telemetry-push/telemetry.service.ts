@@ -10,6 +10,7 @@ import * as https from 'https';
 import { envProxyAgentOptions } from '../../libs/http/proxy-agent';
 import { Logger } from '../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../libs/services/keyValueStore.service';
+import { storedSwitch } from '../telemetry/collection-setting';
 import { keyValues, SERVICE_NAME } from '../telemetry/constants';
 import { eventBuffer } from '../telemetry/event-buffer';
 import { isCollecting, setCollectionConsent } from '../telemetry/flag';
@@ -328,13 +329,30 @@ export class TelemetryService implements ITelemetryService {
    * Pushes never overlap: a second call waits for the one in flight.
    */
   private pushOnce(): Promise<void> {
+    // Read now, not behind a push in flight: the opt-out itself is sent while the switch is still on.
+    const switchedOn = this.isSwitchedOn();
     const run = (this.pushing ?? Promise.resolve())
-      .then(() => this.pushOnceNow())
+      .then(async () => {
+        if (await switchedOn) await this.pushOnceNow();
+      })
       .finally(() => {
         if (this.pushing === run) this.pushing = null;
       });
     this.pushing = run;
     return run;
+  }
+
+  /** The stored switch, which another process or replica may have turned off; one that cannot be read counts as off. */
+  private async isSwitchedOn(): Promise<boolean> {
+    try {
+      return await storedSwitch(this.kvStore);
+    } catch (error) {
+      logger.warn(
+        'Skipping telemetry push - the Data Collection setting could not be read',
+        { error: error instanceof Error ? error.message : String(error) },
+      );
+      return false;
+    }
   }
 
   private async pushOnceNow(): Promise<void> {
