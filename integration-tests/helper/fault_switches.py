@@ -19,6 +19,7 @@ call it in ``finally``.
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import shlex
@@ -31,7 +32,7 @@ _PROVIDER_HOSTS = (
     "generativelanguage.googleapis.com",
     "api.groq.com",
 )
-_ENDPOINT_VARS = ("TEST_AZURE_OPENAI_ENDPOINT",)
+_ENDPOINT_VARS = ("TEST_AZURE_OPENAI_ENDPOINT", "TEST_OPENAI_COMPATIBLE_ENDPOINT")
 _HOST_NAME = re.compile(r"^[A-Za-z0-9.-]+$")
 
 # Matches the indexing service's own command line, not this shell's: the
@@ -82,6 +83,14 @@ def stream_on_script(stream: str) -> str:
     return f'case "$({_stream_eval(_STREAM_ON_LUA, stream)})" in ON|UNCHANGED) ;; *) exit 1 ;; esac'
 
 
+def _is_ip_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def ai_provider_hosts(env: Mapping[str, str] | None = None) -> list[str]:
     """Every host the configured AI models may call: the public providers plus any configured endpoint."""
     env = os.environ if env is None else env
@@ -91,6 +100,8 @@ def ai_provider_hosts(env: Mapping[str, str] | None = None) -> list[str]:
         if not endpoint:
             continue
         host = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}").hostname
+        if host and _is_ip_address(host):
+            raise ValueError(f"{name} uses the IP address {host}, which a hosts file cannot block: use a host name")
         if host and host not in hosts:
             hosts.append(host)
     return hosts

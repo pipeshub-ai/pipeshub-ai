@@ -117,7 +117,7 @@ describe('storedScopeOf: the scope a question is stored with', () => {
       expect(appliedScopeOf(body as never)).to.deep.equal({ appliedFilters: stored })
     }
     const sent = { apps: [], kb: [], records: [{ id: R1, name: 'Plan' }] }
-    expect(storedScopeOf({ recordIds: [R1], appliedFilters: sent }), 'listed already').to.equal(sent)
+    expect(storedScopeOf({ recordIds: [R1], appliedFilters: sent }), 'listed already').to.deep.equal(sent)
     expect(storedScopeOf({ recordIds: [R1] }, true)).to.deep.equal({ records: [{ id: R1 }], narrowed: true })
     // The project's lists are only what was shown there: the turn ran with the record alone.
     const shownLists = { apps: [], kb: [{ id: R2, name: 'Hosts' }], narrowed: false }
