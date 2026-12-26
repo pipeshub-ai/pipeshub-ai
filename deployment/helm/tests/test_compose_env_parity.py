@@ -22,6 +22,15 @@ from test_node_logging import CHART
 CONFIG_ENV = (
     "HIDE_EMAIL", "JANITOR_ORG_PURGE_DRY_RUN", "QUERY_MAX_TURNS_PER_WORKER", "SEARCH_CONTAINER_FILTER",
     "RERANKER_URL", "RERANKER_MODEL", "RERANKER_WIRE_FORMAT", "RERANKER_API_KEY",
+    *(
+        "PDF_TABLE_EXTRACTION", "PDF_TABLE_HYBRID_SHADOW", "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC", "PDF_TABLE_MODEL_TIMEOUT_S",
+        "PDF_TABLE_MODEL_DOC_SECONDS", "PIPESHUB_TABLE_SPOOL_DIR",
+    ),
+)
+PDF_TABLES = (
+    ("extraction", "PDF_TABLE_EXTRACTION", "hybrid"), ("hybridShadow", "PDF_TABLE_HYBRID_SHADOW", "false"),
+    ("maxTablesPerDoc", "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC", "0"), ("timeoutS", "PDF_TABLE_MODEL_TIMEOUT_S", "90"),
+    ("docSeconds", "PDF_TABLE_MODEL_DOC_SECONDS", "900"), ("spoolDir", "PIPESHUB_TABLE_SPOOL_DIR", "/tmp/table-spool"),
 )
 KNOWN_GAPS = Path(__file__).with_name("compose-env-not-in-chart.txt")
 OWNED_ELSEWHERE = ("VECTOR_", "QDRANT_")
@@ -158,10 +167,20 @@ class ConfigEnvTest(unittest.TestCase):
                     helm("--set", f"config.reranker.apiKeySecret.{given}=x")
                 self.assertIn(f"config.reranker.apiKeySecret.{missing} is required", refused.exception.stderr)
 
+    def test_each_pdf_table_value_reaches_the_app_and_the_parsing_pods(self) -> None:
+        # The parse runs in the parsing pods when they are on, and the table-structure service in the app pod: both read these.
+        args = [a for key, _name, value in PDF_TABLES for a in ("--set-string", f"config.pdfTables.{key}={value}")]
+        rendered = helm("--set", "parsing.enabled=true", "--set", "config.internalRoutesPublicAccess=log", *args)
+        for pod, name_in_pod in (("ci-pipeshub-ai", "pipeshub-ai"), ("ci-pipeshub-ai-parsing", "parsing")):
+            env = container(workload(rendered, pod), name_in_pod)["env"]
+            for _key, name, value in PDF_TABLES:
+                with self.subTest(pod=pod, variable=name):
+                    self.assertEqual(entries(env, name), [{"name": name, "value": value}])
+
     def test_values_of_an_older_release_still_render(self) -> None:
         # `--reuse-values` renders the new templates with the values an older chart stored: the keys are absent.
         args = [a for key in ("hideEmail", "janitorOrgPurgeDryRun", "queryMaxTurnsPerWorker",
-                              "searchContainerFilter", "reranker")
+                              "searchContainerFilter", "reranker", "pdfTables")
                 for a in ("--set", f"config.{key}=null")]
         self.assertFalse({e["name"] for e in app_env(*args)} & set(CONFIG_ENV))
 

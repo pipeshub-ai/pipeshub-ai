@@ -2,7 +2,7 @@
 # Install with pip install --require-hashes --no-deps -r requirements.lock.
 # CPython 3.12 on Linux (x86_64, aarch64).
 # inputs-sha256: 9dff5cf7257ddb828b1c2acd8966da207a10154ee7d740598a9638f185b73ae2
-# exclude-newer: 2026-12-06T00:00:00Z
+# exclude-newer: 2026-12-08T00:00:00Z
 
 brotli==1.2.1 ; (python_full_version < '3.13' and platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') or (python_full_version < '3.13' and platform_machine == 'x86_64' and platform_python_implementation == 'CPython' and sys_platform == 'linux') \
     --hash=sha256:0023348c448140a6ea71615eba331835c971d38ae8acf8a89b4e963b1f38f131 \

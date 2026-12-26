@@ -1939,7 +1939,7 @@ def test_a_box_starting_inside_the_ruled_table_keeps_the_edge_text_of_the_table_
     pdf, page, fx = make_page(draw)
     try:
         x0, y0, x1, y1 = fx[0].bbox
-        grid, own = ola._reextract_grid_and_bbox(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
+        grid, own, _spans = ola._reextract_table(page, (x0 + 1.5, y0, x1, y1), PAGE_W, PAGE_H)
         assert own is not None and own[0] <= x0 + 0.5
         assert "7" in " ".join(c or "" for r in grid for c in r)
     finally:

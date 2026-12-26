@@ -75,7 +75,8 @@ services:
       - PDF_TABLE_HYBRID_SHADOW=${PDF_TABLE_HYBRID_SHADOW:-false}
       - PDF_TABLE_MODEL_MAX_TABLES_PER_DOC=${PDF_TABLE_MODEL_MAX_TABLES_PER_DOC:-300}
       - PDF_TABLE_MODEL_TIMEOUT_S=${PDF_TABLE_MODEL_TIMEOUT_S:-120}
-      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-300}
+      # Blank: 300 s for a shadow run, 600 s for a hybrid parse.
+      - PDF_TABLE_MODEL_DOC_SECONDS=${PDF_TABLE_MODEL_DOC_SECONDS:-}
       - PIPESHUB_TABLE_SPOOL_DIR=${PIPESHUB_TABLE_SPOOL_DIR:-}
       # Model credentials and endpoints the parser may need when a saved model configuration omits them
       # (OCR and table summaries run here): the same values as the app.
