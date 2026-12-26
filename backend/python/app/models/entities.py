@@ -569,6 +569,17 @@ def parse_source_attributes(raw: object) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _field_line(line: str) -> str:
+    return " ".join(line.splitlines())
+
+
+def _context_block(base: str, *added: str) -> str:
+    """`base`, a block already built, then each of `added` kept on one line. A `to_llm_context()` block is read
+    line by line (by the model, the listing and the MCP server), so a value's own line breaks must not start a
+    header line, a row or a heading."""
+    return "\n".join([base, *map(_field_line, added)])
+
+
 class Record(StampedOnce):
     # Core record properties
     id: str = Field(description="Unique identifier for the record", default_factory=new_time_ordered_id)
@@ -853,6 +864,7 @@ class Record(StampedOnce):
             elif self.semantic_metadata.summary:
                 lines.append(f"Summary: {self.semantic_metadata.summary}")
 
+        lines = [_field_line(line) for line in lines]
         return "\n".join(lines)
 
     def to_llm_linked_context(self, frontend_url: str | None = None) -> str:
@@ -1134,7 +1146,7 @@ class FileRecord(Record):
             lines.append("File Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1299,7 +1311,7 @@ class MessageRecord(Record):
         if specific_lines:
             lines.append("Message Details:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict[str, Any]:
         return {
@@ -1430,7 +1442,7 @@ class MailRecord(Record):
             lines.append("Email Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -1618,7 +1630,7 @@ class LinkRecord(Record):
             lines.append("Link Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1721,7 +1733,7 @@ class CommentRecord(Record):
             lines.append("Comment Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -1938,7 +1950,7 @@ class TicketRecord(Record):
             lines.append("Ticket Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def _source_status_suffix(self, status_val: str) -> str:
         """`` (Jira: Backlog)`` when the source's own status name says more.
@@ -2215,7 +2227,7 @@ class ProjectRecord(Record):
             lines.append(f"{_PROJECT_KIND_LABELS.get(self.record_type, 'Project')} Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -2430,7 +2442,7 @@ class ProductRecord(Record):
         if specific_lines:
             lines.append("Product Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
 
 class DealRecord(Record):
@@ -2616,7 +2628,7 @@ class DealRecord(Record):
             lines.append("Deal Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     async def to_llm_context_with_graph(
         self,
@@ -2656,7 +2668,7 @@ class DealRecord(Record):
             except Exception as exc:  # the deal is still read, without its products
                 _logger.warning("Products of deal %s left out: %s", self.id, type(exc).__name__)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
@@ -3323,7 +3335,7 @@ class PullRequestRecord(Record):
             lines.append("Pull Request Information:")
             lines.extend(specific_lines)
 
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_kafka_record(self) -> dict:
         return {
@@ -3817,7 +3829,7 @@ class CodeFileRecord(Record):
         )
         if not self.file_path:
             return base
-        return f"{base}\nPath: {one_line(self.file_path)}"
+        return _context_block(base, f"Path: {one_line(self.file_path)}")
 
     def to_kafka_record(self) -> dict:
         return {
@@ -4433,7 +4445,7 @@ class MeetingRecord(Record):
         if specific_lines:
             lines.append("Meeting Information:")
             lines.extend(specific_lines)
-        return "\n".join(lines)
+        return _context_block(*lines)
 
     def to_arango_record(self) -> dict:
         return {
