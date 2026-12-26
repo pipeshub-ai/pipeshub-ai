@@ -615,6 +615,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._listed_to_end: set[str] = set()
         # Record id -> what asking its holders said this run (`_still_open_by_asking`).
         self._asked_files: dict[str, bool | None] = {}
+        # A rate limit ended this run's asking about files no listing shows.
+        self._asking_ended = False
         # Shared drives whose unseen items were checked this run after a relist (`_check_unseen_after_relist`).
         self._relist_checked: set[str] = set()
         self._group_members_cache: dict[str, set[str] | None] = {}
@@ -940,6 +942,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._holder_sources = {}
         self._listed_to_end = set()
         self._asked_files = {}
+        self._asking_ended = False
         self._relist_checked = set()
         self._group_members_cache = {}
         self._deployment_emails = None
@@ -3273,8 +3276,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         Settling a file an audience opened (`_settle_stored_grants`) leaves it such grants, and no listing names it.
 
         No when a listing this run read to its end is the answer: its shared drive's, or its owner's own. No either in
-        a run with a part unread, which removes nothing, and where no access is copied from Google."""
+        a run with a part unread, which removes nothing, for a file the sync filters leave out, and where no access is
+        copied from Google."""
         if not self._sync_ledger.unlink_safe or record.external_record_id in self._sync_ledger.failed_ids:
+            return False
+        if not self._record_passes_sync_filters(record):
             return False
         drive_id = record.external_record_group_id
         if drive_id in self._listed_to_end or await self._copies_no_source_access():
@@ -3290,15 +3296,21 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def _still_open_by_asking(self, record: Record) -> bool | None:
         """Settle an unseen file's stored grants with everyone they name or reach, and say whether someone opens it:
         False only when all who could be asked said it is not there or in the trash. None when that is not known; the
-        grants then stay as stored. Asked once a run, for the unlink and the stale-record cleanup alike.
+        grants then stay as stored. Asked once a run, for the unlink and the stale-record cleanup alike. A rate limit
+        ends the asking for the run: the files left are not known either, and the next full sync asks about them.
 
         A full sync that keeps such a file takes the grants of those who no longer open it, as no listing would."""
         if record.id not in self._asked_files:
+            if self._asking_ended:
+                return None
             try:
                 self._asked_files[record.id] = await self._settle_stored_grants(record)
             except Exception as e:
                 self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
                 self._asked_files[record.id] = None
+                self._asking_ended = isinstance(e, HttpError) and (
+                    e.resp.status == HttpStatusCode.TOO_MANY_REQUESTS.value or bool(drive_error_reasons(e) & QUOTA_403_REASONS)
+                )
         return self._asked_files[record.id]
 
     async def _unseen_records_an_audience_may_open(self, unseen: list[Record]) -> set[str]:

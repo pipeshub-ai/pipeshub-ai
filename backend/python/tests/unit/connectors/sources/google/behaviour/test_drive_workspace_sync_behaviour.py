@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Optional
@@ -7146,6 +7147,39 @@ async def test_only_an_owners_listing_read_to_its_end_answers_for_their_file(ws:
     assert ALICE in ws.connector._listed_to_end
     ws.connector._listed_to_end = {ALICE} if listed else {BOB}
     assert await ws.connector._only_asking_shows(ws.records.records["mine"]) is not listed
+
+
+@pytest.mark.parametrize(("status", "reason"), [(429, "rateLimitExceeded"), (403, "userRateLimitExceeded")])
+async def test_a_rate_limit_ends_the_asking_for_the_run(ws: Workspace, status: int, reason: str) -> None:
+    """The files left are neither asked about nor removed, the sync goes on, and the next full sync asks again."""
+    _audience_file_bob_loses(ws)
+    many = [f"g{i}" for i in range(2, 30)]
+    for name in many:
+        ws.world.add_item(name, f"{name}.txt", parent="sd-3", perms=[{"type": "user", "role": "writer", "emailAddress": BOB}, discoverable("anyone")])
+        ws.world.files[name].perm_access = "all"
+    await ws.sync()
+    for name in ("g1", *many):
+        ws.world.unshare(name, BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+    before = {name: ws.grants(name) for name in ("g1", *many)}
+    ws.records.settled_records.clear()
+    asked = r"/drive/v3/files/g\d+"
+    ws.http.fail("GET", asked, status, reason)
+    ws.http.requests.clear()
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert not unlinked & {ws.records.records[name].id for name in before}
+    assert {name: ws.grants(name) for name in before} == before
+    assert not {ws.records.records[name].id for name in before} & ws.records.settled_records
+    assert len({r.path for r in ws.http.requests if re.fullmatch(asked, r.path)}) == 1, "no other file is asked about"
+
+    ws.http.clear_faults()
+    ws.world.delete("g2")
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g2" not in ws.records.records and set(before) - {"g2"} <= set(ws.records.records)
+    assert ws.records.records["g3"].id in ws.records.settled_records
 
 
 async def test_a_run_whose_listing_stopped_removes_and_unlinks_nothing(ws: Workspace) -> None:
