@@ -12,6 +12,7 @@ import type {
   ProjectDto,
   ProjectListQuery,
   ProjectMemberInput,
+  ProjectMemberRole,
   ProjectPatch,
   ProjectRepository,
 } from './types';
@@ -276,13 +277,21 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({
-      _id: id,
-      orgId: ambientOrgId(),
-      isDeleted: false,
-    });
+    const session = sessionOf(opts.tx) ?? null;
+    const owned =
+      opts.ownerUserId === undefined
+        ? {}
+        : { userId: new Types.ObjectId(opts.ownerUserId) };
+    const project = await Project.findOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false, ...owned },
+      null,
+      { session },
+    );
     if (!project) return null;
+    // The write asks again: the project may pass to someone else after the read.
+    project.$where = owned;
     const existingByPrincipal = new Map(
       project.members.map((m) => [
         `${m.principalType}:${m.principalId.toString()}`,
@@ -299,7 +308,7 @@ export class MongoProjectRepository implements ProjectRepository {
       const key = `${incoming.principalType}:${incoming.principalId}`;
       const existing = existingByPrincipal.get(key);
       if (existing) {
-        existing.role = incoming.role;
+        if (!opts.onlyNew) existing.role = incoming.role;
       } else {
         project.members.push({
           principalType: incoming.principalType,
@@ -313,7 +322,23 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
-    return dto(await project.save());
+    try {
+      return dto(await project.save({ session }));
+    } catch (error) {
+      // A save that matched nothing: the project passed on, or someone else changed its members.
+      const missed =
+        error instanceof mongoose.Error.VersionError ||
+        error instanceof mongoose.Error.DocumentNotFoundError;
+      if (opts.ownerUserId === undefined || !missed) throw error;
+      const still = await Project.exists({
+        _id: id,
+        orgId: ambientOrgId(),
+        isDeleted: false,
+        ...owned,
+      }).session(session ?? null);
+      if (still) throw error;
+      return null;
+    }
   }
 
   async removeMember(
@@ -335,6 +360,27 @@ export class MongoProjectRepository implements ProjectRepository {
         ),
     );
     return dto(await project.save());
+  }
+
+  async listWithLinkedKb(
+    orgId: string,
+    onlyIds?: string[],
+  ): Promise<ProjectDto[]> {
+    const rows = await Project.find({
+      orgId: new Types.ObjectId(orgId),
+      isDeleted: false,
+      linkedKnowledgeBaseId: { $ne: null },
+      ...(onlyIds
+        ? {
+            _id: {
+              $in: onlyIds
+                .filter((id) => Types.ObjectId.isValid(id))
+                .map((id) => new Types.ObjectId(id)),
+            },
+          }
+        : {}),
+    }).sort({ _id: 1 });
+    return rows.map(dto);
   }
 
   async listWithLinkedKbForMember(
@@ -397,6 +443,7 @@ export class MongoProjectRepository implements ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]> {
     const filter = {
       orgId: new Types.ObjectId(orgId),
@@ -419,15 +466,21 @@ export class MongoProjectRepository implements ProjectRepository {
     // One conditional write per project: a concurrent transfer that moved it first is not reported twice.
     for (const { _id } of owned) {
       signal?.throwIfAborted();
-      const r = await Project.updateOne(
+      const before = await Project.findOneAndUpdate(
         { ...filter, _id },
         {
           $set: { userId: to },
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
         },
+        { returnDocument: 'before' },
+      ).lean();
+      if (!before) continue;
+      moved.push(String(_id));
+      const row = before.members.find(
+        (m) => m.principalType === 'user' && String(m.principalId) === toUserId,
       );
-      if (r.modifiedCount === 1) moved.push(String(_id));
+      if (row) onMemberDropped?.(String(_id), row.role);
     }
     return moved;
   }

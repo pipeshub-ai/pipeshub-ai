@@ -28,6 +28,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -39,7 +40,13 @@ import type {
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
-const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
+const dto = (row: unknown): UserDto => {
+  const user = toPlain<UserDto | null>(row);
+  // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
+  if (user?.purge && !user.isDeleted) delete user.purge;
+  return user as UserDto;
+};
+const withOpenRestore = (row: unknown): UserDto => toPlain<UserDto>(row);
 
 /**
  * These queries answer "who administers this organisation", and both callers
@@ -184,7 +191,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getForEdit(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id, isDeleted: false });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getEmail(
@@ -200,7 +207,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getAny(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getLiveById(id: string): Promise<UserDto | null> {
@@ -731,7 +738,7 @@ export class MongoUserRepository implements UserRepository {
 
   async listByEmails(orgId: string, emails: string[]): Promise<UserDto[]> {
     const rows = await Users.find({ email: { $in: emails }, orgId });
-    return rows.map(dto);
+    return rows.map(withOpenRestore);
   }
 
   async serviceAccountIdsAmong(
@@ -956,6 +963,7 @@ export class MongoUserRepository implements UserRepository {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
@@ -975,6 +983,9 @@ export class MongoUserRepository implements UserRepository {
             heirUserId: extra.heirUserId,
             ...(extra.handedOverProjects?.length
               ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+            ...(extra.heirProjectRoles?.length
+              ? { heirProjectRoles: extra.heirProjectRoles }
               : {}),
           }
         : {};
@@ -1017,8 +1028,12 @@ export class MongoUserRepository implements UserRepository {
     };
     // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
     const restore = {
-      $set: { isDeleted: false, role: 'member' as const },
-      $unset: { deletedAt: '', purge: '' },
+      $set: {
+        isDeleted: false,
+        role: 'member' as const,
+        'purge.restoredAt': Date.now(),
+      },
+      $unset: { deletedAt: '' },
     };
     if (session) await Users.updateMany(filter, restore, { session });
     else await Users.updateMany(filter, restore);
@@ -1028,7 +1043,59 @@ export class MongoUserRepository implements UserRepository {
       isDeleted: false,
     });
     const rows = session ? await query.session(session) : await query;
-    return rows.map(dto);
+    return rows.map(withOpenRestore);
+  }
+
+  async setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+  ): Promise<void> {
+    await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+    );
+  }
+
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    const res = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': projectId,
+      },
+      { $pull: { 'purge.heirProjectRoles': { projectId } } },
+      session ? { session } : {},
+    );
+    return res.matchedCount === 1;
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': { $ne: role.projectId },
+      },
+      { $push: { 'purge.heirProjectRoles': role } },
+    );
   }
 
   async stampDeletedAt(

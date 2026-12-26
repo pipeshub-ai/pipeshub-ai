@@ -484,10 +484,12 @@ from app.services.graph_db.user_email_identity import (
     STUB_EDGE_COLLECTIONS,
     STUB_EDGE_IDENTITY_FIELDS,
     VERIFIED_EMAIL_WRITE_COLLECTIONS,
+    EmailPeerChangedError,
     GraphUserEmailConflictError,
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -8773,6 +8775,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return self._neo4j_to_arango_node(results[0]["u"], CollectionNames.USERS.value, in_place=True)
         return None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
         user_id: str,
@@ -8805,7 +8808,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         txn = await self.begin_transaction(
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
+            explicit=True,  # an address given up without the rest could not be found by the next try
         )
+        committing = False
         try:
             # First: where each statement commits by itself, a refusal here must leave the stubs as they were.
             await release_addresses(self, stub_peers, released, txn)
@@ -8824,9 +8829,19 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 CollectionNames.USERS.value,
                 transaction=txn,
             )
+            committing = True
             await self.commit_transaction(txn)
-        except Exception:
-            await self.rollback_transaction(txn)
+        except BaseException as failure:  # a cancellation too: the open transaction holds its locks and a connection
+            try:
+                await self.rollback_transaction(txn)
+            except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
+                # These are read again at once, which would meet this one's locks. A refused commit has let them go.
+                if isinstance(failure, EmailPeerChangedError) or (not committing and self.is_write_conflict(failure)):
+                    raise
+                error_class.log_failure(
+                    self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
+                    op="apply_verified_user_email", step="rollback",
+                )
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}
 

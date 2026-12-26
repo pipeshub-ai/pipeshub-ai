@@ -1,7 +1,10 @@
 import { getUserRepository } from '../../../libs/repositories/user';
 import { getCredentialRepository } from '../../../libs/repositories/credential';
 import { OWNER_DEACTIVATED } from '../../../libs/repositories/oauth-token';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import type { PrincipalDeactivationPort } from '../../agent-harness/application/principal-deactivation';
 import { appendEntityEvent, EventType } from './entity_events.service';
@@ -82,6 +85,7 @@ export async function releaseRemovedSampleAddress(
   // account stays theirs; the unique index then refuses the create.
   const users = getUserRepository();
   for (const id of await users.listRemovedIdsByEmail(orgId, email)) {
+    let written = false;
     // One commit: an address given up here is given up in the graph too.
     const released = await createUnitOfWork(isReplicaSet())
       .run(async (tx) => {
@@ -93,6 +97,7 @@ export async function releaseRemovedSampleAddress(
           tx,
         );
         if (user === null) return false;
+        written = true;
         await appendEntityEvent(
           {
             eventType: EventType.UpdateUserEvent,
@@ -112,11 +117,12 @@ export async function releaseRemovedSampleAddress(
         return true;
       })
       .catch(async (error: unknown) => {
-        // Without transactions the address is changed already: put it back, so
-        // that a retry finds the account. After a rollback this matches nothing.
-        await users
-          .releaseRemovedAddress(orgId, id, releasedAddress(id), email)
-          .catch(() => null);
+        // Without transactions the address this call wrote is changed already: put it back, so
+        // that a retry finds the account. Any other one at that address is another call's work.
+        if (written && !unitsAreAtomic(isReplicaSet()))
+          await users
+            .releaseRemovedAddress(orgId, id, releasedAddress(id), email)
+            .catch(() => null);
         throw error;
       });
     // An invite may restore the account meanwhile: its credentials go only

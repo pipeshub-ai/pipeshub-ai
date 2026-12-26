@@ -20,6 +20,9 @@ import pytest
 
 from app.config.constants.arangodb import CollectionNames
 from tests.integration.graph_db.fresh_org_support import (
+    GIVEN_BACK,
+    a_collection_given_back_leaves_the_heir_what_they_had,
+    a_collection_that_does_not_come_back_is_closed_to_the_restored_person,
     a_failed_default_write_is_made_by_the_redelivery,
     a_first_request_after_add_and_delete_writes_nothing,
     a_new_account_takes_nothing_of_a_removed_one,
@@ -112,3 +115,15 @@ async def test_an_address_changed_after_the_read_is_not_overwritten(graph: tuple
 async def test_a_removed_owners_team_gets_the_heir_until_a_restore(graph: tuple[Any, str]) -> None:
     async with org_document(*graph):
         await a_removed_owners_team_gets_the_heir_until_a_restore(*graph)
+
+
+@pytest.mark.parametrize("role_before", [None, "READER", "WRITER"])
+@pytest.mark.parametrize("kind", GIVEN_BACK)
+async def test_a_collection_given_back_leaves_the_heir_what_they_had(graph: tuple[Any, str], kind: str, role_before: str | None) -> None:
+    async with org_document(*graph):
+        await a_collection_given_back_leaves_the_heir_what_they_had(*graph, kind, role_before)
+
+
+async def test_a_collection_that_does_not_come_back_is_closed_to_the_restored_person(graph: tuple[Any, str]) -> None:
+    async with org_document(*graph):
+        await a_collection_that_does_not_come_back_is_closed_to_the_restored_person(*graph)
