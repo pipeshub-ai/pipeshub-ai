@@ -372,6 +372,19 @@ class OutlookFolderInventoryMixin:
         # A processor without the check: assume a full sync, which deletes no unseen mail.
         return bool(running(self.connector_id)) if callable(running) else True
 
+    async def _nothing_to_write(self, update: RecordUpdate) -> bool:
+        """Whether a stored mail that was read again can be left as it is: same content, same folder (a read or flag change).
+
+        A full sync still writes it, so it counts as seen. So does any sync that finds it without its link to the folder:
+        a full sync that was refused the mailbox took that link, and with access back nobody could open the mail without it.
+        """
+        return (
+            not update.is_new and not update.is_updated and not self._full_sync_running()
+            and await self.data_entities_processor.inheritance_when_unreadable(
+                CollectionNames.RECORDS.value, update.record.id
+            )
+        )
+
     async def _folders_listed_before_upgrade(self, user: AppUser, listed: list[MailFolder]) -> set[str]:
         """Folders an earlier version of the connector synced that this one may no longer list."""
         return set()

@@ -1543,6 +1543,11 @@ class TestFolderInventoryAndFullReads:
         seen = await run_full_sync(connector, db)
         assert "m1" in seen[CollectionNames.RECORDS.value], "a full sync still writes it"
 
+        db.records["m1"].inherit_permissions = False  # a full sync that could not read the mailbox took its link
+        checkpoints.sync_points.clear()
+        await connector.run_sync()
+        assert db.records["m1"].inherit_permissions is True, "nobody could open it without"
+
     async def test_an_attachment_listed_without_a_content_type_keeps_its_record(self, connector, api, db) -> None:
         draft = {**message("m1", "Plan", attachments=True), "isDraft": True}
         serve_delta(api, {
