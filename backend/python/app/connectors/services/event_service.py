@@ -77,11 +77,7 @@ from app.connectors.services.conversation_redaction_intents import (
 from app.connectors.services.delete_notices import DeleteNotices, intent_fields
 from app.connectors.services.entity_cleanup_intents import record_pending_entity_cleanup
 from app.connectors.services.late_write_sweep import record_pending_late_write_sweep
-from app.connectors.services.paid_results_cleanup import (
-    connector_record_ids,
-    purge_paid_results,
-    purge_paid_results_of_gone,
-)
+from app.connectors.services.paid_results_cleanup import connector_record_ids
 from app.connectors.services.reindex_force import forced_by_user, user_forced_intent_id
 from app.connectors.services.storage_release import (
     record_pending_storage_release,
@@ -2228,14 +2224,10 @@ class EventService:
             finally:
                 # Whether or not it finished, the cascade may have removed the app's grants.
                 await notify_principals_changed(org_id)
-            # Whatever the outcome: only the records the graph no longer holds are redacted.
+            # Whatever the outcome: only records the graph no longer holds are redacted and purged.
             await settle_after_delete(config_service, self.graph_provider, self.logger, redaction_keys)
 
             if not result.get("success"):
-                # What this attempt did delete: the retry lists only what is left.
-                await purge_paid_results_of_gone(
-                    self.graph_provider, config_service, self.logger, org_id, paid_result_record_ids,
-                )
                 # The intent stays either way: the reconciler drops it once stale
                 # if the connector does still exist.
                 if await self.graph_provider.get_document(
@@ -2296,7 +2288,6 @@ class EventService:
             await self._send_cleanup_events(connector_id, events)
             await notify_connector_deleted(connector_id, org_id)
             await self._run_connector_deleted_hook(org_id, connector_id)
-            await purge_paid_results(config_service, self.logger, org_id, paid_result_record_ids)
 
             # Shared content is handed over before the connector's storage goes,
             # and its credentials go with it; an unfinished release keeps its

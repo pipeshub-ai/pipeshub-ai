@@ -213,11 +213,13 @@ Custom fields (a Jira custom field, a help desk's ticket fields) become record a
 source shows the field to; `None` when the source does not say), `plain_value` reads one value, `record_fields` says
 where a list-call item keeps its values, `field_order` is a stable order in which a new field sorts last, and
 `record_audiences` names every class of person who can open a record. `AttributeKit` (`kit.py`) does the rest:
-it keys each field `<connector id>/<field id>`, bounds the catalog with a count, takes the first values chunk from the
+it keys each field `<connector id>/<field id>` (`<connector id>/<kind>:<field id>` when the `FieldSpec` names a `kind`, for
+a source whose typed fields are of several sorts; keys are stored with every value, so neither may change later), bounds the catalog with a count, takes the first values chunk from the
 list call already made, writes it as claims after the upsert, records coverage for every key, and decides visibility
 fail closed (`visibility.py`: open only when the source shows the field to every record audience). An adapter never
 writes a shared `*/` key, a mapping, a person or an edge; a proposed mapping to a shared name (`ProposedMapping`) is
-carried for review and read by nothing. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
+carried for review and read by nothing. `record_coverage` answers False when the coverage could not be saved: call it
+again with `complete=True` from a later run, and only while every value stored since is still of those fields. Jira's adapter (`atlassian/jira/custom_attributes.py`) is the reference.
 
 Every adapter registers a case in `tests/unit/connectors/attributes/cases.py` and passes the conformance suite there
 (complete definitions, stable keys, values from the list call, fail-closed visibility with a hidden-twin per audience,
@@ -318,7 +320,8 @@ The GitHub connectors add two LIST sync filters, both `in` only (`pinned_revisio
 What a save does to the checkpoints (`code_filters_need_full_sync`):
 
 - A change of the branch or of the pins alone keeps each repository's checkpoint. The next run syncs the difference between the commit the checkpoint names and the new target. Pins differ from any other sync filter in this: a first save holding nothing but pins does not walk every repository.
-- Any other sync-filter change (Include paths, Exclude paths, the rest) and any change of the code indexing switches makes the next sync a full one, and the prune removes what the new filters no longer keep.
+- A change of the Include paths alone owes no full sync of the connector and stamps no scope change. Each repository's checkpoint remembers the entries it was listed under (`included`); a run whose saved entries differ lists that repository once, guarded, and the prune removes what the new entries no longer select (removing every entry returns the repository to its whole file set). The other repositories are not listed. The checkpoint moves only after a clean listing, so a run cut short, or a crash between the save and the run, finds the difference again. A first save holding nothing but pins and Include entries walks nothing else.
+- Any other sync-filter change (Exclude paths, the repository selection, the rest) and any change of the code indexing switches makes the next sync a full one, and the prune removes what the new filters no longer keep.
 
 Under Include or Exclude paths a difference sync has no guard, so a move of the synced ref (a pin or branch edit, or a pinned tag moved upstream) is one guarded full listing instead. That listing writes against a checkpoint that names another commit, so the run records `applying` in the checkpoint first and clears it only after the listing and the prune succeed; a run that finds `applying` lists in full again. The guard (`prune_guard.FilterTally`) refuses, keeping every record and not advancing the checkpoint, an Include entry that selects no file, and filters that leave no file the built-in rules would keep; a refusal is stored under the commit and the filter hash so the same pair is not listed again, except when the root `.gitattributes` could not be read (the rules were incomplete). Names the listing cannot store (U+FFFD) are never counted as a match.
 
