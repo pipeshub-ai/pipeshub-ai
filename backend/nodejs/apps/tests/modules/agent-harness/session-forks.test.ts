@@ -128,9 +128,9 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
       sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
-    expect(authors(copied('user_query', { authorUserId: OWNER }))).to.deep.equal([undefined]);
+    expect(authors(copied('user_query', { authorUserId: OWNER })), 'noted as nobody\'s').to.deep.equal([null]);
     expect(authors(copied('user_query', { authorUserId: OWNER, metadata: { [PART_AUTHOR_FIELD]: BOB } }))).to.deep.equal([BOB]);
-    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, undefined]);
+    expect(authors(copied('bot_response', { requestedBy: OWNER }), copied('bot_response'))).to.deep.equal([OWNER, null]);
   });
 
   it("an older copy that notes nobody, read from a chat handed over, is credited to nobody; noted, or never handed over, it is as it was", () => {
