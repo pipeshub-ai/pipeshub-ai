@@ -79,6 +79,7 @@ export async function deleteTemporaryChatAttachments(
         kept.push(...carried);
         return carried;
       },
+      null,
       signal,
     );
     // An upload still marked as waiting for a message would go with the conversation's unsent uploads.

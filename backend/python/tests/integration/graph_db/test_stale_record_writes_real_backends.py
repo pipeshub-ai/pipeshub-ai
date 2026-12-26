@@ -40,7 +40,11 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio, pytest.mark.timeout(
 
 @pytest.fixture(scope="module")
 def arango_database() -> Iterator[str]:
-    """A database of this run's own: each edition has its own schema, and two runs must not share one."""
+    """A database of this run's own: each edition has its own schema, and two runs must not share one.
+
+    Only a test that opens ArangoDB may ask for it. The Neo4j job sets ARANGO_IT_URL too but runs no
+    ArangoDB, so a delete there would fail.
+    """
     name = f"stale_record_writes_{uuid.uuid4().hex[:8]}"
     yield name
     url = it_backends.configured("ARANGO_IT_URL")
@@ -50,12 +54,12 @@ def arango_database() -> Iterator[str]:
 
 @pytest.fixture(params=["neo4j", "arango"])
 async def graph(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, arango_database: str,
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[object]:
     try:
         provider = (
             await connect_neo4j(logger, monkeypatch) if request.param == "neo4j"
-            else await connect_arango(logger, arango_database)
+            else await connect_arango(logger, request.getfixturevalue("arango_database"))
         )
     except Exception as e:
         backend_unavailable(request.param, e)

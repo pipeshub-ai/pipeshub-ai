@@ -12,6 +12,10 @@ from app.agent_loop_lib.tools.registry import ToolRegistry
 from app.core import org_context
 from app.platform_events import catalog
 from tests.support.platform_event_capture import captured_events, facts
+from tests.unit.agent_loop_lib.tools.test_executor_invocation_journal import (
+    _Journal,
+    _scope,
+)
 from tests.unit.agent_loop_lib.tools.test_executor_logging import (
     _call,
     _clock,
@@ -48,6 +52,37 @@ async def test_a_failed_tool_and_one_that_raised_are_failures() -> None:
 
     assert [call["outcome"] for call in facts(events, "tool.call.completed")] == ["failure", "failure"]
     assert SECRET not in repr(events)
+
+
+async def test_a_failure_is_announced_with_its_code_and_a_success_with_none() -> None:
+    with captured_events("tool.call.completed") as events:
+        for output in (
+            ToolOutput(success=False, error=OUTPUT, error_code="not_found"),
+            ToolOutput(success=False, error=OUTPUT),
+            ToolOutput(success=True, data=OUTPUT),
+        ):
+            await _executor(_Tool(_returns(output))).call_tool(_call())
+        await _executor(_Tool(_raises(TimeoutError(SECRET)))).call_tool(_call())
+        await _executor(_Tool(_returns(ToolOutput(success=True)))).call_tool(_call(nope=1))
+
+    codes = [call["error_code"] for call in facts(events, "tool.call.completed")]
+    assert codes == ["not_found", "failed", None, "timeout", "invalid_call"]
+    assert OUTPUT not in repr(events) and SECRET not in repr(events)
+
+
+async def test_a_failure_the_journal_could_not_keep_has_no_code() -> None:
+    """The call raises then, and a call that raised has no code."""
+    class _Full(_Journal):
+        async def finish(self, *_args: object, **_kwargs: object) -> None:
+            raise OSError("no space left")
+
+    executor = _executor(_Tool(_returns(ToolOutput(success=False, error=OUTPUT, error_code="not_found"))))
+    executor._invocation_journal = _Full()  # type: ignore[assignment]
+    with captured_events("tool.call.completed") as events, pytest.raises(OSError):
+        await executor.call_tool(_call(), scope=_scope())
+
+    (call,) = facts(events, "tool.call.completed")
+    assert (call["outcome"], call["error_code"]) == ("failure", None)
 
 
 async def test_a_name_the_model_made_up_is_not_kept() -> None:

@@ -14,9 +14,10 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import {
   BadRequestError,
   ConflictError,
-  InternalServerError,
   NotFoundError,
 } from '../../../libs/errors/http.errors';
+import { refuseRepeatedAction } from '../../agent-harness/application/started-actions';
+import type { ConversationTurnDeps } from '../services/conversation/turn/turn-deps';
 import { CONVERSATION_STATUS } from '../constants/constants';
 import { Logger } from '../../../libs/services/logger.service';
 import {
@@ -24,6 +25,13 @@ import {
   type ArtifactCopier,
 } from '../utils/fork-artifacts';
 import { MAX_COMPARE_MODELS } from '../utils/chat-compare-feature';
+import {
+  answersFrom,
+  comparedQuestionOf,
+  comparesTurnOf,
+  fromSeqOf,
+  isLive,
+} from '../utils/compared-answers';
 import { isTemporarySession } from '../utils/temporary-chat';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { callerIdentityOf } from '../../../libs/types/caller-identity';
@@ -63,12 +71,6 @@ export interface CompareArtifacts {
   ) => Promise<void>;
 }
 
-/** Same window reserveRun uses to tell a live run from a dead one. */
-const ACTIVE_RUN_WINDOW_MS = 10 * 60 * 1000;
-const isLive = (b: ChatSessionDto): boolean =>
-  b.status === CONVERSATION_STATUS.INPROGRESS &&
-  (b.lastActivityAt ?? 0) > Date.now() - ACTIVE_RUN_WINDOW_MS;
-
 /** Every message body from `skip` on, up to `end` (exclusive) when given. */
 const contentsOf = async (
   c: ChatSessionDto,
@@ -93,6 +95,72 @@ const contentsOf = async (
   return out;
 };
 
+/** The journal of the runs that wrote a chat's answers: it says whether such an answer acted. */
+type RunJournal = ConversationTurnDeps['runJournal'];
+
+/** Refuses when an answer from the `skip`th row on carried out an action: it is not asked for again. */
+const refuseActedFrom = async (
+  c: ChatSessionDto,
+  skip: number,
+  runJournal: RunJournal,
+): Promise<void> => {
+  for await (const answer of answersFrom(c, skip))
+    await refuseRepeatedAction(runJournal?.(), c.orgId, answer);
+};
+
+/** How many rows of the chat come before the compared question; its branch begins with a copy of them. */
+const rowsBefore = async (
+  parent: ChatSessionDto,
+  questionSeq: number,
+): Promise<number> => {
+  let count = 0;
+  for await (const batch of messagesUpTo(
+    parent._id,
+    parent.orgId,
+    questionSeq - 1,
+  )) {
+    count += batch.length;
+  }
+  return count;
+};
+
+/** Whether an answer from the `skip`th row on acted. A journal that cannot be read stays a refusal of its own. */
+const actedFrom = async (
+  c: ChatSessionDto,
+  skip: number,
+  runJournal: RunJournal,
+): Promise<boolean> => {
+  try {
+    await refuseActedFrom(c, skip, runJournal);
+    return false;
+  } catch (error) {
+    if (error instanceof BadRequestError) return true;
+    throw error;
+  }
+};
+
+/**
+ * Refuses a choice that would remove an answer that carried out an action and keep one that did not: the kept one could
+ * be asked for again, and nothing would tell of the action. When both acted, either may stay.
+ */
+const refuseLostAction = async (
+  removed: ChatSessionDto,
+  kept: ChatSessionDto,
+  skip: number,
+  runJournal: RunJournal,
+  /** Where the kept answer starts, when it is not where the removed one does. */
+  keptSkip = skip,
+): Promise<void> => {
+  if (
+    (await actedFrom(removed, skip, runJournal)) &&
+    !(await actedFrom(kept, keptSkip, runJournal))
+  ) {
+    throw new BadRequestError(
+      "The other answer ran an action, so it can't be removed. Keep that answer instead.",
+    );
+  }
+};
+
 /** Best effort: a branch artifact left behind is invisible, never worth failing the request. */
 const removeArtifacts = async (
   artifacts: CompareArtifacts | undefined,
@@ -110,20 +178,13 @@ const removeArtifacts = async (
   }
 };
 
-/** Removes the parent's branches and their artifacts. */
+/** Removes these branches of the parent and their artifacts. */
 const discardWithArtifacts = async (
   parent: ChatSessionDto,
-  actor: SessionActor,
+  ids: string[],
   req: AuthenticatedUserRequest,
   artifacts: CompareArtifacts | undefined,
-  keepLive = false,
 ): Promise<void> => {
-  // A new question from another tab must not kill a branch that tab is still answering.
-  const ids = (
-    await repo().listBranches(parent.orgId, parent._id, actor.userId)
-  )
-    .filter((b) => !(keepLive && isLive(b)))
-    .map((b) => b._id);
   if (ids.length === 0) return;
   await repo().discardBranches(parent.orgId, parent._id, ids);
   await removeArtifacts(artifacts, ids, req);
@@ -158,12 +219,17 @@ export const purgeBranchArtifacts =
     }
   };
 
-/** Sweeps the caller's branches older than a day, across all their chats. */
+/**
+ * Sweeps the caller's branches older than a day, across all their chats. One whose answer acted, or whose journal can't
+ * be read, stays: nothing else keeps that action from being carried out again.
+ */
 const sweepStaleBranches = async (
   actor: SessionActor,
   req: AuthenticatedUserRequest,
   artifacts: CompareArtifacts | undefined,
+  runJournal: RunJournal,
 ): Promise<void> => {
+  const reservations: RunReservation[] = [];
   try {
     const stale = await repo().listStaleBranches(
       actor.orgId,
@@ -172,6 +238,12 @@ const sweepStaleBranches = async (
     );
     for (const b of stale) {
       if (!b.compareOf) continue;
+      const parent = await repo().findOwned(CHAT_SCOPE, b.compareOf, actor);
+      if (
+        parent &&
+        !(await holdLeftover(parent, b, actor, reservations, runJournal))
+      )
+        continue;
       await repo().discardBranches(b.orgId, b.compareOf, [b._id]);
       await removeArtifacts(artifacts, [b._id], req);
     }
@@ -179,6 +251,8 @@ const sweepStaleBranches = async (
     logger.warn('Could not sweep stale Compare branches', {
       error: error instanceof Error ? error.message : String(error),
     });
+  } finally {
+    await release(reservations);
   }
 };
 
@@ -227,10 +301,16 @@ const reserve = async (
   id: string,
   actor: SessionActor,
   what: string,
+  /** How long a running answer may take to end; by default it is an immediate 409, not a 15 second poll. */
+  settleMs = 0,
 ): Promise<RunReservation> => {
   try {
-    // No settle wait: a running answer is an immediate 409, not a 15 second poll.
-    const reservation = await repo().reserveRun(CHAT_SCOPE, id, actor, 0);
+    const reservation = await repo().reserveRun(
+      CHAT_SCOPE,
+      id,
+      actor,
+      settleMs,
+    );
     if (!reservation) throw new NotFoundError('Conversation not found');
     return reservation;
   } catch (error) {
@@ -243,14 +323,70 @@ const reserve = async (
   }
 };
 
+const release = async (
+  reservations: readonly RunReservation[],
+): Promise<void> => {
+  // A no-op once the run state was rewritten or the branch deleted.
+  await Promise.all(
+    reservations.map((r) =>
+      repo()
+        .releaseRun(r)
+        .catch(() => undefined),
+    ),
+  );
+};
+
+/**
+ * Holds a branch of a question that is not the one asked about, for it to be removed. False when it stays: another tab
+ * is still answering it, or its answer acted (or nobody can say), and only that answer tells of the action.
+ */
+const holdLeftover = async (
+  parent: ChatSessionDto,
+  branch: ChatSessionDto,
+  actor: SessionActor,
+  reservations: RunReservation[],
+  runJournal: RunJournal,
+): Promise<boolean> => {
+  if (isLive(branch)) return false;
+  try {
+    // Held before it is looked into, so nothing acts in it between the look and its removal.
+    reservations.push(await reserve(branch._id, actor, 'The other answer'));
+    const [held] = await branchesOf(parent, actor, [branch._id]);
+    return (
+      held !== undefined &&
+      !(await actedFrom(
+        held,
+        await rowsBefore(parent, fromSeqOf(held)),
+        runJournal,
+      ))
+    );
+  } catch (error) {
+    // Answering by now, gone, or its journal cannot be read.
+    if (error instanceof ConflictError || error instanceof NotFoundError)
+      return false;
+    throw error;
+  }
+};
+
+/** The caller's branches of the chat as they are stored now, or those of `ids`. */
+const branchesOf = async (
+  parent: ChatSessionDto,
+  actor: SessionActor,
+  ids?: string[],
+): Promise<ChatSessionDto[]> =>
+  (await repo().listBranches(parent.orgId, parent._id, actor.userId)).filter(
+    (b) => ids === undefined || ids.includes(b._id),
+  );
+
 /** POST /:conversationId/compare/branch */
 export const createCompareBranchHandler =
-  (artifacts?: CompareArtifacts) =>
+  (artifacts?: CompareArtifacts, runJournal?: RunJournal) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
     next: NextFunction,
   ): Promise<void> => {
+    const reservations: RunReservation[] = [];
     try {
       if (await refuseIfDraining(res)) return;
       const actor = actorOf(req);
@@ -272,9 +408,39 @@ export const createCompareBranchHandler =
         throw new NotFoundError('Message not found');
       }
 
+      // A second model, or another try of it, would carry out again what an answer to this question already did.
+      await refuseActedFrom(
+        parent,
+        await rowsBefore(parent, question.seq),
+        runJournal,
+      );
+      /** Whoever started them: the chat may have another owner since. Each is read from where it starts in the turn. */
+      const refuseActedBranches = async (): Promise<void> => {
+        for (const tried of await repo().listBranches(
+          parent.orgId,
+          parent._id,
+          undefined,
+        )) {
+          if (await comparesTurnOf(parent, tried, question.seq))
+            await refuseActedFrom(
+              tried,
+              await rowsBefore(parent, fromSeqOf(tried)),
+              runJournal,
+            );
+        }
+      };
+      await refuseActedBranches();
+      const stale: string[] = [];
+      for (const tried of await branchesOf(parent, actor)) {
+        if (await holdLeftover(parent, tried, actor, reservations, runJournal))
+          stale.push(tried._id);
+      }
+      // One that acted while it was being held is refused as well.
+      await refuseActedBranches();
+
       // A branch of an earlier try is stale the moment the question is asked again.
-      await discardWithArtifacts(parent, actor, req, artifacts, true);
-      await sweepStaleBranches(actor, req, artifacts);
+      await discardWithArtifacts(parent, stale, req, artifacts);
+      await sweepStaleBranches(actor, req, artifacts, runJournal);
       const { conversation } = await unitOfWork.run((tx) =>
         createCompareBranch(
           parent,
@@ -298,9 +464,10 @@ export const createCompareBranchHandler =
       }
 
       // Two requests racing past the discard: the older branch stays, the newer is dropped.
-      const mine = (
-        await repo().listBranches(parent.orgId, parent._id, actor.userId)
-      ).filter((b) => b.compareFromMessageId === question._id);
+      const mine: ChatSessionDto[] = [];
+      for (const b of await branchesOf(parent, actor)) {
+        if (await comparesTurnOf(parent, b, question.seq)) mine.push(b);
+      }
       if (
         !mine
           .slice(0, MAX_COMPARE_BRANCHES)
@@ -314,6 +481,8 @@ export const createCompareBranchHandler =
       res.status(200).json({ branchConversationId: conversation._id });
     } catch (error) {
       next(error);
+    } finally {
+      await release(reservations);
     }
   };
 
@@ -333,29 +502,32 @@ export const listCompareBranches =
         actorOf(req).userId,
       );
       res.status(200).json({
-        branches: branches.map((b) => ({
-          branchConversationId: b._id,
-          userMessageId: b.compareFromMessageId,
-        })),
+        branches: await Promise.all(
+          branches.map(async (b) => ({
+            branchConversationId: b._id,
+            userMessageId: await comparedQuestionOf(parent, b),
+          })),
+        ),
       });
     } catch (error) {
       next(error);
     }
   };
 
-const fromSeqOf = (branch: ChatSessionDto): number => {
-  const meta = branch.metadata;
-  const value =
-    meta instanceof Map ? meta.get('compareFromSeq') : meta?.compareFromSeq;
-  if (typeof value !== 'number') {
-    throw new InternalServerError('Compare branch is missing its start point');
-  }
-  return value;
-};
+const STOPPED_RUN_SETTLE_MS = 5_000;
+
+/** The chat with the failures it stores now: a try since it was read may have acted and failed. */
+const withFailuresNow = async (
+  parent: ChatSessionDto,
+  req: AuthenticatedUserRequest,
+): Promise<ChatSessionDto> => ({
+  ...parent,
+  conversationErrors: (await loadParent(req)).conversationErrors,
+});
 
 /** POST /:conversationId/compare/choose */
 export const chooseCompare =
-  (artifacts?: CompareArtifacts) =>
+  (artifacts?: CompareArtifacts, runJournal?: RunJournal) =>
   async (
     req: AuthenticatedUserRequest,
     res: Response,
@@ -368,20 +540,67 @@ export const chooseCompare =
       const choice = (req.body as { choice: string }).choice.toLowerCase();
       const parent = await loadParent(req);
 
+      /** Holds every branch the choice removes, those of the same question for certain, and says which they are. */
+      const holdAll = async (
+        branches: ChatSessionDto[],
+        questionId: string | undefined,
+        settleMs?: number,
+      ): Promise<ChatSessionDto[]> => {
+        const ids: string[] = [];
+        for (const b of branches) {
+          if (questionOf.get(b._id) === questionId) {
+            reservations.push(
+              await reserve(b._id, actor, 'The other answer', settleMs),
+            );
+          } else if (
+            !(await holdLeftover(parent, b, actor, reservations, runJournal))
+          )
+            continue;
+          ids.push(b._id);
+        }
+        // As they are now that nothing writes in them, with the state each had before it was held.
+        return (await branchesOf(parent, actor, ids)).map((b) => ({
+          ...b,
+          status:
+            reservations.find((r) => r.sessionId === b._id)?.previousStatus ??
+            b.status,
+        }));
+      };
+
+      const branches = await branchesOf(parent, actor);
+      // As it stands now: branches of one turn can name different rows of a question that was written again.
+      const questionOf = new Map<string, string | undefined>();
+      for (const b of branches)
+        questionOf.set(b._id, await comparedQuestionOf(parent, b));
       if (choice === 'primary') {
-        await discardWithArtifacts(parent, actor, req, artifacts);
+        if (branches.length > 0) {
+          // Of branches of several questions, those of the last one are what the choice is between.
+          const last = questionOf.get(
+            branches.reduce((a, b) => (fromSeqOf(b) > fromSeqOf(a) ? b : a))
+              ._id,
+          );
+          // A page that has just stopped the other answer discards it at once: its run gets the time to end.
+          const going = await holdAll(branches, last, STOPPED_RUN_SETTLE_MS);
+          const left = await withFailuresNow(parent, req);
+          for (const b of going) {
+            if (questionOf.get(b._id) !== last) continue;
+            const before = await rowsBefore(parent, fromSeqOf(b));
+            await refuseLostAction(b, left, before, runJournal);
+          }
+          await discardWithArtifacts(
+            parent,
+            going.map((b) => b._id),
+            req,
+            artifacts,
+          );
+        }
         res.status(200).json({ ok: true });
         return;
       }
       assertNotShared(parent);
 
-      const branches = await repo().listBranches(
-        parent.orgId,
-        parent._id,
-        actor.userId,
-      );
-      const branch = branches.find((b) => b._id === choice);
-      if (!branch) {
+      const chosen = branches.find((b) => b._id === choice);
+      if (!chosen) {
         // A retry after the choice went through: nothing is left to choose from.
         if (branches.length === 0) {
           // The repair after the move may have failed on the first try: it runs again before the retry succeeds.
@@ -393,24 +612,37 @@ export const chooseCompare =
       }
 
       // The reservations also keep a second choose, or a new turn, out while this one writes.
-      reservations.push(await reserve(branch._id, actor, 'The other answer'));
+      const going = await holdAll(branches, questionOf.get(chosen._id));
+      const branch = going.find((b) => b._id === choice);
+      if (!branch) throw new NotFoundError('Compare branch not found');
       reservations.push(await reserve(parent._id, actor, 'This conversation'));
 
-      const fromSeq = fromSeqOf(branch);
-      let keep = 0;
-      for await (const batch of messagesUpTo(
-        parent._id,
-        parent.orgId,
-        fromSeq - 1,
-      )) {
-        keep += batch.length;
-      }
+      const keep = await rowsBefore(parent, fromSeqOf(branch));
       const total = await repo().countMessages(branch._id, branch.orgId);
       if (total - keep < 2) {
         throw new ConflictError('The other answer has no response to keep yet');
       }
       // Before anything is copied; checked again where the rows are replaced.
       await assertOnlyOwnersRowsFrom(parent, keep);
+      await refuseLostAction(
+        await withFailuresNow(parent, req),
+        branch,
+        keep,
+        runJournal,
+      );
+      for (const b of going) {
+        if (
+          b !== branch &&
+          questionOf.get(b._id) === questionOf.get(branch._id)
+        )
+          await refuseLostAction(
+            b,
+            branch,
+            await rowsBefore(parent, fromSeqOf(b)),
+            runJournal,
+            keep,
+          );
+      }
 
       // Filed under the branch, which is deleted below: copy them under the parent first.
       const moved = artifacts
@@ -433,11 +665,10 @@ export const chooseCompare =
             .filter((id) => !kept.has(id))
         : [];
       // The originals of an artifact that could not be copied stay: the moved card still points at them.
-      const branchIds = (
-        await repo().listBranches(parent.orgId, parent._id, actor.userId)
-      )
-        .map((b) => b._id)
-        .filter((id) => id !== branch._id || !moved?.failed);
+      const goingIds = going.map((b) => b._id);
+      const branchIds = goingIds.filter(
+        (id) => id !== branch._id || !moved?.failed,
+      );
 
       await unitOfWork.run(async (tx) => {
         await replaceTurnWithBranch(
@@ -462,7 +693,7 @@ export const chooseCompare =
           },
           tx,
         );
-        await repo().discardBranches(parent.orgId, parent._id, undefined, tx);
+        await repo().discardBranches(parent.orgId, parent._id, goingIds, tx);
       });
       // After the commit: a redaction that cleared the branch after the move read it.
       await redactMarkedCitationRows(parent._id, parent.orgId);
@@ -479,13 +710,6 @@ export const chooseCompare =
     } catch (error) {
       next(error);
     } finally {
-      // A no-op once the run state was rewritten or the branch deleted.
-      await Promise.all(
-        reservations.map((r) =>
-          repo()
-            .releaseRun(r)
-            .catch(() => undefined),
-        ),
-      );
+      await release(reservations);
     }
   };

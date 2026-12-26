@@ -112,7 +112,7 @@ describe('a private copy and an answer to an earlier owner\'s question', () => {
             title: 'Chat',
             modelInfo: null,
             durable: false,
-            messages: chats.get(CHAT)!.map((m) => sourceMessage(m)),
+            messages: chats.get(CHAT)!.map((m) => sourceMessage(m, [])),
           }),
           commit: async (fork: ForkCommit) => void (committed = fork),
         } as never,

@@ -511,7 +511,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
     user_link_steps = ("_link_users_and_groups",)
     _SYNC_STATE = (
-        "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
+        "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_dc_name_to_source_id", "_app_roles_forbidden", "_app_roles_unread", "_projects_naming_unread_roles",
         "_app_roles_mapping", "_licensed_keys", "_app_roles_read",
         "_unproven_handover_keys", "_groups_naming_unproven", "_projects_naming_unproven",
@@ -605,6 +605,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
         self._kept_unread_access: bool = False
+        # Set when a sync left stored access in place of what it could not read: an access limit then stays.
+        self.kept_unread_access: bool = False
         # Stored nodes this sync kept after a lasting refusal (403), as (entity, external id):
         # a user group or role; ("project_roles", key) or ("project_issues", key) for a project
         # whose role list or issue search was refused; ("projects", "") for every project when
@@ -871,10 +873,18 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         if issue_ids is None:
             return
         unclosed = await close_kept_issues(self.data_entities_processor, stored, close & issue_ids, self.logger)
-        self.data_entities_processor.note_kept_records(self.connector_id, [
-            record.id for record in stored
+        kept = [
+            record for record in stored
             if record.external_record_id not in unclosed and record.parent_external_record_id not in unclosed
-        ])
+        ]
+        closed = (close & issue_ids) - unclosed
+        # What is filed under a closed issue reads through it, so nobody reads it either.
+        for under_closed in (False, True):
+            self.data_entities_processor.note_kept_records(
+                self.connector_id,
+                [record.id for record in kept if (record.parent_external_record_id in closed) is under_closed],
+                access_read=under_closed,
+            )
 
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
@@ -1200,6 +1210,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
 
             # Fetch and sync users
             self._kept_unread_access = False
+            self.kept_unread_access = False
             self._kept_after_refusal = []
             self._role_ids = {}  # no role list read this sync: a comment restricted to a role grants nobody
             self._principals_stored = {}
@@ -3627,6 +3638,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                 if isinstance(item[0], CommentRecord) and item[0].parent_external_record_id in issues:
                     item[0].parent_node_id = issues[item[0].parent_external_record_id].id
                 if await self._keeps_stored_grants(item[0]):
+                    self.kept_unread_access = True
                     # Here to keep its grants: no reindex unless the save sees a new revision.
                     await self.data_entities_processor.on_record_content_update(item[0], content_changed=False)
                 else:

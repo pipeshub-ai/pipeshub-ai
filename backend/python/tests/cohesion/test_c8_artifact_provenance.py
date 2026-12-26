@@ -15,6 +15,7 @@ from app.harness.artifacts.registry_store import RegistryArtifactStore
 from app.models.entities import ArtifactType
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.artifact_registry.source_access import withheld_versions
 from app.services.artifact_registry.viewer_access import artifact_viewer_access
 from harness_core.artifacts.memory import InMemoryPublicationLog
 from harness_core.artifacts.publisher import WorkspaceArtifactPublisher
@@ -63,7 +64,6 @@ def world() -> World:
 async def test_c8_1_a_viewer_who_reads_every_source_sees_the_engine_artifact(world: World) -> None:
     aid = await world.publish("q3.csv", "a,b", Derivation(task_id="t", source_records=frozenset({"kb-open"})))
     assert await world.viewer_access.decide(VIEWER, [aid]) == {aid: "readable"}
-    assert await world.viewer_access.may_stream(VIEWER, aid) is True
 
 
 async def test_c8_2_one_unreadable_source_hides_it(world: World) -> None:
@@ -71,8 +71,7 @@ async def test_c8_2_one_unreadable_source_hides_it(world: World) -> None:
         "q3.csv", "a,b", Derivation(task_id="t", source_records=frozenset({"kb-open", "kb-closed"}))
     )
     assert await world.viewer_access.decide(VIEWER, [aid]) == {aid: "denied"}
-    assert await world.viewer_access.may_stream(VIEWER, aid) is False
-    assert await world.viewer_access.may_stream(OWNER, aid) is True
+    assert await world.viewer_access.decide(OWNER, [aid]) == {aid: "readable"}
 
 
 async def test_c8_3_an_artifact_without_recorded_provenance_stays_hidden(world: World) -> None:
@@ -94,7 +93,9 @@ async def test_c8_4_sources_of_an_input_artifact_count(world: World) -> None:
     assert await world.viewer_access.decide(VIEWER, [summary]) == {summary: "denied"}
 
 
-async def test_c8_5_a_later_version_without_provenance_hides_it_again(world: World) -> None:
+async def test_c8_5_a_later_version_without_provenance_is_hidden_and_the_earlier_one_stays(world: World) -> None:
     aid = await world.publish("q3.csv", "a,b", Derivation(task_id="t", source_records=frozenset({"kb-open"})))
     await world.registry.add_version(actor=OWNER, artifact_id=aid, content=b"edited by update_artifact")
-    assert await world.viewer_access.decide(VIEWER, [aid]) == {aid: "unresolved"}
+    assert await world.viewer_access.decide(VIEWER, [aid]) == {aid: "readable"}
+    withheld = (await withheld_versions(world.graph, VIEWER, [aid]))[aid]
+    assert (1 in withheld, 2 in withheld) == (False, True)

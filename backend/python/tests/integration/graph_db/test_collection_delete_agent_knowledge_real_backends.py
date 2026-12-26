@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, Connectors
+from app.core.org_context import for_org
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.integration.real_graph import (
     backend_unavailable,
@@ -39,6 +40,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 ARANGO_DB = "collection_delete_agents_it"
 APPS = CollectionNames.APPS.value
+USERS = CollectionNames.USERS.value
 AGENTS = CollectionNames.AGENT_INSTANCES.value
 KNOWLEDGE = CollectionNames.AGENT_KNOWLEDGE.value
 HAS_KNOWLEDGE = CollectionNames.AGENT_HAS_KNOWLEDGE.value
@@ -66,6 +68,7 @@ async def _seed(graph: IGraphDBProvider, run: str) -> dict[str, str]:
     now = get_epoch_timestamp_in_ms()
     ids = {
         "org": f"org-colagents-{run}",
+        "user": f"user-{run}",
         "doomed": f"kb-doomed-{run}",
         "kept": f"kb-kept-{run}",
         "agent_both": f"agent-both-{run}",
@@ -74,6 +77,10 @@ async def _seed(graph: IGraphDBProvider, run: str) -> dict[str, str]:
         "k_both_kept": f"k-both-kept-{run}",
         "k_doomed": f"k-doomed-{run}",
     }
+    # The organization of an agent is its creator's.
+    assert await graph.batch_upsert_nodes([
+        {"_key": ids["user"], "userId": f"uid-{run}", "orgId": ids["org"], "email": f"{run}@example.com", "isActive": True},
+    ], USERS)
     assert await graph.batch_upsert_nodes([
         {
             "_key": ids[key], "orgId": ids["org"], "name": name, "type": Connectors.KNOWLEDGE_BASE.value,
@@ -124,6 +131,9 @@ async def test_deleting_a_collection_removes_it_from_every_agent(graph: IGraphDB
     try:
         assert await _sources(graph, ids["agent_both"]) == {ids["doomed"], ids["kept"]}
         assert await _sources(graph, ids["agent_doomed"]) == {ids["doomed"]}
+        with for_org(ids["org"], job="it"):
+            using = await graph.check_connector_in_use(ids["doomed"])
+        assert {a["id"] for a in using} == {ids["agent_both"], ids["agent_doomed"]}
 
         result = await graph.delete_connector_instance(ids["doomed"], ids["org"])
         assert result.get("success") is True, result
@@ -135,9 +145,11 @@ async def test_deleting_a_collection_removes_it_from_every_agent(graph: IGraphDB
         assert await graph.get_document(ids["k_both_kept"], KNOWLEDGE) is not None
         assert len(await graph.get_edges_from_node(f"{AGENTS}/{ids['agent_both']}", HAS_KNOWLEDGE)) == 1
         assert await graph.get_edges_from_node(f"{AGENTS}/{ids['agent_doomed']}", HAS_KNOWLEDGE) == []
-        assert await graph.check_connector_in_use(ids["doomed"]) == []
+        with for_org(ids["org"], job="it"):
+            assert await graph.check_connector_in_use(ids["doomed"]) == []
     finally:
         with contextlib.suppress(Exception):
             await graph.delete_nodes_and_edges([ids["agent_both"], ids["agent_doomed"]], AGENTS)
             await graph.delete_nodes_and_edges([ids["k_both_doomed"], ids["k_both_kept"], ids["k_doomed"]], KNOWLEDGE)
             await graph.delete_nodes_and_edges([ids["doomed"], ids["kept"]], APPS)
+            await graph.delete_nodes_and_edges([ids["user"]], USERS)

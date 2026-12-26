@@ -6,6 +6,7 @@ export interface IConversationHistory {
   /**
    * Rows with `seq` below `seq`, oldest first: the history a turn is answered from. `withLabels` also reads each
    * row's `label`, which names records a reader may not see: for the history's label only, never for a response.
+   * In a chat that was handed over, a row of an earlier owner names them as its sender, as a durable run's history does.
    */
   historyBefore(
     sessionId: { toString(): string } | string,
@@ -26,7 +27,12 @@ export class RepositoryConversationHistory implements IConversationHistory {
     if (orgId === undefined) return [];
     const rows = await repo.listMessages(
       String(sessionId),
-      { orgId, maxSeq: seq - 1, withLabels: opts.withLabels === true },
+      {
+        orgId,
+        maxSeq: seq - 1,
+        withLabels: opts.withLabels === true,
+        withSenders: true,
+      },
       opts.tx ?? undefined,
     );
     return rows.map((row) => row.dto as unknown as IMessage);
