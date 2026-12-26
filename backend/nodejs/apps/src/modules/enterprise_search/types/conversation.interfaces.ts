@@ -117,7 +117,7 @@ export interface IAppliedFilterNode {
   extension?: string;
   mimeType?: string;
   mentioned?: boolean;
-  /** Named with @ and also part of the chat's own selection; absent otherwise and on older rows. */
+  /** For one named with @: whether it is also part of the chat's own selection. Older rows only say so when it is. */
   picked?: boolean;
   /** In a copy of another person's question: a source its copier could not open, with no id. */
   redacted?: boolean;
@@ -134,6 +134,8 @@ export interface IAppliedFilters {
   recordsExact?: IAppliedFilterNode[];
   /** In a project chat, whether its sources were narrowed when the question was asked; absent elsewhere and on older rows. */
   narrowed?: boolean;
+  /** The question was also limited by people or entity filters that are not stored here, so it can't be asked alike again. */
+  limitedFurther?: boolean;
   /** Author clauses as the composer showed them; `labels` are the display names the client chose, for replay chips. */
   people?: { roles: string[]; ids: string[]; labels: string[] }[];
   /** The date bounds the turn ran with ("YYYY-MM-DD" or an ISO 8601 datetime with an offset). */
