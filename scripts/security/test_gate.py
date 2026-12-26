@@ -423,10 +423,14 @@ class PartEdgeTest(unittest.TestCase):
         with mock.patch.object(gate, "ensure_pinned_binary", return_value="gitleaks"), \
                 mock.patch.object(gate, "run", side_effect=fake_run):
             self.assertEqual(gate.part_gitleaks(ctx).status, "pass")
-        # What gitleaks is given holds every line of the code-owned list (plus an optional overlay's fingerprints).
+        # What gitleaks is given is the code-owned list, plus the fingerprints of the overlay when there is one.
         shared = (HERE / "gitleaksignore").read_text(encoding="utf-8").splitlines()
         self.assertTrue(shared)
-        self.assertEqual(given[:len(shared)], shared)
+        overlay = HERE / "overlay" / "gitleaksignore"
+        extra = [] if not overlay.exists() else [
+            line.strip(" \t") for line in overlay.read_bytes().decode("utf-8").split("\n")
+            if line.strip(" \t") and not line.lstrip(" \t").startswith("#")]
+        self.assertEqual(given, [*shared, *extra])
 
     def _gitleaks_with(self, config_dir: Path, fingerprint: str) -> tuple[gate.Result, list[str]]:
         """Run the part against a fake gitleaks that reports one finding unless its ignore file lists ``fingerprint``."""
@@ -468,10 +472,37 @@ class PartEdgeTest(unittest.TestCase):
 
     def test_the_overlay_holds_only_fingerprints(self) -> None:
         # Anything else (a path, a rule, a regex) would widen what the scan skips beyond one reviewed finding.
-        for line in ("backend/config/x.json", "[allowlist]", "paths = ['.*']", "generic-api-key", "a.json:generic-api-key"):
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        refused = ("backend/config/x.json", "[allowlist]", "paths = ['.*']", "generic-api-key", "a.json:generic-api-key",
+                   # No commit: it would silence every later secret at that file, rule and line.
+                   "a.json:generic-api-key:7",
+                   f"{fp} # note", f"{fp}:9", "C" * 40 + ":a.json:generic-api-key:7", f"x{fp}")
+        for line in refused:
             with self.subTest(line), tempfile.TemporaryDirectory() as tmp, \
                     self.assertRaisesRegex(gate.GateError, "only fingerprints"):
                 self._gitleaks_with(self._config_dir(Path(tmp), line + "\n"), "c" * 40 + ":a.json:generic-api-key:7")
+
+    def test_gitleaks_is_given_the_shared_list_and_the_overlay_fingerprints_only(self) -> None:
+        fp = "c" * 40 + ":a.json:generic-api-key:7"
+        hidden = "d" * 40 + ":b.json:generic-api-key:3"
+        # Only "\n" ends a line: a form feed, CR, U+2028 or U+0085 inside a comment does not start a fingerprint.
+        overlay = "".join(f"# reviewed{sep}{hidden}\n" for sep in ("\f", "\r", "\u2028", "\u0085")) + f"  {fp}\t\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), overlay)
+            shared = (root / "gitleaksignore").read_text(encoding="utf-8").splitlines()
+            res, read = self._gitleaks_with(root, fp)
+        self.assertEqual(res.status, "pass")
+        self.assertEqual(read, [*shared, fp])
+
+    def test_an_overlay_directory_that_is_a_symlink_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._config_dir(Path(tmp), None)
+            elsewhere = root / "elsewhere"
+            elsewhere.mkdir()
+            (elsewhere / "gitleaksignore").write_text("c" * 40 + ":a.json:generic-api-key:7\n")
+            (root / "overlay").symlink_to(elsewhere)
+            with self.assertRaisesRegex(gate.GateError, "symlink"):
+                self._gitleaks_with(root, "c" * 40 + ":a.json:generic-api-key:7")
 
     def test_an_overlay_that_is_a_symlink_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

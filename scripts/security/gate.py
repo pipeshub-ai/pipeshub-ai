@@ -247,24 +247,34 @@ def run(cmd: list[str], ctx: Ctx, env: dict[str, str] | None = None, cwd: Path |
 
 # ---------------------------------------------------------------- parts
 
-# A gitleaks fingerprint: [commit:]file:rule:line. The optional ignore overlay may hold only these.
-FINGERPRINT_RE = re.compile(r"(?:[0-9a-f]{40}:)?[^:\s][^:]*:[A-Za-z0-9_.-]+:[0-9]+")
+# A gitleaks fingerprint: commit:file:rule:line. The optional ignore overlay may hold only these. The commit is required:
+# without it a line would silence every later secret at that file, rule and line.
+FINGERPRINT_RE = re.compile(r"[0-9a-f]{40}:[^:\s][^:]*:[A-Za-z0-9_.-]+:[0-9]+")
 
 
 def gitleaks_ignores(config_dir: Path, workdir: Path) -> Path:
     """The ignore list gitleaks reads: ``gitleaksignore``, plus the fingerprints in ``overlay/gitleaksignore`` when that
-    optional file is present. The overlay only adds reviewed fingerprints; any other line fails the gate."""
+    optional file is present. The overlay only adds reviewed fingerprints (and comments, which are not passed on); any
+    other line fails the gate."""
     shared = gate_file(config_dir / "gitleaksignore")
     overlay = config_dir / "overlay" / "gitleaksignore"
+    if overlay.parent.is_symlink():
+        raise GateError(f"gate input is a symlink: {overlay.parent}")
     if not overlay.exists() and not overlay.is_symlink():
         return shared
-    lines = gate_file(overlay).read_text(encoding="utf-8").splitlines()
-    bad = [line for line in lines if line.strip() and not line.lstrip().startswith("#")
-           and not FINGERPRINT_RE.fullmatch(line.strip())]
-    if bad:
-        raise GateError(f"{overlay.name} in overlay/ holds only fingerprints ([commit:]file:rule:line): {bad[0][:120]!r}")
+    fingerprints = []
+    # Only "\n" ends a line, as in gitleaks: a CR, form feed or other separator inside a comment starts nothing. Read the
+    # bytes, since text mode would turn a lone CR into a line break.
+    for line in gate_file(overlay).read_bytes().decode("utf-8").split("\n"):
+        entry = line.strip(" \t")
+        if not entry or entry.startswith("#"):
+            continue
+        if not FINGERPRINT_RE.fullmatch(entry):
+            raise GateError(f"{overlay.name} in overlay/ holds only fingerprints (commit:file:rule:line): {entry[:120]!r}")
+        fingerprints.append(entry)
     merged = workdir / "gitleaksignore"
-    merged.write_text(shared.read_text(encoding="utf-8").rstrip("\n") + "\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    merged.write_text(shared.read_text(encoding="utf-8").rstrip("\n") + "\n" + "".join(f"{f}\n" for f in fingerprints),
+                      encoding="utf-8")
     return merged
 
 
