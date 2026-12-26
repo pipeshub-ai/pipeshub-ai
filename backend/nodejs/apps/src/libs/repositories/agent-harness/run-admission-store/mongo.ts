@@ -1236,11 +1236,12 @@ export class MongoRunAdmissionStore
     })
       .sort({ createdAt: -1, _id: -1 })
       .limit(MAX_VISIBLE_RUNS)
-      .select('runId label')
+      .select('runId label createdAt')
       .lean();
     return runs.map((run) => ({
       id: run.runId,
       label: parseTurnLabel((run as { label?: unknown }).label),
+      admittedAt: run.createdAt,
     }));
   }
 

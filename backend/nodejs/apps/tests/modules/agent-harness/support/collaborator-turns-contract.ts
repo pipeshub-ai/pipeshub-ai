@@ -53,6 +53,8 @@ import {
   configureVisibility,
   resetVisibility,
 } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { countedAnswers } from '../../../../src/modules/enterprise_search/adapters/shown-answers';
+import { CLOCK_MARGIN_MS } from '../../../../src/modules/enterprise_search/services/conversation/privacy/closure';
 import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
@@ -819,8 +821,8 @@ export function describeCollaboratorTurnsContract(
         const second = await send(alice, { sessionId: first.sessionId });
         await answer(second, labelOf('r2'));
         expect(await storedLabels(first.sessionId, bob)).to.deep.equal([
-          { id: second.run.runId, label: labelOf('r1', 'r2') },
-          { id: first.run.runId, label: labelOf('r1') },
+          { id: second.run.runId, label: labelOf('r1', 'r2'), admittedAt: second.run.createdAt },
+          { id: first.run.runId, label: labelOf('r1'), admittedAt: first.run.createdAt },
         ]);
       });
 
@@ -884,22 +886,55 @@ export function describeCollaboratorTurnsContract(
         records.grant(`Bearer ${bob}`, 'r1');
         const first = await sharedSession();
         await answer(first, labelOf('r1'));
+        clock.set(clock.now() + 5);
         const second = await send(alice, { sessionId: first.sessionId });
+        clock.set(clock.now() + 5);
         await answer(second, labelOf('r1'));
         const asked: unknown[] = [];
         counted = async (scope) => {
-          asked.push({ ...scope, runIds: [...scope.runIds].sort() });
+          asked.push({ ...scope, runs: scope.runs.map(({ id, admittedAt }) => ({ id, admittedAt })) });
           return new Set([first.run.runId]);
         };
         const mine = await send(bob, { sessionId: first.sessionId });
         expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
-        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runIds: [first.run.runId, second.run.runId].sort() }]);
+        const admitted = [second, first].map(({ run }) => ({ id: run.runId, admittedAt: run.createdAt }));
+        expect(admitted[0]!.admittedAt).to.equal(admitted[1]!.admittedAt + 5);
+        expect(asked).to.deep.equal([{ orgId, sessionId: first.sessionId, runs: admitted }]);
         await answer(mine, labelOf('r1'));
         // Not read: none.
         counted = async () => {
           throw new Error('the chat cannot be read');
         };
         expect(await visibleOf(await send(bob, { sessionId: first.sessionId }))).to.equal(undefined);
+      });
+
+      it("S2-1d: a turn admitted before an earlier answer was removed never reaches another person's model, though it ended later", async function () {
+        if (backend.messages === undefined) this.skip();
+        records.grant(`Bearer ${bob}`, 'r1');
+        const repo = getConversationRepository();
+        const as = <T>(work: () => Promise<T>): Promise<T> => asRequestUser({ orgId, userId: alice }, work);
+        counted = (scope) => as(() => countedAnswers(scope));
+        // A removal is stamped with the server's own time.
+        clock.set(Date.now() - 1_000);
+        /** Her second turn, admitted `after` her first answer was removed (null: before that), as Bob's run is given it. */
+        const given = async (after: number | null): Promise<{ second: string; visible: unknown }> => {
+          const first = await sharedSession();
+          await answer(first, labelOf('r1'));
+          const ask = () => send(alice, { sessionId: first.sessionId });
+          const early = after === null ? await ask() : undefined;
+          const row = (await as(() => repo.listMessages(first.sessionId, { orgId }))).find(
+            ({ dto }) => dto.messageType === 'bot_response',
+          );
+          expect(await as(() => repo.retireMessages(first.sessionId, orgId, [String(row?.dto._id)], alice))).to.equal(1);
+          clock.set(Date.now() + (after ?? 1_000));
+          const second = early ?? (await ask());
+          await answer(second, labelOf('r1'));
+          return { second: second.run.runId, visible: await visibleOf(await send(bob, { sessionId: first.sessionId })) };
+        };
+        expect((await given(null)).visible, 'admitted before').to.equal(undefined);
+        expect((await given(1_000)).visible, 'the clocks may differ').to.equal(undefined);
+        const later = await given(CLOCK_MARGIN_MS + 60_000);
+        expect(later.visible, 'admitted after').to.deep.equal([later.second]);
       });
 
       it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {

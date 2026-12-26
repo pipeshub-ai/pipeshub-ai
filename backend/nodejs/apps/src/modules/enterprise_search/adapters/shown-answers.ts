@@ -2,6 +2,7 @@ import { getConversationRepository } from '../../../libs/repositories/conversati
 import type { CountedAnswers } from '../../agent-harness/ports/collaborator-turns';
 import type { ShownAnswers } from '../../agent-harness/ports/session-forks';
 import type { AppConfig } from '../../tokens_manager/config/config';
+import { CLOCK_MARGIN_MS } from '../services/conversation/privacy/closure';
 import {
   ANSWER_UNCONFIRMED,
   labelMayLack,
@@ -54,35 +55,34 @@ export const answersShownTo =
 /**
  * The runs whose answer's steps and list allow it to a reader who did not ask (`labelMayLack`). Every asked answer after
  * one that is left out is left out too: it was made with that one. A removed answer says nothing of itself any more, so
- * it is left out, with every one whose run began before its removal.
+ * it is left out, with every one whose run was not admitted clearly after its removal (`CLOCK_MARGIN_MS`: the two times
+ * are of two clocks, and a removal counts once it is committed): that run may have been given it.
  */
 export const countedAnswers: CountedAnswers = async ({
   orgId,
   sessionId,
-  runIds,
+  runs,
 }) => {
-  const asked = new Set(runIds);
+  const asked = new Map(runs.map((run) => [run.id, run.admittedAt]));
   const rows = await getConversationRepository().listMessagesOfRuns(
     orgId,
     [sessionId],
-    [...asked],
+    [...asked.keys()],
   );
   const out = new Set<string>();
   const inOrder = [...rows].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-  const timeOf = (at: unknown): number => new Date(at as string).getTime();
-  /** When a run's first row was written. */
-  const begun = new Map<string, number>();
-  for (const { runId, createdAt } of inOrder)
-    if (runId !== undefined && !begun.has(runId))
-      begun.set(runId, timeOf(createdAt));
   let removed: number | undefined;
   for (const row of inOrder) {
     if (row.runId === undefined || !asked.has(row.runId)) continue;
     if (row.removedAt != null) {
-      removed = Math.max(removed ?? 0, timeOf(row.removedAt));
+      removed = Math.max(removed ?? 0, new Date(row.removedAt).getTime());
       continue;
     }
-    if (removed !== undefined && !((begun.get(row.runId) ?? 0) > removed))
+    // Not by the answer's own time: it is written when its run ends.
+    if (
+      removed !== undefined &&
+      !((asked.get(row.runId) ?? 0) > removed + CLOCK_MARGIN_MS)
+    )
       break;
     // A harness run's label says nothing of an agent's own sign-in.
     if (labelMayLack(row, { tagset: 0, direct: { agents: [] } })) break;

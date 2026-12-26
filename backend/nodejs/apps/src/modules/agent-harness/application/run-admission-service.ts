@@ -1140,7 +1140,7 @@ export class RunAdmissionService {
         const counted = await this.countedAnswers({
           orgId: request.orgId,
           sessionId: request.sessionId,
-          runIds: candidates.map((turn) => turn.id),
+          runs: candidates,
         });
         candidates = candidates.filter((turn) => counted.has(turn.id));
       }

@@ -1229,6 +1229,7 @@ export class PgRunAdmissionStore
       return runs.map((run) => ({
         id: run['runId'] as string,
         label: parseTurnLabel(run['label']),
+        admittedAt: run['createdAt'] as number,
       }));
     });
   }
