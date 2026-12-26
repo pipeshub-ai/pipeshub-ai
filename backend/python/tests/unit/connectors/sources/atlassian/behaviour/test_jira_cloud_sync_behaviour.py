@@ -4366,3 +4366,29 @@ class TestTheConnectorsAccountLosesProductAccess:
 
         assert mass_drop_notices(connector) == []
         assert event_records(caplog, "jira.product_access.mass_withdrawal") == []
+
+    async def test_the_mass_withdrawal_warning_counts_only_product_access_losses(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        listed = [{"accountId": a, "accountType": "atlassian", "active": True, "emailAddress": f"u{i}@acme.com",
+                   "displayName": f"U{i}"} for i, a in enumerate(users) if i]
+        # u0 keeps product access but the user list no longer shows it; the other eleven lose product access.
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response(listed if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        product_group_answers(api, [users[0]])
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users)
+        (notice,) = mass_drop_notices(connector)
+        assert "11 of 12 linked Jira users no longer have Jira product access" in notice["message"]
+        (line,) = event_records(caplog, "jira.product_access.mass_withdrawal")
+        assert (line.withdrawn_count, line.directory_withdrawn_count) == (11, 1)

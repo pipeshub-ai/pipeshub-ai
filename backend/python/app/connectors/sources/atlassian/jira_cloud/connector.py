@@ -1267,7 +1267,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     self._deactivated_account_ids if self._directory_read_complete() else self._shown_inactive_ids)
             )
             await self._link_authenticated_account()
-            await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
+            await self._stop_if_account_unlicensed(withdrawn=len(withdrawn), linked=linked_before)
             await self._tell_mass_withdrawal(withdrawn=withdrawn, linked=linked_before)
             # After the licence check: it may read the roles again, and a sync that stops there saves no role list.
             await self._read_level_roles()
@@ -2558,7 +2558,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             if self._own_account_unlicensed():
                 await self._link_authenticated_account()
                 try:
-                    await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
+                    await self._stop_if_account_unlicensed(withdrawn=len(withdrawn), linked=linked_before)
                 except ProductAccessLostError as e:
                     # No run_sync handler tells the owner here: the pass's caller only logs.
                     await self._notify_if_signed_out(e)
@@ -3202,21 +3202,24 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             "or reconnect the connector with an account that has it."
         )
 
-    async def _tell_mass_withdrawal(self, *, withdrawn: int, linked: int) -> None:
-        """One warning when a confirmed product access read took many linked accounts out at once."""
-        if not self._product_access_mass_drop or not withdrawn:
+    async def _tell_mass_withdrawal(self, *, withdrawn: list[AppUser], linked: int) -> None:
+        """One warning when a confirmed product access read took many linked accounts out at once. It counts only those
+        that read left out: one withdrawn because the user list no longer shows it points to another cause."""
+        licensed = self._licensed_account_ids or set()
+        lost = sum(1 for u in withdrawn if u.source_user_id not in licensed)
+        if not self._product_access_mass_drop or not lost:
             return
         log_event(
             self.logger, "jira.product_access.mass_withdrawal", level=logging.WARNING,
-            connector_id=self.connector_id, linked_count=linked, withdrawn_count=withdrawn,
-            licensed_count=len(self._licensed_account_ids or ()),
+            connector_id=self.connector_id, linked_count=linked, withdrawn_count=lost,
+            directory_withdrawn_count=len(withdrawn) - lost, licensed_count=len(licensed),
         )
         await self.notify(
             type=NotificationType.CONNECTOR_WARNING,
             severity=NotificationSeverity.WARNING,
             title=self._notification_title("removed users without Jira access"),
             message=(
-                f"{withdrawn} of {linked} linked Jira users no longer have Jira product access, so they lost access to "
+                f"{lost} of {linked} linked Jira users no longer have Jira product access, so they lost access to "
                 "Jira in PipesHub. Jira was read twice and agreed. If this is not expected, check the site's product "
                 "access in Atlassian Administration."
             ),
@@ -3307,10 +3310,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     async def _withdraw_ineligible_app_users(
         self, jira_users: list[AppUser], ineligible_ids: set[str], *, full_sync: bool = True,
-    ) -> int:
+    ) -> list[AppUser]:
         """Take the connector away from stored users whose account Jira reports deactivated or
         without product access, unless another account with their email was kept this run (``_link_app_users``
-        took the old account's grants when it linked that one). Returns how many lost it. Outside a full sync
+        took the old account's grants when it linked that one). Returns those it took it from, as written. Outside a full sync
         (``full_sync`` False) the hold of missing accounts is neither read nor moved: it counts full syncs only."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
         gone = [
@@ -3353,10 +3356,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Counted only when written: a skipped write (the permission write gate) withdrew nobody.
             if not await self.data_entities_processor.withdraw_app_user_access(
                     self.connector_id, gone, drop_grants=True):
-                return 0
+                return []
             # No longer linked: the rest of this sync must not count them as linked accounts.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
-        return len(gone)
+        return gone
 
     async def _link_authenticated_account(self) -> None:
         """The user who configured the connector reads what its Jira account reads (``authenticatedAs``), and that link
