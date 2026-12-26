@@ -12,7 +12,10 @@ import {
   MemoryViewer,
 } from '../../../src/modules/agent-harness/application/memory-service';
 import { RunAdmissionService } from '../../../src/modules/agent-harness/application/run-admission-service';
-import { SharedCitationService } from '../../../src/modules/agent-harness/application/shared-citations';
+import {
+  type CitationViewer,
+  SharedCitationService,
+} from '../../../src/modules/agent-harness/application/shared-citations';
 import {
   HarnessMemoryRefusedError,
   HarnessNotFoundError,
@@ -125,10 +128,13 @@ describe('P7.3 memory service (SV)', () => {
     logged = [];
     subject = null;
     service = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: settings,
       access: new SharedCitationService(records, logger),
       runs: { readClaimSubject: async () => subject },
+      // Nothing these runs were told leaves a read out.
+      journal: { runEvents: async () => [], unnamedReads: async () => false },
       logger,
       now: () => 5_000,
     });
@@ -360,6 +366,7 @@ describe('P7.3 memory service (SV)', () => {
       label: null,
     });
     const failing = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: {
         read: async () => {
@@ -413,6 +420,7 @@ describe('P7.3 memory service (SV)', () => {
 
   it("SV-8b: a settlement failure is logged once and never reaches the run's ending", async () => {
     const broken = new MemoryService({
+      chats: { readByOthers: async () => false },
       store: Object.assign(Object.create(store) as InMemoryMemoryStore, {
         list: async () => {
           throw new Error('mongo down');
@@ -506,7 +514,7 @@ describe('P7.3 memory service (SV)', () => {
       orgId: ORG,
       ownerId: 'alice',
       status: 'accepted',
-      label: labelOf('r1'),
+      label: labelOf(),
     });
     const shared = memoryFixture({
       orgId: ORG,
@@ -514,7 +522,7 @@ describe('P7.3 memory service (SV)', () => {
       scope: 'agent',
       agentKey: 'agent-1',
       status: 'accepted',
-      label: labelOf('r1'),
+      label: labelOf(),
     });
     expect(
       recallCandidates([own, shared], subject, PERSONAL_MEMORY).map(
@@ -522,6 +530,7 @@ describe('P7.3 memory service (SV)', () => {
       ),
     ).to.deep.equal([own.memoryId]);
     const personal = new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: { read: async () => PERSONAL_MEMORY },
       access: new SharedCitationService(records, logger),
@@ -800,6 +809,7 @@ describe('P7.3 memory service (SV)', () => {
     let refuse: boolean;
     const searching = (): MemoryService =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings,
         access: new SharedCitationService(records, logger),
@@ -885,9 +895,25 @@ describe('P7.3 memory service (SV)', () => {
           (m) => m.memoryId,
         ),
       ).to.deep.equal([both.memoryId]);
-      expect(logged.some((l) => l.event === 'memory.search_served')).to.equal(
-        true,
-      );
+      const served = logged.filter(
+        (l) => l.event === 'memory.search_served',
+      ).length;
+      expect(served).to.equal(2);
+      // A check that cannot be made is not "no such memory": the model would say so.
+      records.failWith = 'unavailable';
+      expect(
+        await searching()
+          .searchForRun(ORG, RUN.runId, 'CTO')
+          .catch((e: unknown) => e),
+      ).to.be.instanceOf(HarnessUnavailableError);
+      expect(
+        logged
+          .filter((l) => l.event === 'turn_labels.access_check_failed')
+          .map((l) => l.meta['choice']),
+      ).to.deep.equal(['recall_unavailable']);
+      expect(
+        logged.filter((l) => l.event === 'memory.search_served'),
+      ).to.have.length(served);
       expect(JSON.stringify(logged)).to.not.include('co-founder');
     });
 
@@ -969,11 +995,17 @@ describe('P7.3 memory service (SV)', () => {
       orgId: string,
       actorId: string,
     ) => Promise<{ authorization: string } | { refused: ActorRefusal }>;
-    const fetching = (withActors = true): MemoryService =>
+    const fetching = (
+      withActors = true,
+      access: ConstructorParameters<
+        typeof MemoryService
+      >[0]['access'] = new SharedCitationService(records, logger),
+    ): MemoryService =>
       new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings,
-        access: new SharedCitationService(records, logger),
+        access,
         runs: {
           readClaimSubject: async () => subject,
           readEnding: async () => null,
@@ -1030,30 +1062,52 @@ describe('P7.3 memory service (SV)', () => {
         .filter((l) => l.event === 'memory.recall_served')
         .map((l) => l.meta);
 
-    it('a source revoked after admission is not served; one the person still reads is', async () => {
-      expect(await fetched()).to.deep.equal(
-        [fromRecord.memoryId, fromNoRecord.memoryId].sort(),
-      );
-      expect(records.queries.at(-1)?.authorization).to.equal('Bearer alice');
+    it('a memory from a record is not served, whether the person reads it now or not', async () => {
+      expect(await fetched()).to.deep.equal([fromNoRecord.memoryId]);
       records.revoke('Bearer alice', 'r1');
       expect(await fetched()).to.deep.equal([fromNoRecord.memoryId]);
       expect(served().at(-1)).to.include({
         served: 1,
-        withheld: 1,
+        withheld: 0,
         check: 'checked',
       });
     });
 
-    it('a check that cannot run is an error, never "no memories", and says so once', async () => {
-      records.failWith = 'unavailable';
-      const error = await fetched().catch((e: unknown) => e);
-      expect(error).to.be.instanceOf(HarnessUnavailableError);
+    it('a memory the check does not pass is withheld; a check that cannot run is an error, never "no memories"', async () => {
+      const asked: Array<[CitationViewer, string]> = [];
+      let answer: Set<string> | { unavailable: string } = new Set<string>();
+      const access = {
+        passingTurns: async () => new Set<string>(),
+        checkTurns: async (
+          viewer: CitationViewer,
+          _turns: unknown,
+          choice: string,
+        ) => {
+          asked.push([viewer, choice]);
+          return answer;
+        },
+      };
+      expect(await fetched(fetching(true, access))).to.deep.equal([]);
+      expect(served().at(-1)).to.include({
+        served: 0,
+        withheld: 1,
+        check: 'checked',
+      });
+      const said = served().length;
+      answer = { unavailable: 'unreachable' };
       expect(
-        logged
-          .filter((l) => l.event === 'turn_labels.access_check_failed')
-          .map((l) => l.meta['choice']),
-      ).to.deep.equal(['recall_unavailable']);
-      expect(served()).to.deep.equal([]);
+        await fetched(fetching(true, access)).catch((e: unknown) => e),
+      ).to.be.instanceOf(HarnessUnavailableError);
+      expect(served()).to.have.length(said);
+      expect(asked).to.have.length(2);
+      for (const [viewer, choice] of asked) {
+        expect(viewer).to.include({
+          orgId: ORG,
+          authorization: 'Bearer alice',
+          sessionId: RUN.sessionId,
+        });
+        expect(choice).to.equal('recall_unavailable');
+      }
     });
 
     it('a credential service that cannot answer is an error, never the source-free set', async () => {
@@ -1078,7 +1132,7 @@ describe('P7.3 memory service (SV)', () => {
         expect(records.queries).to.deep.equal([]);
         expect(served().at(-1)).to.include({
           served: 0,
-          withheld: 2,
+          withheld: 1,
           check: 'refused',
         });
       });
@@ -1090,23 +1144,44 @@ describe('P7.3 memory service (SV)', () => {
       ]);
       expect(served().at(-1)).to.include({
         served: 1,
-        withheld: 1,
+        withheld: 0,
         check: 'no_authority',
       });
     });
 
-    for (const withActors of [true, false]) {
-      it(`a memory that may rest on reads its label does not name is served to its owner's runs only${withActors ? '' : ', also without a credential'}`, async () => {
-        const label = { complete: true, sources: [] };
-        const agent = { scope: 'agent' as const, agentKey: 'agent-1', label, unnamedReads: true };
-        const own = await seed({ ...agent, ownerId: 'alice' });
-        const others = await seed({ ...agent, ownerId: 'bob' });
+    for (const [withActors, unnamedReads] of [
+      [true, true],
+      [true, undefined],
+      [false, true],
+      [false, undefined],
+    ] as const) {
+      it(`a memory that ${unnamedReads ? 'may rest on' : 'does not say whether it rests on'} reads its label does not name is served to nobody${withActors ? '' : ', also without a credential'}`, async () => {
+        const agent = {
+          scope: 'agent' as const,
+          agentKey: 'agent-1',
+          label: labelOf(),
+        };
+        const [own, others] = [
+          await seed({ ...agent, ownerId: 'alice', unnamedReads }),
+          await seed({ ...agent, ownerId: 'bob', unnamedReads }),
+        ];
+        const known = await seed({ ...agent, ownerId: 'bob' });
         policy = { mode: 'agent', review: 'auto' };
         subject = pinnedTo({ ...RUN, agentKey: 'agent-1' } as HarnessRun, {
-          spec: { extensions: { 'x.pipeshub': { memory: { recalled: [own.memoryId, others.memoryId], writeScopes: [] } } } },
+          spec: {
+            extensions: {
+              'x.pipeshub': {
+                memory: {
+                  recalled: [own.memoryId, others.memoryId, known.memoryId],
+                  writeScopes: [],
+                },
+              },
+            },
+          },
         });
-        expect(await fetched(fetching(withActors))).to.deep.equal([own.memoryId]);
-        expect(served().at(-1)).to.include({ served: 1, withheld: 1 });
+        expect(await fetched(fetching(withActors))).to.deep.equal([
+          known.memoryId,
+        ]);
       });
     }
 
@@ -1136,13 +1211,11 @@ describe('P7.3 memory service (SV)', () => {
       );
       const CHILD = { ...RUN, runId: 'run-j-child' } as HarnessRun;
       subject = pinnedTo(CHILD, child);
-      expect(await fetched(fetching(), CHILD.runId)).to.deep.equal(
-        [fromRecord.memoryId, fromNoRecord.memoryId].sort(),
-      );
-      records.revoke('Bearer alice', 'r1');
       expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([
         fromNoRecord.memoryId,
       ]);
+      authorize = async () => ({ refused: 'actor_disabled' });
+      expect(await fetched(fetching(), CHILD.runId)).to.deep.equal([]);
     });
   });
 
@@ -1189,6 +1262,7 @@ describe('P7.3 memory service (SV)', () => {
         store,
         settings,
         access: new SharedCitationService(records, logger),
+        chats: { readByOthers: async () => false },
         runs: {
           readClaimSubject: async () => subject,
           readEnding: async () => null,
@@ -1221,6 +1295,21 @@ describe('P7.3 memory service (SV)', () => {
       expect(
         (await service.listOwn(viewerOf('alice'))).map((m) => m.memoryId),
       ).to.deep.equal([kept.memoryId]);
+    });
+
+    it('a memory learned from no source, older than 200 learned from one, is still given to a run', async () => {
+      const kept = await seed({
+        ownerId: 'alice',
+        createdAt: 1_000,
+        content: 'Prefers short answers.',
+      });
+      await crowd((i) => ({
+        label: {
+          complete: true,
+          sources: [{ kind: 'indexed', recordId: `rec-${String(i)}` }],
+        },
+      }));
+      expect(await recalled('ses-here')).to.deep.equal([kept.memoryId]);
     });
 
     it("a memory older than 200 of another conversation's own memories is still recalled and searched here", async () => {
@@ -1272,6 +1361,184 @@ describe('P7.3 memory service (SV)', () => {
       expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([
         kept.memoryId,
       ]);
+    });
+  });
+
+  describe("a conversation others read: a run is served and forgets none of its person's own memories", () => {
+    const RUN = {
+      orgId: ORG,
+      runId: 'run-open',
+      actorId: 'alice',
+      sessionId: 'ses-open',
+    } as HarnessRun;
+    /** Who reads the conversation now, as its row says it. */
+    let now: () => Promise<boolean | null>;
+    let subjects: Map<string, HarnessRun>;
+    let mine: MemoryEntry;
+    let here: MemoryEntry;
+    const reading = (chats = true): MemoryService =>
+      new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        runs: {
+          readClaimSubject: async (_org: string, runId: string) =>
+            (subjects.has(runId)
+              ? {
+                  run: subjects.get(runId),
+                  agentDefinition: null,
+                  via: 'session',
+                  pinned: {
+                    spec: {
+                      extensions: {
+                        'x.pipeshub': {
+                          memory: {
+                            recalled: [mine.memoryId, here.memoryId],
+                            writeScopes: ['user', 'session'],
+                          },
+                        },
+                      },
+                    },
+                  },
+                }
+              : null) as unknown as typeof subject,
+          readEnding: async () => null,
+        },
+        ...(chats ? { chats: { readByOthers: () => now() } } : {}),
+        actors: {
+          authorize: async (_org, actorId) => ({
+            authorization: `Bearer ${actorId}`,
+          }),
+        },
+        journal: { runEvents: async () => [] },
+        logger,
+        now: () => 5_000,
+      });
+    /** What `run` finds, is served and may forget, by whose it is. */
+    const reached = async (run: HarnessRun = RUN): Promise<string[][]> => {
+      subjects.set(run.runId, run);
+      const named = (ids: string[]) =>
+        ids.map((id) => (id === mine.memoryId ? 'mine' : 'here')).sort();
+      const forgets: string[] = [];
+      for (const { memoryId } of [mine, here])
+        await reading()
+          .forgettableForRun(ORG, run.runId, memoryId)
+          .then(
+            ({ memoryId: id }) => forgets.push(id),
+            () => undefined,
+          );
+      return [
+        named(
+          (await reading().searchForRun(ORG, run.runId, 'answers')).map(
+            (m) => m.memoryId,
+          ),
+        ),
+        named(
+          (await reading().recallForRun(ORG, run.runId)).map((m) => m.memoryId),
+        ),
+        named(forgets),
+      ];
+    };
+    const ALL = [
+      ['here', 'mine'],
+      ['here', 'mine'],
+      ['here', 'mine'],
+    ];
+    const HERE_ONLY = [['here'], ['here'], ['here']];
+
+    beforeEach(async () => {
+      policy = { mode: 'user', review: 'auto' };
+      now = async () => false;
+      subjects = new Map();
+      mine = await seed({
+        ownerId: 'alice',
+        content: 'Prefers short answers.',
+      });
+      here = await seed({
+        ownerId: 'alice',
+        scope: 'session',
+        sessionId: RUN.sessionId,
+        content: 'Wants answers in French here.',
+      });
+    });
+
+    it('as it is now: private reaches both, opened since the run was admitted only its own', async () => {
+      expect(await reached()).to.deep.equal(ALL);
+      now = async () => true;
+      expect(await reached()).to.deep.equal(HERE_ONLY);
+    });
+
+    it('and as the run was admitted, though nobody else reads it any more; a sub-agent as its turn', async () => {
+      const requires = (feature: string) =>
+        ({
+          requires: { journalSchema: 1, features: [feature] },
+        }) as unknown as Partial<HarnessRun>;
+      for (const decided of [
+        requires('pinned_history'),
+        requires('answers_only_history'),
+        { sessionRole: 'owner' as const },
+      ]) {
+        const root = { ...RUN, ...decided } as HarnessRun;
+        expect(await reached(root), JSON.stringify(decided)).to.deep.equal(
+          HERE_ONLY,
+        );
+        const child = {
+          ...RUN,
+          runId: 'run-open-child',
+          parent: { runId: root.runId, invocationId: 'i', depth: 1 },
+        } as HarnessRun;
+        expect(
+          await reached(child),
+          `its sub-agent: ${JSON.stringify(decided)}`,
+        ).to.deep.equal(HERE_ONLY);
+      }
+    });
+
+    it('a state that cannot be read is an error, never "nobody else reads it"', async () => {
+      const failed = async (
+        service: MemoryService,
+        runId = RUN.runId,
+      ): Promise<void> => {
+        for (const work of [
+          service.searchForRun(ORG, runId, 'answers'),
+          service.recallForRun(ORG, runId),
+          service.forgettableForRun(ORG, runId, mine.memoryId),
+        ])
+          expect(await work.catch((e: unknown) => e)).to.be.instanceOf(
+            HarnessUnavailableError,
+          );
+      };
+      subjects.set(RUN.runId, RUN);
+      now = async () => null;
+      await failed(reading());
+      now = async () => {
+        throw new Error('store down');
+      };
+      await failed(reading());
+      now = async () => false;
+      await failed(reading(false));
+      subjects = new Map([
+        [
+          'run-orphan',
+          {
+            ...RUN,
+            runId: 'run-orphan',
+            parent: { runId: 'run-gone', invocationId: 'i', depth: 1 },
+          } as HarnessRun,
+        ],
+      ]);
+      await failed(reading(), 'run-orphan');
+    });
+
+    it("is not asked about where none of the person's own was found", async () => {
+      await store.delete(ORG, mine.memoryId);
+      now = async () => null;
+      subjects.set(RUN.runId, RUN);
+      expect(
+        (await reading().searchForRun(ORG, RUN.runId, 'answers')).map(
+          (m) => m.memoryId,
+        ),
+      ).to.deep.equal([here.memoryId]);
     });
   });
 
@@ -1349,6 +1616,355 @@ describe('P7.3 memory service (SV)', () => {
       // Its own proposal never became a memory: the correction withdraws it, nothing is kept.
       expect(await store.get(ORG, own.memoryId)).to.equal(null);
       expect((await store.get(ORG, ownFix.memoryId))?.replaces).to.equal(null);
+    });
+
+    /** As a deployment whose runs can look a memory up. */
+    const looking = (): void => {
+      service = new MemoryService({
+        store,
+        settings,
+        access: new SharedCitationService(records, logger),
+        chats: { readByOthers: async () => false },
+        runs: {
+          readClaimSubject: async () => subject,
+          readEnding: async () => null,
+        },
+        journal: { runEvents: async () => [], unnamedReads: async () => false },
+        actors: {
+          authorize: async (_org, actorId) => ({
+            authorization: `Bearer ${actorId}`,
+          }),
+        },
+        logger,
+        now: () => 5_000,
+      });
+    };
+
+    it('a memory with sources is corrected from a look-up: it is in no pin', async () => {
+      looking();
+      records.grant('Bearer alice', 'r1');
+      const learned = await seed({
+        ownerId: 'alice',
+        content: 'Our fiscal year starts in April.',
+        label: labelOf('r1'),
+      });
+      const others = await seed({ ownerId: 'bob', label: labelOf('r1') });
+      const waiting = await seed({
+        ownerId: 'alice',
+        status: 'proposed',
+        label: labelOf('r1'),
+      });
+      pinning([]);
+      const july = await correct(learned.memoryId);
+      expect(await refusal(correct(others.memoryId))).to.equal(
+        'MEMORY_REPLACE_UNKNOWN',
+      );
+      expect(await refusal(correct(waiting.memoryId))).to.equal(
+        'MEMORY_REPLACE_UNKNOWN',
+      );
+      await service.settleRun(RUN, cleanOf('r1'));
+      expect((await store.get(ORG, learned.memoryId))?.supersededBy).to.equal(
+        july.memoryId,
+      );
+      // Retired: nothing corrects it again.
+      expect(
+        await refusal(
+          service.propose(ORG, RUN.runId, {
+            content: 'It starts in May.',
+            kind: 'fact',
+            scope: 'user',
+            replaces: learned.memoryId,
+          }),
+        ),
+      ).to.equal('MEMORY_REPLACE_UNKNOWN');
+    });
+
+    describe('names only a memory the run can look up', () => {
+      const FACT = 'Our fiscal year starts in April.';
+      const agent = {
+        scope: 'agent' as const,
+        agentKey: 'agent-1',
+        content: FACT,
+      };
+      const running = (over: Partial<HarnessRun> = {}): void => {
+        pinning([], ['user', 'session', 'agent']);
+        subject = {
+          ...subject!,
+          run: { ...RUN, agentKey: 'agent-1', ...over } as HarnessRun,
+        };
+      };
+      const answer = async (
+        replaces: string,
+        scope: string,
+      ): Promise<string> => {
+        try {
+          const made = await correct(replaces, scope);
+          const kept = (await store.get(ORG, made.memoryId))?.replaces;
+          await store.delete(ORG, made.memoryId);
+          return kept === replaces ? 'replaced' : 'kept beside it';
+        } catch (error) {
+          if (error instanceof HarnessMemoryRefusedError) return error.code;
+          return error instanceof HarnessUnavailableError
+            ? 'unavailable'
+            : String(error);
+        }
+      };
+      const found = async (): Promise<string[]> =>
+        (await service.searchForRun(ORG, RUN.runId, 'fiscal year')).map(
+          (m) => m.memoryId,
+        );
+
+      beforeEach(() => {
+        looking();
+        records.grant('Bearer alice', 'r1');
+        running();
+      });
+
+      const refused: Array<[string, Partial<MemoryEntry>, (() => void)?]> = [
+        [
+          "another person's for the agent, from a record this person can't open",
+          { ...agent, ownerId: 'bob', label: labelOf('r2') },
+        ],
+        [
+          "another person's for the agent, that may rest on a read it doesn't name",
+          {
+            ...agent,
+            ownerId: 'bob',
+            label: labelOf('r1'),
+            unnamedReads: true,
+          },
+        ],
+        [
+          "another person's for the agent, that doesn't say whether it does",
+          {
+            ...agent,
+            ownerId: 'bob',
+            label: labelOf('r1'),
+            unnamedReads: undefined,
+          },
+        ],
+        [
+          "their own, from a record they can't open any more",
+          { ownerId: 'alice', content: FACT, label: labelOf('r2') },
+        ],
+        [
+          'their own, from a shared conversation',
+          { ownerId: 'alice', content: FACT, label: labelOf('r1') },
+          () => running({ sessionRole: 'owner' }),
+        ],
+        [
+          "the agent's, where the policy keeps none for agents now",
+          { ...agent, ownerId: 'bob', label: labelOf('r1') },
+          () => void (policy = { mode: 'user', review: 'auto' }),
+        ],
+      ];
+      for (const [what, entry, given] of refused) {
+        it(`refused as one that isn't there: ${what}`, async () => {
+          const old = await seed(entry);
+          given?.();
+          expect(await found()).to.deep.equal([]);
+          expect(await answer(old.memoryId, old.scope)).to.equal(
+            'MEMORY_REPLACE_UNKNOWN',
+          );
+          expect(await answer('mem_missing', old.scope)).to.equal(
+            'MEMORY_REPLACE_UNKNOWN',
+          );
+          expect(await store.get(ORG, old.memoryId)).to.deep.equal(old);
+        });
+      }
+
+      it('replaced: every one the search does find', async () => {
+        const known = [
+          await seed({ ...agent, ownerId: 'bob', label: labelOf('r1') }),
+          await seed({
+            ...agent,
+            ownerId: 'alice',
+            label: labelOf('r1'),
+            unnamedReads: undefined,
+          }),
+          await seed({ ownerId: 'alice', content: FACT, label: labelOf('r1') }),
+          await seed({
+            ownerId: 'alice',
+            scope: 'session',
+            sessionId: RUN.sessionId,
+            content: FACT,
+            label: labelOf('r1'),
+          }),
+        ];
+        expect((await found()).sort()).to.deep.equal(
+          known.map((m) => m.memoryId).sort(),
+        );
+        for (const old of known)
+          expect(await answer(old.memoryId, old.scope)).to.equal('replaced');
+      });
+
+      it("while access can't be checked: one answer, whatever the id", async () => {
+        const open = await seed({
+          ...agent,
+          ownerId: 'bob',
+          label: labelOf('r1'),
+        });
+        const closed = await seed({
+          ...agent,
+          ownerId: 'bob',
+          label: labelOf('r2'),
+        });
+        const doubtful = await seed({
+          ...agent,
+          ownerId: 'bob',
+          label: labelOf('r1'),
+          unnamedReads: true,
+        });
+        records.failWith = 'unavailable';
+        for (const id of [
+          open.memoryId,
+          closed.memoryId,
+          doubtful.memoryId,
+          'mem_missing',
+        ])
+          expect(await answer(id, 'agent'), id).to.equal('unavailable');
+      });
+    });
+
+    it("a fact kept with sources and said again takes the older one's place, and is given once it has none", async () => {
+      const learned = await seed({
+        ownerId: 'alice',
+        content: 'Prefers short answers.',
+        label: labelOf('r1'),
+      });
+      const elsewhere = await seed({
+        ownerId: 'bob',
+        content: 'Prefers short answers.',
+        label: labelOf('r1'),
+      });
+      pinning([]);
+      const again = await service.propose(ORG, RUN.runId, {
+        content: 'prefers  short answers',
+        kind: 'preference',
+        scope: 'user',
+      });
+      await service.settleRun(RUN, cleanOf());
+      expect(await store.get(ORG, again.memoryId)).to.deep.include({
+        status: 'accepted',
+        replaces: learned.memoryId,
+      });
+      expect((await store.get(ORG, learned.memoryId))?.supersededBy).to.equal(
+        again.memoryId,
+      );
+      expect(
+        (await store.get(ORG, elsewhere.memoryId))?.supersededBy ?? null,
+      ).to.equal(null);
+      const admitted = await service.admission({
+        orgId: ORG,
+        actorId: 'alice',
+        authorization: 'Bearer alice',
+      });
+      expect(admitted?.recalled.map((m) => m.memoryId)).to.deep.equal([
+        again.memoryId,
+      ]);
+    });
+
+    describe('a fact kept with sources and said again, when the older one changed before the turn ended', () => {
+      const SAID = 'Prefers short answers.';
+      const lookedUpFirst = async (
+        after: (old: MemoryEntry) => Promise<unknown>,
+      ) => {
+        const old = await seed({
+          ownerId: 'alice',
+          content: SAID,
+          label: labelOf('r1'),
+        });
+        const again = await service.propose(ORG, RUN.runId, {
+          content: 'prefers  short answers',
+          kind: 'preference',
+          scope: 'user',
+        });
+        const { list } = store;
+        store.list = async (orgId, filter) => {
+          const found = await list.call(store, orgId, filter);
+          if (filter.ownerId !== undefined) await after(old);
+          return found;
+        };
+        await service.settleRun(RUN, cleanOf());
+        store.list = list;
+        return { old, again };
+      };
+      beforeEach(() => {
+        looking();
+        pinning([]);
+      });
+
+      it('corrected: it waits for its owner, naming the version current now, and replaces that one when accepted', async () => {
+        const newer = await seed({
+          ownerId: 'alice',
+          content: 'Prefers long answers.',
+          label: labelOf('r1'),
+        });
+        const { old, again } = await lookedUpFirst((was) =>
+          store.update(ORG, was.memoryId, {
+            supersededBy: newer.memoryId,
+            updatedAt: 4_000,
+          }),
+        );
+        expect(await store.get(ORG, again.memoryId)).to.deep.include({
+          status: 'proposed',
+          settleReason: 'target_changed',
+          currentHead: newer.memoryId,
+          replaces: old.memoryId,
+          unnamedReads: false,
+        });
+        expect((await store.get(ORG, old.memoryId))?.supersededBy).to.equal(
+          newer.memoryId,
+        );
+        await service.reviewOwn(
+          viewerOf('alice'),
+          again.memoryId,
+          'accepted',
+          newer.memoryId,
+        );
+        expect((await store.get(ORG, newer.memoryId))?.supersededBy).to.equal(
+          again.memoryId,
+        );
+      });
+
+      it('deleted: it waits for its owner, naming none', async () => {
+        const { again } = await lookedUpFirst((was) =>
+          store.delete(ORG, was.memoryId),
+        );
+        expect(await store.get(ORG, again.memoryId)).to.deep.include({
+          status: 'proposed',
+          settleReason: 'target_changed',
+          currentHead: null,
+        });
+      });
+
+      it('said twice in one turn: the first takes its place and neither waits', async () => {
+        const old = await seed({
+          ownerId: 'alice',
+          content: SAID,
+          label: labelOf('r1'),
+        });
+        const made = [];
+        for (const kind of ['preference', 'fact'])
+          made.push(
+            await service.propose(ORG, RUN.runId, {
+              content: SAID,
+              kind,
+              scope: 'user',
+            }),
+          );
+        await service.settleRun(RUN, cleanOf());
+        const kept = await Promise.all(
+          made.map((m) => store.get(ORG, m.memoryId)),
+        );
+        expect(kept.map((m) => m?.status)).to.deep.equal([
+          'accepted',
+          'accepted',
+        ]);
+        expect(kept.filter((m) => m?.replaces === old.memoryId)).to.have.length(
+          1,
+        );
+      });
     });
 
     it('a chain of corrections in one turn retires what the first one replaced', async () => {
@@ -2400,7 +3016,9 @@ describe('P7.3 memory service (SV)', () => {
             correctAs(RUN, 'Our fiscal year starts in June.', july.memoryId),
           ),
         ).to.equal('MEMORY_REPLACE_UNKNOWN');
-        expect(await current()).to.deep.equal([july.memoryId]);
+        expect((await store.get(ORG, july.memoryId))?.status).to.equal(
+          'accepted',
+        );
         expect((await store.get(ORG, april.memoryId))?.supersededBy).to.equal(
           july.memoryId,
         );
@@ -2656,6 +3274,7 @@ describe('P7.3 memory service (SV)', () => {
         ]),
       );
       turns = new MemoryService({
+        chats: { readByOthers: async () => false },
         store,
         settings: settings,
         access: new SharedCitationService(records, logger),
@@ -2664,6 +3283,8 @@ describe('P7.3 memory service (SV)', () => {
             (subjects.get(runId) ?? null) as typeof subject,
           readEnding: async () => null,
         },
+        // Nothing these runs were told leaves a read out.
+        journal: { runEvents: async () => [], unnamedReads: async () => false },
         logger,
         now: () => 5_000,
       });

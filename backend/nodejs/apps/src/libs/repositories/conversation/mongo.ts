@@ -71,6 +71,8 @@ import {
   goneRecordsOf,
   mentionsAny,
   rowWithoutRecords,
+  withoutNotes,
+  NOTE_KEYS,
   redactionExpiredApprovals,
   uniqueApprovals,
   type SettledApproval,
@@ -187,6 +189,8 @@ export const REDACT_ROW_FIELDS = {
   citations: 1,
   sourcesRead: 1,
   sourceRemoved: 1,
+  notFound: 1,
+  limits: 1,
   labelVer: 1,
   provenance: 1,
 } as const;
@@ -225,6 +229,8 @@ export async function withoutToolResultsOf(
     if (!names(seen)) return false;
     const change = redact(seen);
     if (change === null) return false;
+    // A note goes from the row, never kept as null.
+    const notes = NOTE_KEYS.filter((k) => change[k] === null);
     const written = await inChangeUnit(undefined, async (tx) => {
       const session = sessionOf(tx);
       // row-writer-exempt: a deleted record's text is removed from other chats' rows, its label restamped by `redact`: their readers see it at their next full read
@@ -245,7 +251,13 @@ export async function withoutToolResultsOf(
             ]),
           ),
         },
-        { $set: { ...change, updatedAt: new Date() }, $inc: { contentRev: 1 } },
+        {
+          $set: { ...withoutNotes(change), updatedAt: new Date() },
+          ...(notes.length > 0 && {
+            $unset: Object.fromEntries(notes.map((k) => [k, ''])),
+          }),
+          $inc: { contentRev: 1 },
+        },
         session ? { session } : {},
       );
       if (one.modifiedCount === 1 && read.sessionId != null) {

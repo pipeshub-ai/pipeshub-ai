@@ -1332,6 +1332,7 @@ services:
           pids: 4096
         reservations:
           memory: 1G
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1379,6 +1380,7 @@ services:
         condition: service_healthy
         # A recreated server may have rewritten the verifier file (an upgrade that adds the metrics login): read it again.
         restart: true
+    logging: *log-limit
     networks:
       - pipeshub
     healthcheck:
@@ -1419,6 +1421,7 @@ services:
         limits:
           memory: ${PG_MIGRATE_MEMORY_LIMIT:-1G}
           pids: 512
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1454,6 +1457,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 
@@ -1475,6 +1479,7 @@ services:
     depends_on:
       pgbouncer:
         condition: service_healthy
+    logging: *log-limit
     networks:
       - pipeshub
 

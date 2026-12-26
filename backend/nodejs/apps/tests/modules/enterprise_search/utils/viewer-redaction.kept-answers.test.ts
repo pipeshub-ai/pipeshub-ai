@@ -57,6 +57,7 @@ const row = (over: Record<string, unknown> = {}): Row => ({
   requestedBy: DANA,
   citations: [],
   sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true },
+  sourcesGiven: undefined,
   parts: [
     { type: 'text', content: 'Carol earns 185k.', keptAnswer: true },
     { type: 'user_input', content: 'And Bob?', messageSeq: 1 } as never,
@@ -115,7 +116,7 @@ describe("the answers an asker's own failed run keeps", () => {
 
   it('a deleted record says so only where nothing else closes the row, and their own run read it', async () => {
     const known = (denied: string[]) => Object.assign(settled(['r-1'], denied), { deleted: new Set(['r-2']) });
-    hidden(await own(row(), known(['r-2'])), ANSWER_DELETED, 'was deleted since');
+    hidden(await own(row(), known(['r-2'])), ANSWER_DELETED, 'A source it used was deleted.');
     const alsoLost = row({ sourcesRead: { recordIds: ['r-1', 'r-2', 'r-3'], complete: true } });
     hidden(await own(alsoLost, known(['r-2', 'r-3'])), ANSWER_LOST, LOST.content);
     const told = row({ sourcesRead: { recordIds: ['r-1', 'r-2'], complete: true, told: ['r-2'] } });
@@ -171,11 +172,22 @@ describe("the answers an asker's own failed run keeps", () => {
 
     it('a deleted record says so as on a row that comes with its list, and not for one an earlier turn told the run', async () => {
       const known = () => Object.assign(settled(['r-1'], ['r-2']), { deleted: new Set(['r-2']) });
-      hidden(await own(bare(), known()), ANSWER_DELETED, 'was deleted since');
+      hidden(await own(bare(), known()), ANSWER_DELETED, 'A source it used was deleted.');
       for (const over of [{ told: ['r-2'] }, { asAgent: true, told: ['r-2'] }]) {
         readsOfRows.resolves(new Map([['a2', { recordIds: ['r-1', 'r-2'], complete: true, ...over }]]));
         hidden(await own(bare(), known()), ANSWER_LOST, LOST.content);
       }
+    });
+
+    it('a record its run read that was deleted since is told as deleted, as on a row that comes with its list', async () => {
+      const known = settled(['r-1'], ['r-2']);
+      known.deleted = new Set(['r-2']);
+      for (const a of [row(), bare()]) {
+        const out = await own(a, known);
+        expect(out.answerHidden).to.deep.equal({ ...ANSWER_DELETED });
+        expect(JSON.stringify(out)).to.not.include('185k');
+      }
+      sinon.assert.calledOnce(readsOfRows);
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {

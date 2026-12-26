@@ -7,6 +7,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call';
 import { getConversationRepository, type NewMessage } from '../../../../src/libs/repositories/conversation';
+import { ADMISSION_CHECK_HOLDS_MS } from '../../../../src/modules/agent-harness/application/execution-service';
 import { InteractionService } from '../../../../src/modules/agent-harness/application/interaction-service';
 import type { HarnessRun } from '../../../../src/modules/agent-harness/domain/execution';
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
@@ -97,19 +98,26 @@ export function describeRegeneratedHistoryContract(
           (row) => row.dto as unknown as { _id: unknown; messageType: string; content: string },
         ),
       );
-    /** A chat of one harness turn and `rows`, whose last answer is asked again; the run waits for an approval. */
-    const askedAgain = async (rows: object[]): Promise<HarnessRun> => {
-      const { run: first, sessionId } = await h.admit(text('hello'));
-      await commit(await h.claim(first, 'worker-0', LEASE), 'done', { status: 'completed', outcome: 'answer' }, [
+    const answer = async (run: HarnessRun, words: string) =>
+      commit(await h.claim(run, 'worker-0', LEASE), 'done', { status: 'completed', outcome: 'answer' }, [
         workerEvent(
           'x.pipeshub.answer.finalized',
-          { outcome: 'answered', answer: 'Hello.', partTexts: ['Hello.'], citations: [], confidence: null },
+          { outcome: 'answered', answer: words, partTexts: [words], citations: [], confidence: null },
           { critical: false },
         ),
       ]);
+    /** A chat of one harness turn and `rows`. */
+    const chatWith = async (rows: object[]): Promise<string> => {
+      const { run, sessionId } = await h.admit(text('hello'));
+      await answer(run, 'Hello.');
       await asOrg(h.tenant.orgId, () =>
         getConversationRepository().appendMessages(sessionId, h.tenant.orgId, rows as unknown as NewMessage[]),
       );
+      return sessionId;
+    };
+    /** A chat of one harness turn and `rows`, whose last answer is asked again; the run waits for an approval. */
+    const askedAgain = async (rows: object[]): Promise<HarnessRun> => {
+      const sessionId = await chatWith(rows);
       const last = (await rowsOf(sessionId)).at(-1)!;
       const { run } = await h.admit({
         sessionId,
@@ -210,6 +218,58 @@ export function describeRegeneratedHistoryContract(
       expect((await now(run)).status).to.equal('failed');
       const failed = (await h.backend.journal.readRun(run.orgId, run.runId, 0, 100)).find((event) => event.type === 'run.failed');
       expect(failed?.data?.['errorType']).to.equal('history_changed');
+    });
+
+    describe('a chat that holds a copy of another person\'s answer, with a reply it gave before its last one', () => {
+      const STORY = 'The budget was 4.2M last year.';
+      const ADDED = 'And in one word?';
+      const LAST = 'Unchanged.';
+      const COUNTED = { recordIds: [], complete: true, callsCounted: true };
+      /** The turn as a copy of the chat stores it (`copiedParts`). */
+      const copied = (sourcesRead: object, sourcesGiven: object) => [
+        { ...asked('budget?'), copied: true },
+        {
+          ...answered(LAST, sourcesRead, sourcesGiven),
+          copied: true,
+          parts: [
+            { type: 'text', content: STORY },
+            { type: 'user_input', content: ADDED, messageSeq: 1, askedBy: 'e'.repeat(24) },
+            { type: 'text', content: LAST, isFinal: true },
+          ],
+        },
+      ];
+      for (const [what, rows] of [
+        ['its run read', copied({ ...COUNTED, recordIds: ['rec-1'] }, NONE)],
+        ['an earlier answer its run was given used', copied(COUNTED, FROM_1)],
+      ] as const) {
+        it(`is given all of it while the copier can open what ${what}, and none of it once they lost it`, async () => {
+          readable = ['rec-1'];
+          const sessionId = await chatWith(rows as object[]);
+          const { run: open } = await h.admit({ sessionId, ...text('go on') });
+          expect(open.historyWithheld).to.equal(undefined);
+          expect(await given(open)).to.deep.equal(['hello', 'Hello.', 'budget?', STORY, ADDED, LAST]);
+          await answer(open, 'Sure.');
+
+          readable = [];
+          const { run: closed } = await h.admit({ sessionId, ...text('and now?') });
+          expect(closed.historyWithheld).to.equal(true);
+          const left = await given(closed);
+          expect(left.slice(0, 4)).to.deep.equal(['hello', 'Hello.', 'budget?', '']);
+          for (const words of [STORY, ADDED, LAST]) expect(JSON.stringify(left)).to.not.include(words);
+        });
+
+        it(`was given it, and the copier loses what ${what} before the claim: the run ends`, async () => {
+          readable = ['rec-1'];
+          const sessionId = await chatWith(rows as object[]);
+          const { run } = await h.admit({ sessionId, ...text('go on') });
+          expect(await given(run)).to.include(STORY);
+          readable = [];
+          // A claim right after the admission goes by the admission's own check.
+          h.setNow(run.createdAt + ADMISSION_CHECK_HOLDS_MS);
+          expect(await conflictCode(h.claim(await now(run), 'worker-b', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+          expect((await now(run)).status).to.equal('failed');
+        });
+      }
     });
   });
 }
