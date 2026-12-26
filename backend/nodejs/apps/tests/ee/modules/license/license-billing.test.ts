@@ -17,6 +17,9 @@ import {
   createLicenseRouter,
   encryptedLicenseStore,
   encryptedUpdate,
+  FIRST_REPORT_RECHECK_MS,
+  startLicenseCheck,
+  stopLicenseCheck,
 } from '../../../../src/ee/modules/license/license-boot';
 import {
   BILLING_URL_ENV,
@@ -37,10 +40,12 @@ import {
 import { useLicenseKeysForTesting } from '../../../../src/ee/modules/license/license-keys';
 import {
   CLOCK_KEY,
+  INSTALL_AFFECTED_KEY,
   installedLicenses,
   installId,
   LICENSE_FILES_KEY,
   licenseNow,
+  licenseStatus,
   setInstallId,
   type LicenseStore,
 } from '../../../../src/ee/modules/license/license.service';
@@ -1173,6 +1178,40 @@ describe('licence: trial, development key, purchase and renewal through the bill
         ).outcome,
       ).to.equal('unchanged');
     });
+  });
+
+  it('a new install learns within seconds that it needs no upgrade grace, not at the next five-minute check', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      toFake: ['Date', 'setInterval', 'clearInterval'],
+    });
+    const settle = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, 50));
+    try {
+      startLicenseCheck(store, store.updateStored);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.include({
+        affected: null,
+      });
+      // The connectors start after this process, and report.
+      await store.write(INSTALL_AFFECTED_KEY, {
+        affected: false,
+        checkedAt: new Date().toISOString(),
+      });
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect((await licenseStatus(store)).upgradeGrace).to.deep.equal({
+        endsAt: null,
+        affected: false,
+      });
+      // It has its answer: only the regular check goes on.
+      clock.tick(FIRST_REPORT_RECHECK_MS);
+      await settle();
+      expect(clock.countTimers()).to.equal(1);
+    } finally {
+      stopLicenseCheck();
+      clock.restore();
+    }
   });
 
   describe('a purchase whose buyer never came back', () => {

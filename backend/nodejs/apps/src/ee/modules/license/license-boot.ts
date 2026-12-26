@@ -107,6 +107,8 @@ import {
  * it at most every 5 minutes as well.
  */
 export const LICENSE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+/** How often a new install looks for the connectors' first report, for its first LICENSE_CHECK_INTERVAL_MS at most. */
+export const FIRST_REPORT_RECHECK_MS = 15 * 1000;
 
 /** Values are encrypted like every other `/services` key, so the Python store can read them. */
 export function encryptedLicenseStore(
@@ -711,6 +713,7 @@ export function createLicenseRouter(
 }
 
 let timer: NodeJS.Timeout | null = null;
+let firstReport: NodeJS.Timeout | null = null;
 let lastAllowed: boolean | undefined;
 let warnedAtStart = false;
 let lastRefusing: boolean | undefined;
@@ -821,7 +824,21 @@ async function checkLicense(
   await remindAdmins(licenseStore);
 }
 
-/** Checks at start-up and then every LICENSE_CHECK_INTERVAL_MS. */
+/** Whether the connectors have not said yet if this install needs the upgrade grace: they start after this process. */
+async function awaitingFirstReport(
+  licenseStore: LicenseStore,
+): Promise<boolean> {
+  try {
+    return (await licenseStatus(licenseStore)).upgradeGrace?.affected === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks at start-up and then every LICENSE_CHECK_INTERVAL_MS. A new install checks sooner until the connectors have
+ * reported, so its first admin is not shown an upgrade grace it does not need, nor access copied without a licence.
+ */
 export function startLicenseCheck(
   licenseStore: LicenseStore = defaultStore,
   updateStored: StoreUpdate = defaultUpdate,
@@ -836,11 +853,27 @@ export function startLicenseCheck(
     return setInterval(run, LICENSE_CHECK_INTERVAL_MS);
   });
   timer.unref();
+  let left = LICENSE_CHECK_INTERVAL_MS / FIRST_REPORT_RECHECK_MS;
+  const soon = systemTick((): void => {
+    left -= 1;
+    void awaitingFirstReport(licenseStore).then((waiting) => {
+      if (waiting) void checkLicense(licenseStore, updateStored);
+      if (!waiting || left <= 0) stopFirstReportCheck();
+    });
+  }, 'license-first-report');
+  firstReport = spawnDetached(() => setInterval(soon, FIRST_REPORT_RECHECK_MS));
+  firstReport.unref();
+}
+
+function stopFirstReportCheck(): void {
+  if (firstReport) clearInterval(firstReport);
+  firstReport = null;
 }
 
 export function stopLicenseCheck(): void {
   if (timer) clearInterval(timer);
   timer = null;
+  stopFirstReportCheck();
 }
 
 /** The open-source build's start-up hooks: the license routes and the periodic check. */
