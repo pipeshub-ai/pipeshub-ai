@@ -4,6 +4,7 @@ health and metrics, the operator's override, shutdown, the stamp of a run's star
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -444,6 +445,29 @@ def test_shutdown_with_the_store_down_and_licences_held_ends_within_the_bound_an
     # wall-clock-ok: the loop is virtual (tests.support.resume_world.VLoop); these are virtual seconds
     assert took < 30, took
     assert kinds == {"lapsed"}, "what shutdown could not give back is recovered by the takeover rule"
+
+
+def test_a_finish_that_fails_after_shutdown_stopped_waiting_leaves_no_unread_error() -> None:
+    async def go():
+        unread: list[dict] = []
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: unread.append(context))
+        pg = FakePg(0.05)
+        store = await _store(pg)
+        claim = ResumeClaim(LOG, store)
+        await store.claim("c", "t", 0)
+        claim._register("c", "t")
+        pg.down, pg.blackhole = True, True
+        failed = []
+        with patch.object(store, "_fail", side_effect=lambda op, *a, _fail=store._fail: (failed.append(op), _fail(op, *a))[1]):
+            await claim.close()
+            assert failed == [], "the finish outlives the wait"
+            await asyncio.sleep(300)  # past the store's own limit for a call
+        gc.collect()
+        return failed, unread
+
+    failed, unread = run_virtual(go)
+    assert failed, "the finish failed after the wait was over"
+    assert unread == []
 
 
 def test_a_runs_start_is_stamped_on_the_stores_clock() -> None:
