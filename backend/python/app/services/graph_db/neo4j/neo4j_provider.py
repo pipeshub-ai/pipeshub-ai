@@ -8066,7 +8066,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return typed_records
 
         except Exception as e:
-            if raise_on_error:  # before the log: the caller that handles it logs it once
+            if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group")
@@ -13032,7 +13032,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
             return {row["record_id"]: row["virtualRecordId"] for row in (results or [])}
         except Exception as e:
-            if raise_on_error:  # before the log: the caller that handles it logs it once
+            if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
@@ -26158,9 +26158,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 )
 
             if transaction is None and timeout is None:
-                # The checks of one tool call or turn that run at the same time share the read while it runs; the next
-                # check reads again. Never across requests, whose check must see a revocation made before it. Per tool-call
-                # deadline: the read ends at its starter's, which must not end a check that has time left.
+                # The checks of one tool call that run at the same time share the read while it runs; the next check reads
+                # again, and one outside a tool call always reads for itself: it must see a revocation made before it. Per
+                # tool-call deadline: the read ends at its starter's, which must not end a check that has time left.
                 access = await while_running(("access", id(self), deadline_at(), user_key, org_id), grants)
             else:
                 access = await grants()

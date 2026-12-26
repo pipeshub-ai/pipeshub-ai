@@ -85,6 +85,7 @@ from app.services.parsing.interface import (
     ParseError,
     ParseErrorCode,
     ParserProvider,
+    UnreadableFileError,
 )
 from app.services.parsing.load import (
     parse_load,
@@ -230,6 +231,8 @@ async def _parse_or_read_as_text(
     except Exception as exc:
         if fmt not in TEXT_FALLBACK_FORMATS or not is_content_rejection(exc, never=_NOT_A_REJECTION):
             raise
+        if fmt == "eml" and not isinstance(exc, UnreadableFileError):
+            raise  # a mail whose page the HTML reader could not take: its source holds its encoded attachments
         rejection = exc
     text = await read_as_text(
         content, record_name, fmt=str(fmt), extension=extension, provider=provider, rejection=rejection,

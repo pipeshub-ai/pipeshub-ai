@@ -1,6 +1,7 @@
 """Knowledge publications in PipesHub (P2.13, D21): who may publish, and what a principal's publications admit.
 
-Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. Every graph read
+Everything is read when asked (no cache): a revocation or an expiry acts at the next retrieval. A read that fails
+raises: it never counts as "not published". Every graph read
 goes through ``IGraphDBProvider`` (generic node/edge methods and ``get_records_by_record_group``), so Neo4j and
 ArangoDB answer alike. A container is ``apps/<kb>`` (a knowledge base, or a whole connector instance, whose
 records carry ``connectorId`` = the app) or ``recordGroups/<id>`` (its records belong to it or a nested group).
@@ -102,8 +103,9 @@ class KnowledgePublications:
         self._now = now_ms
         self._new_id = new_id
 
-    async def enabled(self) -> bool:
-        return await is_knowledge_publications_enabled(self._config)
+    async def enabled(self, *, raise_on_error: bool = False) -> bool:
+        """Whether publications are on; a setting that can't be read is off, or raises with ``raise_on_error``."""
+        return await is_knowledge_publications_enabled(self._config, raise_on_error=raise_on_error)
 
     async def require_enabled(self) -> None:
         if not await self.enabled():
@@ -269,7 +271,9 @@ class KnowledgePublications:
                 )
                 # Typed records do not carry virtualRecordId (FileRecord drops it), so it is read by id.
                 vids: Doc = (
-                    doc(await self._graph.get_virtual_record_ids_for_record_ids([r.id for r in records], raise_on_error=True)) or {}
+                    doc(await self._graph.get_virtual_record_ids_for_record_ids(
+                        [r.id for r in records], raise_on_error=True,
+                    )) or {}
                     if records
                     else {}
                 )
@@ -406,6 +410,19 @@ class KnowledgePublications:
             )
             for rid in rest
         }
+
+    async def disclosed(self, user_id: str, org_id: str, record_ids: Sequence[str]) -> set[str]:
+        """The records among ``record_ids`` a live publication discloses to the user now, for answers or in full; none
+        with publications off. For what was made from a record: its raw content is ``read_decision``'s to decide. It
+        only reads: a container it does not find closes the record and erases nothing (``admitting`` does). Any read
+        that fails raises, the setting's too, so the caller can tell "not published" from "not known"."""
+        if not record_ids or not await self.enabled(raise_on_error=True):
+            return set()
+        principal = await self.principal(user_id, org_id)
+        if principal is None:
+            return set()
+        live = admitting(principal, await self.directory.list_for_org(org_id), self._now())
+        return {rid for rid, _ in await self.readable_through(principal, [(rid, p.id) for p in live for rid in record_ids])}
 
     async def readable_through(self, principal: Principal, sources: list[tuple[str, str]]) -> set[tuple[str, str]]:
         """The ``(record_id, publication_id)`` pairs a label or citation names that the publication still discloses

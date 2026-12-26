@@ -821,7 +821,8 @@ class LookupsMixin(PgBase):
 
     async def get_records_by_record_group(self, record_group_id: str, connector_id: str, org_id: str, depth: int, user_key: str | None = None,
                                           limit: int | None = None, offset: int = 0, transaction: str | None = None, status_filters: list[str] | None = None,
-                                          after_key: str | None = None, exclude_statuses: list[str] | None = None, *, raise_on_error: bool = False) -> list[Record]:
+                                          after_key: str | None = None, exclude_statuses: list[str] | None = None, *,
+                                          raise_on_error: bool = False) -> list[Record]:
         """The file records of a record group and of its nested groups down to ``depth`` (-1: unlimited) the user may read, in id order."""
         org = current_org_id()
         try:
@@ -870,7 +871,7 @@ class LookupsMixin(PgBase):
         except PermissionVerificationUnavailableError:
             raise
         except Exception as e:
-            if raise_on_error:  # before the log: the caller that handles it logs it once
+            if raise_on_error:
                 raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group")
@@ -1370,6 +1371,7 @@ class LookupsMixin(PgBase):
 
     async def page_records_for_version_time(self, connector_id: str, after_key: str | None, limit: int, transaction: str | None = None) -> list[dict]:
         """The connector's records after ``after_key`` in key order, through the vetted ``graph.records_page_by_connector`` (graph_0006). Raises on a failure."""
+        current_org_id()      # one org, as its two siblings below: a system scope raises
         n = max(1, min(int(limit), 1000))
         rows = await self._lrows("/* pipeshub:graph.records_page_by_connector */ SELECT node_id AS id, doc FROM graph.records_page_by_connector($1, $2, $3)",
                                  connector_id, after_key or "", n, transaction=transaction)
@@ -1378,6 +1380,7 @@ class LookupsMixin(PgBase):
     async def get_version_time_pending_page(self, connector_id: str, limit: int, before: tuple[int, str] | None = None,
                                             transaction: str | None = None) -> list[dict]:
         """Through the vetted ``graph.records_version_time_pending`` (graph_0045): under row-level security a plain statement cannot seek its partial index."""
+        current_org_id()
         n = max(1, min(int(limit), PENDING_PAGE_MAX))
         at, key = before if before is not None else (None, "")
         rows = await self._lrows("/* pipeshub:graph.records_version_time_pending */ SELECT node_id AS id, doc FROM graph.records_version_time_pending($1, $2, $3, $4)",
@@ -1385,6 +1388,7 @@ class LookupsMixin(PgBase):
         return [_arango({**_doc(r["doc"]), "id": r["id"]}, "records") for r in rows]
 
     async def count_version_time_pending(self, connector_id: str, transaction: str | None = None) -> int:
+        current_org_id()
         return int(await self._q(lambda tx: tx.fetchval(
             "/* pipeshub:graph.records_version_time_pending_count */ SELECT graph.records_version_time_pending_count($1)", connector_id), transaction) or 0)
 

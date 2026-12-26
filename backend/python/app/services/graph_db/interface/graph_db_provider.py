@@ -2669,6 +2669,7 @@ class IGraphDBProvider(ABC):
         Args:
             record_ids (List[str]): List of record _keys
             transaction (Optional[str]): Optional transaction context
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Dict[str, str]: Mapping record_id -> virtual_record_id
@@ -4545,6 +4546,7 @@ class IGraphDBProvider(ABC):
                         paginating a result set that mutates while being iterated.
             exclude_statuses (Optional[List[str]]): Status values to exclude, applied
                         on top of status_filters.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             List[Record]: List of properly typed Record instances. Origin is not
@@ -9059,8 +9061,7 @@ class IGraphDBProvider(ABC):
             is_org_admin (bool): With org_id, list every team in that
                 organisation (not only the caller's), each with
                 canEdit/canManageMembers/canDelete as for get_team_with_users.
-            raise_on_error (bool): raise when the read fails. Without it a failed read
-                returns no teams, the same as a person in none.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Tuple[List[Dict], int]: (List of teams with members and permissions, total count)

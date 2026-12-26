@@ -12,6 +12,8 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
+    Account,
+    Answer,
     account_confirmed_lately,
     known_field_ids,
     list_is_fresh,
@@ -102,8 +104,16 @@ def signed_in_again(connector_id: str) -> None:
     _first_wait.pop(connector_id, None)
 
 
-async def account_is_confirmed(connector_id: str, check: Callable[[], Coroutine[Any, Any, bool]]) -> bool:
-    """``check``, or when it is slow, whether the account was confirmed in the last minutes. A slow check goes on for the next open."""
-    task = _shared("account", connector_id, check)
-    done, _ = await asyncio.wait({task}, timeout=ACCOUNT_WAIT_S)
-    return task.result() if done else account_confirmed_lately(connector_id)
+async def is_signed_in(answer: Answer, check: Callable[[], Coroutine[Any, Any, bool]], deadline: float, *, ask: bool) -> bool:
+    """Whether ``answer`` is to the connector's account, as known now. One that names no account counts while its credentials
+    are in use: by a confirmation in the last minutes, or, with ``ask`` or when there is none, by ``check``. A slow check
+    goes on for the next open, and ends no open later than ``deadline``."""
+    if answer.account is not Account.UNKNOWN:
+        return answer.account is Account.CONFIRMED
+    confirmed = account_confirmed_lately(answer.connector_id)
+    if answer.is_current() and (ask or not confirmed):
+        task = _shared("account", answer.connector_id, check)
+        time_left = deadline - asyncio.get_running_loop().time()
+        done, _ = await asyncio.wait({task}, timeout=max(0.0, min(ACCOUNT_WAIT_S, time_left)))
+        confirmed = task.result() if done else account_confirmed_lately(answer.connector_id)
+    return confirmed and answer.is_current()
