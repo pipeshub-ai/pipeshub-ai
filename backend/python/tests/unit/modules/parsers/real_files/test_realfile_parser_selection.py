@@ -141,6 +141,7 @@ EXPECTED_DEFAULT_PARSER = {
     "dotx": "OoxmlPackageParser",
     "potx": "OoxmlPackageParser",
     "msg": "MsgParser",
+    "eml": "EmlParser",
     "log": "PlainTextParser",
     "cfg": "PlainTextParser",
 }
