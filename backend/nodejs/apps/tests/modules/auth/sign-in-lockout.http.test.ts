@@ -74,8 +74,9 @@ async function startSinks() {
     socket.on('error', () => undefined);
   });
   let reloadDelayMs = 0;
+  let reloadStatus = 200;
   const mail = http.createServer((_req, res) => {
-    const answer = () => { res.statusCode = 200; res.end('{}'); };
+    const answer = () => { res.statusCode = reloadStatus; res.end(reloadStatus === 200 ? '{}' : '{"message":"upstream detail"}'); };
     if (reloadDelayMs === 0) answer();
     else if (reloadDelayMs > 0) setTimeout(answer, reloadDelayMs).unref();
   });
@@ -88,6 +89,7 @@ async function startSinks() {
     mailUrl: `http://127.0.0.1:${(mail.address() as AddressInfo).port}`,
     /** How long the mail service takes to answer a reload: 0 at once, below 0 never. */
     reloadTakes: (ms: number) => { reloadDelayMs = ms; },
+    reloadAnswers: (status: number) => { reloadStatus = status; },
     close: () => {
       mail.closeAllConnections();
       return Promise.all([new Promise((r) => smtp.close(r)), new Promise((r) => mail.close(r))]);
@@ -205,6 +207,7 @@ describe('No change leaves a workspace without a way to sign in because mail doe
 
   afterEach(async () => {
     sinks.reloadTakes(0);
+    sinks.reloadAnswers(200);
     sinon.restore();
     setOrgAuthConfigRepository();
     if (savedSecretKey === undefined) delete process.env.SECRET_KEY; else process.env.SECRET_KEY = savedSecretKey;
@@ -495,13 +498,29 @@ describe('No change leaves a workspace without a way to sign in because mail doe
       });
     }
 
+    for (const status of [500, 401]) {
+      it(`says the change is saved when the mail service answers the reload with ${String(status)}`, async () => {
+        sinks.reloadAnswers(status);
+        const r = await switchMail(false);
+        expect(r.status, r.text).to.equal(503);
+        const { message } = JSON.parse(r.text).error as { message: string };
+        expect(message).to.match(/^The change is saved, but the mail service .*Check the current settings before changing them again\.$/);
+        expect(r.text).to.not.contain('upstream detail');
+        expect(storedMail()?.enabled).to.equal(false);
+      });
+    }
+
     it('gives up on a reload that never answers, after the change is stored', async () => {
       sinks.reloadTakes(-1);
       const started = Date.now();
       const r = await switchMail(false);
       expect(r.status, r.text).to.equal(504);
       // Not "try again": the change is stored, and the answer says so.
-      expect(JSON.parse(r.text).error.message).to.match(/^The change is saved, but the mail service /);
+      const { message } = JSON.parse(r.text).error as { message: string };
+      expect(message).to.match(/^The change is saved, but the mail service /);
+      // A resend could replace what someone else has saved since, so the answer never asks for one.
+      expect(message).to.not.match(/send the same change again to/i);
+      expect(message).to.match(/Check the current settings before changing them again\.$/);
       expect(Date.now() - started).to.be.within(9000, 15000);
       expect(storedMail()?.enabled).to.equal(false);
     });

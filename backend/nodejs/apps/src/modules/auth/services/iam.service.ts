@@ -3,6 +3,7 @@ import { inject, injectable } from 'inversify';
 import {
   InternalServerError,
   NotFoundError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import { HttpError } from '../../../libs/errors/http.errors';
 import { withCause } from '../../../libs/errors/base.error';
@@ -242,8 +243,9 @@ export class IamService {
           Authorization: `Bearer ${authServiceToken}`,
           'Content-Type': 'application/json',
         },
-        // Asked while a sign-in change holds its turn, so it must end.
+        // Asked while a sign-in change holds its turn, so it must end: `timeout` alone counts silence only.
         timeout: ADMIN_CHECK_TIMEOUT_MS,
+        signal: AbortSignal.timeout(ADMIN_CHECK_TIMEOUT_MS),
       };
       const response = await axios(config);
       if (response.status !== 200) {
@@ -251,6 +253,22 @@ export class IamService {
       }
       return { statusCode: response.status, data: response.data };
     } catch (error) {
+      // No answer in time says nothing about the account: the caller may try again.
+      if (
+        (axios.isAxiosError(error) &&
+          !error.response &&
+          (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT')) ||
+        axios.isCancel(error)
+      ) {
+        throw withCause(
+          markClientSafe(
+            new ServiceUnavailableError(
+              "Your admin rights can't be checked just now, so nothing was changed. Please try again in a moment.",
+            ),
+          ),
+          error,
+        );
+      }
       if (axios.isAxiosError(error)) {
         throw new AxiosError(
           error.response?.data?.message || 'Error checking adminuser',

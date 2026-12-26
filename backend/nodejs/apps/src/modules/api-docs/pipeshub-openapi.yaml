@@ -89015,7 +89015,8 @@ paths:
             mail settings was still being saved after 10 seconds, or the settings needed for this request
             could not be read (a store that fails during the write may still keep it, so read back before
             sending again). Or the change is stored, and the mail service could not be reached when told to
-            reload: send the same change again to have it reloaded.
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
           headers:
             Retry-After:
               description: Seconds to wait before retrying, when the store could not be reached.
@@ -89028,7 +89029,8 @@ paths:
         '504':
           description: |
             The change is stored, and the mail service did not answer within 10 seconds when told to
-            reload (`HTTP_GATEWAY_TIMEOUT`). Nothing is lost: send the same change again to have it reloaded.
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
           content:
             application/json:
               schema:
@@ -89142,7 +89144,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -89153,7 +89155,8 @@ paths:
             mail settings was still being saved after 10 seconds, or the settings needed for this request
             could not be read (a store that fails during the write may still keep it, so read back before
             sending again). Or the change is stored, and the mail service could not be reached when told to
-            reload: send the same change again to have it reloaded.
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
           headers:
             Retry-After:
               description: Seconds to wait before retrying, when the store could not be reached.
@@ -89166,7 +89169,8 @@ paths:
         '504':
           description: |
             The change is stored, and the mail service did not answer within 10 seconds when told to
-            reload (`HTTP_GATEWAY_TIMEOUT`). Nothing is lost: send the same change again to have it reloaded.
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
           content:
             application/json:
               schema:
@@ -89248,7 +89252,7 @@ paths:
         '409':
           $ref: '#/components/responses/ConfigConflict'
         '500':
-          description: The mail service could not be told to reload its settings
+          description: Internal server error
           content:
             application/json:
               schema:
@@ -89259,7 +89263,8 @@ paths:
             mail settings was still being saved after 10 seconds, or the settings needed for this request
             could not be read (a store that fails during the write may still keep it, so read back before
             sending again). Or the change is stored, and the mail service could not be reached when told to
-            reload: send the same change again to have it reloaded.
+            reload, or answered with an error: read the current settings before changing them again, since sending this change
+            again could replace a later one.
           headers:
             Retry-After:
               description: Seconds to wait before retrying, when the store could not be reached.
@@ -89272,7 +89277,8 @@ paths:
         '504':
           description: |
             The change is stored, and the mail service did not answer within 10 seconds when told to
-            reload (`HTTP_GATEWAY_TIMEOUT`). Nothing is lost: send the same change again to have it reloaded.
+            reload (`HTTP_GATEWAY_TIMEOUT`). The change is kept, so do not send it again without reading the current
+            settings, which may have changed since.
           content:
             application/json:
               schema:
