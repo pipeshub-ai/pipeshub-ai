@@ -435,16 +435,16 @@ export class ProjectKnowledgeBaseService {
     if (!checked) this.reconciledOwners.delete(owner);
   }
 
-  /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). Answers whether it took one. */
+  /** Revokes one principal's KB permission — pair with every `ProjectService.removeMember` call so a removed member doesn't keep a stale READER/WRITER edge. No-op if the project has no linked KB yet, or if the principal never had a KB-level permission (upstream 404). */
   static async revokePrincipalPermission(
     appConfig: AppConfig,
     headers: Record<string, string>,
     project: ProjectDto,
     principalId: string,
     principalType: 'user' | 'team',
-  ): Promise<boolean> {
+  ): Promise<void> {
     const kbId = project.linkedKnowledgeBaseId;
-    if (!kbId) return false;
+    if (!kbId) return;
     const body =
       principalType === 'team'
         ? { userIds: [], teamIds: [principalId] }
@@ -462,50 +462,6 @@ export class ProjectKnowledgeBaseService {
         response,
         'revoke project knowledge base permission',
       );
-    }
-    return response.statusCode === 200;
-  }
-
-  /**
-   * Undoes `revokePrincipalPermission` for a member: this person alone, in the role the project gives them now. Taken
-   * back when they stopped being a member while the grant was on its way.
-   */
-  static async regrantMember(
-    appConfig: AppConfig,
-    headers: Record<string, string>,
-    project: ProjectDto,
-    userId: string,
-  ): Promise<void> {
-    const kbId = project.linkedKnowledgeBaseId;
-    const roleIn = (p: ProjectDto | null): 'editor' | 'viewer' | undefined =>
-      p?.members.find(
-        (m) => m.principalType === 'user' && m.principalId === userId,
-      )?.role;
-    const role = roleIn(project);
-    if (!kbId || !role) return;
-    const grant = (as: 'editor' | 'viewer'): Promise<void> =>
-      this.grantUsers(
-        appConfig,
-        headers,
-        kbId,
-        [userId],
-        KB_ROLE_BY_PROJECT_ROLE[as],
-      );
-    let now: 'editor' | 'viewer' | undefined;
-    try {
-      await grant(role);
-      now = roleIn(await getProjectRepository().getLive(project._id));
-      if (now && now !== role) await grant(now);
-    } finally {
-      // Also when the grant or the read failed: only a confirmed member keeps it.
-      if (!now)
-        await this.revokePrincipalPermission(
-          appConfig,
-          headers,
-          project,
-          userId,
-          'user',
-        );
     }
   }
 

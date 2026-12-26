@@ -9,6 +9,9 @@ stays until nothing is left to do, so the next delivery, the next restore or the
 
 The heir keeps only the access they had before: the hand-over's own edges are taken back, and what they replaced is
 put back. A role the heir was given in between stays.
+
+A project's hidden file collection comes back only when the last restore named it as the person's: the hand-over goes by
+who created a collection, and may be recorded after the restore was asked for.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from app.services.principal_lifecycle.user_transfer import (
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Collection
 
     from app.config.configuration_service import ConfigurationService
 
@@ -41,6 +44,9 @@ HANDOVER_DIRECTORY = "/services/janitor/userPurge/handedOver/"
 
 _APPS = CollectionNames.APPS.value
 _USERS = CollectionNames.USERS.value
+# The project file collections the last restore named as the person's. It outlives the items: a delete that is recorded
+# later is judged by it too.
+_THEIRS = "projectCollections"
 _TEAMS = CollectionNames.TEAMS.value
 _PERMISSION = CollectionNames.PERMISSION.value
 
@@ -107,6 +113,7 @@ async def record_handover(
         return {
             "heirUserId": heir_user_id,
             "heirKey": heir_key,
+            **({_THEIRS: current[_THEIRS]} if isinstance(current, dict) and _THEIRS in current else {}),
             "items": [i for i in kept if (i.get("c"), i.get("id")) not in replaced and of_heir(i) not in again]
             + [_merged(i, first.get(of_heir(i))) for i in items],
         }
@@ -117,6 +124,17 @@ async def record_handover(
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored") from e
     if not stored:
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
+
+
+async def keep_project_collections(
+    config_service: ConfigurationService, org_id: str, user_id: str, collections: Collection[str],
+) -> None:
+    """Before a restore: the project file collections that are the person's. Raises when it cannot be stored."""
+    await config_service.update_config(
+        handover_key(org_id, user_id),
+        lambda current: {**(current if isinstance(current, dict) else {}), _THEIRS: sorted(collections)},
+        keep_in_cache=False,
+    )
 
 
 async def collections_to_follow(
@@ -289,6 +307,7 @@ async def _give_back_items(
 ) -> list[dict[str, Any]]:
     """Returns the items that wait for their project. ``returned_by``: whose roles ``returned`` tells."""
     heirs = {i.get("heirUserId") or record.get("heirUserId") for i in record.get("items") or []} - {None}
+    theirs = record.get(_THEIRS)
 
     async def held_by_heir() -> dict[str, dict[str, Any]]:
         # Asked for by organization, as the hand-over does: a record cannot reach another organization's collection.
@@ -319,7 +338,10 @@ async def _give_back_items(
             not doc or doc.get("isDeleted") or doc.get("createdBy") != held_by
             or not (of_project or _left_alone(doc, item))
             # A project's collection follows the project: the person may only have created it for someone else's.
-            or (collection == _APPS and not of_project and not unnamed and doc.get("isHidden"))
+            or (
+                collection == _APPS and not of_project and doc.get("isHidden")
+                and (not unnamed or (theirs is not None and key not in theirs))
+            )
         ):
             if collection == _APPS and not of_project:
                 await _leave_to_its_owner(graph, org_id, user_id, user_key, key)
@@ -428,6 +450,8 @@ async def give_back_handover(
     unnamed = returned is None and not projects_to_follow
     returned = returned if returned and heir_user_id else {}
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True)
+    # Which project file collections are the person's, by the last restore; None: restored by a Node API that doesn't say.
+    theirs = record.get(_THEIRS) if isinstance(record, dict) else None
     if not isinstance(record, dict) or not record.get("heirKey"):
         record = {}
     if not record and not returned:
@@ -455,6 +479,10 @@ async def give_back_handover(
         raise next(iter(done.failed.values()))
     if waiting:
         await _keep_only(config_service, handover_key(org_id, user_id), waiting)
-    elif record:
+    elif record and theirs is None:
         await forget_handover(config_service, org_id, user_id)
+    elif record:
+        await config_service.update_config(
+            handover_key(org_id, user_id), lambda current: {_THEIRS: (current or record)[_THEIRS]}, keep_in_cache=False,
+        )
     return len(done.given)

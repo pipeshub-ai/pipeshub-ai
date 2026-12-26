@@ -72,6 +72,7 @@ import {
   InternalServerError,
   LargePayloadError,
   NotFoundError,
+  BadGatewayError,
   ServiceUnavailableError,
   UnauthorizedError,
 } from '../../../libs/errors/http.errors';
@@ -187,7 +188,10 @@ import {
   withProjectsLeft,
   userDeletedEvent,
 } from '../services/user-lifecycle.service';
-import { ProjectKnowledgeBaseService } from '../../projects/services/project-kb.service';
+import {
+  ProjectFileAccessService,
+  type TakenAccess,
+} from '../services/project-file-access.service';
 import { withoutHiddenEmail } from '../utils/hide-email';
 import { minuteBucket } from '../../notification/registry/audiences';
 import { notify } from '../../notification/registry/notifier';
@@ -2006,51 +2010,22 @@ export class UserController {
   }
 
   /**
-   * The deleted user's KB permission on each project they are a member of. The delete runs it before it
-   * removes the account and once more before it pulls the memberships (`ProjectService.removeUserFromAllProjects`),
-   * so a failed revocation leaves them for the retry to find.
-   */
-  protected async revokeDeletedUserProjectAccess(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-    taken: string[] = [],
-  ): Promise<void> {
-    const projectsWithLinkedKb =
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId);
-    for (const project of projectsWithLinkedKb) {
-      // Noted before the call: one that times out may still have taken it.
-      taken.push(project._id);
-      const took = await ProjectKnowledgeBaseService.revokePrincipalPermission(
-        this.config,
-        req.headers as Record<string, string>,
-        project,
-        userId,
-        'user',
-      ).catch((error: unknown) => {
-        // A refusal took nothing.
-        const status = (error as { statusCode?: number }).statusCode ?? 500;
-        if (status < 500 && status !== 408) taken.pop();
-        throw error;
-      });
-      if (!took) taken.pop();
-    }
-  }
-
-  /**
-   * Removes the account (`remove`; null when it is no longer a live member) once the person's access to project files is
-   * revoked. When the account stays, they get back what this request took, of the projects they are still a member of;
-   * a person another delete removed gets nothing back.
+   * Removes the account (`remove`; null when it is no longer a live member) once the person's own access to project files
+   * has ended. When the account stays, they get back what this request took; a person another delete removed gets
+   * nothing back.
    */
   protected async withProjectAccessRevoked(
-    req: AuthenticatedUserRequest,
     orgId: string,
     userId: string,
     remove: () => Promise<UserDto | null>,
   ): Promise<UserDto> {
-    const taken: string[] = [];
+    let taken: TakenAccess[] | undefined;
     try {
-      await this.revokeDeletedUserProjectAccess(req, orgId, userId, taken);
+      taken = await ProjectFileAccessService.endForRemoval(
+        this.config,
+        orgId,
+        userId,
+      );
       const removed = await remove();
       if (removed) return removed;
       if (await this.isGone(orgId, userId))
@@ -2060,46 +2035,21 @@ export class UserController {
         'not_member',
       );
     } catch (error) {
-      try {
-        await this.giveProjectAccessBack(req, orgId, userId, taken);
-      } catch {
+      // Our own token was refused: nothing was taken, and nothing can be given back.
+      if (taken === undefined && error instanceof BadGatewayError) throw error;
+      const { config } = this;
+      if (
+        !(await ProjectFileAccessService.giveBack(config, orgId, userId, taken))
+      )
         throw markClientSafe(
           withCause(new ServiceUnavailableError(USER_DELETE_STOPPED), error),
         );
-      }
       throw error;
     }
   }
 
   private async isGone(orgId: string, userId: string): Promise<boolean> {
     return (await getUserRepository().getAny(orgId, userId))?.isDeleted ?? true;
-  }
-
-  /** Gives back what `revokeDeletedUserProjectAccess` took, of the projects a person who is there is still a member of. */
-  private async giveProjectAccessBack(
-    req: AuthenticatedUserRequest,
-    orgId: string,
-    userId: string,
-    taken: string[],
-  ): Promise<void> {
-    if (taken.length === 0 || (await this.isGone(orgId, userId))) return;
-    const headers = req.headers as Record<string, string>;
-    const projects = (
-      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId)
-    ).filter((p) => taken.includes(p._id));
-    const kb = ProjectKnowledgeBaseService;
-    for (const p of projects)
-      await kb.regrantMember(this.config, headers, p, userId);
-    // Removed by another delete meanwhile. One that removes them later revokes again itself.
-    if (projects.length > 0 && (await this.isGone(orgId, userId)))
-      for (const p of projects)
-        await kb.revokePrincipalPermission(
-          this.config,
-          headers,
-          p,
-          userId,
-          'user',
-        );
   }
 
   /**
@@ -2180,24 +2130,27 @@ export class UserController {
           );
         },
       ],
-      // Again: another delete that stopped may have given it back just before the removal. Not when a person deleted
-      // their own account: they are signed out by now, and the call goes out as them.
+      // Again: another delete that stopped may have given it back just before the removal.
       [
         'members',
         async () => {
-          const taken: string[] = [];
+          const { config } = this;
+          let taken: TakenAccess[] | undefined;
           try {
-            if (String(req.user?.userId ?? req.user?._id) !== userId)
-              await this.revokeDeletedUserProjectAccess(
-                req,
-                orgId,
-                userId,
-                taken,
-              );
+            taken = await ProjectFileAccessService.endForRemoval(
+              config,
+              orgId,
+              userId,
+            );
             await leaveProjects(user, this.config.rsAvailable === 'true');
           } catch (error) {
             // Only for a person restored meanwhile: their memberships stay, and so does their access to the files.
-            await this.giveProjectAccessBack(req, orgId, userId, taken);
+            await ProjectFileAccessService.giveBack(
+              config,
+              orgId,
+              userId,
+              taken,
+            );
             throw error;
           }
         },
@@ -2235,6 +2188,7 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
+    // Gives back what has been taken or moved so far, for a failure after it.
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2317,7 +2271,6 @@ export class UserController {
       // CLEANUP-G2: their private conversations go and the shared ones move to an admin in the transaction that removes
       // the account, so a delete that stops, or finds them made an admin meanwhile, leaves them both.
       const removed = await this.withProjectAccessRevoked(
-        req,
         orgId,
         userId,
         () =>
@@ -2997,6 +2950,7 @@ export class UserController {
     const foundGroups = hasGroups
       ? await foundGroupIds(groupIds, (id) => groups.get(orgId, id))
       : new Set<string>();
+    const readAt = Date.now();
     const found = (await users.listByEmails(orgId, emails)).filter(
       (user) => user.kind !== 'service',
     );
@@ -3058,6 +3012,18 @@ export class UserController {
     // Its erasure has started: restoring it now would race the purge (the restore also skips such an account).
     if (deletedUsers.some((user) => user.purge?.requestedAt !== undefined)) {
       throw new ConflictError(USER_BEING_PURGED);
+    }
+
+    // Access to project files that an earlier removal left them. For all of them before any comes back: when one fails,
+    // nobody is restored and the invite can be sent again.
+    for (const removed of deletedUsers) {
+      await ProjectFileAccessService.endForRestore(
+        this.config,
+        orgId,
+        removed._id,
+        removed.purge,
+        readAt,
+      );
     }
 
     if (deletedUsers.length > 0) {

@@ -4,7 +4,7 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
-import { getProjectRepository, setProjectRepository } from '../../../../src/libs/repositories/project';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
@@ -109,7 +109,6 @@ describe('ProjectKnowledgeBaseService', () => {
   afterEach(() => {
     sinon.restore();
     setUserRepository();
-    setProjectRepository();
   });
 
   describe('ensureLinkedKb', () => {
@@ -713,60 +712,6 @@ describe('ProjectKnowledgeBaseService', () => {
     });
   });
 
-  describe('regrantMember', () => {
-    const member = new mongoose.Types.ObjectId().toString();
-    const project = (role?: 'editor' | 'viewer') => makeProject({
-      linkedKnowledgeBaseId: 'kb-1',
-      visibility: 'org',
-      members: [
-        { principalType: 'user', principalId: new mongoose.Types.ObjectId().toString(), role: 'editor' },
-        ...(role ? [{ principalType: 'user', principalId: member, role }] : []),
-      ],
-    } as any);
-
-    const stored = (now: unknown) =>
-      setProjectRepository({ getLive: async () => {
-        if (now instanceof Error) throw now;
-        return now;
-      } } as never);
-
-    for (const [role, kbRole] of [['editor', 'WRITER'], ['viewer', 'READER']] as const) {
-      it(`grants one person alone, in their role in the project (${role})`, async () => {
-        exec.resolves(respond(200));
-        stored(project(role));
-        await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project(role), member);
-        expect(exec.args).to.deep.equal([
-          [permissionsUrl('kb-1'), HttpMethod.POST, HEADERS, { userIds: [member], teamIds: [], role: kbRole }],
-        ]);
-      });
-    }
-
-    for (const [now, name] of [[undefined, 'left the project'], [new Error('store down'), 'cannot be looked up']] as const) {
-      it(`takes the grant back when the person ${name} while it was on its way`, async () => {
-        exec.resolves(respond(200));
-        stored(now ?? project());
-        const failed = await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project('editor'), member)
-          .then(() => undefined, (e: unknown) => e);
-        expect(failed).to.equal(now);
-        expect(exec.args.map((a) => [a[1], (a[3] as { userIds: string[] }).userIds])).to.deep.equal([
-          [HttpMethod.POST, [member]], [HttpMethod.DELETE, [member]],
-        ]);
-      });
-    }
-
-    it('ends in the role the project gives now', async () => {
-      exec.resolves(respond(200));
-      stored(project('viewer'));
-      await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project('editor'), member);
-      expect(exec.args.map((a) => (a[3] as { role?: string }).role)).to.deep.equal(['WRITER', 'READER']);
-    });
-
-    it('grants nothing to someone who is not a member', async () => {
-      await ProjectKnowledgeBaseService.regrantMember(appConfig, HEADERS, project(), member);
-      expect(exec.called).to.equal(false);
-    });
-  });
-
   describe('revokePrincipalPermission', () => {
     const principalId = new mongoose.Types.ObjectId().toString();
 
@@ -820,15 +765,13 @@ describe('ProjectKnowledgeBaseService', () => {
     it('treats 404 (the principal never held a KB permission) as success', async () => {
       exec.resolves(respond(404));
 
-      const took = await ProjectKnowledgeBaseService.revokePrincipalPermission(
+      await ProjectKnowledgeBaseService.revokePrincipalPermission(
         appConfig,
         HEADERS,
         makeProject({ linkedKnowledgeBaseId: 'kb-1' }),
         principalId,
         'user',
       );
-
-      expect(took).to.equal(false);
     });
 
     it('surfaces any other failure so a stale permission edge is never left silently', async () => {

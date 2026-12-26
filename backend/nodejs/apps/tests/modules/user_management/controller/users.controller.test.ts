@@ -7,7 +7,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { UserController, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
-import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
+import { BadGatewayError, BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
@@ -41,8 +41,8 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { Logger } from '../../../../src/libs/services/logger.service';
 import type { OAuthTokenRepository } from '../../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../../src/modules/projects/services/project.service';
-import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { REMOVAL_NOT_FINISHED, REMOVAL_RESTORED } from '../../../../src/modules/user_management/services/user-lifecycle.service';
+import { ProjectFileAccessService } from '../../../../src/modules/user_management/services/project-file-access.service';
 import { principalErasers } from '../support/principal-erasers';
 import { threadCpuMs, threadCpuMsAsync } from '../../../support/cpu-budget';
 
@@ -225,10 +225,12 @@ describe('UserController', () => {
 
     next = sinon.stub();
 
-    // deleteUser calls find-then-revoke-then-pull; default both to no-op
+    // deleteUser ends the project file access, then pulls the memberships; default both to no-op
     // so tests that don't care about project cleanup aren't affected.
-    if (!(ProjectService.findProjectsWithLinkedKbForUser as any).restore) {
-      sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]);
+    if (!(ProjectFileAccessService.endForRemoval as any).restore) {
+      sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
+      sinon.stub(ProjectFileAccessService, 'giveBack').resolves(true);
+      sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
     }
     if (!(ProjectService.removeUserFromAllProjects as any).restore) {
       sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves();
@@ -3466,7 +3468,6 @@ describe('UserController', () => {
 
   describe('deleteUser: the connectors service first', () => {
     const userId = '507f1f77bcf86cd799439011';
-    const project = { _id: 'p1', orgId: '507f1f77bcf86cd799439012', linkedKnowledgeBaseId: 'kb1' } as any;
     let mockUser: Record<string, unknown>;
     let groups: sinon.SinonStub;
     let removal: sinon.SinonStub;
@@ -3490,7 +3491,6 @@ describe('UserController', () => {
       stubOAuthAppsForDeletedUser([]);
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
       removal = stubRemovalOf(mockUser as { isDeleted: boolean });
-      (ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).resolves([project]);
       held = sinon.stub(MongoUserRepository.prototype, 'holdLiveAdmin').resolves(true);
       stored = sinon.stub(MongoUserRepository.prototype, 'setPurgeState').callsFake(async (_o, _u, _at, purge) => {
         mockUser.purge = purge;
@@ -3506,17 +3506,10 @@ describe('UserController', () => {
         null, null, null, null, null, personalInstances as any,
       );
 
-    for (const down of ['answers', 'revoke', 'give back'] as const) {
+    for (const down of ['answers', 'end', 'give back'] as const) {
       it(`leaves the account as it was when the connectors service is down (${down})`, async () => {
-        const revoke = sinon
-          .stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission')
-          .callsFake(async () => {
-            if (down !== 'answers') throw new Error('upstream timeout');
-            return false;
-          });
-        const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').callsFake(async () => {
-          if (down === 'give back') throw new Error('still down');
-        });
+        const end = (ProjectFileAccessService.endForRemoval as sinon.SinonStub).rejects(new Error('upstream timeout'));
+        const giveBack = (ProjectFileAccessService.giveBack as sinon.SinonStub).resolves(down !== 'give back');
         const personalInstances = {
           eraseUser: sinon.stub().resolves(0),
           eraseOrg: sinon.stub(),
@@ -3528,8 +3521,9 @@ describe('UserController', () => {
         await deleting(personalInstances).deleteUser(req, res, next);
 
         expect((next.firstCall.args[0] as Error).message).to.equal(down === 'give back' ? USER_DELETE_STOPPED : 'upstream timeout');
-        expect(revoke.called).to.equal(down !== 'answers');
-        expect(giveBack.called, 'project access given back').to.equal(down !== 'answers');
+        expect(end.called).to.equal(down !== 'answers');
+        // No answer: what was taken is not known.
+        expect(giveBack.args).to.deep.equal(down === 'answers' ? [] : [[mockConfig, String(mockUser.orgId), userId, undefined]]);
         expect(personalInstances.eraseUser.called).to.be.false;
         expect(groups.called, 'still in every group').to.be.false;
         expect((OAuthApp.find as sinon.SinonStub).called, 'apps and projects not handed over').to.be.false;
@@ -3541,44 +3535,41 @@ describe('UserController', () => {
       });
     }
 
+    it("a refusal of the server's own token took nothing: it is the answer, and nothing is given back", async () => {
+      const refusal = new BadGatewayError('refused');
+      (ProjectFileAccessService.endForRemoval as sinon.SinonStub).rejects(refusal);
+      const giveBack = (ProjectFileAccessService.giveBack as sinon.SinonStub).resolves(false);
+
+      await deleting(null).deleteUser(req, res, next);
+
+      expect(next.firstCall.args[0]).to.equal(refusal);
+      expect(giveBack.called).to.be.false;
+      expect(removal.called).to.be.false;
+    });
+
     describe('project access when the account stays', () => {
-      const other = { ...project, _id: 'p2', linkedKnowledgeBaseId: 'kb2' };
-      const joined = { ...project, _id: 'p3', linkedKnowledgeBaseId: 'kb3' };
-      let revoke: sinon.SinonStub;
+      const taken = [{ id: 'kb-1', role: 'WRITER', listed: true }];
+      let end: sinon.SinonStub;
       let giveBack: sinon.SinonStub;
       beforeEach(() => {
-        revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
-        giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').resolves();
-        const find = ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub;
-        find.onFirstCall().resolves([project, other]);
-        // Since then they left one project and joined another.
-        find.resolves([project, joined]);
+        end = (ProjectFileAccessService.endForRemoval as sinon.SinonStub).resolves(taken);
+        giveBack = ProjectFileAccessService.giveBack as sinon.SinonStub;
+        // An admin deletes them, not they themselves.
+        req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
       });
 
-      it('gives back to this person what this request took, of the projects they are still in', async () => {
+      it('gives back to this person what this request took, and leaves them in their projects', async () => {
         removal.restore();
         removal = stubRemoval(null);
 
         await deleting(null).deleteUser(req, res, next);
 
         expect((next.firstCall.args[0] as Error).message).to.equal(USER_PROMOTED_DURING_DELETE);
-        expect(giveBack.args.map(([, , p, who]: any[]) => [p._id, who])).to.deep.equal([['p1', userId]]);
-        expect((ProjectService.findProjectsWithLinkedKbForUser as sinon.SinonStub).alwaysCalledWith(req.user.orgId, userId)).to.be.true;
+        expect(giveBack.args).to.deep.equal([[mockConfig, String(mockUser.orgId), userId, taken]]);
+        expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called).to.be.false;
       });
 
-      it('gives nothing back that this request did not take', async () => {
-        removal.restore();
-        removal = stubRemoval(null);
-        // Another delete took it a moment before.
-        revoke.resolves(false);
-
-        await deleting(null).deleteUser(req, res, next);
-
-        expect((next.firstCall.args[0] as Error).message).to.equal(USER_PROMOTED_DURING_DELETE);
-        expect(giveBack.called).to.be.false;
-      });
-
-      it('gives nothing back when another delete removed the person', async () => {
+      it('answers as for an unknown person when another delete removed them (the give-back asks again itself)', async () => {
         removal.restore();
         removal = sinon.stub(Users, 'findOneAndUpdate').callsFake((() => ({
           exec: async () => {
@@ -3590,83 +3581,40 @@ describe('UserController', () => {
         await deleting(null).deleteUser(req, res, next);
 
         expect(next.firstCall.args[0]).to.be.instanceOf(NotFoundError);
-        expect(giveBack.called).to.be.false;
       });
 
-      it('takes it away again when another delete removes the person while it is given back', async () => {
-        removal.restore();
-        removal = stubRemoval(null);
-        giveBack.callsFake(async () => {
-          mockUser.isDeleted = true;
+      it('keeps the memberships when taking the access again fails, so a second delete tries it again', async () => {
+        end.onSecondCall().rejects(new Error('upstream timeout'));
+        const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.firstCall.args[0].message).to.equal(REMOVAL_NOT_FINISHED);
+        expect(leave.called, 'still a project member').to.be.false;
+
+        await deleting(null).deleteUser(req, res, next);
+
+        expect(next.calledOnce).to.be.true;
+        expect(end.calledThrice).to.be.true;
+        expect(leave.calledOnce).to.be.true;
+      });
+
+      it('a person restored while their access is taken again keeps their memberships and gets the access back', async () => {
+        const left = sinon.stub().resolves([]);
+        (ProjectService.removeUserFromAllProjects as sinon.SinonStub).callsFake(async (_o, _u, inUnit) => { await inUnit(left); });
+        end.onSecondCall().callsFake(async () => {
+          mockUser.isDeleted = false;
+          removedStill.callsFake(async () => null);
+          return taken;
         });
 
         await deleting(null).deleteUser(req, res, next);
 
-        expect(giveBack.calledOnce).to.be.true;
-        expect(revoke.args.map(([, , p]: any[]) => p._id)).to.deep.equal(['p1', 'p2', 'p1']);
+        expect(end.calledTwice).to.be.true;
+        expect(left.called, 'still a project member').to.be.false;
+        expect(giveBack.args).to.deep.equal([[mockConfig, String(mockUser.orgId), userId, taken]]);
+        expect((UserCredentials.updateOne as sinon.SinonStub).called, 'nothing more is taken').to.be.false;
       });
-    });
-
-    for (const status of [403, 409]) {
-      it(`a refusal by the connectors service (${status}) took nothing: it is the answer, and nothing is given back`, async () => {
-        const refusal = Object.assign(new Error('Only KB owners can remove permissions'), { statusCode: status });
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').rejects(refusal);
-        const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').rejects(refusal);
-
-        await deleting(null).deleteUser(req, res, next);
-
-        expect(next.firstCall.args[0]).to.equal(refusal);
-        expect(giveBack.called).to.be.false;
-        expect(removal.called).to.be.false;
-      });
-    }
-
-    it('keeps the memberships when taking the access again fails, so a second delete finds the projects', async () => {
-      req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
-      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
-      revoke.onSecondCall().rejects(new Error('upstream timeout'));
-      const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
-
-      await deleting(null).deleteUser(req, res, next);
-
-      expect(next.firstCall.args[0].message).to.equal(REMOVAL_NOT_FINISHED);
-      expect(leave.called, 'still a project member').to.be.false;
-
-      await deleting(null).deleteUser(req, res, next);
-
-      expect(next.calledOnce).to.be.true;
-      expect(revoke.calledThrice).to.be.true;
-      expect(leave.calledOnce).to.be.true;
-    });
-
-    it('takes the access once when a person deletes their own account: they are signed out after it', async () => {
-      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
-
-      await deleting(null).deleteUser(req, res, next);
-
-      expect(next.called).to.be.false;
-      expect(revoke.calledOnce).to.be.true;
-      expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).calledOnce).to.be.true;
-    });
-
-    it('a person restored while their access is taken again keeps their memberships and gets the access back', async () => {
-      req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
-      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
-      const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').resolves();
-      const left = sinon.stub().resolves([]);
-      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).callsFake(async (_o, _u, inUnit) => { await inUnit(left); });
-      revoke.onSecondCall().callsFake(async () => {
-        mockUser.isDeleted = false;
-        removedStill.callsFake(async () => null);
-        return true;
-      });
-
-      await deleting(null).deleteUser(req, res, next);
-
-      expect(revoke.calledTwice).to.be.true;
-      expect(left.called, 'still a project member').to.be.false;
-      expect(giveBack.args.map(([, , p, who]: any[]) => [p._id, who])).to.deep.equal([['p1', userId]]);
-      expect((UserCredentials.updateOne as sinon.SinonStub).called, 'nothing more is taken').to.be.false;
     });
 
     describe('of a person whose restore is not finished', () => {
@@ -3678,7 +3626,6 @@ describe('UserController', () => {
         // An admin other than the person removed: there is an heir.
         req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
         mockUser.purge = { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 };
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         sinon.stub(Users, 'updateOne').resolves({} as any);
         mockEventService.publishEvent.callsFake(async (event: { eventType: string }) => void order.push(event.eventType));
         setProjectRepository({
@@ -3708,22 +3655,20 @@ describe('UserController', () => {
       });
     });
 
-    it('revokes the project KB grants before the removal and once more after it; the personal instances, groups and memberships go after it', async () => {
-      // An admin deletes them, not they themselves.
-      req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
-      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
+    it('ends the project file access before the removal and once more after it; the personal instances, groups and memberships go after it', async () => {
+      const end = ProjectFileAccessService.endForRemoval as sinon.SinonStub;
       const personalInstances = { eraseUser: sinon.stub().resolves(0), eraseOrg: sinon.stub() };
       const leave = ProjectService.removeUserFromAllProjects as sinon.SinonStub;
 
       await deleting(personalInstances).deleteUser(req, res, next);
 
       expect(next.called).to.be.false;
-      expect(revoke.calledTwice).to.be.true;
-      expect(revoke.alwaysCalledWith(sinon.match.any, sinon.match.any, project, userId, 'user')).to.be.true;
-      expect(revoke.firstCall.calledBefore(removal.firstCall)).to.be.true;
-      // Another delete that stopped may have given it back meanwhile; the memberships say where, so they go later.
-      expect(removal.firstCall.calledBefore(revoke.secondCall)).to.be.true;
-      expect(revoke.secondCall.calledBefore(leave.firstCall)).to.be.true;
+      expect(end.calledTwice).to.be.true;
+      expect(end.alwaysCalledWith(mockConfig, String(mockUser.orgId), userId)).to.be.true;
+      expect(end.firstCall.calledBefore(removal.firstCall)).to.be.true;
+      // Another delete that stopped may have given it back meanwhile.
+      expect(removal.firstCall.calledBefore(end.secondCall)).to.be.true;
+      expect(end.secondCall.calledBefore(leave.firstCall)).to.be.true;
       for (const step of [personalInstances.eraseUser, groups]) expect(removal.calledBefore(step)).to.be.true;
       expect(leave.calledOnceWith(req.user.orgId, userId)).to.be.true;
       expect(mockUser.isDeleted).to.be.true;
@@ -3733,7 +3678,6 @@ describe('UserController', () => {
       const heir = '507f1f77bcf86cd7994390aa';
       const other = '507f1f77bcf86cd7994390bb';
       req.user._id = req.user.userId = heir;
-      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
       const admins = MongoUserRepository.prototype.listAdminIds as sinon.SinonStub;
       admins.resolves([heir, other]);
       const transferOwner = sinon.stub().resolves(['p1']);
@@ -3764,7 +3708,6 @@ describe('UserController', () => {
       beforeEach(() => {
         storeDown = false;
         req.user._id = req.user.userId = heir;
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         owner = { p1: userId, p2: heir };
         const list = async (orgId: string, of: string) => {
           if (storeDown && mockUser.isDeleted === true) throw new Error('store down');
@@ -3830,7 +3773,6 @@ describe('UserController', () => {
     it('a person restored while the projects move keeps them: nothing more is taken, and no failure is reported', async () => {
       const heir = '507f1f77bcf86cd7994390aa';
       req.user._id = req.user.userId = heir;
-      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
       const transferOwner = sinon.stub().resolves(['p1']);
       setProjectRepository({
         transferOwner,
@@ -3850,7 +3792,6 @@ describe('UserController', () => {
 
     it('a person restored right before the clean-up of their groups keeps the groups the invite put them in', async () => {
       req.user._id = req.user.userId = '507f1f77bcf86cd7994390aa';
-      sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
       removedStill.resolves(null);
 
       await deleting(null).deleteUser(req, res, next);
@@ -3869,7 +3810,6 @@ describe('UserController', () => {
 
       beforeEach(() => {
         req.user._id = req.user.userId = first;
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         admins = MongoUserRepository.prototype.listAdminIds as sinon.SinonStub;
         admins.resolves([first, second]);
         owner = { p1: userId };
@@ -3935,7 +3875,6 @@ describe('UserController', () => {
         const heir = '507f1f77bcf86cd7994390aa';
         const other = '507f1f77bcf86cd7994390bb';
         req.user._id = req.user.userId = heir;
-        sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves();
         const admins = MongoUserRepository.prototype.listAdminIds as sinon.SinonStub;
         admins.resolves([heir, other]);
         const transferOwner = sinon.stub().resolves(['p1']);
@@ -5044,6 +4983,49 @@ describe('UserController', () => {
       expect(next.firstCall.args[0].statusCode).to.equal(409);
       expect(restore.called).to.be.false;
       expect(record.called).to.be.false;
+    });
+
+    it('ends the project file access left to every removed account before any of them comes back', async () => {
+      req.body = { emails: ['one@test.com', 'two@test.com'], groupIds: [] };
+      stubActorAsOrgAdmin();
+      sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+      const purge = { heirUserId: 'a1', handedOverProjects: ['p1'] };
+      const asked = Date.now();
+      let read = Infinity;
+      const gone = [
+        { _id: 'du1', email: 'one@test.com', isDeleted: true, purge },
+        { _id: 'du2', email: 'two@test.com', isDeleted: true },
+      ];
+      sinon.stub(Users, 'find').callsFake((async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        read = Math.min(read, Date.now());
+        return gone;
+      }) as any);
+      const record = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+      const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+      const end = ProjectFileAccessService.endForRestore as sinon.SinonStub;
+      end.onSecondCall().rejects(new Error('connectors service down'));
+      setProjectRepository({ transferOwner: async () => [] } as never);
+      sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+      sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+      mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+      await controller.addManyUsers(req, res, next);
+
+      // The second one fails: the first stays removed too, and the invite can be sent again.
+      expect(end.args.map((args) => [args[2], args[3]])).to.deep.equal([['du1', purge], ['du2', undefined]]);
+      // From before the accounts were read: what another invite gave them since stays.
+      for (const [, , , , readAt] of end.args) expect(readAt).to.be.within(asked, read - 1);
+      expect(restore.called).to.be.false;
+      expect(record.called).to.be.false;
+      expect((next.firstCall.args[0] as Error).message).to.equal('connectors service down');
+
+      end.reset();
+      end.resolves();
+      next.resetHistory();
+      await controller.addManyUsers(req, res, next);
+      expect(end.callCount).to.equal(2);
+      expect(end.secondCall.calledBefore(restore.firstCall)).to.be.true;
     });
 
     it('restores nothing when the restore cannot be recorded', async () => {

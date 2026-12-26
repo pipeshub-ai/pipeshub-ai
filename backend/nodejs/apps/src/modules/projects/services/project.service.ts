@@ -760,7 +760,7 @@ export class ProjectService {
     memberPrincipalId: string,
     principalType: 'user' | 'team' = 'user',
     callerTeamIds: string[] = [],
-    beforeSave?: (project: ProjectDto) => Promise<unknown>,
+    beforeSave?: (project: ProjectDto) => Promise<void>,
   ): Promise<{ project: ProjectDto; removed: boolean }> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -805,11 +805,8 @@ export class ProjectService {
    * corresponding graph permission — the pull below only touches Mongo.
    */
   /**
-   * Returns projects where the user is a member AND a linked KB exists —
-   * used by `deleteUser` to revoke KB permissions *before* pulling
-   * memberships. Finding first, revoking, then pulling guarantees that a
-   * failed revocation leaves the membership intact so a retry still finds
-   * the projects.
+   * Returns projects where the user is a member AND a linked KB exists: the
+   * collections a restored account keeps its access to.
    */
   static async findProjectsWithLinkedKbForUser(
     orgId: string,
@@ -820,8 +817,8 @@ export class ProjectService {
 
   /**
    * Pulls the user from every project's `members` array in this org.
-   * Call **after** any KB permission revocations that depend on finding
-   * the membership — see `findProjectsWithLinkedKbForUser`.
+   * Their access to the projects' files ends separately, before it
+   * (`ProjectFileAccessService.endForRemoval`).
    * `inUnit` runs the removal, in a unit of work of the caller's; the versions move once it ended.
    */
   static async removeUserFromAllProjects(
