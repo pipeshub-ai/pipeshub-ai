@@ -279,13 +279,17 @@ async def test_an_issue_that_cannot_be_refreshed_holds_up_no_other_issue_or_proj
 
 
 @pytest.mark.parametrize("answer", UNREADABLE)
-async def test_a_reindex_whose_labels_cannot_be_read_writes_nothing(answer: GraphQLResponse) -> None:
+async def test_a_reindex_whose_labels_cannot_be_read_still_updates_the_issue_and_keeps_its_labels(answer: GraphQLResponse) -> None:
     linear = _Linear(many=_labels(120))
     linear.label_answer = answer
     connector = _connected(linear)
     connector._team_in_filter = MagicMock(return_value=True)
+    stored = _ticket("many", labels=_names(120), source_updated_at=1)
+    connector.data_entities_processor.get_typed_record_by_external_id = AsyncMock(return_value=stored)
 
-    assert await connector._check_and_fetch_updated_issue(_ticket("many", source_updated_at=1)) is None
+    record, _ = await connector._check_and_fetch_updated_issue(stored)
+
+    assert record.source_updated_at == _UPDATED_MS and record.labels == _names(120)
 
 
 async def test_a_full_sync_restores_cut_labels_of_an_unchanged_issue() -> None:

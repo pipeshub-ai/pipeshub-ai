@@ -3957,6 +3957,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
               ],
               reasoning: [{ content: 'Carol is paid most' }],
               followUpQuestions: [{ question: "What is Carol's bonus?", confidence: 'High' }],
+              notFound: { subject: 'gone.pdf', hits: 0, line: 'I found nothing on gone.pdf.', near: [] },
+              limits: { items: [], line: 'I could not open gone.pdf.' },
               referenceData: [
                 { name: 'gone.pdf', webUrl: 'https://x.test/gone', type: 'file', app: 'kb' },
                 { name: 'Q3 deck', id: 'kept', type: 'file', app: 'kb' },
@@ -4021,6 +4023,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
           expect(row.reasoning ?? []).to.deep.equal([]);
           expect(row.followUpQuestions ?? []).to.deep.equal([]);
           expect(row.referenceData ?? []).to.deep.equal([]);
+          expect(row).to.not.have.any.keys('notFound', 'limits');
           // Only the link to the deleted record's own citation stays (marked deleted, no text): later passes find the row by it.
           expect(linkedIds(row)).to.deep.equal([w.goneCitation]);
           expect(row.sourceRemoved).to.equal(true);

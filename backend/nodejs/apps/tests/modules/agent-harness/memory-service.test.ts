@@ -1306,8 +1306,8 @@ describe('P7.3 memory service (SV)', () => {
       await crowd((i) => ({
         label: {
           complete: true,
-          sources: [{ kind: 'record', recordId: `rec-${String(i)}` }],
-        } as MemoryEntry['label'],
+          sources: [{ kind: 'indexed', recordId: `rec-${String(i)}` }],
+        },
       }));
       expect(await recalled('ses-here')).to.deep.equal([kept.memoryId]);
     });
