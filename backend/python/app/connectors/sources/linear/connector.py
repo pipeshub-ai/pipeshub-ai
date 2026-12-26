@@ -2069,7 +2069,7 @@ class LinearConnector(LinearPermissionsMixin, BaseConnector):
         retired = await self._retire_label_group_coverage()
         if retired is overdue:
             try:
-                await point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired)})
+                await point.update_sync_point(LABEL_GROUPS_UNRETIRED, {"due": int(not retired), "keepOnFullSync": True})
             except Exception as e:
                 self.logger.warning("Linear label groups: the state of closing them was not stored (%s)", type(e).__name__)
                 return False

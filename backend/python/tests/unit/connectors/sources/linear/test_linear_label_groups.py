@@ -304,9 +304,10 @@ async def test_values_an_outage_outlasted_are_read_once_it_ends(outage: str) -> 
 
 
 @pytest.mark.usefixtures("claims_on")
-async def test_a_run_cut_short_does_not_resume_past_issues_without_values() -> None:
-    linear = _Linear(_workspace(), a=["s1"])
-    linear.failing = True
+@pytest.mark.parametrize("unknown", ["labels_unread", "label_not_listed"])
+async def test_a_run_cut_short_does_not_resume_past_issues_without_values(unknown: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"] if unknown == "labels_unread" else ["late-1"])
+    linear.failing = unknown == "labels_unread"
     connector, _ = _world(linear)
     await connector._load_label_groups(["team-1"])
     checkpoint = connector._team_issue_checkpoint("team-1")
@@ -771,6 +772,22 @@ async def test_groups_that_could_not_be_closed_with_the_switch_off_are_closed_be
     await _sync(connector)
     assert linear.since[-1] is None
     assert store.values("a") == {SEVERITY: ["s2"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_groups_that_could_not_be_closed_are_closed_after_a_full_sync_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", False)
+    restore = _coverage_down(connector)
+    await _sync(connector)
+    restore()
+    points = connector.issues_sync_point.store
+    for key in [k for k, v in points.items() if not v.get("keepOnFullSync")]:  # what asking for a full sync deletes
+        del points[key]
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    await connector._load_label_groups(["team-1"])
+    assert INDEXED not in (await _coverage(connector)).values()
 
 
 @pytest.mark.usefixtures("claims_on")
