@@ -99,7 +99,8 @@ export class PrincipalDeletionService {
    * sealed file objects or the session's key), then opens it to the admin
    * empty. The job also journals each move and erases the uploads the user
    * never sent. If any of it fails, nothing is written and the delete can be
-   * repeated. The removed account; null, writing
+   * repeated. `onRemoved` writes what belongs with the removal in the same
+   * transaction. The removed account; null, writing
    * nothing, where `markDeleted` removes none.
    */
   async handOverUser(
@@ -107,6 +108,7 @@ export class PrincipalDeletionService {
     userId: string,
     byUserId: string,
     removal: Parameters<UserRepository['markDeleted']>[2],
+    onRemoved?: (tx: StoreSession) => Promise<void>,
   ): Promise<UserDto | null> {
     const now = await this.jobs.now();
     const by = principalRefFor(byUserId);
@@ -119,6 +121,7 @@ export class PrincipalDeletionService {
         tx,
       );
       if (removed === null) return null;
+      await onRemoved?.(tx);
       // Who is in each chat is read here: one shared a moment ago is handed over, not erased.
       const owned = await ownedConversations(orgId, userId, tx);
       const sharedIds = owned

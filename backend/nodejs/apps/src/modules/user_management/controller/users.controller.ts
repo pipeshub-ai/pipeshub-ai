@@ -131,7 +131,10 @@ import {
   assertCanPromoteAdmin,
   writeEnsuringAdminCap,
 } from '../services/user-admin.service';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
@@ -273,6 +276,8 @@ export const USER_REACTIVATED_MESSAGE =
 export const USER_REACTIVATE_NOT_FINISHED =
   "The user is reactivated, but agents can't act for them yet. Deactivate and reactivate them again to finish.";
 
+export const USER_DELETE_NOT_RECORDED =
+  "We couldn't delete this user just now. They are still a member; please try again in a moment.";
 export const USER_DELETE_STOPPED =
   "We couldn't delete this user just now. They are still a member, but their access to project files may have to be shared again.";
 
@@ -2048,6 +2053,32 @@ export class UserController {
     }
   }
 
+  /** Ends the sessions and links from before the removal, also if the account later comes back. */
+  private async recordRemoval(
+    { orgId, _id: userId, email }: UserDto,
+    ip: string | undefined,
+    tx?: Tx,
+  ): Promise<void> {
+    try {
+      await getActivityRepository().record(
+        {
+          orgId,
+          userId,
+          email,
+          activityType: userActivitiesType.ACCOUNT_DELETED,
+          ipAddress: ip ?? '',
+        },
+        tx,
+      );
+    } catch (error) {
+      // As it is, for the transaction: it may be one to try again.
+      if (tx) throw error;
+      throw markClientSafe(
+        withCause(new ServiceUnavailableError(USER_DELETE_NOT_RECORDED), error),
+      );
+    }
+  }
+
   private async isGone(orgId: string, userId: string): Promise<boolean> {
     return (await getUserRepository().getAny(orgId, userId))?.isDeleted ?? true;
   }
@@ -2075,18 +2106,6 @@ export class UserController {
     let fields: Record<string, unknown> = {};
     await runRemovalSteps(user, [
       ['access', () => revokeUserAccess(orgId, userId)],
-      // Keeps the sessions ended if the account is later restored.
-      [
-        'sessions',
-        () =>
-          getActivityRepository().record({
-            orgId,
-            userId,
-            email,
-            activityType: userActivitiesType.ACCOUNT_DELETED,
-            ipAddress: req.ip ?? '',
-          }),
-      ],
       ['engineSignIns', () => this.engineSignIns?.eraseUser(orgId, userId)],
       ...more,
       // Before the heir is looked at again: another one takes these over with the rest.
@@ -2188,7 +2207,6 @@ export class UserController {
     res: Response,
     next: NextFunction,
   ): Promise<void> {
-    // Gives back what has been taken or moved so far, for a failure after it.
     try {
       if (!req.user) {
         throw new UnauthorizedError('Unauthorized to delete the user');
@@ -2270,18 +2288,35 @@ export class UserController {
       };
       // CLEANUP-G2: their private conversations go and the shared ones move to an admin in the transaction that removes
       // the account, so a delete that stops, or finds them made an admin meanwhile, leaves them both.
+      // In that transaction too, or a removed account could come back without it. Without transactions it comes first: a
+      // removal that then fails has only signed the person out.
+      const record = (tx?: Tx): Promise<void> =>
+        this.recordRemoval(user, req.ip, tx);
+      const atomic = unitsAreAtomic(this.config.rsAvailable === 'true');
       const removed = await this.withProjectAccessRevoked(
         orgId,
         userId,
-        () =>
-          chatHandOver
+        async () => {
+          if (!atomic) await record();
+          return chatHandOver
             ? chatHandOver.handOverUser(
                 orgId,
                 userId,
                 idOf(actorIdRaw),
                 removal,
+                atomic ? record : undefined,
               )
-            : getUserRepository().markDeleted(orgId, userId, removal),
+            : createUnitOfWork(atomic).run(async (tx) => {
+                const gone = await getUserRepository().markDeleted(
+                  orgId,
+                  userId,
+                  removal,
+                  tx,
+                );
+                if (gone && atomic) await record(tx);
+                return gone;
+              });
+        },
       );
       auditUserChange('user.delete', userId);
       emitPlatformEvent('user.removed', { orgId, userId });
@@ -3024,6 +3059,14 @@ export class UserController {
         removed.purge,
         readAt,
       );
+      // A delete that stopped may not have come to these: whoever is invited back starts without the earlier ones.
+      if (removedByDelete(removed)) {
+        await revokeUserAccess(orgId, removed._id);
+        await getCredentialRepository().clearPassword(
+          removed._id,
+          removed.email,
+        );
+      }
     }
 
     if (deletedUsers.length > 0) {

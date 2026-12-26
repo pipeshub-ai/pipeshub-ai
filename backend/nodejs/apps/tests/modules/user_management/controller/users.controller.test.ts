@@ -6,7 +6,7 @@ import bcrypt from 'bcryptjs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
-import { UserController, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
+import { UserController, USER_DELETE_NOT_RECORDED, USER_DELETE_STOPPED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
 import { BadGatewayError, BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
@@ -16,6 +16,8 @@ import { UserCredentials } from '../../../../src/modules/auth/schema/userCredent
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
+import { MongoActivityRepository } from '../../../../src/libs/repositories/activity/mongo';
+import { MongoCredentialRepository } from '../../../../src/libs/repositories/credential/mongo';
 import { DEFAULT_BRAND, setBrandResolver } from '../../../../src/libs/branding';
 import { NotificationContainer } from '../../../../src/modules/notification/container/notification.container';
 import { userActivitiesType } from '../../../../src/libs/utils/userActivities.utils';
@@ -2634,9 +2636,9 @@ describe('UserController', () => {
         }),
         'the deletion is recorded as ending the account\'s sessions',
       ).to.be.true;
-      // Nothing of the person's goes before they are removed; what ends their ways in goes first after it.
-      expect(removal.calledBefore(recordActivity)).to.be.true;
-      expect(recordActivity.calledBefore(UserGroups.updateMany as sinon.SinonStub)).to.be.true;
+      // Without transactions the entry comes first, so no removed account is without it; nothing else goes before.
+      expect(recordActivity.calledBefore(removal)).to.be.true;
+      expect(removal.calledBefore(UserGroups.updateMany as sinon.SinonStub)).to.be.true;
     });
 
     it('keeps the account with everything it has and publishes nothing when the person was made an admin meanwhile', async () => {
@@ -2652,8 +2654,14 @@ describe('UserController', () => {
       stubOAuthAppsForDeletedUser([]);
       sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
       sinon.stub(UserActivities, 'create').resolves({} as any);
-      // The store no longer finds a member to remove: someone promoted them since the check.
+      // The store no longer finds a member to remove: someone promoted them since the check. With transactions: without
+      // them the end of the sessions is recorded first.
       stubRemoval(null);
+      mockConfig.rsAvailable = 'true';
+      sinon.stub(mongoose, 'startSession').resolves({
+        withTransaction: async (work: () => Promise<unknown>) => work(),
+        endSession: async () => undefined,
+      } as any);
 
       await controller.deleteUser(req, res, next);
 
@@ -2724,7 +2732,7 @@ describe('UserController', () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
       const record = stubSteps();
-      record.onFirstCall().rejects(new Error('mongo timeout'));
+      tokenRepo.revokeAllForUser.onFirstCall().rejects(new Error('mongo timeout'));
       const removal = stubRemovalOf(mockUser);
       const steps = () => [
         UserGroups.updateMany,
@@ -2748,7 +2756,7 @@ describe('UserController', () => {
 
       expect(next.calledOnce, 'the second delete did not fail').to.be.true;
       expect(res.json.calledOnceWith({ message: 'User deleted successfully' })).to.be.true;
-      expect(record.calledTwice).to.be.true;
+      expect(record.calledOnce, 'recorded with the removal').to.be.true;
       expect(removal.calledOnce, 'removed once').to.be.true;
       expect(steps()).to.deep.equal([4, 2, 2, 2, 2]);
       const [first, second] = mockEventService.publishEvent.args.map(([event]: any[]) => event.payload);
@@ -2770,15 +2778,15 @@ describe('UserController', () => {
     it('a person restored while the steps run keeps the rest', async () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
-      const record = stubSteps();
-      record.callsFake((async () => {
+      stubSteps();
+      tokenRepo.revokeAllForUser.callsFake((async () => {
         mockUser.isDeleted = false;
       }) as any);
       stubRemovalOf(mockUser);
 
       await controller.deleteUser(req, res, next);
 
-      expect(record.calledOnce).to.be.true;
+      expect(tokenRepo.revokeAllForUser.calledOnce).to.be.true;
       expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
       expect((UserCredentials.updateOne as sinon.SinonStub).called).to.be.false;
       expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).called).to.be.false;
@@ -2788,8 +2796,8 @@ describe('UserController', () => {
     it('a step that failed before the person was restored is reported', async () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
-      const record = stubSteps();
-      record.callsFake((async () => {
+      stubSteps();
+      tokenRepo.revokeAllForUser.callsFake((async () => {
         mockUser.isDeleted = false;
         throw new Error('mongo timeout');
       }) as any);
@@ -2806,8 +2814,8 @@ describe('UserController', () => {
     it('restored and removed again by another delete while the steps run: the older delete stops', async () => {
       const mockUser = memberRow();
       sinon.stub(Users, 'findOne').resolves(mockUser as any);
-      const record = stubSteps();
-      record.callsFake((async () => {
+      stubSteps();
+      tokenRepo.revokeAllForUser.callsFake((async () => {
         mockUser.deletedAt = new Date(Date.now() + 60_000);
       }) as any);
       stubRemovalOf(mockUser);
@@ -2816,6 +2824,58 @@ describe('UserController', () => {
 
       expect((UserGroups.updateMany as sinon.SinonStub).called).to.be.false;
       expect(mockEventService.publishEvent.called).to.be.false;
+    });
+
+    it('nobody is removed when the end of their sessions cannot be recorded', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      const removal = stubRemovalOf(mockUser);
+      stubSteps().rejects(new Error('mongo timeout'));
+
+      await controller.deleteUser(req, res, next);
+
+      expect(next.firstCall.args[0].message).to.equal(USER_DELETE_NOT_RECORDED);
+      expect(removal.called).to.be.false;
+      expect(tokenRepo.revokeAllForUser.called).to.be.false;
+    });
+
+    it('with transactions, records it in the one that removes the account, and lets a failure of it undo both', async () => {
+      const mockUser = memberRow();
+      sinon.stub(Users, 'findOne').resolves(mockUser as any);
+      stubSteps();
+      const failure = new Error('write conflict');
+      const record = sinon.stub(MongoActivityRepository.prototype, 'record').resolves();
+      record.onFirstCall().rejects(failure);
+      const tx = { store: 'mongo' };
+      const handOverUser = sinon.stub().callsFake(async (...args: any[]) => {
+        await args[4](tx);
+        Object.assign(mockUser, { isDeleted: true, deletedAt: new Date() });
+        return { ...mockUser, _id: String(mockUser._id), orgId: String(mockUser.orgId) };
+      });
+      mockConfig.rsAvailable = 'true';
+      const saved = process.env.PIPESHUB_HARDENED;
+      process.env.PIPESHUB_HARDENED = 'true';
+      try {
+        const deleting = new UserController(
+          mockConfig, mockMailService, mockAuthService, mockLogger, mockEventService, mockNotificationProducer,
+          null, null, null, null, { handOverUser, assertHandOverPossible: sinon.stub().resolves() } as any, null,
+        );
+        await deleting.deleteUser(req, res, next);
+        // As it is: the transaction tries some of them again.
+        expect(next.firstCall.args[0]).to.equal(failure);
+        expect(mockUser.isDeleted).to.be.false;
+        expect(tokenRepo.revokeAllForUser.called).to.be.false;
+
+        await deleting.deleteUser(req, res, next);
+      } finally {
+        if (saved === undefined) delete process.env.PIPESHUB_HARDENED;
+        else process.env.PIPESHUB_HARDENED = saved;
+      }
+      expect(record.callCount, 'never outside it').to.equal(2);
+      for (const { args } of record.getCalls()) {
+        expect(args[0]).to.deep.include({ userId: String(mockUser._id), activityType: userActivitiesType.ACCOUNT_DELETED });
+        expect(args[1]).to.equal(tx);
+      }
     });
 
     it('a person restored since the request found them removed is not deleted anew', async () => {
@@ -3059,7 +3119,8 @@ describe('UserController', () => {
           expect(mockEventService.publishEvent.called).to.be.false;
           expect(eraseUser.called, 'keeps toolsets, accounts, schedules, memories').to.be.false;
           expect((UserGroups.updateMany as sinon.SinonStub).called, 'keeps the groups').to.be.false;
-          expect((UserActivities.create as sinon.SinonStub).called, 'keeps the sessions').to.be.false;
+          // Without transactions it is recorded before the removal, and only then.
+          expect((UserActivities.create as sinon.SinonStub).callCount, 'the sessions').to.equal(tries);
           expect(tokenRepo.revokeAllForUser.called, 'keeps the tokens').to.be.false;
 
           failing = false;
@@ -5027,6 +5088,34 @@ describe('UserController', () => {
       expect(end.callCount).to.equal(2);
       expect(end.secondCall.calledBefore(restore.firstCall)).to.be.true;
     });
+
+    for (const failing of [false, true]) {
+      it(`ends what a delete that stopped had left before the person is back${failing ? '; when that fails nobody is' : ''}`, async () => {
+        req.body = { emails: ['deleted@test.com', 'off@test.com'], groupIds: [] };
+        stubActorAsOrgAdmin();
+        sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
+        const row = { orgId: req.user.orgId, isDeleted: true, role: 'member' };
+        sinon.stub(Users, 'find').resolves([
+          { ...row, _id: 'du1', email: 'deleted@test.com', deletedBy: 'admin-1' },
+          // Removed another way: may come back whole.
+          { ...row, _id: 'du2', email: 'off@test.com' },
+        ] as any);
+        sinon.stub(UserActivities, 'insertMany').resolves([] as any);
+        const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
+        if (failing) clear.rejects(new Error('mongo timeout'));
+        const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
+        sinon.stub(UserGroups, 'updateMany').resolves({} as any);
+        sinon.stub(UserGroups, 'updateOne').resolves({} as any);
+        mockMailService.sendMail.resolves({ statusCode: 200, data: 'sent' });
+
+        await controller.addManyUsers(req, res, next);
+
+        expect(tokenRepo.revokeAllForUser.args.map(([id]: any[]) => id)).to.deep.equal(['du1']);
+        expect(clear.args).to.deep.equal([['du1', 'deleted@test.com']]);
+        expect(restore.called).to.equal(!failing);
+        if (!failing) expect(clear.calledBefore(restore)).to.be.true;
+      });
+    }
 
     it('restores nothing when the restore cannot be recorded', async () => {
       req.body = { emails: ['deleted@test.com'], groupIds: [] };

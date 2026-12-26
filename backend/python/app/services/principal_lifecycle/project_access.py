@@ -63,10 +63,10 @@ async def end_project_file_access(
     """Takes the person's own grants and memberships on the project collections not in ``keep``, whoever created them. What
     a team or the organization is given stays, and so does any other collection. With ``restore`` (the account is about
     to come back) ``keep`` also says which project collections it may give back, whether the hand-over is recorded by now
-    or not. A removal must not do that: when it runs again the projects are already the heir's, so ``keep`` no longer
-    names what was theirs. The person's own edges are read, not the collections' lists of people, which leave out
-    someone removed. What was given at ``given_before`` (epoch ms) or later stays: ``keep`` was read before that, and
-    says nothing of what somebody who came back meanwhile has just been given.
+    or not. A removal must not do that: which of them come back is known only when the person does. The person's own
+    edges are read, not the collections' lists of people, which leave out someone removed. What was given at
+    ``given_before`` (epoch ms) or later stays: ``keep`` was read before that, and says nothing of what somebody who
+    came back meanwhile has just been given.
 
     All of it goes or, when a read or write fails, none, and that raises. Returns what was taken, a collection each, for
     ``give_back_project_file_access``; a person this organization does not have has nothing."""

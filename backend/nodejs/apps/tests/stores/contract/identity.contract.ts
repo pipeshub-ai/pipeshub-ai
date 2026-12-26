@@ -356,6 +356,23 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(await activities.latestSessionEnding(u, other)).to.not.equal(null);
     });
 
+    it('record in a unit of work is written with it, or not at all', async function () {
+      if (!fx.transactional) this.skip();
+      const org = await fx.newOrg();
+      const [gone, kept] = [fx.newId(), fx.newId()];
+      const entry = (userId: string) => ({ orgId: org, userId, email: email(), activityType: 'ACCOUNT DELETED', ipAddress: 'ip' });
+      const undone = new Error('undone');
+      let failure: unknown;
+      await fx.uow.run(async (tx) => {
+        await activities.record(entry(gone), tx);
+        throw undone;
+      }, { org }).catch((e: unknown) => { failure = e; });
+      expect(failure).to.equal(undone);
+      expect(await activities.latestSessionEnding(gone, org)).to.equal(null);
+      await fx.uow.run((tx) => activities.record(entry(kept), tx), { org });
+      expect((await activities.latestSessionEnding(kept, org))?.activityType).to.equal('ACCOUNT DELETED');
+    });
+
     it('record and recordMany write rows the reads can see', async () => {
       const org = await fx.newOrg();
       const [a, b] = [fx.newId(), fx.newId()];

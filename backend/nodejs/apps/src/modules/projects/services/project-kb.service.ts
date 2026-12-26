@@ -449,7 +449,7 @@ export class ProjectKnowledgeBaseService {
       principalType === 'team'
         ? { userIds: [], teamIds: [principalId] }
         : { userIds: [principalId], teamIds: [] };
-    // Bounded: a user delete waits on this, and an unreachable connectors service must fail the delete so it can be retried.
+    // Bounded: a request waits on this, and an unreachable connectors service must fail it.
     const response = await executeConnectorCommand(
       `${appConfig.connectorBackend}/api/v1/kb/${encodeURIComponent(kbId)}/permissions`,
       HttpMethod.DELETE,

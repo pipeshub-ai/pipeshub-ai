@@ -119,6 +119,7 @@ export class PgActivityRepository implements ActivityRepository, Importable {
   ): Promise<ImportStats> {
     return importActivityDocs(kernelTx(tx), collection, docs);
   }
+  /** The unit open here is joined by itself: see `writeForOrg`. */
   async record(entry: NewActivity): Promise<void> {
     await this.recordMany([entry]);
   }

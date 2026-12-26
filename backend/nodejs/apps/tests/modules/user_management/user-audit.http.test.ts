@@ -1014,10 +1014,10 @@ describe('user and group audit lines (HTTP)', function () {
       expect(published).to.equal(0);
     });
 
-    it('T23 the end of the sessions cannot be recorded → 503, the person is removed, the cause logged', async () => {
+    it('T23 the end of the sessions cannot be recorded → 503, nobody is removed, the cause logged', async () => {
       activityFails = true;
       expect((await call('DELETE', `${U}/${max._id}`, ada)).status).to.equal(503);
-      expect(max.isDeleted).to.equal(true);
+      expect(max.isDeleted).to.not.equal(true);
       const failed = failureLines().find((r) => r.message === 'http.request.error')!;
       expect(failed.metadata.error.cause).to.deep.equal({ name: 'Error', message: 'activity store down' });
     });

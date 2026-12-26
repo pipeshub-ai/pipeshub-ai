@@ -32,11 +32,13 @@ describe('ProjectFileAccessService', () => {
     calls = [];
     answer = { statusCode: 200, data: { closed: 1, taken: TAKEN } };
     store = {
-      list: sinon.stub().resolves({ rows: [{ _id: 'own', linkedKnowledgeBaseId: 'kb-own' }, { _id: 'bare' }], total: 2 }),
+      list: sinon.stub().resolves({ rows: [{ _id: 'own', userId: U, linkedKnowledgeBaseId: 'kb-own', members: [] }, { _id: 'bare', userId: U, members: [] }], total: 2 }),
+      listWithLinkedKb: sinon.stub().resolves([]),
       listWithLinkedKbForMember: sinon.stub().resolves([]),
       getLive: sinon.stub().resolves(null),
     };
     setProjectRepository(store as never);
+    setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
     sinon.stub(AIServiceCommand.prototype, 'execute').callsFake(function (this: AIServiceCommand<unknown>) {
       calls.push(this as unknown as Call);
       return Promise.resolve(answer as never);
@@ -46,6 +48,7 @@ describe('ProjectFileAccessService', () => {
   afterEach(() => {
     sinon.restore();
     setProjectRepository();
+    setUserRepository();
   });
 
   const failureOf = async (work: Promise<unknown>): Promise<{ statusCode?: number; message?: string } | undefined> => {
@@ -69,6 +72,34 @@ describe('ProjectFileAccessService', () => {
     expect([claims['orgId'], claims['scopes']]).to.deep.equal([ORG, ['principal:erase']]);
     expect(claims).to.not.have.property('userId');
     expect(store.list!.firstCall.args.slice(0, 2)).to.deep.equal([ORG, U]);
+  });
+
+  it('asked again once the account is removed, keeps the collections handed over with it: a restore needs them', async () => {
+    let account: unknown = { isDeleted: true, purge: { heirUserId: HEIR, handedOverProjects: ['moved'] } };
+    setUserRepository({ getAny: async () => account } as never);
+    store.list!.resolves({ rows: [], total: 0 });
+    // The heir's now, whoever created the collection.
+    store.listWithLinkedKb!.withArgs(ORG, ['moved']).resolves([{ _id: 'moved', userId: HEIR, linkedKnowledgeBaseId: 'kb-moved' }]);
+    await ProjectFileAccessService.endForRemoval(config, ORG, U);
+    expect(JSON.parse(calls[0]!.body)).to.deep.equal({ userId: U, keep: ['kb-moved'], restore: false });
+
+    // Of an earlier removal: the person is back, and what the heir still has is not theirs.
+    account = { isDeleted: false, purge: { heirUserId: HEIR, handedOverProjects: ['moved'] } };
+    await ProjectFileAccessService.endForRemoval(config, ORG, U);
+    expect(JSON.parse(calls[1]!.body).keep).to.deep.equal([]);
+  });
+
+  it('a project handed over while the removal reads what they own is kept', async () => {
+    let moved = false;
+    setUserRepository({ getAny: async () => ({ isDeleted: true, purge: moved ? { handedOverProjects: ['own'] } : {} }) } as never);
+    const own = { _id: 'own', userId: U, linkedKnowledgeBaseId: 'kb-own', members: [] };
+    store.list!.callsFake(async () => {
+      moved = true;
+      return { rows: [], total: 0 };
+    });
+    store.listWithLinkedKb!.withArgs(ORG, ['own']).resolves([own]);
+    await ProjectFileAccessService.endForRemoval(config, ORG, U);
+    expect(JSON.parse(calls[0]!.body).keep).to.deep.equal(['kb-own']);
   });
 
   it('a restore keeps what a project of theirs backs: owned, listed in, or about to come back from the heir', async () => {
@@ -112,24 +143,66 @@ describe('ProjectFileAccessService', () => {
     /** Whether the account is removed, each time it is read; the last goes on. */
     let removed: boolean[];
 
+    const member = (principalId: string, role: string, principalType = 'user'): unknown => ({ principalId, role, principalType });
+    const listed = (role: string): unknown => ({ _id: 'x', userId: 'owner', linkedKnowledgeBaseId: 'kb-x', members: [member(U, role)] });
+    const WRITER = [{ id: 'kb-x', role: 'WRITER', listed: true }];
+
     beforeEach(() => {
+      store.listWithLinkedKbForMember!.resolves([listed('editor')]);
       removed = [false];
       setUserRepository({
         getAny: async () => ({ isDeleted: removed.length > 1 ? removed.shift() : removed[0] }),
       } as never);
     });
 
-    afterEach(() => setUserRepository());
-
     const sent = (): unknown[] => calls.map((call) => [call.uri.split('/').pop(), JSON.parse(call.body)]);
 
-    it('gives an account that stays exactly what was taken, on a service token', async () => {
-      expect(await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN)).to.equal(true);
-      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: TAKEN }]]);
+    it('gives an account that stays what was taken, on a service token', async () => {
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: WRITER }]]);
+    });
+
+    it('gives an owner exactly what was taken, and a membership without a role as it was', async () => {
+      const taken = [{ id: 'kb-own', role: 'OWNER', listed: true }, { id: 'kb-x', role: null, listed: true }];
+      await ProjectFileAccessService.giveBack(config, ORG, U, taken);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken }]]);
+    });
+
+    it('gives only what their projects give them now, in the role they have there now', async () => {
+      store.listWithLinkedKbForMember!.resolves([listed('viewer')]);
+      const left = { id: 'kb-left', role: 'WRITER', listed: true };
+      await ProjectFileAccessService.giveBack(config, ORG, U, [...TAKEN, left]);
+      expect(sent()).to.deep.equal([['give-back', { userId: U, taken: [{ id: 'kb-x', role: 'READER', listed: true }] }]]);
+
+      store.listWithLinkedKbForMember!.resolves([]);
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, [left])).to.equal(true);
+      expect(calls, 'nothing is asked for a project they left').to.have.length(1);
+    });
+
+    it('takes it again when they left the project while it was on its way', async () => {
+      store.listWithLinkedKbForMember!.onFirstCall().resolves([listed('editor')]);
+      store.listWithLinkedKbForMember!.resolves([]);
+      answer = { statusCode: 200, data: { closed: 1, taken: WRITER } };
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
+      expect(sent()).to.deep.equal([
+        ['give-back', { userId: U, taken: WRITER }],
+        ['end', { userId: U, keep: ['kb-own'], restore: false }],
+      ]);
+    });
+
+    it('gives the new role when it changed while the old one was on its way', async () => {
+      store.listWithLinkedKbForMember!.onFirstCall().resolves([listed('editor')]);
+      store.listWithLinkedKbForMember!.resolves([listed('viewer')]);
+      answer = { statusCode: 200, data: { closed: 1, taken: WRITER } };
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(true);
+      expect(sent()).to.deep.equal([
+        ['give-back', { userId: U, taken: WRITER }],
+        ['end', { userId: U, keep: ['kb-own'], restore: false }],
+        ['give-back', { userId: U, taken: [{ id: 'kb-x', role: 'READER', listed: true }] }],
+      ]);
     });
 
     it('without an answer, gives what the projects they are a member of give them', async () => {
-      const member = (principalId: string, role: string, principalType = 'user'): unknown => ({ principalId, role, principalType });
       store.listWithLinkedKbForMember!.resolves([
         { linkedKnowledgeBaseId: 'kb-e', members: [member('other', 'viewer'), member(U, 'editor')] },
         { linkedKnowledgeBaseId: 'kb-v', members: [member(U, 'viewer')] },

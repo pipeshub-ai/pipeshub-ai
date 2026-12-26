@@ -97,8 +97,10 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       const stamped = sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
       const jobs = jobsStub();
       const { svc, sessions, workspaces } = service(jobs);
+      const onRemoved = sinon.stub().resolves();
 
-      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
+      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL, onRemoved)).to.equal(GONE);
+      expect(onRemoved.calledOnceWithExactly(TX) && onRemoved.calledAfter(remove), 'in the transaction, after the removal').to.equal(true);
       expect(remove.firstCall.args).to.deep.equal([ORG, USER, REMOVAL, TX]);
       expect(remove.calledBefore(find), 'who is in the chats is read in the transaction').to.equal(true);
       expect(find.firstCall.args[2]).to.deep.equal({ session: TX });
@@ -214,7 +216,9 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       remove.resolves(null);
       const jobs = jobsStub();
       const { svc, sessions, workspaces } = service(jobs);
-      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(null);
+      const onRemoved = sinon.stub().resolves();
+      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL, onRemoved)).to.equal(null);
+      expect(onRemoved.called).to.equal(false);
       expect(updates.called || sessions.enqueueMany.called || jobs.requestUser.called || workspaces.retireRoots.called).to.equal(false);
     });
 
