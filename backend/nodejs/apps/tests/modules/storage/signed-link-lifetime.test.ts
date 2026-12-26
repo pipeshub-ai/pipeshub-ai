@@ -5,12 +5,14 @@ import { readdirSync, readFileSync } from 'fs'
 import { join, relative, sep } from 'path'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
-import { ContainerClient } from '@azure/storage-blob'
+import { generateKeyPairSync } from 'crypto'
+import { BlobServiceClient, ContainerClient } from '@azure/storage-blob'
 import { ValidationMiddleware } from '../../../src/libs/middlewares/validation.middleware'
 import { ValidationError } from '../../../src/libs/errors/validation.error'
 import { StorageController } from '../../../src/modules/storage/controllers/storage.controller'
 import AmazonS3Adapter from '../../../src/modules/storage/providers/s3.provider'
-import AzureBlobStorageAdapter from '../../../src/modules/storage/providers/azure.provider'
+import AzureBlobStorageAdapter, { forgetVerifiedContainers } from '../../../src/modules/storage/providers/azure.provider'
+import GoogleCloudStorageAdapter from '../../../src/modules/storage/providers/gcs.provider'
 import { StorageServiceInterface } from '../../../src/modules/storage/services/storage.service'
 import { StorageVendor } from '../../../src/modules/storage/types/storage.service.types'
 import * as storageUtils from '../../../src/modules/storage/utils/utils'
@@ -40,6 +42,23 @@ const azure = (): StorageServiceInterface => {
   return adapter
 }
 
+const azureIdentity = (): StorageServiceInterface =>
+  new AzureBlobStorageAdapter({ authMethod: 'identity', accountName: 'account', containerName: 'container' } as any)
+
+const googleKey = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+}).privateKey
+const google = (): StorageServiceInterface =>
+  new GoogleCloudStorageAdapter({
+    bucketName: 'bucket',
+    authMethod: 'serviceAccountKey',
+    serviceAccountKey: JSON.stringify({
+      type: 'service_account', project_id: 'proj', client_email: 'sa@proj.iam.gserviceaccount.com', private_key: googleKey,
+    }),
+  })
+
 const storedDocument = (vendor: StorageVendor): any => ({
   _id: new mongoose.Types.ObjectId(),
   documentName: 'report',
@@ -50,16 +69,20 @@ const storedDocument = (vendor: StorageVendor): any => ({
   orgId: ORG,
   s3: { url: `https://bucket.s3.us-east-1.amazonaws.com/${ORG}/PipesHub/report.pdf` },
   azureBlob: { url: `https://account.blob.core.windows.net/container/${ORG}/PipesHub/report.pdf` },
+  gcs: { url: `https://storage.googleapis.com/bucket/${ORG}/PipesHub/report.pdf` },
 })
 
 /** Seconds the link itself says it works for, from the moment it was signed (the clock is frozen at NOW). */
 const s3Lifetime = (url: string): number => Number(new URL(url).searchParams.get('X-Amz-Expires'))
+const googleLifetime = (url: string): number => Number(new URL(url).searchParams.get('X-Goog-Expires'))
 const azureLifetime = (url: string): number =>
   (Date.parse(new URL(url).searchParams.get('se') as string) - NOW) / 1000
 
 const kinds = [
   { name: 'S3', vendor: StorageVendor.S3, build: s3, lifetime: s3Lifetime },
   { name: 'Azure Blob', vendor: StorageVendor.AzureBlob, build: azure, lifetime: azureLifetime },
+  { name: 'Azure Blob under a managed identity', vendor: StorageVendor.AzureBlob, build: azureIdentity, lifetime: azureLifetime },
+  { name: 'Google Cloud Storage', vendor: StorageVendor.Gcs, build: google, lifetime: googleLifetime },
 ]
 
 describe('Signed storage links: at most one hour', () => {
@@ -70,9 +93,16 @@ describe('Signed storage links: at most one hour', () => {
     clock = sinon.useFakeTimers({ now: NOW, toFake: ['Date'] })
     // An Azure adapter checks its container as it is built, a request to the store.
     sinon.stub(ContainerClient.prototype, 'createIfNotExists').resolves({ succeeded: false } as any)
+    // Azure's answer when it is asked for a key to sign with, good for longer than any link here.
+    sinon.stub(BlobServiceClient.prototype, 'getUserDelegationKey').resolves({
+      signedObjectId: 'o', signedTenantId: 't', signedStartsOn: new Date(NOW), signedExpiresOn: new Date(NOW + WEEK * 1000),
+      signedService: 'b', signedVersion: '2024-11-04', value: Buffer.alloc(32, 1).toString('base64'),
+    } as any)
   })
   afterEach(() => {
     clock.restore()
+    // Kept for the process: a container this suite's stub answered for would count as checked, and a delegation key as held.
+    forgetVerifiedContainers()
     sinon.restore()
   })
 
@@ -199,7 +229,7 @@ describe('Signed storage links: at most one hour', () => {
     }
   })
 
-  // A new caller gets the rule only if it signs through one of the two places that apply it.
+  // A new caller gets the rule only if it signs through one of the places that apply it.
   describe('nothing else signs a storage link', () => {
     const src = join(__dirname, '../../../src')
     const sources = (dir: string): string[] =>
@@ -226,7 +256,14 @@ describe('Signed storage links: at most one hour', () => {
 
     it('signs Azure SAS URLs only in one function of the Azure provider', () => {
       expect(uses(/\.generate(?:UserDelegation)?SasUrl\(|generate(?:Blob|Account)SASQueryParameters/g)).to.deep.equal({
-        'modules/storage/providers/azure.provider.ts': 1,
+        'modules/storage/providers/azure.provider.ts': 2,
+      })
+    })
+
+    it('signs Google Cloud Storage URLs only in one function of its provider, and a 60 s probe when settings are saved', () => {
+      expect(uses(/\.getSignedUrl\(\{/g)).to.deep.equal({
+        'modules/storage/providers/gcs.provider.ts': 1,
+        'modules/storage/utils/gcs-health-check.util.ts': 1,
       })
     })
   })

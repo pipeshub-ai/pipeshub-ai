@@ -61,7 +61,7 @@ issues that key to a role held on the storage account (or above): if you narrow 
 assign **Storage Blob Delegator** on the storage account, and create the container yourself first.
 
 Only Azure's blob endpoints over `https` are accepted (`core.windows.net`, `core.usgovcloudapi.net`,
-`core.chinacloudapi.cn`). Links signed this way last at most seven days. Saving writes and deletes one small blob,
+`core.chinacloudapi.cn`). Links signed this way last at most one hour. Saving writes and deletes one small blob,
 so a read-only role is refused there and then. The storage account must be in the same Microsoft Entra tenant as the
 identity.
 
@@ -78,7 +78,7 @@ With application default credentials, also:
   so it can sign download and upload links without holding a key.
 
 With a service account key, links are signed with the key and neither of those is needed. With application default
-credentials a link lasts at most 12 hours, because Google only guarantees its signing key that long.
+credentials a link lasts at most one hour, as every signed link does.
 
 If PipesHub could not sign in because the server had no identity yet (for example the metadata service was not
 reachable), try again once that is fixed. PipesHub looks again, for storage and for models, so no restart is needed;

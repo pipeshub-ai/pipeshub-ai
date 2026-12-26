@@ -2,7 +2,7 @@ import { MAX_SIGNED_URL_TTL_SECONDS } from '../constants/constants';
 
 /**
  * The lifetime, in whole seconds, a storage link is signed with. Every signer
- * (`s3-client.ts`, the Azure provider's `signSasUrl`) passes what it was asked
+ * (`s3-client.ts`, the Azure provider's `sasUrl`, the Google provider's `sign`) passes what it was asked
  * for through here, so no caller can obtain a longer one. Unset means the
  * maximum; anything that is not a positive finite number is refused rather than
  * turned into a link.
