@@ -752,17 +752,19 @@ class FollowerEnrichment:
         return {**row, OWED_SINCE_FIELD: now}
 
     async def retry_later(
-        self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False
+        self, row: Mapping[str, Any], stage: str, result: SettleResult, *, fence_due: bool = False, give_up: bool = True
     ) -> SettleResult:
         """Read the copy again at ``retry_due`` (fenced on the due time the caller read, when asked), or give it up. A classification given
         up ends SKIPPED (``OWED_UNSETTLED``) and is re-owed by the revision's next COMPLETED classification (``reowe_finalised_copies``); an
         entities give-up only removes the marker (the copy has no entity status to carry a reason, and nothing re-owes entities), so it is
-        final for the revision and logged with its reason."""
+        final for the revision and logged with its reason. ``give_up=False``: a copy past that time is read again after the longest wait."""
         copy_id = str(row.get("id") or row.get("_key") or "")
         rev = str(row.get("contentRev") or "")
         if _due_of(row, stage) is None:
             row = await self._restart_retry_clock(row, stage)
         due = self.retry_due(row)
+        if due is None and not give_up:
+            due = self._clock_ms() + OWED_RETRY_CAP_MS
         if due is None:
             self.counters["owed_given_up"] += 1
             self._logger.warning(
@@ -1006,10 +1008,11 @@ class FollowerSweep:
 
     async def _defer_failed(self, stage: str, vrid: str, members: list[Mapping[str, Any]]) -> None:
         """A later due time for the copies of a failed visit, fenced on the one this pass read: a copy the visit had already
-        settled or handed on keeps what it got. Never raises: a copy it cannot write stays due."""
+        settled or handed on keeps what it got. None is given up, however long it has owed: a failed visit looks the same when a
+        store is down. Never raises: a copy it cannot write stays due."""
         try:
             for row in members:
-                _ = await self._enrichment.retry_later(row, stage, SettleResult.SKIPPED_NOOP, fence_due=True)
+                _ = await self._enrichment.retry_later(row, stage, SettleResult.SKIPPED_NOOP, fence_due=True, give_up=False)
         except Exception as exc:
             log_failure(self._logger, "followers.defer_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
 

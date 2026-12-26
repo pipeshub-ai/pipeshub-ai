@@ -9,6 +9,8 @@ from app.config.constants.arangodb import ProgressStatus
 from app.models.blocks import SemanticMetadata
 from app.modules.pipeline.coordinator import FollowerRedrive
 from app.modules.pipeline.followers import (
+    OWED_GIVE_UP_MS,
+    OWED_RETRY_CAP_MS,
     SWEEP_FAILURES_IN_A_ROW,
     RevisionState,
     SettleResult,
@@ -317,6 +319,22 @@ async def test_a_failed_visit_whose_copies_cannot_be_deferred_ends_nothing(caplo
         await world.sweep.run_org("org-1")
     assert asked == ["bad", "good"]
     assert [r.getMessage().split()[0] for r in caplog.records if "_failed" in r.getMessage()] == ["followers.visit_failed", "followers.defer_failed"]
+
+
+@pytest.mark.asyncio
+async def test_a_store_outage_gives_no_copy_up_however_long_it_has_owed() -> None:
+    world, _ = _failing_world(["old"], bad="none")
+    now = world.clock.now_ms
+    _row(world, "copy-0")["owedSince"] = now - 2 * OWED_GIVE_UP_MS
+
+    async def down(_key: str) -> None:
+        raise ConnectionError("store down")
+
+    world.states.get = down  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):
+        await world.sweep.run_org("org-1")
+    row = _row(world, "copy-0")
+    assert (row["classifyOwed"], row["classifyOwedDueAt"], row["extractionStatus"]) == (True, now + OWED_RETRY_CAP_MS, "NOT_STARTED")
 
 
 @pytest.mark.asyncio
