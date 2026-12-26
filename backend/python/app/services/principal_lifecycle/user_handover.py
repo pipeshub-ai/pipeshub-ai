@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from app.config.configuration_service import ConfigConflict
+from app.config.configuration_service import NO_CHANGE, ConfigConflict
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.services.cache.invalidation_hooks import notify_principals_changed
@@ -201,7 +201,10 @@ async def give_back_handover(
     if theirs is None:
         await forget_handover(config_service, org_id, user_id)
     else:
+        # A record that went meanwhile (the user was erased) stays gone.
         await config_service.update_config(
-            handover_key(org_id, user_id), lambda current: {_THEIRS: (current or record)[_THEIRS]}, keep_in_cache=False,
+            handover_key(org_id, user_id),
+            lambda current: {_THEIRS: current[_THEIRS]} if isinstance(current, dict) and _THEIRS in current else NO_CHANGE,
+            keep_in_cache=False,
         )
     return given

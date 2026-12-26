@@ -83,3 +83,4 @@ backend/python/app/modules/record_index/projector_state.py::ConfigProjectorState
 backend/python/app/services/vector_db/collection_manifest.py::CollectionManifestStore._put: one collection's own manifest entry, written whole under the store's lock after the type check on a fresh read
 backend/python/app/modules/indexing/symbol_unit_kind_backfill.py::backfill_symbol_unit_kind.save_position: backfill progress written whole by the one run that holds the backfill lease
 backend/python/app/services/vector_db/symbol_unit_kind.py::mark_backfilled: the backfill's done marker: the same value however often it is set
+backend/python/app/services/principal_lifecycle/user_handover.py::keep_project_collections: one field merged into the person's hand-over record, which a restore asked for before the removal is recorded creates
