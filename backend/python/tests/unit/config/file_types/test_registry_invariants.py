@@ -47,6 +47,7 @@ _ROUTE_HANDLER = {
     Route.IMAGE: "process_image",
     Route.CODE: "process_code_document",
     Route.MSG: "process_msg_document",
+    Route.EML: "process_msg_document",
     Route.LIBREOFFICE_DOCX: "process_libreoffice_document",
     Route.PLAIN_TEXT: "process_plain_text_document",
 }

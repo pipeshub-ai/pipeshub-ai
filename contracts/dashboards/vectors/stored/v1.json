@@ -1,0 +1,190 @@
+{
+  "schemaVersion": 1,
+  "title": "My overdue tickets",
+  "layout": "grid",
+  "timezone": "viewer",
+  "weekStartsOn": "monday",
+  "refreshSeconds": 300,
+  "queries": {
+    "overdue": {
+      "where": [
+        {
+          "field": "record_type",
+          "in": [
+            "TICKET"
+          ]
+        },
+        {
+          "person": {
+            "role": "assignee",
+            "is": "me"
+          }
+        },
+        {
+          "field": "priority",
+          "in": [
+            "HIGH",
+            "HIGHEST",
+            "CRITICAL",
+            "BLOCKER"
+          ]
+        },
+        {
+          "field": "due",
+          "to": "today-1d"
+        },
+        {
+          "field": "state_category",
+          "in": [
+            "not_started",
+            "in_progress",
+            "open"
+          ]
+        }
+      ]
+    },
+    "constructor": {
+      "where": [
+        {
+          "container": {
+            "ids": [
+              "c-1",
+              "c-2"
+            ]
+          }
+        },
+        {
+          "parent": {
+            "ids": [
+              "r-1"
+            ]
+          }
+        },
+        {
+          "person": {
+            "role": "reporter",
+            "ids": [
+              "p-1",
+              "p-2"
+            ]
+          }
+        },
+        {
+          "any_of": [
+            {
+              "field": "labels",
+              "in": [
+                "bug",
+                "Störung"
+              ]
+            },
+            {
+              "all_of": [
+                {
+                  "field": "points",
+                  "from": 0.5,
+                  "to": 8
+                },
+                {
+                  "person": {
+                    "role": "reviewer",
+                    "missing": true
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "field": "milestone",
+            "missing": false
+          }
+        },
+        {
+          "field": "updated",
+          "from": "start_of_week",
+          "to": "now+2h"
+        },
+        {
+          "field": "deal_outcome",
+          "in": [
+            "WON"
+          ]
+        }
+      ]
+    }
+  },
+  "tiles": [
+    {
+      "id": "t1",
+      "type": "number",
+      "title": "Past due",
+      "width": "third",
+      "query": "overdue"
+    },
+    {
+      "id": "t2",
+      "type": "table",
+      "title": "The tickets",
+      "width": "full",
+      "query": "overdue",
+      "columns": [
+        "title",
+        "priority",
+        "due",
+        "status"
+      ],
+      "sort": "due asc",
+      "rows": 25
+    },
+    {
+      "id": "t3",
+      "type": "number",
+      "title": "Points left",
+      "width": "third",
+      "query": "overdue",
+      "measure": {
+        "op": "sum",
+        "field": "points"
+      }
+    },
+    {
+      "id": "t5",
+      "type": "bar",
+      "title": "By label",
+      "width": "half",
+      "query": "constructor",
+      "group_by": {
+        "field": "labels"
+      }
+    },
+    {
+      "id": "t6",
+      "type": "bar",
+      "title": "By person",
+      "width": "half",
+      "query": "constructor",
+      "group_by": {
+        "person_role": "assignee"
+      }
+    },
+    {
+      "id": "t7",
+      "type": "line",
+      "title": "By month",
+      "width": "half",
+      "query": "constructor",
+      "group_by": {
+        "month": "created"
+      }
+    },
+    {
+      "id": "t12",
+      "type": "text",
+      "title": "About",
+      "width": "full",
+      "text": "What each team still has to do."
+    }
+  ]
+}

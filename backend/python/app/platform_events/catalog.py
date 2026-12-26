@@ -1796,3 +1796,8 @@ _event(
     "pool_idle",
     "pool_max",
 )
+_event(
+    "outbound_address.refused",
+    "Something asked to connect to an address the deployment never reaches for a customer (a connector, model, MCP or sign-in server's host, or a page to fetch). kind: metadata (link-local or cloud metadata), loopback (this machine) or private (any other address or name that is not public). Never the address or the host name",
+    "kind",
+)

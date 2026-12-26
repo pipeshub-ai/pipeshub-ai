@@ -126,7 +126,7 @@ image:
   digest: ""
   # What the app image can run: the image's `ai.pipeshub.capabilities` label
   # (docker image inspect <image> --format '{{ index .Config.Labels "ai.pipeshub.capabilities" }}').
-  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file when the image tag names a release after 1.3
+  # "auto", alone or in a list ("auto,live-probes"), is sandbox-broker and agent-harness, plus secret-key-file, external-store-tls and kafka-env-config when the image tag names release 1.4.0 or later
   # (releases up to 1.3, moving tags such as `slim` and `latest`, custom tags, and any image pinned by `digest`, where
   # the tag does not say what runs, get SECRET_KEY as a variable, which every image reads; for a pinned image that reads
   # the file, set "auto,secret-key-file"). For any other image, list its label here; "none" for one older than the
@@ -134,6 +134,8 @@ image:
   # execution, the agent harness off). `live-probes` (the app's /api/v1/health/live route) is not in "auto": the
   # liveness probe stays on /api/v1/health until you add it. Nor is `ready-probes` (the app's /api/v1/health/ready
   # route): the readiness probe stays on /api/v1/health until you add it.
+  # `external-store-tls` (the external Qdrant and Neo4j TLS switches) is in no release up to 1.3; with a custom tag or
+  # a digest of a newer build, add it here. The same holds for `kafka-env-config`, which `kafka.external` needs.
   capabilities: "auto"
 
 # More pull secrets for the pods this chart templates; the bundled Bitnami MongoDB and Redis read only
@@ -656,6 +658,18 @@ config:
     apiKeySecret:
       name: ""
       key: ""
+  # How tables in PDFs are read, and the shadow run that measures the table-structure model and only logs the result
+  # (docs/indexing-service.md). Empty leaves the variable unset; an extraEnv entry of the same name wins.
+  pdfTables:
+    extraction: ""       # PDF_TABLE_EXTRACTION: legacy (app default), shadow or evidence
+    hybridShadow: ""     # PDF_TABLE_HYBRID_SHADOW: "true" starts the shadow run; needs extraction: shadow (app default false)
+    maxTablesPerDoc: ""  # PDF_TABLE_MODEL_MAX_TABLES_PER_DOC (app default 300)
+    timeoutS: ""         # PDF_TABLE_MODEL_TIMEOUT_S, for one table (app default 120)
+    docSeconds: ""       # PDF_TABLE_MODEL_DOC_SECONDS, for one document (app default 300)
+    # PIPESHUB_TABLE_SPOOL_DIR: where the shadow run keeps table images while a PDF is parsed. The app must be able to
+    # write there: the chart adds no volume for it. Keep it on the pod's own disk, never on a shared volume. Empty: the
+    # container's temp directory.
+    spoolDir: ""
   # Seconds a connector may show "syncing" with no progress before the app marks the run failed (and owes a resync). A
   # running sync records progress every minute, so this only catches a sync whose pod died. With more than one app pod,
   # every pod checks every 5 minutes, so the repair lands within 5 minutes after this window; values below 300 count as 300.
@@ -1230,6 +1244,26 @@ storeTls:
     key: ca.crt
 
 mongodb:
+  # The subchart's own setting; read to recognise its workloads.
+  nameOverride: ""
+  # Not supported (see allowRename above); read so that a claim it named is still protected.
+  fullnameOverride: ""
+  # A MongoDB you run (chart README, "External stores"). Also set
+  # mongodb.enabled=false and mongodb.builtin.enabled=false.
+  external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
+    enabled: false
+    # Secret holding the whole connection URI, credentials and TLS options
+    # included. A private CA: storeTls.ca plus
+    # tlsCAFile=/etc/pipeshub/store-tls/ca.crt in the URI.
+    existingSecret: ""
+    uriKey: mongodb-uri
+    database: es
+    # false only for a single server without a replica set.
+    replicaSet: true
   # Bitnami subchart. Existing installs keep this. New AWS installs set it false
   # and use mongodb.builtin instead (official mongo image, chart-owned StatefulSet).
   enabled: true
@@ -1332,6 +1366,8 @@ mongodb:
     enabled: false
 
 redis:
+  # The subchart's own setting; read to recognise its workloads.
+  nameOverride: ""
   # The API needs Redis 6.2 or later: it takes single-use sign-in codes with GETDEL.
   # A managed Redis (MemoryDB, ElastiCache) must run engine 6.2 or later as well.
   # Set to false (with redis.external.enabled=true, or redis.builtin.enabled=true)
@@ -1428,6 +1464,13 @@ redis:
   # or the app fails fast at startup naming the unregistered mode.
   providerModule: ""
   external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
+    # Secret holding the password, instead of redis.auth.password.
+    existingSecret: ""
+    passwordKey: redis-password
     enabled: false     # true: do not deploy in-cluster Redis; use host or clusterEndpoints below
     # Standalone endpoint (ElastiCache with cluster mode disabled, or any
     # single primary). The primary DNS name follows a failover. Requires
@@ -1667,6 +1710,18 @@ zookeeper:
       - ALL
 
 kafka:
+  # Kafka brokers you run, with messageBroker.type=kafka. New installs only.
+  external:
+    enabled: false
+    # Comma-separated host:port list.
+    brokers: ""
+    # TLS verified against the public CAs; a private CA is not supported.
+    ssl: true
+    # plain, scram-sha-256, scram-sha-512, or none for no authentication.
+    saslMechanism: scram-sha-512
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
   # The JVM options (KAFKA_HEAP_OPTS). Empty: the heap is half resources.limits.memory (-Xmx = -Xms), the rest is left
   # for metaspace, direct buffers and the page cache; the image's own default is a fixed 1 GB heap, the whole default limit.
   heapOpts: ""
@@ -1720,6 +1775,22 @@ kafka:
       - ALL
 
 qdrant:
+  # A Qdrant you run.
+  external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
+    enabled: false
+    host: ""
+    port: 6333
+    grpcPort: 6334
+    existingSecret: ""
+    apiKeyKey: qdrant-api-key
+    # TLS, verified against the public CAs or storeTls.ca. false sends the API
+    # key in the clear; an image up to release 1.3.0 needs false.
+    tls:
+      enabled: true
   replicaCount: 2  # 2 nodes: one can fail while the other keeps serving
   # Qdrant keeps the open-file limit it is started with; the container raises
   # its soft limit to this, within the node's hard limit (Compose ships 50000).
@@ -1833,6 +1904,23 @@ qdrant:
 # Neo4j (enabled by default). When enabled, the app uses Neo4j as the graph database (DATA_STORE=neo4j).
 # Override neo4j.auth.password in production (e.g. --set neo4j.auth.password=... or values from secret manager).
 neo4j:
+  # A Neo4j you run. Also set neo4j.enabled=false.
+  external:
+    # true once the data of the chart's own store was copied over; an upgrade that drops that store asks for it.
+    dataMoved: false
+    # true once what was written externally was copied back; turning `enabled` off again asks for it.
+    dataMovedBack: false
+    enabled: false
+    # e.g. neo4j+s://<id>.databases.neo4j.io
+    uri: ""
+    username: neo4j
+    database: neo4j
+    existingSecret: ""
+    passwordKey: neo4j-password
+    # For a bolt:// or neo4j:// URI: TLS verified against storeTls.ca or the
+    # public CAs (a +s URI has its own). false sends the password in the clear.
+    tls:
+      enabled: true
   enabled: true
   # Neo4j causal clustering requires the Enterprise edition and a license.
   # The default Community image below does NOT support clustering; running
