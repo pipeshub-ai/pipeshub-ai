@@ -1,10 +1,11 @@
+import { execFile } from 'child_process'
 import 'reflect-metadata'
 import { createHash, generateKeyPairSync } from 'crypto'
 import { tmpdir } from 'os'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import { Readable, Writable } from 'stream'
-import { inspect } from 'util'
+import { inspect, promisify } from 'util'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import nock from 'nock'
@@ -13,7 +14,7 @@ import { Bucket, File, Storage } from '@google-cloud/storage'
 import { gcpMetadata, GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
 import { temporarySigningStatus, endRequestsAtDeadline, gcsClient, gcsRequestDeadline, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
-import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
+import { checkGcsAccess, gcsCheckMessage } from '../../../../src/modules/storage/utils/gcs-health-check.util'
 import {
   MultipartUploadError,
   StorageConfigurationError,
@@ -928,7 +929,7 @@ describe('Google Cloud Storage calls that are not answered', () => {
 
   /** Runs `work` with no identity of this machine's in reach, and `host` as the metadata server. */
   const withMetadataHost = async (host: string, work: () => Promise<void>) => {
-    const names = ['HOME', 'GCE_METADATA_HOST', 'GOOGLE_APPLICATION_CREDENTIALS', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT']
+    const names = ['HOME', 'GCE_METADATA_HOST', 'GCE_METADATA_IP', 'GOOGLE_APPLICATION_CREDENTIALS', 'GCLOUD_PROJECT', 'GOOGLE_CLOUD_PROJECT']
     const found = names.map((name) => [name, process.env[name]] as const)
     for (const name of names) delete process.env[name]
     process.env.HOME = tmpdir()
@@ -948,9 +949,9 @@ describe('Google Cloud Storage calls that are not answered', () => {
   const check = () => checkGcsAccess({ bucketName: 'bucket', authMethod: 'applicationDefault' })
 
   for (const [name, answer, outcome] of [
-    ['answers 503', 503, 'unavailable'],
-    ['answers 429', 429, 'unavailable'],
-    ['does not answer', undefined, 'unavailable'],
+    ['answers 503', 503, 'metadataUnanswered'],
+    ['answers 429', 429, 'metadataUnanswered'],
+    ['does not answer', undefined, 'metadataUnanswered'],
     ['is a host that is not a metadata server', 200, 'noIdentity'],
   ] as const) {
     it(`reports ${outcome} when the metadata server ${name}`, async () => {
@@ -965,6 +966,58 @@ describe('Google Cloud Storage calls that are not answered', () => {
       })
     })
   }
+
+  it('says what to do about a metadata server that does not answer', () => {
+    expect(gcsCheckMessage.metadataUnanswered)
+      .to.include('try again')
+      .and.include('metadata.google.internal and 169.254.169.254 bypass the proxy (NO_PROXY)')
+  })
+
+  it('asks the metadata host when the metadata address is set to nothing', async () => {
+    handle = (_request, response) => { response.writeHead(503); response.end() }
+
+    await withMetadataHost(here(), async () => {
+      process.env.GCE_METADATA_IP = ''
+      expect(await check()).to.equal('metadataUnanswered')
+    })
+  })
+
+  it('sends no user and password written into the metadata address', async () => {
+    const authorizations: (string | undefined)[] = []
+    handle = (request, response) => {
+      authorizations.push(request.headers.authorization)
+      response.writeHead(503)
+      response.end()
+    }
+
+    await withMetadataHost(`http://user:secret@${here()}`, async () => {
+      expect(await check()).to.equal('noIdentity')
+    })
+
+    expect(authorizations.filter((value) => value !== undefined)).to.deep.equal([])
+  })
+
+  it('does not ask a proxy whether there is a metadata server', async function () {
+    this.timeout(60_000)
+    // Every request this server gets came through the proxy setting: a process of its own, as Node reads it at start.
+    handle = (_request, response) => { response.writeHead(503); response.end() }
+    const script = `
+      const { checkGcsAccess } = require('./src/modules/storage/utils/gcs-health-check.util')
+      checkGcsAccess({ bucketName: 'bucket', authMethod: 'applicationDefault' })
+        .then((outcome) => { process.stdout.write('outcome=' + outcome); process.exit(0) })`
+    const { stdout } = await promisify(execFile)(process.execPath, ['-r', 'ts-node/register/transpile-only', '-e', script], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: tmpdir(),
+        TS_NODE_PROJECT: 'tsconfig.test.json',
+        NODE_USE_ENV_PROXY: '1',
+        HTTP_PROXY: `http://${here()}`,
+        GCE_METADATA_HOST: 'metadata.invalid',
+      },
+    })
+
+    expect(/outcome=(\w+)/.exec(stdout)?.[1]).to.equal('noIdentity')
+  })
 
   it('reports noIdentity when there is no metadata server at all', async () => {
     const closed = createServer()

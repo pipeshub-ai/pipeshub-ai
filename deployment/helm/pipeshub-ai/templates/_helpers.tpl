@@ -2780,6 +2780,7 @@ An extraEnv entry of the same name wins. */}}
 {{- end }}
 
 {{- define "pipeshub-ai.appEnv" }}
+{{- include "pipeshub-ai.outboundEnv" . }}
             # Core environment settings
             - name: PORT
               value: {{ .Values.config.backendPort | quote }}
