@@ -13,10 +13,11 @@ import type { ICacheService } from '../../../../../libs/services/cache/cacheServ
  */
 
 /**
- * Bumped whenever the reader rule or one of its leaf checks changes, so no verdict an older rule made is served. 12
- * judges by an answer's own steps and list beside its label, and by whose a row of a failed run is.
+ * Bumped whenever the reader rule or one of its leaf checks changes, so no verdict an older rule made is served. 13
+ * judges by an answer's own steps and list beside its label, by whose a row of a failed run is, and counts a deleted
+ * source for its asker as for anyone.
  */
-export const READER_REV = 12;
+export const READER_REV = 13;
 
 export type StoredVerdictKind =
   'visible' | 'consented' | 'hidden' | 'unchecked';
