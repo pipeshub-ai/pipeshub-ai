@@ -206,7 +206,7 @@ class CypherFragments:
 
     def parent_ids(self, alias: str, param: str, relations: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        alias, relations = _checked(alias), _checked(relations)
+        alias, param, relations = _checked(alias), _checked(param), _checked(relations)
         return (f"[(par:Record)-[pr:NODE_RELATION]->({alias}) WHERE pr.relationshipType IN ${relations} "
                 f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
                 f"AND {self.same_family(alias, 'par', param)} | par.id][..{PARENTS_PER_ROW}]")
@@ -250,7 +250,7 @@ class AqlFragments:
 
     def parent_ids(self, alias: str, param: str, relations: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        alias, relations = _checked(alias), _checked(relations)
+        alias, param, relations = _checked(alias), _checked(param), _checked(relations)
         return (f"(FOR par, pr IN 1..1 INBOUND {alias} {CollectionNames.NODE_RELATIONS.value} "
                 f"FILTER pr.relationshipType IN @{relations} "
                 f'AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", par) AND par.orgId == {alias}.orgId '

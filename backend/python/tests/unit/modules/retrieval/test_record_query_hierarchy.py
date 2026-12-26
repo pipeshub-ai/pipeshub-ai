@@ -368,8 +368,12 @@ def test_the_parent_read_takes_the_proof(dialect: str) -> None:
     assert "PARENT_CHILD" not in text and "ATTACHMENT" not in text
     with pytest.raises(TypeError, match="AdmittedIds"):
         builder.parent_ids("rec", "families", "containment", admitted=("r1",))  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="plain identifier"):
-        builder.parent_ids("rec", "families", "x OR true", admitted=AdmittedIds.for_system_job("o", ["r1"]))
+    proof = AdmittedIds.for_system_job("o", ["r1"])
+    for alias, param, relations in (("rec) RETURN rec //", "families", "containment"),
+                                    ("rec", "families) RETURN 1 //", "containment"),
+                                    ("rec", "families", "x OR true")):
+        with pytest.raises(ValueError, match="plain identifier"):
+            builder.parent_ids(alias, param, relations, admitted=proof)
 
 
 def test_postgresql_builds_the_family_predicate_but_serves_no_walk_yet() -> None:

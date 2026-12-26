@@ -225,6 +225,7 @@ spec:
             {{- include "pipeshub-ai.storeTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.paidCallsTlsMount" . | nindent 12 }}
             {{- include "pipeshub-ai.secretKeyMount" . | nindent 12 }}
+            {{- include "pipeshub-ai.outboundCaMount" . | nindent 12 }}
             {{- with .Values.volumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -289,6 +290,7 @@ spec:
         {{- include "pipeshub-ai.storeTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.paidCallsTlsVolume" . | nindent 8 }}
         {{- include "pipeshub-ai.secretKeyVolume" . | nindent 8 }}
+        {{- include "pipeshub-ai.outboundCaVolume" . | nindent 8 }}
         - name: app-logs
           emptyDir: {}
         - name: app-home

@@ -19,7 +19,6 @@ from openpyxl.worksheet.worksheet import Worksheet
 from app.config.configuration_service import ConfigurationService
 from app.core.org_context import spawn_in_request
 from app.exceptions.indexing_exceptions import DocumentProcessingError
-from app.exceptions.non_retryable import NonRetryableError
 from app.models.blocks import (
     Block,
     BlockGroup,
@@ -82,6 +81,7 @@ from app.utils.indexing_helpers import deduplicate_headers, generate_simple_row_
 from app.utils.indexing_metrics import note_rows_over_budget
 from app.utils.spool import SpoolHandle
 from app.utils.table_enrichment import (
+    STOPS_THE_RECORD,
     PlainRowText,
     RetryBudget,
     describe_row_dicts,
@@ -1502,7 +1502,7 @@ class ExcelParser:
                 reasoning="LLM call failed, defaulting to no headers"
             )
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             self.logger.warning(f"Error in Excel header detection: {error_text(e)}, defaulting to no headers")
@@ -1594,7 +1594,7 @@ class ExcelParser:
             self.logger.warning(f"Using generic fallback headers for {column_count} columns")
             return [f"Column_{i}" for i in range(1, column_count + 1)]
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             # Generic headers stand in: an LLM outage is a WARNING, a refused model key follows the model-key gate.
@@ -1697,7 +1697,7 @@ class ExcelParser:
             self.logger.debug("Table summary generated")
             return summary or ""
 
-        except NonRetryableError:
+        except STOPS_THE_RECORD:
             raise
         except Exception as e:
             log_failure(
@@ -1886,15 +1886,24 @@ class ExcelParser:
 
                 # Limit parallel processing to at most 10 concurrent batches
                 semaphore = asyncio.Semaphore(10)
+                # Set by a batch that stops the record: its slot goes to a queued batch before the others are cancelled.
+                stopped = asyncio.Event()
 
                 async def limited_get_rows_text(
                     batch: list[Any],
                     _sem: asyncio.Semaphore = semaphore,
+                    _stopped: asyncio.Event = stopped,
                     _ts: str = table_summary,
                     _budget: RetryBudget = table_retry_budget,
                 ) -> list[str]:
                     async with _sem:
-                        texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        if _stopped.is_set():
+                            return []
+                        try:
+                            texts = await self.get_rows_text(batch, _ts, retry_budget=_budget)
+                        except STOPS_THE_RECORD:
+                            _stopped.set()
+                            raise
                     # charged as the batch arrives, before the other batches' texts are gathered
                     self._output.charge_text(*texts)
                     return texts
