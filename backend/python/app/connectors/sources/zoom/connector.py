@@ -629,8 +629,9 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     record.id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
                 if {(h.email or "").lower() for h in holders} == {host_email}:
-                    _, group_roles = await processor.get_roles_on_record(record.id)
-                    if not group_roles:
+                    # The lookup above names users only; someone invited without an account is among the persons here.
+                    persons, group_roles = await processor.get_roles_on_record(record.id)
+                    if not group_roles and set(persons) <= {host_email}:
                         return True
                 perms, grants_read = await self._build_meeting_permissions(
                     meeting_detail=None,

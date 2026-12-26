@@ -185,6 +185,7 @@ class FakeStore:
         self.group_reads: list[tuple[str, Optional[str]]] = []
         self.access_limit: Optional[str] = None
         self.settled: set[str] = set()  # records whose own grants this run confirmed
+        self.without_account: set[str] = set()  # addresses stored as a Person, not a user
 
     def store_group(self, user_id: str, email: str) -> None:
         self.nodes[user_id] = StoredNode(id=f"rg-{user_id}", collection=RECORD_GROUPS, grants={email})
@@ -250,7 +251,8 @@ class FakeStore:
     async def get_users_with_permission_to_node(
         self, node_id: str, collection: str, *, raise_on_error: bool = False
     ) -> list[MagicMock]:
-        return [MagicMock(email=e) for e in sorted(self._by_id(node_id).grants)]
+        # As the real stores: users only, never a Person.
+        return [MagicMock(email=e) for e in sorted(self._by_id(node_id).grants - self.without_account)]
 
     async def get_roles_on_record(self, record_id: str) -> tuple[dict[str, str], dict[str, str]]:
         return dict.fromkeys(self._by_id(record_id).grants, "READ"), {}
@@ -761,6 +763,23 @@ class TestZoomFullSyncUnlinksOnlyWhatIsGone:
         await _full_sync(world)
 
         assert world.zoom.participants_asked == ["m-recent"]
+        assert "rec-m-old" in world.store.settled
+
+    @pytest.mark.parametrize("took_part", [True, False])
+    async def test_an_old_meeting_an_outsider_without_an_account_holds_is_asked_about(self, took_part: bool) -> None:
+        old = _recent("m-old", 2, days_ago=300)
+        outsider = "guest@partner.example"
+        world = _world([_recent("m-recent", 1), old])
+        node, host = world.store.nodes["m-old"], "ann@acme.example"
+        node.grants = {host, outsider}
+        old.participants = [outsider] if took_part else []
+        world.store.without_account = {outsider}
+        world.store.access_limit = "CREATOR"
+
+        await _full_sync(world)
+
+        assert "m-old" in world.zoom.participants_asked
+        assert node.grants == ({host, outsider} if took_part else {host})
         assert "rec-m-old" in world.store.settled
 
     async def test_a_meeting_on_the_first_day_read_is_confirmed_by_the_report_alone(self) -> None:
