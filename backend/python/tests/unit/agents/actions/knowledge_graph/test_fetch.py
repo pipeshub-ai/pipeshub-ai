@@ -654,3 +654,28 @@ class TestAReadJoinsTheShownRecords:
 
         hits = hits_from_state(ctx.tool_state)
         assert [(h.name, h.record_id) for h in hits] == [("Quarterly Plan", "rec-1")]
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_text_the_cut_took_but_whose_image_was_returned_is_shown(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+
+        record = _image_record() | {"record_name": "Floor plan"}
+        ctx = _make_context(is_multimodal_llm=True, tool_state={"tool_records": []})
+        with (
+            patch(
+                "app.utils.fetch_full_record.create_fetch_full_record_tool",
+                return_value=_fake_tool_returning([record]),
+            ),
+            patch("app.agents.agent_loop.private_turn.fetch_tokens_left", return_value=10_000),
+            patch("app.agents.agent_loop.private_turn.fetch_text_within", side_effect=lambda text, *_: ""),
+            patch("app.agents.agent_loop.private_turn.note_fetch_spent"),
+        ):
+            output, _ = await execute_fetch_record(
+                context=ctx, virtual_records={"vr-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        from app.agent_loop_lib.core.messages import ImagePart
+
+        assert any(isinstance(part, ImagePart) for part in output.data), "the image still reached the model"
+        assert [r.get("id") for r in ctx.tool_state["tool_records"]] == ["rec-1"]

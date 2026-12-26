@@ -191,9 +191,21 @@ class Hit:
 
 def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
     """The hits a run's searches showed, from its citation state (``final_results``: the blocks shown, with their
-    record's name; ``tool_records``: the records shown), which the citation journal restores on every attempt."""
+    record's name; ``tool_records``: the records shown), which the citation journal restores on every attempt.
+
+    An entry the journal trimmed to its stub is restored only into the citation-only store (``citation_stubs``), with
+    the names and ids it had: it counts too, so an attempt finds what the attempt that showed it found."""
+    from app.harness.citations import STUBS_STATE_KEY
+
+    stubs = tool_state.get(STUBS_STATE_KEY)
+    stubs = cast("dict[str, Any]", stubs) if isinstance(stubs, dict) else {}
+
+    def entries(key: str, stub_field: str) -> list[Any]:
+        held, trimmed = tool_state.get(key), stubs.get(stub_field)
+        return [*(held if isinstance(held, list) else []), *(trimmed if isinstance(trimmed, list) else [])]
+
     hits: list[Hit] = []
-    for block in cast("list[Any]", tool_state.get("final_results") or []):
+    for block in entries("final_results", "finalResults"):
         if not isinstance(block, dict):
             continue
         meta = block.get("metadata") if isinstance(block.get("metadata"), dict) else {}
@@ -212,7 +224,7 @@ def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
     from app.utils.chat_helpers import as_blob_record
 
     shown = {h.record_id for h in hits if h.record_id}
-    for record in cast("list[Any]", tool_state.get("tool_records") or []):
+    for record in entries("tool_records", "toolRecords"):
         if not isinstance(record, dict):
             continue
         record_id = str(record.get("_id") or record.get("_key") or record.get("id") or "")
@@ -223,6 +235,7 @@ def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
         name = str(as_blob_record(record).get("record_name") or record.get("name") or "")
         if name:
             hits.append(Hit(name=name, text=name, record_id=record_id))
+            shown.add(record_id)
     return hits
 
 

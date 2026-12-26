@@ -524,3 +524,24 @@ def test_a_run_that_adopted_or_restored_stubs_still_names_them_in_what_it_hands_
         assert journal.delta("next") is None, "what was restored is not journaled again"
         fresh = CitationJournal(resumed).delta()
         assert fresh is not None and citation_sources(fresh) == citation_sources(grandchild), name
+
+
+def test_a_read_record_the_journal_trims_is_still_a_grounding_hit_after_restore() -> None:
+    import asyncio
+
+    from app.harness.citations import EVENT, TRIMMED_KEY, bound_delta
+    from app.harness.grounding import hits_from_state
+
+    # A read holds the stored record in both the records map and tool_records; two ~3 MiB copies pass the bound.
+    read = _record("r1", 3 * _MIB) | {"virtual_record_id": "vr1", "record_name": "Quarterly Plan"}
+    data: dict[str, Any] = {"records": {"vr1": dict(read)}, "toolRecords": [dict(read)]}
+    before = [(h.name, h.record_id) for h in hits_from_state({"tool_records": [read]})]
+    bound_delta(data, log=MagicMock())
+    assert data["toolRecords"][0].get(TRIMMED_KEY)
+    context = _context([], {})
+    context.tool_state.pop("citation_ref_mapper")
+
+    asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=data)]))
+
+    assert before == [("Quarterly Plan", "r1")]
+    assert [(h.name, h.record_id) for h in hits_from_state(context.tool_state)] == before
