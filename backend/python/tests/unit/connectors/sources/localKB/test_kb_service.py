@@ -246,6 +246,29 @@ class TestCreateKnowledgeBase:
         assert {edge["from_id"]: edge["role"] for edge in perm_edges} == {"ok1": "OWNER"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("change", "code"), [
+        ({}, 409),
+        ({"orgId": "org-other"}, None),  # another organization's says nothing, and answers like one that is gone
+        ({"isHidden": False}, None),
+        ({"isDeleted": True}, None),
+        ({"status": "DELETING"}, None),
+        (None, None),
+    ])
+    async def test_a_hidden_kb_does_not_replace_one_that_is_still_there(self, service, change: dict | None, code: int | None) -> None:
+        there = None if change is None else {"id": "kb-old", "orgId": "org1", "type": "KB", "isHidden": True, **change}
+        service.graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "ok1", "orgId": "org1"})
+        service.graph_provider.get_document = AsyncMock(return_value=there)
+        service.graph_provider.begin_transaction = AsyncMock(return_value="txn1")
+        service.graph_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+        service.graph_provider.batch_create_edges = AsyncMock(return_value=True)
+        service.graph_provider.commit_transaction = AsyncMock()
+
+        result = await service.create_knowledge_base("owner-1", "org1", "project:x", is_hidden=True, replaces_id="kb-old")
+
+        assert (result["success"], result.get("code")) == (code is None, code)
+        assert service.graph_provider.batch_upsert_nodes.called is (code is None)
+
+    @pytest.mark.asyncio
     async def test_owner_user_id_is_rejected_unless_the_kb_is_hidden(self, service) -> None:
         result = await service.create_knowledge_base(
             "user1", "org1", "My KB", owner_user_id="owner-1",

@@ -1220,24 +1220,44 @@ export class PgRunAdmissionStore
     return inOrgRead(orgId, async (k) => {
       const runs = await runDocs(
         k,
-        `/* pipeshub:harness.runs_labelled_turns */ SELECT doc FROM harness.runs
-          WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
-            AND doc->'label'->'complete' = 'true'::jsonb
-            AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
-          ORDER BY created_at DESC, admission_order DESC LIMIT $4`,
-        // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
-        [
-          orgId,
-          sessionId,
-          actorId,
-          MAX_VISIBLE_RUNS,
-          JSON.stringify([PINNED_HISTORY_FEATURE]),
-        ],
+        `/* pipeshub:harness.runs_labelled_turns */ SELECT jsonb_build_object('runId', doc->'runId', 'label', doc->'label') AS doc ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, MAX_VISIBLE_RUNS),
       );
       return runs.map((run) => ({
         id: run['runId'] as string,
         label: parseTurnLabel(run['label']),
       }));
+    });
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ run_id: string }>(
+        `/* pipeshub:harness.runs_labelled_ids */ SELECT run_id ${OTHERS_LABELLED}`,
+        othersLabelled(orgId, sessionId, actorId, limit),
+      );
+      return rows.map((row) => row.run_id);
+    });
+  }
+
+  async holdsOtherAnswers(orgId: string, sessionId: string): Promise<boolean> {
+    return inOrgRead(orgId, async (k) => {
+      const { rows } = await k.query<{ held: boolean }>(
+        `/* pipeshub:harness.chat_holds_other_answers */ SELECT EXISTS (
+          SELECT 1 FROM conversation.chat_messages m
+          WHERE m.org_id = $1 AND m.session_id = $2::text
+            AND (m.harness->'copied' = 'true'::jsonb OR m.harness->'foreignTurn' = 'true'::jsonb
+              OR (m.message_type = 'bot_response' AND NOT EXISTS (
+                SELECT 1 FROM harness.runs r
+                WHERE r.org_id = $1 AND r.session_id = $2::text AND r.run_id = m.harness->>'runId')))) AS held`,
+        [orgId, sessionId],
+      );
+      return rows[0]?.held !== false;
     });
   }
 
@@ -1278,6 +1298,29 @@ export class PgRunAdmissionStore
     };
   }
 }
+
+/**
+ * What `labelledTurns` lists, newest first. A pinned run's label counts its own work only, never the turns its host
+ * pinned: never passed whole.
+ */
+const OTHERS_LABELLED = `FROM harness.runs
+  WHERE org_id = $1 AND session_id = $2 AND parent_run_id IS NULL AND actor_id <> $3
+    AND doc->'label'->'complete' = 'true'::jsonb
+    AND NOT COALESCE(doc->'requires'->'features' @> $5::jsonb, false)
+  ORDER BY created_at DESC, admission_order DESC LIMIT $4`;
+
+const othersLabelled = (
+  orgId: string,
+  sessionId: string,
+  actorId: string,
+  limit: number,
+): unknown[] => [
+  orgId,
+  sessionId,
+  actorId,
+  limit,
+  JSON.stringify([PINNED_HISTORY_FEATURE]),
+];
 
 /** `withFeatureExpr(...steeringFeatures(input))`: what the run needs once it folds queued input. */
 function withSteering(

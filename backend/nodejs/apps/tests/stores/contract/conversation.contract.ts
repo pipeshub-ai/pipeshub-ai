@@ -16,8 +16,8 @@ import { AgentChatsOutOfProjectsMigration } from '../../../src/modules/configura
 import type { ScopedUnitOfWork } from './unit-of-work-scope';
 import { unverified, type CitationVerificationResult, type CitationVerificationWriter } from '../../../src/libs/repositories/citation-verification';
 import { labelStateOf } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
-import { sourcesGivenBy, viewerOf } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { failInterruptedRun, historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { newReadable, redactMessagesFor, sourcesGivenBy, viewerOf, type ViewerMessage } from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import type { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
 
 export interface ConversationFixture {
@@ -1685,7 +1685,7 @@ export function describeConversationContract(fx: ConversationFixture): void {
       for (const run of ['run-a', 'run-b', 'run-c']) expect(await ofRun(run), run).to.deep.equal([a._id]);
     });
 
-    it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, and nothing of the sources, tool output or files', async () => {
+    it('listMessageLabels reads what the reader check reads: the label, the text and steps it is hashed over, what its run read, and nothing of the citations, tool output or files', async () => {
       const org = fx.newId(), user = fx.newId();
       const s = await open(org, user);
       const [cit] = await repo.createCitations([{ content: 'c', chunkIndex: 1, citationType: 't', metadata: { orgId: org, mimeType: 'm', recordId: 'rec', recordName: 'n', origin: 'o' } }]);
@@ -1698,11 +1698,13 @@ export function describeConversationContract(fx: ConversationFixture): void {
             followUpQuestions: [{ question: 'And Q4?', confidence: 'High' }],
             reasoning: [{ content: 'read R first' }],
             tools: [{ toolName: 'jira__search_issues', toolResult: { rows: 3 } }],
+            sourcesRead: { recordIds: ['rec'], complete: false, callsCounted: true },
           } as NewMessage,
         ]),
         1,
       ) as [MessageDto];
       const row = (await repo.listMessageLabels(org, [a._id])).get(a._id);
+      expect(row!.sourcesRead).to.deep.equal({ recordIds: ['rec'], complete: false, callsCounted: true });
       expect(row).to.be.an('object');
       expect(row).to.include({ _id: a._id, sessionId: s._id, seq: a.seq, messageType: 'bot_response', content: 'Revenue grew.', labelVer: a.labelVer });
       expect(row!.parts).to.deep.equal([{ type: 'text', content: 'Revenue grew.' }]);
@@ -1728,6 +1730,42 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await repo.listMessagesOfRuns(fx.newId(), [s._id], ['run-nobody-wrote'])).to.deep.equal([]);
       expect(await repo.listMessagesOfRuns(org, [], ['run-nobody-wrote'])).to.deep.equal([]);
       expect(await repo.listMessagesOfRuns(org, [s._id], [])).to.deep.equal([]);
+    });
+
+    it('listStepsOfRuns reads the steps of the answers these runs wrote in one chat, removed ones too, and nothing else of them', async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user), other = await open(org, user);
+      const deep = { type: 'tool_call', toolName: 'c', status: 'completed', args: 'kept below two levels' };
+      const answer = (runId: string, parts: unknown[], over: object = {}) =>
+        ({ messageType: 'bot_response', content: 'SECRET-TEXT', runId, parts, ...over }) as unknown as NewMessage;
+      const parts = [
+        { type: 'text', content: 'SECRET-TEXT' },
+        { type: 'tool_call', toolCallId: 'x', toolName: 'jira__search', status: 'failed', args: 'SECRET-ARGS', resultPreview: 'SECRET-RESULT' },
+        { type: 'sub_agent', parts: [{ type: 'tool_call', toolName: 'b', status: 'completed', args: 'SECRET-ARGS', parts: [deep] }] },
+      ];
+      const sourcesRead = { recordIds: ['r'], complete: true, callsCounted: true };
+      const [a, gone] = written(
+        await repo.appendMessages(s._id, org, [answer('run-1', parts, { sourcesRead }), answer('run-2', parts), answer('run-3', [])]),
+        3,
+      );
+      await repo.appendMessages(other._id, org, [answer('run-1', [])]);
+      expect(await repo.retireMessages(s._id, org, [gone!._id], user)).to.equal(1);
+      expect(a).to.not.equal(undefined);
+      const read = (await repo.listStepsOfRuns(org, s._id, ['run-1', 'run-2'])).sort((x, y) => x.runId.localeCompare(y.runId));
+      expect(read.map((r) => [r.runId, r.removed])).to.deep.equal([['run-1', false], ['run-2', true]]);
+      expect(read[0]).to.deep.equal({
+        runId: 'run-1',
+        removed: false,
+        parts: [
+          { type: 'text' },
+          { type: 'tool_call', toolName: 'jira__search', status: 'failed' },
+          { type: 'sub_agent', parts: [{ type: 'tool_call', toolName: 'b', status: 'completed', parts: [deep] }] },
+        ],
+        sourcesRead,
+      });
+      expect(JSON.stringify(read)).to.not.contain('SECRET');
+      expect(await repo.listStepsOfRuns(fx.newId(), s._id, ['run-1']), 'another org').to.deep.equal([]);
+      expect(await repo.listStepsOfRuns(org, s._id, []), 'no run').to.deep.equal([]);
     });
 
     it("the reader check's kept closures: nothing for a key never kept, nothing of another org, nothing for an empty list", async () => {
@@ -3141,6 +3179,32 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(own!.attachments![0]).to.not.have.property('removed');
       // a removed upload is still carried: that message names it
       expect((await repo.findAttachmentCarriers(org, ['up-1'])).has('up-1')).to.equal(true);
+    });
+
+    it("an answer stored before its list told of a connector's calls is kept from others by its steps, and stays its asker's", async () => {
+      const org = fx.newId(), user = fx.newId();
+      const s = await open(org, user);
+      const did = (toolName: string) =>
+        ({ parts: [{ type: 'tool_call', toolCallId: 't1', toolName, status: 'completed' }, { type: 'text', content: 'ok', isFinal: true }] }) as Partial<NewMessage>;
+      const NONE = { recordIds: [], complete: true };
+      await repo.appendMessages(s._id, org, [
+        botMsg('no list', did('mcp_tracker__list')),
+        botMsg('an empty list from before calls were counted', { ...did('mcp_tracker__list'), sourcesRead: NONE } as Partial<NewMessage>),
+        botMsg('a search', { ...did('knowledgegraph__search'), sourcesRead: NONE } as Partial<NewMessage>),
+      ]);
+      const answers = async (reader: string) => {
+        const rows = (await repo.listMessages(s._id, { orgId: org })).map((r) => r.dto as unknown as ViewerMessage).filter((m) => m.messageType === 'bot_response');
+        const shown = await redactMessagesFor(undefined as never, viewerOf(reader, org), rows, () => user, { known: newReadable(), whole: true });
+        return shown.map((m) => (m as { answerHidden?: unknown }).answerHidden);
+      };
+      setConversationRepository(fx.unbound);
+      try {
+        const unnamed = { redacted: true, reason: 'sources_not_known' };
+        expect(await answers(fx.newId())).to.deep.equal([unnamed, unnamed, undefined]);
+        expect(await answers(user)).to.deep.equal([undefined, undefined, undefined]);
+      } finally {
+        setConversationRepository();
+      }
     });
 
     it("finds an owner's live chats that hold a file: attached, cited as a chat file, or the chat it was made in", async () => {

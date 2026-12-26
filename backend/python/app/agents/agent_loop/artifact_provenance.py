@@ -43,6 +43,7 @@ from app.harness.labels import (
     SUB_AGENTS,
     brought_unnamed_reads,
     citation_sources,
+    derived_output,
     label_from_wire,
     label_wire,
     own_record_ids,
@@ -55,7 +56,10 @@ from app.modules.agents.privacy.ledger import (
     note_named,
     note_unnamed,
 )
-from app.modules.agents.privacy.sources_read import MAX_SOURCES_READ
+from app.modules.agents.privacy.sources_read import (
+    MAX_SOURCES_READ,
+    sources_read_of_state,
+)
 from app.services.artifact_registry.models import (
     ArtifactProvenance,
     ArtifactVersionPin,
@@ -77,6 +81,7 @@ __all__ = [
     "SANDBOX_TOOL_NAMES",
     "adds_no_content",
     "answer_names_all",
+    "answer_sources_read",
     "bind_session_records",
     "names_own_reads",
     "note_artifact_inputs",
@@ -112,6 +117,10 @@ _NO_NEW_CONTENT = frozenset(
         ("image_generator", "generate_image"),
     )
     for sep in ("__", "_")
+)
+# Of the accounted tools, those that answer with nothing but what became of the call.
+_ONLY_WRITES = frozenset(
+    f"artifacts{sep}{tool}" for tool in ("save_artifact", "update_artifact", "promote_artifact") for sep in ("__", "_")
 )
 READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
@@ -345,6 +354,36 @@ def answer_names_all(state: Mapping[str, Any], read: Mapping[str, Any]) -> bool:
         return False
     # An artifact read back can have been made from a record its reader can't open: it is known here and not named there.
     return sources is not None and sources <= {*read.get("recordIds", ()), *_answers_used(state)}
+
+
+def answer_sources_read(state: Mapping[str, Any]) -> dict[str, Any]:
+    """The `sourcesRead` an answer of this request carries: the records its calls read. The list is not complete once a
+    call brought something no id names, and `callsCounted` says that this was looked at."""
+    read = sources_read_of_state(state) or {"recordIds": [], "complete": True}
+    if answer_names_all(state, read):
+        read = {**read, "allNamed": True}
+    elif _reads_unnamed(state):
+        read = {**read, "complete": False}
+    return {**read, "callsCounted": True}
+
+
+def _reads_unnamed(state: Mapping[str, Any]) -> bool:
+    """Whether a call of this request brought the model something no id names, which its answer may state: a connector's
+    or an MCP server's tool, answered or failed, and code (`answer_names_all` says when code brought nothing else). A
+    call that was refused, or still waits to be allowed, is not in the list: it ran nothing. A sub-agent's own calls are."""
+    calls = state.get("all_tool_results")
+    names = (str(call.get("tool_name") or "") for call in calls if isinstance(call, dict)) if isinstance(calls, list) else ()
+    return any(
+        name in READ_ARTIFACT or name in SANDBOX_TOOL_NAMES
+        or (not (name in SUB_AGENTS or name in _ONLY_WRITES or _from_arguments(name)) and tool_kind(name) == "opaque")
+        for name in names
+    )
+
+
+def _from_arguments(name: str) -> bool:
+    """Whether the tool's result comes from the call's own arguments alone (a calculator)."""
+    toolset, sep, tool = name.partition("__")
+    return bool(sep) and derived_output(f"pipeshub@{toolset}/{tool}")
 
 
 def _accounted_here(name: str) -> bool:

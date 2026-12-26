@@ -1,3 +1,4 @@
+import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import { idOperator } from '../../id-filter-guard/mongo';
 import { mongoTx } from '../durable-transaction/mongo';
 import { asMongoSession } from '../durable-transaction/mongo';
@@ -199,6 +200,8 @@ export interface MongoRunAdmissionStoreOptions {
 
 /** The head rows an admission holds its pin to: stateless point reads. */
 const HEADS = new MongoHeadRevisions();
+/** How long the server looks for an answer the chat's own runs did not make; unanswered, no turn of others is given. */
+const OTHER_ANSWERS_READ_MS = 5_000;
 
 /**
  * Mongo-specific unit of work for the complete public admission boundary.
@@ -1233,16 +1236,7 @@ export class MongoRunAdmissionStore
     sessionId: string,
     actorId: string,
   ): Promise<LabelledTurn[]> {
-    const runs = await AgentRunModel.find({
-      orgId,
-      sessionId,
-      parent: null,
-      actorId: idOperator({ $ne: actorId }),
-      'label.complete': true,
-      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
-      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
-    })
-      .sort({ createdAt: -1, _id: -1 })
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
       .limit(MAX_VISIBLE_RUNS)
       .select('runId label')
       .lean();
@@ -1250,6 +1244,78 @@ export class MongoRunAdmissionStore
       id: run.runId,
       label: parseTurnLabel((run as { label?: unknown }).label),
     }));
+  }
+
+  async labelledRunIds(
+    orgId: string,
+    sessionId: string,
+    actorId: string,
+    limit: number,
+  ): Promise<string[]> {
+    const runs = await this.othersLabelled(orgId, sessionId, actorId)
+      .limit(limit)
+      .select('runId')
+      .lean();
+    return runs.map((run) => run.runId);
+  }
+
+  async holdsOtherAnswers(orgId: string, sessionId: string): Promise<boolean> {
+    // The ids of a chat's rows; one that is neither is no chat's.
+    if (!Types.ObjectId.isValid(orgId) || !Types.ObjectId.isValid(sessionId))
+      return false;
+    const found = await ChatSessionMessage.aggregate<{ _id: unknown }>([
+      {
+        $match: {
+          orgId: new Types.ObjectId(orgId),
+          sessionId: new Types.ObjectId(sessionId),
+          $or: [
+            { copied: true },
+            { foreignTurn: true },
+            { messageType: 'bot_response' },
+          ],
+        },
+      },
+      { $project: { runId: 1, copied: 1, foreignTurn: 1 } },
+      {
+        $lookup: {
+          from: AgentRunModel.collection.name,
+          let: { runId: { $ifNull: ['$runId', ''] } },
+          pipeline: [
+            {
+              $match: {
+                orgId,
+                sessionId,
+                $expr: { $eq: ['$runId', '$$runId'] },
+              },
+            },
+            { $limit: 1 },
+            { $project: { _id: 1 } },
+          ],
+          as: 'own',
+        },
+      },
+      {
+        $match: {
+          $or: [{ copied: true }, { foreignTurn: true }, { own: { $size: 0 } }],
+        },
+      },
+      { $limit: 1 },
+      { $project: { _id: 1 } },
+    ]).option({ maxTimeMS: OTHER_ANSWERS_READ_MS });
+    return found.length > 0;
+  }
+
+  /** What `labelledTurns` lists, newest first. */
+  private othersLabelled(orgId: string, sessionId: string, actorId: string) {
+    return AgentRunModel.find({
+      orgId,
+      sessionId,
+      parent: null,
+      actorId: idOperator({ $ne: actorId }),
+      'label.complete': true,
+      // A pinned run's label counts its own work only, never the turns its host pinned: never passed whole.
+      'requires.features': { $ne: PINNED_HISTORY_FEATURE },
+    }).sort({ createdAt: -1, _id: -1 });
   }
 
   async findAdmission(
