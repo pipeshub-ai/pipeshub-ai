@@ -1480,17 +1480,14 @@ export async function copyBranchTurnArtifacts(
  * that thread. Truncating before appending makes a repeat after a failure
  * land in the same state.
  */
-/** Whether a row is the chat owner's: its question's or note's author, or whoever asked for it; a row with neither is the owner's. */
+/**
+ * Whether a row is the chat owner's: sent, written or asked for by them, or naming nobody. The sender of a question or
+ * note counts before its author: a chat's hand-over can name an earlier owner as author of what someone else sent.
+ */
 const isOwnersRow = (row: MessageDto, ownerId: string): boolean => {
-  const { authorUserId, requestedBy } = row as MessageDto & {
-    authorUserId?: { toString(): string } | null;
-    requestedBy?: { toString(): string } | null;
-  };
-  const by =
-    row.messageType === 'user_query' || row.messageType === 'note'
-      ? authorUserId
-      : requestedBy;
-  return (by?.toString() ?? ownerId) === ownerId;
+  const sender = idOfValue((row as ReaderRow).senderId);
+  const writer = WRITTEN_ROWS.has(row.messageType) ? sender : undefined;
+  return (writer ?? rowAuthorOf(row, sender ?? ownerId)) === ownerId;
 };
 
 const SOMEONE_ELSES_TURN =
