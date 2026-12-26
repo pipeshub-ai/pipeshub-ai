@@ -102,4 +102,16 @@ describe('ChatResponse, content handed to the copy actions', () => {
     expect(actionsContent.value).toContain('What should the essay be about?');
     expect(actionsContent.value).toContain('Technology');
   });
+
+  it('Copy keeps the earlier replies the row shows while the question card waits', () => {
+    setCard('pending');
+    const parts: MessagePart[] = [
+      { type: 'text', content: 'The story.' },
+      { type: 'user_input', content: 'Now an essay', messageSeq: 1 },
+    ];
+    renderInTheme(<ChatResponse question="a story" answer="" messageId="reply-1" isLastMessage persistedParts={parts} />);
+
+    expect(actionsContent.earlier).toEqual(['The story.']);
+    expect(actionsContent.value).toContain('What should the essay be about?');
+  });
 });

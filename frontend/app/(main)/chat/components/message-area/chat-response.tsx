@@ -1854,7 +1854,7 @@ export const ChatResponse = React.memo(function ChatResponse({
       leadingActions={leadingActions}
       room={ext.roomToolbar}
       content={speakContent}
-      earlierAnswers={speakContent === visibleAnswer ? earlierAnswers : undefined}
+      earlierAnswers={earlierAnswers}
       citationMaps={effectiveCitationMaps}
       // A /run answer is the command's exit status: no model ran, so none is named.
       modelInfo={sentRunLine(question) === null ? modelInfo : undefined}
