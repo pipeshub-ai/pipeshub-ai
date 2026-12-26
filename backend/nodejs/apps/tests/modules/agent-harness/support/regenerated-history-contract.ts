@@ -141,6 +141,38 @@ export function describeRegeneratedHistoryContract(
       ((await admittedHistory(h.backend, run)) as Array<Record<string, unknown>>).map((turn) => turn['content']);
     const now = async (run: HarnessRun): Promise<HarnessRun> => (await h.service.get(run.orgId, run.runId))!;
 
+    it("an agent's question asked again names what its asker brought with it, never what the request says", async () => {
+      const agent = { agentKey: 'agent-1', authorization: 'Bearer user' };
+      const sent = (record: string, upload: string) => ({
+        input: {
+          ...text('budget?').input,
+          appliedFilters: { records: [{ id: record, mentioned: true }, { id: 'rec-agent', mentioned: false }] },
+          attachments: [{ recordId: upload }],
+        },
+      });
+      const namedBy = async (run: HarnessRun): Promise<string[]> =>
+        (await h.backend.journal.readRun(run.orgId, run.runId, 0, 100))
+          .filter((event) => event.type === 'x.pipeshub.history.labelled')
+          .flatMap((event) => (event.data?.['label'] as { sources: Array<{ recordId: string }> }).sources)
+          .map((source) => source.recordId);
+      const { run: first, sessionId } = await h.admit({ ...agent, ...sent('rec-at', 'upload-1') });
+      await commit(await h.claim(first, 'worker-0', LEASE), 'done', { status: 'completed', outcome: 'answer' }, [
+        workerEvent(
+          'x.pipeshub.answer.finalized',
+          { outcome: 'answered', answer: 'Hello.', partTexts: ['Hello.'], citations: [], confidence: null },
+          { critical: false },
+        ),
+      ]);
+      const last = (await rowsOf(sessionId)).at(-1)!;
+      const { run } = await h.admit({
+        ...agent,
+        sessionId,
+        regenerate: { messageId: String(last._id) },
+        ...sent('rec-of-the-request', 'upload-of-the-request'),
+      });
+      expect(await namedBy(run)).to.deep.equal(['rec-at', 'upload-1']);
+    });
+
     it('the answer asked again is the one they lost: approved, the run goes on', async () => {
       const run = await askedAgain([asked('budget?'), answered(FACT, FROM_1, NONE)]);
       expect(run.historyWithheld).to.equal(true);

@@ -32,7 +32,10 @@ import {
   durableSessionTitle,
 } from '../../../../modules/agent-harness/domain/admission';
 import { pinnedHarnessMajor } from '../../../../modules/agent-harness/domain/rollout';
-import { turnAskedAgain } from '../../../../modules/agent-harness/domain/asked-again';
+import {
+  turnAskedAgain,
+  withAskedAgainSources,
+} from '../../../../modules/agent-harness/domain/asked-again';
 import {
   CompactRequest,
   CompactRequests,
@@ -166,7 +169,10 @@ import {
   toRun,
   type RunDoc,
 } from '../execution/pg-rows';
-import { appliedScopeOf } from '../../../../modules/enterprise_search/utils/stored-scope';
+import {
+  appliedScopeOf,
+  broughtWithQuestion,
+} from '../../../../modules/enterprise_search/utils/stored-scope';
 
 const RECEIPT_KEY = 'admission_receipts_pkey';
 const RUN_KEY = 'runs_pkey';
@@ -456,6 +462,7 @@ export class PgRunAdmissionStore
         ? null
         : await readSessionCounter(k, command.orgId, sessionId);
     let input = command.input;
+    let named: Pick<AdmitRunCommand, 'historySources'> = command;
     let turn: UserTurn = {
       query: command.input.query,
       ...appliedScopeOf(command.input),
@@ -477,6 +484,7 @@ export class PgRunAdmissionStore
         asked,
         (binding as SessionBinding).ownerId,
       ));
+      named = withAskedAgainSources(command, broughtWithQuestion(turn));
     }
     if (command.sessionId !== null) {
       // History is captured in the admission's unit, before the new user message is appended: the worker receives
@@ -661,10 +669,10 @@ export class PgRunAdmissionStore
     });
     let importSummary: SessionImportSummary | undefined;
     if (run.harnessMajor === 2) {
-      let importEvent = historyEvents(command);
+      let importEvent = historyEvents(named);
       if (imported !== null) {
         const stored = await this.importContent.store(run, imported, tx);
-        importEvent = historyEvents(command, {
+        importEvent = historyEvents(named, {
           plan: imported,
           ref: stored.ref,
         });

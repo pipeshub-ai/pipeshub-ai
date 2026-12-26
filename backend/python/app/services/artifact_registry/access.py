@@ -339,7 +339,9 @@ class AccessPolicy:
                     "conversation_id": actor.conversation_id,
                     "acl_version": actor.acl_version,
                 }
-                allowed = await access.can_read_chat_content(self._graph_provider, **lookup, version=version)
+                allowed = await access.can_read_chat_content(
+                    self._graph_provider, **lookup, version=version or _current_version(record),
+                )
                 if withheld is None:
                     withheld = await self._withheld(actor, artifact_id)
                 if allowed and (version or _current_version(record)) not in withheld:

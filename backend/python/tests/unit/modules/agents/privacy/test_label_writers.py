@@ -289,12 +289,16 @@ class TestArtifactReadById:
 
         graph = MagicMock()
         graph.get_document = AsyncMock(side_effect=ConnectionError("graph down")) if fails else AsyncMock(return_value=artifact_doc)
-        registry = ArtifactRegistryService(graph, MagicMock())
+        blob = MagicMock(
+            get_record_stream_url=AsyncMock(return_value="https://app.example/file"),
+            get_document_version_history=AsyncMock(return_value=[]),
+        )
+        registry = ArtifactRegistryService(graph, blob)
         registry._access = MagicMock()
         registry._access.authorize_version = AsyncMock(
             return_value=({"externalRecordId": "blob-1", "version": 1, "orgId": "org-1"}, 1),
         )
-        # The file's owner, who is given the signed link.
+        # The file's owner, who opens every version.
         registry._access.opens_every_version = AsyncMock(return_value=True)
         registry._urls = MagicMock()
         registry._urls.get_download_url = AsyncMock(return_value="https://files.example/signed")
