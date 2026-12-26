@@ -211,7 +211,6 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission
 from app.modules.attributes.values_pass import ChunkRead
-from app.modules.record_index.stores import ConfigCatalogStore
 from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     in_connector_trash,
