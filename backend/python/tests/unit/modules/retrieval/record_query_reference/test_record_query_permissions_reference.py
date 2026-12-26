@@ -24,142 +24,25 @@ import logging
 import math
 import random
 from collections import Counter
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from app.agents.actions.knowledge_graph.ops.record_query import render as engine_render
-from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.record_query import engine
 from app.modules.retrieval.record_query.model import RecordQuery
-from app.services.graph_db.common.record_query_rows import (
-    CandidateKey,
-    RecordCandidates,
-    WalkEdge,
-    bounded_walk,
-)
-from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.log_capture import assert_not_logged
 from tests.unit.modules.retrieval.record_query_reference import world as w
+from tests.unit.modules.retrieval.record_query_reference.memory_store import (
+    GrantsProvider,
+    context,
+)
 
 PR_CASES = 200
 TOP = 20  # groups shown, the most a query may ask for
 SAVED_SEEDS: tuple[int, ...] = ()
 BUDGETS = json.loads((Path(__file__).parent / "budgets.json").read_text())
-
-
-@dataclass
-class Counters:
-    grants_reads: int = 0
-    admission_calls: int = 0
-    ids_per_admission: list[int] = field(default_factory=list)
-    scans: int = 0
-    row_reads: int = 0
-    facts_read: list[str] = field(default_factory=list)
-
-
-class GrantsProvider:
-    """A graph provider over a world: keys-only scans, an access check that
-    computes each record's grants top-down from its containers (the reference
-    walks bottom-up), and a row read that records every id it is given."""
-
-    def __init__(self, records: list[w.Record], *, fail: str | None = None) -> None:
-        self.records = {r.id: r for r in records}
-        self.fail = fail
-        self.counters = Counters()
-        effective: dict[str, frozenset[str]] = {}
-        for cid in _top_down(w.CONTAINERS):
-            c = w.CONTAINERS[cid]
-            effective[cid] = c.grants | (effective[c.parent] if c.parent and c.inherits else frozenset())
-        self._acl = {r.id: r.direct | (effective[r.container] if r.inherits else frozenset()) for r in records}
-
-    def _maybe_fail(self, step: str) -> None:
-        if self.fail == step:
-            raise RuntimeError(f"{step} failed")
-
-    async def get_knowledge_hub_access_v3(self, user_key: str, org_id: str, **_: Any) -> dict[str, Any]:  # noqa: ANN401
-        self.counters.grants_reads += 1
-        self._maybe_fail("grants")
-        groups, todo = {user_key}, [user_key]
-        while todo:
-            for g in w.MEMBER_OF.get(todo.pop(), ()):
-                if g not in groups:
-                    groups.add(g)
-                    todo.append(g)
-        return {"grantees": frozenset(groups), "apps": w.APP_GRANTS[user_key]}
-
-    async def check_access(self, user_key: str, org_id: str, *, node_ids: Any, access: Any, **_: Any) -> AccessCheck:  # noqa: ANN401
-        self.counters.admission_calls += 1
-        self.counters.ids_per_admission.append(len(list(node_ids)))
-        self._maybe_fail("check")
-        admitted = set()
-        for rid in node_ids:
-            r = self.records.get(rid)
-            if r is None:
-                continue
-            if (r.app in access["apps"]) if r.app == w.APP_LEVEL_APP else bool(self._acl[rid] & access["grantees"]):
-                admitted.add(rid)
-        return AccessCheck(node_ids=frozenset(admitted), node_ids_in_scope=frozenset())
-
-    def _walk(self, spec: dict[str, Any], cap: int) -> tuple[tuple[WalkEdge, ...], bool]:
-        """PARENT_CHILD edges down from the roots, one level past the depth, access aside (the engine prunes)."""
-        edges, frontier = [], set(spec["ids"])
-        for _ in range(int(spec["depth"]) + 1):
-            step = [r for r in self.records.values() if r.parent in frontier]
-            edges += [WalkEdge(r.id, str(r.parent), r.app) for r in step]
-            frontier = {r.id for r in step}
-        return bounded_walk(list(spec["ids"]), edges, min(cap, int(spec.get("max_nodes") or cap)))
-
-    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
-        self.counters.scans += 1
-        self._maybe_fail("scan")
-        rows = sorted((r for r in self.records.values() if r.app in kw["connector_ids"]),
-                      key=lambda r: (-r.updated, r.id))
-        walk, walk_capped = (), False
-        if "walk" in kw["pushdown"]:
-            walk, walk_capped = self._walk(kw["pushdown"]["walk"], kw["scan_cap"])
-            rows = [r for r in rows if r.id in {e.id for e in walk}]
-        capped = len(rows) >= kw["scan_cap"]
-        return RecordCandidates([CandidateKey(r.id, r.updated) for r in rows[: kw["scan_cap"]]], capped=capped,
-                                walk=walk, walk_capped=walk_capped)
-
-    async def get_record_query_rows(
-        self, org_id: str, *, admitted: Any, pushdown: Any = None, **_: Any,  # noqa: ANN401
-    ) -> list[dict[str, Any]]:
-        self.counters.row_reads += 1
-        self._maybe_fail("rows")
-        admitted.check_org(org_id)
-        self.counters.facts_read.extend(admitted.ids)
-        parents = bool(((pushdown or {}).get("facts") or {}).get("parents"))
-        return [_row(self.records[i], parents=parents) for i in admitted.ids if i in self.records]
-
-
-def _top_down(containers: dict[str, w.Container]) -> list[str]:
-    order: list[str] = []
-    while len(order) < len(containers):
-        order += [c for c, v in containers.items() if c not in order and (v.parent is None or v.parent in order)]
-    return order
-
-
-def _row(r: w.Record, *, parents: bool = False) -> dict[str, Any]:
-    return ({"parentIds": [r.parent] if r.parent else []} if parents else {}) | {
-        "_key": r.id, "recordName": r.name, "recordType": "TICKET", "connectorName": "TRACKER", "connectorId": r.app,
-        "recordGroupId": r.container, "createdAt": r.updated, "updatedAt": r.updated,
-        "ticket": {"status": r.status, "sourceStatus": r.status.title(), "priority": r.priority,
-                   "labels": list(r.labels), "storyPoints": r.points},
-        "people": list(r.people), "organizations": [], "links": [],
-    }
-
-
-def _context(asker: str) -> EntityAccessContext:
-    return EntityAccessContext(
-        org_id=w.ORG, user_key=asker,
-        app_level_app_ids=frozenset({w.APP_LEVEL_APP}) if asker == w.ADMIN else frozenset(),
-        record_level_app_ids=frozenset({w.RECORD_LEVEL_APP}), record_group_ids=frozenset(),
-        app_names={w.APP_LEVEL_APP: "All", w.RECORD_LEVEL_APP: "Tracker"},
-    )
 
 
 def _query(tree: dict[str, Any], hierarchy: dict[str, Any] | None = None, group_by: str = "status") -> RecordQuery:
@@ -172,7 +55,7 @@ async def _run(
     group_by: str = "status", engine_kw: dict[str, Any] | None = None, **kw: Any,  # noqa: ANN401
 ) -> tuple[Any, GrantsProvider]:
     provider = GrantsProvider(records, **kw)
-    result = await engine.run_record_query(provider, _context(asker), _query(tree, hierarchy, group_by),
+    result = await engine.run_record_query(provider, context(asker), _query(tree, hierarchy, group_by),
                                            people_and_companies=True, **(engine_kw or {}))
     return result, provider
 
@@ -286,7 +169,7 @@ async def test_store_and_access_counters_stay_within_budget(asker: str) -> None:
     got = _counters(provider, records, asker)
     # One grants read per request; admission in windows, never one call per candidate.
     assert got["grants_reads"] <= 1 and got["facts_read_unadmitted"] == 0
-    candidates = sum(r.app in _context(asker).app_ids for r in records)
+    candidates = sum(r.app in context(asker).app_ids for r in records)
     assert got["admission_calls"] <= math.ceil(candidates / engine.WINDOW)
     assert {k: v for k, v in got.items() if v > budget["counters"][k]} == {}, got
 

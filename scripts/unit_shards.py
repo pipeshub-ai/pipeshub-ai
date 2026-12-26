@@ -91,7 +91,11 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/modules/retrieval",
     ),
     # The code graph's edge builder, bounded build and their equivalence suites: about 9 measured minutes (8.9 with the smaller equivalence worlds, about 14 with the full ones), which took connectors-b past its share.
-    "code-graph": ("tests/unit/modules/code_graph",),
+    # And the dashboards' reference worlds, which the modules shard has less room for.
+    "code-graph": (
+        "tests/unit/modules/code_graph",
+        "tests/unit/modules/dashboards",
+    ),
     # google, and the connector tests outside sources/.
     "connectors-c": (
         "tests/unit/connectors",

@@ -1,0 +1,326 @@
+"""The dashboard bench: it stops without a store, counts over its own source what the seeding gives, and never exits 0 when
+it measured something else than it says. Its numbers need a real store and are not tested here."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import functools
+import inspect
+import json
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from app.config.constants.arangodb import CollectionNames as C
+from app.core import org_context
+from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query.engine import SCAN_CAP
+from app.modules.retrieval.record_query.model import RecordQuery
+from tests.perf.dashboards import tiles
+from tests.perf.dashboards.big_source import CLOCK, Source, spread
+from tests.unit.modules.retrieval.record_query_reference import world as w
+from tests.unit.modules.retrieval.record_query_reference.memory_store import (
+    GrantsProvider,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
+    from pathlib import Path
+
+    from app.models.entities import TicketRecord
+
+
+@pytest.mark.parametrize(("store", "variable"), [("neo4j", "NEO4J_IT_URI"), ("arango", "ARANGO_IT_URL")])
+def test_the_bench_stops_with_an_error_when_its_store_is_not_given(
+    store: str, variable: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(variable, raising=False)
+    # The integration helpers under it would skip, which reads as nothing to do.
+    with pytest.raises((SystemExit, pytest.skip.Exception)) as stopped:
+        tiles.main(["--store", store])
+    assert stopped.type is SystemExit
+    assert variable in str(stopped.value.code)  # a message as the code: printed, and exits 1
+
+
+def test_the_bench_has_no_default_store() -> None:
+    with pytest.raises(SystemExit) as stopped:
+        tiles.main([])
+    assert stopped.value.code == 2
+
+
+async def test_the_page_source_holds_the_tickets_it_was_asked_for() -> None:
+    graph = AsyncMock()
+    await tiles.write_source(Source(graph, "org-t"), 1_000)
+    assert sum(len(call.args[0]) for call in graph.batch_upsert_records.await_args_list) == 1_000
+    held = [e["_to"] for call in graph.batch_create_entity_relations.await_args_list for e in call.args[0]]
+    assert held.count(f"{C.USERS.value}/org-t-u-reader") == tiles.ASSIGNED
+
+
+def test_every_measured_query_is_one_the_engine_takes() -> None:
+    source = Source(AsyncMock(), "org-t")
+    page = tiles.page_queries(source)
+    assert len(page) == 6
+    for args in (*page.values(), *tiles.BROAD.values(), tiles.COUNT_ALL):
+        RecordQuery.model_validate(args)
+
+
+# --- the bench over the world's own provider ------------------------------------------------------------------------------
+
+@contextlib.asynccontextmanager
+async def _a_store(_: str) -> AsyncIterator[AsyncMock]:
+    yield AsyncMock()
+
+
+# The same store, but it refuses a read made outside the organization it names, as every graph store does.
+_OrgChecked = type("_OrgChecked", (GrantsProvider,), {n: read for n, read in vars(GrantsProvider).items() if inspect.iscoroutinefunction(read)})
+org_context.instrument_org_methods(_OrgChecked)
+
+
+class _Written:
+    """What the bench writes, read back by the record query as the reference's worlds are: the whole bench, but for a store."""
+
+    def __init__(self) -> None:
+        self.tickets: list[TicketRecord] = []
+        self.held: dict[str, str] = {}
+        self._read: GrantsProvider | None = None
+
+    async def batch_upsert_nodes(self, *_: Any) -> None: ...  # noqa: ANN401
+
+    async def batch_create_edges(self, *_: Any) -> None: ...  # noqa: ANN401
+
+    async def batch_upsert_records(self, tickets: list[TicketRecord]) -> None:
+        self.tickets += tickets
+
+    async def batch_create_entity_relations(self, edges: list[dict[str, Any]]) -> None:
+        self.held |= {e["_from"].split("/")[1]: e["_to"].split("/")[1] for e in edges}
+
+    def __getattr__(self, name: str) -> Any:  # noqa: ANN401
+        if self._read is None:
+            self._read = _OrgChecked([self._record(t) for t in self.tickets])
+        return getattr(self._read, name)
+
+    def _record(self, t: TicketRecord) -> w.Record:
+        due = dt.datetime.fromtimestamp(t.due_date / 1000, tz=dt.UTC)
+        return w.Record(
+            id=t.id, app=w.RECORD_LEVEL_APP, container=t.record_group_id, status=_stored(t.status), priority=_stored(t.priority),
+            labels=tuple(t.labels), points=t.story_points,
+            updated=t.source_updated_at, name=t.record_name, category=_stored(t.state_category), due=due.date(), due_time=due.time(),
+            people=[w.person_on(w.ASSIGNEE, self.held[t.id])] if t.id in self.held else [],
+        )
+
+
+def _stored(value: Any) -> str:  # noqa: ANN401
+    """An enum as a store keeps it."""
+    return str(getattr(value, "value", value))
+
+
+# Two containers of the worlds the reader can open, as they can the bench's own.
+_CONTAINER = {"team": "c-team", "rest": "c-under-hidden"}
+_PERSON = {tiles.READER: w.RESTRICTED}
+
+
+class _InTheWorld(Source):
+    def container(self, name: str) -> str:
+        return _CONTAINER[name]
+
+    def person(self, name: str) -> str:
+        return _PERSON.get(name, f"u-{name}")
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> _Written:
+    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    store = _Written()
+
+    @contextlib.asynccontextmanager
+    async def opened(_: str) -> AsyncIterator[_Written]:
+        yield store
+
+    for name in tiles.TEAM_MATES:
+        monkeypatch.setitem(w.EMAILS, f"u-{name}", f"{name}@org.test")
+    for name, value in {"Source": _InTheWorld, "open_store": opened, "require_store": lambda _: None}.items():
+        monkeypatch.setattr(tiles, name, value)
+    return store
+
+
+def _numbers(tmp_path: Path) -> dict[str, Any]:
+    """Of a source of 1,000 tickets."""
+    out = tmp_path / "out.json"
+    ended = tiles.main(["--store", "neo4j", "--runs", "1", "--json", str(out), "--sizes", "1000"])
+    report = json.loads(out.read_text())
+    assert (ended, report["not measured"]) == (0, [])
+    return report["numbers"]["1000"]
+
+
+async def test_the_store_of_these_tests_refuses_a_read_without_its_organization(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Else a bench that names none passes here and fails on every real store."""
+    monkeypatch.delenv("ORG_CONTEXT_MODE", raising=False)
+    store = _OrgChecked([])
+    with pytest.raises(org_context.MissingOrgContext):
+        await store.get_role_carriers("org-t", [])
+    with org_context.for_org("org-t", job="test"):
+        await store.get_role_carriers("org-t", [])
+
+
+@pytest.mark.usefixtures("written")
+def test_the_page_bench_counts_what_its_seeding_gives(tmp_path: Path) -> None:
+    numbers = _numbers(tmp_path)
+    # Worked out by hand: of 500 tickets every fourth is done; 270 were due before the clock, and 66 of those are done.
+    assert {name: q["counted"] for name, q in numbers["page"]["queries"].items()} == {
+        "my open": [375], "my overdue": [204], "mine by status": [500], "mine by month": [500],
+        "team's open by assignee": [150], "team's points by priority": [200]}
+    assert numbers["all by status, 8 s"]["counted"] == [1_000]
+
+
+def test_due_dates_are_calendar_dates_on_both_sides_of_the_clock() -> None:
+    source = Source(AsyncMock(), "org-t")
+    due = [source._ticket("team", n, 1).due_date for n in range(180)]
+    assert {d % 86_400_000 for d in due} == {0}
+    assert sum(d < CLOCK.now_ms - 86_400_000 for d in due) == sum(d > CLOCK.now_ms for d in due) + 1 == 90
+    assert CLOCK.tz.utcoffset(None) in (None, dt.timedelta(0))
+
+
+@pytest.mark.usefixtures("written")
+def test_every_query_is_read_at_the_same_clock(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    clocks = []
+
+    async def run(*args: Any, anchor: Any = None, **kw: Any) -> Any:  # noqa: ANN401
+        clocks.append(anchor)
+        return await engine.run_record_query(*args, anchor=anchor, **kw)
+
+    monkeypatch.setattr(tiles, "run_record_query", run)
+    _numbers(tmp_path)
+    assert set(clocks) == {CLOCK}
+
+
+# --- the bench measured something else --------------------------------------------------------------------------------
+
+def _page_run(held: int, *, wrong: dict[str, Any] | None = None, whole: bool = True) -> Any:  # noqa: ANN401
+    """Every query counts what the seeding gives, but those in ``wrong``: they count what is said there."""
+    seeded = tiles.wanted(held)
+
+    async def run(_graph: Any, org: str, _user: str, args: dict[str, Any], deadline: float) -> tuple[float, Any]:  # noqa: ANN401
+        checking = deadline > tiles.SLOW_TILE_DEADLINE
+        if checking:
+            counted = tiles.Counted(held if args == tiles.COUNT_ALL else tiles.ASSIGNED)
+        else:
+            asked = {**tiles.page_queries(Source(AsyncMock(), org)), **tiles.BROAD}
+            name = next(n for n, q in asked.items() if q == args)
+            counted = (wrong or {}).get(name, seeded[name])
+        total = min(counted.total, SCAN_CAP)
+        groups = [SimpleNamespace(count=n * total // counted.total if counted.total else n) for n in counted.groups]
+        return 1.0, SimpleNamespace(total=total, value=counted.value, groups=groups,
+                                    checked_all=total < SCAN_CAP and (checking or whole))
+    return run
+
+
+@pytest.fixture
+def page_bench(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
+    """Runs the page bench over a store that holds ``held`` tickets, whatever size it is told."""
+    def bench(*argv: str, held: int, **how: Any) -> int:  # noqa: ANN401
+        run = _page_run(held, **how)
+        for name, value in {"run": run, "open_store": _a_store, "require_store": lambda _: None, "write_source": AsyncMock()}.items():
+            monkeypatch.setattr(tiles, name, value)
+        return tiles.main(["--store", "neo4j", "--runs", "2", *argv])
+    return bench
+
+
+@pytest.mark.parametrize("size", [1_000, 100_000])
+def test_a_page_source_of_the_size_asked_for_is_measured(page_bench: Any, size: int) -> None:  # noqa: ANN401
+    assert page_bench("--sizes", str(size), held=size) == 0
+    assert page_bench("--sizes", str(size), "--reuse", f"org-bench-{size}-0a1b2c3d4e", held=size) == 0
+
+
+@pytest.mark.parametrize("reuse", ["org-bench-1000-0a1b2c3d4e", "org-small"])
+def test_a_source_written_with_another_size_is_not_measured(page_bench: Any, reuse: str) -> None:  # noqa: ANN401
+    with pytest.raises(SystemExit, match="not written with the size asked for"):
+        page_bench("--sizes", "100000", "--reuse", reuse, held=100_000)
+
+
+@pytest.mark.parametrize(("size", "held"), [(1_000, 999), (1_000, 1_001), (10_000, 1_000), (100_000, 1_000)])
+def test_a_page_source_that_holds_another_number_of_tickets_is_not_measured(page_bench: Any, size: int, held: int) -> None:  # noqa: ANN401
+    with pytest.raises(SystemExit, match=f"reader should find {size} tickets"):
+        page_bench("--sizes", str(size), held=held)
+
+
+NOTHING = tiles.Counted(0)
+
+
+def test_a_page_bench_whose_queries_count_nothing_exits_1_and_names_them(
+    page_bench: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str],  # noqa: ANN401
+) -> None:
+    # Stopped before it counted anything: "at least 0" is not wrong, and says nothing.
+    argv = ("--sizes", "1000", "--json", str(tmp_path / "out.json"))
+    assert page_bench(*argv, held=1_000, wrong={"mine by month": NOTHING}, whole=False) == 1
+    assert "not measured: 1000 tickets: mine by month: counted 0 in every run" in capsys.readouterr().out
+    assert "mine by month" in json.loads((tmp_path / "out.json").read_text())["not measured"][0]
+
+
+@pytest.mark.parametrize(("name", "wrong"), [
+    ("my overdue", tiles.Counted(375, 375.0)),  # every open one: due dates read as times, or at another clock
+    ("all by assignee", tiles.Counted(1_001, 1_001.0, (500, 67, 67, 66))),
+    ("mine by status", tiles.Counted(500, 500.0, (126, 125, 125, 124))),
+    ("team's points by priority", tiles.Counted(200, 699.0, (67, 67, 66))),
+])
+def test_a_finished_query_that_counts_another_number_than_the_seeding_exits_1(
+    page_bench: Any, capsys: pytest.CaptureFixture[str], name: str, wrong: Any,  # noqa: ANN401
+) -> None:
+    assert page_bench("--sizes", "1000", held=1_000) == 0
+    assert page_bench("--sizes", "1000", held=1_000, wrong={name: wrong}) == 1
+    said = capsys.readouterr().out
+    assert f"not measured: 1000 tickets: {name}" in said
+    assert str(tiles.wanted(1_000)[name]) in said
+
+
+def test_a_stopped_query_may_count_less_than_the_seeding_and_never_more(page_bench: Any) -> None:  # noqa: ANN401
+    assert page_bench("--sizes", "1000", held=1_000, wrong={"my open": tiles.Counted(3)}, whole=False) == 0
+    assert page_bench("--sizes", "1000", held=1_000, wrong={"my open": tiles.Counted(376)}, whole=False) == 1
+
+
+@pytest.mark.usefixtures("written")
+def test_a_source_larger_than_one_scan_is_measured(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The engine's own stopped answers are ones the source can give."""
+    monkeypatch.setattr(tiles, "run_record_query", functools.partial(engine.run_record_query, scan_cap=600))
+    monkeypatch.setattr(tiles, "check_source", AsyncMock())  # it expects the engine's own cap
+    broad = _numbers(tmp_path)["all by status, 8 s"]
+    assert (broad["counted"], broad["finished ms"]) == ([600], None)
+
+
+# Of 500 tickets, 125 in each of four statuses; of 200, 700 points in groups of 67, 67 and 66.
+@pytest.mark.parametrize(("name", "said", "ends"), [
+    ("mine by status", tiles.Counted(300, 300.0, (125, 125, 50)), 0),
+    ("mine by status", tiles.Counted(500, 500.0, (126, 125, 125, 124)), 1),
+    ("mine by status", tiles.Counted(500, 500.0, (125, 125, 125, 124, 1)), 1),
+    ("mine by status", tiles.Counted(10, 10.0, (125, 125, 125, 125)), 1),
+    ("team's points by priority", tiles.Counted(100, 350.0, (67, 33)), 0),
+    ("team's points by priority", tiles.Counted(100, 701.0, (67, 33)), 1),
+    ("team's points by priority", tiles.Counted(134, 400.0, (67, 67)), 0),
+], ids=["fewer", "a group too large", "a group too many", "more in the groups than counted", "a smaller sum", "a sum too large", "two whole groups"])
+def test_a_stopped_query_has_no_group_and_no_sum_the_source_cannot_give(
+    page_bench: Any, name: str, said: Any, ends: int,  # noqa: ANN401
+) -> None:
+    assert page_bench("--sizes", "1000", held=1_000, wrong={name: said}, whole=False) == ends
+
+
+@pytest.mark.parametrize(("whole", "stopped"), [(True, 0), (False, 2)])
+async def test_the_page_report_keeps_stopped_runs_apart_and_counts_the_loads_they_touched(
+    monkeypatch: pytest.MonkeyPatch, *, whole: bool, stopped: int,
+) -> None:
+    monkeypatch.setattr(tiles, "run", _page_run(1_000, whole=whole))
+    source = Source(AsyncMock(), "org-t")
+    page = (await tiles.measure(source, 1_000, runs=2))["page"]
+    assert set(page["queries"]) == set(tiles.page_queries(source))
+    ends = {"finished ms": None, "stopped early ms": spread([1.0, 1.0])}
+    if whole:
+        ends = dict(zip(ends, reversed(ends.values()), strict=True))
+    assert page["queries"]["my open"] == {**ends, "counted": [375], "wrong": []}
+    # Beside the page's time: a load whose query stopped has the deadline's time, not the page's.
+    assert page["loads with a stopped query"] == stopped
+
+
+def test_the_spread_of_one_run_is_that_run() -> None:
+    assert spread([5.0]) == {"runs": 1, "p50": 5.0, "p95": 5.0, "p99": 5.0, "max": 5.0}
+    assert spread([float(n) for n in range(1, 101)]) == {"runs": 100, "p50": 50.0, "p95": 95.0, "p99": 99.0, "max": 100.0}
