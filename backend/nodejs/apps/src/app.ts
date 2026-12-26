@@ -218,7 +218,9 @@ import {
   checkAndMigrateIfNeeded,
   copyOutsideNamespaceWarning,
   MIGRATION_FLAG_KEY,
+  unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
+  type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
 import { createTeamsRouter } from './modules/user_management/routes/teams.routes';
@@ -1844,6 +1846,11 @@ export class Application {
     const migration = new KVStoreMigrationService(migrationConfig);
     // only an install with a namespace can have had its copy made outside it
     const namespaced = Boolean(process.env.REDIS_KEY_NAMESPACE);
+    const sayOutside = (found: CopiedOutside): void => {
+      if (found === true) logger.warn(copyOutsideNamespaceWarning(migration));
+      if (found === 'unknown')
+        logger.warn(unreadableOutsideNamespaceWarning(migration));
+    };
 
     // Said on Redis before the record says it (recordStores, once the app is up): a start that dies in between, or a
     // copy made without the namespace, must not lead a later start to copy etcd after all.
@@ -1868,8 +1875,7 @@ export class Application {
       if (namespaced) {
         try {
           await this.startupRedisProvider();
-          if (await migration.copiedOutsideNamespace())
-            logger.warn(copyOutsideNamespaceWarning(migration));
+          sayOutside(await migration.copiedOutsideNamespace());
         } catch (error) {
           logger.warn('Could not look for a copy outside the namespace', {
             error: (error as Error).message,
@@ -1884,13 +1890,26 @@ export class Application {
     if (copy === 'never' && !(namespaced && recordsRedis(process.env))) return;
     // initialize() has not run yet, and the copy's first read already needs the provider
     await this.startupRedisProvider();
-    const misplaced = namespaced && (await migration.copiedOutsideNamespace());
-    // a record that names Redis stops a copy, unless what it records went where the application does not read
-    if (copy === 'never' && !misplaced) return;
+    const outside = namespaced
+      ? await migration.copiedOutsideNamespace()
+      : false;
+    // Where the earlier copy went astray and the app has since saved anything in its namespace, what is there is newer
+    // than etcd: a copy would bring back what was deleted since. Read before this start writes anything. `required`
+    // is the record saying the settings are still in etcd. A record that names Redis is copied into only to repair
+    // such a copy, while nothing has been saved there.
+    if (
+      (copy === 'never' && outside !== true) ||
+      (copy !== 'required' &&
+        outside !== false &&
+        (await migration.isRedisInUse()))
+    ) {
+      sayOutside(outside);
+      return;
+    }
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
     const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
       // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
-      markEmpty: copy !== 'required' && !misplaced,
+      markEmpty: copy !== 'required' && outside === false,
     });
 
     if (migrationResult !== null) {
@@ -1915,8 +1934,7 @@ export class Application {
       );
     }
 
-    if (misplaced && (migrationResult?.migratedKeys.length ?? 0) === 0)
-      logger.warn(copyOutsideNamespaceWarning(migration));
+    if ((migrationResult?.migratedKeys.length ?? 0) === 0) sayOutside(outside);
 
     if (copy === 'required') {
       if (
@@ -1925,9 +1943,11 @@ export class Application {
       ) {
         // a flag an earlier start set says nothing about what etcd holds now
         const earlier = await migration.isMigrationCompleted();
-        throw earlier
-          ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
-          : etcdNotCopied(process.env);
+        // unless it is all there: a start that died between setting the flag and writing the record
+        if (!earlier || !(await migration.holdsEtcdCopy()))
+          throw earlier
+            ? etcdCopiedEarlier(process.env, migration.redisNames().prefix)
+            : etcdNotCopied(process.env);
       }
       const warning = recordEtcdCopy(process.env);
       if (warning) logger.warn(warning);

@@ -40,6 +40,8 @@ export interface MigrationResult {
 
 // Migration flag key (redisKvNames adds the namespace and the prefix)
 export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
+/** `unknown`: the Redis user may not read outside its namespace. */
+export type CopiedOutside = boolean | 'unknown';
 /** How many keys a conflict message names. */
 const NAMED_KEYS = 20;
 
@@ -49,8 +51,6 @@ const conflictMessage = (
   keys: readonly string[],
   lacking: number,
   prefix: string,
-  /** Set where an earlier copy ran outside the namespace: without the flag, a later start copies and stops again. */
-  flagToSet?: string,
 ): string =>
   [
     `Redis already holds other values than etcd for ${String(keys.length)} key(s) under ${prefix}: ${keys.slice(0, NAMED_KEYS).join(', ')}${keys.length > NAMED_KEYS ? ', ... (all of them are listed in the log above)' : ''}`,
@@ -59,26 +59,34 @@ const conflictMessage = (
     'If etcd holds the settings in use, delete the differing keys in Redis and start again (KV_STORE_TYPE=etcd goes on with etcd).',
     'If Redis does, stop etcd (Compose: stop the etcd service and leave out the kv-etcd profile; Helm: etcd.enabled=false)',
     'or remove ETCD_URL, and start: the keys Redis lacks are then left out. If that start prints a PIPESHUB_STORES_CHANGE code, set it.',
-    ...(flagToSet === undefined
-      ? []
-      : [
-          `Then set the Redis key ${flagToSet} to true, or a later start with etcd running stops here again.`,
-        ]),
   ].join('\n');
 
-/** For an install whose earlier copy ran without its namespace, when nothing could be copied now. */
+/** For a Redis user that may not read where an earlier release could have copied to. */
+export function unreadableOutsideNamespaceWarning(
+  migration: KVStoreMigrationService,
+): string {
+  const { prefix, key } = migration.redisNames();
+  const outside = migration.flagOutsideNamespace();
+  return [
+    `Whether an earlier release copied etcd outside REDIS_KEY_NAMESPACE cannot be told: the Redis user may not read ${outside}.`,
+    `Nothing is copied from etcd over what is under ${prefix}. If this install moved from etcd and its settings are missing,`,
+    'let the user read that key and start again: the next warning says how to take the old copy. Otherwise set the Redis',
+    `key ${key(MIGRATION_FLAG_KEY)} to true, which stops this warning.`,
+  ].join('\n');
+}
+
+/** For an install whose earlier copy ran without its namespace, where nothing was taken from it now. */
 export function copyOutsideNamespaceWarning(
   migration: KVStoreMigrationService,
 ): string {
   const { prefix, key } = migration.redisNames();
   return [
-    `A copy from etcd to Redis was made without REDIS_KEY_NAMESPACE: this install reads under ${prefix}, and nothing was copied there now.`,
-    'If this install moved from etcd, start etcd (Compose: the kv-etcd profile; Helm: etcd.enabled=true), with ETCD_URL set,',
-    'and start again: the settings Redis lacks are copied and nothing is overwritten; where a value differs, the start',
-    'stops and names the keys. If etcd is gone for good, the old copy is still in Redis without the namespace: see "The store',
-    'record" in deployment/docker-compose/postgres/README.md before you use it.',
-    `If it never used etcd (that copy is then another install's), or you chose to keep Redis as it is, set the Redis key`,
-    `${key(MIGRATION_FLAG_KEY)} to true: nothing is then copied and this warning stops.`,
+    `A copy from etcd to Redis was made without REDIS_KEY_NAMESPACE, and this install reads under ${prefix}. The old copy was not used.`,
+    'To take it, follow "The copy made without the namespace" in deployment/docker-compose/postgres/README.md, or stop the',
+    `services, delete the keys under ${prefix} and start with ETCD_URL set and etcd running (Compose: the kv-etcd profile;`,
+    'Helm: etcd.enabled=true). Either way, settings deleted since that copy may come back.',
+    `To keep Redis as it is, or if this install never used etcd (that copy is then another install's), set the Redis key`,
+    `${key(MIGRATION_FLAG_KEY)} to true: this warning then stops.`,
   ].join('\n');
 }
 
@@ -117,6 +125,11 @@ export class KVStoreMigrationService {
     );
   }
 
+  /** The completed flag as releases without the namespace wrote it. */
+  flagOutsideNamespace(): string {
+    return redisKvNames('', this.config.redis.keyPrefix).key(MIGRATION_FLAG_KEY);
+  }
+
   /**
    * Sets the completed flag for an install that takes Redis as it is, so that no later start copies etcd into it,
    * whatever the record says by then. Throws when Redis does not acknowledge it.
@@ -135,16 +148,15 @@ export class KVStoreMigrationService {
    * namespace has none. That flag may as well be another install's in the same Redis, so it is only a reason to copy
    * this install's own etcd; nothing outside the namespace is taken or written.
    */
-  async copiedOutsideNamespace(): Promise<boolean> {
+  async copiedOutsideNamespace(): Promise<CopiedOutside> {
     if (this.redisProvider().keyNamespace === '') return false;
     if (await this.isMigrationCompleted()) return false;
     const redis = this.redisProvider().createClient();
     try {
-      const outside = redisKvNames('', this.config.redis.keyPrefix);
-      return (await redis.get(outside.key(MIGRATION_FLAG_KEY))) === 'true';
+      return (await redis.get(this.flagOutsideNamespace())) === 'true';
     } catch (error) {
-      // a Redis user held to its namespace: it cannot have written there either
-      if ((error as Error).message.startsWith('NOPERM')) return false;
+      // a Redis user held to its namespace now may not have been when the copy ran
+      if ((error as Error).message.startsWith('NOPERM')) return 'unknown';
       throw error;
     } finally {
       await redis.quit().catch(() => undefined);
@@ -242,15 +254,63 @@ export class KVStoreMigrationService {
       // reaches whichever single node the client happens to be routed to.
       // One match answers the question, so stop there rather than walking
       // the whole prefix.
-      for await (const _key of provider.scanKeys(
-        `${this.redisNames().prefix}*`,
-      )) {
+      for await (const _key of provider.scanKeys(this.redisNames().pattern())) {
         return true;
       }
       return false;
     } catch (error) {
       this.logger.error('Failed to check Redis data', { error });
       return false;
+    }
+  }
+
+  /**
+   * Whether anything was saved in Redis: a key that etcd does not hold with that very value. An empty store and a copy
+   * that stopped part-way hold nothing but etcd's own bytes. True when etcd cannot be asked about the keys there, and
+   * throws when Redis cannot be read: taken as "not in use", etcd would be copied into a store in use.
+   */
+  async isRedisInUse(): Promise<boolean> {
+    const names = this.redisNames();
+    const keys: string[] = [];
+    for await (const key of this.redisProvider().scanKeys(names.pattern()))
+      keys.push(key);
+    if (keys.length === 0) return false;
+    if (!(await this.isEtcdAvailable())) return true;
+    try {
+      await this.connect();
+      const { etcdClient: etcd, redisClient: redis } = this;
+      if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
+      for (const key of keys) {
+        const held = await etcd.get(key.slice(names.prefix.length)).string();
+        if (held === null || (await redis.get(key)) !== held) return true;
+      }
+      return false;
+    } finally {
+      await this.disconnect();
+    }
+  }
+
+  /** Whether Redis holds every key etcd holds, with etcd's value: a copy that is complete, whoever set the flag. */
+  async holdsEtcdCopy(): Promise<boolean> {
+    try {
+      if (!(await this.isEtcdAvailable())) return false;
+      await this.connect();
+      const { etcdClient: etcd, redisClient: redis } = this;
+      if (!etcd || !redis) return false;
+      const names = this.redisNames();
+      let held = 0;
+      for (const key of await etcd.getAll().keys()) {
+        const value = await etcd.get(key).string();
+        if (value === null) continue;
+        if ((await redis.get(names.key(key))) !== value) return false;
+        held += 1;
+      }
+      return held > 0;
+    } catch (error) {
+      this.logger.warn('Could not compare Redis with etcd', { error });
+      return false;
+    } finally {
+      await this.disconnect();
     }
   }
 
@@ -286,10 +346,24 @@ export class KVStoreMigrationService {
       const { etcdClient: etcd, redisClient: redis } = this;
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
       const names = this.redisNames();
+      // Read everything first, so that a conflict or an unreadable key leaves Redis as it was
+      const missing: [string, string][] = [];
+      const conflicts: string[] = [];
       // another start may set it at any moment: from then on Redis is in use
       const copied = async (): Promise<boolean> =>
         (await redis.get(names.key(MIGRATION_FLAG_KEY))) === 'true';
-      const copiedByAnother = (): MigrationResult => {
+      // The flag also says "Redis as it is" (markCompleted), which copied nothing: only etcd's keys being there
+      // shows that the other start copied them.
+      const copiedByAnother = async (): Promise<MigrationResult> => {
+        let absent = 0;
+        for (const key of [...missing.map(([k]) => k), ...result.failedKeys])
+          if ((await redis.get(names.key(key))) === null) absent += 1;
+        if (absent > 0) {
+          return {
+            ...result,
+            error: `Another start marked the etcd copy done, but Redis lacks ${String(absent)} of the keys etcd holds: it may have accepted Redis as it is. Nothing more was written. Start again.`,
+          };
+        }
         this.logger.info('Another start has copied etcd to Redis.');
         return { ...result, success: true };
       };
@@ -298,9 +372,6 @@ export class KVStoreMigrationService {
       const allKeys = await etcd.getAll().keys();
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
 
-      // Read everything first, so that a conflict or an unreadable key leaves Redis as it was
-      const missing: [string, string][] = [];
-      const conflicts: string[] = [];
       for (const key of allKeys) {
         try {
           // Get value from etcd (raw bytes)
@@ -357,9 +428,6 @@ export class KVStoreMigrationService {
           conflicts,
           missing.filter(([key]) => !settled.has(key)).length,
           names.prefix,
-          (await this.copiedOutsideNamespace())
-            ? names.key(MIGRATION_FLAG_KEY)
-            : undefined,
         );
         return result;
       }

@@ -10,6 +10,8 @@ export interface RedisKvNames {
   /** In front of every configuration key. */
   prefix: string;
   key: (name: string) => string;
+  /** SCAN MATCH for the keys whose name starts with `under`; a glob character in a name stands for itself. */
+  pattern: (under?: string) => string;
   invalidationChannel: string;
 }
 
@@ -25,6 +27,8 @@ export function redisKvNames(
   return {
     prefix,
     key: (name) => `${prefix}${name}`,
+    pattern: (under = '') =>
+      `${`${prefix}${under}`.replace(/[*?[\]\\]/g, '\\$&')}*`,
     invalidationChannel: inNamespace(CACHE_INVALIDATION_CHANNEL),
   };
 }

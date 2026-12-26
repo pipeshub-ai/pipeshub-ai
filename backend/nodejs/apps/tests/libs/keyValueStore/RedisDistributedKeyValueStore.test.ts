@@ -5,6 +5,7 @@ import { DistributedKeyValueStore } from '../../../src/libs/keyValueStore/keyVal
 import { RedisDistributedKeyValueStore, RedisStoreConfig } from '../../../src/libs/keyValueStore/providers/RedisDistributedKeyValueStore';
 import { KeyAlreadyExistsError, KeyNotFoundError } from '../../../src/libs/errors/etcd.errors';
 import { resetRedisProviderRegistry } from '../../../src/libs/services/redis/connectionProviderFactory';
+import { redisKvNames } from '../../../src/libs/keyValueStore/providers/redisKvNames';
 import { createFakeRedisProvider, FakeRedisProvider } from '../../helpers/fake-redis-provider';
 
 // ----------------------------------------------------------------
@@ -262,6 +263,19 @@ describe('RedisDistributedKeyValueStore', () => {
       fakeProvider.setScanKeys([]);
       const keys = await store.getAllKeys();
       expect(keys).to.deep.equal([]);
+    });
+  });
+
+  describe('a namespace or key with glob characters', () => {
+    it('is scanned for literally, so that no other install\'s keys match', async () => {
+      fakeProvider.setScanKeys([]);
+      (store as any).names = redisKvNames('a*[1]?\\', 'test:kv:');
+      await store.getAllKeys();
+      await store.listKeysInDirectory('d*');
+      expect(fakeProvider.scanKeys.getCalls().map((c) => c.args[0])).to.deep.equal([
+        'a\\*\\[1\\]\\?\\\\:test:kv:*',
+        'a\\*\\[1\\]\\?\\\\:test:kv:d\\*/*',
+      ]);
     });
   });
 

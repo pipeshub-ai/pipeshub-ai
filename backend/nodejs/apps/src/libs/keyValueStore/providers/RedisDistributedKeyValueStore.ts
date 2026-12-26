@@ -173,7 +173,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   }
 
   async getAllKeys(): Promise<string[]> {
-    return this.scanPrefixed(`${this.names.prefix}*`);
+    return this.scanPrefixed(this.names.pattern());
   }
 
   async watchKey(key: string, callback: (value: T | null) => void): Promise<void> {
@@ -203,7 +203,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
 
   async listKeysInDirectory(directory: string): Promise<string[]> {
     const prefix = directory.endsWith('/') ? directory : `${directory}/`;
-    return this.scanPrefixed(`${this.names.prefix}${prefix}*`);
+    return this.scanPrefixed(this.names.pattern(prefix));
   }
 
   /**

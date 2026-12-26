@@ -465,6 +465,24 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
   })
 
   describe('a late or repeated copy cannot overwrite Redis', () => {
+    // markCompleted on another start: the flag without the keys
+    for (const [name, held] of [
+      ['a key matches', { 'pipeshub:kv:/a': '1' }],
+      ['a value differs', { 'pipeshub:kv:/a': 'other' }],
+    ] as const)
+      it(`is not a success where another start accepts Redis as it is and ${name}`, async () => {
+        const data = new Map<string, string>(Object.entries(held))
+        let reads = 0
+        const result = await start(data, { '/a': '1', '/b': '2' }, {
+          beforeRead: async () => {
+            if (++reads === 2) data.set(`pipeshub:kv:${MIGRATION_FLAG_KEY}`, 'true')
+          },
+        }).migrate({ markEmpty: false })
+        expect(result.success).to.equal(false)
+        expect(result.error).to.contain('lacks 1 of the keys')
+        expect(data.has('pipeshub:kv:/b')).to.equal(false)
+      })
+
     const flag = `pipeshub:kv:${MIGRATION_FLAG_KEY}`
     const a = 'pipeshub:kv:/a'
     const b = 'pipeshub:kv:/b'
@@ -681,11 +699,6 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect(result.error).to.contain('under ns:pipeshub:kv:')
     })
 
-    it('names no key to set where no copy ran outside the namespace', async () => {
-      const result = await start(new Map([['ns:pipeshub:kv:/a', 'newer']]), { '/a': '1' }).migrate()
-      expect(result.error).to.not.contain(`${MIGRATION_FLAG_KEY} to true`)
-    })
-
     it('leaves the keys and the flag outside the namespace alone', async () => {
       const data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'theirs']])
       const result = await start(data, { '/a': 'mine' }).migrate()
@@ -706,8 +719,8 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
         expect(await service.copiedOutsideNamespace()).to.equal(expected)
       })
 
-    it('copiedOutsideNamespace is false for a Redis user that may not read outside its namespace', async () => {
-      expect(await start(new Map([[old, 'true']]), {}, true).copiedOutsideNamespace()).to.equal(false)
+    it('copiedOutsideNamespace is unknown for a Redis user that may not read outside its namespace', async () => {
+      expect(await start(new Map([[old, 'true']]), {}, true).copiedOutsideNamespace()).to.equal('unknown')
     })
   })
 

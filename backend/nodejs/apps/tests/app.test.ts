@@ -123,6 +123,7 @@ import * as delegationRoutes from '../src/modules/oauth_provider/routes/delegati
 import * as localReposRoutes from '../src/modules/local_repos/routes/local_repos.routes';
 import { MailConsumer } from '../src/modules/mail/services/mail.consumer';
 import { BrokerTopic } from '../src/libs/types/messaging.types';
+import { envGuard } from './helpers/env-guard';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1823,11 +1824,12 @@ describe('Application', () => {
 
   describe('the store record', () => {
     let dir: string;
-    const saved = { ...process.env };
+    const env = envGuard();
     const file = () => path.join(dir, 'stores.record');
     const recorded = () => fs.readFileSync(file(), 'utf8');
 
     beforeEach(() => {
+      env.snapshot();
       dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-app-'));
       Object.assign(process.env, {
         PIPESHUB_DATA_DIR: dir,
@@ -1843,8 +1845,7 @@ describe('Application', () => {
         .returns(cmConfig);
     });
     afterEach(() => {
-      for (const k of ['PIPESHUB_DATA_DIR', 'KV_STORE_TYPE', 'ETCD_URL'])
-        restoreEnv(k, saved[k]);
+      env.restore();
       fs.rmSync(dir, { recursive: true, force: true });
     });
 
@@ -1852,6 +1853,7 @@ describe('Application', () => {
       const proto = kvMigrationModule.KVStoreMigrationService.prototype;
       sandbox.stub(proto, 'isEtcdAvailable').resolves(available);
       sandbox.stub(proto, 'isMigrationCompleted').resolves(completed);
+      sandbox.stub(proto, 'holdsEtcdCopy').resolves(false);
     };
     const started = async () => {
       const app = new Application();
@@ -2067,7 +2069,6 @@ describe('Application', () => {
 
     describe('with REDIS_KEY_NAMESPACE, after a copy that ran without it', () => {
       const old = 'pipeshub:kv:/migrations/etcd_to_redis';
-      const before = process.env.REDIS_KEY_NAMESPACE;
       let data: Map<string, string>;
 
       beforeEach(() => {
@@ -2075,7 +2076,6 @@ describe('Application', () => {
         data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'copied before']]);
         fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
       });
-      afterEach(() => restoreEnv('REDIS_KEY_NAMESPACE', before));
 
       const stores = (etcdUp: boolean, keys: Record<string, string> = { '/a': 'in etcd' }) => {
         const redis = () => ({
@@ -2093,12 +2093,16 @@ describe('Application', () => {
         sandbox.stub(proto, 'redisProvider').callsFake(() => ({
           keyNamespace: process.env.REDIS_KEY_NAMESPACE ?? '',
           createClient: redis,
+          async *scanKeys(pattern: string) {
+            for (const k of data.keys())
+              if (k.startsWith(pattern.slice(0, -1))) yield k;
+          },
         }));
         sandbox.stub(proto, 'connect').callsFake(async function (this: any) {
           this.redisClient = redis();
           this.etcdClient = {
             getAll: () => ({ keys: async () => Object.keys(keys) }),
-            get: (k: string) => ({ string: async () => keys[k] }),
+            get: (k: string) => ({ string: async () => keys[k] ?? null }),
             close: async () => {},
           };
         });
@@ -2115,12 +2119,102 @@ describe('Application', () => {
         expect(data.get(`ns:${old}`)).to.equal('true');
       });
 
-      it('stops, overwriting nothing, where the app has since saved another value', async () => {
+      // 1.3 and earlier wrote no record: the upgrade of a hit install, whose admin has entered the settings again
+      for (const [name, record] of [
+        ['nothing is recorded', undefined],
+        ['the record says redis', 'format=1\nkey-value=redis\n'],
+      ] as const)
+        it(`copies nothing into a namespace in use, and says how to take the old copy, where ${name}`, async () => {
+          if (record === undefined) fs.rmSync(file());
+          data.set('ns:pipeshub:kv:/a', 'saved since');
+          const held = [...data];
+          stores(true, { '/a': 'in etcd', '/deleted-since': 'in etcd' });
+          await start();
+          expect([...data]).to.deep.equal(held);
+          expect(warned())
+            .to.contain('was not used')
+            .and.contain('may come back')
+            .and.contain('delete the keys under ns:pipeshub:kv:')
+            .and.contain(`ns:${old}`);
+        });
+
+      it('completes a copy that stopped part-way, which holds only what etcd holds', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.get('ns:pipeshub:kv:/b')).to.equal('in etcd too');
+        expect(data.get(`ns:${old}`)).to.equal('true');
+      });
+
+      it('takes a key etcd does not hold as saved since', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        data.set('ns:pipeshub:kv:/new', 'saved since');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.has('ns:pipeshub:kv:/b')).to.equal(false);
+        expect(warned()).to.contain('was not used');
+      });
+
+      it('warns, copying nothing, where the namespace holds keys and etcd cannot be asked', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        const held = [...data];
+        stores(false);
+        await start();
+        expect([...data]).to.deep.equal(held);
+        expect(warned()).to.contain('was not used');
+      });
+
+      it('copies once the keys under the namespace are deleted, as the warning says', async () => {
         data.set('ns:pipeshub:kv:/a', 'saved since');
         stores(true);
-        expect(await refused()).to.contain('under ns:pipeshub:kv:');
-        expect(data.get('ns:pipeshub:kv:/a')).to.equal('saved since');
+        await start();
+        data.delete('ns:pipeshub:kv:/a');
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
       });
+
+      it('copies where the record says etcd, whatever the namespace holds', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd too' });
+        await start();
+        expect(data.get('ns:pipeshub:kv:/b')).to.equal('in etcd too');
+      });
+
+      it('copies nothing where it cannot tell whether the namespace is in use', async () => {
+        fs.rmSync(file());
+        stores(true);
+        sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'isRedisInUse')
+          .rejects(new Error('ECONNRESET'));
+        expect(await refused()).to.contain('ECONNRESET');
+        expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+      });
+
+      it('goes on after a start that died between setting the flag and writing the record', async () => {
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        data.set(`ns:${old}`, 'true');
+        data.set('ns:pipeshub:kv:/a', 'in etcd');
+        stores(true);
+        await start();
+        expect(recorded()).to.contain('key-value=redis');
+      });
+
+      for (const [name, value] of [
+        ['lacks a key etcd holds', undefined],
+        ['differs from etcd', 'older'],
+      ] as const)
+        it(`asks for the code where the flag is set and Redis ${name}`, async () => {
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data.set(`ns:${old}`, 'true');
+          if (value !== undefined) data.set('ns:pipeshub:kv:/a', value);
+          stores(true);
+          expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+          expect(recorded()).to.contain('key-value=etcd');
+        });
 
       for (const [name, etcdUrl] of [
         ['etcd cannot be reached', 'http://etcd:2379'],
@@ -2222,18 +2316,6 @@ describe('Application', () => {
         expect(warned()).to.not.contain('REDIS_KEY_NAMESPACE');
       });
 
-      it('names the key to set where Redis is current and differs from etcd', async () => {
-        data.set('ns:pipeshub:kv:/a', 'saved since');
-        stores(true);
-        expect(await refused()).to.contain(`ns:${old} to true`);
-      });
-
-      it('promises no copy that differing values would stop, and points to the way without etcd', async () => {
-        stores(false);
-        await start();
-        expect(warned()).to.contain('stops and names').and.contain('gone for good').and.contain('README');
-      });
-
       it('says what it was writing when the accepted code cannot be recorded on Redis', async () => {
         stores(true);
         fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
@@ -2246,6 +2328,46 @@ describe('Application', () => {
           .and.contain(`ns:${old}`)
           .and.contain('READONLY')
           .and.contain('start again');
+      });
+
+      const forbidden = () => {
+        const real = data.get.bind(data);
+        data.get = (k: string) => {
+          if (!k.startsWith('ns:')) throw new Error('NOPERM no permissions to access a key');
+          return real(k);
+        };
+      };
+
+      for (const [name, etcdUrl] of [
+        ['the record says redis', 'http://etcd:2379'],
+        ['ETCD_URL is not set', ''],
+      ] as const)
+        it(`says it cannot tell where the outside flag may not be read and ${name}`, async () => {
+          process.env.ETCD_URL = etcdUrl;
+          forbidden();
+          stores(true);
+          await start();
+          expect(warned()).to.contain('cannot be told').and.contain(`ns:${old}`);
+          expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+        });
+
+      it('copies nothing into a namespace in use where the outside flag may not be read', async () => {
+        fs.rmSync(file());
+        data.set('ns:pipeshub:kv:/a', 'saved since');
+        forbidden();
+        stores(true, { '/a': 'in etcd', '/b': 'in etcd' });
+        await start();
+        expect(data.has('ns:pipeshub:kv:/b')).to.equal(false);
+        expect(warned()).to.contain('cannot be told');
+      });
+
+      it('does not take an empty etcd as done where the outside flag may not be read', async () => {
+        fs.rmSync(file());
+        forbidden();
+        stores(true, {});
+        await start();
+        expect(data.has(`ns:${old}`)).to.equal(false);
+        expect(warned()).to.contain('cannot be told');
       });
 
       it('copies nothing without a namespace', async () => {
