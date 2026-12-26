@@ -218,6 +218,8 @@ export function runErrorText(
       return i18n.t('chatStream.runError.capabilityLost');
     case 'model_no_longer_configured':
       return i18n.t('chatStream.runError.modelNoLongerConfigured');
+    case 'history_changed':
+      return i18n.t('chatStream.runError.historyChanged');
     case 'mcp_unavailable':
       return i18n.t('chatStream.runError.mcpUnavailable');
     // A Private AI mode turns built agents off: Node relays the refusal's code with general words, so it is worded here.
@@ -434,6 +436,7 @@ const RUN_ERROR_NEXT: Readonly<Record<string, NextActionKind>> = {
   provider_unavailable: 'wait_then_retry',
   rate_limited: 'wait_then_retry',
   model_no_longer_configured: 'retry',
+  history_changed: 'retry',
   binary_mismatch: 'ask_admin',
   candidate_image: 'ask_admin',
   engine_unavailable: 'ask_admin',

@@ -129,6 +129,7 @@
       "quarantined": "Dieser Lauf ist wiederholt fehlgeschlagen und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "capabilityLost": "Ein Tool oder eine Verbindung, die dieser Agent benötigt, ist nicht mehr verfügbar. Versuchen Sie es erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "modelNoLongerConfigured": "Das KI-Modell, das diese Unterhaltung verwendet hat, ist nicht mehr eingerichtet. Senden Sie Ihre Nachricht erneut, um mit einem aktuellen Modell fortzufahren, oder bitten Sie Ihren Admin, die KI-Modelle zu prüfen.",
+      "historyChanged": "Frühere Antworten in diesem Chat haben sich geändert, während diese Aufgabe wartete. Sie wurde daher beendet. Senden Sie Ihre Nachricht erneut, um sie noch einmal auszuführen.",
       "engineUnavailable": "Die Coding-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Es wurde nichts ausgeführt. Wenden Sie sich an Ihren Administrator.",
       "mcpUnavailable": "MCP-Server sind gerade nicht erreichbar. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "mcpToolWithdrawn_one": "{{servers}} bietet ein Tool, das diese Aufgabe verwendet hat, nicht mehr an, deshalb wurde die Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut, um ohne das Tool fortzufahren, oder bitten Sie Ihren Admin, die Tools der App zu prüfen.",

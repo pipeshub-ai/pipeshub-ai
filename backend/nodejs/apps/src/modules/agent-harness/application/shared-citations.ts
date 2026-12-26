@@ -40,7 +40,7 @@ export interface CitationViewer {
   sessionId?: string;
   runId?: string;
   requestId?: string;
-  surface: 'stream' | 'conversation' | 'admission' | 'memory';
+  surface: 'stream' | 'conversation' | 'admission' | 'approval' | 'memory';
   /** How long this view's check may take: a read's own budget. The authority's when not given. */
   timeoutMs?: number;
 }
@@ -242,12 +242,16 @@ export class SharedCitationService {
    * viewer wrote it or may open the conversation it was learned in now; one learned in no conversation passes for its
    * author alone. Callers pass only turns the viewer did not write: an actor always sees their own answers. Fails
    * closed: when the memories cannot be checked, no answer that names one passes, and the failure is logged once.
+   * `unavailable` is told when a check could not be made, for a caller that must not read that as "does not pass".
    */
   async passingAnswers(
     viewer: CitationViewer,
     turns: readonly LabelledTurn[],
+    unavailable: () => void = () => undefined,
   ): Promise<Set<string>> {
-    const passed = await this.passingTurns(viewer, turns);
+    const checked = await this.checkTurns(viewer, turns, 'stub_turns');
+    if (!(checked instanceof Set)) unavailable();
+    const passed = checked instanceof Set ? checked : new Set<string>();
     const holding = turns.filter(
       (turn) => passed.has(turn.id) && (turn.label?.memories?.length ?? 0) > 0,
     );
@@ -263,6 +267,7 @@ export class SharedCitationService {
       ms: elapsedMs(started),
     };
     if (typeof failing === 'string') {
+      unavailable();
       this.logger.warn(
         'memory_holders.check_failed',
         harnessLogMeta('memory_holders.check_failed', {
@@ -328,7 +333,8 @@ export class SharedCitationService {
       return error instanceof Error ? error.name : 'unavailable';
     }
     // The memories' own sources, in one batch with the viewer's credential; a failed check passes none.
-    const sourcesPass = await this.passingTurns(viewer, labelled);
+    const sourcesPass = await this.checkTurns(viewer, labelled, 'stub_turns');
+    if (!(sourcesPass instanceof Set)) return sourcesPass.unavailable;
     for (const { id } of labelled) if (!sourcesPass.has(id)) failingIds.add(id);
     // A held memory fails when it, or any memory its label carries, fails.
     const fails = (id: string, seen: Set<string>): boolean => {

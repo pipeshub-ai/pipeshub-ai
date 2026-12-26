@@ -28,6 +28,7 @@ import {
   ConversationDeletedError,
   HarnessNotFoundError,
   HarnessUnavailableError,
+  HistoryUncheckedError,
   JournalPayloadMissingError,
   JournalRejectedError,
   PayloadStoreUnavailableError,
@@ -183,7 +184,11 @@ import type { RunHistoryContent } from './run-history-content';
 import { RunInputSeal, UNSEALED_RUN_INPUT } from './run-input-seal';
 import { RunJournalReader } from './run-journal-reader';
 import { engineImageDigests, EngineImageSource } from './engine-image-pin';
-import type { HistoryTurnEntry } from '../domain/session-audience';
+import {
+  HISTORY_CHANGED_ERROR,
+  HISTORY_CHANGED_MESSAGE,
+  type HistoryTurnEntry,
+} from '../domain/session-audience';
 import {
   elapsedMs,
   harnessLogMeta,
@@ -192,6 +197,8 @@ import {
   silentHarnessLogger,
 } from './harness-log';
 import { ENGINE_OFF_ERROR, type EngineEligibility } from './engine-eligibility';
+import { checkGivenHistory, type GivenHistoryVerdict } from './given-history';
+import type { SenderHistoryCheck } from './sender-history';
 
 /** The job a claim's per-run phase is bound as (the run's org, from the cross-org pick or the attempt's claims). */
 export const CLAIM_JOB = 'agent-harness.claim';
@@ -429,6 +436,8 @@ export interface ExecutionServiceOptions {
    * actor's groups; one an admin turned off fails `engine_off` instead. Absent: not checked.
    */
   engineEligibility?: Pick<EngineEligibility, 'check'> | null;
+  /** The conversation module's check of a run's earlier turns, asked again when it goes on after a wait; looked up then. */
+  senderHistory?: () => SenderHistoryCheck | undefined;
 }
 
 export class ExecutionService {
@@ -463,6 +472,7 @@ export class ExecutionService {
   private readonly budgets: Pick<BudgetLedgerStore, 'account'> | null;
   private readonly floor: ClaimFloor;
   private readonly engineEligibility: Pick<EngineEligibility, 'check'> | null;
+  private readonly senderHistory: () => SenderHistoryCheck | undefined;
 
   constructor(options: ExecutionServiceOptions) {
     this.store = options.store;
@@ -485,6 +495,7 @@ export class ExecutionService {
     this.children = options.children ?? null;
     this.engineImages = options.engineImages ?? null;
     this.engineEligibility = options.engineEligibility ?? null;
+    this.senderHistory = options.senderHistory ?? (() => undefined);
     this.budgets = options.budgets ?? null;
     this.floor = new ClaimFloor(
       options.claimFloorEvery ?? DEFAULT_CLAIM_FLOOR_EVERY,
@@ -758,6 +769,7 @@ export class ExecutionService {
     await this.refuseEngineOff(subject, pinning);
     // Before the claim: a store that cannot answer leaves the run unclaimed.
     const early = await this.admittedHistory(subject);
+    await this.refuseChangedHistory(subject, early);
     const taken = await this.store.claim(command, pinning);
     const claimed = withHistory(
       { ...taken, run: await this.inputs.open(taken.run) },
@@ -856,6 +868,94 @@ export class ExecutionService {
       'RUN_NOT_CLAIMABLE',
       'The coding engine this run is pinned to is turned off',
     );
+  }
+
+  /**
+   * A run that goes on after a wait (an approval, a child, a lost worker) reads the earlier turns it was admitted with
+   * again: once one of them may not be told to its actor any more, the run ends and they ask again. A check that can't
+   * answer leaves it queued, until its deadline ends it. A first claim follows its admission's own check.
+   */
+  private async refuseChangedHistory(
+    subject: ClaimSubject,
+    history: HistoryTurnEntry[] | 'not_visible' | null,
+  ): Promise<void> {
+    const { run } = subject;
+    // One that waits for a person is no claim's to end; one without its history is failed for that.
+    if (
+      run.fence === 0 ||
+      history === 'not_visible' ||
+      (run.status !== 'queued' && !WORKER_OWNED_RUN_STATUSES.has(run.status))
+    )
+      return;
+    const verdict = await this.givenHistory(subject, history);
+    if (verdict === 'same') return;
+    if (verdict === 'changed') await this.endForChangedHistory(run);
+    throw new HarnessConflictError(
+      'RUN_NOT_CLAIMABLE',
+      verdict === 'changed'
+        ? 'What the run was given of its chat changed'
+        : 'What the run was given of its chat could not be checked',
+    );
+  }
+
+  private givenHistory(
+    { run, audience }: ClaimSubject,
+    history: HistoryTurnEntry[] | null,
+  ): Promise<GivenHistoryVerdict> {
+    return checkGivenHistory(this.senderHistory(), {
+      run,
+      turns: history ?? run.input?.previousConversations ?? [],
+      audience,
+    });
+  }
+
+  private async endForChangedHistory(
+    run: HarnessRun,
+    holder?: string,
+  ): Promise<void> {
+    const failed = await this.failRun(run, HISTORY_CHANGED_ERROR, holder);
+    this.logger.info(
+      'run.history_changed',
+      harnessLogMeta('run.history_changed', {
+        ...runLogFields(run),
+        outcome: failed ? 'failed' : 'left_to_holder',
+      }),
+    );
+  }
+
+  /**
+   * Before a person's decision sets a run going: the same check, with `othersPass` for the other participants' answers
+   * the run was given, which only the person's own credential answers in full. A changed one ends the run, held by a
+   * worker or not (its next commit is refused), and the decision with it; a check that can't answer refuses the
+   * decision, and the ask stays open.
+   */
+  async recheckHistory(
+    orgId: string,
+    runId: string,
+    othersPass?: (runIds: readonly string[]) => Promise<boolean>,
+  ): Promise<void> {
+    const read = await this.store.readClaimSubject(orgId, runId);
+    if (read === null || TERMINAL_RUN_STATUSES.has(read.run.status)) return;
+    const subject = { ...read, run: await this.inputs.open(read.run) };
+    const history = await this.admittedHistory(subject);
+    if (history === 'not_visible') return;
+    let verdict = await this.givenHistory(subject, history);
+    const others = subject.audience?.visibleRuns ?? [];
+    if (
+      verdict === 'same' &&
+      othersPass !== undefined &&
+      others.length > 0 &&
+      !pinsHistory(subject.run) &&
+      !(await othersPass(others))
+    )
+      verdict = 'changed';
+    if (verdict === 'same') return;
+    if (verdict === 'unknown') throw new HistoryUncheckedError();
+    await this.endForChangedHistory(
+      subject.run,
+      subject.run.attemptId ?? undefined,
+    );
+    throw new HarnessConflictError('RUN_ENDED', HISTORY_CHANGED_MESSAGE);
   }
 
   /**

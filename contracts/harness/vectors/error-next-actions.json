@@ -29,6 +29,10 @@
       "kind": "retry",
       "text": "The model this conversation used is no longer set up. Send your message again to continue on a current model."
     },
+    "history_changed": {
+      "kind": "retry",
+      "text": "Earlier answers in the chat changed while the run was waiting. Send your message again to run it once more."
+    },
     "binary_mismatch": {
       "kind": "ask_admin",
       "text": "This agent's coding engine cannot run on this server right now. Ask your admin."

@@ -199,7 +199,7 @@ export interface ContractHarness {
   setWorkerFeatures(availability: WorkerFeatureAvailability, guarded?: readonly WorkerFeature[]): void;
   /** Steps later admissions run after the policy steps (the control plane's pinning); none by default. */
   setPolicySteps(steps: readonly AdmissionStep<PolicyContext>[]): void;
-  /** What later admissions ask of their sender's earlier answers; undefined (the default): nothing. */
+  /** What later admissions, and later claims of a run that goes on, ask of their sender's earlier answers; undefined (the default): nothing. */
   setSenderHistory(check: SenderHistoryCheck | undefined): void;
 }
 
@@ -262,6 +262,7 @@ export function createContractHarness(
     inputs: backend.inputs ?? null,
     capabilities: DURABLE_CAPABILITIES,
     children: backend.childRuns ?? null,
+    senderHistory: () => senderHistory,
   });
   const tenant = newTenant();
   let rollout = HARNESS_ENABLED;

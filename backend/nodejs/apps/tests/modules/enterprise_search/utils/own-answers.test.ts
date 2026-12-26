@@ -350,6 +350,68 @@ describe("the harness's checks of a person's own answers", () => {
       })
     })
 
+    describe("a question that names somebody else, in the owner's chat, once a source of the owner's is lost", () => {
+      const QUOTED = 'about "the offer is 9M": is it final?'
+      const turns = async (names: Record<string, unknown>) => {
+        readable = ['rec-2']
+        rows = [ask(1, 'budget?'), answer(2, FACT, { citations: [cite('rec-1')] }), ask(3, QUOTED, names)]
+        return JSON.stringify(await history())
+      }
+
+      it("a collaborator's from the classic loop, which names no sender on it, is a stub", async () => {
+        for (const names of [{ requestedBy: CAROL }, { authorUserId: CAROL }]) {
+          const given = await turns(names)
+          expect(given).to.include('budget?').and.not.include('9M')
+        }
+      })
+
+      it('the same with the owner named as asker or author stays theirs', async () => {
+        for (const names of [{ requestedBy: DANA }, { authorUserId: DANA }]) expect(await turns(names)).to.include('9M')
+      })
+
+      it('an old one that names nobody stays theirs', async () => {
+        expect(await turns({})).to.include('9M')
+      })
+
+      it('one the chat was copied with stays part of it', async () => {
+        expect(await turns({ requestedBy: CAROL, copied: true })).to.include('9M')
+      })
+    })
+
+    describe("which other participants' answers the chat shows its sender", () => {
+      const shared = () => [
+        ask(1, 'budget?', { senderId: CAROL }),
+        answer(2, FACT, { senderId: CAROL, requestedBy: CAROL, citations: [cite('rec-1')], label: label(['rec-1']), sourcesRead: FROM_1, sourcesGiven: NONE }),
+        ask(3, 'hello', { senderId: CAROL }),
+        answer(4, 'Hello.', { senderId: CAROL, requestedBy: CAROL, label: label([]), sourcesRead: NONE, sourcesGiven: NONE }),
+        ask(5, 'and mine?'),
+        answer(6, 'Yours too.', { label: label([]), sourcesRead: NONE, sourcesGiven: NONE }),
+      ]
+
+      it('all of them while every source is open to them', async () => {
+        readable = ['rec-1']
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.deep.equal(['run-2', 'run-4'])
+        expect(checked).to.not.have.property('unchecked')
+      })
+
+      it('not one whose source is closed to them, and the check answered', async () => {
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.deep.equal(['run-4'])
+        expect(checked).to.not.have.property('unchecked')
+      })
+
+      it('says so when the access service does not answer', async () => {
+        accessStatus = 503
+        rows = shared()
+        const checked = await check()
+        expect(checked?.shownRuns).to.not.include('run-2')
+        expect(checked?.unchecked).to.equal(true)
+      })
+    })
+
     describe('a chat that was handed over to its sender', () => {
       const of = (recordId: string) => ({
         citations: [cite(recordId)],
