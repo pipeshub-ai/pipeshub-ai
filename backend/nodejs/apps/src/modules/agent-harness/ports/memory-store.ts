@@ -43,6 +43,7 @@ export interface MemoryChange {
   kind?: MemoryKind;
   status?: MemoryStatus;
   label?: TurnLabel | null;
+  unnamedReads?: boolean;
   reviewedBy?: string | null;
   reviewedAt?: number | null;
   supersededBy?: string | null;

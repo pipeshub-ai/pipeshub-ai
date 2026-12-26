@@ -165,7 +165,7 @@ class TestReplayedPreview:
 
 
 class _BlobRegistry:
-    """The two `ArtifactRegistryService` calls the store makes, over a dict:
+    """The three `ArtifactRegistryService` calls the store makes, over a dict:
     what `register` saves is what a later request's `get_content` returns."""
 
     def __init__(self) -> None:
@@ -174,9 +174,12 @@ class _BlobRegistry:
     async def register(self, *, content: bytes, **_: object) -> SimpleNamespace:
         artifact_id = f"artifact-{len(self.blobs) + 1}"
         self.blobs[artifact_id] = content
-        return SimpleNamespace(artifact_id=artifact_id)
+        return SimpleNamespace(artifact_id=artifact_id, version=1)
 
-    async def get_content(self, *, actor: Actor, artifact_id: str) -> bytes | None:
+    async def resolve(self, *, actor: Actor, ref: str) -> SimpleNamespace:
+        return SimpleNamespace(artifact_id=ref, version=1)
+
+    async def get_content(self, *, actor: Actor, artifact_id: str, version: int | None = None) -> bytes | None:
         return self.blobs.get(artifact_id)
 
 

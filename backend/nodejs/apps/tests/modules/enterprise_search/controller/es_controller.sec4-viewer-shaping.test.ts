@@ -31,11 +31,13 @@ function toolTurn(secret: string): Record<string, unknown> {
   return {
     messageType: 'bot_response',
     content: `Done; the key was ${secret}.`,
+    // Its list speaks for the engine's work, whose steps are not on the row.
+    sourcesRead: { recordIds: [], complete: true, callsCounted: true },
     parts: [
       {
         type: 'tool_call',
         toolCallId: 'c1',
-        toolName: 'jira__create_issue',
+        toolName: 'artifacts__save_artifact',
         args: JSON.stringify({ title: 'deploy', password: PASSWORD, token: secret }),
         argsSummary: `Create with ${secret}`,
         status: 'completed',

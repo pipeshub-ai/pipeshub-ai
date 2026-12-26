@@ -7,9 +7,10 @@ import { ChatSession } from '../../../../src/modules/enterprise_search/schema/ch
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema'
 import { AIServiceCommand } from '../../../../src/libs/commands/ai_service/ai.service.command'
 import { ProjectService } from '../../../../src/modules/projects/services/project.service'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { resetVisibility } from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
-import { redactConversationFor, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { historyForModel, newReadable, redactConversationFor, sourcesGivenBy, viewerOf } from '../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 
 /**
@@ -33,13 +34,15 @@ const REC_OPEN = 'rec-open'
 const REC_FIRST = 'rec-first-closed'
 const REC_SECOND = 'rec-second-closed'
 const FIRST_SECRET = 'CANARY_FIRST_4417'
+/** A collection picked for a question. */
+const KB_CLOSED = 'kb-closed'
 const SECOND_SECRET = 'CANARY_SECOND_8823'
 
 const OPENS: Record<string, string[]> = {
-  [OWNER]: [REC_OPEN, REC_FIRST, REC_SECOND],
+  [OWNER]: [REC_OPEN, REC_FIRST, REC_SECOND, KB_CLOSED],
   [READER_A]: [REC_OPEN, REC_FIRST],
   [READER_B]: [REC_OPEN],
-  [READER_C]: [REC_OPEN, REC_FIRST, REC_SECOND],
+  [READER_C]: [REC_OPEN, REC_FIRST, REC_SECOND, KB_CLOSED],
 }
 
 const appConfig: any = {
@@ -58,6 +61,7 @@ const chain = (value: unknown): any => {
 
 /** `ChatSessionMessage.find` as the store answers it: ids and a `seq` bound, the order a query asks for, then its window. */
 const storeReads = (rows: any[]): void => {
+  ;(ChatSessionMessage.countDocuments as sinon.SinonStub).resolves(rows.length)
   ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: any = {}) => {
     let skip = 0
     let limit: number | undefined
@@ -134,7 +138,7 @@ const stubChat = (rows: any[]): void => {
     chain({ _id: SESSION, orgId: ORG, userId: OWNER, initiator: OWNER, title: 't', isShared: true, sharedWith, status: 'complete' }),
   )
   sinon.stub(ChatSession, 'find').returns(chain([]))
-  sinon.stub(ChatSessionMessage, 'countDocuments').resolves(rows.length)
+  sinon.stub(ChatSessionMessage, 'countDocuments')
   sinon.stub(ChatSessionMessage, 'find')
   storeReads(rows)
 }
@@ -258,7 +262,7 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       const messages = await readAs(reader)
       const [open, given, after] = answersOf(messages)
       expect(open.content, reader).to.equal('Launches go out on Tuesdays [1].')
-      expect(given.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'no_access' })
+      expect(given.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
       expect(after.answerHidden, reader).to.deep.equal({ redacted: true, reason: 'no_access' })
       expect(JSON.stringify(messages), reader).to.not.contain(FIRST_SECRET)
     }
@@ -267,6 +271,216 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
       `It also found ${FIRST_SECRET}.`,
       'That is all.',
     ])
+  })
+
+  describe('and keeps a list of what those results came from', () => {
+    const NONE = { recordIds: [], complete: true }
+    const step = (toolName: string, args = '{}') => ({ type: 'tool_call', toolCallId: `c-${toolName}`, toolName, args, status: 'completed', resultPreview: 'found' })
+    /** What the first turn read beside the open handbook: its row's fields, and its question's. */
+    interface First { read?: string[]; complete?: boolean; steps?: object[]; picked?: string; old?: boolean; copied?: boolean; label?: object; memories?: true }
+    /** The owner's chat of three turns, the last two given the first one's results, each row as its store gives it back. */
+    const listedChat = async (absent: Record<string, unknown>, first: First): Promise<any[]> => {
+      const rows: any[] = []
+      const add = (row: Record<string, unknown>): void => {
+        const seq = rows.length + 1
+        rows.push({ ...absent, _id: nextId(), sessionId: SESSION, orgId: ORG, seq, createdAt: new Date(Date.UTC(2026, 10, 27, 14, seq)), ...row })
+      }
+      add({ ...question('What does the open handbook say about launches?'), ...(first.picked && { appliedFilters: { kb: [{ id: first.picked, name: 'Plans', nodeType: 'kb' }] } }) })
+      add({
+        ...answer('Launches go out on Tuesdays [1].', [citation(REC_OPEN, 'Tuesdays')]),
+        parts: first.steps ?? [step('search_tools'), step('knowledgegraph__search')],
+        sourcesRead: { recordIds: [REC_OPEN, ...(first.read ?? [])], complete: first.complete ?? true, ...(first.memories && { memories: true }) },
+        ...(first.label && { label: first.label }),
+        ...(!first.old && { sourcesGiven: NONE }),
+      })
+      for (const [asked, said] of [['What else did that search find?', `It also found ${FIRST_SECRET}.`], ['Anything else?', 'That is all.']] as const) {
+        const sourcesGiven = await sourcesGivenBy(viewerOf(OWNER, ORG), rows, rows, { ownerId: OWNER })
+        add(question(asked))
+        add({ ...answer(said), earlierResults: true, sourcesRead: NONE, ...(!first.old && { sourcesGiven }) })
+      }
+      return first.copied ? rows.map((row) => ({ ...row, copied: true })) : rows
+    }
+    const contents = async (reader: string) => answersOf(await readAs(reader)).map((m) => (m.answerHidden ? 'hidden' : m.content))
+    const ALL = ['Launches go out on Tuesdays [1].', `It also found ${FIRST_SECRET}.`, 'That is all.']
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', { label: null, provenance: null, copied: null, status: null, referenceData: null, appliedFilters: null, activityWithheld: null, sourcesGiven: null }],
+    ] as const) {
+      const chat = (first: First) => listedChat(absent, first)
+
+      it(`shows to a reader who opens all of it, a copy of the chat too (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [{ read: [REC_FIRST] }, { read: [REC_FIRST], picked: KB_CLOSED }, { read: [REC_FIRST], copied: true }]) {
+          storeReads(await chat(first))
+          expect(await contents(READER_C), JSON.stringify(first)).to.deep.equal(ALL)
+        }
+      })
+
+      it(`is hidden with one of its files or the collection picked closed to the reader (${store})`, async () => {
+        stubAccess()
+        stubChat(await chat({ read: [REC_SECOND] }))
+        expect(await contents(READER_A)).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        expect(await contents(READER_C)).to.deep.equal(ALL)
+        storeReads(await chat({ picked: KB_CLOSED }))
+        expect(await contents(READER_A)).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        expect(await contents(OWNER)).to.deep.equal(ALL)
+      })
+
+      it(`is hidden from everyone but its asker after a step nothing names the sources of, or with no list (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [
+          { steps: [step('knowledgegraph__search'), step('jira__search_issues')] },
+          { steps: [step('mcp_tracker__list')] },
+          { steps: [step('coding_sandbox__run')] },
+          // Several people of one name were listed: what it read says so itself.
+          { steps: [step('knowledgegraph__navigate')], complete: false },
+          { old: true },
+        ] as First[]) {
+          storeReads(await chat(first))
+          const why = JSON.stringify(first)
+          expect((await contents(READER_C)).slice(1), why).to.deep.equal(['hidden', 'hidden'])
+          expect(await contents(OWNER), why).to.deep.equal(ALL)
+        }
+      })
+
+      it(`is hidden from everyone but its asker when a memory reached the first answer's run (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const first of [
+          { memories: true },
+          { label: { complete: true, sources: [], memories: ['m-1'] } },
+        ] as First[]) {
+          storeReads(await chat(first))
+          const why = JSON.stringify(first)
+          expect(await contents(READER_C), why).to.deep.equal([ALL[0], 'hidden', 'hidden'])
+          expect(answersOf(await readAs(READER_C))[1].answerHidden, why).to.deep.equal({ redacted: true, reason: 'sources_not_known' })
+          expect(await contents(OWNER), why).to.deep.equal(ALL)
+        }
+      })
+
+      it(`gives a reader's own next question nothing of an answer hidden from them (${store})`, async () => {
+        stubAccess()
+        sinon.stub(getConversationRepository(), 'listRedactedRecordIds').resolves([])
+        const rows = await chat({ read: [REC_FIRST] })
+        const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, newReadable())).map((m) => m.content).join(' ')
+        expect(await told(READER_B)).to.not.contain(FIRST_SECRET)
+        expect(await told(READER_C)).to.contain(FIRST_SECRET)
+      })
+    }
+  })
+
+  it('an answer after a hidden one goes by the list of what its run was given, on whichever page it is read', async () => {
+    const none = { recordIds: [], complete: true }
+    const from = (id: string) => ({ recordIds: [id], complete: true })
+    const listed = (content: string, read: any, given: any, citations: unknown[] = []) => ({ ...answer(content, citations), sourcesRead: read, sourcesGiven: given })
+    const chat = (given: unknown): any[] =>
+      [
+        question('What is the code word in the first closed collection?'),
+        listed(`The code word is ${FIRST_SECRET} [1].`, from(REC_FIRST), none, [citation(REC_FIRST, FIRST_SECRET)]),
+        question('Say again what you just said.'),
+        listed(`It is ${FIRST_SECRET}.`, none, from(REC_FIRST)),
+        question('What is 7 times 6?'),
+        listed('42.', none, given),
+      ].map((row, i) => ({ _id: nextId(), sessionId: SESSION, orgId: ORG, seq: i + 1, createdAt: new Date(Date.UTC(2026, 10, 27, 15, i)), ...row }))
+    stubAccess()
+    stubChat([])
+    for (const [given, last] of [[none, undefined], [from(REC_FIRST), 'no_access'], [undefined, 'no_access'], [{ ...none, readCut: true }, 'sources_not_known']] as const) {
+      storeReads(chat(given))
+      const why = JSON.stringify(given)
+      for (const query of [{}, { page: '1', limit: '2' }]) {
+        const messages = await readAs(READER_B, query as Record<string, string>)
+        expect(JSON.stringify(messages), why).to.not.contain(FIRST_SECRET)
+        expect(answersOf(messages).at(-1).answerHidden?.reason, `${why} ${JSON.stringify(query)}`).to.equal(last)
+      }
+      expect(answersOf(await readAs(READER_B)).slice(0, 2).map((m) => m.answerHidden?.reason), why).to.deep.equal(['no_access', 'no_access'])
+      expect(answersOf(await readAs(OWNER)).at(-1).content, why).to.equal('42.')
+    }
+  })
+
+  describe('after an answer the release before stored', () => {
+    const NONE = { recordIds: [], complete: true }
+    const call = (toolName: string) => ({
+      type: 'tool_call', toolCallId: `call-${toolName}`, toolName, args: '{"query":"launches"}', status: 'completed', resultPreview: 'found 3', resultSummary: 'Found 3 records',
+    })
+    const TEXT = { type: 'text', content: 'Launches go out on Tuesdays [1].' }
+    /** A turn as release 1.3.0 stored it: nothing names who asked, what the run read or what it was given. */
+    const stored = (recordId: string, said: string, over: Record<string, unknown> = {}): Record<string, unknown>[] => [
+      { messageType: 'user_query', content: 'When do launches go out?', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], attachments: [], referenceData: [], tools: [], reasoning: [], parts: [], modelInfo: { chatMode: 'quick' } },
+      { messageType: 'bot_response', content: said, contentFormat: 'MARKDOWN', citations: [citation(recordId, 'Tuesdays')], confidence: 'High', followUpQuestions: [], feedback: [], attachments: [], referenceData: [], tools: [], reasoning: [], parts: [{ type: 'reasoning', content: 'Look it up.' }, call('knowledgegraph__search'), TEXT], modelInfo: { chatMode: 'quick' }, ...over },
+    ]
+    /** `old`, then `count` plain follow-ups, each told what it was given. */
+    const updated = async (absent: Record<string, unknown>, old: Record<string, unknown>[], count = 1): Promise<any[]> => {
+      const rows: any[] = []
+      const add = (row: Record<string, unknown>): void => {
+        const seq = rows.length + 1
+        rows.push({ ...absent, _id: nextId(), sessionId: SESSION, orgId: ORG, seq, createdAt: new Date(Date.UTC(2026, 10, 27, 16, seq)), ...row })
+      }
+      old.forEach(add)
+      for (let i = 0; i < count; i += 1) {
+        const sourcesGiven = await sourcesGivenBy(viewerOf(OWNER, ORG), rows, rows, { ownerId: OWNER })
+        add(question('Say that in one line.'))
+        add({ ...answer('On Tuesdays.'), parts: [TEXT], sourcesRead: NONE, sourcesGiven })
+      }
+      return rows
+    }
+    const contents = async (reader: string, query: Record<string, string> = {}) =>
+      answersOf(await readAs(reader, query)).map((m) => (m.answerHidden ? 'hidden' : m.content))
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', { label: null, provenance: null, copied: null, status: null, activityWithheld: null, sourcesRead: null, sourcesGiven: null, earlierResults: null }],
+    ] as const) {
+      it(`stays with its asker where that answer used what nothing names, and so does all after it (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const tool of ['run_code', 'jira__search_issues', 'mcp_tracker__list', 'sql__execute_sql_query', 'knowledgegraph__find_records', 'internal_exploration_agent']) {
+          storeReads(await updated(absent, stored(REC_OPEN, 'On Tuesdays [1].', { parts: [call(tool), TEXT] }), 2))
+          expect(await contents(READER_C), tool).to.deep.equal(['hidden', 'hidden', 'hidden'])
+          expect(await contents(OWNER), tool).to.deep.equal(['On Tuesdays [1].', 'On Tuesdays.', 'On Tuesdays.'])
+        }
+      })
+
+      it(`stays with its asker while one older answer is hidden from the reader, on a page without it too (${store})`, async () => {
+        const code = stored(REC_OPEN, 'Six [1].', { parts: [call('run_code'), TEXT] })
+        for (const old of [[...stored(REC_FIRST, `It is ${FIRST_SECRET} [1].`), ...stored(REC_OPEN, 'On Tuesdays [1].')], [...code, ...stored(REC_OPEN, 'On Tuesdays [1].')]]) {
+          sinon.restore()
+          stubAccess()
+          stubChat([])
+          storeReads(await updated(absent, old))
+          expect((await contents(READER_B)).at(-1)).to.equal('hidden')
+          expect(await contents(READER_B, { page: '1', limit: '2' })).to.deep.equal(['hidden'])
+        }
+      })
+
+      it(`a failure or an answer that was stopped does not close what follows (${store})`, async () => {
+        const failed = [question('And now?'), { messageType: 'error', content: 'Please try again', contentFormat: 'MARKDOWN' }]
+        const thinking = { content: '', citations: [], status: 'stopped', parts: [{ type: 'reasoning', content: 'Look.' }, { type: 'text', content: '' }] }
+        for (const [what, turn] of Object.entries({ failed, stopped: stored(REC_OPEN, '', thinking) })) {
+          sinon.restore()
+          stubAccess()
+          stubChat([])
+          storeReads(await updated(absent, [...stored(REC_OPEN, 'On Tuesdays [1].'), ...turn, ...stored(REC_FIRST, 'At noon [1].')], 2))
+          for (const reader of [READER_A, READER_C]) {
+            expect((await contents(reader)).slice(-3), what).to.deep.equal(['At noon [1].', 'On Tuesdays.', 'On Tuesdays.'])
+            expect(await contents(reader, { page: '1', limit: '2' }), what).to.deep.equal(['On Tuesdays.'])
+          }
+          expect((await contents(READER_B)).slice(-3), what).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        }
+      })
+
+      it(`shows to a reader who sees that answer, turn after turn (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        storeReads(await updated(absent, [...stored(REC_OPEN, 'On Tuesdays [1].'), ...stored(REC_FIRST, 'At noon [1].')], 2))
+        const all = ['On Tuesdays [1].', 'At noon [1].', 'On Tuesdays.', 'On Tuesdays.']
+        for (const reader of [OWNER, READER_A, READER_C]) expect(await contents(reader), reader).to.deep.equal(all)
+        expect(await contents(READER_A, { page: '1', limit: '2' })).to.deep.equal(['On Tuesdays.'])
+        expect(await contents(READER_B)).to.deep.equal(['On Tuesdays [1].', 'hidden', 'hidden', 'hidden'])
+      })
+    }
   })
 
   it('stays hidden when it is on an earlier page than the answers that follow it', async () => {
@@ -385,8 +599,8 @@ describe("another person's answer a reader may see, in a build whose answers car
     tools: [{ toolName: 'read', toolResult: { title: 'TOOL-OUTPUT' } }],
     parts: [
       { type: 'text', content: 'Let me look.', runId: RUN },
-      { type: 'tool_call', toolCallId: 'c1', toolName: 'read', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
-      { type: 'tool_call', toolCallId: 'c2', toolName: 'read', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
+      { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__lookup_record', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
+      { type: 'tool_call', toolCallId: 'c2', toolName: 'knowledgegraph__lookup_record', status: 'completed', resultPreview: 'TOOL-OUTPUT', runId: RUN },
       { type: 'text', content: 'Launches go out on Tuesdays.', isFinal: true, runId: RUN },
     ],
     unavailableTools: [{ kind: 'toolset', instanceId: 'inst-1', displayName: 'Tracker', name: 'tracker', problem: 'not_configured', userCanConnect: true, needed: true }],
@@ -415,6 +629,8 @@ describe("another person's answer a reader may see, in a build whose answers car
     const rows = chat(
       {
         ...plainAnswer(),
+        // Its list speaks for the engine's work, whose steps are not on the row.
+        sourcesRead: { recordIds: [], complete: true, callsCounted: true },
         runId: RUN,
         feedback: [{ isHelpful: true, runId: RUN }],
         parts: [

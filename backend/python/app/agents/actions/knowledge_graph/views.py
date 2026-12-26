@@ -309,13 +309,13 @@ def render_navigation_view_with_ids(
     # each page shows different ones.
     readable: list[str] = []
     if (
-        page == 1 and view.current and view.current.is_record and view.current.id
+        page == 1 and view.current and view.current.is_record and view.current.id and not view.current.is_placeholder
         # Nothing to read yet, unless a read parses it now; the header already says why.
         and (not is_not_indexed(status) or is_readable_on_request(status))
     ):
         readable.append(view.current.id)
     for row in view.rows:
-        if row.is_record and row.id and row.id not in readable:
+        if row.is_record and row.id and not row.is_placeholder and row.id not in readable:
             readable.append(row.id)
     if readable:
         hints.append(_read_hint(readable[:_MAX_READ_HINT_IDS], shortener))

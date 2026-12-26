@@ -164,11 +164,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
     ),
     ('connectors/api/router.py', '<module>'): (
         PROJECTION,
-        ("'webUrl'",),
-    ),
-    ('connectors/api/router.py', '_record_as_of'): (
-        "the record after hide_record_parents_from_reader answered its link",
-        ("{**record, 'version': version, 'sizeInBytes': entry.get('sizeBytes'), 'updatedAtTimesta...",),
+        ("'webUrl'", "'webUrl'"),
     ),
     ('connectors/core/registry/connector_registry.py', 'ConnectorRegistry.update_connector_instance'): (
         NOT_RECORD,

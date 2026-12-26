@@ -19,6 +19,7 @@ from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import org_of
 
 from .access import AccessDeniedError, ArtifactNotFoundError
+from .lineage import copied
 from .versioning import to_metadata_from_docs
 
 if TYPE_CHECKING:
@@ -76,12 +77,18 @@ class ArtifactCopier:
             or artifact.get("conversationId") != from_conversation_id
         ):
             return self._refused(ref, "not_found")
-        version = ref.version if ref.version is not None else int(record.get("version") or 1)
+        try:
+            # With none asked, the newest the actor may open, which is the one read below.
+            _, version = await self._registry.access.authorize_version(actor, ref.artifact_id, ref.version)
+        except AccessDeniedError:
+            return self._refused(ref, "not_permitted")
+        except ArtifactNotFoundError:
+            return self._refused(ref, "version_missing")
         copy_id = copy_artifact_id(actor.org_id, to_conversation_id, ref.artifact_id, ref.version)
         existing: dict[str, Any] | None = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value)
         if existing is None:
             try:
-                content = await self._registry.get_content(actor=actor, artifact_id=ref.artifact_id, version=ref.version)
+                content = await self._registry.get_content(actor=actor, artifact_id=ref.artifact_id, version=version)
             except AccessDeniedError:
                 return self._refused(ref, "not_permitted")
             except ArtifactNotFoundError:
@@ -97,10 +104,14 @@ class ArtifactCopier:
         else:
             document_id = str(existing.get("externalRecordId") or "")
         # Merged per version, so a retry after a crash before it records it once.
+        owned = bool(await self._registry.access.owned_by(actor, [ref.artifact_id]))
         for provenance in await self._registry.lineage.provenance_of(ref.artifact_id):
             if provenance.version == version:
                 await self._registry.record_derivation(
-                    output_artifact_id=copy_id, output_version=1, provenance=provenance.model_copy(update={"version": 1})
+                    output_artifact_id=copy_id, output_version=1,
+                    provenance=copied(
+                        provenance, version=1, owned=owned, agent_made=artifact.get("serviceAgentRun") is True,
+                    ),
                 )
         logger.info(
             "artifacts.copied artifact=%s version=%s copy=%s replayed=%s",

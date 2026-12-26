@@ -19,7 +19,7 @@ import pytest
 
 from tests.contracts.golden_support import Scenario
 from tests.contracts.scenarios import SCENARIOS
-from tests.contracts.test_durable_goldens import run_durably
+from tests.contracts.test_durable_goldens import recorded_sources, run_durably
 
 if TYPE_CHECKING:
     from harness_core.journal import JournalEvent
@@ -77,7 +77,7 @@ async def test_pc4_a_plain_chat_run_resumes_to_the_uncrashed_answer(point: str, 
     assert types["run.completed"] == 1 and "run.failed" not in types and "run.quarantined" not in types
     assert types["x.pipeshub.answer.finalized"] == 1
     assert types["x.pipeshub.goal.presented"] == 1
-    assert types["x.pipeshub.citations.recorded"] == 1
+    assert len(recorded_sources(events)) == 1
     assert [e.data["attempt"] for e in events if e.type == "run.claimed"] == [1, 2]
     assert _final(events) == _final(clean)
     assert len(_final(events)["citations"]) == 2

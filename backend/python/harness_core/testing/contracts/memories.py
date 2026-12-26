@@ -2,7 +2,8 @@
 
 Subclass :class:`MemorySourceContract` and provide ``memory_world``: a
 :class:`MemoryWorld` whose ``source`` builds a run's source with the given
-memories pinned (as the host stores them, newest first) and the given write
+memories pinned (as the host stores them, newest first; one without sources as
+learned in a turn that is known to have read nothing) and the given write
 scopes granted, and whose ``forget`` deletes a memory from the host's store.
 """
 
@@ -34,6 +35,14 @@ FACT = RecalledMemory(
     "session",
     "fact",
     "The quarterly report is due on the 5th.",
+    {"complete": True, "sources": []},
+)
+# A run is given only what was learned from no source; this one it may look up.
+FROM_RECORD = RecalledMemory(
+    "mem_rec",
+    "user",
+    "fact",
+    "The Q3 plan names Dana.",
     {"complete": True, "sources": [{"kind": "indexed", "recordId": "r1"}]},
 )
 
@@ -99,6 +108,11 @@ class MemorySourceContract:
         assert list(await source.search("kafka consumer lag")) == []
         await memory_world.forget(found[0].memory_id)
         assert list(await source.search("CTO")) == []
+
+    async def test_a_memory_looked_up_brings_the_sources_it_was_learned_from(self, memory_world: MemoryWorld) -> None:
+        source = await memory_world.source([PREFERENCE, FROM_RECORD], ["user"])
+        found = list(await source.search("Who does the Q3 plan name?"))
+        assert [(m.memory_id, dict(m.label)) for m in found] == [(FROM_RECORD.memory_id, dict(FROM_RECORD.label))]
 
     async def test_a_scope_not_granted_is_refused(self, memory_world: MemoryWorld) -> None:
         source = await memory_world.source([], ["session"])
@@ -169,4 +183,4 @@ class MemorySourceContract:
         assert PREFERENCE.memory_id in [m.memory_id for m in await source.recall()]
 
 
-__all__ = ["FACT", "PREFERENCE", "MemorySourceContract", "MemoryWorld"]
+__all__ = ["FACT", "FROM_RECORD", "PREFERENCE", "MemorySourceContract", "MemoryWorld"]

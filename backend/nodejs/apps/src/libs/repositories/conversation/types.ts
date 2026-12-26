@@ -203,6 +203,7 @@ export interface MessageDto {
   command?: IMessage['command'];
   earlierResults?: IMessage['earlierResults'];
   sourcesRead?: IMessage['sourcesRead'];
+  sourcesGiven?: IMessage['sourcesGiven'];
   label?: IMessage['label'];
   /** Who asked: a question's author, an answer's (error's, tool call's) requester. Absent: the chat's owner. */
   authorUserId?: string;
@@ -406,6 +407,7 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  sourcesRead?: unknown;
   requestedBy?: string;
   authorUserId?: string;
   runId?: string;

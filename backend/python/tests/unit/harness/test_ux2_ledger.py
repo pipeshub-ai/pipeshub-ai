@@ -115,6 +115,8 @@ def labelled(run: str, label: dict[str, object], digest: str = DIGEST, writer: s
         # An import Node labelled: that label.
         (lambda: [imported("r"), labelled("r", {"complete": True, "sources": []})], frozenset()),
         (lambda: [imported("r"), labelled("r", {"complete": True, "sources": [{"kind": "attachment", "recordId": "att-1"}]})], frozenset({"att-1"})),
+        # Node names what the run was given with no import of its own: that brings nothing in.
+        (lambda: [labelled("r", {"complete": False, "sources": [{"kind": "indexed", "recordId": "rec-1"}]})], frozenset()),
         # Legacy answers in it: unknown.
         (lambda: [imported("r"), labelled("r", {"complete": False, "sources": []})], None),
         # No label (an older Node), a label for another import, or one a worker wrote: unknown.

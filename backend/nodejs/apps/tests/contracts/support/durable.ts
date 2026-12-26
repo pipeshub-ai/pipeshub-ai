@@ -59,6 +59,13 @@ export const STEERED_SCENARIOS: Record<string, string> = {
 export const readJournal = (name: string): GoldenJournal =>
   JSON.parse(fs.readFileSync(path.join(JOURNALS_DIR, `${name}.journal.json`), 'utf8')) as GoldenJournal
 
+/** The journal's events up to and with its first of ``type``: a recording may gain an event before it, so tests cut by name. */
+export function eventsThrough(journal: GoldenJournal, type: string): JournalEvent[] {
+  const end = journal.events.findIndex((e) => e.type === type)
+  if (end < 0) throw new Error(`the journal has no ${type}`)
+  return journal.events.slice(0, end + 1)
+}
+
 /**
  * Each recorded message's deltas re-chunked into `pieces` deltas (as a slower
  * provider streams). Consecutive frames of one kind and model attempt are one

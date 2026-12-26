@@ -43,6 +43,7 @@ describe('MEMSW: a person\'s own memory switch', () => {
 
   const make = (overrides: Partial<ConstructorParameters<typeof MemoryService>[0]> = {}): MemoryService =>
     new MemoryService({
+      chats: { readByOthers: async () => false },
       store,
       settings: { read: async () => PERSONAL_MEMORY },
       access: new SharedCitationService(new InMemoryRecordReadAccess()),
