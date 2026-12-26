@@ -12,7 +12,10 @@ the last line), and the figures are kept for ``/health``.
 A sleeping task cannot report a loop that never comes back, so a watchdog
 thread also checks how long ago the task last ran. Past ``stack_after`` it
 logs what the loop thread is executing at that moment, once per stall: the
-frame that is holding the loop.
+frame that is holding the loop. The line also gives the CPU time the whole
+process (every thread) used since the last tick. Close to the elapsed time or
+above it, code in this process was busy. Close to zero, the loop sat in a
+blocking call, which the stack then shows, or the process got no CPU.
 
 Overhead: one wake-up per interval on the loop and one on the thread.
 
@@ -84,6 +87,7 @@ class LoopLagMonitor:
         stack_after: float | None = _DEFAULT_STACK_AFTER_SECONDS,
         warn_every: float = _DEFAULT_WARN_EVERY_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        cpu_clock: Callable[[], float] = time.process_time,
     ) -> None:
         if interval <= 0:
             raise ValueError(f"interval must be > 0, got {interval}")
@@ -94,6 +98,7 @@ class LoopLagMonitor:
         self.stack_after = stack_after
         self.warn_every = warn_every
         self._clock = clock
+        self._cpu_clock = cpu_clock
 
         self._task: asyncio.Task[None] | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -102,8 +107,10 @@ class LoopLagMonitor:
         self._stop = threading.Event()
 
         # Written by the loop task, read by the watchdog and /health. Plain
-        # float/int attribute writes are atomic under the GIL.
-        self._last_tick: float | None = None
+        # attribute writes are atomic under the GIL.
+        # The last tick as (clock time, process CPU time): one tuple, so the watchdog never
+        # pairs one tick's time with another's CPU time.
+        self._last_tick: tuple[float, float] | None = None
         self.samples = 0
         self.last_lag = 0.0
         self.max_lag = 0.0
@@ -130,7 +137,7 @@ class LoopLagMonitor:
         self._loop = asyncio.get_running_loop()
         self._loop_thread_id = threading.get_ident()
         self._stop.clear()
-        self._last_tick = self._clock()
+        self._last_tick = (self._clock(), self._cpu_clock())
         self._due = None
         self._holds.clear()
         self._generation += 1
@@ -177,7 +184,7 @@ class LoopLagMonitor:
                 while self._holds and self._holds[0][1] < now - _HOLDS_HORIZON_SECONDS:
                     self._holds.popleft()
                 self._due = None
-                self._last_tick = now
+                self._last_tick = (now, self._cpu_clock())
                 # The loop ran again, so the next stall gets its own stack.
                 self._stall_reported = False
                 self.observe(lag, now)
@@ -269,12 +276,15 @@ class LoopLagMonitor:
 
         Returns True when a stack was logged. Called by the watchdog thread.
         """
-        if self.stack_after is None or self._last_tick is None:
+        tick = self._last_tick
+        if self.stack_after is None or tick is None:
             return False
-        now = self._clock() if now is None else now
-        silent_for = now - self._last_tick - self.interval
+        last_tick, cpu_at_tick = tick
+        now =self._clock() if now is None else now
+        silent_for = now - last_tick - self.interval
         if silent_for < self.stack_after or self._stall_reported:
             return False
+        cpu_used = self._cpu_clock() - cpu_at_tick
         self._stall_reported = True
         self.stalls += 1
         frame = sys._current_frames().get(self._loop_thread_id) if self._loop_thread_id else None
@@ -284,9 +294,12 @@ class LoopLagMonitor:
             else "<loop thread not found>"
         )
         self.logger.warning(
-            "Event loop %s has not run for %.1fs; it is executing:\n%s",
+            "Event loop %s has not run for %.1fs (process CPU time: %.1fs in the "
+            "%.1fs since its last tick); it is executing:\n%s",
             self.name,
             silent_for,
+            cpu_used,
+            now - last_tick,
             stack,
         )
         return True
