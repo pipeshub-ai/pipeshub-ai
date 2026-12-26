@@ -11,6 +11,7 @@ import { AuthMiddleware } from '../../../src/libs/middlewares/auth.middleware';
 import { SCANS_AFTER_AUTH } from '../../../src/modules/agent-harness/transport/pasted-secret-guard';
 import {
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
+  AGENT_HARNESS_SESSION_INTERACTIONS,
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from '../../../src/modules/agent-harness/composition';
 import {
@@ -276,6 +277,78 @@ describe('agent harness session routes', () => {
     ]);
     for (const request of submitted) {
       expect(request).to.include({ orgId: 'org-1', actorId: 'user-1' });
+    }
+  });
+
+  it("AP-15: only the person's own app session decides an approval; their tokens are refused on both routes", async () => {
+    const person = { orgId: 'org-1', userId: 'user-1' };
+    const scopes = ['conversation:chat', 'agent:execute'];
+    const callers: Record<string, Record<string, unknown>> = {
+      session: { ...person, tokenClass: 'session' },
+      oauth: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'client-9', oauthScopes: scopes },
+      pat: { ...person, isOAuth: true, principalKind: 'human', oauthClientId: 'pat-system:org-1', oauthScopes: scopes },
+      run: { ...person, tokenClass: 'run' },
+      unmarked: person,
+    };
+    const container = new Container();
+    container.bind<AuthMiddleware>('AuthMiddleware').toConstantValue({
+      authenticate: (req: any, _res: unknown, next: () => void) => {
+        req.user = callers[String(req.headers['x-test-token'])];
+        next();
+      },
+    } as never);
+    container.bind(AGENT_HARNESS_SESSION_RUN_SERVICE).toConstantValue({});
+    container.bind(AGENT_HARNESS_RUN_ADMISSION_SERVICE).toConstantValue({});
+    const decide = sinon.stub().resolves({ receipt: null, interaction: { interactionId: 'i1', decision: 'approved' } });
+    const decideAll = sinon.stub().resolves({ receipt: null, interactions: [] });
+    container.bind(AGENT_HARNESS_SESSION_INTERACTIONS).toConstantValue({ decide, decideAll });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/v1/conversations', createChatHarnessSessionRouter(container));
+    app.use('/api/v1/agents', createAgentHarnessSessionRouter(container));
+    app.use(ErrorMiddleware.handleError());
+    const originalLogger = (ErrorMiddleware as any).logger;
+    (ErrorMiddleware as any).logger = { error: sinon.stub(), warn: sinon.stub(), info: sinon.stub(), debug: sinon.stub() };
+    const server = await new Promise<Server>((resolve) => {
+      const listening: Server = app.listen(0, () => resolve(listening));
+    });
+    const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/api/v1`;
+    const post = (token: string, path: string, body: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-test-token': token, ...headers },
+        body: JSON.stringify({ idempotencyKey: 'k1', ...body }),
+      });
+    try {
+      for (const run of ['/conversations/s1/runs/r1', '/agents/agent-1/conversations/s1/runs/r1']) {
+        for (const decision of ['approved', 'denied']) {
+          const requests: Array<[string, Record<string, unknown>]> = [
+            [`${run}/interactions/i1/decision`, { decision }],
+            [`${run}/interactions/decisions`, { decision, interactionIds: ['i1'] }],
+          ];
+          for (const [path, body] of requests) {
+            for (const token of ['oauth', 'pat', 'run', 'unmarked']) {
+              const refused = await post(token, path, body);
+              expect(refused.status, `${token} ${path}`).to.equal(403);
+              expect(await refused.text(), `${token} ${path}`).to.contain('APP_SESSION_REQUIRED');
+            }
+            const relayed = await post('session', path, body, { 'x-pipeshub-mcp-relay': 'x' });
+            expect(relayed.status, `an /mcp tool call ${path}`).to.equal(403);
+          }
+        }
+      }
+      expect(decide.callCount + decideAll.callCount, 'no refused caller reaches the decision').to.equal(0);
+      for (const run of ['/conversations/s1/runs/r1', '/agents/agent-1/conversations/s1/runs/r1']) {
+        expect((await post('session', `${run}/interactions/i1/decision`, { decision: 'approved' })).status).to.equal(200);
+        expect(
+          (await post('session', `${run}/interactions/decisions`, { decision: 'approved', interactionIds: ['i1'] })).status,
+        ).to.equal(200);
+      }
+      expect([decide.callCount, decideAll.callCount]).to.deep.equal([2, 2]);
+      expect(decide.firstCall.args[0]).to.include({ orgId: 'org-1', actorId: 'user-1', channel: 'web' });
+    } finally {
+      (ErrorMiddleware as any).logger = originalLogger;
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

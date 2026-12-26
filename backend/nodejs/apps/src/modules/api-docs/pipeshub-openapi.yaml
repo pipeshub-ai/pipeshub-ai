@@ -97143,11 +97143,11 @@ paths:
         and org admins may only deny. Org admins may decide without being a
         participant of the session; anyone else who is not a participant gets
         404. A retried request with the same idempotency key replays the first
-        decision.
+        decision. Only the person's own sign-in to the app may decide: OAuth
+        access tokens and personal access tokens are refused.
       operationId: decideChatHarnessInteraction
       security:
         - bearerAuth: []
-        - oauth2: [conversation:chat]
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -97222,7 +97222,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -97238,11 +97238,11 @@ paths:
         approved call. The same people may decide as on the single decision route, checked for each
         interaction. An interaction someone already decided keeps that decision and is returned with
         `alreadyDecided: true`; the rest are decided. A retried request with the same idempotency key and
-        interactions replays the first.
+        interactions replays the first. Only the person's own sign-in to the app may decide: OAuth access
+        tokens and personal access tokens are refused.
       operationId: decideChatHarnessInteractions
       security:
         - bearerAuth: []
-        - oauth2: [conversation:chat]
       parameters:
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: runId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -97293,7 +97293,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks conversation:chat, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98528,11 +98528,11 @@ paths:
         and org admins may only deny. Org admins may decide without being a
         participant of the session; anyone else who is not a participant gets
         404. A retried request with the same idempotency key replays the first
-        decision.
+        decision. Only the person's own sign-in to the app may decide: OAuth
+        access tokens and personal access tokens are refused.
       operationId: decideAgentHarnessInteraction
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -98608,7 +98608,7 @@ paths:
                   interaction: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: Invalid decision or idempotency key }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE; HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED when anyone but the run's actor approves an ix.connect.* interaction (says the item is connected); HTTP_AGENT_HARNESS_OPERATOR_REQUIRED when approving an ix.unknown.* interaction, which is never re-run from the conversation; HTTP_AGENT_HARNESS_DECISION_NOT_APPLICABLE for answered on anything but an unknown effect; HTTP_AGENT_HARNESS_EDIT_NOT_ALLOWED for edits by anyone but the person the run acts for)" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "The interaction was never asked or is closed (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered for this call, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9), or `edits` were not offered for it (HTTP_AGENT_HARNESS_EDIT_NOT_OFFERED). A decision on another interaction of the run, or the run's own progress, never refuses this one (DECIDE409)" }
         '410': { description: "The run has ended and nobody decided this interaction (HTTP_AGENT_HARNESS_RUN_ENDED)" }
@@ -98624,11 +98624,11 @@ paths:
         approved call. The same people may decide as on the single decision route, checked for each
         interaction. An interaction someone already decided keeps that decision and is returned with
         `alreadyDecided: true`; the rest are decided. A retried request with the same idempotency key and
-        interactions replays the first.
+        interactions replays the first. Only the person's own sign-in to the app may decide: OAuth access
+        tokens and personal access tokens are refused.
       operationId: decideAgentHarnessInteractions
       security:
         - bearerAuth: []
-        - oauth2: [agent:execute]
       parameters:
         - { name: agentKey, in: path, required: true, schema: { type: string, maxLength: 128 } }
         - { name: sessionId, in: path, required: true, schema: { type: string, maxLength: 128 } }
@@ -98680,7 +98680,7 @@ paths:
                     items: { $ref: '#/components/schemas/HarnessInteractionOutcome' }
         '400': { description: "Invalid decision, idempotency key or interaction list" }
         '401': { description: Missing or invalid user token }
-        '403': { description: "OAuth token lacks agent:execute, or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
+        '403': { description: "The call was not made with the person's own sign-in to the app (APP_SESSION_REQUIRED), or the caller may not make this decision on one of the interactions (HTTP_AGENT_HARNESS_APPROVER_REQUIRED, HTTP_AGENT_HARNESS_NOT_ALLOWED_TO_DECIDE, HTTP_AGENT_HARNESS_CONNECT_OWNER_REQUIRED, HTTP_AGENT_HARNESS_OPERATOR_REQUIRED); nothing is decided" }
         '404': { description: Session or run was not found in the authorized scope }
         '409': { description: "An interaction was never asked (HTTP_AGENT_HARNESS_INTERACTION_NOT_OPEN), the run is being cancelled (HTTP_AGENT_HARNESS_RUN_CANCELLING) or past its deadline, or `scope: conversation` was not offered, or was sent by anyone but the person the run acts for (HTTP_AGENT_HARNESS_CONVERSATION_GRANT_NOT_OFFERED; ADR-GRANT-01 D9); nothing is decided" }
         '410': { description: "The run has ended and an interaction was left undecided (HTTP_AGENT_HARNESS_RUN_ENDED)" }

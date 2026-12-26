@@ -155,7 +155,7 @@ const authenticate = (req: Request, res: Response, next: NextFunction): void => 
     res.status(401).json({ error: { message: 'unauthenticated' } });
     return;
   }
-  (req as Request & { user: unknown }).user = { orgId, userId };
+  (req as Request & { user: unknown }).user = { orgId, userId, tokenClass: 'session' };
   next();
 };
 

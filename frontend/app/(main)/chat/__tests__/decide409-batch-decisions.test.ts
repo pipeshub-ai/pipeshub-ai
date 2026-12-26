@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
+import * as tokenRefresh from '@/lib/api/token-refresh';
 import { approvalStreamCallbacks, decideApproval, decideApprovals } from '../approvals';
 import { useChatStore } from '../store';
 import type { PendingApproval } from '../types';
@@ -87,5 +88,28 @@ describe('DECIDE409: deciding a batch', () => {
     await decideApprovals(SLOT, cards(), 'denied');
     expect(post).toHaveBeenCalledTimes(1);
     expect(cards().every((c) => c.status === 'pending' && c.errorCode === 'HTTP_AGENT_HARNESS_RUN_ENDED')).toBe(true);
+  });
+
+  it('a sign-in the server does not know as the app’s is renewed once, and the same decision posted again', async () => {
+    const refresh = vi.spyOn(tokenRefresh, 'refreshAccessToken').mockResolvedValue('refreshed');
+    const post = vi
+      .spyOn(apiClient, 'post')
+      .mockRejectedValueOnce(refusal(403, 'APP_SESSION_REQUIRED'))
+      .mockResolvedValueOnce({
+        data: { receipt: {}, interactions: IDS.map((interactionId) => ({ interactionId, decision: 'approved' })) },
+      } as never);
+    await decideApprovals(SLOT, cards(), 'approved');
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    expect(cards().every((c) => c.status === 'approved' && c.errorCode === null)).toBe(true);
+  });
+
+  it('a sign-in that cannot be renewed leaves the cards waiting, with the refusal', async () => {
+    vi.spyOn(tokenRefresh, 'refreshAccessToken').mockResolvedValue('refused');
+    const post = vi.spyOn(apiClient, 'post').mockRejectedValue(refusal(403, 'APP_SESSION_REQUIRED'));
+    await decideApprovals(SLOT, cards(), 'approved');
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(cards().every((c) => c.status === 'pending' && c.errorCode === 'APP_SESSION_REQUIRED')).toBe(true);
   });
 });
