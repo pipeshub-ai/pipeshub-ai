@@ -1108,7 +1108,8 @@ describe('Google Cloud Storage calls that are not answered', () => {
   ] as const) {
     for (const [answer, status, expected] of [['is never answered', undefined, 1], ['is answered 503', 503, 4]] as const) {
       it(`ends a ${name} that ${answer}, and sends nothing after that`, async () => {
-        sinon.stub(gcsRequestDeadline, 'ms').value(status === undefined ? 200 : 30_000)
+        // Long enough that a busy machine has handed the first request to the server before the deadline ends it.
+        sinon.stub(gcsRequestDeadline, 'ms').value(status === undefined ? 2_000 : 30_000)
         let requests = 0
         handle = (_request, response) => {
           requests += 1
