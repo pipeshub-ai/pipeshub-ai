@@ -69,6 +69,7 @@ from app.services.messaging.config import (
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import is_budget_refusal
 from app.services.messaging.precision_flip import precision_flip_in
+from app.services.messaging.work_hold import held_delay_s, work_held
 from app.services.model_identity.errors import (
     GatewayPolicyError,
     GatewayPolicyKind,
@@ -338,6 +339,19 @@ class StageJobHandler:
         if connector_deleting is not None and await connector_deleting(job):
             # Before the state is claimed, so a held job has written nothing at all.
             raise ConnectorBeingDeleted(job.connector_id)
+        if await work_held(job.org_id, job.connector_id, models=True):
+            self._count(job.stage, "paused")
+            note(stage_outcome="paused")
+            # Off the queue, as an unpublished claim: the sweep passes over what is on hold and publishes it afterwards.
+            # Not before its publisher noted the publication: that note, coming later, would hide the claim from the sweep.
+            claim = None if job.record_events else await self._states.get(job.state_key)
+            if claim is not None and claim.published_at_ms is not None and await self._states.cas(
+                job.state_key, expected=ProgressStatus.QUEUED, new=ProgressStatus.QUEUED, patch=StageStatePatch(published_at_ms=None),
+            ):
+                return
+            raise StageInBackoff(
+                f"stage job {job.job_id}: its organisation or connector is on hold", delay_s=held_delay_s(), log_level=logging.DEBUG
+            )
         state = await self._state_for(job, io)
         if state is None:
             self._logger.debug(

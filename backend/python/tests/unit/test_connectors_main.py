@@ -434,6 +434,7 @@ class TestResumeSyncServices:
         gp.get_org_apps = AsyncMock(return_value=apps)
         gp.get_users = AsyncMock(return_value=[{"_key": "user1"}])
         gp.update_node = AsyncMock()
+        gp.update_node_fields_if_match = AsyncMock(return_value=True)
         gp.get_document = AsyncMock(side_effect=lambda cid, *a, **k: next((x for x in apps if x["_key"] == cid), None))
         return mock_container, _make_data_store(gp), gp
 
@@ -453,8 +454,9 @@ class TestResumeSyncServices:
         ):
             container.resume_store_task = None
             assert await resume_sync_services(container, ds) is True
-        queued = [c for c in gp.update_node.await_args_list if c.args[0] == "owed"]
+        queued = [c for c in gp.update_node_fields_if_match.await_args_list if c.args[0] == "owed"]
         assert queued and queued[0].args[2]["pendingResync"] is True, "the failed start is left for the drain"
+        gp.update_node.assert_not_awaited()  # a compare-and-set on the row as read, never a blind write
 
     async def test_phase_a_builds_every_connector_and_starts_none(self) -> None:
         from app.connectors_main import _build_connectors

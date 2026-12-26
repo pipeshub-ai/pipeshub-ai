@@ -162,7 +162,7 @@ class MemorySearch:
 
     async def _dense_query(self, query: str, org_id: str, partition: PartitionKey) -> list[float] | None:
         try:
-            [vector] = await self._embedder.embed([query])
+            vector = await self._embedder.embed_query(query)
         except Exception as e:  # any embedder failure is the same answer: the dense leg could not run
             # The provider's text can echo the query: never logged.
             log_failure(self._logger, "memory_search.dense_unavailable", e, include_error_text=False,
