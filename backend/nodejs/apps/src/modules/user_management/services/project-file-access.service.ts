@@ -18,6 +18,7 @@ import {
 } from '../../../libs/repositories/user';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { markAccess } from '../../projects/services/project-access-mark';
 import { ProjectService } from '../../projects/services/project.service';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { ownedProjects } from './user-lifecycle.service';
@@ -39,6 +40,12 @@ export interface TakenAccess {
   id: string;
   role: string | null;
   listed: boolean;
+}
+
+/** What one project gives a person on its collection. */
+interface Given {
+  projectId: string;
+  role: 'owner' | 'WRITER' | 'READER';
 }
 
 /**
@@ -84,20 +91,26 @@ export class ProjectFileAccessService {
     ];
   }
 
-  /** What the projects a live person owns or is listed in give them now: the role by collection, `owner` for their own. */
+  /** What the projects a live person owns or is listed in give them now, by collection: `owner` for their own. */
   private static async givenNow(
     orgId: string,
     userId: string,
-  ): Promise<Map<string, 'owner' | 'WRITER' | 'READER'>> {
-    const given = new Map<string, 'owner' | 'WRITER' | 'READER'>();
+  ): Promise<Map<string, Given>> {
+    const given = new Map<string, Given>();
     for (const project of await this.projectsOf(orgId, userId)) {
       const role = project.members.find(
         (m) => m.principalType === 'user' && m.principalId === userId,
       )?.role;
       const kbId = project.linkedKnowledgeBaseId;
       if (!kbId) continue;
-      if (project.userId === userId) given.set(kbId, 'owner');
-      else if (role) given.set(kbId, role === 'editor' ? 'WRITER' : 'READER');
+      const projectId = project._id;
+      if (project.userId === userId)
+        given.set(kbId, { projectId, role: 'owner' });
+      else if (role)
+        given.set(kbId, {
+          projectId,
+          role: role === 'editor' ? 'WRITER' : 'READER',
+        });
     }
     return given;
   }
@@ -107,6 +120,7 @@ export class ProjectFileAccessService {
    * projects they own or are listed in give it now, and in the role they give now. Undefined `taken` is an answer that
    * never came: then what the projects they are a member of give them. Never throws: the caller is answering the
    * failure that came first. False: it could not be given back.
+   * Each project is marked before (`markAccess`): when this process ends before its own check, the task's still comes.
    */
   static async giveBack(
     config: ServiceConfig,
@@ -119,17 +133,29 @@ export class ProjectFileAccessService {
     try {
       if (taken?.length === 0 || (await gone())) return true;
       const given = await this.givenNow(orgId, userId);
-      const back: TakenAccess[] = [];
+      const all: TakenAccess[] = [];
       if (taken) {
         for (const access of taken) {
-          const role = given.get(access.id);
+          const role = given.get(access.id)?.role;
           if (role === 'owner' || (role && access.role === null))
-            back.push(access);
-          else if (role) back.push({ ...access, role });
+            all.push(access);
+          else if (role) all.push({ ...access, role });
         }
       } else {
-        for (const [id, role] of given)
-          if (role !== 'owner') back.push({ id, role, listed: false });
+        for (const [id, { role }] of given)
+          if (role !== 'owner') all.push({ id, role, listed: false });
+      }
+      const back: TakenAccess[] = [];
+      for (const access of all) {
+        const projectId = given.get(access.id)?.projectId;
+        // Deleted since it was read: it gives nothing any more.
+        if (
+          projectId === undefined ||
+          (await getProjectRepository().accessMark(projectId)) === undefined
+        )
+          continue;
+        await markAccess(projectId);
+        back.push(access);
       }
       if (back.length === 0) return true;
       let again: TakenAccess[];
@@ -145,14 +171,16 @@ export class ProjectFileAccessService {
         // They left a project or have another role there since it was read: that goes again, and what is given now comes.
         // Not seen: somebody being taken out of a project right now, whose access goes before the list is saved.
         const now = await this.givenNow(orgId, userId);
-        const changed = back.filter(({ id }) => now.get(id) !== given.get(id));
+        const changed = back.filter(
+          ({ id }) => now.get(id)?.role !== given.get(id)?.role,
+        );
         if (changed.length === 0) return true;
         again = await this.takeAgain(config, orgId, userId, changed);
       } catch (error) {
         // Not known whether it was given, or whether they still have it: it goes again, and the caller says so.
         // An owner still here keeps theirs: they would be locked out of their own project.
         const others = back.filter(
-          ({ id }) => removed || given.get(id) !== 'owner',
+          ({ id }) => removed || given.get(id)?.role !== 'owner',
         );
         if (others.length > 0)
           await this.takeAgain(config, orgId, userId, others);
