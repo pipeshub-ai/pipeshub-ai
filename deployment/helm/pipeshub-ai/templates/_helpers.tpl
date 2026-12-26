@@ -2780,6 +2780,7 @@ An extraEnv entry of the same name wins. */}}
 {{- end }}
 
 {{- define "pipeshub-ai.appEnv" }}
+{{- include "pipeshub-ai.outboundEnv" . }}
             # Core environment settings
             - name: PORT
               value: {{ .Values.config.backendPort | quote }}
@@ -2911,6 +2912,18 @@ An extraEnv entry of the same name wins. */}}
                   name: {{ include "pipeshub-ai.secretName" $ }}
                   key: docker-proxy-token
                   optional: true
+            {{- end }}
+            {{- end }}
+            {{- if ne (include "pipeshub-ai.sandboxMode" .) "broker" }}
+            {{- $extraNames := list }}
+            {{- range .Values.extraEnv }}
+            {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
+            {{- end }}
+            {{- /* An empty value here would mask an address from extraEnvFrom, whose names the chart cannot see. */}}
+            {{- if not (or .Values.extraEnvFrom (has "SANDBOX_BROKER_BACKEND" $extraNames)) }}
+            # Empty: this release runs no sandbox broker, so nothing waits for one.
+            - name: SANDBOX_BROKER_BACKEND
+              value: ""
             {{- end }}
             {{- end }}
             {{- with .Values.extraEnv }}

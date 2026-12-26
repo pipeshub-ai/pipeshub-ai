@@ -1452,10 +1452,13 @@ class ResumeClaim:
 
     async def _give_back_now(self, holder: _Holder, stamp: int, *, started: bool, bound: float = _SHUTDOWN_GIVE_BACK_SECONDS) -> None:
         """At shutdown: one bounded attempt, then what is left is recovered by the takeover rule."""
+        from app.core.org_context import spawn_in_request
+
         with contextlib.suppress(Exception, asyncio.CancelledError):
-            await asyncio.wait_for(
-                asyncio.shield(self.store.finish(holder.connector_id, holder.token, started=started, stamp=stamp)), bound
-            )
+            finish = spawn_in_request(self.store.finish(holder.connector_id, holder.token, started=started, stamp=stamp))
+            # The finish outlives the bound. The store has logged its failure by then: read it, or asyncio reports it as never retrieved.
+            finish.add_done_callback(lambda f: f.cancelled() or f.exception())
+            await asyncio.wait_for(asyncio.shield(finish), bound)
         self._unregister(holder)
 
     # -- the decision ---------------------------------------------------------------------------------------------------------

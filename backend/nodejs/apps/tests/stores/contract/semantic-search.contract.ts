@@ -430,7 +430,7 @@ export function describeSemanticSearchContract(fx: SemanticSearchFixture): void 
       expect(await fx.countHits(b.citationIds as string[])).to.equal(2);
     });
 
-    it('QA-CIT3b-4: delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
+    it('delete drops the rows in the caller\'s unit: a unit that fails keeps the hits and their rows', async function () {
       const v = fx.verifications;
       if (!v || !fx.transactional) return this.skip();
       const s = await make(org, alice);

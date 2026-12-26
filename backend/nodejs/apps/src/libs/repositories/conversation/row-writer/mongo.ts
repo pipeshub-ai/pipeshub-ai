@@ -500,7 +500,10 @@ const textAfter = (
   return draft;
 };
 
-/** Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. */
+/**
+ * Rewrites a question's text (and its files, when given), stamped; a removed row is never matched. New text is
+ * `writer.saidBy`'s words for the memory parts registry.
+ */
 export async function rewriteQuestion(
   messageId: string,
   orgId: string,
@@ -562,14 +565,31 @@ export async function rewriteQuestion(
       ...(writer?.appliedFilters && { appliedFilters: writer.appliedFilters }),
     }),
   };
-  const removed = becomes && {
-    $unset: {
-      senderId: 1,
-      requestedBy: 1,
-      // Who said the words it had, kept for the memory parts registry: these are the writer's.
-      [`metadata.${PART_AUTHOR_FIELD}`]: 1,
-      ...(!writer?.appliedFilters && { appliedFilters: 1 }),
-    },
+  const note = `metadata.${PART_AUTHOR_FIELD}`;
+  const saidBy = writer?.saidBy;
+  // A field cannot be set inside a stored null.
+  if (saidBy)
+    await ChatSessionMessage.updateOne(
+      { ...question, metadata: { $type: 'null' } },
+      { $set: { metadata: {} } },
+      { session },
+    );
+  /** The write, with whose words they are when they are new or the question is somebody else's now. */
+  const writeOf = (newText: boolean): Record<string, unknown> => {
+    const noted = becomes || (newText && saidBy !== undefined);
+    const $unset = {
+      ...(noted && !saidBy && { [note]: 1 }),
+      ...(becomes && {
+        senderId: 1,
+        requestedBy: 1,
+        ...(!writer?.appliedFilters && { appliedFilters: 1 }),
+      }),
+    };
+    return {
+      $set: noted && saidBy ? { ...$set, [note]: saidBy } : $set,
+      ...(Object.keys($unset).length > 0 && { $unset }),
+      ...(newText && { $inc: { contentRev: 1 } }),
+    };
   };
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
@@ -590,14 +610,14 @@ export async function rewriteQuestion(
     };
     const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
       { ...question, $expr: { $not: [same] } },
-      { $set, ...removed, $inc: { contentRev: 1 } },
+      writeOf(true),
       { returnDocument: 'after', session },
     );
     const updated: unknown =
       rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
         { ...question, $expr: same },
-        { $set, ...removed },
+        writeOf(false),
         { returnDocument: 'after', session },
       ));
     // In a transaction both tries read one snapshot: a miss there is a question that is not there.

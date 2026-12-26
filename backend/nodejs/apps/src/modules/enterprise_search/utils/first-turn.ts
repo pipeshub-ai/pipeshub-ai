@@ -90,7 +90,7 @@ export async function createPlainFirstTurn(
   const orgId = String(input.orgId);
   const userMessage = buildUserQueryMessage(
     body.query,
-    storedScopeOf(body),
+    storedScopeOf(body, input.link.projectId != null),
     body.chatMode,
     input.attachments,
     input.command,

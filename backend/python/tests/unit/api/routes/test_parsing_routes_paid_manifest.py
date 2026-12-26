@@ -1,7 +1,7 @@
 """The parsing service's ``parse`` writer lists the paid calls of a parse in its revision's manifest.
 
 With ``USE_PARSING_SERVICE`` on, this manifest is the only thing that protects the page OCR and table results a
-parse stores from the sweep the ``index`` run starts (QA-S7a-7).
+parse stores from the sweep the ``index`` run starts.
 """
 from __future__ import annotations
 

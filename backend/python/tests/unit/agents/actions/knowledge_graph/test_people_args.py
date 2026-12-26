@@ -250,7 +250,7 @@ def test_tool_clauses_are_anded_to_the_turns() -> None:
 
 
 async def test_a_timed_out_lookup_is_an_error_not_no_match(world: Any) -> None:  # noqa: ANN401
-    """R1-1: a check that runs out of time fails closed, as an error; it is never read as "nobody readable"."""
+    """A check that runs out of time fails closed, as an error; it is never read as "nobody readable"."""
     w = world([PRIYA], readable={"u-p": 0})
     w.probe.side_effect = TimeoutError()
     clauses, answer = await people_clauses_or_answer(w.state(), [{"person": "Priya", "roles": ["author"]}])
@@ -281,7 +281,7 @@ async def test_the_scope_is_the_searchs_with_no_people_narrowing(world: Any) -> 
 
 
 async def test_the_label_comes_only_from_nodes_with_a_readable_record(world: Any) -> None:  # noqa: ANN401
-    """R1-3: two nodes share an email; only one is linked to a readable record. The label never shows the other
+    """Two nodes share an email; only one is linked to a readable record. The label never shows the other
     node's name, which exists only through an unreadable record."""
     smith = {"id": "u-s", "fullName": "Alex Smith", "email": "alex@x.io"}
     codename = {"id": "p-c", "fullName": "Alex Codename", "email": "alex@x.io"}
@@ -298,7 +298,7 @@ async def test_the_label_comes_only_from_nodes_with_a_readable_record(world: Any
 
 
 async def test_names_known_only_through_unreadable_records_never_push_a_readable_one_out(world: Any) -> None:  # noqa: ANN401
-    """R1-5: 3300 people named "Priya A..." with nothing readable do not hide or crowd out the one readable Priya, and no
+    """3300 people named "Priya A..." with nothing readable do not hide or crowd out the one readable Priya, and no
     ceiling refuses the name: the lookup starts at the readable records and matches the name only among their people."""
     hidden = [{"id": f"p-{n:04d}", "fullName": f"Priya A{n:04d}", "email": f"a{n}@hidden.io"} for n in range(3300)]
     readable = {"id": "p-r", "fullName": "Priya Raman", "email": "priya@x.io"}

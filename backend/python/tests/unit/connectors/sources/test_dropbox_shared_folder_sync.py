@@ -2,7 +2,7 @@
 
 Found in a live run of PR #3880: a shared folder was synced once per member, under
 each member's path, became an empty group named by its namespace id, and every
-item under it got a grant for whichever member synced it last (D-4, I-2).
+item under it got a grant for whichever member synced it last.
 """
 
 import logging

@@ -1,7 +1,10 @@
 import { config } from "dotenv";
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from '../../../libs/http/proxy-agent';
 import { applyStoreUmbrella } from "../../../libs/config/storeUmbrella";
 import { checkStartup } from '../../../edition';
 config({ quiet: true }); // Load environment variables first
+assertNativeProxySupport();
 applyStoreUmbrella(); // PIPESHUB_STORE=postgres fills in the per-store settings
 checkStartup();
 

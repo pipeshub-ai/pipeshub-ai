@@ -962,7 +962,7 @@ def _api_response(
     if any(lost_to_storage(r) for r in responses):
         payload[STORAGE_INCOMPLETE_FLAG] = True
         if not search_results:
-            # Nothing readable in any period, and storage lost some of it: an outage, not "no results" (SEC-184).
+            # Nothing readable in any period, and storage lost some of it: an outage, not "no results".
             return storage_outage(payload)
     return payload
 

@@ -52,6 +52,12 @@ from app.modules.parsers.pdf.line_joining import (
         (["INTRODUC-", "TION[1,", "2]"], "INTRODUCTION[1, 2]"),
         (["INTRODUC-", "TION[1,"], "INTRODUCTION[1,"),
         (["INTRODUC-", f"TION[https://a.test/{'x' * 90}/12345] and"], f"INTRODUCTION[https://a.test/{'x' * 90}/12345] and"),
+        (["LOT-", f"BL[{'a long note ' * 9}4.2]-77203"], f"LOT-BL[{'a long note ' * 9}4.2]-77203"),
+        # A long number in brackets that wraps itself: Docling puts a space in it, the hyphens beside it stay.
+        (["CAL-", "TW(480", "61)"], "CAL-TW(480 61)"),
+        (["TW(480", "61)-PRG-", "ABC"], "TW(480 61)-PRG-ABC"),
+        (["INTRODUC-", "TION(20", "20) and"], "INTRODUCTION(20 20) and"),
+        (["(see 48061", "1)INTRODUC-", "TION"], "(see 48061 1)INTRODUCTION"),
         (["as in [LOT-", "BL-77203]"], "as in [LOT-BL-77203]"),
         (["LOT-", "", "77203"], "LOT- 77203"),
         (["INTRODUC-", "TION² and"], "INTRODUCTION² and"),

@@ -1,9 +1,10 @@
 """A pod-clock start mark only says "about then" (it expires, and the correction is retried), and the start-up sweep skips
 exactly the runs that are alive in this process.
 
-A row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good.
-The sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not.
-An older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
+What went wrong before:
+- a row left ``syncStartClock=pod`` (the correction missed) covered its connector on every later boot, for good;
+- the sweep's "started here" skip was a loose mark: a user-link pass set it, a licensed start did not;
+- an older pod's run start left the previous run's corrected store time on the row, and readers took it for the new run's."""
 # ruff: noqa: ANN202
 from __future__ import annotations
 

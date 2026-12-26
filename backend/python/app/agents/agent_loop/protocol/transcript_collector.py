@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from itertools import count, takewhile
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from app.agent_loop_lib.agent.tool_loop import RESULT_PREVIEW_CHARS
@@ -49,18 +50,20 @@ from app.utils.citations import (
 )
 from app.web.own_files import hide_storage_signatures
 
-# Matches [text](url) where text is NOT purely digits (already-numbered
-# citations are left alone) and the target is a citation reference:
+# Matches [text](url) where text is NOT one or two digits (already-numbered
+# citations are left alone; a longer number is a figure, "[527](ref1) tickets") and the target is a citation reference:
 #   - tiny ref:   [source](ref5)  or  [source](https://ref5.xyz)  -> group "ref"
 #   - record URL: [source](https://host/record/{uuid}/preview#blockIndex=N)  -> group "record"
 # The tiny-ref path is the primary one (TINY_URL_THRESHOLD=0 aliases all URLs).
 # One pattern, so a link sees every earlier one already rewritten.
 _NON_NUMBERED_CITATION_LINK_RE = re.compile(
-    r'\[(?!\d+\])([^\]]*)\]\(('
+    r'\[(?!\d{1,2}\])([^\]]*)\]\(('
     r'(?:https?://)?ref(?P<ref>\d+)(?:\.xyz/?)?[^)]*'
     r'|[^)]*\/record\/(?P<record>[a-f0-9-]+)[^)]*'
     r')\)'
 )
+
+_NUMBERED_LINK_RE = re.compile(r'\[(\d+)\]\(')
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -337,17 +340,22 @@ class TranscriptCollector(EventEmitter):
         citation number so the frontend renders badges, not raw links.
 
         Already-numbered links ``[N](url)`` are left untouched (the negative
-        lookahead ``(?!\\d+\\])`` skips them).  The full normalization at the
+        lookahead ``(?!\\d{1,2}\\])`` skips them).  The full normalization at the
         end may reassign numbers for cross-part consistency — that's fine;
         the persisted data always uses the final numbering.
         """
         seen: dict[str, int] = {}
+        # Badges count from 1 without a gap, so badge 100 stands beside 1 to 99; a figure does not.
+        numbers = set(_NUMBERED_LINK_RE.findall(text))
+        badges = set(takewhile(numbers.__contains__, map(str, count(1))))
 
         def _badge(m: re.Match[str], written: str, num: int, url: str) -> str:
-            kept = kept_citation_link_text(m.group(1), written)
+            kept = kept_citation_link_text(m.group(1), written, (m.group('ref') or '',))
             return f"{kept} [{num}]({url})" if kept else f"[{num}]({url})"
 
         def _replacer(m: re.Match[str], written: str) -> str:
+            if m.group(1) in badges:
+                return m.group(0)
             key = f"ref{m.group('ref')}" if m.group('ref') is not None else m.group('record')
             if key not in seen:
                 seen[key] = len(seen) + 1
