@@ -450,7 +450,7 @@ _VECTORS = Path(__file__).resolve().parents[6] / "contracts/harness/vectors/cita
 
 
 class TestWhatNamesARecord:
-    """QA-CIT3-1: the rule is Node's `namesGraphRecord`, over vectors both languages read."""
+    """The rule is Node's `namesGraphRecord`, over vectors both languages read."""
 
     @pytest.mark.parametrize("case", json.loads(_VECTORS.read_text())["cases"], ids=lambda c: c["name"])
     def test_the_shared_vectors(self, case: dict) -> None:
@@ -476,7 +476,7 @@ class TestWhatNamesARecord:
 
 
 class TestReads:
-    """QA-CIT3-5 and QA-CIT3-r2-1: one blocks read per record and call, shared by every step and citation."""
+    """One blocks read per record and call, shared by every step and citation."""
 
     async def test_the_blocks_are_read_once_for_every_step(self) -> None:
         source = FakeSource()
@@ -543,7 +543,7 @@ class TestReads:
 
 
 class TestEdges:
-    """QA-CIT3-6 and QA-CIT3-8."""
+    """Edge cases: short whole-block quotes, and each declared claim."""
 
     async def test_a_short_whole_block_is_its_own_context(self) -> None:
         short = "Revenue grew 12% in Q3."
@@ -613,7 +613,7 @@ class TestEdges:
 
 
 def test_every_declaration_is_pinned() -> None:
-    """A flip of any declaration fails here (QA-CIT3-8): content and superset are claims, each reviewed."""
+    """A flip of any declaration fails here: content and superset are claims, each reviewed."""
     c, s = Revision.CONTENT, Revision.SUPERSET
     claims = {
         Connectors.DROPBOX: c, Connectors.DROPBOX_PERSONAL: c, Connectors.RSS: c, Connectors.LOCAL_FS: c,
@@ -649,7 +649,7 @@ def test_box_personal_writes_the_box_token() -> None:
 
 
 class TestOneCitationAtATime:
-    """QA-CIT3-r2-2: a malformed citation, or a fault in one check, costs no other citation its result."""
+    """A malformed citation, or a fault in one check, costs no other citation its result."""
 
     @pytest.mark.parametrize(("bad", "reason"), [
         ({"quote": {"exact": LONG, "prefix": 7}}, "quote"),
@@ -721,7 +721,7 @@ class TestOneCitationAtATime:
 
 
 async def test_a_records_blocks_are_let_go_once_its_citations_are_checked() -> None:
-    """QA-CIT3-r2-5: a call holds only the records it is still checking."""
+    """A call holds only the records it is still checking."""
     release = asyncio.Event()
 
     class Held(FakeSource):

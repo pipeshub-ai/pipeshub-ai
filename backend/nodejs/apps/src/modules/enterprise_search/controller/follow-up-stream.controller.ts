@@ -213,6 +213,7 @@ export const followUpStream = (
             ...context.aiPayload,
           },
           project: context.project,
+          inProject: turn.conversation.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
           measurementFrames:
             body.includeRetrievalContext === true &&
