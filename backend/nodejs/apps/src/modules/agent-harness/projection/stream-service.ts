@@ -37,6 +37,7 @@ import {
   cardArtifactRef,
   MarkerArtifactRef,
   markerArtifactRefs,
+  messageArtifactIds,
   messageArtifactRefs,
 } from './artifact-access';
 import { CitationAccess } from './citation-access';
