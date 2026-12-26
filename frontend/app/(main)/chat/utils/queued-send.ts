@@ -58,8 +58,23 @@ function boxSlotOf(slotId: string): string {
 /** Leaves a text for a slot's box, with any that still waits for it: while an edit is open the box takes none. */
 function leaveForBox(slotId: string, text: string): void {
   const { slots, updateSlot } = useChatStore.getState();
-  updateSlot(slotId, { composerRestore: withGivenBack(text, slots[slotId]?.composerRestore ?? '') });
+  const waiting = slots[slotId]?.composerRestore ?? '';
+  const composerRestore = withGivenBack(text, waiting);
+  if (composerRestore === waiting) return;
+  updateSlot(slotId, { composerRestore, composerRestoreTexts: [...textsForBox(slots[slotId]), text] });
 }
+
+/** The texts that wait for a slot's box, oldest first. One left there as a whole (`composerRestore` alone) is one text. */
+function textsForBox(slot: ChatSlot | undefined): string[] {
+  const joined = slot?.composerRestore;
+  if (!joined) return [];
+  const texts = slot.composerRestoreTexts ?? [];
+  return [...texts].reverse().join('\n') === joined ? texts : [joined];
+}
+
+/** What waits for a slot's box, before what the box or the draft holds by now: each text once. */
+export const withTextsForBox = (slot: ChatSlot | undefined, current: string): string =>
+  textsForBox(slot).reduce((held, text) => withGivenBack(text, held), current);
 
 /** The slots whose box is on the page: a chat stays the active one when its page is left. */
 const boxesShown = new Set<string>();
@@ -82,10 +97,8 @@ export function giveBackText(slotId: string, text: string): void {
   const key = buildDraftKey({ userId: getCurrentUserId(), convId: slot.convId, agentId: slot.threadAgentId });
   if (!key) return;
   const since = loadDraftFields(key);
-  // Given back while the box was there for an edit, an earlier text is not in the draft yet: both join it, in one order.
-  const earlier = slot.composerRestore ?? '';
-  const isSaved = earlier === '' || withGivenBack(earlier, since.text) === since.text;
-  saveDraft(key, withGivenBack(isSaved ? text : withGivenBack(text, earlier), since.text), { excerpt: since.quotedExcerpt, truncated: since.quotedExcerptTruncated });
+  // Given back while the box was there for an edit, an earlier text is not in the draft yet: it joins it first.
+  saveDraft(key, withGivenBack(text, withTextsForBox(slot, since.text)), { excerpt: since.quotedExcerpt, truncated: since.quotedExcerptTruncated });
 }
 
 function newQueuedId(): string {

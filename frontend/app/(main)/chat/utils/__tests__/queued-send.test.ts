@@ -329,16 +329,16 @@ describe('the box', () => {
     expect(slot(slotId).composerHasText).toBe(false);
   });
 
-  it('takes every question given back while an earlier one is edited in it, once the edit is over', () => {
+  it.each(['', 'first question\n'])('takes every question given back while an earlier one is edited in it, once the edit is over: %j', (held) => {
     const slotId = streamingChat();
-    let box = 'typed before';
+    let box = `${held}typed before`;
     const setText = (next: SetStateAction<string>) => {
       box = typeof next === 'function' ? next(box) : next;
     };
     const hook = renderHook(({ paused }) => useQueuedSendComposer(slotId, box, setText, paused), { initialProps: { paused: true } });
     act(() => giveBackText(slotId, 'first question'));
     act(() => giveBackText(slotId, 'second question'));
-    expect(box).toBe('typed before');
+    expect(box).toBe(`${held}typed before`);
     hook.rerender({ paused: false });
     expect(box).toBe('second question\nfirst question\ntyped before');
     expect(slot(slotId).composerRestore).toBeNull();
