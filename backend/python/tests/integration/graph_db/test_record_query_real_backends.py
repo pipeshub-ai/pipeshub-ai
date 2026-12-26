@@ -1671,7 +1671,26 @@ async def test_a_walk_from_several_roots_holds_the_edges_of_each_alone_on_every_
             walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
             assert walked <= expected, (depth, cap)
             assert found.walk_capped or walked == expected, (depth, cap)
+            # One level down, what two roots both reach does not make a walk that fits its cap a cut one.
+            if depth == 1 and cap >= len({child for child, _ in expected} - set(roots)):
+                assert found.walk_capped is False, cap
         assert found.walk_capped is False, depth
+
+
+# Fewer than the 15 records below R and K0, and enough that reading each once is within the walk's other bound.
+@pytest.mark.parametrize("cap", range(7, 13))
+async def test_a_walk_over_its_cap_keeps_the_records_nearest_to_its_roots_on_every_backend(seeded: Graph, cap: int) -> None:
+    g = seeded
+    await _seed_walk(g)
+    prefix = f"{g.org}-walk-"
+    level = {"A1": 1, "A2": 1, "A3": 1, "B1": 2, "B2": 2, "M": 2, **{f"K{n}": n for n in range(1, WALK_DEPTH + 2)}}
+    pushed = Pushdown(walk={"ids": [_walk_id(g, "R"), _walk_id(g, "K0")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(WALKED_TYPES), "max_nodes": cap})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    kept = {e.id.removeprefix(prefix) for e in found.walk}
+    assert found.walk_capped and sorted(level[name] for name in kept) == sorted(level.values())[:cap]
 
 
 class _Reachable:

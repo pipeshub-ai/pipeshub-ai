@@ -127,8 +127,8 @@ class RecordCandidates:
 # The node relation a walk follows; attachments and every other relation stay
 # out, as do records of a type the walk does not enter.
 WALK_RELATION = "PARENT_CHILD"
-# Edges a walk reads per node it may keep: a diamond reaches one
-# record from several parents, and each edge counts against the bound.
+# Edges or visits a walk reads per node it may keep: a diamond reaches one
+# record from several parents, and each counts against the bound.
 WALK_EDGES_PER_NODE = 2
 # Parents a backend that reads a walked record's parents reads for each one.
 WALK_PARENTS_PER_RECORD = 20

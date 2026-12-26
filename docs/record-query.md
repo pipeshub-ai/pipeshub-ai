@@ -486,7 +486,13 @@ PARENT_CHILD children into `record_types`, one level past `depth`, at most
 `WalkEdge(id, parent_id, connector_id)` for every edge between walked
 records, with `walk_capped` when the cap stopped it. With several roots, the
 edges to a root that another may reach are among them; roots do not count
-against the cap. Neo4j walks level by
+against the cap. With several roots or links, what the walk reads is bounded
+too, at `WALK_EDGES_PER_NODE` for each record of the cap: Neo4j counts edges
+(from one root as well), ArangoDB each start's visit to a record, with the
+roots added to the cap. A walk that met this bound is called capped though
+every record may be there. The walk of `parent` over a tree that fits the cap
+does not meet it on ArangoDB, nor on Neo4j while no more parents are named
+than the cap allows records. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.

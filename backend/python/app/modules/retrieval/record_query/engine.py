@@ -740,7 +740,8 @@ async def _zero_guards(
         links_read = await ctx.read_rows(list(link_ids))
         if links_read:
             count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
-            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=walking.value.id, n=count))
+            # The record the links are of, not the one the query names first: that one may not be read.
+            lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
     linked = [i for c in query.where if isinstance(c, LinkCondition) for i in c.linked_to.ids]
     linked = list(dict.fromkeys(linked))[:policy.MAX_ZERO_GUARD_ROOTS]
     if not linked:

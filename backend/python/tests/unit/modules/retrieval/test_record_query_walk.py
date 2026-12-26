@@ -21,7 +21,7 @@ from app import edition_config
 from app.modules.retrieval.record_query import extensions
 from app.modules.retrieval.record_query.engine import prune_walk, run_record_query
 from app.modules.retrieval.record_query.extensions import MAX_WALK_DEPTH
-from app.modules.retrieval.record_query.model import RecordQuery
+from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
 from app.services.graph_db.common.record_query_rows import WalkEdge, bounded_walk
 from tests.unit.modules.retrieval.record_query_conformance.graph import (
     Node,
@@ -168,6 +168,7 @@ class Asked(NamedTuple):
     apps: list[str] | None  # the filter
     cap: int
     want: set[str]
+    dropped: set[str]  # named, and closed, of an app that is not read, or no record at all
 
 
 def asked(rng: random.Random) -> Asked:
@@ -193,25 +194,35 @@ def asked(rng: random.Random) -> Asked:
         depth, where = 1, {"field": "parent", "in": named}
     work = frozenset(n for n in world.readable if graph.nodes[n].record_type == "TICKET")
     held = together(World(world.below, work, [r for r in world.roots if app[r] in scope]), depth)
-    return Asked(graph, where, reach, apps, rng.choice([10_000, 10_000, 1, 2, 4]), {n for n in held if app[n] in scope})
+    cap = rng.choice([10_000, 10_000, 1, 2, 4])
+    graph.links = [(a, b, "LINKED_TO") for a in app for b in app if a != b and rng.random() < 0.1]
+    dropped = {n for n in named if n not in world.readable or app[n] not in scope}
+    return Asked(graph, where, reach, apps, cap, {n for n in held if app[n] in scope}, dropped)
 
 
 @pytest.mark.usefixtures("_inside_registered")
 async def test_a_query_counts_what_each_named_record_holds_alone() -> None:
-    whole = nested = cut = 0
+    async def answer(ask: Asked, where: dict[str, Any]) -> RecordQueryResult:
+        return await run_record_query(
+            ask.graph, context(*ask.reach), RecordQuery.model_validate({"where": [where], "limit": 50}),
+            apps=ask.apps, walk_node_cap=ask.cap)
+
+    whole = nested = cut = pointed = 0
     for seed in range(600):
         ask = asked(random.Random(seed))
-        result = await run_record_query(
-            ask.graph, context(*ask.reach), RecordQuery.model_validate({"where": [ask.where], "limit": 50}),
-            apps=ask.apps, walk_node_cap=ask.cap)
+        result = await answer(ask, ask.where)
         got, why = set(result.matched_ids), (f"seed {seed}", ask)
         assert set(ask.graph.facts_read) <= ask.graph.readable, why
         assert got <= ask.want and result.total == len(got), why
         # Fewer than the rule says only when a cap cut the walk, and then the answer says so.
         assert got == ask.want or (ask.cap < 10_000 and (result.approximate or result.stopped_before_any)), why
-        for closed in ask.graph.nodes.keys() - ask.graph.readable:
-            assert not any(re.search(rf"\b{closed}\b", note) for note in result.notes), why
+        for unsaid in ask.dropped | (ask.graph.nodes.keys() - ask.graph.readable):
+            assert not any(re.search(rf"\b{unsaid}\b", note) for note in result.notes), why
+        for note in result.notes:
+            if said := re.search(r"^Record (\w+) has no sub-items you can open; it links to (\d+) ", note):
+                assert (await answer(ask, {"linked_to": {"ids": [said[1]]}})).total == int(said[2]), why
+                pointed += len(ask.dropped) > 0
         whole += bool(got) and got == ask.want
         nested += bool(got & set(ask.graph.nodes) & {ask.where.get("inside", {}).get("id"), *ask.where.get("in", ())})
         cut += got != ask.want
-    assert min(whole, nested, cut) >= 10, (whole, nested, cut)
+    assert min(whole, nested, cut, pointed) >= 10, (whole, nested, cut, pointed)

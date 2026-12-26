@@ -504,6 +504,37 @@ async def test_the_pointer_to_links_leaves_out_records_of_an_app_that_is_not_rea
     assert await pointers("tracker", "other", apps=["tracker"]) == await pointers("tracker") == one
 
 
+@pytest.mark.parametrize("first", [True, False], ids=["named first", "named last"])
+@pytest.mark.parametrize(("dropped", "apps"), [
+    ("zq-out", ["tracker"]), ("zq-closed", None), ("zq-none", None),
+], ids=["of an app left out", "closed to the asker", "names nothing"])
+async def test_the_pointer_to_links_names_the_record_whose_links_it_counts(
+    dropped: str, apps: list[str] | None, first: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    g = tracker()
+    g.add(Node("zq-out", "Name of zq-out", connector_id="other"))
+    g.add(Node("zq-closed", "Name of zq-closed"), readable=False)
+    g.links += [("T1", "P", "LINKED_TO"), ("T1", "E", "LINKED_TO"), ("zq-out", "S1", "LINKED_TO"),
+                ("zq-closed", "S1", "LINKED_TO")]
+
+    async def answer(where: dict[str, Any]) -> tuple[Any, str]:
+        query = RecordQuery.model_validate({"where": [where], "limit": 50})
+        result = await run_record_query(g, context("tracker", "other"), query, apps=apps)
+        return result, render(query, result)
+
+    with caplog.at_level(logging.INFO, logger=engine.logger.name):
+        result, text = await answer({"field": "parent", "in": [dropped, "T1"] if first else ["T1", dropped]})
+    assert result.total == 0 and policy.INSIDE_ZERO_GUARD.format(record_id="T1", n="2") in result.notes
+    assert "Within Sub-task one: 0 sub-items found" in text
+    # Only the echo of the question holds the id it was asked with, as it does an id that names nothing.
+    said = [line for line in text.splitlines() if not line.startswith("Conditions as applied: ")]
+    assert not any(dropped in line for line in (*result.notes, *result.not_exact, *said))
+    assert_not_logged(caplog.records, dropped)
+    # The question the pointer gives finds as many as it says.
+    pointed, _ = await answer({"linked_to": {"ids": ["T1"]}})
+    assert pointed.matched_ids == {"P", "E"}
+
+
 async def test_zero_guards_count_only_what_the_asker_can_open() -> None:
     g = tracker()
     g.readable -= {"T1", "T2"}
