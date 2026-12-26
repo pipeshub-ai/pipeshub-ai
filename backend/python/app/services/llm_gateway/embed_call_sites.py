@@ -75,8 +75,9 @@ CALL_SITES: Final[dict[str, Site]] = {
     "agents/agent_loop/skills/semantic_index.py::SemanticSkillIndex._embed_query": debit("query", "a skill lookup"),
     "agents/agent_loop/skills/semantic_index.py::SemanticSkillIndex.rebuild": debit("index", "the skill catalog's embeddings"),
     "modules/memory_index/host.py::ConfiguredMemoryEmbedder.embed": debit("index", "the memory passages the projector stores"),
-    "modules/memory_index/host.py::MemoryIndexHost._projector": debit("index", "the memory index's vector-size probe"),
+    "modules/memory_index/host.py::MemoryIndexHost._build": debit("index", "the memory index's vector-size probe"),
     "modules/memory_index/projector.py::MemoryProjector._write": exempt(_SPARSE),
+    "modules/memory_index/search.py::MemorySearch._lexical_query": exempt(_SPARSE),
     "api/routes/health.py::_embed_with_timeout": debit("index", "an admin's health check"),
     "api/routes/health.py::verify_embedding_health": debit("query", "an admin's health check"),
     "api/routes/health.py::_probe_image_embedding": exempt(
