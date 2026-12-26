@@ -2,6 +2,7 @@
 Outlook Personal and Outlook (team) connectors."""
 
 import functools
+import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from email.utils import parseaddr, quote
 from logging import Logger
@@ -40,11 +41,14 @@ from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.sources.client.microsoft.microsoft import MSGraphClient
 from app.sources.client.resilience import ResiliencePolicy
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import classify_error, log_failure, log_skipped_part
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import datetime_to_epoch_ms
 
 IMMUTABLE_ID_TYPE = "ImmutableId"
 _PREFER_IMMUTABLE_IDS = f'IdType="{IMMUTABLE_ID_TYPE}"'
+# Any other type: Graph then answers with regular ids, and the hook of ``prefer_immutable_ids`` adds nothing.
+_PREFER_REGULAR_IDS = {"Prefer": 'IdType="RestId"'}
 _RECORD_SCAN_PAGE_SIZE = 500
 _KEPT_RECORDS_PAGE_SIZE = 1000
 _DAY_MS = 24 * 60 * 60 * 1000
@@ -175,12 +179,44 @@ def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
 
+async def _use_regular_links(
+    messages: list[Message], regular_page: Awaitable[Any], folder_id: str, logger: Logger,
+) -> None:
+    """Replace each mail's link by the one in ``regular_page``, the same delta page read with regular ids.
+
+    A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
+    mailbox; a regular id does. It changes when the mail moves, which the sync reads as a mail of the new folder,
+    link included. A mail not found on that page is handed on without a link, and so is every mail when the page can't be
+    read: a stored link then stays (the record processor keeps it), where the permanent id's would replace one that works.
+    """
+    for message in messages:
+        message.web_link = ""
+    try:
+        page = await regular_page
+    except Exception as error:
+        log_failure(logger, "outlook.shared_mailbox_links.failed", error, level=logging.WARNING,
+                    include_error_text=False, folder_id=folder_id)
+        return
+    if not page.success:
+        status = graph_error_status(page.error)
+        log_event(logger, "outlook.shared_mailbox_links.failed", level=logging.WARNING, folder_id=folder_id,
+                  status_code=status, error_class=classify_error(status) if status else "unavailable")
+        return
+    links = {m.change_key: m.web_link for m in page.data.value or [] if m.web_link}
+    for message in messages:
+        message.web_link = links.get(message.change_key, "")
+
+
 async def read_delta_pages(
-    fetch_page: Callable[[str | None], Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    fetch_page: Callable[..., Awaitable[Any]], delta_link: str | None, folder_id: str, logger: Logger,
+    *, shared_mailbox: bool = False,
 ) -> AsyncGenerator[tuple[list[Message], str | None, bool], None]:
     """A folder's delta one page at a time, as (messages, new delta link, full read); the link is
     set on the last page only. ``fetch_page(None)`` starts a full read, ``fetch_page(url)`` follows
     a link. "Full read" means the pages list every mail of the folder, not changes.
+
+    A page of a ``shared_mailbox`` is read once more for its links (``_use_regular_links``), by
+    ``fetch_page(url, headers)``: Graph's delta links work with both kinds of id.
 
     A saved link Graph reports expired is dropped and the folder read again in full, before any
     page was handed on. Any other failure raises: an empty result would read as "no changes".
@@ -200,14 +236,17 @@ async def read_delta_pages(
             raise Exception(f"Delta query failed: {response.error}")
         first_page = False
         page = response.data
+        messages = list(page.value or [])
+        if shared_mailbox and messages:
+            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), folder_id, logger)
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
             followed.add(page.odata_next_link)
-            yield list(page.value or []), None, full_read
+            yield messages, None, full_read
             url = page.odata_next_link
         elif page.odata_delta_link:
-            yield list(page.value or []), page.odata_delta_link, full_read
+            yield messages, page.odata_delta_link, full_read
             return
         else:
             raise Exception("Response missing both odata_next_link and odata_delta_link")

@@ -3,7 +3,7 @@
 import logging
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -29,7 +29,7 @@ from app.connectors.sources.microsoft.outlook.connector import (
     OutlookUserListing,
 )
 from tests.support.data_store import runs_in_its_transaction
-from tests.support.log_capture import logged_line
+from tests.support.log_capture import assert_text_free, logged_line
 from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
     stub_source_accounts,
 )
@@ -5912,6 +5912,28 @@ class TestDeltaPaging:
             async for _ in read_delta_pages(fetch, None, "inbox", MagicMock()):
                 pass
         assert fetch.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("second_read", [
+        RuntimeError("text from Graph"), MagicMock(success=False, error="Code: 403 text from Graph"),
+    ])
+    async def test_mail_is_handed_on_when_the_read_for_its_links_breaks(self, second_read, caplog) -> None:
+        from app.connectors.sources.microsoft.common.outlook_folders import (
+            read_delta_pages,
+        )
+
+        mail = MagicMock(web_link="as-read")
+        page = MagicMock(value=[mail], odata_next_link=None, odata_delta_link="delta")
+        fetch = AsyncMock(side_effect=[MagicMock(success=True, data=page), second_read])
+
+        read = [found async for found in read_delta_pages(
+            fetch, None, "inbox", logging.getLogger("outlook"), shared_mailbox=True)]
+
+        assert read == [([mail], "delta", True)]
+        assert mail.web_link == "", "the permanent id's link would replace a stored one that works"
+        assert fetch.await_args_list == [call(None), call(None, {"Prefer": 'IdType="RestId"'})]
+        assert [r.folder_id for r in caplog.records] == ["inbox"]
+        assert_text_free(caplog.records, "text from Graph")
 
 
 class TestChildFolderPaging:
