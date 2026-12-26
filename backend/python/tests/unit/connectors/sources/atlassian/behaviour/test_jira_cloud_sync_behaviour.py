@@ -4327,3 +4327,42 @@ class TestTheConnectorsAccountLosesProductAccess:
 
         (notice,) = connector._notification_service.sent
         assert "Jira product access" in notice["message"]
+
+    async def test_a_directory_row_showing_the_connectors_account_inactive_unlinks_it_on_an_unconfirmed_read(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.own_account_licensed = False
+        product_group_answers(api, ["acc-ana"])
+        own = {"accountId": "me", "accountType": "atlassian", "active": False, "emailAddress": "sync@acme.com",
+               "displayName": "Sync"}
+        ana = {"accountId": "acc-ana", "accountType": "atlassian", "active": True, "emailAddress": "ana@acme.com",
+               "displayName": "Ana"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([ana, own] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        connector, _ = await ready_connector(site_db, checkpoints)
+        site_db.authenticator_unlinked = False
+
+        # /myself shows a Jira role the product groups do not: the product access read is unread.
+        await connector.run_sync()
+
+        assert site_db.authenticator_unlinked, "the directory's inactive row still unlinks"
+
+    async def test_a_withdrawal_the_permission_write_gate_skips_is_not_reported(
+        self, api, site_db, checkpoints, search, fresh_notification_memory, caplog,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, [])
+        site_db.skip_permission_writes = True
+        caplog.set_level(logging.WARNING)
+
+        await connector.run_sync()
+        await drain_notifications(connector)
+
+        assert mass_drop_notices(connector) == []
+        assert event_records(caplog, "jira.product_access.mass_withdrawal") == []

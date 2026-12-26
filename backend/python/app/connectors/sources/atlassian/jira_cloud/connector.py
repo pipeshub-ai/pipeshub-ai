@@ -3350,7 +3350,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             )
         if gone:
             # Their own grants go too: the org's All team may still pass them through the gate.
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
+            # Counted only when written: a skipped write (the permission write gate) withdrew nobody.
+            if not await self.data_entities_processor.withdraw_app_user_access(
+                    self.connector_id, gone, drop_grants=True):
+                return 0
             # No longer linked: the rest of this sync must not count them as linked accounts.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]
         return len(gone)
@@ -3391,10 +3394,10 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             # Atlassian products" (User schema, https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-users/);
             # one without it is no answer either.
             return "keep"
+        if me in self._shown_inactive_ids:
+            return "unlink"  # the directory's own row, whatever the product access read
         if self._own_access_unconfirmed:
             return "keep"  # a read that left it out, unconfirmed: neither removes the link nor makes one
-        if me in self._shown_inactive_ids:
-            return "unlink"
         if licensed is not None:
             return "link" if me in licensed else "unlink"
         if not self._directory_read_complete():

@@ -262,9 +262,12 @@ class FakeRecordsDb:
         return [SimpleNamespace(id=getattr(u, "id", None) or u.source_user_id, source_user_id=u.source_user_id,
                                 email=u.email) for u in users]
 
-    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> None:
+    async def withdraw_app_user_access(self, connector_id: str, users: list[Any], *, drop_grants: bool = False) -> bool:
+        if getattr(self, "skip_permission_writes", False):
+            return False  # as the permission write gate does: nothing is written
         self.withdrawn_users.extend(users)
         self.withdrawals_dropping_grants.append(drop_grants)
+        return True
 
     async def on_new_user_groups(self, groups: list[tuple[Any, list[Any]]]) -> None:
         self.user_groups.extend(groups)

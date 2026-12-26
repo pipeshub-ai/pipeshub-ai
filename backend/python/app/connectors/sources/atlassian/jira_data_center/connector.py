@@ -2705,7 +2705,10 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         ]
         if gone:
             # Its own grants go with it, as for an account the user list no longer shows.
-            await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone, drop_grants=True)
+            # Counted only when written: a skipped write (the permission write gate) withdrew nobody.
+            if not await self.data_entities_processor.withdraw_app_user_access(
+                    self.connector_id, gone, drop_grants=True):
+                return
             self._withdrawn_count = len(gone)
             # No longer linked: a user list cut short must not count them as linked accounts it did not show.
             self._stored_app_users = [u for u in self._stored_app_users if u not in gone]

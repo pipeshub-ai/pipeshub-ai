@@ -6985,14 +6985,15 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def withdraw_app_user_access(
         self, connector_id: str, users: list[AppUser], *, drop_grants: bool = False,
-    ) -> None:
+    ) -> bool:
         """Remove the user-app relation of stored app users (``get_all_app_users``, so each id is
         the user's node). Without it no grant of the connector reaches the user, unless the gate is
         passed another way (the org's All team), so ``drop_grants`` also removes the user's own grants
         on the connector's records, record groups, user groups and roles in the same transaction.
-        The connector then writes them again for a user it lists again."""
+        The connector then writes them again for a user it lists again. False when the permission write gate
+        (``skips_permission_writes``) left everything as stored, so a caller does not report the users as withdrawn."""
         if await self.skips_permission_writes(connector_id):
-            return
+            return False
         if users and getattr(users[0], "app_name", None) not in NOT_SOURCE_ACCOUNTS:
             await self.source_accounts(connector_id).note_withdrawn(users)
         graph = await self._account_graph(connector_id)
@@ -7013,6 +7014,7 @@ class DataSourceEntitiesProcessor:
             if graph:
                 await graph.withdraw(tx_store, users)
         self.logger.info(f"Withdrew connector {connector_id} from {len(users)} user(s) no longer eligible at the source")
+        return True
 
     @retry_on_deadlock()
     async def link_authenticator_to_source_user(

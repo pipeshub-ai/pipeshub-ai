@@ -4419,3 +4419,22 @@ class TestTheConnectorsAccountLosesProductAccess:
 
         (notice,) = notes.sent
         assert "Jira product access" in notice["message"]
+
+    async def test_a_withdrawal_the_permission_write_gate_skips_is_not_reported(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        many = [user(f"u{i}-key", f"u{i}", f"u{i}@example.com") for i in range(12)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": [user("carol-key", "carol", "carol@example.com"), *many],
+                                                         "isLast": True}))
+        db.platform_users = [type("U", (), {"email": e})() for e in ["carol@example.com", *(u["emailAddress"] for u in many)]]
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("carol-key", *(u["key"] for u in many)))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        notes.sent.clear()
+        dc_product_group(jira, ("carol-key",))
+        db.skip_permission_writes = True
+
+        await connector.run_sync()
+
+        assert [n for n in notes.sent if "removed users without Jira access" in n["title"]] == []
+        assert connector._withdrawn_count == 0
