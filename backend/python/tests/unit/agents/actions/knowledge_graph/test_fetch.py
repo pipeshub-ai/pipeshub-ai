@@ -600,3 +600,104 @@ class TestFetchTraceForTheOptInFrame:
         ctx = await self._fetch()
 
         assert "fetch_render_outcomes" not in ctx.tool_state
+
+
+def _text_record(rid: str, title: str) -> dict[str, Any]:
+    return {
+        "id": rid,
+        "virtual_record_id": f"vr-{rid}",
+        "record_name": title,
+        "frontend_url": "https://app.example",
+        "block_containers": {
+            "blocks": [{"index": 0, "type": "text", "parent_index": None, "data": f"{title} body"}],
+            "block_groups": [],
+        },
+    }
+
+
+class TestAReadJoinsTheShownRecords:
+    """`tool_records` holds the records the run showed the model; a read shows a record's own text, as a search does."""
+
+    @pytest.mark.asyncio
+    async def test_a_read_record_is_held_as_a_content_row_beside_the_listing_row(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+        from app.utils.citations import LISTED_FACTS_KEY
+
+        listing_row = {"id": "rec-1", "virtual_record_id": "vr-rec-1", "record_name": "Plan", LISTED_FACTS_KEY: "listed"}
+        record = _text_record("rec-1", "Plan")
+        ctx = _make_context(tool_state={"tool_records": [listing_row]})
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=_fake_tool_returning([record]),
+        ):
+            output, _ = await execute_fetch_record(
+                context=ctx, virtual_records={"vr-rec-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        assert output.success is True
+        assert ctx.tool_state["tool_records"] == [listing_row, record]
+
+    @pytest.mark.asyncio
+    async def test_a_read_that_found_nothing_adds_no_row(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+
+        tool = MagicMock()
+        tool.coroutine = AsyncMock(return_value={"ok": False, "not_available_ids": ["rec-1"], "error": "x"})
+        ctx = _make_context(tool_state={"tool_records": []})
+        with patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=tool):
+            await execute_fetch_record(
+                context=ctx, virtual_records={}, citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        assert ctx.tool_state["tool_records"] == []
+
+    def test_a_record_left_unread_or_cut_away_whole_is_not_shown(self) -> None:
+        from app.agents.actions.knowledge_graph.ops.fetch import records_shown
+
+        a, b, c, d = (_text_record(r, r) for r in ("a", "b", "c", "d"))
+        assert records_shown([a, b, c, d], unread={"b"}, kept_text={"c": "", "d": "part of d"}) == [a, d]
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_only_read_a_record_has_a_grounding_hit_for_it(self) -> None:
+        from app.harness.grounding import hits_from_state
+        from app.utils.chat_helpers import CitationRefMapper
+
+        record = _text_record("rec-1", "Quarterly Plan")
+        ctx = _make_context(tool_state={"tool_records": []})
+        with patch(
+            "app.utils.fetch_full_record.create_fetch_full_record_tool",
+            return_value=_fake_tool_returning([record]),
+        ):
+            await execute_fetch_record(
+                context=ctx, virtual_records={"vr-rec-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        hits = hits_from_state(ctx.tool_state)
+        assert [(h.name, h.record_id) for h in hits] == [("Quarterly Plan", "rec-1")]
+
+    @pytest.mark.asyncio
+    async def test_a_record_whose_text_the_cut_took_but_whose_image_was_returned_is_shown(self) -> None:
+        from app.utils.chat_helpers import CitationRefMapper
+
+        record = _image_record() | {"record_name": "Floor plan"}
+        ctx = _make_context(is_multimodal_llm=True, tool_state={"tool_records": []})
+        with (
+            patch(
+                "app.utils.fetch_full_record.create_fetch_full_record_tool",
+                return_value=_fake_tool_returning([record]),
+            ),
+            patch("app.agents.agent_loop.private_turn.fetch_tokens_left", return_value=10_000),
+            patch("app.agents.agent_loop.private_turn.fetch_text_within", side_effect=lambda text, *_: ""),
+            patch("app.agents.agent_loop.private_turn.note_fetch_spent"),
+        ):
+            output, _ = await execute_fetch_record(
+                context=ctx, virtual_records={"vr-1": record},
+                citation_ref_mapper=CitationRefMapper(), record_ids=["rec-1"],
+            )
+
+        from app.agent_loop_lib.core.messages import ImagePart
+
+        assert any(isinstance(part, ImagePart) for part in output.data), "the image still reached the model"
+        assert [r.get("id") for r in ctx.tool_state["tool_records"]] == ["rec-1"]
