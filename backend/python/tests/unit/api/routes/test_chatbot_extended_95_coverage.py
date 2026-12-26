@@ -439,7 +439,7 @@ def _artifact_graph(edges) -> AsyncMock:
     }
     records["kb-1"] = SimpleNamespace(id="kb-1", org_id="org-1", record_type=RecordType.FILE)
     gp.get_typed_records_batch = AsyncMock(
-        side_effect=lambda ids: {rid: records[rid] for rid in ids if rid in records}
+        side_effect=lambda ids, **_: {rid: records[rid] for rid in ids if rid in records}
     )
     InMemoryRecordAccess().readable("viewer", "org-1", "kb-1").user("owner", "org-1").record(
         "kb-secret", "org-1"

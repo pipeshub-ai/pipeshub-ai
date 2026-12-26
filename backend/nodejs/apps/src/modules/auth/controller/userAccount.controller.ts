@@ -120,10 +120,11 @@ import {
   SSO_AUTH_CONFIG_PATH,
 } from '../services/cm.service';
 import { withoutRemovedSignInMethods } from '../utils/removedSignInMethods';
+import { everyStepPassable } from '../utils/signInMethodsThatWork';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { getOrgRepository } from '../../../libs/repositories/org';
-import { assertSmtpReady, isSmtpReady } from '../../mail/utils/smtp-configured';
+import { assertSmtpReady } from '../../mail/utils/smtp-configured';
 import { mailConfigInternalUrl } from '../../user_management/constants/constants';
 import {
   EntitiesEventProducer,
@@ -151,6 +152,7 @@ import {
   notifyConfigChanged,
 } from '../../notification/registry/config-events';
 import { signInStepsDiffer } from '../../notification/registry/settings-change';
+import { oneSignInChangeAtATime } from '../utils/signInChanges';
 import {
   AUTH_PASSWORD_CHANGED,
   AUTH_PASSWORD_RESET,
@@ -1139,31 +1141,24 @@ export class UserAccountController {
       );
       return (response.data ?? {}) as Record<string, unknown>;
     };
-    const usable: Record<string, () => Promise<boolean>> = {
-      [AuthMethodType.OTP]: async () =>
-        isSmtpReady(await read(mailConfigInternalUrl)),
-      [AuthMethodType.GOOGLE]: async () =>
-        !!(await read(GOOGLE_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.MICROSOFT]: async () =>
-        !!(await read(MICROSOFT_AUTH_CONFIG_PATH)).clientId,
-      [AuthMethodType.SAML_SSO]: async () =>
-        !!(await read(SSO_AUTH_CONFIG_PATH)).entryPoint,
+    const paths = {
+      google: GOOGLE_AUTH_CONFIG_PATH,
+      microsoft: MICROSOFT_AUTH_CONFIG_PATH,
+      samlSso: SSO_AUTH_CONFIG_PATH,
     };
-    for (const { allowedMethods } of steps) {
-      const types = allowedMethods.map((method) => method.type);
-      let passable = types.includes(AuthMethodType.PASSWORD);
-      for (const type of types) {
-        if (passable) break;
-        passable = (await usable[type]?.()) ?? false;
-      }
-      if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
-    }
+    const passable = await everyStepPassable(steps, {
+      mail: () => read(mailConfigInternalUrl),
+      provider: (method) => read(paths[method]),
+    });
+    if (!passable) throw new BadRequestError(SIGN_IN_STEP_NOT_USABLE);
   }
 
+  /** `check` refuses the policy; it and the save are one turn, so nothing it read changes before the policy is stored. */
   async updateAuthMethod(
     req: AuthSessionRequest,
     res: Response,
     next: NextFunction,
+    check: () => Promise<void> = () => Promise.resolve(),
   ): Promise<void> {
     try {
       const { authMethod } = req.body; // Get auth method and organization ID from request
@@ -1198,12 +1193,18 @@ export class UserAccountController {
         throw new BadRequestError('Auth method is required');
       }
 
-      // Fetch organization's authentication config
-      const before = await getOrgAuthConfigRepository().get(orgId);
-      const updated = await getOrgAuthConfigRepository().replaceSteps(
-        orgId,
-        authMethod as AuthStepDto[],
-      );
+      // Only what has to be ordered with a change to mail: whether the caller is an admin was asked before.
+      const { before, updated } = await oneSignInChangeAtATime(async () => {
+        await check();
+        const repository = getOrgAuthConfigRepository();
+        return {
+          before: await repository.get(orgId),
+          updated: await repository.replaceSteps(
+            orgId,
+            authMethod as AuthStepDto[],
+          ),
+        };
+      });
 
       if (!updated) {
         throw new NotFoundError('Organization config not found');

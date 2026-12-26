@@ -7,6 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api.routes.chatbot import check_viewer_record_access
+from app.config.constants.arangodb import CollectionNames
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.selection_scope import SelectionTooLargeError
 
@@ -22,7 +23,11 @@ def _request(body: dict) -> MagicMock:
 
 def _graph() -> AsyncMock:
     graph = AsyncMock()
-    graph.get_nodes_by_field_in = AsyncMock(return_value=[{"id": "r", "orgId": "org-1", "isDeleted": False}, {"id": "q", "orgId": "org-1", "isDeleted": False}])
+    rows = {CollectionNames.RECORDS.value: [
+        {"id": "r", "orgId": "org-1", "isDeleted": False}, {"id": "q", "orgId": "org-1", "isDeleted": False},
+    ]}
+    # Neither is a file made in a chat: only `records` holds them.
+    graph.get_nodes_by_field_in = AsyncMock(side_effect=lambda collection, *_, **__: rows.get(collection, []))
     graph.get_records_by_weburls = AsyncMock(return_value=[{"id": "r", "webUrl": "https://deck.example.test/r"}])
     return graph
 

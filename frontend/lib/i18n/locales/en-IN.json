@@ -6012,7 +6012,8 @@
         "turnedOff": "Email turned off",
         "turnedOn": "Email turned on",
         "deleted": "SMTP settings deleted",
-        "actionFailed": "Couldn't update the SMTP settings. Try again."
+        "actionFailed": "Couldn't update the SMTP settings. Try again.",
+        "needsOtherSignIn": "Add another way to sign in first"
       },
       "fields": {
         "host": "SMTP host *",
@@ -12124,6 +12125,8 @@
     "unsupportedMediaType": "This type of file or content is not supported.",
     "notImplemented": "The server does not support this yet.",
     "uploadFailed": "The upload didn't go through. Please try again, and if it keeps failing, contact your admin.",
+    "appSessionRenewed": "Your session was renewed, so this was not sent. Please try again.",
+    "appSessionSignInAgain": "This could not be done with your current session. Sign out, sign in again, then try again.",
     "stream": {
       "sessionExpired": "Your session has expired. Sign in again to continue.",
       "forbidden": "You don't have access to this. Ask a workspace admin if you need it.",
