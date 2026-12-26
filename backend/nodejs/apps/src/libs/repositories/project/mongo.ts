@@ -277,12 +277,14 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
-    const project = await Project.findOne({
-      _id: id,
-      orgId: ambientOrgId(),
-      isDeleted: false,
-    });
+    const session = sessionOf(opts.tx) ?? null;
+    const project = await Project.findOne(
+      { _id: id, orgId: ambientOrgId(), isDeleted: false },
+      null,
+      { session },
+    );
     if (!project) return null;
     const existingByPrincipal = new Map(
       project.members.map((m) => [
@@ -300,7 +302,7 @@ export class MongoProjectRepository implements ProjectRepository {
       const key = `${incoming.principalType}:${incoming.principalId}`;
       const existing = existingByPrincipal.get(key);
       if (existing) {
-        existing.role = incoming.role;
+        if (!opts.onlyNew) existing.role = incoming.role;
       } else {
         project.members.push({
           principalType: incoming.principalType,
@@ -314,7 +316,7 @@ export class MongoProjectRepository implements ProjectRepository {
         });
       }
     }
-    return dto(await project.save());
+    return dto(await project.save({ session }));
   }
 
   async removeMember(
@@ -449,7 +451,7 @@ export class MongoProjectRepository implements ProjectRepository {
           // The owner is implicit, never a member row.
           $pull: { members: { principalType: 'user', principalId: to } },
         },
-        { new: false },
+        { returnDocument: 'before' },
       ).lean();
       if (!before) continue;
       moved.push(String(_id));

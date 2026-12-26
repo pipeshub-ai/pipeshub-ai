@@ -296,6 +296,15 @@ export function describeRemainingContract(
       expect(none.total).to.equal(0);
     });
 
+    it('upsertMembers with onlyNew adds who is missing and leaves the role of who is there', async () => {
+      const [org, owner, there, missing] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Onlynew' });
+      const row = (principalId: string, role: 'viewer' | 'editor') => ({ principalId, principalType: 'user' as const, role });
+      await projects.upsertMembers(p._id, [row(there, 'editor')], owner);
+      const after = await projects.upsertMembers(p._id, [row(there, 'viewer'), row(missing, 'viewer')], owner, { onlyNew: true });
+      expect(after!.members.map((m) => [m.principalId, m.role])).to.deep.equal([[there, 'editor'], [missing, 'viewer']]);
+    });
+
     it('updates only the given fields; a key set to undefined clears the stored value', async () => {
       const owner = fx.newId();
       const p = await projects.create(fx.newId(), owner, { ...base, name: 'U', description: 'd' });

@@ -1,5 +1,9 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
+import {
+  createUnitOfWork,
+  unitsAreAtomic,
+} from '../../../libs/repositories/doc-store';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import {
   getOAuthTokenRepository,
@@ -16,6 +20,7 @@ import {
   type UserPurgeState,
 } from '../../../libs/repositories/user';
 import { Logger } from '../../../libs/services/logger.service';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-service.provider';
 import { ProjectService } from '../../projects/services/project.service';
 import {
@@ -275,36 +280,20 @@ export async function giveBackProjects(
   const heirUserId = purge.heirUserId;
   const projects = getProjectRepository();
   await projects.transferOwner(orgId, heirUserId, userId, ids);
-  const { heirProjectRoles, ...rest } = purge;
-  if (heirProjectRoles?.length) {
+  const { heirProjectRoles, restoredAt } = purge;
+  if (heirProjectRoles?.length && restoredAt !== undefined) {
     const owned = new Map(
       (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),
     );
-    // What the heir is there by now stays.
-    const missing = heirProjectRoles.filter(({ projectId }) => {
-      const project = owned.get(projectId);
-      return (
-        project && ids.includes(projectId) && !memberKbRole(project, heirUserId)
-      );
-    });
-    // Each is put back once: from here on a member the owner removes is not put back by another run.
-    const keep = async (left: HeirProjectRole[]): Promise<void> => {
-      if (purge.restoredAt !== undefined)
-        await getUserRepository().setOpenRestore(
-          orgId,
-          userId,
-          purge.restoredAt,
-          left.length > 0 ? { ...rest, heirProjectRoles: left } : rest,
-        );
-    };
-    if (missing.length < heirProjectRoles.length) await keep(missing);
-    for (const [i, { projectId, role }] of missing.entries()) {
-      await projects.upsertMembers(
-        projectId,
-        [{ principalId: heirUserId, principalType: 'user', role }],
-        userId,
-      );
-      await keep(missing.slice(i + 1));
+    for (const role of heirProjectRoles) {
+      const project = owned.get(role.projectId);
+      await giveBackHeirRole(orgId, userId, heirUserId, restoredAt, role, {
+        // What the heir is there by now stays.
+        isMissing:
+          project !== undefined &&
+          ids.includes(role.projectId) &&
+          !memberKbRole(project, heirUserId),
+      });
     }
   }
   // Read after the members are back: their rows say what the heir still is there.
@@ -319,6 +308,53 @@ export async function giveBackProjects(
         ]
       : [],
   );
+}
+
+/**
+ * Puts the heir back on one project, once: the role leaves the open restore's list and the member is added in one unit
+ * of work, and a role another run took off the list is not given. So a member the owner removes since is never put back.
+ */
+async function giveBackHeirRole(
+  orgId: string,
+  userId: string,
+  heirUserId: string,
+  restoredAt: number,
+  heirRole: HeirProjectRole,
+  { isMissing }: { isMissing: boolean },
+): Promise<void> {
+  const { projectId, role } = heirRole;
+  const users = getUserRepository();
+  const projects = getProjectRepository();
+  let taken = false as boolean;
+  try {
+    await createUnitOfWork(isReplicaSet()).run(async (tx) => {
+      taken = await users.takeHeirProjectRole(
+        orgId,
+        userId,
+        restoredAt,
+        projectId,
+        tx,
+      );
+      if (taken && isMissing)
+        await projects.upsertMembers(
+          projectId,
+          [{ principalId: heirUserId, principalType: 'user', role }],
+          userId,
+          { onlyNew: true, tx },
+        );
+    });
+  } catch (error) {
+    // Without transactions the role is off the list already. The next run may give it only when this one surely did
+    // not: a project that cannot be read, or where the heir is a member, leaves it off the list.
+    if (taken && !unitsAreAtomic(isReplicaSet())) {
+      const now = await projects.getLive(projectId).catch(() => null);
+      if (now && !memberKbRole(now, heirUserId))
+        await users
+          .putBackHeirProjectRole(orgId, userId, restoredAt, heirRole)
+          .catch(() => undefined);
+    }
+    throw error;
+  }
 }
 
 /** The role on the project's collection that the person's own member row gives; null without one. */
