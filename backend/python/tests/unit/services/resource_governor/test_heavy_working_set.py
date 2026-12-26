@@ -1,4 +1,4 @@
-"""The heavy permit's working set and where it comes from (PX-2e, T81, T82, T90, R6-4, R6-6).
+"""The heavy permit's working set and where it comes from (PX-2e, T81, T82, T90).
 
 The retune from 1.5 GiB to the measured PdfPlumber parent base (0.25 GiB) is right only where a
 shared lane budget charges the worker's memory. Each test builds a real ``ResourceGovernor``

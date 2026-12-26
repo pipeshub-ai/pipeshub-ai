@@ -631,6 +631,22 @@ and the gateways are (`SANDBOX_BROKER_BACKEND`, `EGRESS_PROXY_CONTROL_BACKEND`,
 to, set `SANDBOX_EGRESS_SUBNETS` in `.env`; if `10.212.0.0/16` does (the bridge
 that sandboxes with open egress share), set `SANDBOX_OPEN_EGRESS_SUBNETS`.
 
+An empty `SANDBOX_BROKER_BACKEND` says that this install has no broker;
+`docker-compose.yml` sets the address itself, so set the empty value in an
+override file, as `docker-compose.postgres-only.yml` and
+`docker-compose.external-redis.yml` do. Erasing an
+organization or a chat then skips the steps that end its sandboxes and remove
+its sandbox folders. If the install had a broker, remove what is left of it by
+hand: first the containers that still use its data volume
+(`docker ps -a --filter volume=pipeshub_sandbox_data` lists them, stopped ones
+too; remove each with `docker rm -f`), then this install's sandboxes that never
+used it (`docker ps -a --filter label=io.pipeshub.sandbox-broker.managed=1
+--filter label=io.pipeshub.sandbox-broker.install=<project>`, where `<project>` is
+your `SANDBOX_INSTALL_ID` or, without one, the Compose project's name), then the volume
+(`docker volume rm pipeshub_sandbox_data`). Use the name you set in
+`SANDBOX_DATA_VOLUME` if you changed it. Installs that share the volume lose
+their sandboxes and folders too.
+
 **Forward proxy and private hosts.** A sandbox still reaches only the hosts its own
 allowlist names (an MCP server's hosts, a repository). Two settings on the
 `egress-proxy` service change *how* it gets there; set them in `.env`:

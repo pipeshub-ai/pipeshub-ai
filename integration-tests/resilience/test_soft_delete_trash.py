@@ -1,29 +1,16 @@
-"""The trash on the live stack: delete, restore and purge a collection upload through the API.
+"""Deleting a collection upload is permanent, whatever the trash setting says.
 
-With the Labs setting "Move Deleted Records to the Trash" (``ENABLE_SOFT_DELETE``)
-on, a record delete hides the record and removes only its search vectors. The
-graph node, the uploaded file and its MongoDB storage documents stay until the
-purge, so a restore can bring the record back under the same id and index it
-again.
+With the Labs setting "Move Deleted Records to the Trash" (``ENABLE_SOFT_DELETE``) on, only what a connector's source
+deleted goes to the trash; the connector suites check that, and its purge, with ``helper/source_removal.py``. A person's
+own delete in a collection takes the record out of every store at once, and nothing can bring it back.
 
-The setting applies to the whole deployment, so a hard-delete test running
-beside this one would see the trash instead. That is why this module carries the
-``resilience`` marker, like the Labs rebuild tests, and runs on its own
-(``-m resilience``). It turns the setting on for its own run and puts it back.
-
-The purge test runs only on a stack whose connectors service shortens the purge
-(``SOFT_DELETE_PURGE_INTERVAL_SECONDS=0`` and ``SOFT_DELETE_PURGE_TICK_SECONDS`` and
-``SOFT_DELETE_PURGE_STARTUP_GRACE_SECONDS`` small); set
-``PIPESHUB_IT_TRASH_PURGE_TIMEOUT_SEC`` to say so. The integration compose files do
-both. Keep ``SOFT_DELETE_PURGE_MIN_AGE_SECONDS`` above the time the other tests here
-keep a record in the trash, and the timeout above that age plus a few ticks.
+The setting applies to the whole deployment, which is why this module carries the ``resilience`` marker and runs on its
+own (``-m resilience``). It turns the setting on for its own run and puts it back.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import os
 import uuid
 from typing import Any, AsyncGenerator, Iterator
 
@@ -36,7 +23,6 @@ from helper.cleanup_sources import (
     wait_for_virtual_id,
 )
 from helper.clients.kb_client import KBClient
-from helper.delete_footprint import POLL
 from helper.indexing_progress import wait_until_enriched
 from helper.mongo_store import records_folder
 from helper.vector_rebuild import read_platform_settings, write_platform_settings
@@ -46,8 +32,6 @@ logger = logging.getLogger("soft-delete-trash")
 pytestmark = [pytest.mark.resilience, pytest.mark.asyncio(loop_scope="session")]
 
 TRASH_FLAG = "ENABLE_SOFT_DELETE"
-PURGE_TIMEOUT = int(os.getenv("PIPESHUB_IT_TRASH_PURGE_TIMEOUT_SEC", "0"))
-RECORDS = "records"
 
 BODY = b"""# Hawk Weathering Policy
 
@@ -78,8 +62,7 @@ async def uploaded(
     """A collection upload that has finished indexing, with what each store holds of it."""
     kb_id = kb_client.create_kb(f"trash-{uuid.uuid4().hex[:8]}")["id"]
     try:
-        marker = f"Reference {uuid.uuid4().hex}"
-        body = BODY + f"\n{marker}\n".encode()
+        body = BODY + f"\nReference {uuid.uuid4().hex}\n".encode()
         upload = kb_client.upload_file(kb_id, f"weathering-{uuid.uuid4().hex[:6]}.md", body, mimetype="text/markdown")
         assert upload["summary"]["failed"] == 0, f"Upload failed: {upload}"
         record_id = upload["records"][0]["recordId"]
@@ -91,10 +74,8 @@ async def uploaded(
             "kb_id": kb_id,
             "record_id": record_id,
             "virtual_record_id": virtual_id,
-            "body_marker": marker,
             "storage_prefix": prefix,
             "storage_vendor": await mongo_store.storage_vendor_under_path(prefix) or "local",
-            "storage_documents": await mongo_store.count_documents_under_path(prefix),
         }
     finally:
         try:
@@ -103,84 +84,20 @@ async def uploaded(
             logger.warning("Could not delete knowledge base %s: %s", kb_id, exc)
 
 
-async def _wait_for_body_text(vector_store, virtual_id: str, marker: str) -> None:
-    """Block until a content chunk of the record holds *marker*, a line only its body has.
-
-    Any point would not do: the record summary is a point too, and it comes back
-    from the stored classification even when the file's own blocks are not embedded.
-    """
-    deadline = asyncio.get_event_loop().time() + INDEXING_TIMEOUT
-    while asyncio.get_event_loop().time() < deadline:
-        if any(marker in text for text in await vector_store.content_texts(virtual_id)):
-            return
-        await asyncio.sleep(POLL)
-    raise AssertionError(
-        f"No content chunk of virtual record {virtual_id} holds {marker!r} within {INDEXING_TIMEOUT}s, "
-        "so the restored file's own text is not searchable; only its summary may have come back."
-    )
-
-
-def _listed(kb_client: KBClient, kb_id: str) -> set[str]:
-    return {item.get("id") for item in kb_client.list_records(kb_id).get("items") or []}
-
-
-async def _move_to_the_trash(kb_client: KBClient, vector_store, record: dict[str, Any]) -> dict[str, Any]:
-    response = kb_client.delete_record(record["record_id"])
-    assert response.get("softDeleted") is True, f"The delete did not go to the trash: {response}"
-    await vector_store.assert_embeddings_gone(record["virtual_record_id"], timeout=120)
-    return response
-
-
-async def test_a_deleted_record_is_hidden_and_keeps_what_a_restore_needs(
+async def test_a_collection_delete_is_permanent_with_the_trash_on(
     uploaded, kb_client, vector_store, blob_store, mongo_store, graph_provider
 ) -> None:
     record_id = uploaded["record_id"]
-    assert record_id in _listed(kb_client, uploaded["kb_id"])
 
-    await _move_to_the_trash(kb_client, vector_store, uploaded)
+    response = kb_client.delete_record(record_id)
 
+    assert "softDeleted" not in response, f"The delete went to the trash: {response}"
     assert kb_client.get(f"/record/{record_id}").status_code == 404, "opening it answers 'not found'"
-    assert record_id not in _listed(kb_client, uploaded["kb_id"])
-    node = await graph_provider.get_document(record_id, RECORDS)
-    assert node is not None and node.get("isDeleted") is True and node.get("deleteSource") == "USER", node
-    await blob_store.assert_blobs_survive(uploaded["storage_prefix"], uploaded["storage_vendor"])
-    assert await mongo_store.count_documents_under_path(uploaded["storage_prefix"]) == uploaded["storage_documents"]
-
-
-async def test_a_restored_record_comes_back_under_its_id_and_is_searchable_again(
-    uploaded, kb_client, vector_store, graph_provider
-) -> None:
-    record_id = uploaded["record_id"]
-    await _move_to_the_trash(kb_client, vector_store, uploaded)
-
-    restored = kb_client.restore_record(record_id)
-
-    assert [r.get("recordId") for r in restored.get("restoredRecords") or []] == [record_id], restored
-    assert kb_client.get(f"/record/{record_id}").status_code == 200
-    assert record_id in _listed(kb_client, uploaded["kb_id"])
-    node = await graph_provider.get_document(record_id, RECORDS)
-    assert node.get("isDeleted") is False and node.get("deletedAtTimestamp") is None, node
-    # Its vectors went with the delete; indexing puts them back from the kept file.
-    await _wait_for_body_text(vector_store, uploaded["virtual_record_id"], uploaded["body_marker"])
-
-
-@pytest.mark.skipif(PURGE_TIMEOUT <= 0, reason=(
-    "the stack's purge runs every hour on records 14 days in the trash; set "
-    "PIPESHUB_IT_TRASH_PURGE_TIMEOUT_SEC on a stack started with the SOFT_DELETE_PURGE_* overrides"
-))
-async def test_the_purge_removes_the_record_from_every_store(
-    uploaded, kb_client, vector_store, blob_store, mongo_store, graph_provider
-) -> None:
-    record_id = uploaded["record_id"]
-    await _move_to_the_trash(kb_client, vector_store, uploaded)
-
-    deadline = asyncio.get_event_loop().time() + PURGE_TIMEOUT
-    while await graph_provider.get_document(record_id, RECORDS) is not None:
-        assert asyncio.get_event_loop().time() < deadline, f"The purge did not remove {record_id} in {PURGE_TIMEOUT}s"
-        await asyncio.sleep(5)
-
+    listed = {item.get("id") for item in kb_client.list_records(uploaded["kb_id"]).get("items") or []}
+    assert record_id not in listed
+    assert await graph_provider.get_document(record_id, "records") is None
+    await vector_store.assert_embeddings_gone(uploaded["virtual_record_id"], timeout=120)
     await blob_store.assert_blobs_gone(uploaded["storage_prefix"], uploaded["storage_vendor"], timeout=120)
     await mongo_store.assert_documents_under_path_gone(uploaded["storage_prefix"], timeout=120)
-    assert await vector_store.count_for_virtual_record(uploaded["virtual_record_id"]) == 0
     restore = kb_client.post(f"/record/{record_id}/restore")
-    assert restore.status_code == 404, "after the purge there is nothing to restore"
+    assert restore.status_code == 403 and "permanent" in restore.text, f"{restore.status_code}: {restore.text}"
