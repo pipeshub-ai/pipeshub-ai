@@ -4,11 +4,9 @@ It reuses the helpers of ``test_data_explorer_routes.py`` and the fixture of ``t
 """
 from __future__ import annotations
 
-import asyncio
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 
-import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -294,33 +292,29 @@ def test_a_limited_status_is_only_of_the_repository_it_checked(repo_c1, monkeypa
 @pytest.mark.parametrize(("method", "path", "body"), [
     ("POST", "/manifest", {"files": [], "complete": True}),
     ("PUT", "/files", {"files": [{"path": "a.py", "sha256": sha("x = 1"), "content": "x = 1"}]}),
-    ("POST", "/commit", {}),
+    ("POST", "/commit", {"excluded": {"too_large": 1}}),
 ], ids=["manifest", "files", "commit"])
-async def test_a_limited_push_reaches_only_the_repository_it_checked(repo_c1, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: dict) -> None:
-    url, again = f"/api/v1/local-repos/{KEY}", []
+def test_a_limited_push_changes_only_the_repository_it_checked(
+    repo_c1, monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: dict,
+) -> None:
+    def with_a_file() -> None:
+        _register_again(repo_c1)
+        store.Repo("org1", "u1", KEY).store([{"path": "b.py", "sha256": sha("y = 2"), "content": "y = 2"}])
 
-    async def register_again(owner: httpx.AsyncClient) -> None:
-        await asyncio.to_thread(store.Repo("org1", "u1", KEY).destroy)
-        assert (await owner.put(url, json={"name": "other"})).json()["connectorId"] == "c2"
-        res = await owner.put(f"{url}/files", json={"files": [{"path": "b.py", "sha256": sha("y = 2"), "content": "y = 2"}]})
-        assert res.json()["stored"] == ["b.py"]
-
-    async with (
-        httpx.AsyncClient(transport=httpx.ASGITransport(repo_c1.app), base_url="http://t") as owner,
-        httpx.AsyncClient(transport=httpx.ASGITransport(_limited_client(repo_c1, IN_LIMIT).app), base_url="http://t") as limited,
-    ):
-        check = local_repos._outside_limit
-
-        async def checked(repo: store.Repo, visible: frozenset[str] | None) -> bool:
-            outside = await check(repo, visible)
-            if visible is not None and not again:
-                again.append(asyncio.create_task(register_again(owner)))
-                await asyncio.wait(again, timeout=1)  # done by now, unless it waits for this call
-            return outside
-
-        monkeypatch.setattr(local_repos, "_outside_limit", checked)
-        res = await limited.request(method, f"{url}{path}", json=body)
-        await again[0]
-    assert res.status_code == 404, res.text
-    assert _paths_of(KEY) == ["b.py"]
+    _after_the_check(monkeypatch, with_a_file)
+    res = _limited_client(repo_c1, IN_LIMIT).request(method, f"/api/v1/local-repos/{KEY}{path}", json=body)
+    assert (res.status_code, res.json()) == (404, {"detail": "Repository not found"})
+    assert _paths_of(KEY) == ["b.py"] and repo_c1.submitted == []
+    assert store.Repo("org1", "u1", KEY).commit_status()["epoch"] == 0
+    assert "clientExcluded" not in store.Repo("org1", "u1", KEY).meta()
     _the_other_repository_is_untouched()
+
+
+@pytest.mark.parametrize("change", ["counts of a commit", "name"])
+def test_a_limited_metadata_write_reaches_only_the_repository_it_checked(repo_c1, change: str) -> None:
+    repo = store.Repo("org1", "u1", KEY)
+    incarnation = repo.ensure_incarnation() if change == "counts of a commit" else None
+    repo.save_meta(connectorId="c2")  # the same folder, registered for a new connector
+    assert not repo.update_meta(incarnation=incarnation, only_connector_id="c1", name="mine")
+    assert repo.meta()["name"] == "shop"
+    assert repo.update_meta(incarnation=incarnation, only_connector_id="c2", name="mine")
