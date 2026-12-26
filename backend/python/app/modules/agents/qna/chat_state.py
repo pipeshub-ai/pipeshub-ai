@@ -104,6 +104,8 @@ class ChatState(TypedDict):
     knowledge_user_id: str
     # The agent record says it is a service-account agent: its actions use the agent's own connections.
     service_agent: bool
+    # Whose provider prompt cache this run may share: the authenticated caller.
+    cache_principal_id: str
     user_email: str
     send_user_info: bool
     conversation_id: str | None
@@ -120,6 +122,7 @@ class ChatState(TypedDict):
     project_tools_selected: bool  # A project chat whose tools are the ones enabled on the project
     timezone: str | None  # User's timezone (e.g., "America/New_York")
     current_time: str | None  # Current time in user's timezone (ISO 8601)
+    admitted_on: str | None  # The UTC day a durable run was admitted; None outside one
     locale: str | None  # G-52: the person's locale (BCP 47), which sets the answer's language
     apps: list[str] | None  # List of app IDs to search in (extracted from knowledge array)
     kb: list[str] | None  # List of KB app IDs to search in (extracted from knowledge array)
@@ -681,6 +684,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "artifact_owner_user_id": chat_query.get("artifact_owner_user_id") or user_info.get("userId", ""),
         "knowledge_user_id": chat_query.get("knowledgeUserId") or user_info.get("userId", ""),
         "service_agent": bool(chat_query.get("service_agent")),
+        "cache_principal_id": chat_query.get("cache_principal_id") or f"user:{user_info.get('userId', '')}",
         "user_email": user_info.get("userEmail", ""),
         "send_user_info": user_info.get("sendUserInfo", True),
         "conversation_id": chat_query.get("conversationId"),
@@ -709,6 +713,7 @@ def build_initial_state(chat_query: dict[str, Any], user_info: dict[str, Any], l
         "project_tools_selected": project_tools_selected,
         "timezone": timezone,
         "current_time": current_time,
+        "admitted_on": chat_query.get("admittedOn"),
         "locale": locale,
         "apps": apps,  # Extracted from knowledge connector IDs
         "kb": kb,

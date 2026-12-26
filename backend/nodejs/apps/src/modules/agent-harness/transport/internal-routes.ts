@@ -21,6 +21,9 @@ import {
   AGENT_HARNESS_WORKSPACES,
 } from '../composition';
 import { WorkspaceService } from '../application/workspace-service';
+import { AGENT_HARNESS_MEMORY_PARTS } from '../binders/tokens';
+import type { MemoryPartServices } from '../binders/memory-parts';
+import { AgentHarnessMemoryIndexController } from './memory-index-controller';
 import { AgentHarnessWorkspaceController } from './workspace-controller';
 import { RunContentService } from '../application/run-content-service';
 import {
@@ -39,17 +42,22 @@ import { AgentHarnessGatewayTokenController } from './gateway-token-controller';
 import { GatewayTokenService } from '../application/gateway-token-service';
 import { AgentHarnessInternalController } from './internal-controller';
 import { AgentHarnessFollowupsController } from './followups-controller';
+import { AgentHarnessLiveFramesController } from './live-frames-controller';
+import type { LiveFrameIngest } from '../application/live-frame-ingest';
 import { HarnessLogger } from '../application/harness-log';
 import { LiveLayerService } from '../application/live-layer-service';
 import { AGENT_HARNESS_LIVE_LAYERS } from '../binders/change-notifier';
 import { AgentHarnessLiveLayerController } from './live-layer-controller';
 import { MemoryService } from '../application/memory-service';
+import type { MemoryPacketService } from '../application/memory-packet';
 import { AgentHarnessMemoryController } from './memory-controller';
 import { AgentHarnessChatScheduleController } from './chat-schedule-controller';
 import type { ChatScheduleService } from '../application/chat-schedules';
 import {
   AGENT_HARNESS_CHAT_SCHEDULES,
   AGENT_HARNESS_CLAIM_FEATURES,
+  AGENT_HARNESS_LIVE_FRAMES,
+  AGENT_HARNESS_MEMORY_PACKET,
   AGENT_HARNESS_METRICS_TARGETS,
   AGENT_HARNESS_LOCAL_METRICS,
 } from '../binders/tokens';
@@ -65,7 +73,11 @@ import {
   engineReadinessSchema,
 } from './engine-readiness-route';
 import type { LocalMetrics } from '../application/harness-local-metrics';
-import { advertisedNodeCapabilities } from '../domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  LIVE_FRAMES_FEATURE,
+  MEMORY_PACKET_FEATURE,
+} from '../domain/node-capabilities';
 import { recordedRunFeatures } from '../domain/recorded-run-fields';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
 import {
@@ -79,6 +91,12 @@ import {
   releaseRunSchema,
   renewRunSchema,
   spawnChildRunSchema,
+  memoryIndexChangesSchema,
+  memoryIndexItemsSchema,
+  memoryIndexListingSchema,
+  memoryIndexOrgsSchema,
+  memoryIndexOwnersSchema,
+  memoryIndexPartitionsSchema,
 } from './schemas';
 
 /**
@@ -102,7 +120,7 @@ export const CHAT_SCHEDULES_PER_RUN_PER_MINUTE = 30;
  */
 export const MEMORY_FORGETS_PER_RUN_PER_MINUTE = 30;
 
-/** What this Node names to its workers: its own features and those of an edition's bound services. */
+/** What this Node names to its workers: its own features, the live-frame route it serves, an edition's services'. */
 export function nodeCapabilitiesOf(
   container: Container,
 ): Readonly<NodeCapabilities> {
@@ -110,7 +128,16 @@ export function nodeCapabilitiesOf(
     ? container.get<ClaimFeatureSource>(AGENT_HARNESS_CLAIM_FEATURES).features()
     : [];
   return advertisedNodeCapabilities({
-    edition: [...recordedRunFeatures(), ...services],
+    edition: [
+      ...recordedRunFeatures(),
+      ...services,
+      ...(container.isBound(AGENT_HARNESS_LIVE_FRAMES)
+        ? [LIVE_FRAMES_FEATURE]
+        : []),
+      ...(container.isBound(AGENT_HARNESS_MEMORY_PACKET)
+        ? [MEMORY_PACKET_FEATURE]
+        : []),
+    ],
   });
 }
 
@@ -194,6 +221,48 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       live.read,
     );
   }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    // MEM-V2 V1.3: the memory projector (in the worker) reads its authority with the worker credential.
+    const index = new AgentHarnessMemoryIndexController(
+      container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS).index,
+    );
+    router.get(
+      '/memory-index/orgs',
+      worker,
+      ValidationMiddleware.validate(memoryIndexOrgsSchema),
+      index.orgs,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/partitions',
+      worker,
+      ValidationMiddleware.validate(memoryIndexPartitionsSchema),
+      index.partitions,
+    );
+    router.post(
+      '/memory-index/orgs/:orgId/owners',
+      worker,
+      ValidationMiddleware.validate(memoryIndexOwnersSchema),
+      index.owners,
+    );
+    router.post(
+      '/memory-index/orgs/:orgId/items',
+      worker,
+      ValidationMiddleware.validate(memoryIndexItemsSchema),
+      index.items,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/changes',
+      worker,
+      ValidationMiddleware.validate(memoryIndexChangesSchema),
+      index.changes,
+    );
+    router.get(
+      '/memory-index/orgs/:orgId/listing',
+      worker,
+      ValidationMiddleware.validate(memoryIndexListingSchema),
+      index.listing,
+    );
+  }
   router.post(
     '/runs/claim',
     worker,
@@ -237,6 +306,17 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
   );
   // UX5: after the run's terminal commit, with the attempt token that ran it.
   router.post('/runs/:runId/followups', attempt, followups.offer);
+  if (container.isBound(AGENT_HARNESS_LIVE_FRAMES)) {
+    const live = new AgentHarnessLiveFramesController(
+      container.get<LiveFrameIngest>(AGENT_HARNESS_LIVE_FRAMES),
+      logger,
+    );
+    router.post(
+      '/runs/:runId/live',
+      thenJson(requireAttemptToken(authority, logger), 'live-frames'),
+      live.publish,
+    );
+  }
 
   if (container.isBound(AGENT_HARNESS_CHILD_RUNS)) {
     const children = new AgentHarnessChildController(
@@ -318,12 +398,19 @@ export function createAgentHarnessInternalRouter(container: Container): Router {
       container.get<MemoryService>(AGENT_HARNESS_MEMORIES),
       authority,
       logger,
+      container.isBound(AGENT_HARNESS_MEMORY_PACKET)
+        ? container.get<MemoryPacketService>(AGENT_HARNESS_MEMORY_PACKET)
+        : null,
     );
     // P7.3: the run's pinned memories and its model's proposals.
     router.get('/runs/:runId/memories', attempt, memories.recall);
     router.post('/runs/:runId/memories', attempt, memories.propose);
     // ADR-MEM-03 D3: the run's model looking a memory up (`recall_memories`).
     router.get('/runs/:runId/memories/search', attempt, memories.search);
+    // Memory v2 B1: the pre-run packet's passages, gated (`memory_packet`); no route while the deployment's switch is off.
+    if (container.isBound(AGENT_HARNESS_MEMORY_PACKET)) {
+      router.post('/runs/:runId/memories/packet', attempt, memories.packet);
+    }
     // ADR-MEM-04: `forget_memory`, checked before its card, then made from the person's own approval.
     const forgets = createKeyedRateLimiter(
       container.isBound('Logger')

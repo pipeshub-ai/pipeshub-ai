@@ -528,7 +528,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
         """
         Fetches all users from BookStack, transforms them into AppUser objects,
         """
-        self.logger.info("Starting BookStack user sync...")
+        self.logger.debug("Starting BookStack user sync...")
         # Whether every page was read is left in self._user_list_read.
         all_bookstack_users, self._user_list_read = await self._read_listing(self.data_source.list_users, "users")
 
@@ -536,7 +536,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning("No users found in BookStack instance.")
             return []
 
-        self.logger.info(f"Successfully fetched {len(all_bookstack_users)} users from BookStack.")
+        self.logger.debug(f"Successfully fetched {len(all_bookstack_users)} users from BookStack.")
 
         # 1. Convert the raw user data to the standardized AppUser format
         app_users = self._get_app_users(all_bookstack_users)
@@ -579,7 +579,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             if _answered(response):
                 details.append(response.data)
             elif _gone(response):
-                self.logger.info(f"User ID {user_id} is no longer in BookStack")
+                self.logger.debug(f"User ID {user_id} is no longer in BookStack")
             else:
                 outcome = _combined(outcome, read_failure(response))
                 self.logger.warning(f"Failed to get details for user ID {user_id}: {getattr(response, 'error', response)}")
@@ -1027,7 +1027,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                     kept.add(external_id)
                     continue
                 if item is not None and self._book_in_scope(int(raw) if kind == "book" else item.get("book_id")):
-                    self.logger.info(f"{external_id} was missed by the listing but is still in BookStack; writing it again")
+                    self.logger.debug(f"{external_id} was missed by the listing but is still in BookStack; writing it again")
                     access = await self._access(kind, item)
                     if access is None:
                         self._kept_unnoted_access = True
@@ -1046,7 +1046,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 self.logger.warning(f"Keeping {external_id} while something under it is kept; it is tried again next sync")
                 done = False
                 continue
-            self.logger.info(f"{external_id} is no longer in BookStack or in the sync's scope; removing it")
+            self.logger.debug(f"{external_id} is no longer in BookStack or in the sync's scope; removing it")
             # The processor reports a failed removal as False, not as an exception, and also says False for a
             # group already gone: a chapter goes with its book, which may come first in this loop.
             if await self.data_entities_processor.on_record_group_deleted(external_id, self.connector_id):
@@ -1083,7 +1083,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             if (page is None or not self._page_passes_filters(page, book_ids, book_ids_operator, date_filters)
                     or _page_parent(page) in groups):
                 continue
-            self.logger.info(f"Page {raw} moved out of {record.external_record_group_id}; writing it under its new parent")
+            self.logger.debug(f"Page {raw} moved out of {record.external_record_group_id}; writing it under its new parent")
             prepared = await self._page_record(page)
             if prepared is None:
                 self._kept_unnoted_access = True
@@ -1341,7 +1341,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             return False
 
         if stale:
-            self.logger.info(f"Checking {len(stale)} page records the listing no longer returned")
+            self.logger.debug(f"Checking {len(stale)} page records the listing no longer returned")
         all_done = True
         for record in stale:
             try:
@@ -1355,7 +1355,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
                 all_done = False
                 continue
             if page is not None and self._page_passes_filters(page, book_ids, book_ids_operator, date_filters):
-                self.logger.info(f"Page {page_id} was missed by the listing but is still in BookStack; writing it again")
+                self.logger.debug(f"Page {page_id} was missed by the listing but is still in BookStack; writing it again")
                 prepared = await self._page_record(page)
                 if prepared is None:
                     self._kept_unnoted_access = True
@@ -1467,7 +1467,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not confirm page {page_id} was deleted; keeping its record.")
             return False
         if page is not None:
-            self.logger.info(f"Page {page_id} was restored after its delete; keeping its record.")
+            self.logger.debug(f"Page {page_id} was restored after its delete; keeping its record.")
             return True
 
         try:
@@ -1499,7 +1499,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not confirm {content_type} {item_id} was deleted; keeping its record group.")
             return False
         if exists:
-            self.logger.info(f"{content_type.capitalize()} {item_id} was restored after its delete; keeping its record group.")
+            self.logger.debug(f"{content_type.capitalize()} {item_id} was restored after its delete; keeping its record group.")
             return True
         external_id = f"{content_type}/{item_id}"
         try:
@@ -1553,10 +1553,10 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             after_iso, before_iso = modified_date_filter.get_datetime_iso()
             if after_iso:
                 modified_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: after {modified_after}")
+                self.logger.debug(f"Applying modified date filter: after {modified_after}")
             if before_iso:
                 modified_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying modified date filter: before {modified_before}")
+                self.logger.debug(f"Applying modified date filter: before {modified_before}")
 
         # Get created date filter
         created_date_filter = self.sync_filters.get(SyncFilterKey.CREATED)
@@ -1564,10 +1564,10 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             after_iso, before_iso = created_date_filter.get_datetime_iso()
             if after_iso:
                 created_after = datetime.fromisoformat(after_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: after {created_after}")
+                self.logger.debug(f"Applying created date filter: after {created_after}")
             if before_iso:
                 created_before = datetime.fromisoformat(before_iso).replace(tzinfo=timezone.utc)
-                self.logger.info(f"Applying created date filter: before {created_before}")
+                self.logger.debug(f"Applying created date filter: before {created_before}")
 
         return modified_after, modified_before, created_after, created_before
 
@@ -1707,11 +1707,11 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
     async def reindex_records(self, records: List[Record]) -> None:
         """Re-queue records for indexing: a page changed at the source is brought up to date, the rest re-queued."""
         if not records:
-            self.logger.info("No records to reindex")
+            self.logger.debug("No records to reindex")
             return
         if not self.data_source:
             raise Exception("BookStack client not initialized. Call init() first.")
-        self.logger.info(f"Starting reindex for {len(records)} BookStack records")
+        self.logger.debug(f"Starting reindex for {len(records)} BookStack records")
         self._health = BookStackSyncHealth()
         self._rows_cache = {}
         users = await self.get_all_users()
@@ -1736,7 +1736,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
             await self.data_entities_processor.on_new_records(changed)
         if unchanged:
             await self.data_entities_processor.reindex_existing_records(unchanged)
-        self.logger.info(f"Reindex: {len(changed)} updated from BookStack, {len(unchanged)} re-queued")
+        self.logger.debug(f"Reindex: {len(changed)} updated from BookStack, {len(unchanged)} re-queued")
 
     async def get_filter_options(
         self,
@@ -1811,7 +1811,7 @@ class BookStackConnector(BookStackPermissionsMixin, BaseConnector):
 
         if book_ids:
             action = "Excluding" if book_ids_operator.value == "not_in" else "Including"
-            self.logger.info(f"🔍 Filter: {action} books by IDs: {book_ids}")
+            self.logger.debug(f"🔍 Filter: {action} books by IDs: {book_ids}")
 
         return book_ids, book_ids_operator
 

@@ -75,7 +75,7 @@ info_json() {
 # read, so the hold stays pending and the drops stay.
 record_hold() {
   local first t label
-  first="$(drops | head -1)"; [ -n "$first" ] || return 0
+  first="$(drops | sed -n 1p)"; [ -n "$first" ] || return 0
   [ -e "$holds/$first" ] && return 0
   t="$(stat -c %Y "$gaps/$first")" || return 1
   # a stanza whose status is not ok (0) or "no valid backups" (2) is not read: its backup list can be empty while backups exist (as

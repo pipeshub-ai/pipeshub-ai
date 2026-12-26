@@ -45,7 +45,7 @@ _KNOBS: dict[str, tuple[float, float, float]] = {
     "tombstone_hash_max": (50_000, 0, 5_000_000),       # up to this many tombstones they are tested as one hashed set (work_mem raised); above, by anti-join
     "verdict_ttl_s": (60.0, 0.0, 86_400.0),             # how often a process re-reads the stored quantisation verdict of a space it serves
     "check_slots": (2, 1, 64),                          # the sampler and the quantisation check share this small pool, apart from live searches
-    "check_backoff_s": (3_600.0, 1.0, 604_800.0),       # wait after a quantisation check that could not finish
+    "check_backoff_s": (3_600.0, 1.0, 604_800.0),       # a claimed quantisation check holds off others this long times its attempts
     "check_recheck_s": (604_800.0, 60.0, 31_536_000.0), # a finished check is repeated after this long
     "connector_ttl_s": (10.0, 0.0, 3_600.0),            # how long the org's connector set (for dropping the arms of an all-connectors user) is reused
     "connector_fail_ttl_s": (300.0, 0.0, 86_400.0),     # after a check that could not finish, the arms stay applied this long without trying again

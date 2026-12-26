@@ -25,6 +25,8 @@ export const UNMAPPED_TABLES: Record<string, string> = {
   'platform.jobs': 'job state',
   'platform.consumer_inbox': 'consumer de-duplication, rebuilt by use',
   'platform.deployment_profile': 'deployment profile, not application data',
+  // shortcut: the memories' carrier writes no rows here; before memories carry citations (V1.2) it must index the memories it copies
+  'harness.memory_cited_records': "memory's reverse index of cited records, derived from the memories' citations by the memory store; no memory carries citations yet",
   'identity.session_families': 'refresh-token families of the old store (session_families is not copied, ADR-WEB-02 D9): each person signs in once more',
 };
 

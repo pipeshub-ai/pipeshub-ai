@@ -342,7 +342,11 @@ class ToolExecutor:
                 tool_call_id=call.id, name=call.name, content=malformed, is_error=True, error_code="invalid_call"
             )
         resolved_name = self.resolve_tool_name(call.name)
-        tool = self._registry.resolve_by_name(resolved_name) if self._registry.has(resolved_name) else None
+        try:
+            # Not gated on `has`: it is False for a retired tool, which still runs by its exact name.
+            tool = self._registry.resolve_by_name(resolved_name)
+        except ToolNotFoundError:
+            tool = None
         ids = tool.log_ids if tool is not None else {}
         ended = _Ended()
         observer = bindings.current().tool_call_observer
@@ -375,6 +379,9 @@ class ToolExecutor:
     def _log_end(ended: _Ended, tool: "Tool | None", *, raised: BaseException | None = None) -> None:
         output = None if raised is not None else ended.output
         fields = {key: output.end_fields.get(key) for key in _END_FIELD_KEYS} if output is not None else {}
+        if output is not None and ended.outcome == "failure":
+            # The code only (invalid_call, not_found, ...): it tells a refused call from a broken tool, never its args.
+            fields["error_code"] = known_code(output.error_code)
         cause = raised or (output.cause if output is not None and ended.outcome == "failure" else None)
         log_tool_call_end(
             outcome=ended.outcome, reason=ended.reason, cause=cause, deny_reason=ended.deny_reason,

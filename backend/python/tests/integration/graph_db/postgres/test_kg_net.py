@@ -422,7 +422,7 @@ async def test_the_query_service_that_cannot_write_kg_asks_the_worker_to_demote(
 
     async def orgs() -> list[str]:
         return [org]
-    worker = KgWorker(pg_db, orgs, dsn=direct, poll_s=30)
+    worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=30)
     worker.start()
     try:
         await asyncio.sleep(1)                                                 # listening
@@ -437,6 +437,43 @@ async def test_the_query_service_that_cannot_write_kg_asks_the_worker_to_demote(
 
 async def _is_legacy(p, org: str) -> bool:
     return await _mode(p, org) == "legacy"
+
+
+def _listen_dsn() -> str:
+    return os.getenv("PG_LISTEN_URL") or os.environ["PG_CORE_URL"]          # LISTEN needs a direct (session) address, not a transaction pooler
+
+
+async def test_a_demotion_asked_for_through_the_pooler_reaches_a_resting_worker_at_once(pg_db, every_check, monkeypatch) -> None:
+    """The query service asks over its own connection (through the pooler where one is configured); the worker, resting with its listeners up and trusted,
+    demotes on the notice within a couple of rechecks, not at its next pass."""
+    from app.services.graph_db.postgres.kg.worker import RECHECK_S, SAFETY_S
+    monkeypatch.setenv("PG_KG_VERIFY_EVERY_S", "0")
+    p, org = prov(pg_db), new_org()
+    await _enforce(p, pg_db, org)
+    await _admin("UPDATE kg.records SET class_id = $2 WHERE org_id = $1 AND id = 'r2' AND coll = 3", org, await _class(org, "[[]]"))
+    core = os.environ["PG_CORE_URL"]
+    monkeypatch.setenv("PG_CORE_URL", os.environ["PG_QUERY_URL"])
+    qdb = KernelDB(DbConfig.from_env("query"))
+    await qdb.start()
+    monkeypatch.setenv("PG_CORE_URL", core)
+
+    async def orgs() -> list[str]:
+        return [org]
+    worker = KgWorker(pg_db, orgs, dsn=_listen_dsn(), poll_s=3600)
+    worker.start()
+    try:
+        async def trusted() -> bool:                                           # the rest no longer stops at the poll: the listeners deliver
+            return worker._idle_s(0.0) == SAFETY_S
+        assert await _until(trusted, 20)
+        await _ask(PostgresGraphProvider(logging.getLogger("kg-query"), qdb), org)
+        await net.settle()                                                     # the notice is committed
+        t0 = time.monotonic()
+        assert await _until(lambda: _is_legacy(p, org), SAFETY_S / 2), "the notice did not reach the worker"
+        took = time.monotonic() - t0
+        assert took <= 2 * RECHECK_S, f"the demotion took {took:.2f} s"
+    finally:
+        await worker.stop()
+        await qdb.close()
 
 
 async def test_a_demotion_notice_is_only_acted_on_for_an_org_the_worker_serves(pg_db, caplog) -> None:

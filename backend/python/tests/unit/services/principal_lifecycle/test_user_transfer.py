@@ -257,3 +257,93 @@ async def test_a_skill_created_again_by_its_old_owner_before_the_edges_keeps_its
     assert await move_skills(g, ORG, ["uk", "u1"], "hk") == 1
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
     assert _edges_unmoved(g)
+
+
+def _with_teams() -> FakeGraph:
+    g = _world()
+    g.put("users", "gone", userId="u3", isActive=False)
+    g.put("users", "off", userId="u4", isActive=True, isDisabled=True)
+    for team, org in (("alone", ORG), ("joined", ORG), ("with-removed", ORG), ("with-deactivated", ORG), ("co-owned", ORG), ("member", ORG), (f"all_{ORG}", ORG), ("elsewhere", "org-2")):
+        g.put("teams", team, orgId=org, name=team)
+        g.link("permission", "users", "uk", "teams", team, role="READER" if team == "member" else "OWNER")
+    g.link("permission", "users", "hk", "teams", "joined", role="READER", createdAtTimestamp=5)
+    g.link("permission", "users", "gone", "teams", "with-removed", role="OWNER")
+    g.link("permission", "users", "off", "teams", "with-deactivated", role="OWNER")
+    g.link("permission", "users", "u2k", "teams", "co-owned", role="OWNER")
+    g.link("permission", "users", "u2k", "teams", "alone", role="READER")
+    return g
+
+
+@pytest.mark.parametrize("only_shared", [False, True])
+async def test_the_heir_owns_the_teams_left_without_an_active_owner(only_shared: bool) -> None:
+    g = _with_teams()
+    assert (await _transfer(g, dry_run=True, only_shared=only_shared)).teams == 4
+    assert g.edge("permission", "users", "hk", "teams", "alone") is None
+    assert (await _transfer(g, only_shared=only_shared)).teams == 4
+    owned = {k[4] for k, e in g.edges.items() if k[:4] == ("permission", "users", "hk", "teams") and e["role"] == "OWNER"}
+    # Not a team someone active owns, one the user was only a member of, the org's own, or another org's.
+    assert owned == {"alone", "joined", "with-removed", "with-deactivated"}
+    assert g.edge("permission", "users", "hk", "teams", "joined")["createdAtTimestamp"] == 5
+    # The user's own memberships and everyone else's stay.
+    assert g.edge("permission", "users", "uk", "teams", "alone")["role"] == "OWNER"
+    assert g.edge("permission", "users", "u2k", "teams", "alone")["role"] == "READER"
+    assert (await _transfer(g, only_shared=only_shared)).teams == 0
+
+
+async def test_a_second_run_leaves_a_team_the_heir_owns_alone_even_when_the_heir_was_switched_off_since() -> None:
+    g = _with_teams()
+    recorded: list[dict] = []
+
+    async def record(items: list[dict]) -> None:
+        recorded.extend(i for i in items if i["c"] == "teams")
+
+    await _transfer(g, record=record)
+    first = list(recorded)
+    g.docs["users"]["hk"]["isDisabled"] = True
+    assert (await _transfer(g, record=record)).teams == 0
+    assert recorded == first  # "alone": no member before, not "OWNER"
+
+
+async def test_an_owner_named_meanwhile_keeps_the_team_from_the_heir() -> None:
+    g = _with_teams()
+    alone = ("permission", "users", "u2k", "teams", "alone")
+
+    def name_an_owner() -> None:
+        g.edges[alone]["role"] = "OWNER"
+        g.link("permission", "users", "hk", "teams", "alone", role="WRITER", updatedAtTimestamp=7)
+
+    g.in_transaction = name_an_owner
+    assert (await _transfer(g)).teams == 3
+    assert g.edge("permission", "users", "hk", "teams", "alone") == {"role": "WRITER", "updatedAtTimestamp": 7}
+
+
+async def test_a_role_the_heir_got_meanwhile_is_recorded_before_it_is_replaced() -> None:
+    g = _with_teams()
+    recorded: dict[str, str | None] = {}
+
+    async def record(items: list[dict]) -> None:
+        recorded.update({i["id"]: i["set"]["role"] for i in items if i["c"] == "teams"})
+
+    g.in_transaction = lambda: g.link("permission", "users", "hk", "teams", "alone", role="WRITER")
+    with pytest.raises(RuntimeError):
+        await _transfer(g, record=record)
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "WRITER"
+
+    await _transfer(g, record=record)  # delivered again
+    assert recorded["alone"] == "WRITER"
+    assert g.edge("permission", "users", "hk", "teams", "alone")["role"] == "OWNER"
+
+
+@pytest.mark.parametrize("gone", ["deleted", "another org's"])
+async def test_a_team_that_is_not_the_orgs_any_more_gets_no_owner(gone: str) -> None:
+    g = _with_teams()
+
+    def lose_it() -> None:
+        if gone == "deleted":
+            del g.docs["teams"]["alone"]
+        else:
+            g.docs["teams"]["alone"]["orgId"] = "org-2"
+
+    g.in_transaction = lose_it
+    await _transfer(g)
+    assert g.edge("permission", "users", "hk", "teams", "alone") is None

@@ -44,6 +44,52 @@ class _TagKeepingLoader(yaml.SafeLoader):
     the ``tag:yaml.org,2002:`` namespace and stays rejected.
     """
 
+    def construct_document(self, node: yaml.Node) -> Any:  # noqa: ANN401
+        _refuse_alias_bomb(node)
+        return super().construct_document(node)
+
+
+# What aliases may add to a document, in units of one node or 64 characters of text. A file without aliases adds nothing.
+_MAX_ALIAS_EXPANSION = 1_000_000
+_UNIT_CHARS = 64
+# Sizes stop growing here, far over any document that fits in memory: a chain of aliases doubles them without end.
+_SIZE_CEILING = 1 << 60
+
+
+def _refuse_alias_bomb(root: yaml.Node) -> None:
+    """Raise ``ParseError`` when following every alias of *root* would make it far larger than it is written.
+
+    The loaded data shares an aliased node, but everything after it (merge keys, the walk, ``json.dumps``) visits it once
+    per reference, so a few lines of aliases to aliases can stand for billions of nodes.
+    """
+    sizes: dict[int, int] = {}
+    open_nodes: set[int] = set()
+    written = 0
+    stack: list[tuple[yaml.Node, bool]] = [(root, False)]
+    while stack:
+        node, done = stack.pop()
+        key = id(node)
+        if isinstance(node, yaml.ScalarNode):
+            if key not in sizes:
+                sizes[key] = 1 + len(node.value) // _UNIT_CHARS
+                written += sizes[key]
+            continue
+        if not done and key in sizes:
+            continue
+        children = [part for pair in node.value for part in pair] if isinstance(node, yaml.MappingNode) else node.value
+        if done:
+            open_nodes.discard(key)
+            sizes[key] = min(1 + sum(sizes[id(child)] for child in children), _SIZE_CEILING)
+            continue
+        if key in open_nodes:
+            raise ParseError(ParseErrorCode.INVALID_INPUT, "YAML content has an alias that contains itself")
+        open_nodes.add(key)
+        written += 1
+        stack.append((node, True))
+        stack.extend((child, False) for child in children)
+    if sizes[id(root)] - written > _MAX_ALIAS_EXPANSION:
+        raise ParseError(ParseErrorCode.INVALID_INPUT, "YAML content uses aliases that expand to too much data")
+
 
 def _keep_tag(loader: yaml.SafeLoader, suffix: str, node: yaml.Node) -> dict[str, Any]:
     if isinstance(node, yaml.ScalarNode):
@@ -123,7 +169,7 @@ class YAMLParser:
         self, text: str, record_name: str, yaml_error: yaml.YAMLError
     ) -> ParseResult:
         """Fallback for text PyYAML rejects: templated YAML or broken syntax."""
-        dialect = detect_template_dialect(text)
+        dialect = await asyncio.to_thread(detect_template_dialect, text)
         logger.info(
             "YAML for '%s' is not loadable (%s); chunking structurally as %s",
             record_name,

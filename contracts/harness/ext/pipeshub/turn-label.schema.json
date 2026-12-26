@@ -20,6 +20,15 @@
         "$ref": "record-access-query.schema.json#/$defs/CheckedSource"
       }
     },
+    "memories": {
+      "description": "ADR-MEM-06 E4: the kept memories whose text reached the turn's model, by id, as given to its run, found by its recall tool, or carried by an earlier turn, a child or a summary it saw. A reader other than the turn's actor sees the answer only while each of them passes for that reader (the reader check); an erased one never passes. Absent: none. More than 500 is recorded as unknown (complete false).",
+      "type": "array",
+      "maxItems": 500,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "../../core/common.schema.json#/$defs/Id"
+      }
+    },
     "integrity": {
       "description": "SEC-B-05 (ADR-MEM-01): who could have written what reached the turn, besides whether a viewer may read it. external: content an outsider can write (a web page, an outsider's email or chat, an MCP result, a fetched repository) reached it; first_party: only the organization's own content did. A join is external when any part is, first_party only when every part says so. Absent: the writer predates it, or a part of the join did not say; a memory the turn proposed then waits for its owner's review, as for external.",
       "enum": [

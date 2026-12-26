@@ -30,6 +30,14 @@ from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import RecordContext
 from tests.unit.services.vector_db.test_collection_registry import _make_config_service
 
+
+@pytest.fixture(autouse=True)
+def _scope_fields_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Written for the membership arrays and the base index set alone; scope fields (on by default) add a scope write per sync and their
+    # own indexes, covered in tests/permissions and test_scope_fields_*.
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
+
+
 ALL = frozenset(f for f, _ in PAYLOAD_KEYWORD_INDEXES)
 FENCE = frozenset({CONTENT_REV_FIELD, EMBED_KEY_FIELD})
 CTX = RecordContext(org_id="org-1")

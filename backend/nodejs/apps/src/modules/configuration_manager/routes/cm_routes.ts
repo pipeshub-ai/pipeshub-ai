@@ -69,6 +69,11 @@ import {
   getModelRoles,
   updateModelRoles,
 } from '../controller/cm_controller';
+import { afterSignInCheck } from '../../auth/utils/signInChanges';
+import {
+  assertSignInWithoutMail,
+  whenTurningMailOff,
+} from '../utils/assertSignInWithoutMail';
 import {
   batchAddAIModels,
   discoverAIModels,
@@ -245,9 +250,11 @@ export function createConfigurationManagerRouter(container: Container): Router {
    * Requires authentication
    * @returns {Object} The stored configuration object or null if not found
    */
+  // Session only, like the save: the answer names the bucket, account and container.
   router.get(
     '/storageConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getStorageConfig(serviceStore),
@@ -450,10 +457,13 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
-    deleteSmtpConfig(
-      adminStore,
-      appConfig.communicationBackend,
-      appConfig.scopedJwtSecret,
+    afterSignInCheck(
+      assertSignInWithoutMail(serviceStore),
+      deleteSmtpConfig(
+        adminStore,
+        appConfig.communicationBackend,
+        appConfig.scopedJwtSecret,
+      ),
     ),
   );
 
@@ -469,10 +479,13 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(smtpEnabledSchema),
-    setSmtpConfigEnabled(
-      adminStore,
-      appConfig.communicationBackend,
-      appConfig.scopedJwtSecret,
+    afterSignInCheck(
+      whenTurningMailOff(assertSignInWithoutMail(serviceStore)),
+      setSmtpConfigEnabled(
+        adminStore,
+        appConfig.communicationBackend,
+        appConfig.scopedJwtSecret,
+      ),
     ),
   );
 

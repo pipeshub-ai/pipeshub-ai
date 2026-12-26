@@ -93,7 +93,7 @@ async def test_a_stubbed_method_raises_not_implemented_instead_of_returning_noth
 # refuses, and ``serves`` tells the knowledge-graph policy, which then never offers find_records here.
 RECORD_QUERY_CALLS = {
     "get_record_query_candidates": (("org-1",), {"connector_ids": [], "pushdown": None}),
-    "get_record_query_rows": (("org-1",), {"record_ids": [], "pushdown": None}),
+    "get_record_query_rows": (("org-1",), {"admitted": None, "pushdown": None}),
     "get_role_carriers": (("org-1", ["app-1"]), {}),
     "backfill_role_carriers": (("org-1", "app-1"), {}),
 }
@@ -228,8 +228,8 @@ RAISING_DEFAULTS_NOT_ON_POSTGRES = {
     "remove_dangling_team_edges",
     # only the Neo4j and ArangoDB browse paths call these (_with_readable_children and _kh_v3_scoped_start_access); PostgreSQL browses in kh_browse.py
     "_kh_v3_child_ids", "_kh_v3_declared_scope", "_kh_v3_start_lineage",
-    # only with ACL_SCOPE_FIELDS on or ACL_FILTER_MODE shadow/scopes (off by default); there a search fails at start and a vector point stays on the
-    # legacy filter. shortcut: the scope filter is not served on PostgreSQL, implement this view before it is
+    # ACL_FILTER_MODE shadow/scopes fails a search at start. shortcut: the scope filter is not served on PostgreSQL, implement the view (and
+    # `permission_stamp_graph`, which it refuses with NotImplementedInPostgres) before it is
     "permission_hierarchy_view",
 }
 

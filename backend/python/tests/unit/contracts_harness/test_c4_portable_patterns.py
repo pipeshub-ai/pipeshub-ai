@@ -7,8 +7,8 @@ generative test (``test_c4_generative``) saw it only when hypothesis happened to
 
 The gateway matches with Python's ``re`` (stock jsonschema), so the contracts' own patterns are what keeps the three engines in step: they are spelled portably, and this test holds them to it. Both halves here are deterministic and do not depend on any draw:
 
-* ``test_c4_every_pattern_reads_the_same_in_the_gateway_pydantic_and_zod`` takes every ``pattern`` / ``patternProperties``
-  key in every contract schema, builds strings from it (the simplest few matches, with a probe character inserted
+* ``test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod`` takes every ``pattern`` / ``patternProperties``
+  key in every contract schema, one test each, builds strings from it (the simplest few matches, with a probe character inserted
   at, or substituted for, each position) and demands one verdict from all three engines.
 * ``test_c4_whitespace_in_a_pattern_is_refused_by_every_validator`` drives the fields that were affected through
   the generated pydantic models and zod models, with the code points that split the engines.
@@ -187,22 +187,22 @@ def _variants(base: str, probes: tuple[str, ...]) -> list[str]:
     return sorted(out)
 
 
-def _node_verdicts(jobs: list[tuple[str, list[str]]]) -> list[list[bool]]:
+def _node_verdicts(pattern: str, strings: list[str]) -> list[bool]:
     script = (
-        "const jobs = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
-        "console.log(JSON.stringify(jobs.map(({p, s}) => { const r = new RegExp(p); return s.map((x) => r.test(x)); })));"
+        "const {p, s} = JSON.parse(require('fs').readFileSync(0, 'utf8'));"
+        "const r = new RegExp(p); console.log(JSON.stringify(s.map((x) => r.test(x))));"
     )
     proc = subprocess.run(
         ["node", "-e", script],
-        input=json.dumps([{"p": p, "s": s} for p, s in jobs]),
+        input=json.dumps({"p": pattern, "s": strings}),
         capture_output=True,
         text=True,
         cwd=NODE_APP,
-        timeout=180,
+        timeout=60,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr[-2000:]
-    verdicts: list[list[bool]] = json.loads(proc.stdout)
+    verdicts: list[bool] = json.loads(proc.stdout)
     return verdicts
 
 
@@ -212,59 +212,45 @@ def _require_node() -> None:
         pytest.skip(reason)
 
 
-@pytest.mark.timeout(300)
-def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod() -> None:
-    _require_node()
-    patterns = _patterns()
-    assert len(patterns) > 60, "the walk found almost no patterns: it is broken"
-    jobs: list[tuple[str, list[str]]] = []
-    for pattern in patterns:
-        probes = _BMP if _engine_defined(pattern) else PROBES
-        strings = {
-            s for base in _bases(pattern) or [""] for s in _variants(base, PROBES)
-        }
-        if probes is _BMP:
-            strings |= {f"/{c}" for c in _BMP} | {f"a{c}a" for c in _BMP}
-        jobs.append((pattern, sorted(strings)))
-    js = _node_verdicts(jobs)
+PATTERNS = _patterns()
 
+
+def test_c4_the_walk_finds_the_patterns() -> None:
+    assert len(PATTERNS) > 60, "the walk found almost no patterns: it is broken"
+
+
+# Its own limit for each: on a slow machine the pattern that takes too long is named, and the others still answer.
+@pytest.mark.timeout(120)
+@pytest.mark.parametrize("pattern", [pytest.param(p, id=where) for p, where in PATTERNS.items()])
+def test_c4_every_pattern_reads_the_same_in_gateway_pydantic_and_zod(pattern: str) -> None:
+    _require_node()
+    probes = _BMP if _engine_defined(pattern) else PROBES
+    found = {s for base in _bases(pattern) or [""] for s in _variants(base, PROBES)}
+    if probes is _BMP:
+        found |= {f"/{c}" for c in _BMP} | {f"a{c}a" for c in _BMP}
+    strings = sorted(found)
+
+    # pydantic's engine; the Tool Gateway runs Python's `re`, through jsonschema.
+    rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
     disagreements = []
-    accepted: set[str] = set()
-    for (pattern, strings), js_verdicts in zip(jobs, js, strict=True):
-        # What the Tool Gateway runs: Python's `re`, through jsonschema.
-        rust = SchemaValidator(core_schema.str_schema(pattern=pattern))
-        for text, in_js in zip(strings, js_verdicts, strict=True):
-            in_gateway = re.search(pattern, text) is not None
-            if text.endswith("\n") and "$" in pattern:
-                # The one documented gap (`arguments.py`): Python's `$` also matches before a final newline, which
-                # pydantic and zod refuse. Not read as a disagreement here; the other two engines must still agree.
-                in_gateway = None
-            try:
-                rust.validate_python(text)
-                in_pydantic = True
-            except ValidationError:
-                in_pydantic = False
-            if in_gateway is not False and in_pydantic and in_js:
-                accepted.add(pattern)
-            if in_gateway not in (None, in_pydantic) or in_pydantic != in_js:
-                disagreements.append(
-                    (
-                        patterns[pattern],
-                        pattern,
-                        text,
-                        {"gateway": in_gateway, "pydantic": in_pydantic, "zod": in_js},
-                    )
-                )
-    # One line per pattern and probe code point keeps a failure readable.
-    seen: set[tuple[str, str]] = set()
-    unique = [
-        d
-        for d in disagreements
-        if (d[1], d[2][:1]) not in seen and not seen.add((d[1], d[2][:1]))
-    ]
-    assert [patterns[p] for p in patterns if p not in accepted] == [], (
-        "no probe string was accepted by all three engines: the test never saw a valid value for these"
-    )
+    accepted = False
+    for text, in_js in zip(strings, _node_verdicts(pattern, strings), strict=True):
+        in_gateway = re.search(pattern, text) is not None
+        if text.endswith("\n") and "$" in pattern:
+            # The one documented gap (`arguments.py`): Python's `$` also matches before a final newline, which
+            # pydantic and zod refuse. Not read as a disagreement here; the other two engines must still agree.
+            in_gateway = None
+        try:
+            rust.validate_python(text)
+            in_pydantic = True
+        except ValidationError:
+            in_pydantic = False
+        accepted = accepted or (in_gateway is not False and in_pydantic and in_js)
+        if in_gateway not in (None, in_pydantic) or in_pydantic != in_js:
+            disagreements.append((text, {"gateway": in_gateway, "pydantic": in_pydantic, "zod": in_js}))
+    # One line per probe code point keeps a failure readable.
+    unique = list({text[:1]: (text, verdicts) for text, verdicts in reversed(disagreements)}.values())
+    assert accepted, "no probe string was accepted by all three engines: the test never saw a valid value"
     assert unique[:10] == [], (
         f"{len(disagreements)} strings get different verdicts in the gateway, pydantic and zod"
     )

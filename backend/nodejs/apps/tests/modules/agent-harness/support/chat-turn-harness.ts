@@ -21,6 +21,7 @@ import { HarnessLogger } from '../../../../src/modules/agent-harness/application
 import { HarnessRollout } from '../../../../src/modules/agent-harness/application/harness-rollout';
 import { JournalService } from '../../../../src/modules/agent-harness/application/journal-service';
 import { RunAdmissionService } from '../../../../src/modules/agent-harness/application/run-admission-service';
+import type { SenderHistoryCheck } from '../../../../src/modules/agent-harness/application/sender-history';
 import { SessionRunService } from '../../../../src/modules/agent-harness/application/session-run-service';
 import { ChatTurnService } from '../../../../src/modules/agent-harness/application/chat-turns';
 import { ExecutionService, JournalReader } from '../../../../src/modules/agent-harness/application/execution-service';
@@ -124,6 +125,8 @@ export interface ChatTurnHarnessOptions {
   modelGroups?: ChatTurnRouteOptions['modelGroups'];
   /** The participants' roles admission reads (SS0, SEC-C-12); absent: none bound. */
   roles?: SessionRoleLookup;
+  /** What the sender may still be told of the chat's earlier turns; absent: no check bound. */
+  senderHistory?: SenderHistoryCheck;
 }
 
 /** A request with this header runs as that store-race party (support/store-race.ts). */
@@ -173,6 +176,7 @@ export async function startChatTurnHarness(options: ChatTurnHarnessOptions = {})
     ...(options.placement !== undefined ? { sessions: { placement: async () => options.placement ?? null } } : {}),
     ...(options.routing !== undefined ? { routing: options.routing } : {}),
     ...(options.roles !== undefined ? { roles: options.roles } : {}),
+    senderHistory: () => options.senderHistory,
   });
   // A conversation keeps the title its admission stored it with, as the real repository reads it back.
   const titles = new Map<string, string>();

@@ -1,6 +1,7 @@
 """An agent's editor sees whether credentials exist, never the value of a secret."""
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ from app.api.routes.toolsets import (
     update_agent_toolset_credentials,
 )
 from app.config.redaction import REDACTED_PLACEHOLDER
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 
 INSTANCE = {"_id": "i1", "orgId": "o1", "toolsetType": "jira", "authType": "API_TOKEN", "instanceName": "J"}
@@ -27,6 +29,11 @@ def _request(body=None) -> MagicMock:
     req.body = AsyncMock(return_value=json.dumps(body or {}).encode())
     req.app.state.toolset_registry = MagicMock()
     return req
+
+
+@pytest.fixture(autouse=True)
+def _caller_administers_the_org() -> Iterator[AsyncMock]:
+    yield from caller_administers_the_org()
 
 
 @pytest.mark.asyncio

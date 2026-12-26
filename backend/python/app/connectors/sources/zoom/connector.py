@@ -73,6 +73,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
+from app.connectors.core.base.sync_point.checkpoint_hold import hold_again, released
 from app.connectors.sources.zoom.common.apps import ZoomApp
 from app.connectors.sources.zoom.models import (
     ZoomMeetingDetail,
@@ -379,8 +380,10 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         if app_users:
             await self.data_entities_processor.on_new_app_users(app_users)
             self.logger.info("👥 Zoom: synced %d app users", len(app_users))
+            await self._note_accounts_gone(users)
         await self._register_authenticated_identity()
 
+        self.progress.set_units("user", 0, len(users))
         refused = 0
         for zoom_user in users:
             try:
@@ -394,6 +397,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 )
                 self._read_everything = False
                 continue
+            finally:
+                self.progress.advance_units("user")
 
         if users and refused == len(users):
             self.run_state.note(
@@ -408,6 +413,18 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 "Zoom sync incomplete: some users or meetings could not be read; see the errors above"
             )
         self.logger.info("✅ Zoom: sync complete.")
+
+    async def _note_accounts_gone(self, users: list[ZoomUser]) -> None:
+        """Before the meetings are read, note the linked accounts a whole user list leaves out, so that a meeting their
+        address joins afterwards under another Zoom account is granted to it. A failure is tried again next sync."""
+        if self._user_listing is None or self._user_listing.is_cut:
+            return
+        try:
+            await self.data_entities_processor.source_accounts(self.connector_id).note_unlisted(
+                (u.id.strip(), u.email.strip()) for u in users)
+        except Exception as exc:
+            log_skipped_part(self.logger, exc, "Zoom: could not note the accounts missing from the user list: %s", exc)
+            self._read_everything = False
 
     def _user_list_error(self) -> ZoomIncompleteSyncError:
         self.run_state.note(
@@ -513,13 +530,14 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             return
 
         sem = asyncio.Semaphore(_MEETING_CONCURRENCY)
+        failed: list[str] = []
 
         for from_str, to_str in chunks:
             raw_meetings = await self._list_report_meetings(user_id, from_str, to_str)
 
             results = await asyncio.gather(
                 *[
-                    self._process_one_meeting(sem, m, host_email, record_group_id, user_id)
+                    self._process_one_meeting(sem, m, host_email, record_group_id, user_id, failed=failed)
                     for m in raw_meetings
                 ],
                 return_exceptions=True,
@@ -527,6 +545,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
 
             if any(isinstance(r, BaseException) for r in results):
                 self._read_everything = False
+                failed.extend(type(r).__name__ for r in results if isinstance(r, BaseException))
             chunk_records: list[tuple[Record, list[Permission]]] = [
                 r for r in results  # type: ignore[misc]
                 if r is not None and not isinstance(r, BaseException)
@@ -541,7 +560,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     user_id, len(chunk_records), from_str, to_str,
                 )
 
-        await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1))
+        await self._update_user_meeting_sync_point(user_id, today - timedelta(days=1), held=bool(failed))
 
     async def _keep_meetings_before(self, user_id: str, read_from: date) -> None:
         """Note kept the user's stored meetings that started before what this full sync lists.
@@ -690,11 +709,18 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                 pass
         return None
 
-    async def _update_user_meeting_sync_point(self, zoom_user_id: str, d: date) -> None:
-        await self.sync_point.update_sync_point(
-            self._user_report_sync_key(zoom_user_id),
-            {"last_sync_date": self._date_str(d)},
-        )
+    async def _update_user_meeting_sync_point(self, zoom_user_id: str, d: date, *, held: bool = False) -> None:
+        """``held``: a meeting in the window could not be stored. The next incremental window starts a day before the
+        saved date, so moving it would leave that meeting for a full sync; it stays for a few runs, which read the
+        meeting again, then moves on so one meeting cannot hold the user's meetings back for good."""
+        key = self._user_report_sync_key(zoom_user_id)
+        stored = await self.sync_point.read_sync_point(key) or {}
+        if held and (hold := hold_again(stored)) is not None:
+            self.logger.warning("Zoom user %s: a meeting could not be stored; its meetings are read again next run",
+                                zoom_user_id)
+            await self.sync_point.update_sync_point(key, {"last_sync_date": stored.get("last_sync_date"), **hold})
+            return
+        await self.sync_point.update_sync_point(key, {"last_sync_date": self._date_str(d), **released(stored)})
 
     # ============================================================================
     # API wrappers
@@ -943,11 +969,14 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         host_email: str,
         record_group_id: Optional[str],
         host_user_id: str = "",
+        *,
+        failed: list[str] | None = None,
     ) -> Optional[tuple[Record, list[Permission]]]:
         """Fetch detail + permissions for a single meeting under the shared semaphore.
 
         Returns (Record, permissions) on success, or None if the meeting should be
-        skipped (missing UUID) or if an error occurs (already logged).
+        skipped (missing UUID) or if an error occurs (already logged, and its uuid
+        added to ``failed``).
         """
         meeting_uuid = meeting_obj.uuid.strip()
         if not meeting_uuid:
@@ -990,6 +1019,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     meeting_detail=meeting_detail,
                     encoded_uuid=encoded_uuid,
                     host_email=host_email,
+                    host_user_id=host_user_id,
                 )
                 if not grants_read or meeting_detail is None:
                     # Only some of the meeting's grants were read, so add them and
@@ -1001,6 +1031,8 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     self.logger, exc, "❌ Zoom: failed to process meeting %s: %s", meeting_uuid, exc,
                 )
                 self._read_everything = False
+                if failed is not None:
+                    failed.append(meeting_uuid)
                 return None
 
     # ============================================================================
@@ -1081,8 +1113,10 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
         )
         perms: list[Permission] = []
         if email:
+            # By the Zoom user id users are listed with, so the account holding a re-used address gets its own group.
             perms.append(Permission(
                 email=email,
+                external_id=user_id or None,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER,
             ))
@@ -1314,7 +1348,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             if not record_results:
                 return
 
-            self.logger.info("Starting reindex for %d Zoom records", len(record_results))
+            self.logger.debug("Starting reindex for %d Zoom records", len(record_results))
 
             reindexable: list[Record] = []
             skipped_count = 0
@@ -1334,7 +1368,7 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
                     await self.data_entities_processor.reindex_existing_records(
                         reindexable
                     )
-                    self.logger.info(
+                    self.logger.debug(
                         "Published reindex events for %d Zoom meeting records", len(reindexable)
                     )
                 except NotImplementedError as e:

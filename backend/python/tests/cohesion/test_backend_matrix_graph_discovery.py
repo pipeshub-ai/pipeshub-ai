@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "backend-matrix.yml"
 INTEGRATION = PYTHON_ROOT / "tests" / "integration"
 POSTGRES_GRAPH = INTEGRATION / "graph_db" / "postgres"
+GRAPH_MIGRATE = INTEGRATION / "graph_to_pg"
 # The graph jobs' own exclusion (``GRAPH_NOT`` in scripts/graph_shards.py).
 GRAPH_JOB_EXCLUDES = re.compile(r"ARTIFACTS_IT_STORAGE_URL|NEO4J_IT_PRESET")
 # The graph endpoints of it_backends.BACKENDS that backend-matrix serves (the permission harness has its own lane).
@@ -80,6 +81,9 @@ def _real_graph_suites() -> dict[Path, set[str]]:
         # The PostgreSQL graph provider's suites run in pg-runtime.yml on their own provider fixture; one that imports
         # another backend's contract tests by name does not read that suite's Neo4j or ArangoDB endpoint.
         if POSTGRES_GRAPH in path.parents:
+            continue
+        # The graph copy into PostgreSQL needs both stores and a read-only ArangoDB server: graph-migrate.yml runs it.
+        if GRAPH_MIGRATE in path.parents:
             continue
         # backend-matrix's graph jobs leave out the storage suites (its storage job runs them, with the graph beside it).
         if GRAPH_JOB_EXCLUDES.search(_source(path)):

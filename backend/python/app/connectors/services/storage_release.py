@@ -27,6 +27,7 @@ from app.connectors.core.base.user_access import (
     delete_all_connections,
     list_connections,
 )
+from app.connectors.core.base.version_time import drop_version_time_demand
 from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
@@ -38,11 +39,7 @@ from app.connectors.services.conversation_redaction_intents import (
     settle_after_delete,
 )
 from app.connectors.services.delete_notices import INTENT_FIELDS, DeleteNotices
-from app.connectors.services.paid_results_cleanup import (
-    connector_record_ids,
-    purge_paid_results,
-    purge_paid_results_of_gone,
-)
+from app.connectors.services.paid_results_cleanup import connector_record_ids
 from app.connectors.services.vector_cleanup_events import (
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
@@ -154,6 +151,8 @@ async def delete_connector_credentials(
         # schemas) belongs to no other connector and would outlive this one.
         for leftover in await config_service.list_keys_in_directory(directory):
             gone = await delete_config_confirmed(config_service, leftover) and gone
+        # The ids of its records waiting for a version-time read go too (they would expire with their TTL).
+        await drop_version_time_demand([connector_id])
         if gone:
             return True
     except SecretUnavailable:
@@ -451,13 +450,8 @@ def _connector_finisher(
             finally:
                 await notify_principals_changed(org_id)
             if config_service is not None:
-                # Whatever the outcome: only the records the graph no longer holds are redacted.
+                # Whatever the outcome: only records the graph no longer holds are redacted and purged.
                 await settle_after_delete(config_service, graph_provider, logger, redaction_keys)
-            if config_service is not None and result.get("success"):
-                await purge_paid_results(config_service, logger, org_id, record_ids)
-            elif config_service is not None:
-                # What a delete that stopped part way did delete: the next pass lists only what is left.
-                await purge_paid_results_of_gone(graph_provider, config_service, logger, org_id, record_ids)
             if result.get("success"):
                 events = build_connector_cleanup_events(
                     org_id=org_id, connector_id=connector_id,

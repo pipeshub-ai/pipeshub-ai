@@ -30,14 +30,14 @@ from harness_core.memories.types import MemoryProposal, MemoryRefused, MemoryUna
 from harness_core.models.transport_model import TransportModel
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from pydantic import JsonValue
 
     from harness_core.kernel.durable.ports import PostRunStep, RunEnding
     from harness_core.logs import HarnessLog
     from harness_core.memories.ports import MemorySource
-    from harness_core.memories.types import MemoryKind, MemoryScope, RecalledMemory
+    from harness_core.memories.types import MemoryKind, MemoryScope
     from harness_core.models.transports.base import LLMTransport
 
 MEMORY_EXTRACTION_STEP: Final = "memory_extraction"
@@ -189,8 +189,13 @@ class MemoryExtractionStep:
             return {"proposed": proposed[0], "skipped": "deadline"}
 
     async def _extract(self, ending: RunEnding, proposed: list[int]) -> JsonValue:
-        recalled = await self._read(self._source.recall)
-        turn = await self._read(self._source.turn_proposals)
+        try:
+            recalled = await self._source.recall()
+            turn = await self._source.turn_proposals()
+        except MemoryUnavailable:
+            # Not knowing what the person already has is not "nothing known": the pass could propose it again.
+            self._log.info("memory.extraction_skipped", reason="memory_unavailable", proposed=0)
+            return {"proposed": 0, "skipped": "memory_unavailable"}
         # A correction may replace a user memory the run was given or one this turn proposed (Node allows both).
         given = {m.memory_id: m.content for m in [*recalled, *turn] if m.scope == "user"}
         known = [*given.values(), *(m.content for m in turn if m.scope != "user"), *proposed_in_turn(ending)]
@@ -216,13 +221,6 @@ class MemoryExtractionStep:
             proposed[0] += 1
         self._log.info("memory.extracted", found=len(facts), proposed=proposed[0])
         return {"proposed": proposed[0]}
-
-    async def _read(self, read: object) -> Sequence[RecalledMemory]:
-        """A memory read the pass can do without: what Node cannot answer is taken as nothing known."""
-        try:
-            return await cast("Callable[[], Awaitable[Sequence[RecalledMemory]]]", read)()
-        except MemoryUnavailable:
-            return []
 
 
 def memory_extraction_steps(

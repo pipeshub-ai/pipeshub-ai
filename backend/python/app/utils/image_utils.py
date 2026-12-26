@@ -4,7 +4,7 @@ import math
 import os
 import re
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urlparse
 
 from app.config import file_types
@@ -587,3 +587,27 @@ EXT_TO_MIME = {
 
 
 mime_to_extension = file_types.MIME_EXTENSION_HINTS
+
+
+def eight_bit_on_white(frame: Any) -> Any:  # noqa: ANN401 - PIL images
+    """``frame`` with wide greys scaled to 8 bits and any transparency put on white; other frames as they are.
+
+    A plain 8-bit conversion clips wide greys (16- or 32-bit integers, floats) to white or black, and turns
+    transparent pixels black, so text on them is lost. Integers up to 16 bits are scaled by the bit depth their
+    brightest value needs (at least 8: 0..4095 as 12-bit, 0..255 as 8-bit), floats up to 1.0 keep their scale;
+    larger values are scaled by the frame's brightest. Floats have no fixed range: past 1.0 they are always
+    scaled by their brightest, as a 16-bit scale would turn floats of a few hundred black."""
+    if frame.mode.startswith("I;16") or frame.mode in ("I", "F"):
+        wide = frame.convert("F") if frame.mode == "F" else frame.convert("I").convert("F")
+        brightest = wide.getextrema()[1]
+        if frame.mode == "F":
+            scale = 255.0 if brightest <= 1.0 else 255.0 / brightest
+        else:
+            # Scaled by the depth the values use: 12-bit scanner output in a 16-bit file, or 8-bit values in an
+            # ``I`` frame, would come out near black under a fixed 16-bit scale.
+            depth = (1 << max(8, int(brightest).bit_length())) - 1
+            scale = 255.0 / depth if brightest <= 65535 else 255.0 / brightest
+        return wide.point(lambda v: v * scale).convert("L")
+    if _has_alpha(frame):
+        return on_white(frame)
+    return frame

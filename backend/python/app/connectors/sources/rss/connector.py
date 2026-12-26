@@ -366,7 +366,7 @@ class RSSConnector(BaseConnector):
             await self.data_entities_processor.on_new_record_groups(
                 [(record_group, permissions)]
             )
-            self.logger.info(
+            self.logger.debug(
                 f"✅ Created record group '{record_group_name}' for feed"
             )
 
@@ -420,6 +420,7 @@ class RSSConnector(BaseConnector):
         # Step 2: Process each feed
         total_articles = 0
         failed_feeds: dict[str, str] = {}
+        self.progress.set_units("feed", 0, len(self.feed_urls))
         for feed_url in self.feed_urls:
             try:
                 count = await self._process_feed(feed_url, app_users)
@@ -432,6 +433,7 @@ class RSSConnector(BaseConnector):
                     self.logger, e, f"❌ Error processing feed {redact_url(feed_url)}: {e}"
                 )
                 failed_feeds[feed_url] = "it could not be saved"
+            self.progress.advance_units("feed")
 
         await self._remove_unconfigured_feeds()
 
@@ -463,7 +465,7 @@ class RSSConnector(BaseConnector):
             return
         stored = {group.get("externalGroupId") for group in groups} - {None, ""}
         for feed_url in sorted(stored - set(self.feed_urls)):
-            self.logger.info(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
+            self.logger.debug(f"🗑️ Removing feed {redact_url(feed_url)}, which is no longer in the settings")
             try:
                 if not await self.data_entities_processor.on_record_group_deleted(feed_url, self.connector_id):
                     self.logger.warning(f"⚠️ Could not remove feed {redact_url(feed_url)}; retrying next sync")
@@ -509,7 +511,7 @@ class RSSConnector(BaseConnector):
             FeedUnreadableError: the feed could not be fetched or parsed. Its
                 stored records are left as they are.
         """
-        self.logger.info(f"📡 Processing feed: {redact_url(feed_url)}")
+        self.logger.debug(f"📡 Processing feed: {redact_url(feed_url)}")
 
         problems: list[str] = []
         feed = await self._fetch_and_parse_feed(feed_url, problems=problems)
@@ -520,10 +522,10 @@ class RSSConnector(BaseConnector):
         await self.create_record_group(feed_url, feed_title)
 
         if not feed.entries:
-            self.logger.info(f"📭 Feed '{feed_title}' has no entries")
+            self.logger.debug(f"📭 Feed '{feed_title}' has no entries")
             return 0
 
-        self.logger.info(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
+        self.logger.debug(f"📰 Feed '{feed_title}' has {len(feed.entries)} entries")
 
         # Process entries in batches
         records_batch: List[Tuple[FileRecord, List[Permission]]] = []
@@ -549,13 +551,13 @@ class RSSConnector(BaseConnector):
             # being retried, with a growing batch, by every later entry.
             if len(records_batch) >= self.batch_size:
                 await self.data_entities_processor.on_new_records(records_batch)
-                self.logger.info(f"  📦 Flushed batch of {len(records_batch)} records")
+                self.logger.debug(f"  📦 Flushed batch of {len(records_batch)} records")
                 records_batch = []
 
         # Flush remaining records
         if records_batch:
             await self.data_entities_processor.on_new_records(records_batch)
-            self.logger.info(
+            self.logger.debug(
                 f"  📦 Flushed final batch of {len(records_batch)} records"
             )
 

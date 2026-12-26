@@ -12,6 +12,7 @@ import { getSyncStrategyLabel, getSyncIntervalLabel } from '../instance-card/uti
 import type { ConnectorInstance, ConnectorConfig } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { PermissionFilterSetting } from './permission-freshness';
+import { RecordsWhenOffSection } from './records-when-off-section';
 
 // ========================================
 // Props
@@ -224,6 +225,12 @@ export function SettingsTab({
 
           <PermissionFilterSetting key={instance._key} instance={instance} />
         </Flex>
+      </SectionCard>
+
+      {/* ── What its records do while it is off ── */}
+      <SectionCard title={t('workspace.connectors.settingsTab.recordsWhenOff.title')}>
+        {/* Keyed by connector only: a save must not remount it and drop keyboard focus from the chosen option. */}
+        <RecordsWhenOffSection key={instance._key} instance={instance} />
       </SectionCard>
 
       {onRequestRemoveConnector ? (

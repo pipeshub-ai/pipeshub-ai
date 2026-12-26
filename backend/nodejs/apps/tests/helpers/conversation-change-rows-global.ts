@@ -4,8 +4,12 @@
  * models it reads and writes and has no database: without this, that append would wait for a connection that never
  * comes. With no connection, the rows go to `unitChangeRows` instead; with one (an itest), they go to the store.
  * A test that stubs `insertMany` itself still wins, and `sinon.restore()` puts this back.
+ *
+ * In the same way a read of message rows asks whether their chats were handed over (`handedOverChats`): with no
+ * connection none was, unless the test stubs that read.
  */
 import mongoose from 'mongoose';
+import * as handOvers from '../../src/libs/repositories/conversation/hand-overs/mongo';
 import { OutboxEvent } from '../../src/libs/repositories/outbox/schema/outbox.schema';
 
 /** The change rows unit tests appended since the last `clearUnitChangeRows`, as their envelopes' payloads. */
@@ -26,3 +30,7 @@ OutboxEvent.insertMany = ((docs: unknown, ...rest: unknown[]) => {
   }
   return Promise.resolve(docs);
 }) as typeof OutboxEvent.insertMany;
+
+const handedOverChats = handOvers.handedOverChats;
+(handOvers as { handedOverChats: typeof handedOverChats }).handedOverChats = (...args) =>
+  connected() ? handedOverChats(...args) : Promise.resolve(new Map());

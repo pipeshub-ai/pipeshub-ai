@@ -165,6 +165,7 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
+import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -180,6 +181,7 @@ import {
   BELOW_APP_KEYS,
   bucketFor,
   hasAnyFilter,
+  openSources,
   removeSelected,
   sameSelection,
   selectedIds,
@@ -209,6 +211,16 @@ function chipForStoredFile(ref: AttachmentRef): UploadedFile {
     ref,
     existing: true,
   };
+}
+
+/** Says that none of the picked sources can be opened. While it is on screen, a refused send needs no toast. */
+function NothingOpenLine() {
+  useEffect(() => nothingOpenLineShown(), []);
+  return (
+    <Text as="div" size="1" role="status" data-testid="nothing-open" style={{ color: 'var(--amber-11)', padding: 'var(--space-1)' }}>
+      {nothingOpenText('picked')}
+    </Text>
+  );
 }
 
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
@@ -974,6 +986,8 @@ export function ChatInput({
   const resolvedWidgetPlaceholder = widgetPlaceholder || resolvedPlaceholder;
 
   const isSearchMode = settings.mode === 'search' && !isAgentChat;
+  const nothingOpen = useChatStore((s) => variant !== 'widget' && isPlainChat(s, s.activeSlotId, agentId) && picksAreClosed(s));
+  const showsNothingOpen = nothingOpen && !isActionMode;
   const canAcceptDrop = !isRegenerateMode && !isSearchMode && settings.queryMode !== 'web-search';
   const composerFilters = variant === 'widget' ? widgetFilters : settings.filters;
   const selectedKbCount = selectedIds(composerFilters).length;
@@ -986,11 +1000,12 @@ export function ChatInput({
   const mentionOnlyUnder = useMemo(() => (isProjectChat && projectScope ? projectMentionRoots(projectScope) : null), [isProjectChat, projectScope]);
   const mentionProjectFiles = isProjectChat ? (projectScope?.linkedKnowledgeBaseId ?? null) : null;
   // What an agent or a project chat sends its question scoped to; plain chats carry theirs as `mentionSelection`.
-  const mentionSourceScope = isAgentChat
+  const composerSourceScope = isAgentChat
     ? (agentKnowledgeScope ?? agentKnowledgeDefaults)
     : isProjectChat
       ? (projectKnowledgeScope ?? projectScope.knowledgeDefaults)
       : null;
+  const mentionSourceScope = useMemo(() => composerSourceScope && openSources(composerSourceScope), [composerSourceScope]);
   const mentionContext = useMemo<ComposerMentionContext>(() => {
     const preferredSources = mentionScopeDefaults
       ? selectedIds(mentionScopeDefaults).flatMap((id) => {
@@ -1019,6 +1034,19 @@ export function ChatInput({
   const outsideProjectMentions = projectMentionScope
     ? chipsInBox.filter((node) => projectMentionPlace(node.id, projectMentionScope, collectionMetaCache) === 'outside')
     : [];
+  // With Internal search off nothing searches a source the question names or the chat has selected: the box says so,
+  // and turning it on stays the person's choice. An agent's sources, and a project's own that nobody narrowed, are not picks.
+  const internalSearchOff =
+    settings.queryMode === 'agent' &&
+    !isSearchMode &&
+    !plusMenuCapabilities.internalSearch &&
+    plusMenuCapabilities.agentHasInternalSearch !== false;
+  const sourcesPicked = isProjectChat
+    ? projectKnowledgeScope !== null && hasAnyFilter(projectKnowledgeScope)
+    : !isAgentChat && selectedKbCount > 0;
+  const sourcesNotSearched =
+    internalSearchOff &&
+    (sourcesPicked || retainedMentions(message, mentions).length > 0);
   const agentResourcesCustomized =
     isAgentChat &&
     (agentKnowledgeScope !== null ||
@@ -2052,15 +2080,15 @@ export function ChatInput({
       };
       // The text leaves the box before the send: the page may swap this composer for another while it is in flight.
       const sentText = message;
-      draft.markSent();
+      const sentFrom = draft.markSent();
       const text = stripMentionPads(resolved.text, inBox);
       const question = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, text) : text;
       const files = refs.length > 0 ? refs : undefined;
       const nodes = sent.length > 0 ? sent : undefined;
       setMessage('');
       const putBack = () => {
-        setMessage((current) => (current === '' ? sentText : current));
-        draft.unmarkSent(sentText);
+        const quote = { excerpt: quotedExcerpt, truncated: quotedExcerptTruncated };
+        if (draft.unmarkSent(sentText, sentFrom, quote)) setMessage((typedSince) => draft.withPutBack(typedSince, sentText, sentFrom));
       };
       // A fourth argument only when there is something extra, so a caller sees the usual three-argument call.
       const sending = resolved.extra ? onSend(question, files, nodes, resolved.extra) : onSend(question, files, nodes);
@@ -3436,6 +3464,33 @@ export function ChatInput({
                 defaultValue: 'Not in this project, so not sent: {{names}}',
               })}
             </Text>
+          ) : null}
+          {internalSearchOff && !isActionMode ? (
+            <Flex align="center" gap="3" wrap="wrap" style={{ padding: sourcesNotSearched ? 'var(--space-1)' : undefined }}>
+              {/* In place before its text, so a screen reader says the text when it comes. */}
+              <Text size="1" role="status" data-testid="sources-not-searched" style={{ color: 'var(--amber-11)' }}>
+                {sourcesNotSearched ? t('chat.atMenu.internalSearchOff') : null}
+              </Text>
+              {sourcesNotSearched ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  color="gray"
+                  size="1"
+                  className="touch-size"
+                  onClick={() => {
+                    plusMenuCapabilities.onToggleInternalSearch(true);
+                    // The button goes with the line: focus stays in the composer, not on the page.
+                    composerRef.current?.focus();
+                  }}
+                >
+                  {t('chat.atMenu.internalSearchTurnOn')}
+                </Button>
+              ) : null}
+            </Flex>
+          ) : null}
+          {showsNothingOpen ? (
+            <NothingOpenLine />
           ) : null}
           {commandState.phase === 'args' && !isActionMode ? <CommandArgsBar state={commandState} /> : null}
           {(commandState.phase === 'builtin' || commandState.phase === 'word') && !isActionMode && !slashMenuOpen ? (

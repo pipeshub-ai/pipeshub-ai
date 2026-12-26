@@ -13,7 +13,7 @@ import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { agentArchivesScope, agentListScope, chatListScope, ListScopeEnv, withListScope } from '../helpers/list-scope'
 import { turnDeps } from '../helpers/turn-deps'
 import { inRequestOrg } from '../../../helpers/request-org-context'
-import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { FakeAIBackend, FakeSSEResponse, holdMetadataAs, InMemoryChatStore, METADATA_FORMS, oid, settle, textOf } from './chat-test-harness'
 import { registerUpstreams } from '../../../../src/libs/http/upstream-call'
 import { registerAppUpstreams } from '../../../../src/modules/tokens_manager/config/config'
 
@@ -906,6 +906,27 @@ describe('es_controller agent-chat sharing: read-only for recipients, owner-only
 
       expect(asRecipient.error?.statusCode).to.equal(404)
       expect(asOwner.status).to.equal(200)
+    })
+
+    for (const form of METADATA_FORMS) it(`neither the owner nor a recipient is told whose chat it was before a hand-over (${form})`, async () => {
+      const s = setup()
+      shareWith(s, RECIPIENT)
+      const earlier = String(oid())
+      const chat = s.store.session(s.agentChatId)!
+      chat.set({
+        metadata: { handedOver: [{ from: earlier, seq: 1 }] },
+        failedRunBy: earlier,
+        conversationErrors: [{ message: 'The model is busy.', requestedBy: earlier }],
+      })
+      s.store.addMessage(chat, { messageType: 'user_query', content: 'asked before', authorUserId: earlier })
+      s.store.addMessage(chat, { messageType: 'bot_response', content: 'answered before', requestedBy: earlier })
+      holdMetadataAs(chat, form)
+      for (const user of [owner, recipient]) {
+        const out = await callJson(getHandler(), request(user, agentParams(s)))
+        expect(out.status).to.equal(200)
+        expect(textOf(out.body)).to.not.include(earlier)
+        expect(textOf(out.body), 'the earlier turns stay').to.include('asked before')
+      }
     })
 
     it('the plain-chat read route does not expose an agent chat shared with the recipient', async () => {

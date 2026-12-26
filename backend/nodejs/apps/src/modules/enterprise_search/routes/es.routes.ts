@@ -32,15 +32,19 @@ import {
   runHistoryRecords,
   recordApprovals,
   AGENT_HARNESS_ADMITTED_HISTORY_CHECK,
+  AGENT_HARNESS_OWN_ANSWER_CHECK,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
 } from '../../agent-harness/composition';
 import {
   slackSurface,
   webSurface,
 } from '../../agent-harness/transport/chat-turn-route';
 import { Container } from 'inversify';
+import { ownAnswerCheck, senderHistoryCheck } from '../utils/own-answers';
 import { createSessionRoles as createStoredSessionRoles } from '../../../libs/repositories/agent-harness/session-roles';
 import type { SessionRoleLookup } from '../../agent-harness/ports/session-roles';
 import { refuseNonOwnerTurns, storedAsker } from '../utils/turn-role-guard';
+import { keepChatScopeForMcp } from '../utils/mcp-chat-scope';
 import { forkConversation as forkConversationPrivately } from '../controller/session-fork.controller';
 import {
   grepRecords,
@@ -237,11 +241,13 @@ import {
   agentConversationShareParamsSchema,
   agentConversationUnshareParamsSchema,
   carriedAttachmentsSchema,
+  readableChatFilesSchema,
 } from '../validators/es_validators';
 import { AppConfig, loadAppConfig } from '../../tokens_manager/config/config';
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { carriedAttachments } from '../lifecycle/carried-attachments';
+import { readableChatFiles } from '../services/conversation/sharing/readable-chat-files';
 import {
   AuthenticatedServiceRequest,
   AuthenticatedUserRequest,
@@ -332,6 +338,18 @@ export function createConversationalRouter(container: Container): Router {
         artifacts: artifactEraser,
       }),
     );
+  }
+  // What a turn's model is given of its sender's earlier answers, and what a finished run's views show its actor.
+  const configOf = (): AppConfig => container.get<AppConfig>('AppConfig');
+  if (!container.isBound(AGENT_HARNESS_SENDER_HISTORY_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_SENDER_HISTORY_CHECK)
+      .toConstantValue(senderHistoryCheck(configOf));
+  }
+  if (!container.isBound(AGENT_HARNESS_OWN_ANSWER_CHECK)) {
+    container
+      .bind(AGENT_HARNESS_OWN_ANSWER_CHECK)
+      .toConstantValue(ownAnswerCheck(configOf));
   }
   const guards = requireConversationGuards(container);
   const turnDeps = requireTurnDeps(container);
@@ -572,6 +590,14 @@ export function createConversationalRouter(container: Container): Router {
     carriedAttachments,
   );
 
+  // The Python services' access check: which files of shared chats a person may open now.
+  router.post(
+    '/internal/files/readable',
+    authMiddleware.scopedTokenValidator(TokenScopes.CONVERSATION_FILE_READERS),
+    ValidationMiddleware.validate(readableChatFilesSchema),
+    readableChatFiles(guards),
+  );
+
   /**
    * @route DELETE /api/v1/conversations/attachments/:recordId
    * @desc  Delete a previously uploaded chat attachment (fire-and-forget from the UI).
@@ -698,6 +724,7 @@ export function createConversationalRouter(container: Container): Router {
       ),
     ),
     harnessTurnRoleGuard,
+    keepChatScopeForMcp,
     defaultChatModel,
     chatTurn,
     turnRoleGuard,
@@ -1469,6 +1496,7 @@ export function createAgentConversationalRouter(container: Container): Router {
     ),
     agentModel,
     turnRoleGuard,
+    keepChatScopeForMcp,
     agentTurn,
     legacyAgentTurn,
     guards.authorize('send', 'agent'),

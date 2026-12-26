@@ -349,7 +349,8 @@ describe('ENGINE-SETUP: the operator readiness route and its CLI', () => {
   });
 
   it('ESR-8: run as a command, its log goes to stderr: stdout is only the answer', function () {
-    this.timeout(110_000);
+    // It waits 20 s for the store, after loading its modules from source, which takes most of a minute on a busy machine.
+    this.timeout(190_000);
     const app = join(__dirname, '..', '..', '..');
     // No store answers here: the command logs that, prints no answer and exits 3.
     const run = spawnSync(
@@ -358,7 +359,7 @@ describe('ENGINE-SETUP: the operator readiness route and its CLI', () => {
       {
         cwd: app,
         encoding: 'utf8',
-        timeout: 100_000,
+        timeout: 180_000,
         env: {
           PATH: process.env.PATH,
           TS_NODE_TRANSPILE_ONLY: 'true',

@@ -11,16 +11,23 @@ import {
   erasureJobId,
   requestsOrg,
 } from '../domain/session-erasure';
-import { ErasureJobStore } from '../ports/session-erasure';
+import {
+  ErasedSession,
+  ErasureJobStore,
+  ErasuresKeepingRunText,
+} from '../ports/session-erasure';
 
 interface Held {
   job: ErasureJob;
   holder: string | null;
   leaseExpiresAt: number | null;
+  runTextErased?: true;
 }
 
 /** Erasure jobs in memory, on an injected clock: tests and single-process runs. */
-export class InMemoryErasureJobStore implements ErasureJobStore<unknown> {
+export class InMemoryErasureJobStore
+  implements ErasureJobStore<unknown>, ErasuresKeepingRunText
+{
   private readonly jobs = new Map<string, Held>();
 
   constructor(private readonly clock: () => number = Date.now) {}
@@ -102,6 +109,7 @@ export class InMemoryErasureJobStore implements ErasureJobStore<unknown> {
       completedAt: next === null ? now : null,
     };
     held.leaseExpiresAt = next === null ? null : now + leaseMs;
+    if (job.step === 'journal') held.runTextErased = true;
     return true;
   }
 
@@ -138,6 +146,37 @@ export class InMemoryErasureJobStore implements ErasureJobStore<unknown> {
       if (held !== undefined) found.set(sessionId, structuredClone(held.job));
     }
     return found;
+  }
+
+  async keepingRunText(
+    after: ErasedSession | null,
+    limit: number,
+  ): Promise<{ sessions: ErasedSession[]; next: ErasedSession | null }> {
+    const from =
+      after === null ? '' : erasureJobId(after.orgId, after.sessionId);
+    const read = [...this.jobs]
+      .filter(([id]) => id > from)
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .slice(0, limit)
+      .map(([, held]) => held);
+    const session = ({ job }: Held): ErasedSession => ({
+      orgId: job.orgId,
+      sessionId: job.sessionId,
+    });
+    const last = read[read.length - 1];
+    return {
+      sessions: read
+        .filter(
+          (held) => held.job.status === 'completed' && !held.runTextErased,
+        )
+        .map(session),
+      next: read.length < limit || last === undefined ? null : session(last),
+    };
+  }
+
+  async runTextErased(orgId: string, sessionId: string): Promise<void> {
+    const held = this.jobs.get(erasureJobId(orgId, sessionId));
+    if (held?.job.status === 'completed') held.runTextErased = true;
   }
 
   async now(): Promise<number> {

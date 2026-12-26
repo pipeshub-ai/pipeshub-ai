@@ -88,6 +88,16 @@ class TestDecisions(unittest.TestCase):
                 checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
                 self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_dashboard_contract_runs_both_readers(self) -> None:
+        # test_contract_vectors.py (Python) and contract-vectors.test.ts (Node) read the same files.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("contracts/dashboards/**", triggers)
+        for name in ("definition.schema.json", "vectors/definitions.json"):
+            with self.subTest(name=name):
+                checks = runs(f"contracts/dashboards/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+                self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)
@@ -102,6 +112,12 @@ class TestDecisions(unittest.TestCase):
         checks = runs("backend/db/tests/test_kv_access_map.py")
         self.assertIn("python_unit", checks)
         self.assertFalse(checks & {"frontend", "node_build"})
+
+    def test_a_deployment_shell_script_runs_the_pipe_reader_guard(self) -> None:
+        # tests/unit/deployment/test_pipe_readers_under_pipefail.py reads every deployment script.
+        for path in ("deployment/helm/aws/deploy.sh", "deployment/docker-compose/install.sh", "deployment/native/lib.sh"):
+            with self.subTest(path=path):
+                self.assertIn("python_unit", runs(path))
 
     def test_a_python_only_change_runs_no_node_or_frontend(self) -> None:
         checks = runs("backend/python/app/connectors/sources/jira/connector.py")
@@ -282,6 +298,14 @@ def _module_file(python: Path, module: str) -> Path | None:
     return None
 
 
+def _tests_imports(path: Path, python: Path) -> set[str]:
+    """Every ``tests...`` module a file may import: relative imports resolved, and ``from tests.a import b`` also as ``tests.a.b``."""
+    package = ".".join(path.relative_to(python).parent.parts)
+    # The pattern also reads a file that does not parse.
+    found = set(_TESTS_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")))
+    return found | {module for module in _imports(path, package) if module.split(".")[0] == "tests"}
+
+
 def _helpers_the_integration_tests_import() -> set[str]:
     python = ROOT / "backend" / "python"
     integration = python / "tests" / "integration"
@@ -292,7 +316,7 @@ def _helpers_the_integration_tests_import() -> set[str]:
         if path in seen:
             continue
         seen.add(path)
-        for module in _TESTS_IMPORT.findall(path.read_text(encoding="utf-8", errors="ignore")):
+        for module in _tests_imports(path, python):
             found = _module_file(python, module)
             if found is not None and found not in seen:
                 todo.append(found)

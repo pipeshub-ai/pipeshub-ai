@@ -49,8 +49,7 @@ from app.harness.assembly.loop import model_name
 from app.harness.assembly.model import admitted, helper_model_scope, metered
 from app.harness.assembly.teardown import close_environment
 from app.harness.assembly.tool_environment import build_tool_environment
-from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import CitationJournal
+from app.harness.citations import CitationJournal, citations_event
 from app.harness.classification import (
     ModelGuard,
     classification_guarded,
@@ -156,6 +155,7 @@ from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
 from harness_core.activity import BoundedCommandActivity
@@ -189,6 +189,7 @@ from harness_core.gateway.asking import asks_person
 from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
+from harness_core.journal.children import workspace_of_run
 from harness_core.journal.types import (
     AGENT_READS,
     KNOWLEDGE_EXPORTS,
@@ -312,7 +313,9 @@ class DurableEngineServices:
     clock: Clock
     placeholder_key: bytes = field(repr=False)
     # Skills a run pins, resolved and seeded by the controller; ``None``: the run gets none.
-    skill_bundles_for: Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str], SkillBundleBuilder] | None = None
+    skill_bundles_for: (
+        Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str, str], SkillBundleBuilder] | None
+    ) = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     # P9: spans of sandbox acquires and tool calls (``HARNESS_OTEL``; none by default).
     tracer: HarnessTracer = NOOP_TRACER
@@ -824,7 +827,7 @@ class PipesHubEngineAssembler:
                     else runtime.child_result
                 ),
                 task_facts="\n\n".join(
-                    line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
+                    line for line in (named_repositories_line(named), engine_time_line(run.engine_time, run.timezone)) if line
                 ),
             )
             log.info(
@@ -917,7 +920,7 @@ class PipesHubEngineAssembler:
 
         def citations_for(invocation_id: str) -> NewEvent | None:
             delta = citations.delta(invocation_id)
-            return NewEvent(CITATIONS_EVENT, delta, critical=False) if delta is not None else None
+            return citations_event(delta, log=log) if delta is not None else None
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)
@@ -1213,7 +1216,8 @@ class PipesHubEngineAssembler:
             from harness_core.skills.memory import InMemorySkillContentSource
 
             return StoredSkillBundleBuilder(source=InMemorySkillContentSource(), objects=objects, workspaces=workspaces)
-        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id)
+        workspace_id = workspace_of_run(claim.spec, claim.session_id)
+        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id, workspace_id)
 
 
 def granted_capabilities(catalog: Any) -> Callable[[], Awaitable[Mapping[str, JsonValue]]]:  # noqa: ANN401 - Catalog
@@ -1303,7 +1307,7 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
         return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
-    rendered = render_memories(given)
+    rendered = render_memories(given, zone=resolve_zone(run.timezone))
     log.info(
         "memory.recalled",
         pinned=len(recalled),

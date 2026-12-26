@@ -47,4 +47,15 @@ describe.each(pages)('%s sign-in callback page', (_name, Page) => {
     expect(window.close).toHaveBeenCalled();
     expect(screen.queryByText(en.auth.login.notCompletedTitle)).toBeNull();
   });
+
+  it('refuses an answer to a sign-in this browser did not start', () => {
+    const postMessage = vi.fn();
+    window.opener = { postMessage };
+    window.localStorage.clear();
+    window.history.replaceState(null, '', '/?code=c&state=planted#id_token=t&state=planted');
+    show();
+    expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(postMessage.mock.calls[0][0]).toMatchObject({ type: `${_name.toUpperCase()}_AUTH_ERROR` });
+    window.history.replaceState(null, '', '/');
+  });
 });

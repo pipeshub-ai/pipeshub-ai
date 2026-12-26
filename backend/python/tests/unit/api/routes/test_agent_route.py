@@ -6,6 +6,7 @@ streaming logic.
 """
 
 import json
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -13,6 +14,13 @@ from fastapi import HTTPException
 
 from tests.support.agent_versions import versions_beside
 from tests.support.ai_mode_config import resolver_ready
+from tests.support.bound_org import bind_test_org
+
+
+@pytest.fixture
+def _caller_org_bound() -> Iterator[str]:
+    """``authMiddleware`` binds the caller's org (``org-1`` here); these tests call the route functions directly."""
+    yield from bind_test_org("org-1")
 
 
 @pytest.fixture(autouse=True)
@@ -1465,6 +1473,7 @@ class TestGetWebSearchProviderUsage:
 # =============================================================================
 
 
+@pytest.mark.usefixtures("_caller_org_bound")
 class TestAgentCreatedByMongoId:
     @pytest.mark.asyncio
     async def test_get_agent_maps_graph_created_by_to_mongo_user_id(self) -> None:

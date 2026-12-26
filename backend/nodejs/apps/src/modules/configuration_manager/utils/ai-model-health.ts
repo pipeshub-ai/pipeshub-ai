@@ -58,6 +58,7 @@ export async function healthCheckModel(
   ok: boolean;
   message: string;
   unavailable?: Error;
+  status?: number;
   endpoint?: string;
 }> {
   const options: AICommandOptions = {
@@ -91,5 +92,6 @@ export async function healthCheckModel(
   return {
     ok: false,
     message: data.message || data.error?.message || 'Health check failed',
+    status: response?.statusCode,
   };
 }

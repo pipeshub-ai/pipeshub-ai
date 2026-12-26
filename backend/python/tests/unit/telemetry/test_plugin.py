@@ -149,3 +149,63 @@ def test_the_ops_exporter_stays_off_unless_its_own_switch_is_on(monkeypatch) -> 
         platform_events.emit("resource_governor.stopped", service="indexing")
     finally:
         loaded.close()
+
+
+async def test_the_agent_loops_model_calls_reach_the_prompt_cache_metrics_through_events(host, monkeypatch) -> None:
+    """Loaded, the plug-in hears each model call the agent loop announces and records its cache counts; the agent
+    loop asks it for nothing."""
+    from app.agent_loop_lib.core.messages import UserMessage
+    from app.agent_loop_lib.core.responses import TokenUsage
+    from app.agents.agent_loop.agent_call_events import ModelCallRequest
+    from app.agents.agent_loop.usage_transport import UsageReportingTransport
+    from app.plugins.telemetry import flag
+    from app.plugins.telemetry.modules import prompt_cache_metrics as module
+    from tests.unit.agents.adapter.support.scripted_transport import ScriptedTransport
+
+    monkeypatch.setenv("TELEMETRY_COLLECTION_FLAG", "true")
+    monkeypatch.setattr(flag._Consent, "given", True)
+    recorded: list[tuple[str, str, int]] = []
+    monkeypatch.setattr(
+        module, "record_call", lambda *, source, provider, model, usage: recorded.append((source, model, usage.cache_read_tokens)),
+    )
+    assert platform_events.is_listening("agent.model_call.started", module.call_started)
+    assert platform_events.is_listening("agent.model_call.finished", module.call_finished)
+    usage = TokenUsage(input_tokens=1_000, cache_read_tokens=900, cache_write_tokens=50, cache_reported=True)
+    inner = ScriptedTransport().add_text("ok", usage=usage)
+    inner._model = "claude-opus-5-5"
+    transport = UsageReportingTransport(inner, lambda *_: None, model_calls=ModelCallRequest(conversation_id="conv-1"))
+    await transport.complete([UserMessage(content="hi")])
+    assert recorded == [("main", "claude-opus-5-5", 900)]
+
+
+@pytest.mark.parametrize(
+    ("service", "binds"), [("query_service", True), ("agent_harness_worker", True), ("indexing_service", False)],
+)
+async def test_only_the_services_whose_agents_call_models_bind_the_prompt_cache_store(
+    monkeypatch, service: str, binds: bool,
+) -> None:
+    from app.plugins.telemetry.modules import prompt_cache_metrics as module
+
+    calls: list[str] = []
+
+    async def bind(config_service, log) -> None:
+        calls.append("bind")
+
+    async def close() -> None:
+        calls.append("close")
+
+    async def quiet(self) -> None:
+        return None
+
+    monkeypatch.setattr(module, "bind_shared_prefix_store", bind)
+    monkeypatch.setattr(module, "close_shared_prefix_store", close)
+    monkeypatch.setattr(CollectionSettingWatcher, "start", quiet)
+    monkeypatch.setattr(CollectionSettingWatcher, "stop", quiet)
+    monkeypatch.delitem(plugins._capabilities, USAGE_PUSH, raising=False)
+    loaded = plugins.load_plugins(service, ["app.plugins.telemetry"])
+    try:
+        await loaded.start(config_service=MagicMock(), logger=logging.getLogger("test"))
+        await loaded.stop()
+    finally:
+        loaded.close()
+    assert calls == (["bind", "close"] if binds else [])

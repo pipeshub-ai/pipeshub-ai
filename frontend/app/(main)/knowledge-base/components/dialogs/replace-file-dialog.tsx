@@ -24,6 +24,12 @@ const FILE_TYPE_MIME_MAP: Record<string, string[]> = {
   XLSX: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   PPT: ['application/vnd.ms-powerpoint'],
   PPTX: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  // A browser gives a file's type in lower case.
+  DOCM: ['application/vnd.ms-word.document.macroenabled.12'],
+  XLSM: ['application/vnd.ms-excel.sheet.macroenabled.12'],
+  PPTM: ['application/vnd.ms-powerpoint.presentation.macroenabled.12'],
+  DOTX: ['application/vnd.openxmlformats-officedocument.wordprocessingml.template'],
+  POTX: ['application/vnd.openxmlformats-officedocument.presentationml.template'],
   CSV: ['text/csv'],
   JSON: ['application/json'],
   MD: ['text/markdown', 'text/x-markdown', 'application/x-markdown', 'text/plain'],

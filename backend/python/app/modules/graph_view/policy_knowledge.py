@@ -162,7 +162,7 @@ class KnowledgeVisibilityPolicy:
     async def access_context(self) -> EntityAccessContext:
         if self._access_context is None:
             self._access_context = await get_entity_access_context(
-                None, self._graph, org_id=self._org_id, user_id=self._user_id,
+                self._graph, org_id=self._org_id, user_id=self._user_id,
             )
         return self._access_context
 

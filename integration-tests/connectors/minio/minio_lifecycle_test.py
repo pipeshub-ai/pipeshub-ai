@@ -312,7 +312,7 @@ class TestMinioLifecycle:
         second = pipeshub_client.request("DELETE", f"/api/v1/connectors/{cid}")
         if second.status_code != 404:  # 404 once the delete already finished
             assert second.status_code == 409, f"a second delete must be refused; got HTTP {second.status_code}"
-            assert "already in progress" in second.text
+            assert "being deleted" in second.text, second.text[:300]
 
         await graph_provider.assert_connector_graph_fully_cleaned(cid, timeout=300)
         # The stopped sync writes nothing after the delete.
@@ -359,7 +359,9 @@ class TestMinioLifecycle:
             assert pipeshub_client.stream_record(record.id).content == readable.encode()
             notices = pipeshub_client.request("GET", "/api/v1/notifications", params={"limit": 100}).json().get("notifications", [])
             warned = [n for n in notices if n.get("title") == f"{name}: Some folders cannot be read"]
-            assert warned and f"folder '{prefix}locked/'" in warned[0].get("message", ""), [n.get("title") for n in notices][:10]
+            assert warned, [n.get("title") for n in notices][:10]
+            message = warned[0].get("message", "")
+            assert f"{bucket}/{prefix}locked/ (AccessDenied)" in message and f"{prefix}open" not in message, message
         finally:
             if cid:
                 pipeshub_client.delete_connector(cid)

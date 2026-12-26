@@ -325,7 +325,8 @@ def _entity(cls, req, mode) -> object:
     kw = dict(req)
     if mode != "minimal":
         for name, field in cls.model_fields.items():
-            if name in req:
+            # A field the model never serialises (a parser's note of the stored value) is no part of a payload.
+            if name in req or field.exclude:
                 continue
             if mode == "nulls":
                 if _nullable(field.annotation):
