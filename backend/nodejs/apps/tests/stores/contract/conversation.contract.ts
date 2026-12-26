@@ -3300,6 +3300,138 @@ export function describeConversationContract(fx: ConversationFixture): void {
       expect(await ask(org, user, ['none'], ['not-an-id'])).to.deep.equal([]);
     });
 
+    describe('a message carries the file it shows, unless someone else is noted to have put it there', () => {
+      const naming = (recordId: string, over: Record<string, unknown> = {}) =>
+        ({ ...userMsg('with file'), attachments: [{ recordId, recordName: 'f' }], ...over }) as NewMessage;
+      /** Whether the org's messages carry one of Ann's files. */
+      const world = () => {
+        const org = fx.newId(), ann = fx.newId(), bob = fx.newId();
+        const carries = async (recordId: string, ownerId: string | null = ann, orgId = org): Promise<boolean> => {
+          const ownerOf = new Map(ownerId === null ? [] : [[recordId, ownerId]]);
+          const carrier = (await repo.findAttachmentCarriers(orgId, [recordId], ownerOf)).has(recordId);
+          expect((await repo.listCarriedAttachments(orgId, [recordId], undefined, { ownerOf })).includes(recordId)).to.equal(carrier);
+          return carrier;
+        };
+        return { org, ann, bob, carries };
+      };
+
+      it('counts what the owner sent, and not a file noted as put there by someone else', async () => {
+        const { org, ann, bob, carries } = world();
+        const own = await open(org, ann, {}, naming('ann-1'));
+        const noted = (recordId: string, over = {}) => naming(recordId, { filesPutBy: [{ recordId, userId: bob }], ...over });
+        const theirs = await open(org, bob, {}, noted('ann-1'));
+        await repo.appendMessages(theirs._id, org, [noted('ann-2')]);
+        await repo.appendMessages(own._id, org, [noted('ann-3', { senderId: bob })]);
+        expect(await carries('ann-1')).to.equal(true);
+        for (const id of ['ann-2', 'ann-3']) {
+          expect(await carries(id), id).to.equal(false);
+          // Whose it is not said: any message counts.
+          expect(await carries(id, null), id).to.equal(true);
+        }
+        // That she writes there herself changes nothing: she did not put the file there, and it opens for no one by this row.
+        await repo.appendMessages(theirs._id, org, [{ ...userMsg('hello'), senderId: ann } as NewMessage]);
+        expect(await carries('ann-2')).to.equal(false);
+        // The chat being deleted is left out, and what someone else put there keeps nothing.
+        const elsewhere = { liveOnly: true, ownerOf: new Map([['ann-1', ann]]) };
+        expect(await repo.listCarriedAttachments(org, ['ann-1'], own._id, elsewhere)).to.deep.equal([]);
+        expect(await repo.listCarriedAttachments(org, ['ann-1'], theirs._id, elsewhere)).to.deep.equal(['ann-1']);
+      });
+
+      it('an older row, which can name the wrong person or no one, keeps the file it shows', async () => {
+        const { org, ann, bob, carries } = world();
+        const rows = [
+          ['names no one, in a chat that changed hands before that was recorded', naming('ann-1')],
+          ['asked again by the next owner', naming('ann-2', { requestedBy: bob })],
+          ['written by someone else, the file added by an edit', naming('ann-3', { authorUserId: bob })],
+          ['the same, from someone it was shared with', naming('ann-4', { senderId: bob })],
+          ['a name filled in later', naming('ann-5', { filesPutBy: [{ recordId: 'ann-5', userId: bob, assumed: true }] })],
+          ['a note about another file only', naming('ann-6', { senderId: bob, filesPutBy: [{ recordId: 'bob-1', userId: bob }] })],
+        ] as const;
+        // Nothing else of Ann's is in the chat, and it says nothing of her.
+        const chat = await open(org, bob);
+        await repo.appendMessages(chat._id, org, rows.map(([, row]) => row));
+        for (const [what, row] of rows) expect(await carries(row.attachments![0]!.recordId), what).to.equal(true);
+        await repo.softDelete(chat._id, actor(org, bob));
+        const ownerOf = new Map([['ann-1', ann]]);
+        expect(await repo.listCarriedAttachments(org, ['ann-1'], undefined, { liveOnly: true, ownerOf }), 'a deleted chat').to.deep.equal([]);
+      });
+
+      it("another organization's upload is carried by its own organization's messages alone", async () => {
+        const { org, ann, bob, carries } = world();
+        const elsewhere = fx.newId();
+        await open(org, bob, {}, naming('far-1', { filesPutBy: [{ recordId: 'far-1', userId: bob }] }));
+        expect(await carries('far-1', ann, elsewhere)).to.equal(false);
+        await open(elsewhere, ann, {}, naming('far-1'));
+        expect(await carries('far-1', ann, elsewhere)).to.equal(true);
+        expect(await carries('far-1', ann)).to.equal(false);
+      });
+
+      it('a chat handed over still carries what its earlier owner put there', async () => {
+        const { org, ann, bob, carries } = world();
+        const chat = await open(org, ann, {}, naming('ann-1'));
+        await repo.transferOwners(org, [chat._id], ann, bob);
+        await repo.appendMessages(chat._id, org, [naming('ann-2', { filesPutBy: [{ recordId: 'ann-2', userId: bob }] })]);
+        expect(await carries('ann-1')).to.equal(true);
+        expect(await carries('ann-2'), 'put there by the next owner').to.equal(false);
+      });
+
+      it('asked again and again by someone else, only a name noted when the file was put there says it is not the owner\'s', async () => {
+        const { org, ann, bob, carries } = world();
+        const file = (recordId: string) => ({ recordId, recordName: 'f' });
+        const chat = await open(org, ann, {}, userMsg('hello'));
+        let [question] = await repo.appendMessages(chat._id, org, [
+          naming('ann-1', {
+            senderId: bob,
+            attachments: ['ann-1', 'ann-2'].map(file),
+            filesPutBy: [{ recordId: 'ann-2', userId: bob }],
+          }),
+        ]);
+        const stillSo = async (when: string) => {
+          expect(await carries('ann-1'), `no name noted, ${when}`).to.equal(true);
+          expect(await carries('ann-2'), `noted as someone else's, ${when}`).to.equal(false);
+        };
+        await stillSo('as first stored');
+        for (const when of ['asked again', 'asked again twice']) {
+          const filesPutBy = await repo.whoPutQuestionFiles(org, chat._id, question!._id);
+          expect(filesPutBy, when).to.deep.equal([
+            { recordId: 'ann-1', userId: bob, assumed: true },
+            { recordId: 'ann-2', userId: bob },
+          ]);
+          await repo.deleteMessages([question!._id], org, undefined, chat._id);
+          [question] = await repo.appendMessages(chat._id, org, [
+            naming('ann-1', { senderId: bob, attachments: ['ann-1', 'ann-2'].map(file), filesPutBy }),
+          ]);
+          await stillSo(when);
+        }
+        // An edit that leaves the files where they are changes nothing of it.
+        await repo.updateUserQueryContent(question!._id, org, chat._id, 'edited', { attachments: ['ann-1', 'ann-2'].map(file), putBy: bob });
+        await stillSo('edited');
+        // Another chat of hers that holds both goes.
+        const other = await open(org, ann, {}, naming('ann-1', { attachments: ['ann-1', 'ann-2'].map(file) }));
+        expect(await carries('ann-2'), 'while her other chat holds it').to.equal(true);
+        await repo.deleteMessages((await repo.listMessages(other._id, { orgId: org })).map((m) => m.dto._id), org, undefined, other._id);
+        await stillSo('her other chat gone');
+        // What a file opens for is by the name alone, assumed or noted.
+        const holding = await repo.listOwnedChatsHolding(org, [{ recordId: 'ann-1', ownerId: ann }]);
+        expect(holding).to.deep.equal([]);
+      });
+
+      it('a copy carries every file it shows, and not what someone else put below the copied messages', async () => {
+        const { org, bob, carries } = world();
+        const noted = (recordId: string, over = {}) => naming(recordId, { filesPutBy: [{ recordId, userId: bob }], ...over });
+        const fork = await open(
+          org, bob, { metadata: { forkedFromConversationId: fx.newId(), forkedMessageCount: 1 } } as Partial<NewSession>, noted('ann-1'),
+        );
+        await repo.appendMessages(fork._id, org, [noted('ann-2'), noted('ann-3', { copied: true })]);
+        expect(await carries('ann-1')).to.equal(true);
+        expect(await carries('ann-2')).to.equal(false);
+        expect(await carries('ann-3')).to.equal(true);
+        // How many were copied is not said: all of them may be.
+        await open(org, bob, { metadata: { forkedFromConversationId: fx.newId() } } as Partial<NewSession>, noted('ann-4'));
+        expect(await carries('ann-4')).to.equal(true);
+      });
+    });
+
     it('an archive of the owner a chat leaves is the next owner\'s, and one someone else made stays theirs', async () => {
       const org = fx.newId(), bob = fx.newId(), ann = fx.newId(), eve = fx.newId();
       const own = await open(org, bob), others = await open(org, bob), live = await open(org, bob);
