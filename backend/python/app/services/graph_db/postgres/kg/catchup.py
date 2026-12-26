@@ -7,6 +7,7 @@ then the log rows committed before the start are dropped (every node was read af
 
 Nothing is taken from a reader by it: the connector was not current while its rows waited (``drainer.is_current``), the rows wait until its copy is finished, and the listing goes on
 reading the rows kg holds, now nearer to the graph. It ends as any finished copy: not verified, which the connector's next turn stamps, verifies and promotes (:mod:`bootstrap`).
+A connector that links records across connectors may have changed what the others that do hold: its rows are what keeps them off the copy too, so they are all copied again with it.
 The rows of no connector ('') may name anything: past the limit every connector and the org's principals are copied again.
 
 shortcut: a catch-up that is cut (a restart) starts again from its first page, the log being as it was; keep its cursor in the database if a copy comes to outlast the time between two restarts.
@@ -59,6 +60,9 @@ UPTO = "/* pipeshub:kg.catchup_upto */ SELECT pg_current_snapshot()::text"
 # The connectors kg has a copy of, whole or begun: one never begun reads the graph after the rows it is dropped of.
 COPIES = """/* pipeshub:kg.catchup_copies */ SELECT k.id, s.app_sk FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk AND k.coll = 1
     WHERE s.org_id = $1 AND s.backfill_cursor IS NOT NULL"""
+# The connectors that hold records under another's, or other connectors' records under theirs.
+LINKED = """/* pipeshub:kg.catchup_linked */ SELECT k.id FROM kg.projection_state s JOIN kg.node_keys k ON k.org_id = s.org_id AND k.sk = s.app_sk AND k.coll = 1
+    WHERE s.org_id = $1 AND s.cross_app"""
 JOBS = "/* pipeshub:kg.catchup_jobs */ SELECT id FROM kg.restamp_queue WHERE org_id = $1 AND app_sk = $2 ORDER BY id"
 MARKED = "/* pipeshub:kg.catchup_marked */ SELECT sk, coll, id, kind FROM kg.records WHERE org_id = $1 AND fence_job = $2 ORDER BY sk LIMIT $3"
 # Principals kg keeps a key of and the graph no node.
@@ -204,8 +208,8 @@ async def drop(db: KernelDB, org: str, scopes: set[str], upto: str, *, stop: asy
 
 
 async def catch_up(db: KernelDB, org: str, scopes: set[str], *, stop: asyncio.Event | None = None) -> int:
-    """Copy the connectors of ``scopes`` again (all of them and the principals when '' is one) and drop the log rows that covers; returns the rows dropped. The drain leaves these
-    connectors' rows alone meanwhile (``drainer.BEHIND``). A connector whose copy failed keeps its rows, and so do the rows of no connector then."""
+    """Copy the connectors of ``scopes`` again (all of them and the principals when '' is one; with one linked to others, every linked one) and drop the log rows that covers; returns the rows dropped. The drain leaves these
+    connectors' rows alone meanwhile (``drainer.BEHIND``). A connector whose copy failed keeps its rows, and so do the rows of no connector and of those linked to it then."""
     t0 = time.perf_counter()
     with bind(_ctx(org)):
         upto = await db.run(lambda tx: tx.fetchval(UPTO))
@@ -223,9 +227,21 @@ async def catch_up(db: KernelDB, org: str, scopes: set[str], *, stop: asyncio.Ev
                 except Exception:
                     logger.exception("kg: connector %s could not be copied again; its changes stay in the log", app_id)
                     return False
-        order = sorted(apps)
-        done = {a for a, ok in zip(order, await asyncio.gather(*(one(a) for a in order)), strict=True) if ok}
-        done |= scopes - copies - {""}                 # no copy of it yet: the one to come reads the graph after these rows
+        done = scopes - copies - {""}                 # no copy of it yet: the one to come reads the graph after these rows
+        tried: set[str] = set()
+        while True:
+            order = sorted(apps - tried)
+            done |= {a for a, ok in zip(order, await asyncio.gather(*(one(a) for a in order)), strict=True) if ok}
+            tried |= apps
+            # asked after the copies: a drain beside them may have linked two connectors
+            with bind(_ctx(org)):
+                linked = {r["id"] for r in await db.run(lambda tx: tx.fetch(LINKED, org))}
+            if not linked & (scopes | apps) or linked & copies <= tried:
+                break
+            apps |= linked & copies
+            behind |= apps
+        if not linked & apps <= done:
+            done -= linked
         if "" in scopes and done >= apps and await principals_again(db, org, stop=stop):
             done.add("")
         n = await drop(db, org, done, upto, stop=stop) if done else 0

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import random
 
 import pytest
@@ -17,7 +18,7 @@ from app.services.graph_db.postgres.kg.locks import lock_apps
 
 from .kg_fresh import differences
 from .pg_support import new_org
-from .test_kg_backfill import run_in, state
+from .test_kg_backfill import run_in, serves, state
 from .test_kg_derivation import ctx, edge, prov
 from .test_kg_drain import log_rows
 from .test_kg_fences import fat, jobs, marks, narrow
@@ -111,6 +112,44 @@ async def test_a_copy_that_fails_keeps_its_rows_and_those_of_no_connector(pg_db,
     assert sorted(a for a, _ in await waiting(pg_db, org)) == ["", "app1"] and drainer.BEHIND == {}
 
 
+async def linked(pg_db) -> tuple:
+    """Two enforced connectors, a record of the second under a folder of the first, and a change of the first alone that turns that record's stamp."""
+    p, org = prov(pg_db), new_org()
+    await world2(p, org)
+    await add_edge(p, org, ("records", "f2"), ("records", "x1"), "nodeRelations", relationshipType="PARENT_CHILD")
+    await drain_org(pg_db, org)
+    while await bootstrap.bring_to_enforce(pg_db, org, {}):
+        pass
+    assert await serves(pg_db, org, "app1") and await serves(pg_db, org, "app2")
+    await delete_edge(p, org, ("recordGroups", "g1"), ("records", "f2"), "nodeRelations", relationshipType="PARENT_CHILD")
+    assert {a for a, _ in await waiting(pg_db, org)} == {"app1"}
+    assert not await serves(pg_db, org, "app2")
+    return p, org
+
+
+async def test_a_connector_linked_to_one_copied_again_is_not_served_from_its_old_stamps(pg_db) -> None:
+    p, org = await linked(pg_db)
+    await catchup.catch_up(pg_db, org, {"app1"})
+    assert await log_rows(p, org) == 0 and drainer.BEHIND == {}
+    assert not await serves(pg_db, org, "app2")
+    while await bootstrap.bring_to_enforce(pg_db, org, {}):
+        pass
+    assert await serves(pg_db, org, "app2") and await dry_diffs(p, org, "app2") == []
+
+
+async def test_a_change_waits_until_the_linked_connectors_are_copied_too(pg_db, monkeypatch) -> None:
+    _, org = await linked(pg_db)
+    real = catchup.copy_again
+
+    async def one_fails(db, o, app_id, **k) -> bool:
+        if app_id == "app2":
+            raise ConnectionError("the database went away")
+        return await real(db, o, app_id, **k)
+    monkeypatch.setattr(catchup, "copy_again", one_fails)
+    assert await catchup.catch_up(pg_db, org, {"app1"}) == 0
+    assert {a for a, _ in await waiting(pg_db, org)} == {"app1"} and not await serves(pg_db, org, "app2")
+
+
 async def test_a_connector_copied_again_shows_nothing_hidden_and_comes_back_through_a_verify(pg_db, monkeypatch) -> None:
     monkeypatch.setenv("PG_KG_INLINE_MAX", "3")
     p, org = prov(pg_db), new_org()
@@ -169,7 +208,7 @@ async def test_a_page_of_a_connector_waits_for_no_other_connectors_lock(pg_db) -
     assert not await differences(p, org)
 
 
-async def test_a_connector_whose_page_fails_holds_up_no_other(pg_db, monkeypatch) -> None:
+async def test_a_connector_whose_page_fails_holds_up_no_other(pg_db, monkeypatch, caplog) -> None:
     p, org = await copied(pg_db)
     await update_node(p, org, "records", "f2", recordName="a")
     await update_node(p, org, "records", "x1", recordName="b")
@@ -183,6 +222,7 @@ async def test_a_connector_whose_page_fails_holds_up_no_other(pg_db, monkeypatch
     with pytest.raises(RuntimeError):                    # once nothing but the failing page is left
         await drain_org(pg_db, org)
     assert [a for a, _ in await waiting(pg_db, org)] == ["app1"]
+    assert {x.levelno for x in caplog.records if x.name == drainer.__name__} == {logging.WARNING}      # it is tried again: no error
     monkeypatch.setattr(drainer, "project", real)
     await drain_org(pg_db, org)
     assert await log_rows(p, org) == 0 and not await differences(p, org)

@@ -171,8 +171,9 @@ async def drain(db: KernelDB, org: str, *, limit: int = PAGE, app_ids: Collectio
     taken = sum(x for x in got if isinstance(x, int))
     if failed and not taken:
         raise failed[0]
-    for x in failed:
-        error_class.log_failure(logger, "graph.provider.step_failed", x, include_error_text=False, op="kg_drain", step="page")
+    for x in failed:      # a projection that gave up (``RuntimeError``) is retried, as in :func:`drain_or_retry`
+        level = logging.WARNING if isinstance(x, RuntimeError) else None
+        error_class.log_failure(logger, "graph.provider.step_failed", x, include_error_text=False, level=level, op="kg_drain", step="page")
     return taken
 
 
