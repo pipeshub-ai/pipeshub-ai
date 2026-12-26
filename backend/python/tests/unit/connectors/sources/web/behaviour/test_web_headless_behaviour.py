@@ -225,6 +225,40 @@ async def test_without_a_working_browser_a_plain_site_still_syncs(
     assert set(db.pages()) == {START_URL, "http://site.test/next"}
 
 
+async def test_a_sync_whose_browser_cannot_start_says_so_until_the_browser_works_again(
+    browser: FakeWeb, db: FakeRecordsDb, notifications: RecordingNotifications, make_connector: MakeConnector
+) -> None:
+    browser.browser_broken = True
+    browser.add(START_URL, Page(body=SHELL, rendered=html_page("App", "/inside", text=LONG_TEXT), pre_render_text_len=0))
+    browser.add("http://site.test/inside", Page(body=SHELL, rendered=html_page("Inside", text=LONG_TEXT)))
+    connector = await make_connector()
+
+    # The second sync reuses the connector, which no longer has the rendering check to run.
+    for _ in range(2):
+        await connector.run_sync()
+        notice = (await notifications.delivered())[-1]
+        assert notice["title"] == "Web crawl completed"
+        assert "could not start, so the text of those pages may be incomplete" in notice["message"]
+        assert "Ask an administrator" in notice["message"]
+        assert "BrowserType.launch" not in notice["message"]
+
+    browser.browser_broken = False
+    await connector.run_sync()
+
+    assert "could not start" not in (await notifications.delivered())[-1]["message"]
+    assert db.pages()["http://site.test/inside"].record_name == "Inside"
+
+
+async def test_a_sync_with_a_working_browser_says_nothing_about_it(
+    browser: FakeWeb, notifications: RecordingNotifications, make_connector: MakeConnector
+) -> None:
+    browser.html(START_URL, "Home", text=LONG_TEXT)
+
+    await (await make_connector()).run_sync()
+
+    assert "browser" not in (await notifications.delivered())[-1]["message"]
+
+
 async def test_robust_mode_without_a_working_browser_fails_the_sync(
     browser: FakeWeb, db: FakeRecordsDb, checkpoints: FakeCheckpointStore, make_connector: MakeConnector
 ) -> None:
