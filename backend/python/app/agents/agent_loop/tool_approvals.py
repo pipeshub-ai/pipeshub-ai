@@ -668,7 +668,9 @@ _SHOWN_CONTROLS = frozenset("\n\r\t")
 
 def _shown_text(text: str) -> str:
     """`text` with every character a person can't see written out as `\\u{XXXX}`: format and control
-    characters (zero-width, bidirectional overrides, tags) and private-use ones."""
+    characters (zero-width, bidirectional overrides, tags) and private-use ones. A backslash that would read as the
+    start of such an escape is written out too, so two different texts are never shown as the same one."""
+    text = text.replace("\\u{", "\\u{005C}u{")
     return "".join(
         f"\\u{{{ord(ch):04X}}}"
         if ch not in _SHOWN_CONTROLS and unicodedata.category(ch) in ("Cf", "Cc", "Co", "Cs")

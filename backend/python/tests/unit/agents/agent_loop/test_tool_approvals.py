@@ -45,6 +45,7 @@ from app.agents.agent_loop.tool_approvals import (
     ToolApprovalAnswer,
     ToolRules,
     decide,
+    shown_value,
 )
 from app.agents.mcp.models import MCPToolInfo
 from app.utils.logger import log_record_fields
@@ -475,6 +476,10 @@ class TestTheGate:
         assert "argumentsPreview" not in details and "restricted" not in details
         (saved,) = store.pending()
         assert saved["arguments"]["title"] == "a\u202eb"  # what runs is the call itself
+
+    def test_an_escape_typed_as_text_is_not_shown_as_the_character_it_names(self) -> None:
+        shown = shown_value({"a\u202e": 1, "a\\u{202E}": 2, "path": "C:\\users\\new"})
+        assert shown == {"a\\u{202E}": 1, "a\\u{005C}u{202E}": 2, "path": "C:\\users\\new"}
 
     async def test_a_call_too_large_to_show_is_refused_not_asked_about_in_part(self) -> None:
         store = _Store()
