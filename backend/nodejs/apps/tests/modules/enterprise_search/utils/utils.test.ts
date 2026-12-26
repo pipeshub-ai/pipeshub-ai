@@ -4114,8 +4114,6 @@ describe('chatSessions helpers', () => {
         runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
         addedText: (text) => text,
         viewWriter: (row) => row,
-        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
-        addedText: (text) => text,
       },
     })
     try {
@@ -4148,8 +4146,6 @@ describe('chatSessions helpers', () => {
         runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
         addedText: (text) => text,
         viewWriter: (row) => row,
-        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
-        addedText: (text) => text,
       },
     })
     try {
