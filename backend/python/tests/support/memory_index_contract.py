@@ -20,6 +20,7 @@ import pytest
 from app.core.org_context import OrgContext, for_org, spawn_detached
 from app.modules.memory_index.index import MemoryIndex, Outcome, SaidRange
 from app.modules.memory_index.items import MemoryItem, PartitionKey
+from app.modules.memory_index.passages import PASSAGE_CHARS, passages
 from app.modules.memory_index.projector import MemoryProjector, PassResult
 from app.modules.memory_index.search import MemorySearch, SearchOutcome
 from app.modules.memory_index.wakeup import MemoryWakeUpHandler
@@ -29,7 +30,11 @@ from app.services.vector_db.collection_epoch import CollectionEpochs
 from app.services.vector_db.collection_manifest import CollectionManifestStore
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.collections import CollectionType
-from app.services.vector_db.models import CollectionConfig, HybridSearchRequest
+from app.services.vector_db.models import (
+    CollectionConfig,
+    HybridSearchRequest,
+    SparseVector,
+)
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from tests.support.embedding_config import config_service as kv_config_service
 from tests.support.log_capture import failure_line
@@ -61,6 +66,21 @@ class StubEmbedder:
             digest = hashlib.sha256(text.encode()).digest()
             out.append([1.0 + b / 255.0 for b in digest[:DIM]])
         return out
+
+
+class StubSparse:
+    """BM25's shape without its model: one dimension per lower-cased word, weight 1, the same for a part and a query."""
+
+    @staticmethod
+    def _vector(text: str) -> SparseVector:
+        words = sorted({int.from_bytes(hashlib.sha256(w.encode()).digest()[:3], "big") for w in text.lower().split()})
+        return SparseVector(indices=words, values=[1.0] * len(words))
+
+    async def embed_documents(self, texts: list[str]) -> list[SparseVector]:
+        return [self._vector(t) for t in texts]
+
+    async def embed_query(self, text: str) -> SparseVector:
+        return self._vector(text)
 
 
 class _Prefixed(SingleCollectionStrategy):
@@ -134,11 +154,13 @@ class World:
         self.index = MemoryIndex(service, self.registry, self.epochs, self.watermarks)
         self.authority = InMemoryMemoryAuthority()
         self.embedder = StubEmbedder()
+        # A store that ranks the lexical leg by sparse vectors gets them written, as the worker's host writes BM25's.
+        self.sparse = StubSparse() if self.index.keeps_sparse else None
         self.clock = [1_000_000.0]
 
     def projector(self, cls: type[MemoryProjector] = MemoryProjector, period: float = 3600.0) -> MemoryProjector:
         return cls(self.index, self.authority, self.embedder, self.watermarks, logger,
-                   period_seconds=period, clock=lambda: self.clock[0])
+                   period_seconds=period, clock=lambda: self.clock[0], sparse=self.sparse)
 
     def item(self, partition: PartitionKey, n: int, version: str = "v1", **kw: object) -> MemoryItem:
         line = str(kw.pop("canonical_line", f"line {n} {version}"))
@@ -944,6 +966,57 @@ class MemoryIndexContract:
         again = await world.run(world.projector().reconcile(world.org, PERSON))
         assert (again.complete, again.projected) == (True, 0)  # a part whose spans are all there is current
 
+    # -- the wiring PR: passages and the point schema later slices filter on -----------------------------------
+
+    def _passage_item(self, n: int, text: str, speaker: str, **kw: object) -> MemoryItem:
+        return MemoryItem(f"item-{n}", PERSON, "part", "v1.p1", text, "personal", "active", said_at_ms=SAID_AT_MS + n,
+                          spans=passages(text), speaker=speaker, **kw)  # type: ignore[arg-type]
+
+    async def test_wire_a_long_part_is_passages_each_dated_and_marked_with_its_speaker_origin_and_part(self, world: World) -> None:
+        long = "".join(f"Sentence {i} about the Pune move and the budget. " for i in range(120))
+        world.authority.put(world.org, self._passage_item(1, long, "assistant"))
+        world.authority.put(world.org, self._passage_item(2, "I moved to Pune in March", "user",
+                                                          origins=((0, 8, "typed"), (8, 24, "pasted"))))
+        assert (await world.run(world.projector().catch_up(world.org, PERSON))).complete
+        points = await world.points(PERSON, "item-1")
+        assert len(points) == len(passages(long)) > 1
+        assert all(len(p["page_content"]) <= PASSAGE_CHARS for p in points)
+        for p in points:
+            m = p["metadata"]
+            assert (m["speaker"], m["keyKind"], m["partId"], m["saidAt"]) == ("assistant", "passage", "item-1", SAID_AT_MS + 1)
+            assert type(m["saidAt"]) is int and "origin" not in m
+        [short] = await world.points(PERSON, "item-2")
+        assert (short["metadata"]["speaker"], short["metadata"]["origin"]) == ("user", "mixed")
+        assert await world.held(PERSON) == {"item-1": "v1.p1", "item-2": "v1.p1"}
+
+    async def test_wire_a_filter_on_speaker_and_key_kind_finds_only_those_points(self, world: World) -> None:
+        world.authority.put(world.org, self._passage_item(1, "the person said this", "user"))
+        world.authority.put(world.org, self._passage_item(2, "the assistant said that", "assistant"))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+            flt = await world.service.filter_collection(must={
+                "metadata.orgId": world.org, "metadata.partitionKey": str(PERSON),
+                "metadata.speaker": "assistant", "metadata.keyKind": "passage"})
+            page = await world.service.scroll(world.index.collection, flt, 100)
+        assert {p.payload["metadata"]["itemId"] for p in page.points} == {"item-2"}
+
+    async def test_wire_bm25_vectors_are_written_where_the_store_keeps_them(self, world: World) -> None:
+        asked: list[list[str]] = []
+
+        class StubSparse:
+            async def embed_documents(self, texts: list[str]) -> list[SparseVector]:
+                asked.append(list(texts))
+                return [SparseVector(indices=[7, 11], values=[1.0, 0.5]) for _ in texts]
+
+        world.authority.put(world.org, self._passage_item(1, "lexical leg words", "user"))
+        projector = MemoryProjector(world.index, world.authority, world.embedder, world.watermarks, logger,
+                                    clock=lambda: world.clock[0], sparse=StubSparse())
+        assert (await world.run(projector.catch_up(world.org, PERSON))).complete
+        keeps = world.service.get_capabilities().supports_sparse_vectors
+        assert asked == ([["lexical leg words"]] if keeps else [])
+        assert len(await world.points(PERSON, "item-1")) == 1
+
     async def test_ow17_every_point_carries_the_time_its_part_was_said_in_epoch_ms(self, world: World) -> None:
         world.authority.put(world.org, world.item(PERSON, 1, said_at_ms=SAID_AT_MS))
         await world.run(world.projector().catch_up(world.org, PERSON))
@@ -1100,7 +1173,8 @@ class MemorySearchContract:
     async def _search(self, world: World, query: str, *, partition: PartitionKey = PERSON, seq: int | None = None, **kw: object):  # noqa: ANN202
         head = world.authority.head(world.org, partition) if seq is None else seq
         with for_org(world.org, job="test"):
-            return await MemorySearch(world.index, world.embedder, logger).search(world.org, partition, query, authority_seq=head, **kw)  # type: ignore[arg-type]
+            return await MemorySearch(world.index, world.embedder, logger, world.sparse).search(  # type: ignore[arg-type]
+                world.org, partition, query, authority_seq=head, **kw)  # type: ignore[arg-type]
 
     async def test_v14_the_range_filter_is_closed_open_on_the_said_time(self, world: World) -> None:
         await self._days(world, 0, 1, 2, 3)
@@ -1124,6 +1198,48 @@ class MemorySearchContract:
         assert ids[0] == "item-2" and sorted(ids) == ["item-1", "item-2", "item-3"]
         first = answer.items[0].hit
         assert (first.span, first.text, first.said_at_ms) == ((5, 21), "2 about topic 14", SAID_AT_MS + 1 * DAY_MS)
+
+    async def test_b1_a_word_only_one_part_holds_ranks_it_first_by_the_lexical_leg(self, world: World) -> None:
+        """BM25 over the stored words (sparse vectors on Qdrant and pgvector, the text on OpenSearch and Redis): the stub
+        embedder's dense order knows nothing of words, so only the lexical leg can put the part that says it first."""
+        await self._days(world, 0, 1, 2)
+        world.authority.put(world.org, world.item(PERSON, 4, canonical_line="the zebra crossing near the office",
+                                                  said_at_ms=SAID_AT_MS + 3 * DAY_MS, spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        answer = await self._search(world, "zebra", limit=4)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ()
+        assert answer.items[0].hit.part_id == "item-4"
+
+    async def test_b1_a_search_for_the_person_s_own_words_never_returns_an_answer(self, world: World) -> None:
+        """The packet searches for the person's words only: answers, however near, never take its places."""
+        world.authority.put(world.org, world.item(PERSON, 1, canonical_line="the zebra crossing near the office",
+                                                  speaker="assistant", spans=()))
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="a zebra in my notes", speaker="user", spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+        both = await self._search(world, "the zebra crossing near the office", limit=4)
+        assert sorted(f.hit.part_id for f in both.items) == ["item-1", "item-2"]
+        mine = await self._search(world, "the zebra crossing near the office", limit=4, speakers=("user",))
+        assert mine.outcome is SearchOutcome.RESULTS and [f.hit.part_id for f in mine.items] == ["item-2"]
+
+    async def test_b1_a_query_that_cannot_be_embedded_is_answered_by_the_lexical_leg_and_says_so(self, world: World) -> None:
+        await self._days(world, 0)
+        world.authority.put(world.org, world.item(PERSON, 2, canonical_line="the zebra crossing near the office",
+                                                  said_at_ms=SAID_AT_MS + DAY_MS, spans=()))
+        await world.run(world.projector().catch_up(world.org, PERSON))
+        with for_org(world.org, job="test"):
+            await world.service.make_searchable(world.index.collection)
+
+        async def down() -> None:
+            raise _Crash("embedder down")
+
+        world.embedder.before_embed = down
+        answer = await self._search(world, "zebra", limit=4)
+        assert answer.outcome is SearchOutcome.RESULTS and answer.reasons == ("dense_unavailable",)
+        assert [f.hit.part_id for f in answer.items] == ["item-2"]
 
     async def test_v14_a_time_filter_puts_its_period_first_and_never_empties_a_result(self, world: World) -> None:
         await self._days(world, 0, 10, 20, 30)

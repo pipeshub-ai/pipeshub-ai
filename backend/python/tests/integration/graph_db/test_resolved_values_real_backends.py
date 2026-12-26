@@ -91,7 +91,9 @@ async def _read_values(provider: Any, org: str, key: str) -> dict[str, Any] | No
     if store == "arango":
         await provider._ensure_deletion_log()
         rows = await provider.http_client.execute_aql(
-            f"FOR v IN {attr_rev.RECORD_VALUES} FILTER v._key == @key RETURN UNSET(v, '_key', '_id', '_rev', 'orgId', 'connectorId')",
+            # a delete leaves a tombstone, which holds none of the values (the TTL index removes it)
+            f"FOR v IN {attr_rev.RECORD_VALUES} FILTER v._key == @key AND v.goneAt == null "
+            "RETURN UNSET(v, '_key', '_id', '_rev', 'orgId', 'connectorId')",
             {"key": key})
         return rows[0] if rows else None
     raw = await provider._q(lambda tx: tx.fetchval(

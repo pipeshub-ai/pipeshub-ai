@@ -679,6 +679,8 @@ interface ChatState {
    * loaded.
    */
   projectKnowledgeScopeRestoredFor: string | null;
+  /** Whether that scope is known to be narrowed, also when it is all of the project's sources the person can open. */
+  projectKnowledgeScopeRestoredNarrowed: boolean;
   /** Per-turn narrowing of `projectScope.toolCatalogFullNames`; `null` = all project tools. */
   projectStreamTools: string[] | null;
 
@@ -951,12 +953,13 @@ interface ChatState {
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /**
    * A reopened project conversation's last scope, or what the project page's composer had narrowed (`tools` too);
-   * survives that project's first `setProjectScope`.
+   * survives that project's first `setProjectScope`. `narrowed`: it is known to be a narrowing of the project's sources.
    */
   restoreProjectKnowledgeScope: (
     projectId: string,
     scope: ChatKnowledgeFilters | null,
-    tools?: string[] | null
+    tools?: string[] | null,
+    narrowed?: boolean
   ) => void;
   setProjectStreamTools: (tools: string[] | null) => void;
   setAgentContextDisplayName: (name: string | null) => void;
@@ -1289,6 +1292,7 @@ const initialState = {
   projectScope: null as ProjectChatScope | null,
   projectKnowledgeScope: null as ChatKnowledgeFilters | null,
   projectKnowledgeScopeRestoredFor: null as string | null,
+  projectKnowledgeScopeRestoredNarrowed: false,
   projectStreamTools: null as string[] | null,
 
   regenTargetMessageId: null as string | null,
@@ -1416,7 +1420,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setTemporaryChat: (slotId, value) => {
     const slot = get().slots[slotId];
-    if (!slot || slot.messages.length > 0 || slot.isStreaming) return;
+    if (!slot || slot.messages.length > 0 || slot.isStreaming || slot.sendPending) return;
     get().updateSlot(slotId, { isTemporaryChat: value });
   },
 
@@ -1525,6 +1529,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     for (const [slotId, slot] of Object.entries(slots)) {
       if (slot.convId !== convId) continue;
       if (chatExtension.slot.isRetired(slot)) continue;
+      // It stays only until a waiting Stop is sent; opened again, the chat is asked for anew.
+      if (slot.temporaryChatDeleted) continue;
       if (opts === undefined) {
         return { slotId, slot };
       }
@@ -1894,8 +1900,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const standIns = new Set(standInsOf(defaults));
       if (restored && pick && openPick) {
         // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
-        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed.
+        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed. One
+        // known to be narrowed stays so: a source taken off that the person can't open is not in the project's own here.
         const whole =
+          !state.projectKnowledgeScopeRestoredNarrowed &&
           sameKnowledgeFilters(openPick, openSources(defaults)) && (hasAnyFilter(openPick) || !hasAnyFilter(defaults));
         projectKnowledgeScope = whole ? null : pick;
       } else if (sameProject && pick) {
@@ -1941,12 +1949,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setProjectKnowledgeScope: (scope) => set({ projectKnowledgeScope: scope }),
 
-  restoreProjectKnowledgeScope: (projectId, scope, tools) =>
+  restoreProjectKnowledgeScope: (projectId, scope, tools, narrowed = false) =>
     set((state) => {
       const loaded = state.projectScope?.projectId === projectId;
       return {
         projectKnowledgeScope: scope,
         projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
+        projectKnowledgeScopeRestoredNarrowed: narrowed,
         // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
         projectStreamTools:
           tools !== undefined

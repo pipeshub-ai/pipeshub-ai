@@ -2,7 +2,7 @@
  * The coding-engine choices (R45-CARRY group 5). On MongoDB they are fields of the org, user and chat documents; on
  * PostgreSQL they are the harness's own rows (`harness.personal_choices`, `PgCodingEnginePreferences`), so main's tables
  * are not widened for them: one row per subject, `org` for the org's `defaultCodingEngine` and `codingEngineAutoRoute`,
- * `user:<id>` for a person's `codingEngine` and `harnessMemoryOff`, `session:<id>` for a chat's `codingEngine`, `codingEnginePin` and `repository`.
+ * `user:<id>` for a person's `codingEngine`, `harnessMemoryOff` and `harnessMemoryAgents`, `session:<id>` for a chat's `codingEngine`, `codingEnginePin` and `repository`.
  * The row's `doc` holds those fields as the document held them.
  *
  * Every subject comes from one document, so a document's rows are written from it alone, removed with it, and given back to it
@@ -44,7 +44,7 @@ const SOURCES: Record<string, Source> = {
     like: 'org',
   },
   users: {
-    paths: ['codingEngine', 'harnessMemoryOff'],
+    paths: ['codingEngine', 'harnessMemoryOff', 'harnessMemoryAgents'],
     subject: (src) => `user:${src.id}`,
     org: orgField('users'),
     like: 'user:%',

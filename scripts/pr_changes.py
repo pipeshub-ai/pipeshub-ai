@@ -125,8 +125,11 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_knob_passthrough.py reads these; capacity_blank_env_test.sh runs in the services shard.
         f"{COMPOSE}/docker-compose.yml",
         f"{COMPOSE}/env.template",
-        # test_compose_parsing_overlay.py reads the parsing overlay.
-        f"{COMPOSE}/docker-compose.parsing.yml",
+        # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
+        # reads the parsing overlay too).
+        f"{COMPOSE}/docker-compose*.yml",
+        f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
+        f"{COMPOSE}/caddy/**",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",
         "deployment/helm/pipeshub-ai/templates/deployment.yaml",
         "deployment/helm/pipeshub-ai/values.yaml",
@@ -228,11 +231,30 @@ INTEGRATION_HELPERS = (
     f"{PYTHON}/tests/unit/modules/pipeline/fakes.py",
     # The people filter oracle: the graph suites write its worlds through each store.
     f"{PYTHON}/tests/unit/modules/retrieval/people_*.py",
+    # The record-query catalog doubles the Redis confirm suite drives (tests/integration/kv/test_catalog_confirm_redis_it.py).
+    f"{PYTHON}/tests/unit/modules/retrieval/test_record_query_attributes.py",
+    # Imported as ``from tests.<package> import <module>``, a form the rule test did not follow.
+    f"{PYTHON}/tests/permissions/test_explain.py",
+    f"{PYTHON}/tests/permissions/test_record_index_parity.py",
+    f"{PYTHON}/tests/permissions/test_stamp_graph_stores.py",
+    f"{PYTHON}/tests/permissions/test_subtree_query_real_graph.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_attributes.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_find_records_surface.py",
+    f"{PYTHON}/tests/unit/agents/actions/knowledge_graph/test_record_query_tool.py",
+    f"{PYTHON}/tests/unit/harness/assembly/world.py",
+    f"{PYTHON}/tests/unit/modules/attributes/fixtures/v1_store_c2c731c5.py",
+    # Imported relatively by the helpers above (``from .index_parity import ...``).
+    f"{PYTHON}/tests/permissions/index_parity.py",
+    f"{PYTHON}/tests/permissions/log_capture.py",
+    f"{PYTHON}/tests/permissions/test_generation_paths.py",
+    f"{PYTHON}/tests/permissions/test_scopes_reference_filter.py",
     f"{PYTHON}/tests/unit/modules/transformers/test_entity_vectorstore_delete.py",
     f"{PYTHON}/tests/unit/services/artifact_registry/fakes.py",
+    f"{PYTHON}/tests/unit/services/principal_lifecycle/support.py",
     # The resource governor fakes the Redis heavy hand-back suite drives (tests/integration/messaging/test_redis_heavy_handback_it.py).
     f"{PYTHON}/tests/unit/services/messaging/governor_test_helpers.py",
     f"{PYTHON}/tests/unit/services/vector_db/test_strategy_contract.py",
+    f"{PYTHON}/tests/unit/modules/record_index/conformance.py",  # the record index writers' shared cases
     f"{PYTHON}/tests/unit/web/qa/lab.py",
     f"{PYTHON}/tests/permissions/graph.py",
     f"{PYTHON}/tests/permissions/model.py",

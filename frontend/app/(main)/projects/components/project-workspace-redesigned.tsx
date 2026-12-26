@@ -145,15 +145,14 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const removedSourcesRef = useRef(new Set<string>());
   /** The same for tools that are not the person's own. */
   const removedToolsRef = useRef(new Set<string>());
-  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. `rest`: answers
-   *  to a save, which hold the whole project. */
+  /** Edits and finished saves so far, so a reload can tell what has changed here since it was asked for. */
   const changesRef = useRef({ tools: 0, scope: 0, rest: 0 });
   /** Whether a save of the list is under way: what a reload answers may be from before it. */
   const savingRef = useRef({ tools: false, scope: false });
   /** Reloads asked for so far, and the newest one shown. */
   const reloadsRef = useRef({ asked: 0, shown: 0 });
 
-  /** Shows `detail` as saved. What is in `changed` stays as it is here: it is newer than `detail`. */
+  /** Shows `detail` as saved. What is in `changed` stays as it is here (`rest`: all but the lists): it is newer than `detail`. */
   const showDetail = useCallback(
     (detail: ProjectDetail, changed: { tools?: boolean; scope?: boolean; rest?: boolean } = {}) => {
       if (!changed.tools) {
@@ -169,14 +168,9 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
         confirmedScopeRef.current = scope;
       }
       setProject((prev) => ({
-        ...detail,
-        ...(changed.rest &&
-          prev && {
-            ...prev,
-            tools: detail.tools,
-            knowledgeScope: detail.knowledgeScope,
-            appliedFilters: detail.appliedFilters,
-          }),
+        ...(changed.rest && prev
+          ? { ...prev, tools: detail.tools, knowledgeScope: detail.knowledgeScope, appliedFilters: detail.appliedFilters }
+          : detail),
         ...(changed.tools && { tools: toolsRef.current }),
         ...(changed.scope && scopeRef.current),
       }));
@@ -261,8 +255,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   /** A PATCH response, minus tool or knowledge scope lists that newer local changes have already moved past. */
   const applyServerProject = useCallback(
     (updated: ProjectDetail) => {
-      const pendingScope = scopeRef.current;
       changesRef.current.rest += 1;
+      const pendingScope = scopeRef.current;
       setProject({
         ...updated,
         tools: toolsRef.current,
@@ -299,6 +293,7 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   }, [project, projectId, instructionsDraft, applyServerProject, t]);
 
   const handleKbCreated = useCallback((kbId: string) => {
+    changesRef.current.rest += 1;
     setProject((prev) => (prev ? { ...prev, linkedKnowledgeBaseId: kbId } : prev));
   }, []);
 

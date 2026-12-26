@@ -431,6 +431,14 @@ class LangChainTransport(LLMTransport):
     def accepts_output_limit(self) -> bool:
         return output_limit_field(self._llm) is not None
 
+    def _usage_of(self, ai_message: AIMessage) -> TokenUsage:
+        usage = token_usage_from_ai_message(ai_message, input_excludes_cached=self._input_excludes_cached)
+        # langchain-anthropic takes a stream's usage from `message_delta`, which has no 5m/1h split: with every
+        # marker of the request on one TTL, every write it reports is of that TTL.
+        if self._cache.write_ttl == "1h" and usage.cache_write_tokens and not usage.cache_write_1h_tokens:
+            usage = usage.model_copy(update={"cache_write_1h_tokens": usage.cache_write_tokens})
+        return usage
+
     def _resolve_model_name(self, model: str | None) -> str:
         return model or self._model
 
@@ -864,7 +872,7 @@ class LangChainTransport(LLMTransport):
         )
         return ModelResponse(
             message=assistant_message,
-            usage=token_usage_from_ai_message(ai_message, input_excludes_cached=self._input_excludes_cached),
+            usage=self._usage_of(ai_message),
             stop_reason=stop_reason,
             model=self._resolve_model_name(model),
         )
@@ -882,8 +890,7 @@ class LangChainTransport(LLMTransport):
 
         parsed, raw = await self._invoke_structured(lc_messages, output_schema, limit=max_output_tokens)
         usage = (
-            token_usage_from_ai_message(raw, input_excludes_cached=self._input_excludes_cached)
-            if isinstance(raw, AIMessage) else TokenUsage()
+            self._usage_of(raw) if isinstance(raw, AIMessage) else TokenUsage()
         )
         return StructuredResponse(
             data=parsed or {},
@@ -1241,7 +1248,7 @@ class LangChainTransport(LLMTransport):
             final_ai_message = await merge_message_chunks_off_loop(chunks)
 
         assistant_message = convert_assistant_message_from_langchain(final_ai_message)
-        usage = token_usage_from_ai_message(final_ai_message, input_excludes_cached=self._input_excludes_cached)
+        usage = self._usage_of(final_ai_message)
         if cancelled:
             # Keep the text the user already saw; drop any tool call this
             # chunk stream was still assembling — its arguments are

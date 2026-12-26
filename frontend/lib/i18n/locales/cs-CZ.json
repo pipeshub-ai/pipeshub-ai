@@ -1282,6 +1282,8 @@
     "temporaryChatTooltip": "Zahájit dočasný chat. Neukládá se do historie ani vyhledávání.",
     "temporaryChatClose": "Zavřít dočasný chat",
     "temporaryChatDeleted": "Dočasný chat byl smazán",
+    "temporaryChatDeleteFailed": "Dočasný chat se nepodařilo smazat",
+    "temporaryChatDeleteFailedDescription": "Zkusíme to znovu při příštím otevření aplikace a po 24 hodinách.",
     "temporaryChatNoticeSaved": "Neobjeví se v historii ani ve vyhledávání a nelze jej sdílet, připnout ani rozvětvit.",
     "temporaryChatNoticeDeleted": "Smaže se po zavření, nejpozději po 24 hodinách. Obnovení stránky ho zachová.",
     "temporaryChatPlaceholder": "Zeptejte se na cokoli. Tento chat se neuloží",
@@ -2082,6 +2084,11 @@
     "mentionYourApps": "Vaše aplikace",
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
+    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil. Položte ji znovu v chatu, do kterého patří.",
+    "nothingOpen": {
+      "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
+      "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."
+    },
     "sourceLoading": "Načítání…",
     "mentionBack": "Zpět",
     "mentionRemove": "Odebrat {{name}}",
@@ -2579,6 +2586,7 @@
         "removeUserThisOrg": "této organizace",
         "removeUserErases": "Soukromé chaty, nahrané soubory, pracovní prostory, sandboxy pro kód a přihlášení k enginům této osoby budou vymazány. Nelze to vrátit zpět.",
         "removeUserSharedChats": "Chaty, které tato osoba sdílela s ostatními, se nevymažou. Přejdou na správce, takže je ti, se kterými byly sdíleny, zachovají.",
+        "removeUserTeams": "Pokud je jediným aktivním vlastníkem týmu, stane se jeho vlastníkem správce.",
         "removeUserDeleteData": "Smazat také jejich data",
         "removeUserDeleteDataHint": "Znalostní báze, agenti, šablony, dovednosti a projekty, ke kterým měl přístup jen tento uživatel, se při trvalém odstranění účtu smažou, místo aby přešly na vás. Vše, co sdílel s ostatními, stále přejde na administrátora.",
         "removeButton": "Odebrat",
@@ -2727,7 +2735,10 @@
         "invalidBlocksSend_other": "{{count}} neplatných adres je označeno červeně. Opravte je nebo odeberte, abyste mohli odeslat pozvánky.",
         "warnMember": "{{email}} už je členem, takže na tuto adresu nebude odeslána žádná pozvánka.",
         "warnInvited": "{{email}} už byl(a) pozván(a). Dalším odesláním se pozvánka odešle znovu.",
-        "warnMany": "Některé adresy už jsou členy nebo už byly pozvány. Členové se přeskočí a čekající pozvánky se odešlou znovu."
+        "warnMany": "Některé adresy už jsou členy nebo už byly pozvány. Členové se přeskočí a čekající pozvánky se odešlou znovu.",
+        "warnRemoved": "{{email}} byl(a) z tohoto pracovního prostoru odebrán(a). Pozvánka obnoví původní účet a všechna data, která jsou pro něj stále uchována.",
+        "warnErasing": "{{email}} se trvale odstraňuje a teď ho nelze pozvat. Odeberte tuto adresu ze seznamu nebo to zkuste později.",
+        "warnManyRemoved": "Některé adresy patří lidem, kteří byli odebráni. Pozvánky obnoví jejich původní účty a všechna data, která jsou pro ně stále uchována. Členové se přeskočí a čekající pozvánky se odešlou znovu."
       },
       "bulk": {
         "resendInvite": "Znovu odeslat pozvánku",
@@ -5573,7 +5584,8 @@
           "applies": "Tato změna se do vyhledávání promítne do 30 sekund.",
           "blocker": {
             "serving_off": "Rychlejší vyhledávání je v tomto nasazení vypnuté.",
-            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje."
+            "store_unsupported": "Vektorové úložiště tohoto nasazení rychlejší vyhledávání nepodporuje.",
+            "switch_again": "Rychlejší vyhledávání se znovu nezapnulo. Přepněte na klasickou kontrolu a pak zpět na rychlejší vyhledávání."
           },
           "saveError": "Toto nastavení se nepodařilo změnit. Zkuste to znovu."
         },
@@ -8428,6 +8440,9 @@
     "signUp": {
       "title": "Začínáme",
       "subtitle": "Vítejte v Pipeshub -- pojďme začít!",
+      "setupTokenLabel": "Instalační token*",
+      "setupTokenPlaceholder": "Vložte instalační token",
+      "setupTokenHint": "Dokazuje, že tento server provozujete vy. Instalátor ho zobrazí po dokončení a v Kubernetes je to klíč setup-token v Secretu aplikace. Pokud jste nastavili PIPESHUB_SETUP_TOKEN, je to tato hodnota; jinak ho aplikace zapisuje do svého protokolu při každém spuštění, dokud nevznikne první účet (hledejte \"Setup token\").",
       "firstNameLabel": "Jméno*",
       "lastNameLabel": "Příjmení*",
       "orgNameLabel": "Název pracovního prostoru*",
@@ -8461,6 +8476,8 @@
       "emailFailedToast": "Organizace vytvořena",
       "emailFailedDescription": "Ověřovací e-mail se nepodařilo odeslat. Kontaktujte prosím podporu.",
       "errors": {
+        "setupTokenRequired": "Instalační token je povinný.",
+        "setupTokenInvalid": "Tento instalační token není správný.",
         "firstNameRequired": "Jméno je povinné.",
         "lastNameRequired": "Příjmení je povinné.",
         "orgNameRequired": "Název pracovního prostoru je povinný.",
@@ -8833,7 +8850,7 @@
       "about": "Vzpomínka o vás",
       "here": "Vzpomínka z této konverzace",
       "unknown": "Jedna z vašich vzpomínek",
-      "note": "Pokud si ji neponecháte, už se nepoužije ani se znovu neuloží ze zmínky."
+      "note": "Vzpomínka se tím smaže. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     }
   },
   "codeTaskCard": {
@@ -9906,7 +9923,7 @@
     },
     "confirmDelete": {
       "title": "Smazat tuto paměť?",
-      "message": "Smaže se hned a žádný další běh ji nepoužije."
+      "message": "Smaže se hned. Pokud o tom v chatu znovu padne řeč, může se znovu uložit."
     },
     "refusal": {
       "notFound": "Tato vzpomínka už neexistuje.",
