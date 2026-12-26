@@ -4332,3 +4332,39 @@ class TestTheConnectorsAccountLosesProductAccess:
         assert sorted(u.source_user_id for u in db.withdrawn_users) == sorted(u["key"] for u in many)
         (notice,) = [n for n in notes.sent if "removed users without Jira access" in n["title"]]
         assert "12 of 13 linked Jira users no longer have Jira product access" in notice["message"]
+
+    async def test_the_link_pass_of_a_connector_just_started_confirms_and_stops_on_its_own_account(
+        self, jira, db, store, search,
+    ) -> None:
+        await self._licensed(jira, db, store, search)
+        connector, _ = await make_connector(db, store)
+        dc_lose_product_access(jira, myself=dc_myself())
+        db.authenticator_unlinked = False
+        since = len(jira.requests)
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_and_groups()
+
+        assert any(r.url.path == f"{API}/myself" and AtlassianApiStub.query(r).get("expand") == "applicationRoles"
+                   for r in jira.requests[since:]), "the loss is confirmed before anyone loses access"
+        assert {u.source_user_id for u in db.withdrawn_users} == set(LICENSED)
+        assert db.authenticator_unlinked
+
+    async def test_a_confirmed_mass_drop_in_the_link_pass_warns_once(self, jira, db, store, search) -> None:
+        stub_site(jira, search)
+        many = [user(f"u{i}-key", f"u{i}", f"u{i}@example.com") for i in range(12)]
+        jira.on("GET", f"{API}/user/list", json_response({"values": [user("carol-key", "carol", "carol@example.com"), *many],
+                                                         "isLast": True}))
+        db.platform_users = [type("U", (), {"email": e})() for e in ["carol@example.com", *(u["emailAddress"] for u in many)]]
+        jira.on("GET", f"{API}/myself", dc_myself("jira-software"))
+        dc_product_group(jira, ("carol-key", *(u["key"] for u in many)))
+        connector, notes = await make_connector(db, store)
+        await connector.run_sync()
+        notes.sent.clear()
+        dc_product_group(jira, ("carol-key",))
+
+        await connector._link_users_and_groups()
+
+        assert sorted(u.source_user_id for u in db.withdrawn_users) == sorted(u["key"] for u in many)
+        (notice,) = [n for n in notes.sent if "removed users without Jira access" in n["title"]]
+        assert "12 of 13 linked Jira users no longer have Jira product access" in notice["message"]

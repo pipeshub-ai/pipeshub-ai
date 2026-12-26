@@ -39,6 +39,7 @@ from app.config.constants.arangodb import Connectors
 from app.connectors.core.base.connector.connector_service import BaseConnector
 from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync.sync_errors import classify_sync_error
+from app.connectors.sources.atlassian.core.people import WITHDRAW_HOLD_KEY
 from app.connectors.sources.atlassian.core.read_outcome import StoredAccessReadError
 from app.connectors.sources.atlassian.jira_cloud.connector import (
     IncompleteSyncError,
@@ -4148,3 +4149,75 @@ class TestTheConnectorsAccountLosesProductAccess:
         text = json.dumps({k: v for k, v in vars(line).items() if k not in ("args", "exc_info")}, default=str)
         for private in ("acc-ana", "acc-d1", "ana@acme.com", "sync@acme.com", '"me"'):
             assert private not in text
+
+    async def test_a_confirmed_loss_withdraws_linked_accounts_an_empty_user_list_does_not_show(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        api.on("GET", f"{JIRA}/users/search", lambda r: json_response([]))
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector.run_sync()
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
+        assert site_db.withdrawals_dropping_grants == [True]
+
+    async def test_a_confirmed_mass_drop_takes_out_unlisted_accounts_at_once_not_after_held_reads(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        still = {"accountId": users[0], "accountType": "atlassian", "active": True,
+                 "emailAddress": "u0@acme.com", "displayName": "U0"}
+        api.on("GET", f"{JIRA}/users/search",
+               lambda r: json_response([still] if AtlassianApiStub.query(r).get("startAt") == "0" else []))
+        product_group_answers(api, [users[0]])
+
+        await connector.run_sync()
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users[1:])
+
+    async def test_project_grants_follow_the_role_mapping_the_second_read_confirmed(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        api.on("GET", f"{JIRA}/permissionscheme/1/permission", {"permissions": [
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "group", "parameter": "devs", "value": "grp-dev"}},
+            {"permission": "BROWSE_PROJECTS", "holder": {"type": "applicationRole", "parameter": "jira-software"}},
+        ]})
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+
+        def software_role(*extra: str) -> dict[str, Any]:
+            return {"key": "jira-software", "groupDetails": [
+                {"groupId": "grp-sw", "name": "jira-software-users"}, *({"groupId": g, "name": g} for g in extra)]}
+
+        answers = [[software_role("grp-old")], [software_role("grp-new")]]
+        api.on("GET", f"{JIRA}/applicationrole",
+               lambda r: json_response(answers.pop(0) if len(answers) > 1 else answers[0]))
+        product_group_answers(api, [])
+
+        await connector.run_sync()
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users), "confirmed, so withdrawn"
+        assert ("EntityType.GROUP", "grp-old", None) not in acl(site_db)
+        assert ("EntityType.GROUP", "grp-new", None) in acl(site_db)
+
+    async def test_the_link_pass_withdraws_access_and_unlinks_the_authenticator_before_it_stops(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
+        hold = dict(checkpoints.values_for(WITHDRAW_HOLD_KEY) or {})
+
+        with pytest.raises(ReconnectRequiredError):
+            await connector._link_users_groups_and_roles()
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
+        assert site_db.withdrawals_dropping_grants == [True]
+        assert site_db.authenticator_unlinked
+        assert dict(checkpoints.values_for(WITHDRAW_HOLD_KEY) or {}) == hold, "the hold counts full syncs only"

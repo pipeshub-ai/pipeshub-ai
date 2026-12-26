@@ -1230,9 +1230,7 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
                     await self._link_app_users(jira_users, links)
                     self.logger.info(f"👥 Synced {len(jira_users)} Jira users")
                 await self._withdraw_unlisted_app_users(jira_users)
-            if self._own_account_unlicensed():
-                await self.data_entities_processor.unlink_authenticator(self.connector_id)
-                await self._stop_if_account_unlicensed()
+            await self._stop_if_account_unlicensed()
             await self._tell_mass_withdrawal()
             await self.register_authenticated_source_user(
                 own_email, own_key, listing=self._user_listing,
@@ -1774,6 +1772,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
         with self._keep_sync_state(*self._SYNC_STATE):
             self._kept_unread_access = False
             self._kept_after_refusal = []
+            # As a full sync does: product access confirms, and stops on, the connector's own account by its key.
+            await self._read_own_account()
             await self._read_server_version()
             jira_users = await self._eligible_users(await self._fetch_users())
             jira_users, links = await self._without_unproven_handovers(jira_users)
@@ -1782,6 +1782,8 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             if jira_users:
                 await self._link_app_users(jira_users, links)
             await self._stop_if_account_unlicensed()
+            # Here too: the next full sync reads the stored accounts this pass already took out.
+            await self._tell_mass_withdrawal()
             await self._sync_user_groups(jira_users)
 
     async def _fetch_users(self) -> list[AppUser]:
@@ -2486,9 +2488,11 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
     async def _stop_if_account_unlicensed(self) -> None:
         """Raise once Jira says, confirmed, that the connector's own account has no product access. Every later read
         would answer as for an anonymous visitor (no issue, no grant), and a removal pass would take that for content
-        gone, so nothing after this runs. Access was already withdrawn by then; records stay."""
+        gone, so nothing after this runs. Access was already withdrawn by then, and the authenticator's link goes
+        first; records stay."""
         if not self._own_account_unlicensed():
             return
+        await self.data_entities_processor.unlink_authenticator(self.connector_id)
         log_event(
             self.logger, "jira.product_access.connector_account_unlicensed", level=logging.WARNING,
             connector_id=self.connector_id, linked_count=self._linked_before, withdrawn_count=self._withdrawn_count,

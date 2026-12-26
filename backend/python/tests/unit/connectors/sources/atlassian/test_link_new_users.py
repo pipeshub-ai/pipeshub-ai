@@ -134,6 +134,10 @@ def _jira(cls: type) -> MagicMock:
     c._note_newly_listed = AsyncMock(return_value=[])
     c._read_server_version = AsyncMock()
     c._stop_if_account_unlicensed = AsyncMock()
+    # The connector's own account keeps product access here; losing it is covered by the behaviour suites.
+    c._own_account_unlicensed = MagicMock(return_value=False)
+    c._read_own_account = AsyncMock(return_value=(None, None))
+    c._tell_mass_withdrawal = AsyncMock()
     return c
 
 

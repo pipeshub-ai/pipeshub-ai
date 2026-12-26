@@ -1247,7 +1247,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     "The next sync reads it again"
                 )
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
-            await self._read_level_roles()
             licensed_users = await self._keep_licensed_users(jira_users, self._app_roles_mapping)
             unlicensed_ids = self._unlicensed_ids(jira_users, licensed_users)
             jira_users = licensed_users
@@ -1266,6 +1265,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._link_authenticated_account()
             await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
             await self._tell_mass_withdrawal(withdrawn=withdrawn, linked=linked_before)
+            # After the licence check: it may read the roles again, and a sync that stops there saves no role list.
+            await self._read_level_roles()
             # Saving a group replaces its members, so on an unfinished user read a group whose
             # members are stored keeps them.
             groups_members_map = await self._sync_user_groups(jira_users)
@@ -2532,15 +2533,21 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         with self._keep_sync_state(*self._SYNC_STATE):
             self._kept_unread_access = False
             self._kept_after_refusal = []
-            jira_users = await self._fetch_users()
+            listed = await self._fetch_users()
             # Same licence filter as a full sync: an account without Jira product access is not linked.
             self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
-            jira_users = await self._keep_licensed_users(jira_users, self._app_roles_mapping)
+            jira_users = await self._keep_licensed_users(listed, self._app_roles_mapping)
             # Linked here, they are no longer new to the next sync: its re-read of their issues is saved first.
             await self._note_newly_listed(jira_users)
             if jira_users:
                 await self._link_app_users(jira_users)
-            await self._stop_if_account_unlicensed(withdrawn=0, linked=len(self._stored_app_users))
+            if self._own_account_unlicensed():
+                # As a full sync does before it stops: access Jira took away goes now, the authenticator's link too.
+                linked_before = len(self._stored_app_users)
+                withdrawn = await self._withdraw_ineligible_app_users(
+                    jira_users, self._unlicensed_ids(listed, jira_users), full_sync=False)
+                await self._link_authenticated_account()
+                await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
@@ -3118,7 +3125,9 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         holds_role = await self._own_application_roles() if me else None
         again: set[str] | None = None
         if holds_role is not None and holds_role == (me in licensed):
-            again = await self._read_licensed_ids(await self._fetch_application_roles_to_groups_mapping())
+            # Kept for the project grants too: the same licensed set can come from a role whose groups changed.
+            self._app_roles_mapping = await self._fetch_application_roles_to_groups_mapping()
+            again = await self._read_licensed_ids(self._app_roles_mapping)
         if again == licensed:
             return licensed
         self._product_access_mass_drop = False
@@ -3147,13 +3156,17 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             log_skipped_part(self.logger, e, "Could not read the Jira account's product access")
             return None
 
+    def _own_account_unlicensed(self) -> bool:
+        me, licensed = self._authenticated_jira_account_id, self._licensed_account_ids
+        return bool(me) and licensed is not None and me not in licensed
+
     async def _stop_if_account_unlicensed(self, *, withdrawn: int, linked: int) -> None:
         """Raise once Jira says, confirmed, that the connector's own account has no product access. Every later read
         would answer as for an anonymous visitor (no issue, no grant), and a removal pass would take that for content
         gone, so nothing after this runs. Access was already withdrawn by then; records stay."""
-        me, licensed = self._authenticated_jira_account_id, self._licensed_account_ids
-        if not me or licensed is None or me in licensed:
+        if not self._own_account_unlicensed():
             return
+        licensed = self._licensed_account_ids or set()
         log_event(
             self.logger, "jira.product_access.connector_account_unlicensed", level=logging.WARNING,
             connector_id=self.connector_id, linked_count=linked, withdrawn_count=withdrawn, licensed_count=len(licensed),
@@ -3267,23 +3280,32 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         ]
         await self.data_entities_processor.on_new_app_users(jira_users)
 
-    async def _withdraw_ineligible_app_users(self, jira_users: list[AppUser], ineligible_ids: set[str]) -> int:
+    async def _withdraw_ineligible_app_users(
+        self, jira_users: list[AppUser], ineligible_ids: set[str], *, full_sync: bool = True,
+    ) -> int:
         """Take the connector away from stored users whose account Jira reports deactivated or
         without product access, unless another account with their email was kept this run (``_link_app_users``
-        took the old account's grants when it linked that one). Returns how many lost it."""
+        took the old account's grants when it linked that one). Returns how many lost it. Outside a full sync
+        (``full_sync`` False) the hold of missing accounts is neither read nor moved: it counts full syncs only."""
         kept_emails = {u.email.lower() for u in jira_users if u.email}
         gone = [
             u for u in self._stored_app_users
             if u.source_user_id in ineligible_ids and (u.email or "").lower() not in kept_emails
         ]
-        # A row that shows the account deactivated, or without product access, is evidence whatever the count; an
-        # account missing from the list is held when many are, until later complete reads agree.
-        absent = [u for u in gone if u.source_user_id not in self._seen_account_ids]
+        # A row that shows the account deactivated, or product groups read in full without it, is evidence whatever
+        # the count; an account missing from the list is held when many are, until later complete reads agree.
+        licensed = self._licensed_account_ids
+        absent = [u for u in gone if u.source_user_id not in self._seen_account_ids
+                  and (licensed is None or u.source_user_id in licensed)]
+        if not full_sync:
+            gone = [u for u in gone if u not in absent]
+            absent = []
         due, just_held = await absent_accounts_due(
             self.issues_sync_point, {u.source_user_id for u in absent}, len(self._stored_app_users),
             get_epoch_timestamp_in_ms(),
-        ) if self._directory_read_complete() else (True, False)
-        self._absence_held = not due
+        ) if full_sync and self._directory_read_complete() else (True, False)
+        if full_sync:
+            self._absence_held = not due
         if not due:
             gone = [u for u in gone if u not in absent]
             self.logger.warning(
@@ -3362,15 +3384,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         return [u for u in self._stored_app_users if u.source_user_id not in self._seen_account_ids]
 
     def _unlicensed_ids(self, jira_users: list[AppUser], licensed_users: list[AppUser]) -> set[str]:
-        """The listed accounts without product access: those the directory read dropped, and the linked accounts the list
-        shows active whose email is hidden (``_fetch_users`` keeps a cached account only with an email, so they are not in
-        ``jira_users``). None of the latter while product access is unknown."""
+        """The accounts without product access: those the directory read dropped, and every linked account outside the
+        product groups, listed or not. Product access is read from the groups, not the user list, so a list cut short,
+        empty, or hiding an email does not keep an account Jira took it from. None of the latter while it is unknown."""
         dropped = {u.source_user_id for u in jira_users} - {u.source_user_id for u in licensed_users}
         licensed = self._licensed_account_ids
         if licensed is None:
             return dropped
-        return dropped | {u.source_user_id for u in self._stored_app_users if u.source_user_id and not u.email
-                          and u.source_user_id in self._listed_account_ids and u.source_user_id not in licensed}
+        return dropped | {u.source_user_id for u in self._stored_app_users
+                          if u.source_user_id and u.source_user_id not in licensed}
 
     def _listed_without_email(self) -> list[AppUser]:
         """The linked accounts the user list shows active and with product access whose email is hidden: synced, yet
