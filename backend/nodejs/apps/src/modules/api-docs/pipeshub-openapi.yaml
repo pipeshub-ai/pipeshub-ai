@@ -72271,13 +72271,16 @@ paths:
         Refused with `409` while an agent uses the instance as a
         knowledge source. Only the sources the agent has now count, not
         those that only a published version names. If the instance is a
-        connector shared with the whole organization, if it is turned
-        off so that its records are hidden, or if it can't be told who
-        can use it, every agent that names it counts. Otherwise an
+        connector shared with the whole organization, or if its state
+        can't be read, every agent that names it counts. Otherwise an
         agent counts if its owner can use the instance, and a service
         agent only if the instance is a collection that its service
         account can open: the account it has now, or that of a
-        published version that names the collection. The message names only agents the
+        published version that names the collection. While a personal
+        instance or a collection is turned off or signed out so that its
+        records are hidden, it can't be told who can use it: an agent then
+        counts whoever its owner is, and the message says to turn the
+        instance on and try again. The message names only agents the
         caller can open and counts the others. Also `409` when the
         agents that use the instance, or who can open it, changed while
         the request ran: nothing is deleted, and it can be sent again.

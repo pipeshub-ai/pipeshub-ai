@@ -44,37 +44,35 @@ async def request_connector_delete(
     # caller does, so a later write would hit a node that no longer exists; and a failed write here leaves the
     # connector and its sync untouched.
     deleting_at = get_epoch_timestamp_in_ms()
-    if not await _mark_deleting(graph_provider, connector_id, instance.get("status"), deleting_at):
-        logger.info(f"Connector {connector_id} is already being deleted; no second delete is sent")
-        return False
-
-    if recheck is not None:
-        try:
-            await recheck()
-        except BaseException:  # a cancelled request too: nothing would delete the connector
-            await _clear_mark(graph_provider, connector_id, deleting_at, logger)
-            raise
-
     try:
-        disable_message = {
-            "eventType": "appDisabled",
-            "payload": {
-                "orgId": org_id,
-                "appGroup": instance.get("appGroup"),
-                "appGroupId": instance.get("appGroupId"),
-                "connectorId": connector_id,
-                "apps": [connector_type.replace(" ", "").lower()],
-                "scope": instance.get("scope"),
-            },
-            "timestamp": get_epoch_timestamp_in_ms(),
-        }
-        await producer.send_message(topic="entity-events", message=disable_message)
-        logger.info(f"Sent appDisabled event for connector {connector_id}")
-    except Exception as e:
-        logger.error(
-            f"Failed to send appDisabled event for connector {connector_id}: {e}. "
-            f"Sync services may continue running. Proceeding with deletion event."
-        )
+        if not await _mark_deleting(graph_provider, connector_id, instance.get("status"), deleting_at):
+            logger.info(f"Connector {connector_id} is already being deleted; no second delete is sent")
+            return False
+        if recheck is not None:
+            await recheck()
+        try:
+            disable_message = {
+                "eventType": "appDisabled",
+                "payload": {
+                    "orgId": org_id,
+                    "appGroup": instance.get("appGroup"),
+                    "appGroupId": instance.get("appGroupId"),
+                    "connectorId": connector_id,
+                    "apps": [connector_type.replace(" ", "").lower()],
+                    "scope": instance.get("scope"),
+                },
+                "timestamp": get_epoch_timestamp_in_ms(),
+            }
+            await producer.send_message(topic="entity-events", message=disable_message)
+            logger.info(f"Sent appDisabled event for connector {connector_id}")
+        except Exception as e:
+            logger.error(
+                f"Failed to send appDisabled event for connector {connector_id}: {e}. "
+                f"Sync services may continue running. Proceeding with deletion event."
+            )
+    except BaseException:  # a cancelled request too: until the delete event goes out, nothing would delete the connector
+        await _clear_mark(graph_provider, connector_id, deleting_at, logger)
+        raise
 
     event_type = f"{connector_type.replace(' ', '').lower()}.delete"
     delete_message = {

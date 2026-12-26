@@ -39,8 +39,11 @@ _CONNECTORS = {
     "collection": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "unbacked"}),
     # The colleague and the service account were given this one.
     "shared": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "colleagues", "bound", "unbacked"}),
-    # Off and hidden: no access check admits anybody, so every agent counts.
-    "switched-off": ({"type": "Google Drive", "scope": "personal", "recordsWhenOff": "hide", "adminOffAt": 1}, set(_AGENTS)),
+    # Off and hidden: no access check admits anybody, so an agent of anybody counts; a service agent never searches this one.
+    "switched-off": ({"type": "Google Drive", "scope": "personal", "recordsWhenOff": "hide", "adminOffAt": 1}, {"creators", "colleagues", "orphan"}),
+    # The limit is read without the access check: weighed as if it were on.
+    "limited-off": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.CREATOR.value, "recordsWhenOff": "hide",
+                     "adminOffAt": 1}, {"creators"}),
 }
 
 

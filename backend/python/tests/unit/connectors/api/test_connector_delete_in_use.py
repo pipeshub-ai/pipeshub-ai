@@ -200,15 +200,69 @@ async def test_a_second_check_that_cannot_be_made_refuses_the_delete(graph, monk
     assert "again" in detail
 
 
-@pytest.mark.parametrize("off", [
-    {"adminOffAt": 1}, {"credentialsRevokedAt": 1}, {"configSaveOffAt": 1},
-], ids=lambda off: next(iter(off)))
-@pytest.mark.parametrize("connector", ["personal", "limited", "collection"])
-async def test_every_agent_holds_up_a_connector_that_nobody_can_open_now(graph, monkeypatch, connector: str, off: dict[str, int]) -> None:
-    """Switched off, its access checks admit nobody, also not somebody who was given it and may use it once it is on again."""
+OFF = [{"adminOffAt": 1}, {"credentialsRevokedAt": 1}, {"configSaveOffAt": 1}]
+TURN_IT_ON = (" The connector is turned off or signed out, so agents that can't use it count too. "
+              "To leave those out, turn it on or sign in again, then try again.")
+
+
+@pytest.mark.parametrize("off", OFF, ids=lambda off: next(iter(off)))
+async def test_the_limit_of_a_team_connector_is_weighed_as_if_it_were_on(graph, monkeypatch, off: dict[str, int]) -> None:
+    graph.nodes["apps"]["limited"].update(recordsWhenOff="hide", **off)
+    _attach(graph, "limited", "of-alice", "sa-bound")
+    assert (await _delete(graph, "limited", monkeypatch))[0] == 202
+
+    graph.nodes["apps"]["limited"].update(status=None)
+    _attach(graph, "limited", "of-bob")
+    assert await _delete(graph, "limited", monkeypatch) == (
+        409, IN_USE + "agent 'Agent of-bob'. Remove it from the agent first.")
+
+
+@pytest.mark.parametrize("off", OFF, ids=lambda off: next(iter(off)))
+@pytest.mark.parametrize("connector", ["personal", "collection"])
+async def test_an_agent_holds_up_a_connector_when_who_can_use_it_cannot_be_told_while_it_is_off(
+    graph, monkeypatch, connector: str, off: dict[str, int],
+) -> None:
+    """Its access checks admit nobody then, also not somebody who was given it and may use it once it is on again."""
     graph.nodes["apps"][connector].update(recordsWhenOff="hide", **off)
     _attach(graph, connector, "of-alice")
-    assert (await _delete(graph, connector, monkeypatch))[0] == 409
+    assert await _delete(graph, connector, monkeypatch) == (
+        409, IN_USE + "an agent you can't open. Its owner has to remove it from the agent first." + TURN_IT_ON)
+
+    graph.nodes["apps"][connector].update(dict.fromkeys(off))
+    assert (await _delete(graph, connector, monkeypatch))[0] == 202
+
+
+async def test_a_service_agent_does_not_hold_up_a_personal_connector_that_is_off(graph, monkeypatch) -> None:
+    graph.nodes["apps"]["personal"].update(recordsWhenOff="hide", adminOffAt=1)
+    _attach(graph, "personal", "sa", "sa-bound")
+    assert (await _delete(graph, "personal", monkeypatch))[0] == 202
+
+
+@pytest.mark.parametrize("state", [
+    {"status": "DELETING"}, {"recordsWhenOff": "hide", "adminOffAt": "yesterday"}, {"recordsWhenOff": "sometimes", "adminOffAt": 1},
+], ids=["being deleted", "a marker that is not a number", "an unknown setting"])
+async def test_every_agent_counts_when_the_state_of_the_connector_cannot_be_told(graph, state: dict[str, Any]) -> None:
+    from app.modules.agents.knowledge_scope import agents_that_can_use
+
+    graph.nodes["apps"]["limited"].update(state)
+    agents: list[dict[str, Any]] = [{"id": "of-alice", "name": "A", "createdBy": "k-alice"}, {"id": "sa", "name": "S", "isServiceAccount": True}]
+    assert await agents_that_can_use(graph, "limited", agents, "org-1") == agents
+
+
+@pytest.mark.parametrize("meanwhile", [{"recordsWhenOff": "hide", "adminOffAt": 1}, {"status": "DELETING"}], ids=["turned off", "being deleted"])
+async def test_every_agent_counts_when_the_connector_goes_off_while_access_is_read(graph, monkeypatch, meanwhile: dict[str, Any]) -> None:
+    from app.modules.agents.knowledge_scope import agents_that_can_use
+
+    asked = graph.check_access
+
+    async def check_access(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - as the provider's
+        graph.nodes["apps"]["personal"].update(meanwhile)
+        return await asked(*args, **kwargs)
+
+    agents = [{"id": "of-alice", "name": "A", "createdBy": "k-alice"}]
+    assert await agents_that_can_use(graph, "personal", agents, "org-1") == []
+    monkeypatch.setattr(graph, "check_access", check_access)
+    assert await agents_that_can_use(graph, "personal", agents, "org-1") == agents
 
 
 @pytest.mark.parametrize("connector", ["personal", "limited"])

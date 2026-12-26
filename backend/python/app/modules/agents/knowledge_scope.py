@@ -47,13 +47,14 @@ from app.modules.retrieval.selection_scope import SERVER_SET_FILTER_KEYS, has_se
 from app.services.graph_db.common.app_visibility import (
     is_app_deleting,
     is_app_served,
+    is_only_off,
 )
 from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
 from app.utils.user_lookup import get_caller_user, read_or_503
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
     from logging import Logger
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -614,6 +615,16 @@ async def sources_not_open_to(
 _KEEPERS_AT_ONCE = 5
 
 
+def is_team_connector(app: Mapping[str, Any]) -> bool:
+    return app.get("scope") == ConnectorScope.TEAM.value and not _is_collection(app)
+
+
+def hides_who_can_use(app: Mapping[str, Any]) -> bool:
+    """Whether the connector is off in a way that no read tells who could use it once it is on: every access check goes
+    through the connector gate, which then admits nobody. A team connector's access limit is read without the gate."""
+    return is_only_off(app) and not is_team_connector(app)
+
+
 async def agents_that_can_use(
     graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]], org_id: str,
 ) -> list[dict[str, Any]]:
@@ -623,19 +634,26 @@ async def agents_that_can_use(
     or the one of any published version that names the collection, which a running chat or a schedule can still go by.
     Somebody who was removed or switched off is asked like anybody else. An agent in ``agents`` whose keeper has no user
     record counts; Neo4j and ArangoDB already leave such an agent out, as they know its organization from that record.
-    Of a connector that is not served now (``is_app_served``) every agent counts: nobody opens it, but it can be turned on
-    again. An agent that names the connector only in a published version is not in ``agents``. A failed read raises."""
-    apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
-    app = next((a for a in apps if str(a.get("_key") or a.get("id")) == connector_id), None)
-    # Below, a connector that is not listed or not served would read as one no keeper can use.
-    if app is None or not is_app_served(app):
+    A connector that is only turned off or signed out is weighed as if it were on; where that can't be told
+    (``hides_who_can_use``) the agent of anybody but its creator counts. While it is being deleted, when its state can't be
+    read, or when that changes meanwhile, every agent counts. An agent that names the connector only in a published version
+    is not in ``agents``. A failed read raises."""
+
+    async def now() -> tuple[dict[str, Any] | None, str]:
+        apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
+        app = next((a for a in apps if str(a.get("_key") or a.get("id")) == connector_id), None)
+        if app is None:
+            return None, "unknown"
+        return app, "on" if is_app_served(app) else "off" if is_only_off(app) else "unknown"
+
+    app, state = await now()
+    # Below, a connector that is not listed or is being deleted would read as one no keeper can use.
+    if app is None or state == "unknown":
         return list(agents)
     collection = _is_collection(app)
-    if (
-        app.get("scope") == ConnectorScope.TEAM.value and not collection
-        and app.get("accessLimit") in (None, AccessLimit.ORG.value)
-    ):
+    if is_team_connector(app) and app.get("accessLimit") in (None, AccessLimit.ORG.value):
         return list(agents)
+    hidden = hides_who_can_use(app)
 
     gate = asyncio.Semaphore(_KEEPERS_AT_ONCE)
     versions = AgentVersionStore(graph_provider)
@@ -668,7 +686,7 @@ async def agents_that_can_use(
             if not user or org_of(user) not in (None, org_id):
                 return True
             user_id, user_key = str(user.get("userId") or ""), str(user.get("_key") or user.get("id") or "")
-            if app.get("createdBy") and app["createdBy"] in (user_id, user_key):
+            if hidden or (app.get("createdBy") and app["createdBy"] in (user_id, user_key)):
                 return True
             closed, _ = await sources_not_open_to(
                 graph_provider, {connector_id: {}}, [], user_id, user_key, org_id, is_admin=False,
@@ -678,6 +696,9 @@ async def agents_that_can_use(
     by_agent = await asyncio.gather(*(keepers_of(a) for a in agents))
     keepers = list(dict.fromkeys(k for ks in by_agent for k in ks))
     answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
+    # Turned off meanwhile, the answers above may be the gate's and not the keepers'.
+    if (await now())[1] != state:
+        return list(agents)
     using = {k for k, can in zip(keepers, answers, strict=True) if can}
     return [a for a, ks in zip(agents, by_agent, strict=True) if using.intersection(ks)]
 

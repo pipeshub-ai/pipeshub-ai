@@ -10858,6 +10858,7 @@ async def delete_connector_instance(
                 from app.modules.agents.knowledge_scope import (
                     agents_that_can_use,
                     connector_uses,
+                    hides_who_can_use,
                 )
 
                 uses = await connector_uses(graph_provider, connector_id, agents)
@@ -10865,13 +10866,20 @@ async def delete_connector_instance(
             if agents:
                 agent_names = await _agent_names_open_to(graph_provider, agents, user_id, org_id)
                 connector_name = instance.get("name") or instance.get("type") or connector_id
+                detail = _format_connector_in_use_detail(connector_name, agent_names, len(agents) - len(agent_names))
+                app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
+                if app and hides_who_can_use(app):
+                    detail += (
+                        " The connector is turned off or signed out, so agents that can't use it count too. "
+                        "To leave those out, turn it on or sign in again, then try again."
+                    )
                 logger.warning(
                     f"⚠️ Blocking deletion of connector {connector_id}: "
                     f"found {len(agents)} agent(s) using it"
                 )
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
-                    detail=_format_connector_in_use_detail(connector_name, agent_names, len(agents) - len(agent_names))
+                    detail=detail,
                 )
         except HTTPException:
             raise

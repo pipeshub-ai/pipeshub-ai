@@ -148,3 +148,39 @@ async def test_a_request_that_is_cancelled_during_the_recheck_clears_the_mark() 
         await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
     assert graph.node is not None and graph.node["status"] is None
     assert producer.sent == []
+
+
+@pytest.mark.parametrize("cancelled_at", ["mark", "appDisabled"])
+async def test_a_request_that_is_cancelled_before_the_delete_event_clears_the_mark(
+    monkeypatch: pytest.MonkeyPatch, cancelled_at: str,
+) -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+    owner, name = (graph, "update_nodes_if") if cancelled_at == "mark" else (producer, "send_message")
+    done = getattr(owner, name)
+
+    async def cancelled(*args: Any, **kwargs: Any) -> None:  # noqa: ANN401 - whatever the call takes
+        await done(*args, **kwargs)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(owner, name, cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await _request(graph, producer, "IDLE")
+    assert graph.node is not None and graph.node["status"] is None
+    assert "rss.delete" not in producer.sent
+
+
+async def test_a_request_that_is_cancelled_while_the_delete_event_goes_out_keeps_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The event may have been sent, and then the connector is deleted."""
+    graph, producer = _Graph("IDLE"), _Producer()
+    send = producer.send_message
+
+    async def cancelled(topic: str, message: dict, key: str | None = None) -> bool:
+        await send(topic, message, key)
+        if message["eventType"] == "rss.delete":
+            raise asyncio.CancelledError
+        return True
+
+    monkeypatch.setattr(producer, "send_message", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await _request(graph, producer, "IDLE")
+    assert graph.node is not None and graph.node["status"] == "DELETING"
