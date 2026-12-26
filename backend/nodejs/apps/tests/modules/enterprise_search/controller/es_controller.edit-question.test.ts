@@ -1091,7 +1091,7 @@ describe('es_controller editing the last question', () => {
       expect(run.answer()?.content).to.equal('Two ')
     })
 
-    it('puts the question, files and title back when the new answer cannot be saved', async () => {
+    it('leaves the question, files and title as they were when the new answer cannot be saved', async () => {
       sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
       const storedPutBy = [{ recordId: 'rec-a', userId: 'someone-else' }]
       const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B], storedPutBy })
@@ -1100,8 +1100,8 @@ describe('es_controller editing the last question', () => {
       await end(run)
 
       expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
-      // By name: a new owner the chat gets in between must not take the words over.
-      expect(lastQuestionSaidBy(run)).to.equal(String(OWNER))
+      // The edit is stored with its answer, so the stored question was never written over: it names who it named before.
+      expect(lastQuestionSaidBy(run)).to.equal(undefined)
       expect(lastQuestionFiles(run)).to.deep.equal(['rec-a'])
       expect(lastQuestionPutBy(run), 'as they had been put').to.deep.equal(storedPutBy)
       expect(run.conversation().title).to.equal(FIRST_QUESTION)
@@ -1196,14 +1196,14 @@ describe('es_controller editing the last question', () => {
             expect(String(run.conversation().failedRunBy)).to.equal(String(OWNER))
           })
 
-      it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
+      it('leaves a question its writer\'s when the new answer cannot be saved', async () => {
         sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
         const CARL = 'ca71ca71ca71ca71ca71ca71'
         const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB, questionFields: { metadata: { partAuthorId: CARL } } })
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
 
-        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+        expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: null, asker: null })
         expect(JSON.stringify(run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.metadata)).to.include(CARL)
       })
     })
