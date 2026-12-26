@@ -700,9 +700,9 @@ class TestAddingOnlyIfAbsent:
 
 
 class TestRepairNeverDropsAWriterMeanwhile:
-    """The repair of a malformed own entry runs before adoption writes. A writer that recorded the collection, with its
-    model, after the repair read the malformed value must keep its entry: deleting or tombstoning it let adoption add
-    the collection again with no model."""
+    """Any write repairs what the last read could not use, other collections' entries included. A writer that recorded
+    one of those collections, with its model, after the repair read the malformed value must keep its entry: deleting
+    or tombstoning it lost the model, and adoption then added the collection again without one."""
 
     MODEL = "BAAI/bge-m3"
 
@@ -725,9 +725,8 @@ class TestRepairNeverDropsAWriterMeanwhile:
             return snapshot
 
         adopter.read_config_for_update = writer_lands_after_the_read
-        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+        await CollectionManifestStore(adopter, MagicMock()).record(_entry("c"))  # another collection's write repairs
 
-        assert added is False
         assert kv.data[key] == writer
 
     @pytest.mark.asyncio
@@ -746,7 +745,26 @@ class TestRepairNeverDropsAWriterMeanwhile:
             return snapshot
 
         adopter.read_config_for_update = writer_lands_after_the_read
-        added = await CollectionManifestStore(adopter, MagicMock()).record(_entry("a"), only_if_absent=True)
+        await CollectionManifestStore(adopter, MagicMock()).record(_entry("c"))  # another collection's write repairs
+
+        assert kv.data[key] == writer
+
+
+class TestAdoptionLeavesAnUnreadableEntry:
+    """A stored value this release cannot read may still name the collection's model (a newer release's shape, read
+    after a rollback): adoption leaves it for the write that knows the model, rather than replacing it with none."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("legacy", [False, True], ids=["own-key-only", "whole-map-value-names-the-model"])
+    async def test_adoption_does_not_replace_it(self, legacy) -> None:
+        kv = FakeKV()
+        key = MANIFEST_ENTRY_PREFIX + "a"
+        newer = {**asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3")), "a_newer_field": 1}
+        if legacy:
+            kv.data[MANIFEST_CONFIG_KEY] = {"a": asdict(ManagedCollection("a", "records", 1024, "single", "BAAI/bge-m3"))}
+        kv.data[key] = newer
+
+        added = await _store(kv).record(_entry("a"), only_if_absent=True)
 
         assert added is False
-        assert kv.data[key] == writer
+        assert kv.data[key] == newer

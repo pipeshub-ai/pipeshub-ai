@@ -15,9 +15,8 @@ A query-service process must be able to see a collection the indexing service
 created after it started, or the guard waves through a model change while
 that collection still holds vectors from the outgoing model.
 
-*No lost updates between processes.* The configuration store has no
-compare-and-set, so the manifest is not one value: each collection has its own
-key under ``MANIFEST_ENTRY_PREFIX``, and a write to one collection never rewrites
+*No lost updates between processes.* The manifest is not one value: each
+collection has its own key under ``MANIFEST_ENTRY_PREFIX``, and a write to one collection never rewrites
 another's. A collection's first entry is created with create-if-absent, so two
 processes that name one collection for two collection types cannot both win;
 the loser re-reads (a bounded number of times) and refuses. Changing an entry
@@ -31,6 +30,7 @@ a tombstone there.
 """
 
 import asyncio
+import contextlib
 import time
 from dataclasses import asdict, dataclass
 
@@ -137,7 +137,8 @@ class CollectionManifestStore:
 
         ``only_if_absent`` adds the entry only when the manifest has none for the collection (adoption): whoever
         decided the entry was missing may have read a store that failed, and replacing the entry would erase the
-        embedding model it names.
+        embedding model it names. A stored value this release cannot read (a newer release's shape, say) counts as an
+        entry: it may name the model, and ``ensure_collection``, which knows the model, is the one to replace it.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -146,7 +147,7 @@ class CollectionManifestStore:
                 # Taken before any await: a concurrent fresh read on this store replaces the shared copy.
                 seen = self._seen()
                 existing = entries.get(entry.name)
-                if existing == entry or (only_if_absent and existing is not None):
+                if existing == entry or (only_if_absent and (existing is not None or entry.name in seen.malformed)):
                     return False
                 if existing is not None and existing.collection_type != entry.collection_type:
                     raise ManifestConflictError(
@@ -163,8 +164,8 @@ class CollectionManifestStore:
                         self._remember(entry.name, entry)
                         return True
                     continue
-                # Its own key holds no usable entry (a tombstone or a malformed value) at the read. Adoption writes
-                # only while it still holds that: a writer that recorded the collection since must not be replaced.
+                # Its own key holds an entry being replaced or, for adoption, a tombstone. Adoption writes only while
+                # the key still holds what it read: a writer that recorded the collection since must not be replaced.
                 if not await self._put(key, asdict(entry), only_if=seen.own_raw[entry.name] if only_if_absent else None):
                     continue
                 self._remember(entry.name, entry)
@@ -217,13 +218,13 @@ class CollectionManifestStore:
     async def _repair(self, seen: "_Seen") -> None:
         """Drop what the last read could not use, as rewriting the whole map used to: a strict reader (a delete) raises
         on it for as long as it is there. A name the whole-map value holds gets a tombstone, so dropping its own key
-        cannot uncover the old entry. Each value is read again first and left alone when it changed since the read:
-        another process repaired or wrote it, and the next read judges it."""
-        read = self._config_service.get_config
-        if seen.legacy_unusable and not isinstance(
-            await read(MANIFEST_CONFIG_KEY, use_cache=False, raise_on_error=True), dict | type(None)
-        ):
-            await delete_config_or_raise(self._config_service, MANIFEST_CONFIG_KEY)
+        cannot uncover the old entry. Each change is made only while the value is still the one read: a value another
+        process repaired or wrote since is left for the next read to judge."""
+        if seen.legacy_unusable:
+            snapshot = await self._config_service.read_config_for_update(MANIFEST_CONFIG_KEY)
+            if not isinstance(snapshot.value, dict | type(None)):
+                with contextlib.suppress(ConfigConflict):  # changed since: the next read judges it
+                    await self._config_service.delete_config_if_unchanged(MANIFEST_CONFIG_KEY, snapshot)
         for name, observed in seen.malformed.items():
             # Each change is conditional on the value still being the malformed one: a writer that recorded the
             # collection since (with its model) must not be deleted or tombstoned, or adoption then adds it without one.
