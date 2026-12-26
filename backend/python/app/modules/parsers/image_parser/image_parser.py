@@ -275,8 +275,10 @@ class ImageParser:
         logger: logging.Logger | None = None,
         *,
         allow_remote_fetch: bool,
+        deadline_s: float | None = None,
     ) -> str | None:
         log = logger or _logger
+        deadline_s = _IMAGE_FETCH_DEADLINE_S if deadline_s is None else deadline_s
         try:
 
             # Check if already a base64 data URL
@@ -301,9 +303,9 @@ class ImageParser:
                 return None
 
             try:
-                response = await asyncio.wait_for(fetcher.get(url, _IMAGE_FETCH_LIMITS), _IMAGE_FETCH_DEADLINE_S)
+                response = await asyncio.wait_for(fetcher.get(url, _IMAGE_FETCH_LIMITS), deadline_s)
             except TimeoutError:
-                log.warning(f"Image not received within {_IMAGE_FETCH_DEADLINE_S:.0f} s: {redact_url(url)}")
+                log.warning(f"Image not received within {deadline_s:.0f} s: {redact_url(url)}")
                 return None
             except UnsafeUrlError as e:
                 log.warning(f"Skipping image on a non-public address: {redact_url(url)} ({error_text(e)})")
@@ -393,13 +395,15 @@ class ImageParser:
                 if kept >= INDEX_RECORD_IMAGE_BYTES:
                     skipped += 1
                     return None
+                left = _IMAGE_FETCH_DEADLINE_S
                 if allow_remote_fetch and not url.startswith("data:"):
-                    if remote >= _MAX_REMOTE_IMAGES or time.monotonic() >= stop_at:
+                    left = min(left, stop_at - time.monotonic())
+                    if remote >= _MAX_REMOTE_IMAGES or left <= 0:
                         refused += 1
                         return None
                     remote += 1
                 uri = await ImageParser._fetch_single_url(
-                    fetcher, url, logger=logger, allow_remote_fetch=allow_remote_fetch
+                    fetcher, url, logger=logger, allow_remote_fetch=allow_remote_fetch, deadline_s=left
                 )
                 if uri is None:
                     return None
@@ -410,12 +414,21 @@ class ImageParser:
 
         distinct = list(uses)
         fetched = dict(zip(distinct, await asyncio.gather(*(fetch(url) for url in distinct)), strict=True))
-        base64_images = [fetched[url] for url in urls]
+        # Every position holds its own copy of the data further on, so a repeated image is counted each time.
+        base64_images: list[str | None] = []
+        held = 0
+        for url in urls:
+            uri = fetched[url]
+            if uri is not None and held >= INDEX_RECORD_IMAGE_BYTES:
+                skipped += 1
+                uri = None
+            held += len(uri or "")
+            base64_images.append(uri)
         if refused:
             (logger or _logger).warning("%d remote image(s) not fetched: one document's limit is reached", refused)
         if skipped:
             (logger or _logger).info(
-                "Image budget of %d MB reached; %d image(s) not fetched",
+                "Image budget of %d MB reached; %d image(s) left out",
                 INDEX_RECORD_IMAGE_BYTES // (1024 * 1024), skipped,
             )
         return base64_images

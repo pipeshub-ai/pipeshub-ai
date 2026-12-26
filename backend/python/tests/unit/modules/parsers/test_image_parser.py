@@ -404,7 +404,7 @@ class TestUrlsToBase64:
         """Mix of successful and failed URL fetches."""
         call_count = [0]
 
-        async def mock_fetch(fetcher, url, logger=None, *, allow_remote_fetch):
+        async def mock_fetch(fetcher, url, logger=None, **_kwargs):
             call_count[0] += 1
             if "fail" in url:
                 return None
@@ -443,6 +443,24 @@ class TestUrlsToBase64:
             urls = [f"https://slow.example/{i}.png" for i in range(50)]
             assert await asyncio.wait_for(parser.urls_to_base64(urls, allow_remote_fetch=True), 5) == [None] * 50
         assert get.await_count < 10
+
+    @pytest.mark.asyncio
+    async def test_a_fetch_gets_only_the_time_left_for_all_of_them(self, parser, monkeypatch) -> None:
+        monkeypatch.setattr(image_parser_module, "_REMOTE_IMAGES_DEADLINE_S", 5.0)
+        fetch = AsyncMock(return_value=None)
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            await parser.urls_to_base64(["https://slow.example/a.png"], allow_remote_fetch=True)
+        assert 0 < fetch.await_args.kwargs["deadline_s"] <= 5.0
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_image_is_counted_each_time_it_appears(self, parser, monkeypatch) -> None:
+        image = "data:image/png;base64,abc"
+        monkeypatch.setattr(image_parser_module, "INDEX_RECORD_IMAGE_BYTES", 2 * len(image))
+        fetch = AsyncMock(return_value=image)
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            result = await parser.urls_to_base64(["https://x.example/a.png"] * 5, allow_remote_fetch=True)
+        assert fetch.await_count == 1
+        assert result == [image, image, None, None, None]
 
     @pytest.mark.asyncio
     async def test_empty_urls(self, parser):
