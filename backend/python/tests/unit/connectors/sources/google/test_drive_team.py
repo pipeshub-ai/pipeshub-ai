@@ -2402,7 +2402,7 @@ class TestForeignSharedDrive:
         source = MagicMock(
             files_list=AsyncMock(side_effect=listed),
             files_get=AsyncMock(side_effect=get or (
-                lambda fileId, **_: {"id": fileId, "driveId": "own-drive", "parents": ["folder-L"]}  # noqa: N803
+                lambda fileId, **_: {"id": fileId, "driveId": "own-drive", "parents": ["folder-L"]}
             )),
         )
         connector._manager_sources = {"manager@example.com": source}
@@ -2524,7 +2524,7 @@ class TestForeignSharedDrive:
             return what
 
         source = MagicMock(
-            files_get=AsyncMock(side_effect=lambda fileId, **_: answer(file if fileId == "file-1" else place)),  # noqa: N803
+            files_get=AsyncMock(side_effect=lambda fileId, **_: answer(file if fileId == "file-1" else place)),
             drives_get=AsyncMock(side_effect=lambda **_: answer(place)),
         )
         return stored, source

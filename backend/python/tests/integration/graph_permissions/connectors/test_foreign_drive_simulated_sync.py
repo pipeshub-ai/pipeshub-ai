@@ -1099,13 +1099,16 @@ async def test_an_item_taken_out_of_its_place_is_open_only_to_people_granted_on_
 
         assert await _readers(ours) == {**before, "in-open": {ERIN}, "in-limited": {ERIN}, "at-root": {ERIN}}
         group_id = first["at-root"].record_group_id
-        groups, inherits, belongs = (c.value for c in (
-            CollectionNames.RECORD_GROUPS, CollectionNames.INHERIT_PERMISSIONS, CollectionNames.BELONGS_TO))
+        groups, inherits, belongs, tree = (c.value for c in (
+            CollectionNames.RECORD_GROUPS, CollectionNames.INHERIT_PERMISSIONS, CollectionNames.BELONGS_TO,
+            CollectionNames.NODE_RELATIONS))
         after = {item: await _stored(ours, item) for item in first}
         for item, (record_id, folder, group, ends) in after.items():
             assert (record_id, folder, group) == (first[item].id, None, group_id), item
             assert (belongs, "to", f"{groups}/{group_id}") in ends, item
             assert not [e for e in ends if e[0] == inherits], item
+            # In the tree it hangs off the drive alone: its old folder no longer lists it.
+            assert {end for edges, way, end in ends if (edges, way) == (tree, "from")} == {f"{groups}/{group_id}"}, item
         # What is around them stays: only the folders lose the child they no longer hold.
         for was, now in zip(untouched, [await _stored(ours, i) for i in ("open-dir", "limited-dir", "stays")], strict=True):
             gone = was[3] - now[3]
