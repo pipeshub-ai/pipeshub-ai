@@ -1,5 +1,6 @@
 import test from 'node:test';
 import * as assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -149,12 +150,20 @@ test('a URL that is not on this computer is refused', async () => {
   fs.rmSync(t.dataDir, { recursive: true, force: true });
 });
 
-test('a server that never passes its health check times out and is killed', async () => {
-  const t = setup('unhealthy', {}, { startTimeoutMs: 700 });
+test('a server that never passes its health check times out and is ended', async () => {
+  const started: ChildProcess[] = [];
+  const t = setup('unhealthy', {}, {
+    startTimeoutMs: 700,
+    spawn: (...args: Parameters<typeof spawn>) => {
+      const child = spawn(...args);
+      if ((args[1] as string[]).includes('start')) started.push(child);
+      return child;
+    },
+  });
   const status = await t.client.start();
   assert.equal(status.error?.code, 'timeout');
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(isAlive(t.pid()), false);
+  assert.equal(started.length, 1);
+  assert.equal(isAlive(started[0].pid as number), false);
   fs.rmSync(t.dataDir, { recursive: true, force: true });
 });
 
@@ -232,8 +241,7 @@ function scripted(answer: (sub: string, call: number) => { code?: number; out?: 
       const sub = args[args.indexOf('--json') - 1];
       calls.push(sub);
       const { code = 0, out, delayMs = 0 } = answer(sub, calls.filter((c) => c === sub).length);
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      return require('child_process').spawn(process.execPath, ['-e',
+      return spawn(process.execPath, ['-e',
         `setTimeout(() => { ${out === undefined ? '' : `console.log(${JSON.stringify(JSON.stringify(out))});`} process.exitCode = ${code}; }, ${delayMs})`]);
     },
     fetchFn: async () => new Response('{}'),

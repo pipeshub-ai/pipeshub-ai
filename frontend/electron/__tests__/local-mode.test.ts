@@ -143,7 +143,7 @@ test('a folder removed while it is being added is not registered again, and its 
       await held;
       onServer.add(url);
     }
-    return { body: { upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing' } };
+    return { body: { repos: [], upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing' } };
   });
   s.signIn('alice');
   const adding = s.call('local-repo/add', { rootPath: s.folder });
