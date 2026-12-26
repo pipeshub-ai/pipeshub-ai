@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import gc
 import math
+import re
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import TYPE_CHECKING
@@ -567,7 +568,27 @@ async def test_what_the_headers_say_is_not_doubted() -> None:
     for _ in range(3):
         await sync(vendor, limits, calls=95)
         await asyncio.sleep(MINUTE)
-    assert limits._windows[-1]._raised_from is None, "nor to try"
+    await asyncio.sleep(HOUR)
+    for _ in range(3):  # its answers do not say it any more
+        await sync(Vendor(), limits, calls=95)
+        await asyncio.sleep(HOUR)
+    assert learned(limits)[MINUTE] == 100, "nor to try"
+
+
+@pytest.mark.parametrize(("said_since", "seconds"), [(False, 0), (True, HOUR)])
+@on_virtual_time
+async def test_a_refused_call_does_not_count_in_what_the_vendor_said_is_left(said_since: bool, seconds: int) -> None:
+    limits, loop = VendorLimits("test", [Limit(HOUR, headers=HEADERS)]), asyncio.get_running_loop()
+    other = await acquire({limits: 1})
+    other.served(dict(zip(HEADERS, ("100", "1", "3600"), strict=True)))
+    refused = await acquire({limits: 1})
+    await asyncio.sleep(1)
+    if said_since:
+        other.served(dict(zip(HEADERS, ("100", "0", "3599"), strict=True)))
+    refused.refused()
+    other.end()
+    await asyncio.sleep(5)
+    assert limits.wait(1, loop.time()) == pytest.approx(seconds, abs=10)
 
 
 @pytest.mark.parametrize("reset", [{HEADERS[2]: "1800"}, {}])
@@ -838,6 +859,36 @@ async def test_a_limit_that_was_ready_is_looked_at_again_after_the_wait_for_the_
 
 
 @on_virtual_time
+async def test_what_an_answer_says_is_left_meanwhile_holds_for_the_call_that_waits() -> None:
+    declared, loop = [Limit(guess=2), Limit(HOUR, headers=HEADERS)], asyncio.get_running_loop()
+    user, app = VendorLimits("user", declared, narrow=2), VendorLimits("app", declared, narrow=1)
+    of_user, of_app, busy = await acquire({user: 1}), await acquire({app: 1}), await acquire({app: 1})
+    waiting = asyncio.create_task(acquire({user: 1, app: 1}))
+    # It waits for the app's open calls, then for its user, for the app, and for its user again.
+    for at, answered, starts_again in ((1, of_user, 40), (20, of_app, 60), (50, of_user, 80)):
+        await asyncio.sleep(at - loop.time())
+        answered.served(dict(zip(HEADERS, ("10", "0", str(starts_again - at)), strict=True)))
+        busy.end()
+    (await waiting).end()
+    assert loop.time() == pytest.approx(80, abs=0.1)
+
+
+@on_virtual_time
+async def test_asking_about_a_number_opens_no_more_calls_than_the_vendor_serves() -> None:
+    limits, loop = VendorLimits("test", [Limit(guess=1), Limit(HOUR, 1)]), asyncio.get_running_loop()
+    still_open = await acquire({limits: 1})
+    with pytest.raises(VendorLimitReached) as reached:
+        await acquire({limits: 1}, loop.time())
+    assert reached.value.seconds < MAX_WAIT_S, "one that is open can end soon"
+    waiting = asyncio.create_task(acquire({limits: 1}))
+    await asyncio.sleep(5)
+    assert not waiting.done()
+    still_open.end()
+    (await waiting).end()
+    assert loop.time() == pytest.approx(5, abs=0.1)
+
+
+@on_virtual_time
 async def test_after_that_look_the_calls_come_back_one_by_one_too() -> None:
     user, app = VendorLimits("user", [Limit(guess=4)], narrow=2), VendorLimits("app", [Limit(guess=4)], narrow=1)
     refused, still_open = await acquire({user: 1}), await acquire({user: 1})
@@ -1020,6 +1071,7 @@ class TestWhatIsKept:
         assert learned(limits) == {0: 8}
         assert budget._available(), "Redis answered"
 
+    @on_virtual_time
     async def test_an_outage_neither_loses_nor_replaces_what_was_learned(self, redis: FakeRedisConnectionProvider, monkeypatch) -> None:
         budget, get_client = vendor_limits.shared_budget(), redis.get_client
         limits = limits_of("mailbox", ("a",), [Limit(guess=8), Limit(HOUR, 1_000)])
@@ -1237,5 +1289,6 @@ class TestRequests:
 def test_seconds_until_reads_every_form_vendors_use(value: object, seconds: float | None) -> None:
     text = value(datetime.now(UTC) + timedelta(seconds=90)) if callable(value) else value
     found = seconds_until(text)
-    # A form without seconds is up to a minute early; the clock moves on while the test runs.
-    assert found == seconds or (callable(value) and seconds is not None and found == pytest.approx(seconds - 30, abs=31))
+    early = 60 if text and re.fullmatch(r".*T\d\d:\d\dZ", text) else 1  # a form without seconds, or parts of one
+    # The clock moves on while the test runs.
+    assert found == seconds or (callable(value) and seconds is not None and seconds - early - 1 <= found <= seconds)

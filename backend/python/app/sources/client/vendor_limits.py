@@ -220,7 +220,7 @@ class _Number:
             # a refusal costs, the later. Not so for a limit over time: what was served in one of our windows can be from
             # two of the vendor's.
             after = min(after, self._cost)
-        if self._used_up and now - self._since >= self._doubled(after) and self._quiet(now):
+        if self._used_up and not self._announced and now - self._since >= self._doubled(after) and self._quiet(now):
             if self._raised_from is not None:  # the last raise held
                 self._raises_refused = 0
                 self._raise_by = min(1.0, self._raise_by * 2)
@@ -248,7 +248,7 @@ class _Window(_Number):
         self._last_at = -math.inf
         # What the vendor's headers say: its own count holds until it starts again.
         self._left = 0.0
-        self._resets_at = -math.inf
+        self._told_at = self._resets_at = -math.inf
 
     def wait(self, points: float, now: float, patience: float) -> float:
         """Seconds until ``points`` more can be spent. Most of the limit is spent as fast as the calls come, the last
@@ -279,8 +279,10 @@ class _Window(_Number):
         self.use(points)
         return self._slices[-1]
 
-    def take_back(self, points: float, piece: list[float], now: float) -> None:
+    def take_back(self, points: float, piece: list[float], sent_at: float, now: float) -> None:
         self._forget(now)
+        if sent_at >= self._told_at:  # else what the vendor said since is without it, or counts it
+            self._left += points
         if self._slices and piece[0] >= self._slices[0][0]:
             piece[1] -= points
             self.used -= points
@@ -320,7 +322,7 @@ class _Window(_Number):
         if not limit or left is None:
             return
         self._announced = True
-        self._since = now  # so it is never raised
+        self._told_at = now
         self._set(limit, "says so")
         until = seconds_until(headers.get(self._headers[2]))
         resets_at = now + (self.seconds if until is None else min(until, self.seconds))
@@ -372,19 +374,24 @@ class VendorLimits:
     def forgettable(self, now: float) -> bool:
         return now - self.used_at > self._keep and not self._at_once.used and not self.turn.locked()
 
-    async def ready(self, points: float, patient_until: float, deadline: float) -> None:
-        """Wait until the vendor should serve a call worth ``points``. For the one whose ``turn`` it is."""
-        loop = asyncio.get_running_loop()
+    async def ready(self, points: float, patient_until: float, deadline: float) -> bool:
+        """Wait until the vendor should serve a call worth ``points``. For the one whose ``turn`` it is. Whether that took
+        any time."""
+        loop, waited = asyncio.get_running_loop(), False
         if self._stored is None:
             await self._recall()
         while wait := self.wait(points, now := loop.time(), patience := max(0.0, patient_until - now)):
-            if wait > patience and self._goes_anyway(points, now, patience):
-                return
+            if wait > patience:
+                if self._goes_anyway(points, now, patience):
+                    break
+                wait = self.wait(points, now, patience)  # for the calls that are open, when the number was forgotten
             if deadline - now < wait < math.inf:
                 raise VendorLimitReached(wait)
+            waited = True
             self._answered.clear()
             with contextlib.suppress(TimeoutError):  # once a minute at least: by then it may go anyway
                 _ = await asyncio.wait_for(self._answered.wait(), min(wait, MAX_WAIT_S))
+        return waited
 
     def spend(self, points: float) -> _Spent:
         self.used_at = self._began_at = now = asyncio.get_running_loop().time()
@@ -395,14 +402,14 @@ class VendorLimits:
         self._open.add(spent)
         return spent
 
-    def take_back(self, spent: _Spent) -> None:
+    def take_back(self, spent: _Spent, sent_at: float) -> None:
         """The vendor refused the call: it does not count, nor as one that was open when others were sent."""
         for later in self._open:
             if later.ever >= spent.ever:
                 later.used[0] -= 1
         now = asyncio.get_running_loop().time()
         for window, piece in zip(self._windows, spent.pieces, strict=True):
-            window.take_back(spent.points, piece, now)
+            window.take_back(spent.points, piece, sent_at, now)
 
     def wait(self, points: float, now: float, patience: float = 0.0) -> float:
         """Seconds until the next call may go; infinite when that is up to the calls still open."""
@@ -426,13 +433,13 @@ class VendorLimits:
         for window in used_up:
             window.forget()
         self._may_open = 1
-        return True
+        return self._at_once.used < self._at_once.value  # else it waits for an open one, as any call does
 
     def come_back_in(self, points: float, now: float) -> float:
         """Seconds after which a call that has waited for as long as it may should come again; 0 when it goes anyway."""
-        wait = self.wait(points, now)
-        if not wait or self._goes_anyway(points, now):
+        if not self.wait(points, now) or self._goes_anyway(points, now):
             return 0.0
+        wait = self.wait(points, now)
         return _AT_ONCE_WAIT_S if wait == math.inf else wait
 
     def suspects(self, spent: _Spent, *, at_once: bool) -> list[tuple[_Number, float, float]]:
@@ -546,7 +553,7 @@ class Call:
         call, wait = self._spent, retry_after or 0.0
         self.end()
         for spent in call:
-            spent.limits.take_back(spent)
+            spent.limits.take_back(spent, self._sent_at)
             spent.limits.told(headers or {}, spent)
         suspects = [(spent.limits, *one) for spent in call for one in spent.limits.suspects(spent, at_once=at_once)]
         if not suspects:  # the call had ended before
@@ -594,10 +601,11 @@ async def acquire(
             for limits, points in in_order:
                 await turns.enter_async_context(limits.turn)
                 await limits.ready(points, patient_until, deadline)
-            while (wait := paused()) > 0:  # since: for the account, or for one that was ready before another was
-                await asyncio.sleep(wait)
-                for limits, points in in_order:
-                    await limits.ready(points, patient_until, deadline)
+            waited = len(in_order) > 1
+            while (wait := paused()) > 0 or waited:  # what was ready before a wait need not be after it
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                waited = any([await limits.ready(points, patient_until, deadline) for limits, points in in_order])
             return Call(spends)  # it is counted everywhere when it is sent, not while it waits for the next limit
     except TimeoutError:
         _ = paused()
