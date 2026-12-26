@@ -1084,7 +1084,7 @@ for (const bin of pgBins()) {
           });
           expect(asked).to.equal(2);
           const stored = await backend.executionStore.get(orgId, run.runId);
-          expect(stored?.input?.previousConversations).to.deep.equal(turns);
+          expect(await admittedHistory(backend, run)).to.deep.equal(turns);
           expect(stored?.sourcesGiven).to.deep.equal(given);
 
           // Never checked: nothing is written.
