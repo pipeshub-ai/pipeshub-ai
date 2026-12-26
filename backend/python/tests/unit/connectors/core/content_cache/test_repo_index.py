@@ -5,6 +5,7 @@ import dataclasses
 import os
 import sqlite3
 import stat
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -176,3 +177,12 @@ def test_a_changed_file_with_nothing_to_publish_is_persisted_so_its_revision_fol
     index.mark_complete()
     got = {e.path: d for d, e in index.classify(lambda k, s: False) if isinstance(e, KeptEntry)}
     assert got == {b"changed": Decision.PERSIST_NOW, b"same": Decision.SKIP_UNCHANGED, b"trashed": Decision.SKIP_UNCHANGED}
+
+
+def test_the_stored_reason_comes_back_from_the_index(index: RepoIndex) -> None:
+    index.add_kept([KeptEntry(b"kept", A, 0o100644)])
+    index.add_stored([replace(row(b"kept", A), reason="stopped"), replace(row(b"gone", A), reason="stopped")])
+    index.mark_complete()
+    seen: list[str | None] = []
+    list(index.classify(lambda _kept, stored: bool(seen.append(stored.reason))))
+    assert (seen, [r.reason for r in index.prune_set()]) == (["stopped"], ["stopped"])

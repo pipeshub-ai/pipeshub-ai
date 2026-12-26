@@ -117,6 +117,8 @@ class FakeProvider:
         pushed = kw["pushdown"]
         self.pushed.append(pushed)
         rows = [r for r in self.rows if r["connectorId"] in kw["connector_ids"]]
+        for ids in pushed.get("records", []):
+            rows = [r for r in rows if r["_key"] in ids]
         for entry in pushed.get("attributes", []):
             rows = [r for r in rows if self._kept(r, entry)]
         for branches in pushed.get("any_attributes", []):
