@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.config.constants.arangodb import Connectors, ProgressStatus, RecordRelations
+from app.connectors.api.linked_items import with_openable_links
 from app.connectors.sources.zammad.connector import (
     ATTACHMENT_ID_PARTS_COUNT,
     KB_ANSWER_ATTACHMENT_PARTS_COUNT,
@@ -267,9 +268,16 @@ class TestStreamRecord:
         record = MagicMock()
         record.record_type = RecordType.FILE
         record.external_record_id = "1_2_3"
+        record.record_name = "notes.txt"
+        record.mime_type = "text/plain"
         zammad_connector._process_file_for_streaming = AsyncMock(return_value=b'file content')
-        result = await zammad_connector.stream_record(record)
-        assert result is not None
+
+        # As the content route answers a reader: a response labelled as blocks is parsed as blocks.
+        result = await with_openable_links(await zammad_connector.stream_record(record), record, AsyncMock())
+
+        assert b"".join([chunk async for chunk in result.body_iterator]) == b'file content'
+        assert result.media_type == "text/plain"
+        assert 'filename="notes.txt"' in result.headers["content-disposition"]
 
     async def test_stream_unsupported_type_raises(self, zammad_connector):
         record = MagicMock()

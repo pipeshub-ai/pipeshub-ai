@@ -2167,6 +2167,8 @@ class TestStreamRecord:
         record = MagicMock(spec=FileRecord)
         record.record_type = RecordType.FILE
         record.external_record_id = "42_1_99"
+        record.record_name = "notes.txt"
+        record.mime_type = "text/plain"
 
         resp = await connector.stream_record(record)
         assert resp.status_code == 200

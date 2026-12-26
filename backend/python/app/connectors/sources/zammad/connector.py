@@ -127,6 +127,7 @@ from app.sources.client.zammad.zammad import (
     ZammadClient,
 )
 from app.sources.external.zammad.zammad import ZammadDataSource
+from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 # Config path for Zammad connector
@@ -3351,7 +3352,13 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
             elif record.record_type == RecordType.WEBPAGE:
                 content_bytes = await self._process_kb_answer_blockgroups_for_streaming(record)
             elif record.record_type == RecordType.FILE:
-                content_bytes = await self._process_file_for_streaming(record)
+                # An attachment's own bytes, not blocks.
+                return create_stream_record_response(
+                    iter([await self._process_file_for_streaming(record)]),
+                    filename=record.record_name,
+                    mime_type=record.mime_type,
+                    fallback_filename=record.external_record_id,
+                )
             else:
                 raise HTTPException(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
