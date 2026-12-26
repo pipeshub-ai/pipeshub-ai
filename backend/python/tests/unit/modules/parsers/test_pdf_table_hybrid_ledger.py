@@ -233,8 +233,16 @@ def test_repair_can_be_switched_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_every_ledger_reason_is_named() -> None:
     used = {"prefilter", "cap_hit", "box_no_table", "box_multi", "box_table_extra", "small_grid", "word_loss", "malformed", "service_busy", "service_down",
-            "timeout", "error", "unsupported", "mode_fast", "version_mismatch", "budget", "collect_error", "emit_error"}
+            "timeout", "error", "unsupported", "mode_fast", "version_mismatch", "budget", "collect_error", "emit_error", "unauthorized", "cancelled"}
     assert used <= set(emit.EVIDENCE_REASONS)
+
+
+def test_no_request_is_sent_once_the_parse_was_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit.parse_pool, "caller_gone", lambda: True)
+    client = FakeModelClient()
+    em = make_emitter(client)
+    run_page(em, words())
+    assert client.calls == 0 and reasons(em) == ["cancelled"]
 
 
 # --- tokens: made-up bullets are not tokens --------------------------------------------------------------------------

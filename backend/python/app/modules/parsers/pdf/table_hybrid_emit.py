@@ -19,6 +19,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from app.modules.parsers import parse_pool
 from app.modules.parsers.pdf import table_hybrid as th
 from app.modules.parsers.pdf import table_hybrid_text as tt
 from app.modules.parsers.pdf.drawn_rules import crossings, drawn_rules
@@ -62,9 +63,10 @@ LOG_TABLE = "table hybrid emit table: "
 LOG_DOC = "table hybrid emit document: "
 
 EVIDENCE_REASONS = (
-    "prefilter", "budget", "deadline", "service_busy", "service_down", "unsupported", "version_mismatch", "mode_fast", "timeout",
+    "prefilter", "budget", "deadline", "service_busy", "service_down", "unsupported", "unauthorized", "version_mismatch", "mode_fast", "timeout",
     "error", "malformed", "invalid_input", "collect_error", "emit_error", "cap_hit", "box_no_table", "box_multi", "box_table_extra", "small_grid",
     "word_loss", "caption_overlap", "tail_conflict",
+    "cancelled",
 )
 LOAD_REASONS = ("service_busy", "deadline", "timeout", "service_down", "error")
 
@@ -491,6 +493,11 @@ class TableEmitter:
 
     def _send(self, batch: list[dict[str, Any]], by_key: dict[str, dict[str, Any]], page_index: int) -> None:
         """One request. Sets ``_result`` on each answered row, or demotes it with the reason."""
+        if parse_pool.caller_gone():
+            self._stop = "cancelled"
+            for j in batch:
+                self._demote_row(by_key[j["key"]], "cancelled")
+            return
         now = self._clock()
         bar = min(self.cfg.doc_seconds - self.totals.model_used_s, self.cfg.cutoff_epoch - now)
         if bar <= 0:

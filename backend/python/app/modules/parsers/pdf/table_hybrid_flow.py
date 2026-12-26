@@ -166,13 +166,17 @@ def resize_page(img: np.ndarray, height: int = RESIZE_HEIGHT) -> tuple[np.ndarra
 
 def build_request(img: np.ndarray, box: tuple[float, float, float, float]) -> tuple[bytes, float, list[float], tuple[int, int]]:
     """PNG of the table crop, the scale factor and the table box in the resized page, from the page render *img*
-    (RGB, scale 2) and the box in points. The page is resized as a whole, the box scaled by the same factor, then cropped."""
-    import cv2
+    (RGB, scale 2) and the box in points. The page is resized as a whole, the box scaled by the same factor, then cropped.
 
-    rz, sf = resize_page(img)
-    tb = [round(box[0]) * RENDER_SCALE * sf, round(box[1]) * RENDER_SCALE * sf, round(box[2]) * RENDER_SCALE * sf, round(box[3]) * RENDER_SCALE * sf]
+    The render is the crop box, and a layout box can reach past it: the part outside is cut off, so the returned box is
+    always the one of the crop. ``ValueError`` when nothing of the box is on the render."""
+    import cv2
     import numpy as np
 
+    rz, sf = resize_page(img)
+    limits = (rz.shape[1], rz.shape[0], rz.shape[1], rz.shape[0])
+    # A negative start would be read by the slice below as counted from the far edge.
+    tb = [min(max(round(v) * RENDER_SCALE * sf, 0.0), float(limit)) for v, limit in zip(box, limits, strict=True)]
     crop = np.ascontiguousarray(rz[round(tb[1]) : round(tb[3]), round(tb[0]) : round(tb[2])])
     if crop.size == 0:
         raise ValueError("empty crop")
