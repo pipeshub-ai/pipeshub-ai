@@ -1,6 +1,7 @@
 import { useEffect, type Dispatch, type SetStateAction } from 'react';
 import { chatExtension } from '@/config';
 import { useChatStore } from '@/app/(main)/chat/store';
+import { withGivenBack } from '../utils/composer-draft';
 
 /**
  * Ties the composer's box to the slot: a text given back (an edited queued question, a refused send) goes into the box,
@@ -24,10 +25,6 @@ export function useQueuedSendComposer(
   useRestoredText(slotId, setText, paused);
   useRestoredText(pairedId, setText, paused);
 }
-
-/** `text` before what the box holds by now; once only, when the box has it already. */
-const withGivenBack = (text: string, current: string): string =>
-  !current.trim() ? text : `\n${current}\n`.includes(`\n${text}\n`) ? current : `${text}\n${current}`;
 
 /** One slot's text for the box. */
 function useRestoredText(

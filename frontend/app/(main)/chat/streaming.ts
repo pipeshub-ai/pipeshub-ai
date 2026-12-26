@@ -135,6 +135,7 @@ import {
   type RunOnServer,
 } from './utils/follow-dropped-run';
 import {
+  giveBackText,
   holdQueue,
   keepHeldQuestion,
   queuedItemOf,
@@ -2517,7 +2518,7 @@ export async function streamRegenerateForSlot(
         return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
       }
       if (here) refusesToAskAgain(slotId, originalFilters);
-      if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });
+      if (edit) giveBackText(editBoxSlotId, edit.query);
       return;
     }
   }
