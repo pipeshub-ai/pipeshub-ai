@@ -1342,7 +1342,7 @@ interface Version {
   state: LabelState;
   /**
    * The row's own steps and list keep it from a reader who did not ask (`labelMayLack`), whatever its label allows. The
-   * label still says what it names. An archived version keeps no steps to ask.
+   * label still says what it names. An archived version keeps which tools they called (`LabelHistoryEntry.steps`).
    */
   short?: true;
 }
@@ -1402,6 +1402,8 @@ const versionAt = (row: ReaderRow, ver: string, own: boolean): Version => {
     };
   }
   let label: unknown;
+  // An entry that kept no steps: none of them is known.
+  let then: ReaderRow = { sourcesRead: {} };
   if (ver === current) {
     label = row.provenance;
   } else if (Array.isArray(row.labelHistory)) {
@@ -1409,13 +1411,13 @@ const versionAt = (row: ReaderRow, ver: string, own: boolean): Version => {
       (e) => isPlain(e) && e.ver === ver,
     );
     label = isPlain(entry) ? entry.provenance : undefined;
+    if (isPlain(entry) && Array.isArray(entry.steps))
+      then = { parts: entry.steps, sourcesRead: entry.sourcesRead };
   }
   if (label === undefined || label === null) return { state: 'missing' };
   const state = parentStateOf(label, ver);
   const read = state === 'ok' && isLabel(label) ? label : undefined;
-  return ver === current
-    ? heldAgainstSteps(row, state, read)
-    : { state, ...(read && { label: read }) };
+  return heldAgainstSteps(ver === current ? row : then, state, read);
 };
 
 const HIDDEN_BY_STATE: Record<Exclude<LabelState, 'ok'>, HiddenReason> = {

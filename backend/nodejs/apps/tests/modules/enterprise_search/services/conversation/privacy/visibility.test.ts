@@ -24,6 +24,7 @@ import {
   type ReaderSession,
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { asOfItsOwner } from '../../../../../../src/libs/repositories/conversation/chat-files'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
@@ -506,6 +507,21 @@ describe('the reader check: who may see an answer', () => {
       expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
     })
+
+    it("in a chat handed over, an answer that names no one is its earlier owner's: the owner is nobody else's asker", async () => {
+      const chat = { ownerId: DANA, handedOver: [{ from: CAROL, seq: 2 }] }
+      const at = (seq: number) => {
+        const row: ReaderRow = { ...answer('R says.', { seq }, { direct: { records: [R] } }) }
+        delete row.requestedBy
+        return asOfItsOwner(row, chat)
+      }
+      const before = at(2)
+      const since = at(4)
+      const w = world([before, since], { deleted: [R] })
+      const verdicts = await verdictsFor(DANA, [before, since], w)
+      expect(verdicts.get(String(before._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+      expect(verdicts.get(String(since._id))?.verdict).to.equal('visible')
+    })
   })
 
   describe('earlier answers an answer was given', () => {
@@ -520,11 +536,28 @@ describe('the reader check: who may see an answer', () => {
     it('a parent is judged at the version the child was given: a later regenerate does not change it', async () => {
       const v0 = nextId()
       const oldLabel = label({ direct: { records: [R] } }, v0, 'old-hash')
-      const a1 = answer('Now from the handbook.', { labelHistory: [{ ver: v0, provenance: oldLabel }] }, { pub: true })
+      const a1 = answer('Now from the handbook.', { labelHistory: [{ ver: v0, provenance: oldLabel, steps: [] }] }, { pub: true })
       const t1 = answer('Built on the old one.', {}, { parents: [{ id: a1._id, ver: v0, mode: 'full' }] })
       const w = world([a1, t1])
       expect((await verdictsFor(BOB, [a1], w)).get(String(a1._id))?.verdict).to.equal('visible')
       expect((await verdictsFor(BOB, [t1], w)).get(String(t1._id))?.verdict).to.equal('hidden')
+    })
+
+    it('a parent’s earlier version is held against the tools it called, and one that kept none is not vouched for', async () => {
+      const v0 = nextId()
+      const oldLabel = label({ pub: true }, v0, 'old-hash')
+      const step = (toolName: string) => ({ type: 'tool_call', toolName, status: 'completed' })
+      const seenBy = async (reader: string, entry: Record<string, unknown>) => {
+        const a1 = answer('Now from the handbook.', { labelHistory: [{ ver: v0, provenance: oldLabel, ...entry }] }, { pub: true })
+        const t1 = answer('Built on the old one.', {}, { parents: [{ id: a1._id, ver: v0, mode: 'full' }] })
+        return (await verdictsFor(reader, [t1], world([a1, t1]))).get(String(t1._id))?.verdict
+      }
+      const asked = String((answer('x') as { requestedBy?: unknown }).requestedBy)
+      expect(await seenBy(BOB, { steps: [step('knowledgegraph__search')] })).to.equal('visible')
+      for (const entry of [{ steps: [step('jira__search_issues')] }, { steps: [], sourcesRead: {} }, {}]) {
+        expect(await seenBy(BOB, entry), JSON.stringify(entry)).to.equal('hidden')
+        expect(await seenBy(asked, entry), JSON.stringify(entry)).to.equal('visible')
+      }
     })
 
     it('a parent whose version is gone hides the child from everyone but its asker', async () => {
@@ -589,7 +622,7 @@ describe('the reader check: who may see an answer', () => {
       // The row was answered three times: run-first (read nothing), run-edited (read R), and now run-now (read R).
       const wrote = answer(
         'The latest answer, from R.',
-        { runId: 'run-now', labelHistory: [{ ver: first, runId: 'run-first', provenance: readNothing }, { ver: edited, runId: 'run-edited', provenance: readR }] },
+        { runId: 'run-now', labelHistory: [{ ver: first, runId: 'run-first', provenance: readNothing, steps: [] }, { ver: edited, runId: 'run-edited', provenance: readR, steps: [] }] },
         { direct: { records: [R] } },
       )
       const fromFirst = answer('Listed the first file.', {}, { parents: [fileParent('run-first')] }, CAROL)

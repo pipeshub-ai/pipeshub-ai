@@ -4,7 +4,7 @@ import sinon from 'sinon';
 import { runWithRequestContext, setContextIdentity, setContextKnowledgeLimit } from '../../../../../../src/libs/context/request-context';
 import { registerUpstreams } from '../../../../../../src/libs/http/upstream-call';
 import { setConversationRepository } from '../../../../../../src/libs/repositories/conversation';
-import { withLaterAnswer, withSourcesLeft } from '../../../../../../src/modules/agent-harness/domain/sources-given';
+import { withSourcesLeft } from '../../../../../../src/modules/agent-harness/domain/sources-given';
 import { answersShownTo } from '../../../../../../src/modules/enterprise_search/adapters/shown-answers';
 import {
   configureVisibility,
@@ -356,7 +356,7 @@ for (const [loop, stored] of Object.entries(LOOPS)) {
         ['with no list', undefined],
         ['with an empty column for a list', null],
         ['with a list that cannot be read', {}],
-        ['that took in an answer which came while its run was checked', withLaterAnswer(list())],
+        ['that took in an answer which came while its run was checked', { ...list(), readCut: true, tooMany: true, complete: false }],
         ['that a regeneration made of the closed one', withSourcesLeft(list(), list(CLOSED) as never)],
       ];
       for (const [what, given] of GIVEN)

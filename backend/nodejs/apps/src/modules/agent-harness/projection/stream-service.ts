@@ -51,6 +51,7 @@ import { planReplay, ReplayOptions } from './replay';
 import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
 import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationLink } from '../domain/run-end-notice';
 import {
   RunJournalFollowing,
@@ -611,7 +612,7 @@ class RunStream implements StreamHandle {
     const owner = conversation['initiator'];
     const foreign = (
       (conversation['messages'] ?? []) as Array<Record<string, unknown>>
-    ).filter((row) => String(row['senderId'] ?? owner) !== userId);
+    ).filter((row) => String(writerOf(row) ?? owner) !== userId);
     const decided = this.deps.sharedCitations.checksRecords();
     const viewer = {
       authorization: this.request.authorization,

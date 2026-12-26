@@ -23,9 +23,10 @@ import {
   pinnedByHost,
   pinnedTurnConflicts,
   pinsHistory,
+  sourcesGivenAsRead,
   withoutWithheldHistory,
 } from '../../../src/modules/agent-harness/domain/admission';
-import { HarnessUnavailableError } from '../../../src/modules/agent-harness/domain/errors';
+import { HarnessUnavailableError, HistoryUncheckedError } from '../../../src/modules/agent-harness/domain/errors';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { JournalEvent } from '../../../src/modules/agent-harness/domain/journal';
 import { PINNED_HISTORY_FEATURE, principalRefFor } from '../../../src/modules/agent-harness/domain/run-spec';
@@ -207,6 +208,63 @@ describe("a turn whose sender can't open a source of an earlier answer now", () 
 
     expect(refused).to.be.instanceOf(HarnessUnavailableError);
     expect(admit.called).to.equal(false);
+  });
+
+  describe('an answer that lands between the check and the admission', () => {
+    /** A chat whose stored admission reads `rows` messages, as the stores do; `lands` runs before each admission. */
+    const racing = async (check: () => SenderHistoryCheck, rows: () => number, lands: () => void) => {
+      let asked = 0;
+      const { store, submit, end } = world(async (query) => {
+        asked += 1;
+        return check()(query);
+      });
+      const first = await submit('first');
+      await end(first.run);
+      asked = 0;
+      const admit = store.admit.bind(store);
+      const admitted: AdmitRunCommand[] = [];
+      sinon.stub(store, 'admit').callsFake(async (command, now) => {
+        lands();
+        sourcesGivenAsRead(command, Array.from({ length: rows() }, (_, i) => ({ seq: i + 1 })));
+        admitted.push(command);
+        return admit(command, now);
+      });
+      return { send: () => submit('second', { sessionId: first.sessionId }), admitted, asked: () => asked };
+    };
+
+    it('is checked too: the run is given what the second check says', async () => {
+      let rows = 2;
+      const { send, admitted, asked } = await racing(
+        () => async () => (rows < 4 ? { given: { recordIds: [], complete: true }, through: rows } : { ...LEFT_OUT, through: rows }),
+        () => rows,
+        () => {
+          rows = 4;
+        },
+      );
+      const { run } = await send();
+      expect(asked()).to.equal(2);
+      expect(admitted).to.have.length(1);
+      expect(run.input?.previousConversations).to.deep.equal(TURNS);
+      expect(run).to.deep.include({ historyWithheld: true, sourcesGiven: GIVEN });
+    });
+
+    it('every time: the turn is refused to be sent again, and nothing is admitted', async () => {
+      let rows = 2;
+      const { send, admitted, asked } = await racing(
+        () => async () => ({ given: GIVEN, through: rows }),
+        () => rows,
+        () => {
+          rows += 2;
+        },
+      );
+      let refused: unknown;
+      await send().catch((error: unknown) => {
+        refused = error;
+      });
+      expect(refused).to.be.instanceOf(HistoryUncheckedError);
+      expect(asked()).to.equal(3);
+      expect(admitted).to.deep.equal([]);
+    });
   });
 
   it('is told which agent the chat is of, and which answer a regenerate leaves', async () => {
