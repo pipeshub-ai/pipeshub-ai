@@ -1,3 +1,4 @@
+import { isLockTimeout } from '../../../../../libs/repositories/errors';
 import type { Tx } from '../../../../../libs/repositories/uow';
 import { Logger } from '../../../../../libs/services/logger.service';
 import { inShortTransaction } from './turn-run';
@@ -26,8 +27,16 @@ export async function fencedWrite<T>(
     if (!(await hold.renew(outer))) throw refused(hold);
     return fn(outer);
   }
-  return inShortTransaction(async (tx) => {
-    if (!(await hold.renew(tx))) throw refused(hold);
-    return fn(tx);
-  });
+  const write = (): Promise<T> =>
+    inShortTransaction(async (tx) => {
+      if (!(await hold.renew(tx))) throw refused(hold);
+      return fn(tx);
+    });
+  try {
+    return await write();
+  } catch (error: unknown) {
+    // A row was held too long by another write (a redaction of the chat): once more, or the turn's answer is lost.
+    if (!isLockTimeout(error)) throw error;
+    return write();
+  }
 }

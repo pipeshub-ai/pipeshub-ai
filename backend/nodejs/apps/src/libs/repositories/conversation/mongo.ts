@@ -1731,9 +1731,9 @@ export class MongoConversationRepository implements ConversationRepository {
     patch: TurnSessionPatch,
     tx?: Tx,
   ): Promise<boolean> {
-    const $set: Record<string, unknown> = {
-      lastActivityAt: patch.lastActivityAt,
-    };
+    const $set: Record<string, unknown> = {};
+    if (patch.lastActivityAt !== undefined)
+      $set.lastActivityAt = patch.lastActivityAt;
     if (patch.title !== undefined) $set.title = patch.title;
     if (patch.status !== undefined) $set.status = patch.status;
     if (patch.failReason !== undefined) $set.failReason = patch.failReason;

@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import * as controllerModule from '../../../../src/modules/enterprise_search/controller/es_controller'
 import * as searchUtils from '../../../../src/modules/enterprise_search/utils/utils'
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation'
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema'
 import { conversationExtensions } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions'
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
@@ -1196,17 +1197,38 @@ describe('es_controller editing the last question', () => {
         expect(rowsOf(run).slice(-2)).to.deep.equal([`user_query: ${options.answers ?? options.edit}`, 'bot_response: Two things.'])
       })
 
-      for (const [how, error] of [['cannot be saved', new Error('database is down')], ['lost the chat to another run', new LeaseLostError('run-1')]] as const)
-        it(`leaves ${what}, its files and the old answer as they were when the new answer ${how}`, async () => {
-          const save = sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(error)
-          const run = await start(options)
-          const [rows, files] = [rowsOf(run), lastQuestionFiles(run)]
-          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
-          await end(run)
-          expect(save.calledOnce).to.equal(true)
-          expect(rowsOf(run)).to.deep.equal(rows)
-          expect(lastQuestionFiles(run)).to.deep.equal(files)
-        })
+      it(`leaves no old answer beside ${what} when the store refuses the new one`, async () => {
+        const run = await start(options)
+        const repo = getConversationRepository()
+        const replace = repo.replaceMessage.bind(repo)
+        sinon.stub(repo, 'replaceMessage').callsFake((id, org, row, ...rest) =>
+          row.content === 'Two things.' ? Promise.reject(new Error('database is down')) : replace(id, org, row, ...rest),
+        )
+        run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+        await end(run)
+        // Without transactions the question is changed by now; with them nothing is (the store contracts).
+        expect(rowsOf(run).join('\n')).to.not.contain('Two things.')
+        if (options.edit) expect(rowsOf(run).join('\n')).to.not.contain('An older answer.')
+        expect(run.answer()?.messageType).to.equal('error')
+        expect(run.conversation().status).to.equal('Failed')
+        expect(run.res.eventsOf('RUN_ERROR')).to.have.length(1)
+      })
+
+      it(`writes nothing of ${what} nor a partial answer once another run took the chat`, async () => {
+        const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        const run = await start({ ...options, failed: true })
+        run.ai.send('TEXT_MESSAGE_CONTENT', delta('Two '))
+        await settle()
+        await ChatSession.updateOne({ _id: run.conversation()._id, orgId: ORG }, { $set: { activeRunId: 'run-2' } })
+        const [rows, status] = [rowsOf(run), run.conversation().status]
+        run.res.disconnect()
+        await settle(10)
+        asOwnerRequest(() => clock.tick(DETACHED_RUN_MAX_MS + 1))
+        await settle(20)
+        expect(rowsOf(run)).to.deep.equal(rows)
+        expect(run.conversation().status).to.equal(status)
+        expect(run.conversation().title).to.equal(FIRST_QUESTION)
+      })
 
       for (const [how, finish] of [
         ['its answer', (run: Run) => run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))],

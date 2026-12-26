@@ -1,5 +1,13 @@
 import { getConversationRepository } from '../../../../../libs/repositories/conversation';
+import type {
+  SessionActor,
+  SessionScope,
+} from '../../../../../libs/repositories/conversation';
 import type { Tx } from '../../../../../libs/repositories/uow';
+import {
+  ConflictError,
+  NotFoundError,
+} from '../../../../../libs/errors/http.errors';
 import { AuthenticatedUserRequest } from '../../../../../libs/middlewares/types';
 import { DuplicateMessageError, RunLostError } from '../domain/errors';
 import {
@@ -7,7 +15,7 @@ import {
   conversationContextOf,
 } from '../http/conversation-context';
 import { LeaseHandle, LeaseLostError, RunHold } from './run-lease';
-import { releaseRun, RunReservation } from '../../../utils/utils';
+import { releaseRun, reserveRun, RunReservation } from '../../../utils/utils';
 import { TurnLifecycle, TurnOutcome } from './turn-lifecycle';
 
 /**
@@ -18,6 +26,8 @@ export interface TurnGate {
   readonly lease?: LeaseHandle;
   /** Without a lease: what the turn's writes are fenced on. */
   readonly hold?: RunHold;
+  /** Neither: another run has the chat (`TurnRun.beside`). */
+  readonly beside?: true;
   /** Stops the heartbeat and releases the lease; only the first call acts. */
   settle(outcome: TurnOutcome): Promise<void>;
 }
@@ -59,6 +69,27 @@ export const reservedGate = (reservation: RunReservation | null): TurnGate => ({
   }),
   settle: () => releaseRun(reservation),
 });
+
+/**
+ * The gate of a turn that is answered whether or not the chat is free (the non-streaming routes): it reserves a free
+ * chat as a streamed turn does, and is answered beside a run that has it. Throws when the chat was deleted or got
+ * another owner since the request was let in.
+ */
+export const reservedOrBesideGate = async (
+  scope: SessionScope,
+  id: string,
+  actor: SessionActor,
+): Promise<TurnGate> => {
+  let reservation: RunReservation | null;
+  try {
+    reservation = await reserveRun(scope, id, actor, 0);
+  } catch (error: unknown) {
+    if (!(error instanceof ConflictError)) throw error;
+    return { ...unleasedGate(), beside: true };
+  }
+  if (!reservation) throw new NotFoundError('Conversation not found');
+  return reservedGate(reservation);
+};
 
 /** How a turn that threw ends: a rejected duplicate returns the session to idle, a lost lease is a stop. */
 export const outcomeForError = (error: unknown): TurnOutcome =>

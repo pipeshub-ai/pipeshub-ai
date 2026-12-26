@@ -363,7 +363,8 @@ export interface RowWriteOptions {
 
 /** A turn's terminal write to its session: only the fields present are written. */
 export interface TurnSessionPatch {
-  lastActivityAt: number;
+  /** Left out by a turn answered beside another run, whose sign of life it is. */
+  lastActivityAt?: number;
   /** The edited first question moves the title with it. */
   title?: string;
   status?: string;

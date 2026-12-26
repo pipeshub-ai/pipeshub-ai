@@ -15,6 +15,11 @@ export interface TurnRun {
   readonly lease?: LeaseHandle;
   /** Without a lease: the turn's reservation of its chat, which ends when another run takes it (`reservedGate`). */
   readonly hold?: RunHold;
+  /**
+   * Answered while another run has the chat: the turn stores its rows and leaves the chat's status, failure and activity
+   * to that run (`patchTurnSession`).
+   */
+  readonly beside?: true;
   /** The run id the client sent (`sentRunId`): without a lease the request passes it on, so the AI backend runs under it. */
   readonly runId?: string;
   readonly requestedBy?: StoredId;
@@ -68,6 +73,12 @@ export const sentRunId = (body: unknown): { runId?: string } => {
   const runId = (body as { runId?: unknown } | null | undefined)?.runId;
   return typeof runId === 'string' && runId !== '' ? { runId } : {};
 };
+
+/** What a turn asked again changes beside its answer, in the unit that writes it: both or neither. */
+export interface TurnRewrite {
+  before(tx: Tx | null): Promise<void>;
+  after(tx: Tx | null): Promise<void>;
+}
 
 /** Runs a turn write fenced on the turn's hold on its chat, or plainly in `tx` when it has none. */
 export const turnWrite = <T>(

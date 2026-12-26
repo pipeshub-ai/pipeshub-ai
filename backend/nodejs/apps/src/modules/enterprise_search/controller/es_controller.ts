@@ -312,6 +312,7 @@ import {
 import {
   inShortTransaction,
   sentRunId,
+  TurnRewrite,
   TurnRun,
   stampTurnRow,
 } from '../services/conversation/turn/turn-run';
@@ -2614,6 +2615,8 @@ interface CardTurnQuestion<Id = string> {
   question: IMessage & { _id: Id };
   /** Rows between that question and the turn's last answer: the card, its answers, earlier replies. */
   intermediateIds: Id[];
+  /** Those of them that are `tool_call` rows. */
+  toolRowIds: Id[];
   /** Whether the turn's answers each follow a stored question card. Text alone does not make a card turn. */
   hasCard: boolean;
 }
@@ -2639,6 +2642,7 @@ export function findQuestionBehindCard<Id = string>(
   older: Array<IMessage & { _id: Id }>,
 ): CardTurnQuestion<Id> | null {
   const intermediateIds: Id[] = [];
+  const toolRowIds: Id[] = [];
   let hasCard = false;
   for (const [i, row] of older.entries()) {
     if (row.messageType === 'user_query') {
@@ -2651,9 +2655,10 @@ export function findQuestionBehindCard<Id = string>(
         continue;
       }
       if (isToolApprovalAnswer(row.content)) return null;
-      return { question: row, intermediateIds, hasCard };
+      return { question: row, intermediateIds, toolRowIds, hasCard };
     }
     intermediateIds.push(row._id);
+    if (row.messageType === 'tool_call') toolRowIds.push(row._id);
   }
   return null;
 }
@@ -2840,7 +2845,7 @@ async function regenerateAnswersInternal(
     /** Set once streaming: what a stopped answer is saved through. */
     answer?: TurnAnswerHooks;
     /** Set once the request is accepted: what the new answer's own unit writes beside it (`rewriteTurn`). */
-    rewriteTurn?: (tx: Tx | null) => Promise<void>;
+    rewriteTurn?: TurnRewrite;
     /** Takes an edited title off the chat in memory: the edit was not saved. */
     undoTitle?: () => void;
   } = {};
@@ -2913,7 +2918,7 @@ async function regenerateAnswersInternal(
           run,
           parts,
           // A partial answer was shown for the edited question, so the question is saved with it, or neither is.
-          ...(text && { before: live.rewriteTurn }),
+          ...(text && { rewrite: live.rewriteTurn }),
         });
       }
       streamRun.end(ending);
@@ -3456,15 +3461,28 @@ async function regenerateAnswersInternal(
       appliedFilters: (asked ?? shownQuestion).appliedFilters,
       saidBy: String(userId),
     };
-    /**
-     * What a turn asked again changes beside its answer: the edited question or the card's changed answers, and the rows
-     * they replace. Written in the answer's own unit, both or neither: every answer is judged by the files and sources
-     * its question names, so none may stand beside a question that lacks what it used.
-     */
-    const rewriteTurn = async (tx: Tx | null): Promise<void> => {
+    const atomic = unitsAreAtomic(rsAvailable);
+    const replacedCards = new Set(cardEdit?.toolRowIds.map(String));
+    const retireReplaced = async (
+      tx: Tx | null,
+      which: (id: string) => boolean = () => true,
+    ): Promise<void> => {
+      const ids = replacedTurnIds.map(String).filter(which);
+      if (!existingConversation || ids.length === 0) return;
+      await retireMessagesById(
+        ids,
+        {
+          sessionId: existingConversation._id,
+          orgId: existingConversation.orgId,
+        },
+        tx,
+        turnRun.requestedBy,
+      );
+    };
+    const changeQuestion = async (tx: Tx | null): Promise<void> => {
       if (!existingConversation || !messageId) return;
       const { _id, orgId: chatOrgId } = existingConversation;
-      if (editedQuery && !unitsAreAtomic(rsAvailable)) {
+      if (editedQuery && !atomic) {
         // A standalone MongoDB writes these one by one, so the old answer goes before its question changes.
         await updateMessageById(
           messageId,
@@ -3476,14 +3494,7 @@ async function regenerateAnswersInternal(
           tx,
         );
       }
-      if (replacedTurnIds.length > 0) {
-        await retireMessagesById(
-          replacedTurnIds,
-          { sessionId: _id, orgId: chatOrgId },
-          tx,
-          turnRun.requestedBy,
-        );
-      }
+      if (!atomic) await retireReplaced(tx);
       if (editedQuery) {
         const edited = await updateUserQueryContent(
           shownQuestion._id,
@@ -3505,6 +3516,7 @@ async function regenerateAnswersInternal(
           editedTitles.set(existingConversation, editedTitle);
         }
       }
+      if (atomic) await retireReplaced(tx, (id) => !replacedCards.has(id));
       // The answers the new reply is for replace the saved ones, so a reload shows the card as answered now.
       if (
         replacementAnswers &&
@@ -3520,6 +3532,19 @@ async function regenerateAnswersInternal(
       ) {
         throw new InternalServerError('Failed to save the replacement answers');
       }
+    };
+    /**
+     * What a turn asked again changes beside its answer: the edited question or the card's changed answers, and the rows
+     * they replace. Written in the answer's own unit, both or neither: every answer is judged by the files and sources
+     * its question names, so none may stand beside a question that lacks what it used.
+     */
+    const rewriteTurn: TurnRewrite = {
+      before: changeQuestion,
+      // Where the unit is atomic, the rows go in the order a redaction of the chat takes them (`redactRecordText`): the
+      // question and the answers by their place, then the cards. Otherwise each could wait for the other.
+      after: async (tx) => {
+        if (atomic) await retireReplaced(tx, (id) => replacedCards.has(id));
+      },
     };
     const undoTitle = (): void => {
       if (!existingConversation) return;

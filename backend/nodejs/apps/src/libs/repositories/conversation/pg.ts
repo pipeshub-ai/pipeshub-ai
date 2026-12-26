@@ -2257,7 +2257,7 @@ export class PgConversationRepository
       // that holds no run matches nothing.
       const r = await k.query(
         `/* pipeshub:conversation.patch_turn_session */ UPDATE conversation.chat_sessions s SET
-            last_activity_at = $3,
+            last_activity_at = COALESCE($3::timestamptz, s.last_activity_at),
             title = COALESCE($4, s.title),
             status = COALESCE($5, s.status),
             fail_reason = CASE WHEN $6::boolean THEN NULL ELSE COALESCE($7, s.fail_reason) END,
@@ -2274,7 +2274,9 @@ export class PgConversationRepository
         [
           k.orgId,
           oid,
-          new Date(patch.lastActivityAt),
+          patch.lastActivityAt === undefined
+            ? null
+            : new Date(patch.lastActivityAt),
           patch.title ?? null,
           patch.status ?? null,
           patch.clearFailReason === true,
@@ -4810,7 +4812,7 @@ export class PgConversationRepository
                 m.harness->'sourcesRead'->'recordIds' AS sources_read, coalesce(m.harness ? 'sourcesRead', false) AS has_sources_read,
                 m.harness->'sourceRemoved' AS source_removed, m.label_ver, m.provenance, m.harness->>'runId' AS run_id, m.in_reply_to
               FROM conversation.chat_messages m
-              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) FOR UPDATE`,
+              WHERE m.org_id = $1 AND m.id = ANY($2::text[]) ORDER BY m.session_id, m.seq FOR UPDATE`,
             [k.orgId, rowList.slice(i, i + REDACT_PAGE)],
           );
           for (const r of rows) {

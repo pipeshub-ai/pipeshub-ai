@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import { ConflictError } from '../../../src/libs/repositories/errors';
 import { MAX_ANSWER_LOOKUP, MAX_CONVERSATION_ERRORS, setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { earlierFileOwnersOf, earlierOwnersOf } from '../../../src/libs/repositories/conversation/chat-files';
+import { onPlatformEvent } from '../../../src/libs/platform-events';
 import { CURRENT_REDACTION_VERSION } from '../../../src/libs/repositories/conversation/record-redaction';
 import type { ConversationListPart, ConversationRepository, ListAccess, MessageDto, NewMessage, NewSession, SessionListQuery, SessionScope } from '../../../src/libs/repositories/conversation';
 import { SessionExistsError } from '../../../src/libs/repositories/conversation';
@@ -3974,20 +3975,24 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const linkedIds = (row: Record<string, any>): string[] =>
           ((row.citations ?? []) as Array<{ citationId?: unknown }>).map((c) => String(c.citationId));
 
-        it('a turn asked again, whose unit takes its card before its answer, and a redaction, which takes them the other way round, both finish', async function () {
+        it('a unit that takes a card before its answer and a redaction, which takes them the other way round, both finish', async function () {
           this.timeout(30_000);
           const w = await proseWorld();
           const before = await rowOf(w, w.readOnly._id);
           expect(before.content, 'the answer names the record').to.not.equal('');
           const run = (await repo.reserveRun(CHAT, w.s._id, actor(w.org, w.user), 300))!;
           let attempts = 0;
+          let deadlocks = 0;
+          const stop = onPlatformEvent('db.unit_of_work.retried', ({ cause }) => {
+            if (cause === '40P01') deadlocks += 1;
+          });
           let redaction: Promise<unknown> | undefined;
           await uow.run(async (tx) => {
             attempts += 1;
             expect(await repo.holdRun(run, tx)).to.equal(true);
             await repo.retireMessages(w.s._id, w.org, [w.card._id], w.user, tx);
             if (!redaction) {
-              // It has the answers by now and waits for the card.
+              // It takes the answers and waits for the card; the answer below is then asked for the other way round.
               redaction = repo.redactRecordText(w.org, ['gone']);
               redaction.catch(() => undefined);
               await new Promise((resolve) => setTimeout(resolve, 500));
@@ -3995,7 +4000,8 @@ export function describeConversationContract(fx: ConversationFixture): void {
             expect(await repo.replaceMessage(w.readOnly._id, w.org, botMsg('the new answer', { sourcesRead: { recordIds: ['kept'], complete: true } } as Partial<NewMessage>), tx)).to.not.equal(null);
           }, { org: w.org, user: w.user });
           await redaction;
-          expect(attempts).to.be.within(1, 4);
+          stop();
+          if (fx.transactional) expect(deadlocks + attempts - 1, 'the two met').to.be.greaterThan(0);
           const rows = (await repo.listMessages(w.s._id, { orgId: w.org })).map((r) => r.dto);
           expect(rows.map((r) => r._id)).to.not.include(w.card._id);
           expect((await rowOf(w, w.readOnly._id)).content, 'it reads another record only').to.equal('the new answer');

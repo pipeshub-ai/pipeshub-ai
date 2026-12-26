@@ -104,6 +104,7 @@ import {
   inShortTransaction,
   sentRunId,
   stampTurnRow,
+  TurnRewrite,
   TurnRun,
   turnWrite,
 } from '../services/conversation/turn/turn-run';
@@ -151,7 +152,10 @@ import {
   withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
-import { createUnitOfWork } from '../../../libs/repositories/doc-store';
+import {
+  afterUnit,
+  createUnitOfWork,
+} from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
 import { classifyError, levelFor } from '../../../libs/utils/error-class';
@@ -486,6 +490,7 @@ export const appendMessages = async (
   orgId: { toString(): string } | string,
   messages: IMessage[],
   tx?: Tx | null,
+  run?: Pick<TurnRun, 'beside'>,
 ): Promise<MessageDto[]> => {
   if (messages.length === 0) {
     return [];
@@ -496,16 +501,18 @@ export const appendMessages = async (
     String(orgId),
     stored as NewMessage[],
     tx ?? undefined,
-    { sealed: true },
+    { sealed: true, ...(run?.beside && { keepActivity: true }) },
   );
-  await rememberAnswerClosures(
-    String(orgId),
-    stored.map((row, i) => ({
-      ...row,
-      _id: inserted[i]?._id,
-      sessionId: String(sessionId),
-      orgId: String(orgId),
-    })),
+  await afterUnit(tx, () =>
+    rememberAnswerClosures(
+      String(orgId),
+      stored.map((row, i) => ({
+        ...row,
+        _id: inserted[i]?._id,
+        sessionId: String(sessionId),
+        orgId: String(orgId),
+      })),
+    ),
   );
   return inserted;
 };
@@ -532,14 +539,16 @@ export const updateMessageById = async (
     { sealed: true },
   );
   if (replaced) {
-    await rememberAnswerClosures(String(orgId), [
-      {
-        ...next,
-        _id: replaced._id,
-        sessionId: replaced.sessionId,
-        orgId: String(orgId),
-      },
-    ]);
+    await afterUnit(tx, () =>
+      rememberAnswerClosures(String(orgId), [
+        {
+          ...next,
+          _id: replaced._id,
+          sessionId: replaced.sessionId,
+          orgId: String(orgId),
+        },
+      ]),
+    );
   }
   return replaced;
 };
@@ -2850,13 +2859,18 @@ export const patchTurnSession = (
     String(conversation.orgId),
     {
       ...editedTitleOf(conversation),
-      lastActivityAt: patch.lastActivityAt,
-      ...(patch.status !== undefined && { status: patch.status }),
-      ...(patch.failReason !== undefined && { failReason: patch.failReason }),
-      ...(patch.failedRunBy !== undefined && {
-        failedRunBy: patch.failedRunBy,
+      // The chat's state is the run's that has it.
+      ...(!run?.beside && {
+        lastActivityAt: patch.lastActivityAt,
+        ...(patch.status !== undefined && { status: patch.status }),
+        ...(patch.failReason !== undefined && {
+          failReason: patch.failReason,
+        }),
+        ...(patch.failedRunBy !== undefined && {
+          failedRunBy: patch.failedRunBy,
+        }),
+        ...(patch.clearFailReason && { clearFailReason: true }),
       }),
-      ...(patch.clearFailReason && { clearFailReason: true }),
       ...(patch.modelInfo && { modelInfo: patch.modelInfo }),
       ...(patch.error && { appendError: sessionErrorOf(patch.error) }),
       ...(run?.lease && { leaseRunId: run.lease.runId }),
@@ -2961,6 +2975,7 @@ export const saveCompletedTurn = async (
         conversation.orgId,
         [aiResponseMessage],
         dbSession,
+        run,
       );
       if (!inserted) {
         throw new InternalServerError(
@@ -3257,6 +3272,7 @@ const persistFailedTurn = async (
         conversation.orgId,
         [failedMessage],
         dbSession,
+        run,
       );
       return patchTurnSession(conversation, patch, run, dbSession);
     });
@@ -3389,8 +3405,7 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
-    /** Written first, in the same unit: both or neither. */
-    before?: (tx: Tx | null) => Promise<void>;
+    rewrite?: TurnRewrite;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3416,7 +3431,7 @@ export const savePartialConversation = async (
     };
 
     const saved = await turnWrite(run, session, async (dbSession) => {
-      await options?.before?.(dbSession);
+      await options?.rewrite?.before(dbSession);
       if (options?.replaceMessageId) {
         const updated = await updateMessageById(
           options.replaceMessageId,
@@ -3438,6 +3453,7 @@ export const savePartialConversation = async (
           dbSession,
         );
       }
+      await options?.rewrite?.after(dbSession);
       return patchTurnSession(conversation, patch, run, dbSession);
     });
 
@@ -4145,8 +4161,7 @@ export const handleRegenerationSuccess = async (
   answer?: TurnAnswerHooks,
   /** Told once the answer is stored: what fails after it can't undo the turn. */
   onSaved?: () => void,
-  /** Written first, in the same unit as the answer: both or neither. */
-  before?: (tx: Tx | null) => Promise<void>,
+  rewrite?: TurnRewrite,
 ): Promise<{
   conversation: any;
   savedCitations: CitationDto[];
@@ -4216,7 +4231,7 @@ export const handleRegenerationSuccess = async (
   // one (fenced, replica set) a failed removal aborts it and the write fails as a whole.
   let removedIds: string[] = [];
   const updatedMessage = await turnWrite(run, session, async (dbSession) => {
-    await before?.(dbSession);
+    await rewrite?.before(dbSession);
     await insertCitations(savedCitations, dbSession);
     const replaced = await updateMessageById(
       messageId,
@@ -4229,6 +4244,7 @@ export const handleRegenerationSuccess = async (
         'Failed to update conversation with regenerated response: message not found',
       );
     }
+    await rewrite?.after(dbSession);
     await answer?.stored(replaced, {
       conversation: existingConversation,
       run,
