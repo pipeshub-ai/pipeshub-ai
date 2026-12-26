@@ -85,6 +85,10 @@ def decode_embedding_response(body: bytes, *, expected_count: int | None = None)
 
     usage = payload.get("usage")
     model = payload.get("model")
+    try:
+        _refuse_unstorable([usage, model])
+    except (ValueError, OverflowError, RecursionError) as exc:
+        raise EmbeddingResponseError(f"embeddings response has an unusable model or usage: {exc}") from exc
     return DecodedEmbeddings(
         embeddings=vectors,
         model=model if isinstance(model, str) else None,
@@ -94,6 +98,21 @@ def decode_embedding_response(body: bytes, *, expected_count: int | None = None)
 
 def _refuse_constant(name: str) -> float:
     raise ValueError(f"{name} is not a JSON number")
+
+
+def _refuse_unstorable(value: object) -> None:
+    """Raise for what ``json.loads`` lets through and later code cannot use: a number too large for a float, and text with
+    an unpaired surrogate (``"\\ud800"``)."""
+    if isinstance(value, str):
+        value.encode()
+    elif isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            raise ValueError("a number is too large")
+    elif isinstance(value, dict):
+        _refuse_unstorable([*value.keys(), *value.values()])
+    elif isinstance(value, list):
+        for item in cast("list[object]", value):
+            _refuse_unstorable(item)
 
 
 def _vector(raw: object, position: int) -> list[float]:

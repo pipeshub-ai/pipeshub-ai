@@ -887,7 +887,7 @@ class OpenAITransport(LLMTransport):
             async for raw in _sse_data(response.iter_bytes()):
                 if raw.startswith(b"[DONE]"):
                     break
-                data = json.loads(raw)
+                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None
@@ -936,7 +936,7 @@ class OpenAITransport(LLMTransport):
             async for raw in _sse_data(response.iter_bytes()):
                 if raw.startswith(b"[DONE]"):
                     break
-                data = json.loads(raw)
+                data = json.loads(raw.decode("utf-8"))  # json.loads on bytes also takes UTF-16 and surrogate bytes
                 if isinstance(data, dict) and data.get("error"):
                     error = data["error"]
                     message = error.get("message") if isinstance(error, dict) else None

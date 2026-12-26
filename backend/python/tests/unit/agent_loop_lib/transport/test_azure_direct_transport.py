@@ -696,6 +696,13 @@ class TestRawResponsesStream:
         assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["Hi"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("delta", [b"\xed\xa0\x80", b"\xff"])
+    async def test_an_event_that_is_not_utf8_fails_the_stream(self, delta: bytes) -> None:
+        body = b'data: {"type": "response.output_text.delta", "delta": "' + delta + b'"}\n\ndata: [DONE]\n\n'
+        with pytest.raises(Exception, match="utf-8"):
+            [e async for e in _responses_transport([body]).stream(messages=[UserMessage(content="hi")])]
+
+    @pytest.mark.asyncio
     async def test_done_sentinel_ends_the_stream(self) -> None:
         t = _responses_transport(_sse(_STREAM[:2]))
         events = [e async for e in t.stream(messages=[UserMessage(content="hi")])]
