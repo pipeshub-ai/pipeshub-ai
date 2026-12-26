@@ -19,6 +19,7 @@ import { TurnGate } from './turn-gate';
 import { TurnRun } from './turn-run';
 import { ConversationTurnDeps } from './turn-deps';
 import type { MessageDto } from '../../../../../libs/repositories/conversation';
+import type { IncludableOptions } from '../privacy/visibility';
 import type { Tx } from '../../../../../libs/repositories/uow';
 
 /** An id as a request or a stored row carries it. */
@@ -247,6 +248,18 @@ export interface TurnExtension {
     turn: AppendedTurn,
     deps: ConversationTurnDeps,
   ): Promise<FollowUpContext>;
+  /**
+   * For an answer generated again: which of `rows`, those before its question, the AI backend is only told are there and
+   * may ask for (`includableRows`). Absent: none, each goes as it is.
+   */
+  regenerationOnRequest?(args: {
+    req: AuthenticatedUserRequest;
+    run: TurnRun;
+    conversation: TurnSession;
+    /** As asked now. */
+    query: string;
+    rows: readonly IMessage[];
+  }): Pick<IncludableOptions, 'onRequest' | 'replyTargetId'>;
   /** What the AI backend is told when an answer is generated again: the rows before its question. */
   regenerationContext(args: {
     req: AuthenticatedUserRequest;

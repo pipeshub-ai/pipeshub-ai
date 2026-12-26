@@ -64,15 +64,25 @@ const chain = (value: unknown): any => {
   return q
 }
 
-/** `ChatSessionMessage.find` as a page reads it: each query gets the rows its `skip` and `limit` select. */
-const pageReads = (rows: any[]): sinon.SinonStub =>
-  (ChatSessionMessage.find as sinon.SinonStub).callsFake(() => {
+/** `rows` as the store has them, each with its place (`seq`): those a query's `seq` bounds select. */
+const placed = (rows: any[], filter: any): any[] => {
+  const { $gt = -Infinity, $lte = Infinity } = filter?.seq ?? {}
+  return rows.map((m, i) => ({ seq: i + 1, ...m })).filter((m) => m.seq > $gt && m.seq <= $lte)
+}
+
+/** `ChatSessionMessage.find` as a page reads it: each query gets the rows its places, `sort`, `skip` and `limit` select. */
+const pageReads = (stored: any[]): sinon.SinonStub =>
+  (ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+    const rows = placed(stored, filter)
+    let order = 1
     let skip = 0
     let limit: number | undefined
     const q: any = chain(undefined)
+    q.sort = sinon.stub().callsFake((by: { seq: number }) => ((order = by.seq), q))
     q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
     q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
-    const value = () => rows.slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+    const value = () =>
+      (order === -1 ? [...rows].reverse() : rows).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
     q.exec = sinon.stub().callsFake(async () => value())
     q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
     return q
@@ -905,15 +915,20 @@ describe('a hidden answer takes its turn with it; web links are not records', ()
         })
         stubConversation(rows, undefined, kind)
         const filtered = (filter: unknown) =>
-          JSON.stringify(filter ?? {}).includes(LEFT_OUT) ? rows.filter((m) => m.content !== LEFT_OUT) : rows
+          placed(rows, filter).filter((m) => m.content !== LEFT_OUT || !JSON.stringify(filter ?? {}).includes(LEFT_OUT))
         ;(ChatSessionMessage.countDocuments as sinon.SinonStub).callsFake(async (filter: unknown) => filtered(filter).length)
         ;(ChatSessionMessage.find as sinon.SinonStub).callsFake((filter: unknown) => {
+          let order = 1
           let skip = 0
           let limit: number | undefined
           const q: any = chain(undefined)
+          q.sort = sinon.stub().callsFake((by: { seq: number }) => ((order = by.seq), q))
           q.skip = sinon.stub().callsFake((n: number) => ((skip = n), q))
           q.limit = sinon.stub().callsFake((n: number) => ((limit = n), q))
-          const value = () => filtered(filter).slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          const value = () => {
+            const kept = order === -1 ? [...filtered(filter)].reverse() : filtered(filter)
+            return kept.slice(skip, limit === undefined ? undefined : skip + limit).map((m) => ({ ...m }))
+          }
           q.exec = sinon.stub().callsFake(async () => value())
           q.then = (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(value()).then(ok, bad)
           return q

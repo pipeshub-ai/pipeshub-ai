@@ -4843,6 +4843,23 @@ async function judgeRows(
     if (toStore.length > 0)
       await deps.store.putMany(toStore).catch(() => undefined);
   }
+  // A row holds what its caller read, and was judged by the version stored now. An answer written anew in between, while
+  // a page waited for its checks, would show its old words on the new one's sources: it counts as not checked, with its
+  // cards, until the caller reads the new version. Its asker may read both.
+  passed.forEach((row, i) => {
+    const id = idOf(row._id) as string;
+    const kept = given[i] ?? row;
+    const verdict = out.get(id)?.verdict;
+    if (
+      (verdict === 'visible' || verdict === 'consented') &&
+      versionOf(row) !== versionOf(kept) &&
+      // A row that names no version is from before them, or its caller left it out: then its words tell.
+      ((typeof row.labelVer === 'string' && row.labelVer !== '') ||
+        row.content !== kept.content) &&
+      !(askersOwn(row) && askersOwn(kept))
+    )
+      out.set(id, verdictOf('unchecked', judge.validUntil, now));
+  });
   // Questions, notes and copies; cards by their run's answer, and a card's answer by its card.
   const turns = turnsOf(rows);
   const answerOfTurn = new Map<number, RowVerdict>();
@@ -7595,6 +7612,13 @@ export interface IncludableOptions extends VisibleRowsOptions {
    * out, every row goes as the filter left it.
    */
   unfiltered?: readonly object[];
+  /**
+   * Which earlier answers and shared copies, by message id, the run may ask for. Where others read the chat, such a one
+   * goes whole only when the question replies to it, or when it restricts nobody and every member of the chat is shown
+   * it. Any other the sender may be given goes withheld, with its words in a mark beside it (`ON_REQUEST`): the new
+   * answer is built on it only if its run asks for them. The rest go as they always did, as all do by default.
+   */
+  onRequest?: (messageId: string) => boolean;
 }
 
 /** Whether a stored answer's label says a service agent's run wrote it: its `direct.agents` names one as `service`. */
@@ -7786,6 +7810,58 @@ export const WITHHELD = '_withheld';
  */
 export const VIA_SHARE = '_viaShare';
 
+/**
+ * The mark on a withheld history row whose words its run may ask for (`IncludableOptions.onRequest`): what the row would
+ * have carried had it been given, with its seal. The row holds nothing of it anywhere else, so a reader that does not
+ * know the mark gives the model nothing.
+ */
+export const ON_REQUEST = '_onRequest';
+
+/** What `ON_REQUEST` holds. */
+export interface OnRequest {
+  content: string;
+  /** The question a shared copy carries, which was shared with it. */
+  question?: string;
+  _ref: string;
+  _ver: string;
+  _pub: boolean;
+  [VIA_SHARE]?: true;
+}
+
+/** The newest answers whose words go on request, at most, and the letters they hold together. */
+const ON_REQUEST_ANSWERS = 30;
+const ON_REQUEST_LETTERS = 200_000;
+
+/** The words a withheld row's run may ask for; undefined for any other row. */
+export const onRequestOf = (row: object): OnRequest | undefined => {
+  const r = row as Plain;
+  return r[WITHHELD] === true && isPlain(r[ON_REQUEST])
+    ? (r[ON_REQUEST] as unknown as OnRequest)
+    : undefined;
+};
+
+/** What `given`, a row as the model would be given it, says and is sealed with; undefined when it gives no words. */
+const wordsOf = (given: object): OnRequest | undefined => {
+  const r = given as Plain;
+  if (
+    isWithheld(r) ||
+    typeof r._ref !== 'string' ||
+    typeof r._ver !== 'string' ||
+    typeof r.content !== 'string' ||
+    r.content.trim() === ''
+  )
+    return undefined;
+  return {
+    content: r.content,
+    ...(typeof r.sharedQuestion === 'string' &&
+      r.sharedQuestion !== '' && { question: r.sharedQuestion }),
+    _ref: r._ref,
+    _ver: r._ver,
+    _pub: r._pub === true,
+    ...(r[VIA_SHARE] === true && { [VIA_SHARE]: true as const }),
+  };
+};
+
 /** `row`, once sealed, marked as read only through someone else's share (`VIA_SHARE`). */
 const viaShare = <R extends object>(row: R): R => {
   const r = row as Plain;
@@ -7852,6 +7928,7 @@ export const sealedRef = <R extends object>(row: R, pub = false): R => {
  * question replies to it. Another person's answer goes
  * as text only when the sender can see it and either replied to it, or it was shared with them, or it restricts
  * nobody. Every other answer, card or error goes empty, so the model never reads it as an unanswered question.
+ * With `opts.onRequest`, where others read the chat, most answers go empty too, their words in a mark beside them.
  */
 export async function includableRows<R extends object>(
   sender: Reader,
@@ -7993,6 +8070,28 @@ export async function includableRows<R extends object>(
     ownerId,
     opts,
   );
+  const onRequest = new Set<object>();
+  if (opts.onRequest !== undefined && othersReadIt) {
+    // Whether every member is shown an answer is judged for the newest of them too, whose view may start after it.
+    const open = kept.map((m) => m as unknown as ReaderRow).filter(pubOf);
+    const all = await visibleRows(everyMemberOf(reader.orgId), session, open, {
+      deps: opts.deps,
+      ownerId: opts.ownerId,
+    });
+    for (const m of kept) {
+      const row = m as unknown as ReaderRow;
+      const id = idOf(row._id);
+      if (
+        id !== undefined &&
+        (row.messageType === 'bot_response' ||
+          row.messageType === SHARED_ANSWER) &&
+        id !== opts.replyTargetId &&
+        all.get(id)?.verdict !== 'visible' &&
+        opts.onRequest(id)
+      )
+        onRequest.add(m);
+    }
+  }
   // Where others read the chat, an answer one of them can't see goes to the model only when the question replies to it,
   // so a later answer isn't kept from them for what it was never asked about. Its card goes with it. One that restricts
   // nobody is seen by all; the others are asked about as stored, with their labels and shares.
@@ -8005,6 +8104,7 @@ export async function includableRows<R extends object>(
         (row) => {
           const id = idOf(row._id);
           if (
+            onRequest.has(row) ||
             id === undefined ||
             id === opts.replyTargetId ||
             !isLabelledType(row) ||
@@ -8022,6 +8122,11 @@ export async function includableRows<R extends object>(
           row,
       )
     : { ids: new Set<string>(), runs: new Set<string>() };
+  // An answer that goes on request takes its run's cards with it.
+  for (const m of onRequest) {
+    const run = runOf(m);
+    if (run !== undefined) leftOut.runs.add(run);
+  }
   // The sender's own answer their label no longer lets them read goes to their model only when the question replies to
   // it, as one someone else can't see does, and only while what hides it is what it was built on (`askerOnly`); one
   // hidden for a source they lost goes in no case (`askerLost`). Its card goes with it. An answer whose call waits on
@@ -8071,14 +8176,14 @@ export async function includableRows<R extends object>(
       } else if (row.messageType === 'tool_call' && runOf(row) === undefined) {
         if (withheld) runlessCards.add(m);
         else cards.push(m);
-      } else if (isLabelledType(row) && askerOnly(row)) {
+      } else if (isLabelledType(row) && (askerOnly(row) || onRequest.has(m))) {
         withheld = true;
         for (const card of cards) runlessCards.add(card);
         cards = [];
       }
     }
   }
-  return kept.map((passed) => {
+  const given = (passed: R): R => {
     // The row as stored, where the history filter emptied it only for sources a service agent's run read as itself.
     const m = unemptied.get(passed) ?? passed;
     const row = passed as unknown as ReaderRow & Plain;
@@ -8170,9 +8275,33 @@ export async function includableRows<R extends object>(
         ? blank(m)
         : sealed(othersText(m));
     }
-    // Another person's answer that restricts nobody, or the one the sender replied to.
-    return replied || pubOf(row) ? sealed(othersText(m)) : blank(m);
-  });
+    // Another person's answer that restricts nobody, or the one the sender replied to, or may ask for.
+    return replied || onRequest.has(passed) || pubOf(row)
+      ? sealed(othersText(m))
+      : blank(m);
+  };
+  if (onRequest.size === 0) return kept.map(given);
+  const own = { answers: ON_REQUEST_ANSWERS, letters: ON_REQUEST_LETTERS };
+  // What reached the sender through a share has room of its own, however much is newer: what the run sends on is compared
+  // with it, as an answer the run is given may repeat it.
+  const shared = { answers: Infinity, letters: ON_REQUEST_LETTERS };
+  // Newest first: a question is mostly about what was just said.
+  return [...kept]
+    .reverse()
+    .map((passed) => {
+      const row = given(passed);
+      if (!onRequest.has(passed)) return row;
+      const words = wordsOf(row);
+      const withheld = blank(passed);
+      if (words === undefined) return withheld;
+      const left = words[VIA_SHARE] === true ? shared : own;
+      left.answers -= 1;
+      left.letters -= words.content.length + (words.question?.length ?? 0);
+      return left.answers < 0 || left.letters < 0
+        ? withheld
+        : { ...withheld, [ON_REQUEST]: words };
+    })
+    .reverse();
 }
 
 /**

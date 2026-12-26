@@ -42,6 +42,7 @@ import {
   updateUserQueryContent,
   retireMessagesById,
   getMessages,
+  olderMessagesWindow,
   appendMessageFeedback,
   attachMessages,
   ownerIdOf,
@@ -4163,6 +4164,44 @@ describe('chatSessions helpers', () => {
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: 0 })).to.deep.equal([])
     expect(await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), limit: -1 })).to.deep.equal([])
     expect(findStub.called).to.be.false
+  })
+
+  it('getMessages reads a page of a counted conversation from its nearer end, the same rows oldest first', async () => {
+    const total = 95
+    const rows = Array.from({ length: total }, (_, seq) => ({ _id: `m${seq}`, seq }))
+    let left: typeof rows = []
+    let passedOver = 0
+    const chain: any = {
+      sort: ({ seq }: { seq: number }) => {
+        left = seq === -1 ? [...rows].reverse() : [...rows]
+        return chain
+      },
+      skip: (n: number) => {
+        passedOver = Math.max(passedOver, n)
+        left = left.slice(n)
+        return chain
+      },
+      limit: (n: number) => {
+        left = left.slice(0, n)
+        return chain
+      },
+      select: () => chain,
+      lean: () => chain,
+      exec: async () => left,
+    }
+    sinon.stub(ChatSessionMessage, 'find').returns(chain)
+    const read = async (window: { skip: number; limit: number; total?: number }) =>
+      (await getMessages(new mongoose.Types.ObjectId(), { orgId: new mongoose.Types.ObjectId(), ...window })).map(
+        (m: { _id: unknown }) => m._id,
+      )
+    for (let page = 1; page <= 5; page += 1) {
+      const window = olderMessagesWindow(total, page, 20)
+      const expected = rows.slice(window.skip, window.skip + window.limit).map((m) => m._id)
+      expect(await read(window), `page ${page}, not counted`).to.deep.equal(expected)
+      passedOver = 0
+      expect(await read({ ...window, total }), `page ${page}, counted`).to.deep.equal(expected)
+      expect(passedOver, `page ${page}: rows passed over`).to.be.at.most(total / 2)
+    }
   })
 
   it('appendMessages hands concurrent callers disjoint seq blocks', async () => {
