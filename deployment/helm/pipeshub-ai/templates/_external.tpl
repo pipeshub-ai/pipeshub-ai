@@ -41,7 +41,8 @@ the second a workload that is gone.
 {{- $running := list -}}
 {{- if .Release.IsUpgrade -}}{{- $running = (include "pipeshub-ai.live.objects" (dict "root" . "kind" "Deployment") | fromJson).items -}}{{- end -}}
 {{- /* Only a standalone Deployment's data volume: replica set members are StatefulSets, and either may mount more. */ -}}
-{{- $data := list "datadir" (.Values.mongodb.persistence.name | default "datadir") -}}
+{{- /* The subchart's own value, which the chart does not set. */ -}}
+{{- $data := list "datadir" (dig "name" "datadir" (.Values.mongodb.persistence | default dict)) -}}
 {{- range $running -}}
   {{- $labels := .metadata.labels | default dict -}}
   {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") -}}
@@ -455,19 +456,29 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
       {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
     {{- end -}}
     {{- /*
-    The stored TLS setting wins over the environment. An app newer than 1.3.0 takes it from KAFKA_SSL again only for a
-    login (SASL) on the same brokers.
+    The stored TLS setting wins over the environment. An app newer than 1.3.0 takes it from KAFKA_SSL again for the same
+    brokers: either way with a login (SASL), only to turn TLS on without one. extraEnv's own value, if the pods ran
+    with it, is no change.
     */ -}}
-    {{- $was := dig "KAFKA_SSL" "value" "" $env -}}
+    {{- $was := dig "KAFKA_SSL" "value" "" $env | toString -}}
     {{- $now := ternary "false" "true" (eq (toString .Values.kafka.external.ssl) "false") -}}
-    {{- if and $was (ne (toString $was) $now) -}}
+    {{- $own := get (include "pipeshub-ai.external.extraEnvMap" . | fromJson) "KAFKA_SSL" | toString -}}
+    {{- if and $was (ne $was $now) (ne $was $own) -}}
       {{- $release := include "pipeshub-ai.external.release" . -}}
       {{- $ran := list -}}
       {{- range splitList "," (dig "KAFKA_BROKERS" "value" "" $env | toString) }}{{- $ran = append $ran (trim .) }}{{- end -}}
       {{- $set := list -}}
       {{- range splitList "," (toString .Values.kafka.external.brokers) }}{{- $set = append $set (trim .) }}{{- end -}}
-      {{- if or (eq $sasl "none") (and $release (semverCompare "<= 1.3.0" $release)) (ne (join "," (sortAlpha $ran)) (join "," (sortAlpha $set))) -}}
-        {{- fail (printf "kafka.external.ssl changes to %s, but the app keeps the TLS setting it stored (%s): it takes a new one only with SASL, the same brokers and an image newer than release 1.3.0. Set kafka.external.ssl=%s, or install anew on empty stores (if this release never started, helm uninstall it first). Nothing was changed." $now $was $was) -}}
+      {{- $why := "" -}}
+      {{- if and $release (semverCompare "<= 1.3.0" $release) -}}
+        {{- $why = "this image does not take a new one: use an image newer than release 1.3.0" -}}
+      {{- else if ne (join "," (sortAlpha $ran)) (join "," (sortAlpha $set)) -}}
+        {{- $why = "it takes a new one for the same brokers only: change TLS on its own" -}}
+      {{- else if and (eq $sasl "none") (eq $now "false") -}}
+        {{- $why = "it never turns TLS off without SASL" -}}
+      {{- end -}}
+      {{- if $why -}}
+        {{- fail (printf "kafka.external.ssl changes to %s, but the app keeps the TLS setting it stored (%s), and %s, or set kafka.external.ssl=%s. Nothing was changed." $now $was $why $was) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

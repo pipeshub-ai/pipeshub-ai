@@ -805,15 +805,25 @@ class RefusalConditionsTest(SwitchingBase):
         nobody = ["--set", "kafka.external.saslMechanism=none"]
         brokers = [*KAFKA, "--set", "kafka.external.brokers=kafka-1:9096"]
         newer = [*brokers, "--set", "image.tag=1.4.0"]
-        for name, args in (("no SASL", [*newer, *nobody, *ran("false")]),
-                           ("no SASL, TLS off", [*newer, *nobody, "--set", "kafka.external.ssl=false", *ran("true")]),
-                           ("an image that does not follow", [*brokers, "--set", "image.tag=1.3.0", *ran("false")]),
-                           ("other brokers", [*newer, *ran("false", "was:9092")])):
+        off = ["--set", "kafka.external.ssl=false"]
+        for name, args, why in (
+                ("no SASL, TLS off", [*newer, *nobody, *off, *ran("true")], "never turns TLS off without SASL"),
+                ("an image that does not follow", [*brokers, "--set", "image.tag=1.3.0", *ran("false")],
+                 "use an image newer than release 1.3.0"),
+                ("other brokers", [*newer, *ran("false", "was:9092")], "change TLS on its own")):
             with self.subTest(name):
                 refused = self.upgrade(*args)
                 self.assertNotEqual(refused.returncode, 0, "accepted")
                 self.assertIn("the app keeps the TLS setting it stored", refused.stderr)
-        for name, args in (("unchanged", [*newer, *nobody, *ran("true")]), ("followed", [*newer, *ran("false")])):
+                self.assertIn(why, refused.stderr)
+
+        def said(value: str) -> list[str]:
+            return ["--set-json", "extraEnv=" + json.dumps([{"name": "KAFKA_SSL", "value": value}])]
+
+        # The app now turns TLS on without SASL too; and an extraEnv entry the pods ran with is no change.
+        for name, args in (("unchanged", [*newer, *nobody, *ran("true")]), ("no SASL, TLS on", [*newer, *nobody, *ran("false")]),
+                           ("with SASL", [*newer, *off, *ran("true")]),
+                           ("extraEnv differs", [*newer, *nobody, *off, *said("true"), *ran("true")])):
             with self.subTest(name):
                 done = self.upgrade(*args)
                 self.assertEqual(done.returncode, 0, done.stderr)

@@ -87,18 +87,23 @@ export interface KafkaConfig {
  * whose Kafka config was stored before the bundled broker required SCRAM (or before KAFKA_PASSWORD rotated) moves
  * onto the login without anyone editing the store. A config pointing at other brokers (an admin's external Kafka)
  * is the admin's, and stays as stored. Returns null when nothing changes.
+ *
+ * Without a login, only KAFKA_SSL=true is followed: Compose sets KAFKA_SSL=false by default, and that must not turn
+ * off TLS a stored config has.
  */
 export const reconcileKafkaLogin = (
   stored: KafkaConfig,
   fromEnv: KafkaConfig,
 ): KafkaConfig | null => {
-  if (!fromEnv.sasl) return null;
   const brokerSet = (brokers: string[] = []): string =>
     brokers
       .map((b) => b.trim())
       .sort()
       .join(',');
   if (brokerSet(stored.brokers) !== brokerSet(fromEnv.brokers)) return null;
+  if (!fromEnv.sasl) {
+    return fromEnv.ssl && !stored.ssl ? { ...stored, ssl: true } : null;
+  }
   const login = stored.sasl;
   if (
     login &&

@@ -405,6 +405,21 @@ describe('libs/config/store-auth (SEC-D-06)', () => {
       expect(reconcileKafkaLogin({ brokers: ['kafka-1:9092'] }, { brokers: ['kafka-1:9092'], ssl: false })).to.equal(null);
     });
 
+    it('KAFKA_SSL=true reaches a config stored for the same brokers without a login', () => {
+      const brokers = ['kafka-1:9092', 'kafka-2:9092'];
+      const stored = { brokers: [' kafka-2:9092', 'kafka-1:9092'], ssl: false };
+      expect(reconcileKafkaLogin(stored, { brokers, ssl: true })).to.deep.equal({ ...stored, ssl: true });
+      // A login the admin stored is not the environment's to remove.
+      expect(reconcileKafkaLogin({ brokers, sasl: login }, { brokers, ssl: true })).to.deep.equal({ brokers, sasl: login, ssl: true });
+    });
+
+    it('without a login, TLS is never turned off and other brokers are left alone', () => {
+      const brokers = ['kafka-1:9092'];
+      expect(reconcileKafkaLogin({ brokers, ssl: true }, { brokers, ssl: false })).to.equal(null);
+      expect(reconcileKafkaLogin({ brokers, ssl: true }, { brokers, ssl: true })).to.equal(null);
+      expect(reconcileKafkaLogin({ brokers: ['b-1.msk.example:9096'], ssl: false }, { brokers, ssl: true })).to.equal(null);
+    });
+
     it('an unchanged login is not rewritten', () => {
       expect(reconcileKafkaLogin({ ...env }, env)).to.equal(null);
     });
