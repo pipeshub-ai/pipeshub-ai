@@ -1,6 +1,7 @@
 import asyncio
 import os
 import ssl
+from time import monotonic
 from typing import TYPE_CHECKING
 
 import aiohttp  # type: ignore
@@ -17,11 +18,15 @@ from app.config.providers.etcd.etcd_env import etcd_store_config
 from app.services.messaging.kafka.config.kafka_config import kafka_security_kwargs
 from app.services.redis.config import RedisConnectionConfig
 from app.services.redis.connection_provider_factory import get_redis_provider
+from app.utils.env_utils import env_positive_int
 from app.utils.error_class import error_text
 from app.utils.http_client_events import aiohttp_tracing
 
 if TYPE_CHECKING:
     from app.containers.container import BaseAppContainer
+
+# The default of STARTUP_MAX_SECONDS in deployment/process_monitor.sh, which does not export it.
+_STARTUP_MAX_SECONDS_DEFAULT = 900
 
 
 def _redis_error() -> type[Exception]:
@@ -61,10 +66,10 @@ class Health:
 
     @staticmethod
     async def health_check_connector_service(container) -> None:
-        """Health check connector service via /health with simple retry logic.
+        """Wait for the connector service to answer /health, polling at a fixed interval.
 
-        Polls up to CONNECTOR_HEALTH_CHECK_MAX_RETRIES times with a configurable interval
-        before raising an exception.
+        Raises once STARTUP_MAX_SECONDS have passed. That is the limit deployment/process_monitor.sh gives the
+        connector to start: a shorter wait here ends this service while the connector is still starting normally.
         """
         logger = container.logger()
         logger.info("Starting Connector service health check...")
@@ -77,15 +82,17 @@ class Health:
         )
         connector_url = f"{connector_endpoint}/health"
 
-        max_retries = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_MAX_RETRIES.value
+        max_wait = env_positive_int("STARTUP_MAX_SECONDS", _STARTUP_MAX_SECONDS_DEFAULT)
         retry_interval = HealthCheckConfig.CONNECTOR_HEALTH_CHECK_RETRY_INTERVAL_SECONDS.value
-        last_error_msg = None
+        deadline = monotonic() + max_wait
+        attempt = 0
 
-        for attempt in range(1, max_retries + 1):
+        while True:
+            attempt += 1
             try:
                 logger.debug(
                     f"Checking connector service health at endpoint: {connector_url} "
-                    f"(attempt {attempt}/{max_retries})"
+                    f"(attempt {attempt}, waiting up to {max_wait}s)"
                 )
 
                 # TODO: remove aiohttp dependency and use http client from sources module
@@ -113,15 +120,14 @@ class Health:
                 last_error_msg = f"Connector service health check failed: {str(e)}"
                 logger.error(f"{last_error_msg}")
 
-            # If not the last attempt, wait before retrying
-            if attempt < max_retries:
-                logger.info(f"Retrying connector service health check in {retry_interval} seconds...")
-                await asyncio.sleep(retry_interval)
+            if deadline - monotonic() <= retry_interval:
+                break
+            logger.info(f"Retrying connector service health check in {retry_interval} seconds...")
+            await asyncio.sleep(retry_interval)
 
         # All attempts failed
-        final_msg = last_error_msg or "Connector service health check failed after retries"
-        logger.error(f"{final_msg}")
-        raise Exception(final_msg)
+        logger.error(f"{last_error_msg}")
+        raise Exception(last_error_msg)
 
     @staticmethod
     async def health_check_kv_store(container) -> None:
