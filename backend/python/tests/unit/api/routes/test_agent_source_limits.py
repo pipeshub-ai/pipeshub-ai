@@ -697,10 +697,9 @@ def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
         assert _put(client, "alice", agent)[0] == 200
     else:
         _store_limit(graph, agent, "drive-team", {"recordGroups": ["other"]})
-        if user == "bob":  # the connector is on the agent, so only the folder counts, and then what is wider
-            status = 403 if "hr" in opens else 400
-        else:  # version 1 is still the live one: the draft goes back to it and no new version is published
-            status = 200
+        # For bob the connector is on the agent, so only the folder counts, and then what is wider. For the others version 1
+        # is still the live one: the draft goes back to it and no new version is published.
+        status = (403 if "hr" in opens else 400) if user == "bob" else 200
     before = _knowledge(graph, agent)
     graph.let_open("bob", *opens)
 
