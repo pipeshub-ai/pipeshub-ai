@@ -122,13 +122,13 @@ export interface ProjectRepository {
   /**
    * Adds the members, or changes the role of those already listed. The owner is
    * implicit and never stored as a member. Null when there is no live project.
-   * `onlyNew` leaves those already listed as they are.
+   * `onlyNew` leaves those already listed as they are. With `ownerUserId`, only while that person owns the project.
    */
   upsertMembers(
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
-    opts?: { onlyNew?: boolean; tx?: Tx },
+    opts?: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx },
   ): Promise<ProjectDto | null>;
   removeMember(
     id: string,

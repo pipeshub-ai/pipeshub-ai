@@ -685,7 +685,7 @@ describe('user lifecycle service', () => {
       const take = sinon.spy(getUserRepository(), 'takeHeirProjectRole');
       await run();
       const { tx, ...opts } = add.firstCall.args[3]!;
-      expect(opts).to.deep.equal({ onlyNew: true });
+      expect(opts).to.deep.equal({ onlyNew: true, ownerUserId: U });
       expect(tx).to.be.an('object').and.equal(take.firstCall.args[4]);
       expect(take.firstCall.args.slice(0, 4)).to.deep.equal([ORG, U, 7, 'p1']);
     });

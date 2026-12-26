@@ -277,15 +277,21 @@ export class MongoProjectRepository implements ProjectRepository {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
-    opts: { onlyNew?: boolean; tx?: Tx } = {},
+    opts: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
     const session = sessionOf(opts.tx) ?? null;
+    const owned =
+      opts.ownerUserId === undefined
+        ? {}
+        : { userId: new Types.ObjectId(opts.ownerUserId) };
     const project = await Project.findOne(
-      { _id: id, orgId: ambientOrgId(), isDeleted: false },
+      { _id: id, orgId: ambientOrgId(), isDeleted: false, ...owned },
       null,
       { session },
     );
     if (!project) return null;
+    // The write asks again: the project may pass to someone else after the read.
+    project.$where = owned;
     const existingByPrincipal = new Map(
       project.members.map((m) => [
         `${m.principalType}:${m.principalId.toString()}`,

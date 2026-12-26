@@ -672,7 +672,10 @@ async function giveBackHeirRole(
   // Still removed: its projects pass through it to another heir, and no owner is there to remove a member meanwhile.
   if (restoredAt === undefined) {
     if (isMissing)
-      await projects.upsertMembers(projectId, heir, userId, { onlyNew: true });
+      await projects.upsertMembers(projectId, heir, userId, {
+        onlyNew: true,
+        ownerUserId: userId,
+      });
     return;
   }
   let taken = false as boolean;
@@ -688,6 +691,7 @@ async function giveBackHeirRole(
       if (taken && isMissing)
         await projects.upsertMembers(projectId, heir, userId, {
           onlyNew: true,
+          ownerUserId: userId,
           tx,
         });
     });
