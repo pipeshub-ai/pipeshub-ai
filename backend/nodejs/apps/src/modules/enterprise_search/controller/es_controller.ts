@@ -270,6 +270,7 @@ import {
   resolveForkOrigin,
   resolveForks,
   resolveForkProjectId,
+  saidByOf,
 } from '../utils/fork-conversation';
 import { TURN_DATE_KEYS } from '../../../libs/validators/turn-dates';
 import { questionAskedAgain } from '../utils/question-asked-again';
@@ -3432,6 +3433,7 @@ async function regenerateAnswersInternal(
     const asksNow: QuestionWriter = {
       userId: String(userId),
       appliedFilters: (asked ?? shownQuestion).appliedFilters,
+      saidBy: String(userId),
     };
     const askedBefore = (row: TurnRow): QuestionWriter => ({
       userId:
@@ -3439,6 +3441,12 @@ async function regenerateAnswersInternal(
         String(userId),
       appliedFilters: row.appliedFilters,
       referenceData: row.referenceData,
+      // Named even where the row itself named nobody: the chat may get another owner before the words are put back, and
+      // they would read as the new owner's. Null for an older copy, which doesn't say whose words it holds.
+      saidBy:
+        row.metadata?.partAuthorId ??
+        saidByOf(row, String(existingConversation?.userId)) ??
+        null,
     });
     const saveEditedQuestion = async (): Promise<void> => {
       if (!existingConversation) return;
@@ -5431,8 +5439,8 @@ export const search =
       // only). A saved copy keeps neither the flag nor the name-only matches, so it would read back as a search that
       // matched nothing, and a faithful copy would be a snapshot of an outage that is stale when read.
       const storageLeftNothing =
-        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown }).storageIncomplete === true &&
-        !aiResponse.data.searchResults?.length;
+        (aiResponse.data as AiSearchResponse & { storageIncomplete?: unknown })
+          .storageIncomplete === true && !aiResponse.data.searchResults?.length;
       if (body.saveHistory === false || storageLeftNothing) {
         res.status(HTTP_STATUS.OK).json({
           searchResponse: buildSearchResponseForClient(
