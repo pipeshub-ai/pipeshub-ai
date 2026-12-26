@@ -223,8 +223,10 @@ def _asked_for_a_full_sync(ws: Workspace) -> AsyncMock:
 
 
 def _drive_does_not_say_who_alice_is(ws: Workspace, status: int = 500, reason: str = "backendError") -> None:
+    # Only that question fails. Were her own Drive's sync to fail with it, that sync's first full read would bring the
+    # items shared with her once Drive answers, before any full sync.
     ws.http.fail("GET", r".*/drive/v3/about", status, reason,
-                 when=lambda req: ws.world.email_of(req.identity) == ALICE)
+                 when=lambda req: ws.world.email_of(req.identity) == ALICE and req.query.get("fields") == "user(permissionId)")
 
 
 def _refuse_grants_of_other_accounts(ws: Workspace) -> None:
