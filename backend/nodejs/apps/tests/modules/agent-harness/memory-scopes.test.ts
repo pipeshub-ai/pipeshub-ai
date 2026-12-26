@@ -196,22 +196,25 @@ describe('memory scopes: who may be served a memory item', () => {
     });
 
     it('a kept, typed, first-party statement of the person goes on every path', () => {
-      for (const path of ['hook', 'tool', 'export'] as const) expect(pathAllows(path, nature())).to.equal(true);
+      for (const path of ['hook', 'packet', 'tool', 'export'] as const) expect(pathAllows(path, nature())).to.equal(true);
     });
 
     it('statuses: hidden, proposed, suspended and erased never reach a model; stale and superseded only by tool', () => {
       const byStatus = Object.fromEntries(
-        MEMORY_ITEM_STATUSES.map((status) => [status, [pathAllows('hook', nature({ status })), pathAllows('tool', nature({ status })), pathAllows('export', nature({ status }))]]),
+        MEMORY_ITEM_STATUSES.map((status) => [
+          status,
+          (['hook', 'packet', 'tool', 'export'] as const).map((path) => pathAllows(path, nature({ status }))),
+        ]),
       );
       expect(byStatus).to.deep.equal({
-        proposed: [false, false, true],
-        kept: [true, true, true],
-        hidden: [false, false, true],
-        superseded: [false, true, true],
-        stale: [false, true, true],
-        unverified: [true, true, true],
-        suspended: [false, false, true],
-        erased: [false, false, false],
+        proposed: [false, false, false, true],
+        kept: [true, true, true, true],
+        hidden: [false, false, false, true],
+        superseded: [false, false, true, true],
+        stale: [false, false, true, true],
+        unverified: [true, true, true, true],
+        suspended: [false, false, false, true],
+        erased: [false, false, false, false],
       });
     });
 
@@ -230,6 +233,21 @@ describe('memory scopes: who may be served a memory item', () => {
         expect(pathAllows('hook', nature(over)), JSON.stringify(over)).to.equal(false);
         expect(pathAllows('tool', nature(over)), JSON.stringify(over)).to.equal(true);
       }
+    });
+
+    it('by packet (memory v2 B1): the person\'s own first-party words, typed or of unrecorded origin, and nothing else', () => {
+      expect(pathAllows('packet', nature({ origin: 'unknown' }))).to.equal(true);
+      const refused: Array<Partial<ItemNature>> = [
+        { origin: 'pasted' },
+        { origin: 'attached' },
+        { origin: 'imported' },
+        { origin: 'derived' },
+        { speaker: 'assistant' },
+        { origin: 'unknown', speaker: 'assistant' },
+        { integrity: 'external' },
+        { integrity: undefined },
+      ];
+      for (const over of refused) expect(pathAllows('packet', nature(over)), JSON.stringify(over)).to.equal(false);
     });
   });
 });

@@ -60,10 +60,11 @@
       ]
     },
     "MemoryServePath": {
-      "description": "How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).",
+      "description": "How an item would leave memory: pushed into a run (hook), pushed into a run as a passage of an earlier conversation found by a search for its request (packet), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).",
       "x-constant": "MEMORY_SERVE_PATHS",
       "enum": [
         "hook",
+        "packet",
         "tool",
         "export"
       ]

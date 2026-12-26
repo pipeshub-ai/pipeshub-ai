@@ -385,7 +385,7 @@ describe('governed memory on a MongoDB without transactions', function () {
         }
       });
 
-      it('R6b: one correction accepted from two tabs at once is accepted once', async () => {
+      it('one correction accepted from two tabs at once is accepted once', async () => {
         for (let i = 0; i < 10; i += 1) {
           const old = memoryFixture();
           const c1 = memoryFixture({

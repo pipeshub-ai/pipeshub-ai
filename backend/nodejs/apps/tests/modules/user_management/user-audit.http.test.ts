@@ -20,6 +20,9 @@ import nock from 'nock';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import mongoose from 'mongoose';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Container } from 'inversify';
 import { createUserRouter } from '../../../src/modules/user_management/routes/users.routes';
 import { createUserGroupRouter } from '../../../src/modules/user_management/routes/userGroups.routes';
@@ -48,6 +51,7 @@ import * as orgRepo from '../../../src/libs/repositories/org';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as oauthTokenRepo from '../../../src/libs/repositories/oauth-token';
 import { ProjectService } from '../../../src/modules/projects/services/project.service';
+import { ProjectFileAccessService } from '../../../src/modules/user_management/services/project-file-access.service';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
@@ -87,7 +91,7 @@ describe('user and group audit lines (HTTP)', function () {
     // And the grants naming the user as subject; their projects move to the heir.
     setDelegationRepository({ revokeAllForSubject: async () => 0 } as never);
     setSessionFamilyRepository({ revokeForUser: async () => 0 } as never);
-    setProjectRepository({ transferOwner: async () => [] } as never);
+    setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) } as never);
   });
   afterEach(() => {
     setSlackUserLinkRepository();
@@ -304,7 +308,9 @@ describe('user and group audit lines (HTTP)', function () {
       revokeAgentRegistrationsForUser: async () => undefined,
       deleteUnusedCodesForUser: async () => undefined,
     }));
-    sinon.stub(ProjectService, 'findProjectsWithLinkedKbForUser').resolves([]);
+    sinon.stub(ProjectFileAccessService, 'endForRemoval').resolves([]);
+    sinon.stub(ProjectFileAccessService, 'endForRestore').resolves();
+    sinon.stub(ProjectFileAccessService, 'giveBack').resolves();
     sinon.stub(ProjectService, 'removeUserFromAllProjects').resolves(undefined as any);
     nock(CM).persist().get(/smtpConfig/).reply(200, { host: 'smtp.acme.test', port: 25, fromEmail: 'noreply@acme.test' });
 
@@ -322,6 +328,7 @@ describe('user and group audit lines (HTTP)', function () {
     container.bind('Logger').toConstantValue(logger);
     container.bind('AppConfig').toConstantValue(config);
     container.bind('AuthMiddleware').toConstantValue(authMiddleware);
+    container.bind('RedisService').toConstantValue({ increment: async () => 1 });
     container.bind('MailService').toConstantValue(mailService);
     container.bind('AuthService').toConstantValue(authService);
     container.bind('EntitiesEventProducer').toConstantValue(events);
@@ -624,11 +631,19 @@ describe('user and group audit lines (HTTP)', function () {
       expectNoPrivateData();
     });
 
-    it('T5c a member invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
+    it('T5b2 a member cannot bring back a person an admin removed: refused, nothing written', async () => {
+      const refused = await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] });
+      expect(refused.status).to.equal(403);
+      expect(refused.body.error.message).to.equal('Only an admin can bring back a person who was removed. Ask an admin to invite them.');
+      expect(audits()).to.deep.equal([]);
+      expect(dan.isDeleted).to.equal(true);
+    });
+
+    it('T5c an admin invites a removed admin → user.restore invite only, and the account is back as a member', async () => {
       dan.role = 'admin';
       fillAdminsTo(MAX_ORG_ADMINS);
-      expect((await call('POST', `${U}/bulk/invite`, max, { emails: [dan.email] })).status).to.equal(200);
-      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: max._id, target: dan._id }]);
+      expect((await call('POST', `${U}/bulk/invite`, ada, { emails: [dan.email] })).status).to.equal(200);
+      expect(audits()).to.deep.equal([{ event: 'user.restore', outcome: 'success', reason: 'invite', actor: ada._id, target: dan._id }]);
       expect([dan.isDeleted, dan.role, adminCount()]).to.deep.equal([false, 'member', MAX_ORG_ADMINS]);
     });
 
@@ -1107,6 +1122,21 @@ describe('user and group audit lines (HTTP)', function () {
       expect(audits()).to.deep.equal([{ event: 'org.create', outcome: 'success', actor: allocated.adminUserId }]);
       expect(records.find((r) => r.service === 'audit')!.org_id).to.equal(allocated.orgId);
       expectNoPrivateData();
+    });
+
+    it('the first organisation writes the store record', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'stores-signup-'));
+      const saved = process.env.PIPESHUB_DATA_DIR;
+      process.env.PIPESHUB_DATA_DIR = dir;
+      try {
+        orgCount = 0;
+        expect((await call('POST', '/api/v1/org', null, { accountType: 'business', registeredName: 'Founder Inc', contactEmail: SIGNUP, adminFullName: 'Sam Signup', password: PASSWORD, setupToken: SETUP_TOKEN })).status).to.equal(200);
+        expect(fs.readFileSync(path.join(dir, 'stores.record'), 'utf8')).to.contain('documents=mongo');
+      } finally {
+        if (saved === undefined) delete process.env.PIPESHUB_DATA_DIR;
+        else process.env.PIPESHUB_DATA_DIR = saved;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     });
 
     const expired = () =>

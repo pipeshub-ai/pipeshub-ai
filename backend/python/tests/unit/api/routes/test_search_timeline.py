@@ -651,7 +651,7 @@ class TestAPeriodStorageCouldNotReadInFull:
     @pytest.mark.asyncio
     async def test_an_empty_timeline_storage_failed_for_is_an_outage(self) -> None:
         """No period has a readable record and storage could not read some of them: a 503 that says so, never a 200
-        with no results that reads as "nothing happened then" (SEC-184)."""
+        with no results that reads as "nothing happened then"."""
         outage = {**_status(503, "down"), "status": "storage_unavailable", "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE}
         empty = _status(200, "No results")
         status, body = await _scripted(_Scripted(whole=empty, period=self._april(outage, empty)))

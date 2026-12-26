@@ -105,7 +105,7 @@ describe('RedisService', () => {
       expect((service as any).keyPrefix).to.equal('test:');
     });
 
-    it('prepends the provider key namespace (R9) to the key prefix', () => {
+    it('prepends the provider key namespace to the key prefix', () => {
       const namespacedProvider = {
         isCluster: false,
         mode: 'standalone',

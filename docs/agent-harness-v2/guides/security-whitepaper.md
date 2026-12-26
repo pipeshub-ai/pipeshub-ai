@@ -29,7 +29,10 @@ The worker asks the broker for a sandbox; it cannot create containers itself.
 **Every create body is checked.** The broker refuses to create a container unless it drops every capability, sets
 `no-new-privileges`, has a read-only root file system, is not privileged, publishes no port, has private IPC and
 cgroup namespaces, and has positive PID, memory and CPU limits with no swap
-(`_host_violations` in `backend/python/app/harness/sandbox/docker_policy.py`). The only runtimes it accepts are runc
+(`_host_violations` in `backend/python/app/harness/sandbox/docker_policy.py`). "No swap" holds as created: with
+Docker's systemd cgroup driver and runc older than 1.6.0, a systemd reload (as package upgrades run) can lift the swap
+limit of sandboxes already running, while their memory limit stays; new sandboxes get it again. runc 1.6.0 and later
+keep it. The only runtimes it accepts are runc
 and runsc, and a create request carries no OCI annotation: a caller cannot reach gVisor's or Kata's configuration.
 The sandbox user is `1000:1000` (`backend/python/app/harness/sandbox/docker_broker.py`). There is no custom seccomp
 profile: Docker's default profile applies under runc; under gVisor the Sentry answers every syscall.

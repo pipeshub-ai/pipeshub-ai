@@ -25,6 +25,7 @@ from app.services.paid_calls.interface import (
     TablePurpose,
     TableTooLarge,
 )
+from app.utils.llm import LLMUnavailableError, provider_cannot_serve_now
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -49,6 +50,15 @@ class TableModelHandle:
 
     def __init__(self, record: RemoteRecord) -> None:
         self.record = record
+
+
+class RecordMustWait(LLMUnavailableError):
+    """A table call the provider cannot serve now, for a record that is handed back and retried when it serves again, as
+    for an image: no caller turns it into plain text. The provider's own error is its cause."""
+
+    def __init__(self, cause: LLMUnavailableError) -> None:
+        super().__init__(str(cause), retry_after=cause.retry_after, sent=cause.sent, provider=cause.provider)
+        self.rate_limited = getattr(cause, "rate_limited", False)
 
 
 @dataclass(frozen=True)
@@ -104,7 +114,8 @@ async def _structured_site(
         template=template,
         rendered=rendered if rendered is not None else _rendered(messages),
         params=params,
-        call=lambda: invoke_with_structured_output_and_reflection(llm, messages, schema),
+        # The first call's failure is raised, not returned as "no headers"; the parsers turn all but an outage into that.
+        call=lambda: invoke_with_structured_output_and_reflection(llm, messages, schema, raise_call_errors=True),
         encode=lambda answer: answer.model_dump(),
         decode=schema.model_validate,
         cacheable=cacheable,
@@ -347,7 +358,12 @@ def check_variables(purpose: TablePurpose, variables: object) -> Site:
 async def table_call(
     llm: Any, purpose: TablePurpose, variables: dict[str, Any], *, config_service: Any = None,  # noqa: ANN401
 ) -> Any:  # noqa: ANN401
-    """The one way a table call is made. A real model: the site runs here. A remote record's handle: core runs it."""
+    """The one way a table call is made. A real model: the site runs here. A remote record's handle: core runs it.
+
+    Raises ``RecordMustWait`` when the provider cannot serve now, unless the record's retry would buy again an answer it
+    already paid for: a document with more tables than the provider's quota would then pay for the same first ones on
+    every retry and never finish. Decided here only, so tables running side by side cannot disagree.
+    """
     if isinstance(llm, TableModelHandle):
         record = llm.record
         if variable_chars(variables) > MAX_VARIABLE_CHARS:
@@ -363,10 +379,17 @@ async def table_call(
                 raise TableTooLarge from exc
             raise
         return None if raw is None else sites()[purpose].decode(raw)
-    return await sites()[purpose].run(llm, variables, config_service)
+    from app.services.paid_cache.access import retry_buys_nothing_twice
+
+    try:
+        return await sites()[purpose].run(llm, variables, config_service)
+    except LLMUnavailableError as exc:
+        if provider_cannot_serve_now(exc) and retry_buys_nothing_twice():
+            raise RecordMustWait(exc) from exc
+        raise
 
 
 __all__ = [
-    "SITE_SUPPORT", "TOO_LARGE", "Site", "TableModelHandle", "check_variables", "site_scopes", "sites", "table_call",
+    "SITE_SUPPORT", "TOO_LARGE", "RecordMustWait", "Site", "TableModelHandle", "check_variables", "site_scopes", "sites", "table_call",
     "variable_chars",
 ]
