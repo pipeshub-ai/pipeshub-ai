@@ -251,6 +251,8 @@ export class LocalSyncManager {
   journal: LocalSyncJournal;
   private runtimes: Map<string, RuntimeState>;
   private rootPathStartLocks: Map<string, RootPathLock>;
+  /** How often each connector was removed, so that a start waiting for its question notices. */
+  private readonly removals = new Map<string, number>();
   private runs: Map<string, RunState>;
   private supersededRuns: Map<string, string[]>;
   /** Serialises pulls per connector so a slow FULL walk can't race the next page. */
@@ -390,11 +392,16 @@ export class LocalSyncManager {
     const normalizedRootPath = normalizeSyncRootPath(rootPath);
     // Before the question too: a yes to a folder that cannot be mounted would replace the yes to the one that is.
     this.assertRootPathAvailable(normalizedRootPath, connectorId);
+    const removals = this.removals.get(connectorId);
     // The path comes from the server: this computer's person has the last word on it.
     if (!(await this.approveRoot({ connectorId, connectorName, rootPath: normalizedRootPath, apiBaseUrl }))) {
       throw new Error(
         `Syncing this folder was not approved on this computer: ${normalizedRootPath}. Choose it with the folder picker to allow it.`,
       );
+    }
+    // Deleted while the question was open: a yes must not bring its journal and watcher back.
+    if (this.removals.get(connectorId) !== removals) {
+      throw new Error(`The connector was removed before its folder was approved: ${normalizedRootPath}`);
     }
     this.assertRootPathAvailable(normalizedRootPath, connectorId);
     this.rootPathStartLocks.set(normalizedRootPath, { connectorId, connectorName });
@@ -508,6 +515,7 @@ export class LocalSyncManager {
    */
   async remove(connectorId: string): Promise<void> {
     if (!connectorId) return;
+    this.removals.set(connectorId, (this.removals.get(connectorId) ?? 0) + 1);
     await this.stop(connectorId);
     this.journal.removeConnector(connectorId);
     const statePath = path.join(

@@ -65,3 +65,13 @@ def test_a_private_authority_reaches_the_client(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("app.services.vector_db.opensearch.opensearch.AsyncOpenSearch", lambda **kwargs: given.update(kwargs))
     OpenSearchService._build_client(config)
     assert given["ca_certs"] == "/etc/ssl/own-ca.pem"
+
+
+def test_a_stored_configuration_uses_the_environment_authority_unless_it_names_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    stored = {"host": "search.internal", "useSsl": True, "verifyCerts": True}
+    assert OpenSearchConfig.from_dict(stored).ca_certs is None
+    monkeypatch.setenv("OPENSEARCH_CA_CERTS", "/etc/ssl/own-ca.pem")
+    assert OpenSearchConfig.from_dict(stored).ca_certs == "/etc/ssl/own-ca.pem"
+    assert OpenSearchConfig.from_dict({**stored, "caCerts": ""}).ca_certs == "/etc/ssl/own-ca.pem"
+    assert OpenSearchConfig.from_dict({**stored, "caCerts": "/stored.pem"}).ca_certs == "/stored.pem"
+    assert "caCerts" not in stored

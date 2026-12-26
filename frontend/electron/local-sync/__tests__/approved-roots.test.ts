@@ -149,3 +149,26 @@ test('a root another connector watches is refused before the question, and the m
     await manager.shutdown();
   }
 });
+
+test('a connector deleted while its question is open is not brought back by a yes', async () => {
+  const { userData, folder } = setup(true);
+  const docs = folder('docs');
+  let answer: (yes: boolean) => void = () => undefined;
+  const answers = [Promise.resolve(true), new Promise<boolean>((resolve) => { answer = resolve; })];
+  const manager = new LocalSyncManager({
+    app: { getPath: () => userData },
+    approveRoot: () => answers.shift() ?? Promise.resolve(true),
+  });
+  try {
+    await start(manager, docs);
+    const moved = start(manager, folder('home'));
+    assert.deepEqual(await manager.reap([]), ['c-1']);
+    answer(true);
+    await assert.rejects(moved, /was removed before its folder was approved/);
+    assert.deepEqual(manager.journal.listConnectorIds(), []);
+    await start(manager, docs, 'c-2');
+    await start(manager, folder('home'), 'c-1');
+  } finally {
+    await manager.shutdown();
+  }
+});

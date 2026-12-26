@@ -1,3 +1,4 @@
+import os
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -106,7 +107,8 @@ class OpenSearchConfig:
             password=data.get("password", "admin"),
             use_ssl=use_ssl,
             verify_certs=bool(verify),
-            ca_certs=data.get("caCerts", data.get("ca_certs")) or None,
+            # A stored configuration that names none uses the environment's, as one built from the environment does.
+            ca_certs=data.get("caCerts", data.get("ca_certs")) or os.getenv("OPENSEARCH_CA_CERTS") or None,
             ssl_show_warn=bool(data.get("sslShowWarn", data.get("ssl_show_warn", False))),
             timeout=int(data.get("timeout", 300)),
             auth_type=data.get("authType", data.get("auth_type", "basic")),
