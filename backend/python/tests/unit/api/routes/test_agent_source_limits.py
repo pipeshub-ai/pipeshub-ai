@@ -552,6 +552,8 @@ def test_a_save_waits_for_another_one_under_way(
     assert _knowledge(graph, agent) == {"kb-bob": STORED}
 
 
+# bob as an administrator: the source checks read the role on the request, the refusals ask for the caller's live role.
+ADMIN = {"admin": {**USERS["bob"], "role": "admin"}}
 MORE_OF_A_TEAM_CONNECTOR = (
     403, "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
          "You can add one that you have access to, limited to items you can open.")
@@ -656,8 +658,11 @@ def test_the_owner_of_a_bound_service_agent_widens_a_team_connector(client: Test
 
 @pytest.mark.usefixtures("an_admin_saves")
 @pytest.mark.parametrize("stored", [STORED, None], ids=["widened", "added"])
-def test_an_administrator_decides_over_a_team_connector(client: TestClient, graph: InMemoryGraph, stored: dict[str, Any] | None) -> None:
-    assert _put(client, "bob", _edited_by_bob(graph, "sa-bound", stored), {})[0] == 200
+def test_an_administrator_decides_over_a_team_connector(graph: InMemoryGraph, stored: dict[str, Any] | None) -> None:
+    client, _ = make_client(graph, extra_users=ADMIN)
+    agent = _edited_by_bob(graph, "sa-bound", stored)
+    assert _put(client, "admin", agent, {})[0] == 200
+    assert _knowledge(graph, agent) == {"drive-team": {}}
 
 
 @pytest.mark.usefixtures("a_member_saves")
@@ -685,7 +690,7 @@ def test_a_team_connector_that_cannot_be_checked_is_not_added(client: TestClient
 def test_a_rollback_brings_a_folder_back_only_for_an_editor_who_can_open_it(
     graph: InMemoryGraph, user: str, opens: list[str], status: int, removed: bool,
 ) -> None:
-    client, _ = make_client(graph, extra_users={"admin": {**USERS["bob"], "role": "admin"}})
+    client, _ = make_client(graph, extra_users=ADMIN)
     agent = _edited_by_bob(graph, "sa-bound", {"recordGroups": ["hr"]})
     assert client.put(f"/api/v1/agent/{agent}", headers=as_user("alice"), json={"instructions": "one"}).status_code == 200
     if removed:
