@@ -81,6 +81,7 @@ from app.modules.retrieval.lexical_search import (
 from app.modules.retrieval.narrowing_chunks import (
     candidate_virtual_ids,
     found_records,
+    is_refusal,
     is_storage_outage,
     join_flags,
     join_published,
@@ -1888,8 +1889,8 @@ class RetrievalService:
 
         For a reader searching as themselves, their own access keeps its container filter, whatever its size. What is
         published to them is found by a second search over the records of that answer and the published ones together
-        (``_BesideOwn``): one query ranks both, and ``limit`` counts matches, as in any search. No second search when
-        nothing is published to them.
+        (``_BesideOwn``). It says at which places the published passages belong; the own answer keeps its order, and
+        ``limit`` counts matches. No second search when nothing is published to them, or the first one was refused.
         shortcut: one search after the other, as the second needs the first one's records."""
         args = (queries, user_id, org_id, filter_groups, limit, virtual_record_ids_from_tool)
         opts = {"knowledge_search": knowledge_search, "time_range": time_range, "caller_user_id": caller_user_id,
@@ -1900,7 +1901,7 @@ class RetrievalService:
                 **({} if hosted_rerank else {"hosted_rerank": False})}
         published: PublishedMap = {}
         own = await self._search_in_chunks(args, {**opts, "_published_apart": published})
-        if not published:
+        if not published or is_refusal(own):
             return own
         beside = _BesideOwn(found_records(own), published)
         try:
@@ -1910,7 +1911,10 @@ class RetrievalService:
                 raise
             log_failure(self.logger, "search.published_failed", exc, include_error_text=False)
             joint = None
-        return join_published(own, joint)
+        size = DEFAULT_SEARCH_LIMIT if limit is None else limit
+        if (evidence := own.get("evidencePlan")) is not None:
+            size = max(size, evidence.search_limit)
+        return join_published(own, joint, size)
 
     async def _search_in_chunks(self, args: tuple[Any, ...], opts: dict[str, Any]) -> dict[str, Any]:
         """One search, run once per chunk of an edition's narrowing (``search_with_filters``)."""

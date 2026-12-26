@@ -298,19 +298,47 @@ async def test_an_expanded_own_answer_is_returned_whole_when_nothing_published_m
     assert answer["records"] == own["records"]
 
 
-async def test_one_ranking_orders_own_and_published_and_limits_by_matches_not_passages() -> None:
-    joint = _answer("a", "p", passages=40)
-    answer, _ = await _searches(_answer("a", "b", passages=40), joint, limit=2)
-    assert answer["searchResults"] == joint["searchResults"]
+def _order(answer: dict[str, Any]) -> list[str]:
+    return [hit["content"] for hit in answer["searchResults"]]
+
+
+async def test_the_own_answer_keeps_its_order_and_only_the_cut_removes_from_it() -> None:
+    """The second search ranks other passages of the own records first, and some of the own records not at all."""
+    joint = _answer("c", "p", "c2", "a")
+    joint["searchResults"][2]["metadata"].update(virtualRecordId="c", recordId="r-c")
+    answer, _ = await _searches(_answer("a", "b", "c", "d"), joint, limit=4)
+    assert _order(answer) == ["a0", "p0", "b0", "c0"]
+    assert [r["_key"] for r in answer["records"]] == ["r-a", "r-p", "r-b", "r-c"]
+    answer, _ = await _searches(_answer("a", "b", "c", "d"), joint, limit=5)
+    assert _order(answer) == ["a0", "p0", "b0", "c0", "d0"], "room for every match: nothing is cut"
+
+
+def _expanded(answer: dict[str, Any]) -> dict[str, Any]:
+    """Each record's passages are one section, of which the search matched the first."""
+    for hit in answer["searchResults"]:
+        hit.update(block_group_index=0, distanceFromMatch=int(hit["content"][1:]))
+    return answer
+
+
+async def test_a_published_section_takes_as_many_places_as_it_has_matches_not_passages() -> None:
+    own, joint = _expanded(_answer("a", "b", "c", passages=40)), _expanded(_answer("p", "a", "b", passages=40))
+    answer, _ = await _searches(own, joint, limit=3)
+    assert list(dict.fromkeys(h["metadata"]["virtualRecordId"] for h in answer["searchResults"])) == ["p", "a", "b"]
+    assert len(answer["searchResults"]) == 120, "a kept section keeps all its passages"
 
 
 async def test_an_irrelevant_published_collection_does_not_move_the_best_own_hit() -> None:
-    """The second search ranks both sets in one query, so a published record that is best only among its own kind stays
-    where that query puts it: here below the own records, or out of the page."""
     answer, _ = await _searches(_answer("a", "b"), _answer("a", "b", "p"))
-    assert [h["content"] for h in answer["searchResults"]] == ["a0", "b0", "p0"]
+    assert _order(answer) == ["a0", "b0", "p0"]
     answer, _ = await _searches(_answer("a", "b"), _answer("a", "b"))
-    assert [h["content"] for h in answer["searchResults"]] == ["a0", "b0"]
+    assert _order(answer) == ["a0", "b0"]
+
+
+@pytest.mark.parametrize("refused", [{"status": "error", "exactRefused": "too_many"}, {"status": "invalid_filter"}])
+async def test_a_refused_own_search_is_the_answer_even_when_something_is_published(refused: dict[str, Any]) -> None:
+    own = {**_answer(), **refused}
+    answer, calls = await _searches(own, _answer("p"))
+    assert answer == own and calls == [None]
 
 
 @pytest.mark.parametrize("failed", ["own", "published", "raised"])
