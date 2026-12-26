@@ -348,6 +348,34 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   the deadline or the ceiling before any record was admitted is
   `stopped_before_any`: the answer states no number and no "exact" (it
   would otherwise tell a restricted asker "none" as a fact).
+- Archived content: a query that names `content_state` nowhere (a
+  condition, the grouping, the aggregate or `describe`) leaves records stored
+  as `archived` out of rows, totals and groups, as their source does.
+  The split runs after the access check, over admitted records, so
+  `archived_not_counted` and its fixed line (`policy.ARCHIVED_NOT_COUNTED`,
+  "2 archived pages are not counted; add describe: ["content_state"] to
+  include them") count only archived records the asker can open that matched
+  the rest of the query. The line names `describe`, not a condition: a
+  `content_state` condition leaves out every record with no stored state.
+  An approximate answer gives the line with no number. A record with no
+  stored state is not stated: counted as before, and unknown (neither a match
+  nor a miss) under a `content_state` value condition; `missing` stays a
+  fact. The rule is one predicate on the stored `contentState`
+  (`engine.split_archived`), whatever the connector, applied on every path
+  that lists records: the count, the recall check (an archived hit is never
+  a possible match) and text alone (archived hits leave the ranking after it
+  is made, with a line that has no number; a phrase counted over the whole
+  scope counts only texts a live, readable, not archived record holds, so
+  its "at least" stays a lower bound; when those rows cannot be read nothing
+  is listed and the call says it failed). Search ranking does not read it,
+  and `content_state` is never a recall search word. Confluence Cloud writes
+  the state from the space listing its removal check reads on every sync,
+  after it has synced back
+  any page the account can see again (bounded batches of the states that
+  changed, no extra source call), and declares the field, both
+  behind the release switch `content_state.CONTENT_STATE_WRITE` (off in the
+  release whose record schema first accepts the field). The conditions for
+  turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
   awaiting a re-sync).
@@ -481,10 +509,13 @@ deleted record, is never returned.
 
 With a `walk` key, the candidates are only the records walked from its
 roots: one hop over `link_relations` (record links, either direction), then
-PARENT_CHILD children into `record_types`, one level past `depth`, at most
+the records they contain (`CONTAINMENT_RELATIONS` in
+`graph_db/common/containment.py`: PARENT_CHILD children and ATTACHMENT files,
+bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
-`WalkEdge(id, parent_id, connector_id)` for every edge between walked
-records, with `walk_capped` when the cap stopped it. Neo4j walks level by
+`WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
+between walked records, one for a pair joined by both relations, with
+`walk_capped` when the cap stopped it. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -729,10 +760,15 @@ onboarding page" in one call, combined with any other condition, sort or
 group. The bullets below are for a folder, page or other content root; on a
 work record (an epic, a project, a sprint) see Hierarchy below.
 
-- **What it walks.** PARENT_CHILD edges between records, the edges
-  connectors already write for containment: Drive, OneDrive, SharePoint, Box
-  and Dropbox folders, Confluence and Notion page trees, knowledge-base
-  folders, a mail's attachments. No new edge, index or schema.
+- **What it walks.** The containment edges between records connectors
+  already write: PARENT_CHILD (Drive, OneDrive, SharePoint, Box and Dropbox
+  folders, Confluence and Notion page trees, knowledge-base folders) and
+  ATTACHMENT (a page's, a mail's or a message's attached files). So a page
+  with two attachments and one sub-page holds three records at depth 1, and
+  an attachment of the sub-page is at depth 2. A record reached over both
+  edges, or by two paths, counts once, at its shallowest depth. Images
+  inlined in a page body are not records and are not counted. No new edge,
+  index or schema.
 - **What counts as inside.** Content only: files and folders, web, Confluence
   and SharePoint pages, SharePoint lists and libraries, Notion databases,
   links and code files (the content family, `record_types.CONTENT_TYPES`).
@@ -791,8 +827,12 @@ connector ids only (`context.app_ids`). A failed read fails the query: read
 as "undeclared", an outage would change which mechanism answers. Until
 connectors write declarations every connector reads as undeclared.
 
-**The `parent` field** (`Store.PARENT`): the record's one PARENT_CHILD parent
-of its own family, read with the row as ids only (`parentIds`, at most
+**The `parent` field** (`Store.PARENT`): the record that contains it over the
+same relations the walk follows (a child's parent, an attachment's page or
+mail) and that `inside` would reach it from: a parent of its own family, or,
+for a content record, a parent of no family (a mail, a message). A ticket's
+attached file has no parent, as `inside` on the ticket does not count it. Read
+with the row as ids only (`parentIds`, each parent once, at most
 `PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
 parent. The recall check admits a possible match's parent the same way, and
 the record index never stores the field: one index document serves every

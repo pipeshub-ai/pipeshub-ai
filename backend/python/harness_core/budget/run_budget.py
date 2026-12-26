@@ -76,6 +76,8 @@ MIN_WORKING_S: Final = 60
 # turn this long before its deadline (BUDGETEND), so a child's deadline is its parent's less this (D4). 231 s (it was
 # a fixed 120 s, which a long answer at the slowest measured rate overran).
 ANSWER_RESERVE_S: Final = float(answer_turn_s(ANSWER_HARNESS_S))
+# The share of a run's whole time kept for a closing step that saves a file (``RunBudget.saving_time_s``).
+SAVING_TIME_SHARE: Final = 0.1
 
 SynthesisReason = Literal["steps", "wall_time", "budget"]
 
@@ -227,10 +229,21 @@ class RunBudget:
         """Seconds until the run's deadline; ``None`` when it has none."""
         return None if self.deadline_at_s is None else self.deadline_at_s - now_s
 
-    def out_of_time(self, now_s: float) -> bool:
-        """Too little is left for another working turn and an answer: a loop takes its answer-only turn now."""
+    def saving_time_s(self, started: str | None) -> float:
+        """What a loop keeps, beside its answer's reserve, for a step that saves a file: a share of the run's whole
+        time (``started``: the RFC 3339 time it began), at most another answer's reserve, so a short deadline is not
+        spent on waiting to save."""
+        started_s = _epoch_s(started) if started else None
+        if self.deadline_at_s is None or started_s is None:
+            return ANSWER_RESERVE_S
+        return min(ANSWER_RESERVE_S, max(0.0, self.deadline_at_s - started_s) * SAVING_TIME_SHARE)
+
+    def out_of_time(self, now_s: float, answers: int = 1, *, saving_s: float = 0.0) -> bool:
+        """Too little is left for another working turn and an answer: a loop takes its answer-only turn now.
+        ``answers``: the answer turns it still has to fit in; ``saving_s``: the time kept for a step before them that
+        saves a file (``saving_time_s``)."""
         left = self.left_s(now_s)
-        return left is not None and left <= ANSWER_RESERVE_S
+        return left is not None and left <= ANSWER_RESERVE_S * answers + saving_s
 
     def turn(self, now_s: float, limits: RunLimits | None, *, metered: bool) -> Allowance:
         """What one engine turn starting at ``now_s`` may use under its profile's ``limits`` (WP-70): the money
@@ -325,6 +338,7 @@ class PersonWaits:
 
 __all__ = [
     "ANSWER_RESERVE_S",
+    "SAVING_TIME_SHARE",
     "DELIVERY_RESERVE_S",
     "MIN_BUDGET_STEPS",
     "MIN_SYNTHESIS_STEPS",

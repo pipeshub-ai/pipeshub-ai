@@ -55,7 +55,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-model"
@@ -69,7 +71,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "2901f87a4b6fe7cdc7ad",
+    "digest": "e29a003dfb02dc2d91ed",
     "message_count": 3,
     "last_user": "Summarize the #atlas standup and email it to team@atlas.example.",
     "tools": [
@@ -115,7 +117,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "tool_use",
       "model": "scripted-model"
@@ -129,7 +133,7 @@
   {
    "request": {
     "call": "stream",
-    "digest": "cbbedb4bd43f8d533da9",
+    "digest": "296fd848591d603e0ae4",
     "message_count": 5,
     "last_user": "Summarize the #atlas standup and email it to team@atlas.example.",
     "tools": [
@@ -174,7 +178,9 @@
        "output_tokens": 0,
        "cache_read_tokens": 0,
        "cache_write_tokens": 0,
-       "reasoning_tokens": 0
+       "reasoning_tokens": 0,
+       "cache_write_1h_tokens": 0,
+       "cache_reported": false
       },
       "stop_reason": "end_turn",
       "model": "scripted-model"

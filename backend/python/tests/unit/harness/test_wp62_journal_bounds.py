@@ -315,6 +315,23 @@ def test_a_trimmed_delta_keeps_the_newest_entry_it_cannot_name() -> None:
     assert citation_provenance(data).readers == "unknown"
 
 
+def test_a_trimmed_delta_with_text_utf_8_cannot_hold_names_every_source_or_says_it_cannot() -> None:
+    from app.harness.citations import _FIELD_MAX_ITEMS
+    from app.harness.labels import citation_sources
+
+    live = [*(_live(i % 10, 10) for i in range(_FIELD_MAX_ITEMS + 5)), _live(10, 10)]  # the last is the only one of its item
+    before = citation_sources({"finalResults": live})
+    live[0]["metadata"]["note"] = "half \ud800 pair"
+    context = _context([], {})
+    context.tool_state["final_results"] = live
+    delta = CitationJournal(context).delta("c1")
+    assert delta is not None
+    canonical_json(delta)
+    assert delta["finalResults"], "trimmed, not given up"
+    after = citation_sources(delta)
+    assert before.complete and (not after.complete or after.sources == before.sources)
+
+
 def test_trimmed_web_records_keep_their_addresses_and_external_integrity() -> None:
     from app.harness.knowledge.provenance import WEB, untrusted_in
     from app.harness.labels import citation_provenance
@@ -524,3 +541,108 @@ def test_a_run_that_adopted_or_restored_stubs_still_names_them_in_what_it_hands_
         assert journal.delta("next") is None, "what was restored is not journaled again"
         fresh = CitationJournal(resumed).delta()
         assert fresh is not None and citation_sources(fresh) == citation_sources(grandchild), name
+
+
+def test_a_read_record_the_journal_trims_is_still_a_grounding_hit_after_restore() -> None:
+    import asyncio
+
+    from app.harness.citations import EVENT, TRIMMED_KEY, bound_delta
+    from app.harness.grounding import hits_from_state
+
+    # A read holds the stored record in both the records map and tool_records; two ~3 MiB copies pass the bound.
+    read = _record("r1", 3 * _MIB) | {"virtual_record_id": "vr1", "record_name": "Quarterly Plan"}
+    data: dict[str, Any] = {"records": {"vr1": dict(read)}, "toolRecords": [dict(read)]}
+    before = [(h.name, h.record_id) for h in hits_from_state({"tool_records": [read]})]
+    bound_delta(data, log=MagicMock())
+    assert data["toolRecords"][0].get(TRIMMED_KEY)
+    context = _context([], {})
+    context.tool_state.pop("citation_ref_mapper")
+
+    asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=data)]))
+
+    assert before == [("Quarterly Plan", "r1")]
+    assert [(h.name, h.record_id) for h in hits_from_state(context.tool_state)] == before
+
+
+def _restored(data: dict[str, Any]) -> dict[str, Any]:
+    import asyncio
+
+    from app.harness.citations import EVENT
+
+    context = _context([], {})
+    context.tool_state.pop("citation_ref_mapper")
+    asyncio.run(CitationJournal(context).restore([MagicMock(type=EVENT, data=data)]))
+    return context.tool_state
+
+
+def test_a_subject_only_a_trimmed_blocks_text_names_is_found_as_it_was_before_the_restore() -> None:
+    from app.harness.citations import TRIMMED_KEY, bound_delta
+    from app.harness.grounding import assess, hits_from_state
+
+    said = "The Orion Migrations start in May. "
+    blocks = [_block(f"b{i}", _MIB, recordName=f"Notes {i}") for i in range(5)]
+    blocks[4]["content"] = said + "filler " * (_MIB // 7)
+    # Past what a live hit is matched on: found in neither state.
+    blocks[3]["content"] = "filler " * (_MIB // 7) + "Zephyr rollout"
+    live = hits_from_state({"final_results": blocks})
+    data: dict[str, Any] = {"finalResults": blocks}
+    bound_delta(data, log=MagicMock())
+    assert all(b.get(TRIMMED_KEY) and "content" not in b for b in data["finalResults"][3:])
+    restored = hits_from_state(_restored(data))
+
+    for subject, status in (("Orion Migration", "found"), ("Zephyr rollout", "not_found"), ("Notes 4", "found")):
+        assert assess(subject, live, searches=1).status == status
+        # The hits come back whole ones first, so the names nearest a subject may come in another order.
+        assert assess(subject, restored, searches=1).status == status
+
+
+def test_the_words_of_trimmed_blocks_are_bounded_and_go_before_any_source_does() -> None:
+    from app.harness.citations import (
+        STUB_WORDS_MAX_BYTES,
+        TRIMMED_KEY,
+        _bound,  # pyright: ignore[reportPrivateUsage]
+    )
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY
+
+    def words(n: int) -> str:
+        return " ".join(f"w{n}x{j}" for j in range(900))
+
+    def held(data: dict[str, Any]) -> list[int]:
+        return [len(canonical_json(b[SEARCHABLE_WORDS_KEY])) for b in data["finalResults"] if SEARCHABLE_WORDS_KEY in b]
+
+    many: dict[str, Any] = {"finalResults": [_block(f"b{i}", 0) | {"content": words(i)} for i in range(1200)]}
+    _, before, after = _bound(many)
+    assert before > DELTA_MAX_BYTES >= after == len(canonical_json(many))
+    assert 0 < sum(held(many)) <= STUB_WORDS_MAX_BYTES
+    assert len(many["finalResults"]) == 1200, "every block is still named"
+
+    meta = {f"k{j}": "m" * 900 for j in range(4)}
+    crowded: dict[str, Any] = {"finalResults": [_block(f"b{i}", 0, **meta) | {"content": words(i)} for i in range(1100)]}
+    _, _, after = _bound(crowded)
+    assert after == len(canonical_json(crowded)) <= DELTA_MAX_BYTES
+    assert len(crowded["finalResults"]) == 1100 and all(b.get(TRIMMED_KEY) for b in crowded["finalResults"])
+    assert held(crowded) == []
+
+
+def test_the_words_of_several_deltas_are_held_to_one_bound_when_exported_together() -> None:
+    from app.harness.citations import STUB_WORDS_MAX_BYTES, STUBS_STATE_KEY
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY
+
+    words = " ".join(f"w{j}" for j in range(1000))
+    stubs = [
+        {"metadata": {"recordId": f"b{i}", "connector": "DRIVE"}, "trimmed": True, SEARCHABLE_WORDS_KEY: f"n{i} {words}"}
+        for i in range(2 * STUB_WORDS_MAX_BYTES // len(words))
+    ]
+    context = _context([], {})
+    context.tool_state["final_results"] = [_block("live", 100)]
+    context.tool_state[STUBS_STATE_KEY] = {"finalResults": stubs}
+
+    exported = CitationJournal(context).cited(lambda whole: whole)
+
+    assert exported is not None
+    blocks: Any = exported["finalResults"]
+    assert len(blocks) == len(stubs) + 1 and blocks[0]["content"], "every source, and the live excerpt"
+    kept = [b[SEARCHABLE_WORDS_KEY] for b in blocks if SEARCHABLE_WORDS_KEY in b]
+    assert 0 < sum(len(canonical_json(w)) for w in kept) <= STUB_WORDS_MAX_BYTES
+    assert kept[-1] == stubs[-1][SEARCHABLE_WORDS_KEY], "the newest keep theirs"
+    assert all(SEARCHABLE_WORDS_KEY in s for s in stubs), "the run's own state keeps them all"
