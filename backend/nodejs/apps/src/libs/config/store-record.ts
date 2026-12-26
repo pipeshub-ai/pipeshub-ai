@@ -257,6 +257,22 @@ export function etcdCopy(
     : 'never';
 }
 
+/** Whether the record already names Redis as the key-value store. */
+export function recordsRedis(env: NodeJS.ProcessEnv): boolean {
+  const record = readRecord(recordPath(env));
+  return record.state === 'ok' && record.fields.get('key-value') === 'redis';
+}
+
+/** Whether this start accepts, by the printed code, Redis as it is instead of a copy of etcd. */
+export function declinesEtcd(env: NodeJS.ProcessEnv): boolean {
+  const record = readRecord(recordPath(env));
+  return (
+    record.state === 'ok' &&
+    record.fields.get('key-value') === 'etcd' &&
+    accepted(env, record.fields, configuredStores(env))
+  );
+}
+
 export class StoreRecordRefused extends Error {}
 
 function etcdRefused(
@@ -286,8 +302,9 @@ export const etcdCopiedEarlier = (
   prefix: string,
 ): StoreRecordRefused =>
   etcdRefused(env, [
-    `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) already holds a copy made by an`,
-    'earlier start. Nothing was copied now. If it has run on Redis since that copy, Redis is current: use the code below.',
+    `This install is recorded as keeping its configuration in etcd, but Redis (${prefix}) is already marked as done with it:`,
+    'an earlier start copied etcd, or accepted Redis as it is. Nothing was copied now. If it has run on Redis since then,',
+    'Redis is current: use the code below.',
     'If it went back to etcd, settings saved there since are not in Redis.',
   ]);
 

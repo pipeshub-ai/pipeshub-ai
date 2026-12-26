@@ -1995,6 +1995,7 @@ describe('Application', () => {
         delete process.env.PIPESHUB_STORES_CHANGE;
         process.env.PIPESHUB_STORES_CHANGE = code();
         etcd(true, completed);
+        sandbox.stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted').resolves();
         const migrate = copy();
         await started();
         expect(migrate.called, String(completed)).to.be.false;
@@ -2028,6 +2029,197 @@ describe('Application', () => {
       delete process.env.ETCD_URL;
       expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
       expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+    });
+
+    describe('with REDIS_KEY_NAMESPACE, after a copy that ran without it', () => {
+      const old = 'pipeshub:kv:/migrations/etcd_to_redis';
+      const before = process.env.REDIS_KEY_NAMESPACE;
+      let data: Map<string, string>;
+
+      beforeEach(() => {
+        process.env.REDIS_KEY_NAMESPACE = 'ns';
+        data = new Map([[old, 'true'], ['pipeshub:kv:/a', 'copied before']]);
+        fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+      });
+      afterEach(() => restoreEnv('REDIS_KEY_NAMESPACE', before));
+
+      const stores = (etcdUp: boolean, keys: Record<string, string> = { '/a': 'in etcd' }) => {
+        const redis = () => ({
+          get: async (k: string) => data.get(k) ?? null,
+          set: async (k: string, v: string, ...options: unknown[]) => {
+            if (options.includes('NX') && data.has(k)) return null;
+            data.set(k, v);
+            return 'OK';
+          },
+          publish: async () => 0,
+          quit: async () => 'OK',
+        });
+        const proto = kvMigrationModule.KVStoreMigrationService.prototype as any;
+        sandbox.stub(proto, 'isEtcdAvailable').resolves(etcdUp);
+        sandbox.stub(proto, 'redisProvider').callsFake(() => ({
+          keyNamespace: process.env.REDIS_KEY_NAMESPACE ?? '',
+          createClient: redis,
+        }));
+        sandbox.stub(proto, 'connect').callsFake(async function (this: any) {
+          this.redisClient = redis();
+          this.etcdClient = {
+            getAll: () => ({ keys: async () => Object.keys(keys) }),
+            get: (k: string) => ({ string: async () => keys[k] }),
+            close: async () => {},
+          };
+        });
+      };
+      const start = () => new Application().preInitMigration();
+      const warned = () =>
+        (mockLogger.warn as sinon.SinonStub).getCalls().map((c) => String(c.args[0])).join('\n');
+
+      it('copies from etcd into the namespace, although the record says redis', async () => {
+        stores(true);
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
+        expect(data.get('pipeshub:kv:/a')).to.equal('copied before');
+        expect(data.get(`ns:${old}`)).to.equal('true');
+      });
+
+      it('stops, overwriting nothing, where the app has since saved another value', async () => {
+        data.set('ns:pipeshub:kv:/a', 'saved since');
+        stores(true);
+        expect(await refused()).to.contain('under ns:pipeshub:kv:');
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('saved since');
+      });
+
+      for (const [name, etcdUrl] of [
+        ['etcd cannot be reached', 'http://etcd:2379'],
+        ['ETCD_URL is not set', ''],
+      ] as const)
+        it(`goes on and says how to copy when ${name}`, async () => {
+          process.env.ETCD_URL = etcdUrl;
+          stores(false);
+          await start();
+          expect(warned()).to.contain(`ns:${old}`).and.contain('pipeshub:kv:').and.contain('etcd');
+          expect(data.size).to.equal(2);
+        });
+
+      it('copies nothing without the flag of an earlier copy', async () => {
+        data.delete(old);
+        stores(true);
+        await start();
+        expect(data.has('ns:pipeshub:kv:/a')).to.equal(false);
+      });
+
+      for (const namespace of ['ns', '']) {
+        const flag = `${namespace ? 'ns:' : ''}${old}`;
+        const where = namespace || 'no namespace';
+        const choose = async () => {
+          process.env.REDIS_KEY_NAMESPACE = namespace;
+          fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+          data.delete(flag);
+          process.env.PIPESHUB_STORES_CHANGE = code();
+        };
+
+        it(`marks the copy done when Redis is accepted as it is (${where})`, async () => {
+          stores(true);
+          await choose();
+          await start();
+          expect(data.get(flag)).to.equal('true');
+          expect(data.has(`${namespace ? 'ns:' : ''}pipeshub:kv:/a`)).to.equal(namespace === '');
+        });
+
+        // the choice is on Redis before the record is: a start that died in between must not copy after all
+        it(`copies nothing once the code is gone, record written or not (${where})`, async () => {
+          stores(true);
+          await choose();
+          await start();
+          delete process.env.PIPESHUB_STORES_CHANGE;
+          const held = [...data];
+          expect(await refused()).to.contain('PIPESHUB_STORES_CHANGE=move-');
+          expect([...data]).to.deep.equal(held);
+          fs.writeFileSync(file(), 'format=1\nkey-value=redis\n');
+          await start();
+          expect([...data]).to.deep.equal(held);
+        });
+      }
+
+      it('marks the copy done for an accepted code also where ETCD_URL is not set', async () => {
+        process.env.ETCD_URL = '';
+        stores(false);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        await start();
+        expect(data.get(`ns:${old}`)).to.equal('true');
+      });
+
+      it('does not start where the choice cannot be written to Redis', async () => {
+        stores(true);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        const set = sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted' as any)
+          .rejects(new Error('READONLY'));
+        expect(await refused()).to.contain('READONLY');
+        expect(set.calledOnce).to.equal(true);
+        expect(recorded()).to.equal('format=1\nkey-value=etcd\n');
+      });
+
+      it('names the key also for an install that chose Redis as it is', async () => {
+        stores(false);
+        await start();
+        expect(warned()).to.contain('chose to keep Redis as it is');
+      });
+
+      // a fresh or wrong volume answers with nothing: taken as done, the right one would never be asked
+      it('takes an empty etcd for no answer, and copies from the right one later', async () => {
+        const keys: Record<string, string> = {};
+        stores(true, keys);
+        await start();
+        expect(data.has(`ns:${old}`)).to.equal(false);
+        keys['/a'] = 'in etcd';
+        await start();
+        expect(data.get('ns:pipeshub:kv:/a')).to.equal('in etcd');
+      });
+
+      it('stops warning an install that never used etcd once the key it names is set', async () => {
+        stores(true, {});
+        await start();
+        expect(warned()).to.contain(`ns:${old}`);
+        data.set(`ns:${old}`, 'true');
+        (mockLogger.warn as sinon.SinonStub).resetHistory();
+        await start();
+        expect(warned()).to.not.contain('REDIS_KEY_NAMESPACE');
+      });
+
+      it('names the key to set where Redis is current and differs from etcd', async () => {
+        data.set('ns:pipeshub:kv:/a', 'saved since');
+        stores(true);
+        expect(await refused()).to.contain(`ns:${old} to true`);
+      });
+
+      it('promises no copy that differing values would stop, and points to the way without etcd', async () => {
+        stores(false);
+        await start();
+        expect(warned()).to.contain('stops and names').and.contain('gone for good').and.contain('README');
+      });
+
+      it('says what it was writing when the accepted code cannot be recorded on Redis', async () => {
+        stores(true);
+        fs.writeFileSync(file(), 'format=1\nkey-value=etcd\n');
+        process.env.PIPESHUB_STORES_CHANGE = code();
+        sandbox
+          .stub(kvMigrationModule.KVStoreMigrationService.prototype, 'markCompleted')
+          .rejects(new Error('READONLY'));
+        expect(await refused())
+          .to.contain('PIPESHUB_STORES_CHANGE')
+          .and.contain(`ns:${old}`)
+          .and.contain('READONLY')
+          .and.contain('start again');
+      });
+
+      it('copies nothing without a namespace', async () => {
+        process.env.REDIS_KEY_NAMESPACE = '';
+        stores(true);
+        await start();
+        expect([...data.keys()].sort()).to.deep.equal(['pipeshub:kv:/a', old]);
+      });
     });
 
     it('starts an install that never used etcd but has ETCD_URL', async () => {

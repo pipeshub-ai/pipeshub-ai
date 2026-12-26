@@ -60,13 +60,13 @@ describe('RedisDistributedKeyValueStore', () => {
   // ---- constructor / key helpers --------------------------------
   describe('constructor and key helpers', () => {
     it('should use provided keyPrefix', () => {
-      expect((store as any).keyPrefix).to.equal('test:kv:');
+      expect((store as any).names.prefix).to.equal('test:kv:');
     });
 
     it('should default keyPrefix to pipeshub:kv: when not provided', () => {
       const noPrefix: RedisStoreConfig = { host: 'localhost', port: 6379 };
       const s = new RedisDistributedKeyValueStore(noPrefix, serializer, deserializer);
-      expect((s as any).keyPrefix).to.equal('pipeshub:kv:');
+      expect((s as any).names.prefix).to.equal('pipeshub:kv:');
     });
 
     it('should build full key with prefix', () => {

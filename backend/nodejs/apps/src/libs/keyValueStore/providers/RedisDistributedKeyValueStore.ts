@@ -5,12 +5,11 @@ import { Logger } from '../../services/logger.service';
 import { getRedisProvider } from '../../services/redis/connectionProviderFactory';
 import { redisConnectionConfigFromHostPort } from '../../services/redis/connectionConfig';
 import type { IRedisConnectionProvider, RedisClient } from '../../services/redis/connectionProvider.interface';
+import { redisKvNames, type RedisKvNames } from './redisKvNames';
 
 export interface RedisStoreConfig extends RedisConfig {
   keyPrefix?: string;
 }
-
-const CACHE_INVALIDATION_CHANNEL = 'pipeshub:cache:invalidate';
 
 /**
  * Atomic single-key compare-and-set (R6): `GET` then conditional `SET`,
@@ -72,7 +71,6 @@ function isNoScriptError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('NOSCRIPT');
 }
 
-
 export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStore<T> {
   private client: RedisClient;
   private readonly provider: IRedisConnectionProvider;
@@ -80,9 +78,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   private casDeleteSha: string | null = null;
   private serializer: (value: T) => Buffer;
   private deserializer: (buffer: Buffer) => T;
-  private keyPrefix: string;
-  /** REDIS_KEY_NAMESPACE (R9), resolved once from the provider. */
-  private readonly namespacedPrefix: string;
+  private readonly names: RedisKvNames;
   private watchers: Map<string, Array<(value: T | null) => void>> = new Map();
 
   constructor(
@@ -90,7 +86,6 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
     serializer: (value: T) => Buffer,
     deserializer: (buffer: Buffer) => T,
   ) {
-    this.keyPrefix = config.keyPrefix || 'pipeshub:kv:';
     this.serializer = serializer;
     this.deserializer = deserializer;
 
@@ -102,9 +97,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
         db: config.db,
       }),
     );
-    this.namespacedPrefix = this.provider.keyNamespace
-      ? `${this.provider.keyNamespace}:${this.keyPrefix}`
-      : this.keyPrefix;
+    this.names = redisKvNames(this.provider.keyNamespace, config.keyPrefix);
     this.client = this.provider.createClient({
       connectTimeoutMs: config.connectTimeout,
       maxRetriesPerRequest: config.maxRetriesPerRequest,
@@ -113,12 +106,12 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   }
 
   private buildKey(key: string): string {
-    return `${this.namespacedPrefix}${key}`;
+    return this.names.key(key);
   }
 
   private stripPrefix(key: string): string {
-    if (key.startsWith(this.namespacedPrefix)) {
-      return key.substring(this.namespacedPrefix.length);
+    if (key.startsWith(this.names.prefix)) {
+      return key.substring(this.names.prefix.length);
     }
     return key;
   }
@@ -180,7 +173,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
   }
 
   async getAllKeys(): Promise<string[]> {
-    return this.scanPrefixed(`${this.namespacedPrefix}*`);
+    return this.scanPrefixed(`${this.names.prefix}*`);
   }
 
   async watchKey(key: string, callback: (value: T | null) => void): Promise<void> {
@@ -210,7 +203,7 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
 
   async listKeysInDirectory(directory: string): Promise<string[]> {
     const prefix = directory.endsWith('/') ? directory : `${directory}/`;
-    return this.scanPrefixed(`${this.namespacedPrefix}${prefix}*`);
+    return this.scanPrefixed(`${this.names.prefix}${prefix}*`);
   }
 
   /**
@@ -358,20 +351,9 @@ export class RedisDistributedKeyValueStore<T> implements DistributedKeyValueStor
     }
   }
 
-  private invalidationChannel(): string {
-    // Namespaced (R9): two deployments sharing one Redis/MemoryDB endpoint
-    // must not invalidate each other's caches.
-    return this.provider.keyNamespace
-      ? `${this.provider.keyNamespace}:${CACHE_INVALIDATION_CHANNEL}`
-      : CACHE_INVALIDATION_CHANNEL;
-  }
-
   async publishCacheInvalidation(key: string): Promise<void> {
     try {
-      await this.client.publish(
-        this.invalidationChannel(),
-        key,
-      );
+      await this.client.publish(this.names.invalidationChannel, key);
     } catch (error) {
       Logger.getInstance().warn(
         `Failed to publish cache invalidation for key ${key}:`,

@@ -1,5 +1,6 @@
 import { Etcd3 } from 'etcd3';
 import { etcdCredentials, type EtcdTlsFiles } from '../etcd-tls';
+import { redisKvNames, type RedisKvNames } from '../providers/redisKvNames';
 import { withCause } from '../../errors/base.error';
 import { Logger } from '../../services/logger.service';
 import { getRedisProvider } from '../../services/redis/connectionProviderFactory';
@@ -37,7 +38,7 @@ export interface MigrationResult {
   conflicts?: string[];
 }
 
-// Migration flag key (without prefix - prefix is added when accessing)
+// Migration flag key (redisKvNames adds the namespace and the prefix)
 export const MIGRATION_FLAG_KEY = '/migrations/etcd_to_redis';
 /** How many keys a conflict message names. */
 const NAMED_KEYS = 20;
@@ -48,6 +49,8 @@ const conflictMessage = (
   keys: readonly string[],
   lacking: number,
   prefix: string,
+  /** Set where an earlier copy ran outside the namespace: without the flag, a later start copies and stops again. */
+  flagToSet?: string,
 ): string =>
   [
     `Redis already holds other values than etcd for ${String(keys.length)} key(s) under ${prefix}: ${keys.slice(0, NAMED_KEYS).join(', ')}${keys.length > NAMED_KEYS ? ', ... (all of them are listed in the log above)' : ''}`,
@@ -56,7 +59,28 @@ const conflictMessage = (
     'If etcd holds the settings in use, delete the differing keys in Redis and start again (KV_STORE_TYPE=etcd goes on with etcd).',
     'If Redis does, stop etcd (Compose: stop the etcd service and leave out the kv-etcd profile; Helm: etcd.enabled=false)',
     'or remove ETCD_URL, and start: the keys Redis lacks are then left out. If that start prints a PIPESHUB_STORES_CHANGE code, set it.',
+    ...(flagToSet === undefined
+      ? []
+      : [
+          `Then set the Redis key ${flagToSet} to true, or a later start with etcd running stops here again.`,
+        ]),
   ].join('\n');
+
+/** For an install whose earlier copy ran without its namespace, when nothing could be copied now. */
+export function copyOutsideNamespaceWarning(
+  migration: KVStoreMigrationService,
+): string {
+  const { prefix, key } = migration.redisNames();
+  return [
+    `A copy from etcd to Redis was made without REDIS_KEY_NAMESPACE: this install reads under ${prefix}, and nothing was copied there now.`,
+    'If this install moved from etcd, start etcd (Compose: the kv-etcd profile; Helm: etcd.enabled=true), with ETCD_URL set,',
+    'and start again: the settings Redis lacks are copied and nothing is overwritten; where a value differs, the start',
+    'stops and names the keys. If etcd is gone for good, the old copy is still in Redis without the namespace: see "The store',
+    'record" in deployment/docker-compose/postgres/README.md before you use it.',
+    `If it never used etcd (that copy is then another install's), or you chose to keep Redis as it is, set the Redis key`,
+    `${key(MIGRATION_FLAG_KEY)} to true: nothing is then copied and this warning stops.`,
+  ].join('\n');
+}
 
 /**
  * Service to migrate configuration data from etcd to Redis.
@@ -85,6 +109,48 @@ export class KVStoreMigrationService {
     );
   }
 
+  /** The names the application's own store uses, so that the copy goes where the application reads. */
+  redisNames(): RedisKvNames {
+    return redisKvNames(
+      this.redisProvider().keyNamespace,
+      this.config.redis.keyPrefix,
+    );
+  }
+
+  /**
+   * Sets the completed flag for an install that takes Redis as it is, so that no later start copies etcd into it,
+   * whatever the record says by then. Throws when Redis does not acknowledge it.
+   */
+  async markCompleted(): Promise<void> {
+    const redis = this.redisProvider().createClient();
+    try {
+      await redis.set(this.redisNames().key(MIGRATION_FLAG_KEY), 'true');
+    } finally {
+      await redis.quit().catch(() => undefined);
+    }
+  }
+
+  /**
+   * Whether an earlier release copied etcd without REDIS_KEY_NAMESPACE: its flag is outside the namespace and the
+   * namespace has none. That flag may as well be another install's in the same Redis, so it is only a reason to copy
+   * this install's own etcd; nothing outside the namespace is taken or written.
+   */
+  async copiedOutsideNamespace(): Promise<boolean> {
+    if (this.redisProvider().keyNamespace === '') return false;
+    if (await this.isMigrationCompleted()) return false;
+    const redis = this.redisProvider().createClient();
+    try {
+      const outside = redisKvNames('', this.config.redis.keyPrefix);
+      return (await redis.get(outside.key(MIGRATION_FLAG_KEY))) === 'true';
+    } catch (error) {
+      // a Redis user held to its namespace: it cannot have written there either
+      if ((error as Error).message.startsWith('NOPERM')) return false;
+      throw error;
+    } finally {
+      await redis.quit().catch(() => undefined);
+    }
+  }
+
   /**
    * Whether the completed flag is set. Throws when it cannot be read: taken as "not completed", a passing Redis error
    * would copy etcd over settings saved since the copy.
@@ -94,8 +160,7 @@ export class KVStoreMigrationService {
     try {
       redis = this.redisProvider().createClient();
 
-      const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
-      const flagKey = `${keyPrefix}${MIGRATION_FLAG_KEY}`;
+      const flagKey = this.redisNames().key(MIGRATION_FLAG_KEY);
       const value = await redis.get(flagKey);
 
       return value === 'true';
@@ -117,8 +182,7 @@ export class KVStoreMigrationService {
    * Set the migration completed flag
    */
   private async setMigrationCompleted(): Promise<void> {
-    const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
-    const flagKey = `${keyPrefix}${MIGRATION_FLAG_KEY}`;
+    const flagKey = this.redisNames().key(MIGRATION_FLAG_KEY);
     await this.redisClient!.set(flagKey, 'true');
     this.logger.info(`Migration flag set at ${flagKey}`);
   }
@@ -130,9 +194,10 @@ export class KVStoreMigrationService {
    */
   private async publishCacheInvalidation(): Promise<void> {
     try {
-      const channel = 'pipeshub:cache:invalidate';
-      const message = '__CLEAR_ALL__';
-      await this.redisClient!.publish(channel, message);
+      await this.redisClient!.publish(
+        this.redisNames().invalidationChannel,
+        '__CLEAR_ALL__',
+      );
       this.logger.debug(
         'Published cache invalidation message to clear all caches',
       );
@@ -172,13 +237,14 @@ export class KVStoreMigrationService {
   async hasRedisData(): Promise<boolean> {
     try {
       const provider = this.redisProvider();
-      const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
       // `provider.scanKeys()`, not a raw KEYS/single-client SCAN (R2): KEYS
       // blocks the whole server and, on Redis Cluster / MemoryDB, only
       // reaches whichever single node the client happens to be routed to.
       // One match answers the question, so stop there rather than walking
       // the whole prefix.
-      for await (const _key of provider.scanKeys(`${keyPrefix}*`)) {
+      for await (const _key of provider.scanKeys(
+        `${this.redisNames().prefix}*`,
+      )) {
         return true;
       }
       return false;
@@ -219,10 +285,10 @@ export class KVStoreMigrationService {
       await this.connect();
       const { etcdClient: etcd, redisClient: redis } = this;
       if (!etcd || !redis) throw new Error('etcd or Redis is not connected');
-      const keyPrefix = this.config.redis.keyPrefix || 'pipeshub:kv:';
+      const names = this.redisNames();
       // another start may set it at any moment: from then on Redis is in use
       const copied = async (): Promise<boolean> =>
-        (await redis.get(`${keyPrefix}${MIGRATION_FLAG_KEY}`)) === 'true';
+        (await redis.get(names.key(MIGRATION_FLAG_KEY))) === 'true';
       const copiedByAnother = (): MigrationResult => {
         this.logger.info('Another start has copied etcd to Redis.');
         return { ...result, success: true };
@@ -245,7 +311,7 @@ export class KVStoreMigrationService {
             continue;
           }
           // the same key, with the value as it is (preserving encryption)
-          const current = await redis.get(`${keyPrefix}${key}`);
+          const current = await redis.get(names.key(key));
           if (current === null) missing.push([key, value]);
           else if (current === value) result.migratedKeys.push(key);
           else conflicts.push(key);
@@ -259,7 +325,7 @@ export class KVStoreMigrationService {
         for (const [key, value] of missing) {
           try {
             if (await copied()) return copiedByAnother();
-            const fullKey = `${keyPrefix}${key}`;
+            const fullKey = names.key(key);
             if (
               (await redis.set(fullKey, value, 'NX')) === 'OK' ||
               (await redis.get(fullKey)) === value
@@ -290,7 +356,10 @@ export class KVStoreMigrationService {
         result.error = conflictMessage(
           conflicts,
           missing.filter(([key]) => !settled.has(key)).length,
-          keyPrefix,
+          names.prefix,
+          (await this.copiedOutsideNamespace())
+            ? names.key(MIGRATION_FLAG_KEY)
+            : undefined,
         );
         return result;
       }
