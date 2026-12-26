@@ -560,12 +560,11 @@ class TestExecuteMariadbQuery:
         from app.utils.execute_query import _execute_mariadb_query
 
         mock_client = MagicMock()
-        mock_client.execute_query_raw = AsyncMock(return_value=(["col"], [(1,)]))
+        mock_client.execute_read_only_query = AsyncMock(return_value=(["col"], [(1,)], False))
         mock_client.get_connection_info.return_value = {
             "host": "localhost", "port": 3306, "database": "mydb", "user": "root"
         }
-        mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-        mock_client.__aexit__ = AsyncMock(return_value=False)
+        mock_client.close = AsyncMock()
 
         mock_builder = MagicMock()
         mock_builder.get_client.return_value = mock_client
@@ -580,6 +579,37 @@ class TestExecuteMariadbQuery:
         assert result["ok"] is True
         assert result["columns"] == ["col"]
         assert result["rows"] == [(1,)]
+        mock_client.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_certificate_file_is_gone_after_a_query_that_fails(self, tmp_path, monkeypatch):
+        """The private authority of a connector is written to a file for the driver; only close() removes it."""
+        import tempfile
+
+        from app.sources.client.mariadb.mariadb import MariaDBClient
+        from app.utils.execute_query import _execute_mariadb_query
+
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        client = MariaDBClient(host="127.0.0.1", port=1, user="u", password="p", database="d", timeout=1, ssl_ca_pem="PEM")
+        builder = MagicMock()
+        builder.get_client.return_value = client
+        seen = []
+        kwargs = client._connect_kwargs
+
+        async def written() -> dict:
+            made = await kwargs()
+            seen.extend(p.name for p in tmp_path.glob("mariadb-ca-*.pem"))
+            return made
+
+        monkeypatch.setattr(client, "_connect_kwargs", written)
+        with patch(
+            "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
+            new_callable=AsyncMock,
+            return_value=builder,
+        ):
+            result = await _execute_mariadb_query("SELECT 1", MagicMock(), "conn-m")
+        assert result["ok"] is False
+        assert seen and not list(tmp_path.glob("mariadb-ca-*"))
 
     @pytest.mark.asyncio
     async def test_failure(self):
@@ -1486,17 +1516,20 @@ async def test_postgres_executor_asks_for_the_bounds() -> None:
 
 @pytest.mark.asyncio
 async def test_mariadb_executor_asks_for_the_bounds() -> None:
-    raw = AsyncMock(return_value=(["id"], [(1,)]))
+    raw = AsyncMock()
+    read_only = AsyncMock(return_value=(["id"], [(1,)], False))
     builder = _patched_client(raw)
-    builder.get_client.return_value.__aenter__ = AsyncMock(return_value=None)
-    builder.get_client.return_value.__aexit__ = AsyncMock(return_value=False)
+    builder.get_client.return_value.execute_read_only_query = read_only
     with patch(
         "app.sources.client.mariadb.mariadb.MariaDBClientBuilder.build_from_services",
         new_callable=AsyncMock,
         return_value=builder,
     ):
-        await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
-    assert raw.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
+        result = await eq._execute_mariadb_query("SELECT 1", MagicMock(), "c")
+    assert result["ok"] is True
+    assert result["rows"] == [(1,)]
+    raw.assert_not_awaited()
+    assert read_only.await_args.kwargs == {"timeout_s": SQL_QUERY_TIMEOUT_S, "max_rows": SQL_MAX_ROWS + 1}
 
 
 @pytest.mark.asyncio

@@ -264,6 +264,8 @@ class MariaDBClient:
             "user": self.user,
             "password": self.password,
             "connect_timeout": self.timeout,
+            # On unless it is said to be off: the server could then ask for a file of this machine.
+            "local_infile": False,
         }
         if self.host.startswith("/"):
             kwargs["unix_socket"] = self.host

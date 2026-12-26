@@ -20,7 +20,7 @@ from app.utils.temp_sweep import MARKER_SUFFIX, SWEEP_PATTERNS
 from app.utils.url_fetcher import HostCheckError
 
 # Keywords the binary driver accepts (checked against mariadb.connect in 2.0.0rc2-c).
-DRIVER_KEYWORDS = {"host", "port", "user", "password", "database", "unix_socket", "connect_timeout",
+DRIVER_KEYWORDS = {"local_infile", "host", "port", "user", "password", "database", "unix_socket", "connect_timeout",
                    "read_timeout", "write_timeout", "ssl", "ssl_ca", "ssl_verify_cert"}
 CA = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
 

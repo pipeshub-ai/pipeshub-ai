@@ -1,0 +1,91 @@
+import test from 'node:test';
+import * as assert from 'node:assert/strict';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { ApprovedRoots, type RootRequest } from '../persistence/approved-roots';
+import { LocalSyncManager, normalizeSyncRootPath } from '../manager';
+
+const SERVER = 'https://pipeshub.example.com/api';
+
+function setup(answer: boolean) {
+  const userData = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pipeshub-approve-')));
+  const folder = (name: string) => {
+    const made = path.join(userData, name);
+    fs.mkdirSync(made, { recursive: true });
+    return made;
+  };
+  const asked: RootRequest[] = [];
+  const open = () =>
+    new ApprovedRoots(path.join(userData, 'approved.json'), async (request) => {
+      asked.push(request);
+      return answer;
+    });
+  return { userData, folder, asked, open };
+}
+
+const start = (manager: LocalSyncManager, rootPath: string, connectorId = 'c-1') =>
+  manager.start({ connectorId, connectorName: 'My files', rootPath, apiBaseUrl: SERVER });
+
+test('a folder the server names is not mounted when the person says no, and nothing is remembered of it', async () => {
+  const { userData, folder, asked, open } = setup(false);
+  const roots = open();
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  const home = folder('home');
+
+  await assert.rejects(start(manager, home), /not approved on this computer/);
+  assert.equal((manager.getStatus('c-1') as { watcherState: string }).watcherState, 'stopped');
+  assert.equal(manager.getRootPath('c-1'), null, 'the content requests of the server have no root either');
+  assert.deepEqual(asked.map((r) => [r.connectorId, r.rootPath]), [['c-1', home]]);
+
+  await assert.rejects(start(manager, home), /not approved/);
+  assert.equal(asked.length, 1, 'not asked again on every page');
+});
+
+test('a folder chosen in the picker is mounted without a question, for that connector, also after a restart', async () => {
+  const { userData, folder, asked, open } = setup(false);
+  const docs = folder('docs');
+  const roots = open();
+  roots.pick(normalizeSyncRootPath(docs));
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  try {
+    await start(manager, docs);
+    assert.equal(manager.getRootPath('c-1'), docs);
+    await manager.shutdown();
+
+    const after = open();
+    const again = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => after.allow(r) });
+    assert.deepEqual(await again.bootstrapFromJournal(), [{ connectorId: 'c-1', ok: true }]);
+    await again.shutdown();
+    assert.equal(asked.length, 0);
+    assert.equal(await after.allow({ connectorId: 'c-2', rootPath: docs, apiBaseUrl: SERVER }), false);
+    assert.equal(await after.allow({ connectorId: 'c-1', rootPath: docs, apiBaseUrl: 'https://other.example' }), false);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('a root changed on the server does not move a mounted connector without a yes', async () => {
+  const { userData, folder, open } = setup(false);
+  const docs = folder('docs');
+  const roots = open();
+  roots.pick(docs);
+  const manager = new LocalSyncManager({ app: { getPath: () => userData }, approveRoot: (r) => roots.allow(r) });
+  try {
+    await start(manager, docs);
+    await assert.rejects(start(manager, folder('home')), /not approved/);
+    assert.equal(manager.getRootPath('c-1'), docs);
+    assert.equal((manager.getStatus('c-1') as { rootPath?: string }).rootPath, docs);
+  } finally {
+    await manager.shutdown();
+  }
+});
+
+test('an install from before is asked once for its folder, two starts at a time share the question', async () => {
+  const { folder, asked, open } = setup(true);
+  const request = { connectorId: 'c-1', rootPath: folder('docs'), apiBaseUrl: SERVER };
+  const roots = open();
+  assert.deepEqual(await Promise.all([roots.allow(request), roots.allow(request)]), [true, true]);
+  assert.equal(await open().allow(request), true);
+  assert.equal(asked.length, 1);
+});

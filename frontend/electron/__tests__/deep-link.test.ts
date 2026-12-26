@@ -77,8 +77,8 @@ test('rejects a non-string input', () => {
 });
 
 test('finds the link at any argv position', () => {
-  // Position varies: the Linux launcher prepends --no-sandbox
-  // (scripts/electron/after-pack.cjs) and in dev argv[1] is the project path.
+  // Position varies: the AppImage's start script may prepend --no-sandbox
+  // and in dev argv[1] is the project path.
   assert.equal(
     findDeepLinkInArgv(['/opt/PipesHub/pipeshub', '--no-sandbox', 'pipeshub://auth/google/callback?code=x']),
     'pipeshub://auth/google/callback?code=x',
