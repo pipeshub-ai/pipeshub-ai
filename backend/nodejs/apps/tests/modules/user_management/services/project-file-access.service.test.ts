@@ -190,6 +190,20 @@ describe('ProjectFileAccessService', () => {
       ]);
     });
 
+    it('takes it again, and says so, when their projects cannot be read once it was given', async () => {
+      store.listWithLinkedKbForMember!.onFirstCall().resolves([
+        listed('editor'),
+        { _id: 'y', userId: 'owner', linkedKnowledgeBaseId: 'kb-y', members: [member(U, 'viewer')] },
+      ]);
+      store.listWithLinkedKbForMember!.rejects(new Error('store down'));
+      expect(await ProjectFileAccessService.giveBack(config, ORG, U, WRITER)).to.equal(false);
+      // Only what was given: the rest of what their projects give them stays.
+      expect(sent()).to.deep.equal([
+        ['give-back', { userId: U, taken: WRITER }],
+        ['end', { userId: U, keep: ['kb-own', 'kb-y'], restore: false }],
+      ]);
+    });
+
     it('gives the new role when it changed while the old one was on its way', async () => {
       store.listWithLinkedKbForMember!.onFirstCall().resolves([listed('editor')]);
       store.listWithLinkedKbForMember!.resolves([listed('viewer')]);
@@ -231,7 +245,8 @@ describe('ProjectFileAccessService', () => {
     it('a failure is told, not thrown: the caller answers the one that came first', async () => {
       answer = { statusCode: 503, data: {} };
       expect(await ProjectFileAccessService.giveBack(config, ORG, U, TAKEN)).to.equal(false);
-      expect(calls).to.have.length(1);
+      // It may have been given before the failure: it is asked to go again.
+      expect((sent() as string[][]).map(([step]) => step)).to.deep.equal(['give-back', 'end']);
     });
   });
 

@@ -130,26 +130,39 @@ export class ProjectFileAccessService {
           if (role !== 'owner') back.push({ id, role, listed: false });
       }
       if (back.length === 0) return true;
-      await this.call(config, orgId, 'give-back', { userId, taken: back });
-      // Removed by another delete meanwhile. One that removes them later ends the access itself.
-      if (await gone()) {
-        await this.endForRemoval(config, orgId, userId);
-        return true;
+      let again: TakenAccess[];
+      try {
+        await this.call(config, orgId, 'give-back', { userId, taken: back });
+        // Removed by another delete meanwhile. One that removes them later ends the access itself.
+        if (await gone()) {
+          await this.endForRemoval(config, orgId, userId);
+          return true;
+        }
+        // They left a project or have another role there since it was read: that goes again, and what is given now comes.
+        const now = await this.givenNow(orgId, userId);
+        const same = (id: string): boolean => now.get(id) === given.get(id);
+        if (back.every(({ id }) => same(id))) return true;
+        again = await this.end(
+          config,
+          orgId,
+          userId,
+          { restore: false },
+          async () =>
+            (await this.projectsOf(orgId, userId)).filter(
+              ({ linkedKnowledgeBaseId: id }) =>
+                !id || !given.has(id) || same(id),
+            ),
+        );
+      } catch (error) {
+        // Not known whether it was given, or whether they still have it: it goes again, and the caller says so.
+        const others = [...given.keys()].filter(
+          (id) => !back.some((access) => access.id === id),
+        );
+        await this.end(config, orgId, userId, { restore: false }, () =>
+          Promise.resolve(others.map((id) => ({ linkedKnowledgeBaseId: id }))),
+        );
+        throw error;
       }
-      // They left a project or have another role there since it was read: that goes again, and what is given now comes.
-      const now = await this.givenNow(orgId, userId);
-      if (back.every(({ id }) => now.get(id) === given.get(id))) return true;
-      const again = await this.end(
-        config,
-        orgId,
-        userId,
-        { restore: false },
-        async () =>
-          (await this.projectsOf(orgId, userId)).filter(
-            ({ linkedKnowledgeBaseId: id }) =>
-              !id || !given.has(id) || now.get(id) === given.get(id),
-          ),
-      );
       return await this.giveBack(config, orgId, userId, again);
     } catch (error) {
       Logger.getInstance().error(
@@ -193,7 +206,9 @@ export class ProjectFileAccessService {
     orgId: string,
     userId: string,
     what: { restore: boolean; givenBefore?: number },
-    keptProjects: () => Promise<ProjectDto[]>,
+    keptProjects: () => Promise<
+      Array<Pick<ProjectDto, 'linkedKnowledgeBaseId'>>
+    >,
   ): Promise<TakenAccess[]> {
     try {
       const keep = (await keptProjects()).flatMap((project) =>
