@@ -30,8 +30,16 @@ export interface LocalModeDeps {
   forgetCredentials?: () => void;
   /** Re-opens the main window (tray "Open"). */
   showWindow: () => void;
+  /** Whether the person chose this folder in the system dialog; a path the page made up is refused. */
+  wasPicked: (folder: string) => boolean;
   env?: NodeJS.ProcessEnv;
 }
+
+/** Local mode saved, but this build has no launcher (a server-only build installed over a full one). */
+const LAUNCHER_MISSING: LocalServerStatus = {
+  state: 'failed',
+  error: { code: 'launcher_missing', message: 'This build does not include the local PipesHub server.', logTail: [] },
+};
 
 /**
  * "Run PipesHub on this computer": owns the launcher process, the user's mode
@@ -105,7 +113,7 @@ export class LocalMode {
     return {
       ...this.settings.get(),
       localAvailable: this.launcher !== null,
-      local: this.launcher?.status ?? ({ state: 'idle' } as LocalServerStatus),
+      local: this.launcher?.status ?? LAUNCHER_MISSING,
       dataDir: this.dataDir,
     };
   }
@@ -116,12 +124,7 @@ export class LocalMode {
   }
 
   private start(): Promise<LocalServerStatus> {
-    if (!this.launcher) {
-      return Promise.resolve({
-        state: 'failed',
-        error: { code: 'launcher_missing', message: 'This build does not include the local PipesHub server.', logTail: [] },
-      } as LocalServerStatus);
-    }
+    if (!this.launcher) return Promise.resolve(LAUNCHER_MISSING);
     this.engaged = true;
     return this.launcher.start();
   }
@@ -204,7 +207,8 @@ export class LocalMode {
     ipcMain.handle('local-repo/add', async (_e: IpcMainInvokeEvent, payload: { rootPath?: string }) => {
       try {
         const rootPath = payload?.rootPath;
-        if (!rootPath || !path.isAbsolute(rootPath)) return { ok: false, error: 'An absolute folder path is required.' };
+        if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) return { ok: false, error: 'An absolute folder path is required.' };
+        if (!this.deps.wasPicked(rootPath)) return { ok: false, error: 'Choose the folder in the folder dialog first.' };
         const { client } = this.localRepoContext();
         const entry = this.repos.ensure(rootPath);
         const result = await indexRepository(client, entry.rootPath, entry.repoKey, entry.name);

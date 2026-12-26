@@ -5,11 +5,8 @@ import * as os from 'os';
 import * as path from 'path';
 
 /**
- * Pushes a folder into the local server's code graph.
- *
- * Written against the documented `/api/v1/local-repos` contract, not against a
- * running server: that API is not in this branch's base yet. Once it lands,
- * run the e2e against a real local server before relying on this.
+ * Pushes a folder into the local server's code graph over `/api/v1/local-repos`
+ * (`backend/python/app/api/routes/local_repos.py`, forwarded by Node).
  *
  * Algorithm: register -> manifest (complete) ->
  * upload what the server lacks in batches -> commit. The server never reads a
@@ -37,6 +34,18 @@ export class LocalRepoApiError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
   }
+}
+
+/**
+ * The person's words in a refusal. The connectors service answers `detail` as text or as `{reasonCode, message}`;
+ * the Node API's own errors are `{error: {code, message}}`. Anything else has no words for a person.
+ */
+function refusalText(body: unknown): string {
+  const { detail, error } = (body ?? {}) as { detail?: unknown; error?: unknown };
+  for (const part of [detail, (detail as { message?: unknown } | null)?.message, (error as { message?: unknown } | null)?.message]) {
+    if (typeof part === 'string' && part) return part;
+  }
+  return '';
 }
 
 export class LocalRepoClient {
@@ -81,7 +90,7 @@ export class LocalRepoClient {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (!res.ok) {
-      const detail = await res.json().then((j: { detail?: unknown }) => String(j?.detail ?? ''), () => '');
+      const detail = await res.json().then(refusalText, () => '');
       throw new LocalRepoApiError(res.status, detail || `${method} local-repos failed (${res.status})`);
     }
     return (await res.json()) as T;
@@ -101,7 +110,7 @@ interface LoadedFile extends ManifestEntry {
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'vendor', '.venv', '__pycache__', '.next', 'target']);
 /** Never sent, whatever git or .gitignore say: likely secrets (as the CLI's `pipeshub index` skips them). */
 const SECRET_FILE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)(\..*)?|credentials(\..*)?|\.npmrc|\.pypirc|\.netrc)$/i;
-/** The server's own limits (local_repo/store.py DEFAULT_LIMITS) are the ceiling; a missing or invalid limit uses it. */
+/** This app's ceiling, whatever the server allows: a push is one manifest, and every file is held in memory. A missing or invalid server limit uses it. */
 const LIMIT_CEILING = {
   maxFiles: 20000, maxFileBytes: 1024 * 1024, maxBatchFiles: 100, maxBatchBytes: 4 * 1024 * 1024,
   maxManifestEntries: 20000, maxTotalBytes: 512 * 1024 * 1024,

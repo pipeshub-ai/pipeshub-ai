@@ -774,39 +774,38 @@
       }
     },
     "desktopMode": {
-      "useLocalInstead": "Run PipesHub on this computer instead",
+      "useLocalInstead": "Spustit PipesHub raději na tomto počítači",
       "choice": {
-        "title": "Welcome to PipesHub",
-        "subtitle": "Choose how you want to use PipesHub on this device.",
+        "title": "Vítejte v PipesHub",
+        "subtitle": "Vyberte, jak chcete PipesHub na tomto zařízení používat.",
         "local": {
-          "title": "Run PipesHub on this computer",
-          "description": "Everything runs privately on this device. No server needed.",
-          "unavailable": "This build does not include the local PipesHub server. Download the full installer to use this option."
+          "title": "Spustit PipesHub na tomto počítači",
+          "description": "PipesHub běží na tomto zařízení a ukládá zde svá data. Modely AI a zdroje, které připojíte, mohou být nadále online služby."
         },
         "remote": {
-          "title": "Connect to a PipesHub server",
-          "description": "Sign in to a PipesHub server your team or company already runs."
+          "title": "Připojit se k serveru PipesHub",
+          "description": "Přihlaste se k serveru PipesHub, který už váš tým nebo firma provozuje."
         }
       },
       "local": {
-        "startingTitle": "Starting PipesHub",
-        "startingSubtitle": "The first start sets up your data and can take about a minute.",
-        "dataFolder": "Data folder: {{path}}",
-        "failedTitle": "PipesHub could not start",
-        "retry": "Try again",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server instead",
+        "startingTitle": "Spouštění PipesHub",
+        "startingSubtitle": "Při prvním spuštění se připraví vaše data, což může trvat několik minut.",
+        "dataFolder": "Složka s daty: {{path}}",
+        "failedTitle": "PipesHub se nepodařilo spustit",
+        "retry": "Zkusit znovu",
+        "openLogs": "Otevřít protokoly",
+        "useServer": "Připojit se raději k serveru",
         "phases": {
-          "starting": "Starting…",
-          "checking": "Checking for a running copy…"
+          "starting": "Spouštění…",
+          "checking": "Hledá se spuštěná instance…"
         },
         "errors": {
-          "launcher_missing": "This build does not include the local PipesHub server.",
-          "spawn_failed": "The local PipesHub server could not be launched.",
-          "port_in_use": "A network port PipesHub needs is already in use by another program. Close it and try again.",
-          "crashed": "PipesHub stopped unexpectedly. The log below may say why.",
-          "timeout": "PipesHub took too long to become ready. Try again, or open the logs.",
-          "bad_url": "The local PipesHub server reported an unexpected address, so it was not used."
+          "launcher_missing": "Toto sestavení neobsahuje místní server PipesHub.",
+          "spawn_failed": "Místní server PipesHub se nepodařilo spustit.",
+          "port_in_use": "Síťový port, který PipesHub potřebuje, už používá jiný program. Zavřete ho a zkuste to znovu.",
+          "crashed": "PipesHub se neočekávaně zastavil. Důvod může být uveden v protokolu níže.",
+          "timeout": "Příprava PipesHub trvala příliš dlouho. Zkuste to znovu nebo otevřete protokoly.",
+          "bad_url": "Místní server PipesHub ohlásil neočekávanou adresu, proto nebyl použit."
         }
       }
     }
@@ -4033,7 +4032,7 @@
         "superOrgs": "Organizace",
         "oauthApps": "OAuth aplikace konektorů",
         "serviceAccounts": "Servisní účty",
-        "desktop": "This computer",
+        "desktop": "Tento počítač",
         "enterprise": "Plány",
         "aiAccounts": "Účty AI",
         "schedules": "Plány",
@@ -7491,45 +7490,47 @@
       }
     },
     "desktop": {
-      "title": "PipesHub on this computer",
-      "subtitle": "Manage the PipesHub server that runs inside this app.",
-      "notLocal": "This app is connected to a server. Local mode is not active.",
+      "title": "PipesHub na tomto počítači",
+      "subtitle": "Spravujte server PipesHub, který běží v této aplikaci.",
+      "notLocal": "Tato aplikace je připojena k serveru. Místní režim není aktivní.",
       "server": {
-        "title": "Local server",
-        "status": "Status",
+        "title": "Místní server",
+        "status": "Stav",
         "states": {
-          "idle": "Stopped",
-          "starting": "Starting",
-          "running": "Running",
-          "stopping": "Stopping",
-          "failed": "Failed"
+          "idle": "Zastaveno",
+          "starting": "Spouští se",
+          "running": "Běží",
+          "stopping": "Zastavuje se",
+          "failed": "Selhalo"
         },
-        "keepRunning": "Keep running in the tray",
-        "keepRunningDescription": "Closing the window hides PipesHub to the tray instead of stopping it. Quit from the tray menu.",
-        "dataFolder": "Data folder",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server",
-        "useServerDescription": "Stops the local server and returns to the server sign-in. Your local data is kept.",
-        "useServerAction": "Switch"
+        "keepRunning": "Ponechat spuštěné v oznamovací oblasti",
+        "keepRunningDescription": "Zavřením okna se PipesHub skryje do oznamovací oblasti a nezastaví se. Ukončíte ho z nabídky v oznamovací oblasti.",
+        "dataFolder": "Složka s daty",
+        "openLogs": "Otevřít protokoly",
+        "useServer": "Připojit se k serveru",
+        "useServerDescription": "Zastaví místní server a vrátí se k přihlášení k serveru. Vaše místní data zůstanou zachována.",
+        "useServerAction": "Přepnout"
       },
       "repos": {
-        "title": "Code repositories",
-        "description": "Index folders on this computer so PipesHub can answer questions about your code.",
-        "add": "Add repository",
-        "adding": "Adding…",
-        "empty": "No repositories yet.",
-        "files": "Files: {{count}}",
-        "remove": "Remove",
-        "addError": "Could not add the repository",
-        "removeError": "Could not remove the repository",
+        "title": "Repozitáře kódu",
+        "description": "Indexujte složky v tomto počítači, aby PipesHub mohl odpovídat na otázky o vašem kódu.",
+        "add": "Přidat repozitář",
+        "adding": "Přidávání…",
+        "empty": "Zatím žádné repozitáře.",
+        "files": "Soubory: {{count}}",
+        "remove": "Odebrat",
+        "addError": "Repozitář se nepodařilo přidat",
+        "removeError": "Repozitář se nepodařilo odebrat",
         "states": {
-          "empty": "Empty",
-          "syncing": "Syncing",
-          "indexing": "Indexing",
-          "ready": "Ready",
-          "failed": "Failed",
-          "deleting": "Removing",
-          "unknown": "Unknown"
+          "empty": "Prázdný",
+          "syncing": "Synchronizuje se",
+          "indexing": "Indexuje se",
+          "ready": "Připraveno",
+          "failed": "Selhalo",
+          "deleting": "Odebírá se",
+          "unreadable": "Nečitelný",
+          "unavailable": "Nedostupný",
+          "unknown": "Neznámý"
         }
       }
     },

@@ -11,7 +11,7 @@ import React from 'react';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
@@ -137,6 +137,7 @@ const notInSidebar = (elsewhere: Readonly<Record<string, string>>): Record<strin
   '/workspace/actions': 'redirects to team or personal actions',
   '/workspace/connectors': 'redirects to team or personal connectors',
   '/workspace/approvals': 'opened from the knowledge base publications panel',
+  '/workspace/desktop': 'linked from Personal settings, only in the desktop app while it runs PipesHub on this computer',
   '/workspace/groups/permissions': 'opened from Groups',
   '/workspace/tenants/users': 'opened from Tenants',
   '/workspace/tenants/groups': 'opened from Tenants',
@@ -228,6 +229,23 @@ describe('WorkspaceSidebar: no entry lost or misplaced', () => {
       expect(linked.has(route), `${route} is in the sidebar`).toBe(false);
     }
   });
+
+  it.each([['local', true], ['remote', false]] as const)(
+    'in the desktop app, links its own page only while it runs PipesHub here (mode %s)',
+    async (mode, linked) => {
+      const getState = vi.fn(async () => ({ mode, localAvailable: true, keepRunningInTray: false, local: { state: 'running' }, dataDir: '/d' }));
+      (window as unknown as { electronAPI?: unknown }).electronAPI = { isElectron: true, desktop: { getState, onStateChanged: () => () => undefined } };
+      try {
+        pathname = PERSONAL_PAGE;
+        const { container } = render(<Theme><WorkspaceSidebar /></Theme>);
+        await waitFor(() => expect(getState).toHaveBeenCalled());
+        await getState.mock.results[0].value;
+        await waitFor(() => expect(container.querySelector('a[href^="/workspace/desktop"]') !== null).toBe(linked));
+      } finally {
+        delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+      }
+    },
+  );
 
   it('labels every entry it lists', () => {
     pathname = WORKSPACE_PAGE;

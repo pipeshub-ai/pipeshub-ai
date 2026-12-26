@@ -129,6 +129,20 @@ test('without a token nothing is sent; server errors carry the detail', async ()
   srv.close();
 });
 
+test('a refusal shows the server\'s words, whichever shape carries them, and never "[object Object]"', async () => {
+  const messageFor = async (body: string): Promise<string> => {
+    const client = new LocalRepoClient('http://127.0.0.1:1', () => 'tok', (async () => new Response(body, { status: 409 })) as typeof fetch);
+    return client.list().then(() => assert.fail('must be refused'), (e: LocalRepoApiError) => e.message);
+  };
+  const detail = { reasonCode: 'repository_busy', message: 'This repository is busy' };
+  assert.equal(await messageFor(JSON.stringify({ detail, error: detail })), 'This repository is busy');
+  assert.equal(await messageFor(JSON.stringify({ detail: 'Repository not found' })), 'Repository not found');
+  assert.equal(await messageFor(JSON.stringify({ error: { code: 'HTTP_NOT_FOUND', message: 'Repository not found' } })), 'Repository not found');
+  for (const body of [JSON.stringify({ detail: { reasonCode: 'x' } }), JSON.stringify({ detail: null }), 'null', '<html>']) {
+    assert.equal(await messageFor(body), 'GET local-repos failed (409)', body);
+  }
+});
+
 test('a folder over the file limit is refused before anything is uploaded', async () => {
   const srv = await fakeServer({ maxFiles: 1, maxFileBytes: 1000, maxBatchFiles: 10, maxBatchBytes: 10000, maxManifestEntries: 10 });
   const root = tmp();

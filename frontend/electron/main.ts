@@ -41,6 +41,7 @@ import { classifyWindowOpen, isAppUrl, isExternalWebUrl } from './navigation';
 import { resolveStaticExportPath } from './static-export';
 import { LocalMode } from './local-mode';
 import { SessionVault } from './session-vault';
+import { revealWindow } from './window';
 
 // Directory where `next build` (static export) output lands after electron:copy
 // Static export lives at electron/out/ (see electron-prepare); main runs from electron/compile/
@@ -59,6 +60,8 @@ let deviceIdentityReady: Promise<void> = Promise.resolve();
 let deviceIdentityError: string | null = null;
 let localMode: LocalMode | null = null;
 let isQuitting = false;
+/** Folders the person chose in the system dialog this run: the only ones a page may add as repositories. */
+const pickedFolders = new Set<string>();
 /** Last OAuth deep link, held until a renderer subscriber takes it (see handleDeepLinkUrl). */
 let pendingDeepLink: (OAuthDeepLink & { receivedAt: number }) | null = null;
 
@@ -81,9 +84,12 @@ const DEEP_LINK_TTL_MS = 5 * 60 * 1000;
 const TOKEN_EXCHANGE_MAX_TIMEOUT_MS = 30 * 1000;
 
 function focusMainWindow(): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  revealWindow(mainWindow);
+}
+
+/** Dock icon, tray and a second launch: the window as it was, or a new one if it was closed. */
+function showOrCreateWindow(): void {
+  if (!revealWindow(mainWindow)) createWindow();
 }
 
 function deliverDeepLink(link: OAuthDeepLink & { receivedAt: number }): void {
@@ -122,7 +128,8 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
-    focusMainWindow();
+    // Before ready no window can be made yet; start-up opens it.
+    if (app.isReady()) showOrCreateWindow();
     // Windows and Linux hand the link to the second instance as an argument.
     handleDeepLinkUrl(findDeepLinkInArgv(argv));
   });
@@ -297,11 +304,8 @@ app.whenReady().then(() => {
       desktopSocket?.disconnect();
       desktopCredentials?.clear();
     },
-    showWindow: () => {
-      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
-      else mainWindow.show();
-      focusMainWindow();
-    },
+    showWindow: showOrCreateWindow,
+    wasPicked: (folder) => pickedFolders.has(folder),
   });
   localMode.register();
   // Second instances exit right away and must not start (or later stop) a server.
@@ -367,6 +371,7 @@ app.whenReady().then(() => {
       properties: ['openDirectory'],
     });
     if (result.canceled || result.filePaths.length === 0) return null;
+    pickedFolders.add(result.filePaths[0]);
     return result.filePaths[0];
   });
 
@@ -674,9 +679,7 @@ app.whenReady().then(() => {
       console.warn('[local-sync] initialization failed:', error);
     });
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  app.on('activate', showOrCreateWindow);
 });
 
 app.on('window-all-closed', () => {

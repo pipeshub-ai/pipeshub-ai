@@ -38,13 +38,13 @@ Used by `npm run build:electron`, `electron:prepare`, and `electron:build:*` in 
 
 ## Run PipesHub on this computer (local mode)
 
-First launch asks "Run PipesHub on this computer" or "Connect to a PipesHub server" (existing installs with a saved server are not asked). Local mode starts the native launcher bundled under the app's resources (`pipeshub-native/`, read-only: its own Node runs `launcher/src/main.ts`, see `deployment/native/README.md`), keeps its data in `<userData>/local-server`, waits for health and points the UI at the loopback URL the launcher reports. Quit stops it; **Workspace > This computer** has "keep running in the tray" and the repository list ("Add repository" pushes a folder to `/api/v1/local-repos`).
+Only in a build that carries the native bundle; without it the app asks for a server URL and offers nothing else. First launch asks "Run PipesHub on this computer" or "Connect to a PipesHub server" (existing installs with a saved server are not asked). Local mode starts the native launcher bundled under the app's resources (`pipeshub-native/`, read-only: its own Node runs `launcher/src/main.ts`, see `deployment/native/README.md`), keeps its data in `<userData>/local-server`, waits for health and points the UI at the loopback URL the launcher reports. Quit stops it; **Workspace > This computer** has "keep running in the tray" and the repository list ("Add repository" pushes a folder to `/api/v1/local-repos`).
 
 | Piece | Where |
 |------|-------|
 | Launcher contract and client (spawn, health, stop, crash, port conflict) | `electron/local-server/launcher-client.ts` |
 | Stub launcher for tests | `electron/__tests__/stub-launcher.ts` |
-| Stage the real bundle into the package | `npm run electron:stage-launcher` with `PIPESHUB_NATIVE_BUNDLE=<dir>` or `PIPESHUB_NATIVE_BUNDLE_URL=<.tar.gz>`; with neither, the app is built without local mode |
+| Stage the real bundle into the package | `npm run electron:stage-launcher` with `PIPESHUB_NATIVE_BUNDLE=<dir>` or `PIPESHUB_NATIVE_BUNDLE_URL=<.tar.gz URL>#sha256=<hex>` (what `bundle.sh --archive` makes; the download is refused without its SHA-256 or when it differs); with neither, the app is built without local mode. A bundle is for one platform and architecture, so set `ELECTRON_ARCH` too |
 | e2e (Linux needs `xvfb-run`) | `npm run test:electron:e2e` after `build:electron` + `electron:prepare` |
 | e2e against the real bundle (first run, adopt, service death + Retry) | `PIPESHUB_E2E_BUNDLE=<bundle> npm run test:electron:e2e` (add `PIPESHUB_E2E_PACKAGED=<built app executable>` to run the packaged app) |
 | One architecture / another output folder | `ELECTRON_ARCH=arm64 ELECTRON_OUT_DIR=/path npm run electron:build:mac` |

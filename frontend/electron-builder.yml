@@ -13,6 +13,7 @@ files:
   - electron/compile/local-server/**/*.js
   - electron/compile/local-repos/**/*.js
   - electron/compile/session-vault.js
+  - electron/compile/window.js
   - electron/package.json
   - electron/compile/local-sync/**/*.js
   - "!electron/compile/local-sync/**/*.test.js"
@@ -48,7 +49,7 @@ files:
   - node_modules/debug/**/*
   - node_modules/ms/**/*
 # The native launcher bundle ("run on this computer"), the WHOLE folder (launcher +
-# pg/ py/ app/ models/ node/, ~2.1 GB; the launcher finds them beside itself): read-only app content,
+# pg/ py/ app/ models/ node/, ~5.7 GB unpacked; the launcher finds them beside itself): read-only app content,
 # staged into resources/pipeshub-native by scripts/electron/stage-launcher.mjs.
 # When nothing is staged the folder is empty and the app offers server mode only.
 # Its data lives in the OS app-data folder, never in here.
@@ -72,7 +73,7 @@ mac:
   darkModeSupport: true
   # Every Mach-O file in the bundle is also listed for signing by scripts/electron/after-pack.cjs.
   # Used only when a signing identity is present (CSC_LINK / CSC_NAME); unsigned
-  # builds ignore them. The bundled Bun, Python and PostgreSQL binaries inherit
+  # builds ignore them. The bundled Node, Python and PostgreSQL binaries inherit
   # the same entitlements (see scripts/electron/entitlements.mac.plist).
   hardenedRuntime: true
   gatekeeperAssess: false

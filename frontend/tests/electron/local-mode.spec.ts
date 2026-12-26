@@ -93,6 +93,24 @@ test.describe('desktop local mode (stub launcher)', () => {
     await quit(second);
   });
 
+  test('a window closed to the tray comes back from the dock icon', async () => {
+    const app = await launch(userData);
+    const page = await app.firstWindow();
+    await page.getByTestId('mode-local').click({ timeout: 60_000 });
+    await expect.poll(() => page.url(), { timeout: 60_000 }).toMatch(/\/login\/?$/);
+    await page.evaluate(() => (window as unknown as { electronAPI: { desktop: { setKeepRunning(v: boolean): Promise<unknown> } } }).electronAPI.desktop.setKeepRunning(true));
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const visible = () => app.evaluate((m) => (m as any).BrowserWindow.getAllWindows().map((w: any) => w.isVisible()));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await app.evaluate((m) => (m as any).BrowserWindow.getAllWindows()[0].close());
+    await expect.poll(visible).toEqual([false]);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    await app.evaluate((m) => { (m as any).app.emit('activate'); });
+    await expect.poll(visible).toEqual([true]);
+    await quit(app);
+  });
+
   test('a crash while starting shows the error with details, and Retry recovers', async () => {
     const app = await launch(userData, 'crash_before_ready');
     const page = await app.firstWindow();
@@ -117,7 +135,7 @@ test.describe('desktop local mode (stub launcher)', () => {
     await quit(app);
   });
 
-  test('without a launcher bundle the local option is disabled and server mode still works', async () => {
+  test('without a launcher bundle the app offers only a server connection', async () => {
     test.skip(
       fs.existsSync(path.resolve(ELECTRON_DIR, '..', 'resources', 'pipeshub-native', 'launcher', 'src', 'main.ts')),
       'a launcher bundle is staged in resources/',
@@ -126,9 +144,8 @@ test.describe('desktop local mode (stub launcher)', () => {
     delete env.PIPESHUB_LAUNCHER;
     const app = await electron.launch({ args: [ELECTRON_DIR, '--no-sandbox', `--user-data-dir=${userData}`], env });
     const page = await app.firstWindow();
-    await expect(page.getByTestId('mode-local')).toBeDisabled({ timeout: 60_000 });
-    await page.getByTestId('mode-remote').click();
-    await expect(page.locator('#server-url')).toBeVisible();
+    await expect(page.locator('#server-url')).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByTestId('mode-local')).toHaveCount(0);
     await quit(app);
   });
 

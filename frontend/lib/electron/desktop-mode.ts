@@ -24,7 +24,7 @@ export interface DesktopState {
   /** null until the first-run choice is made. */
   mode: DesktopMode | null;
   keepRunningInTray: boolean;
-  /** False when this build carries no local server (the choice is then disabled). */
+  /** False when this build carries no local server: it can only connect to one, and never offers the choice. */
   localAvailable: boolean;
   local: LocalServerStatus;
   dataDir: string;
@@ -78,13 +78,13 @@ export type DesktopGate = 'ready' | 'choose' | 'setup' | 'local';
  * `skipServerSetup` is the existing "a server URL is already configured" check.
  */
 export function decideDesktopGate(
-  state: Pick<DesktopState, 'mode'> | null,
+  state: Pick<DesktopState, 'mode' | 'localAvailable'> | null,
   skipServerSetup: boolean,
 ): DesktopGate {
   if (state?.mode === 'local') return 'local';
   if (skipServerSetup) return 'ready';
-  // No desktop bridge (older shell) behaves exactly as before: ask for a server URL.
-  return state && state.mode === null ? 'choose' : 'setup';
+  // No desktop bridge (older shell), or a build without the local server: ask for a server URL, as before.
+  return state?.localAvailable && state.mode === null ? 'choose' : 'setup';
 }
 
 /** Desktop state from main, kept fresh by its change events. `loaded` is true immediately outside Electron. */

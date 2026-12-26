@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       native_bundle_url:
-        description: 'Optional .tar.gz of the native bundle to ship in the package (launcher/ and node/ at its root).'
+        description: 'Optional native bundle (macOS arm64) to ship in the package, as https://.../pipeshub-native-darwin-arm64.tar.gz#sha256=<hex>.'
         type: string
         default: ''
 
@@ -38,7 +38,9 @@ jobs:
         shell: bash
         env:
           ELECTRON_ARCH: arm64
-          PIPESHUB_NATIVE_BUNDLE_URL: ${{ inputs.native_bundle_url || vars.PIPESHUB_NATIVE_BUNDLE_URL }}
+          PIPESHUB_NATIVE_BUNDLE_URL: ${{ inputs.native_bundle_url || vars.PIPESHUB_NATIVE_BUNDLE_URL_DARWIN_ARM64 }}
+          # The static export needs more than Node's default heap on the macOS runner (as in main.yml).
+          NODE_OPTIONS: --max-old-space-size=6144
           # With no certificate set the build is unsigned, as in the package job.
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ secrets.MAC_CSC_LINK != '' && 'true' || 'false' }}
           CSC_LINK: ${{ secrets.MAC_CSC_LINK }}

@@ -762,39 +762,38 @@
       }
     },
     "desktopMode": {
-      "useLocalInstead": "Run PipesHub on this computer instead",
+      "useLocalInstead": "Esegui invece PipesHub su questo computer",
       "choice": {
-        "title": "Welcome to PipesHub",
-        "subtitle": "Choose how you want to use PipesHub on this device.",
+        "title": "Benvenuto in PipesHub",
+        "subtitle": "Scegli come vuoi usare PipesHub su questo dispositivo.",
         "local": {
-          "title": "Run PipesHub on this computer",
-          "description": "Everything runs privately on this device. No server needed.",
-          "unavailable": "This build does not include the local PipesHub server. Download the full installer to use this option."
+          "title": "Esegui PipesHub su questo computer",
+          "description": "PipesHub viene eseguito su questo dispositivo e conserva qui i suoi dati. I modelli di IA e le fonti che colleghi possono comunque essere servizi online."
         },
         "remote": {
-          "title": "Connect to a PipesHub server",
-          "description": "Sign in to a PipesHub server your team or company already runs."
+          "title": "Connettiti a un server PipesHub",
+          "description": "Accedi a un server PipesHub già gestito dal tuo team o dalla tua azienda."
         }
       },
       "local": {
-        "startingTitle": "Starting PipesHub",
-        "startingSubtitle": "The first start sets up your data and can take about a minute.",
-        "dataFolder": "Data folder: {{path}}",
-        "failedTitle": "PipesHub could not start",
-        "retry": "Try again",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server instead",
+        "startingTitle": "Avvio di PipesHub",
+        "startingSubtitle": "Il primo avvio prepara i tuoi dati e può richiedere alcuni minuti.",
+        "dataFolder": "Cartella dati: {{path}}",
+        "failedTitle": "Impossibile avviare PipesHub",
+        "retry": "Riprova",
+        "openLogs": "Apri i log",
+        "useServer": "Connettiti invece a un server",
         "phases": {
-          "starting": "Starting…",
-          "checking": "Checking for a running copy…"
+          "starting": "Avvio in corso…",
+          "checking": "Ricerca di una copia in esecuzione…"
         },
         "errors": {
-          "launcher_missing": "This build does not include the local PipesHub server.",
-          "spawn_failed": "The local PipesHub server could not be launched.",
-          "port_in_use": "A network port PipesHub needs is already in use by another program. Close it and try again.",
-          "crashed": "PipesHub stopped unexpectedly. The log below may say why.",
-          "timeout": "PipesHub took too long to become ready. Try again, or open the logs.",
-          "bad_url": "The local PipesHub server reported an unexpected address, so it was not used."
+          "launcher_missing": "Questa build non include il server PipesHub locale.",
+          "spawn_failed": "Impossibile avviare il server PipesHub locale.",
+          "port_in_use": "Una porta di rete necessaria a PipesHub è già usata da un altro programma. Chiudilo e riprova.",
+          "crashed": "PipesHub si è arrestato in modo imprevisto. Il log qui sotto potrebbe indicarne il motivo.",
+          "timeout": "PipesHub ha impiegato troppo tempo per essere pronto. Riprova o apri i log.",
+          "bad_url": "Il server PipesHub locale ha indicato un indirizzo imprevisto, quindi non è stato usato."
         }
       }
     }
@@ -3967,7 +3966,7 @@
         "superOrgs": "Organizzazioni",
         "oauthApps": "App OAuth dei connettori",
         "serviceAccounts": "Account di servizio",
-        "desktop": "This computer",
+        "desktop": "Questo computer",
         "enterprise": "Piani",
         "aiAccounts": "Account AI",
         "schedules": "Pianificazioni",
@@ -7401,45 +7400,47 @@
       }
     },
     "desktop": {
-      "title": "PipesHub on this computer",
-      "subtitle": "Manage the PipesHub server that runs inside this app.",
-      "notLocal": "This app is connected to a server. Local mode is not active.",
+      "title": "PipesHub su questo computer",
+      "subtitle": "Gestisci il server PipesHub eseguito all'interno di questa app.",
+      "notLocal": "Questa app è connessa a un server. La modalità locale non è attiva.",
       "server": {
-        "title": "Local server",
-        "status": "Status",
+        "title": "Server locale",
+        "status": "Stato",
         "states": {
-          "idle": "Stopped",
-          "starting": "Starting",
-          "running": "Running",
-          "stopping": "Stopping",
-          "failed": "Failed"
+          "idle": "Arrestato",
+          "starting": "Avvio in corso",
+          "running": "In esecuzione",
+          "stopping": "Arresto in corso",
+          "failed": "Non riuscito"
         },
-        "keepRunning": "Keep running in the tray",
-        "keepRunningDescription": "Closing the window hides PipesHub to the tray instead of stopping it. Quit from the tray menu.",
-        "dataFolder": "Data folder",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server",
-        "useServerDescription": "Stops the local server and returns to the server sign-in. Your local data is kept.",
-        "useServerAction": "Switch"
+        "keepRunning": "Mantieni in esecuzione nell'area di notifica",
+        "keepRunningDescription": "Chiudendo la finestra, PipesHub viene nascosto nell'area di notifica invece di essere arrestato. Per uscire usa il menu dell'area di notifica.",
+        "dataFolder": "Cartella dati",
+        "openLogs": "Apri i log",
+        "useServer": "Connettiti a un server",
+        "useServerDescription": "Arresta il server locale e torna all'accesso al server. I tuoi dati locali vengono conservati.",
+        "useServerAction": "Cambia"
       },
       "repos": {
-        "title": "Code repositories",
-        "description": "Index folders on this computer so PipesHub can answer questions about your code.",
-        "add": "Add repository",
-        "adding": "Adding…",
-        "empty": "No repositories yet.",
-        "files": "Files: {{count}}",
-        "remove": "Remove",
-        "addError": "Could not add the repository",
-        "removeError": "Could not remove the repository",
+        "title": "Repository di codice",
+        "description": "Indicizza le cartelle di questo computer per consentire a PipesHub di rispondere a domande sul tuo codice.",
+        "add": "Aggiungi repository",
+        "adding": "Aggiunta in corso…",
+        "empty": "Nessun repository.",
+        "files": "File: {{count}}",
+        "remove": "Rimuovi",
+        "addError": "Impossibile aggiungere il repository",
+        "removeError": "Impossibile rimuovere il repository",
         "states": {
-          "empty": "Empty",
-          "syncing": "Syncing",
-          "indexing": "Indexing",
-          "ready": "Ready",
-          "failed": "Failed",
-          "deleting": "Removing",
-          "unknown": "Unknown"
+          "empty": "Vuoto",
+          "syncing": "Sincronizzazione in corso",
+          "indexing": "Indicizzazione in corso",
+          "ready": "Pronto",
+          "failed": "Non riuscito",
+          "deleting": "Rimozione in corso",
+          "unreadable": "Illeggibile",
+          "unavailable": "Non disponibile",
+          "unknown": "Sconosciuto"
         }
       }
     },

@@ -107,7 +107,6 @@ export function ServerUrlGuard({
   if (gate === 'choose' && desktop.state) {
     return (
       <ModeChoiceScreen
-        localAvailable={desktop.state.localAvailable}
         onChoose={(mode) => void getDesktopApi()?.setMode(mode)}
       />
     );

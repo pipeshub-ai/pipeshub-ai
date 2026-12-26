@@ -46,6 +46,12 @@ if (!['mac', 'win', 'linux', 'all'].includes(mode)) {
 
 const modes = mode === 'all' ? ['mac', 'win', 'linux'] : [mode];
 
+// Its Node, Python and PostgreSQL are built for one platform and architecture: in any other package they could not start.
+if ((process.env.PIPESHUB_NATIVE_BUNDLE || process.env.PIPESHUB_NATIVE_BUNDLE_URL) && (modes.length > 1 || !ONLY_ARCH || mode === 'win')) {
+  console.error('A native bundle is for one platform and architecture: build mac or linux with ELECTRON_ARCH set to the bundle\'s.');
+  process.exit(1);
+}
+
 function platformOutDir(targetMode) {
   // ELECTRON_OUT_DIR moves every artifact (an absolute path keeps big builds off the checkout's disk).
   return join(process.env.ELECTRON_OUT_DIR || 'dist-electron', targetMode);

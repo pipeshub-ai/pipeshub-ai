@@ -739,8 +739,7 @@
         "subtitle": "Choose how you want to use PipesHub on this device.",
         "local": {
           "title": "Run PipesHub on this computer",
-          "description": "Everything runs privately on this device. No server needed.",
-          "unavailable": "This build does not include the local PipesHub server. Download the full installer to use this option."
+          "description": "PipesHub runs on this device and keeps its data here. The AI models and sources you connect can still be online services."
         },
         "remote": {
           "title": "Connect to a PipesHub server",
@@ -749,7 +748,7 @@
       },
       "local": {
         "startingTitle": "Starting PipesHub",
-        "startingSubtitle": "The first start sets up your data and can take about a minute.",
+        "startingSubtitle": "The first start sets up your data and can take a few minutes.",
         "dataFolder": "Data folder: {{path}}",
         "failedTitle": "PipesHub could not start",
         "retry": "Try again",
@@ -7327,6 +7326,8 @@
           "ready": "Ready",
           "failed": "Failed",
           "deleting": "Removing",
+          "unreadable": "Unreadable",
+          "unavailable": "Unavailable",
           "unknown": "Unknown"
         }
       }

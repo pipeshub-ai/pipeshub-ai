@@ -747,39 +747,38 @@
       }
     },
     "desktopMode": {
-      "useLocalInstead": "Run PipesHub on this computer instead",
+      "useLocalInstead": "改為在此電腦上執行 PipesHub",
       "choice": {
-        "title": "Welcome to PipesHub",
-        "subtitle": "Choose how you want to use PipesHub on this device.",
+        "title": "歡迎使用 PipesHub",
+        "subtitle": "選擇您要在此裝置上使用 PipesHub 的方式。",
         "local": {
-          "title": "Run PipesHub on this computer",
-          "description": "Everything runs privately on this device. No server needed.",
-          "unavailable": "This build does not include the local PipesHub server. Download the full installer to use this option."
+          "title": "在此電腦上執行 PipesHub",
+          "description": "PipesHub 在此裝置上執行，資料也儲存在這裡。您連接的 AI 模型和資料來源仍可能是線上服務。"
         },
         "remote": {
-          "title": "Connect to a PipesHub server",
-          "description": "Sign in to a PipesHub server your team or company already runs."
+          "title": "連線到 PipesHub 伺服器",
+          "description": "登入您的團隊或公司已在執行的 PipesHub 伺服器。"
         }
       },
       "local": {
-        "startingTitle": "Starting PipesHub",
-        "startingSubtitle": "The first start sets up your data and can take about a minute.",
-        "dataFolder": "Data folder: {{path}}",
-        "failedTitle": "PipesHub could not start",
-        "retry": "Try again",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server instead",
+        "startingTitle": "正在啟動 PipesHub",
+        "startingSubtitle": "首次啟動會設定您的資料，可能需要幾分鐘。",
+        "dataFolder": "資料夾位置：{{path}}",
+        "failedTitle": "PipesHub 無法啟動",
+        "retry": "再試一次",
+        "openLogs": "開啟記錄",
+        "useServer": "改為連線到伺服器",
         "phases": {
-          "starting": "Starting…",
-          "checking": "Checking for a running copy…"
+          "starting": "正在啟動…",
+          "checking": "正在檢查是否已有執行中的 PipesHub…"
         },
         "errors": {
-          "launcher_missing": "This build does not include the local PipesHub server.",
-          "spawn_failed": "The local PipesHub server could not be launched.",
-          "port_in_use": "A network port PipesHub needs is already in use by another program. Close it and try again.",
-          "crashed": "PipesHub stopped unexpectedly. The log below may say why.",
-          "timeout": "PipesHub took too long to become ready. Try again, or open the logs.",
-          "bad_url": "The local PipesHub server reported an unexpected address, so it was not used."
+          "launcher_missing": "此版本不包含本機 PipesHub 伺服器。",
+          "spawn_failed": "無法啟動本機 PipesHub 伺服器。",
+          "port_in_use": "PipesHub 需要的網路連接埠已被其他程式使用。請關閉該程式後再試一次。",
+          "crashed": "PipesHub 意外停止。下方的記錄可能會說明原因。",
+          "timeout": "PipesHub 準備就緒的時間過長。請再試一次，或開啟記錄。",
+          "bad_url": "本機 PipesHub 伺服器回報了非預期的位址，因此未使用。"
         }
       }
     }
@@ -3863,7 +3862,7 @@
         "superOrgs": "組織",
         "oauthApps": "連接器 OAuth 應用程式",
         "serviceAccounts": "服務帳戶",
-        "desktop": "This computer",
+        "desktop": "此電腦",
         "enterprise": "方案",
         "aiAccounts": "AI 帳戶",
         "schedules": "排程",
@@ -7259,45 +7258,47 @@
       }
     },
     "desktop": {
-      "title": "PipesHub on this computer",
-      "subtitle": "Manage the PipesHub server that runs inside this app.",
-      "notLocal": "This app is connected to a server. Local mode is not active.",
+      "title": "此電腦上的 PipesHub",
+      "subtitle": "管理在此應用程式內執行的 PipesHub 伺服器。",
+      "notLocal": "此應用程式已連線到伺服器。本機模式未啟用。",
       "server": {
-        "title": "Local server",
-        "status": "Status",
+        "title": "本機伺服器",
+        "status": "狀態",
         "states": {
-          "idle": "Stopped",
-          "starting": "Starting",
-          "running": "Running",
-          "stopping": "Stopping",
-          "failed": "Failed"
+          "idle": "已停止",
+          "starting": "正在啟動",
+          "running": "執行中",
+          "stopping": "正在停止",
+          "failed": "失敗"
         },
-        "keepRunning": "Keep running in the tray",
-        "keepRunningDescription": "Closing the window hides PipesHub to the tray instead of stopping it. Quit from the tray menu.",
-        "dataFolder": "Data folder",
-        "openLogs": "Open logs",
-        "useServer": "Connect to a server",
-        "useServerDescription": "Stops the local server and returns to the server sign-in. Your local data is kept.",
-        "useServerAction": "Switch"
+        "keepRunning": "在系統匣中保持執行",
+        "keepRunningDescription": "關閉視窗時，PipesHub 會隱藏到系統匣而不會停止。請從系統匣選單結束。",
+        "dataFolder": "資料夾位置",
+        "openLogs": "開啟記錄",
+        "useServer": "連線到伺服器",
+        "useServerDescription": "停止本機伺服器並返回伺服器登入頁面。您的本機資料會保留。",
+        "useServerAction": "切換"
       },
       "repos": {
-        "title": "Code repositories",
-        "description": "Index folders on this computer so PipesHub can answer questions about your code.",
-        "add": "Add repository",
-        "adding": "Adding…",
-        "empty": "No repositories yet.",
-        "files": "Files: {{count}}",
-        "remove": "Remove",
-        "addError": "Could not add the repository",
-        "removeError": "Could not remove the repository",
+        "title": "程式碼儲存庫",
+        "description": "為此電腦上的資料夾建立索引，讓 PipesHub 能回答有關您程式碼的問題。",
+        "add": "新增儲存庫",
+        "adding": "正在新增…",
+        "empty": "尚無儲存庫。",
+        "files": "檔案：{{count}}",
+        "remove": "移除",
+        "addError": "無法新增儲存庫",
+        "removeError": "無法移除儲存庫",
         "states": {
-          "empty": "Empty",
-          "syncing": "Syncing",
-          "indexing": "Indexing",
-          "ready": "Ready",
-          "failed": "Failed",
-          "deleting": "Removing",
-          "unknown": "Unknown"
+          "empty": "空白",
+          "syncing": "正在同步",
+          "indexing": "正在建立索引",
+          "ready": "就緒",
+          "failed": "失敗",
+          "deleting": "正在移除",
+          "unreadable": "無法讀取",
+          "unavailable": "無法使用",
+          "unknown": "未知"
         }
       }
     },

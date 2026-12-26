@@ -17,8 +17,12 @@ on:
       - '.github/workflows/electron-desktop-local.yml'
   workflow_dispatch:
     inputs:
-      native_bundle_url:
-        description: 'Optional .tar.gz of the native bundle to ship in the packages (launcher/ and node/ at its root).'
+      native_bundle_url_linux_x64:
+        description: 'Optional native bundle for the Linux package, as https://.../pipeshub-native-linux-x64.tar.gz#sha256=<hex>.'
+        type: string
+        default: ''
+      native_bundle_url_darwin_arm64:
+        description: 'Optional native bundle for the macOS package, as https://.../pipeshub-native-darwin-arm64.tar.gz#sha256=<hex>.'
         type: string
         default: ''
 
@@ -67,6 +71,8 @@ jobs:
           npm run i18n:keys
 
       - name: Static export and Electron prepare
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npm run build:electron
           npm run electron:prepare
@@ -87,12 +93,14 @@ jobs:
             os: ubuntu-latest
             target: linux
             arch: x64
+            bundle_url: ${{ inputs.native_bundle_url_linux_x64 || vars.PIPESHUB_NATIVE_BUNDLE_URL_LINUX_X64 }}
             cache_path: ~/.cache/electron
           # GitHub's macOS arm64 runner (owner-approved): hdiutil is needed for the dmg.
           - name: macOS dmg (arm64)
             os: macos-15
             target: mac
             arch: arm64
+            bundle_url: ${{ inputs.native_bundle_url_darwin_arm64 || vars.PIPESHUB_NATIVE_BUNDLE_URL_DARWIN_ARM64 }}
             cache_path: ~/Library/Caches/electron
     defaults:
       run:
@@ -122,7 +130,9 @@ jobs:
         env:
           ELECTRON_ARCH: ${{ matrix.arch }}
           # Empty -> stage-launcher builds without the local server (server mode only).
-          PIPESHUB_NATIVE_BUNDLE_URL: ${{ inputs.native_bundle_url || vars.PIPESHUB_NATIVE_BUNDLE_URL }}
+          PIPESHUB_NATIVE_BUNDLE_URL: ${{ matrix.bundle_url }}
+          # The static export needs more than Node's default heap on the macOS runner (as in main.yml).
+          NODE_OPTIONS: --max-old-space-size=6144
           # Unsigned: this job runs for pull requests, so it reads no secrets (signed builds: electron-desktop-signed.yml).
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |

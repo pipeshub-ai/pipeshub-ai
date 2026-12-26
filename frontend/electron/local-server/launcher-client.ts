@@ -63,7 +63,10 @@ export interface LauncherClientOptions {
   dataDir: string;
   spawn?: SpawnFn;
   fetchFn?: typeof fetch;
-  /** Whole start, from spawn to healthy: 22-96 s measured cold on a loaded host. */
+  /**
+   * Whole start, from spawn to healthy: 22-96 s measured cold on a loaded host. Longer than the launcher's own limits (steps
+   * before the services, then 300 s for health), so a slow start ends with its `not_healthy` and a clean stop, not a kill.
+   */
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
   healthIntervalMs?: number;
@@ -135,7 +138,7 @@ export class LauncherClient extends EventEmitter {
       args: [],
       spawn: nodeSpawn as SpawnFn,
       fetchFn: fetch,
-      startTimeoutMs: 180_000,
+      startTimeoutMs: 450_000,
       stopTimeoutMs: 45_000,
       healthIntervalMs: 500,
       extraEnv: {},

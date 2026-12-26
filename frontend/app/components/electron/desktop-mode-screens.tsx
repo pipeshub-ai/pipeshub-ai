@@ -49,12 +49,11 @@ function Header({ title, subtitle }: { title: string; subtitle: string }) {
 }
 
 function ChoiceCard({
-  icon, title, description, disabled, testId, onClick,
+  icon, title, description, testId, onClick,
 }: {
   icon: string;
   title: string;
   description: string;
-  disabled?: boolean;
   testId: string;
   onClick: () => void;
 }) {
@@ -62,7 +61,6 @@ function ChoiceCard({
     <button
       type="button"
       data-testid={testId}
-      disabled={disabled}
       onClick={onClick}
       style={{
         display: 'flex',
@@ -75,8 +73,7 @@ function ChoiceCard({
         border: '1px solid var(--gray-6)',
         backgroundColor: 'var(--color-surface)',
         color: 'var(--gray-12)',
-        cursor: disabled ? 'not-allowed' : 'pointer',
-        opacity: disabled ? 0.55 : 1,
+        cursor: 'pointer',
         minHeight: 44,
       }}
     >
@@ -89,14 +86,8 @@ function ChoiceCard({
   );
 }
 
-/** First run: run PipesHub here, or connect to a server (today's behaviour). */
-export function ModeChoiceScreen({
-  localAvailable,
-  onChoose,
-}: {
-  localAvailable: boolean;
-  onChoose: (mode: DesktopMode) => void;
-}) {
+/** First run of a build with the local server: run PipesHub here, or connect to a server. */
+export function ModeChoiceScreen({ onChoose }: { onChoose: (mode: DesktopMode) => void }) {
   const { t } = useTranslation();
   return (
     <Shell>
@@ -106,12 +97,7 @@ export function ModeChoiceScreen({
           testId="mode-local"
           icon="computer"
           title={t('electron.desktopMode.choice.local.title')}
-          description={
-            localAvailable
-              ? t('electron.desktopMode.choice.local.description')
-              : t('electron.desktopMode.choice.local.unavailable')
-          }
-          disabled={!localAvailable}
+          description={t('electron.desktopMode.choice.local.description')}
           onClick={() => onChoose('local')}
         />
         <ChoiceCard
@@ -159,18 +145,21 @@ export function LocalStartScreen({ status, state }: { status: LocalServerStatus;
           </Box>
         ) : null}
         <Flex direction="column" gap="2">
-          <Button
-            size="3"
-            disabled={busy}
-            data-testid="local-retry"
-            style={{ cursor: 'pointer' }}
-            onClick={async () => {
-              setBusy(true);
-              try { await desktop?.retryLocal(); } finally { setBusy(false); }
-            }}
-          >
-            {t('electron.desktopMode.local.retry')}
-          </Button>
+          {/* A build without the server cannot be retried into having one. */}
+          {code !== 'launcher_missing' && (
+            <Button
+              size="3"
+              disabled={busy}
+              data-testid="local-retry"
+              style={{ cursor: 'pointer' }}
+              onClick={async () => {
+                setBusy(true);
+                try { await desktop?.retryLocal(); } finally { setBusy(false); }
+              }}
+            >
+              {t('electron.desktopMode.local.retry')}
+            </Button>
+          )}
           <Flex gap="2">
             <Button size="2" variant="soft" style={{ flex: 1, cursor: 'pointer' }} onClick={() => void desktop?.openLogs()}>
               {t('electron.desktopMode.local.openLogs')}
