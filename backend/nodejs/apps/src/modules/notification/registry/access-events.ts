@@ -46,6 +46,10 @@ const event = (
   message,
   link: (d) => d.link,
   dedupeKey: key(type),
+  // By it, a token with a knowledge limit is given only the notices of the collections it names.
+  ...(type.startsWith('collection.') && {
+    payload: (d: AccessEventData) => ({ connectorId: d.subjectId }),
+  }),
   ...(mail ? { mail: { template: type } } : {}),
 });
 

@@ -169,7 +169,7 @@ export class InboxFeedService {
       await this.deps.notices.apply(viewer, action, selection)
     ).map((id) => `n:${id}`);
     const counts = await this.counts(viewer);
-    if (changed.length > 0) this.deps.publisher?.publish(viewer.userId, counts);
+    if (changed.length > 0) await this.push(viewer, () => counts);
     return { changed, counts };
   }
 
@@ -182,7 +182,7 @@ export class InboxFeedService {
       await this.deps.notices.removeArchived(viewer, selection)
     ).map((id) => `n:${id}`);
     const counts = await this.counts(viewer);
-    if (changed.length > 0) this.deps.publisher?.publish(viewer.userId, counts);
+    if (changed.length > 0) await this.push(viewer, () => counts);
     return { changed, counts };
   }
 
@@ -236,8 +236,24 @@ export class InboxFeedService {
     const result =
       prefs ?? (await store.preferences(viewer.orgId, viewer.userId));
     if (patch.pause !== undefined)
-      this.deps.publisher?.publish(viewer.userId, await this.counts(viewer));
+      await this.push(viewer, () => this.counts(viewer));
     return result;
+  }
+
+  /** Tells the person's open sessions their counts: all of them, also after a change by a token that sees fewer notices. */
+  private async push(
+    viewer: InboxViewer,
+    counts: () => InboxCounts | Promise<InboxCounts>,
+  ): Promise<void> {
+    // Not waited for: it counts again while others announce, and it never rejects.
+    if (viewer.onlySources !== undefined)
+      void this.announce(viewer.orgId, viewer.userId);
+    else {
+      this.deps.publisher?.publish(viewer.userId, await counts());
+      // An announcement counting now may have counted before this change: it counts once more.
+      const key = `${viewer.orgId}:${viewer.userId}`;
+      if (this.announcing.has(key)) this.announcing.set(key, true);
+    }
   }
 
   /** The announcements counting now, by `orgId:userId`: true when another was asked for while it counted. */

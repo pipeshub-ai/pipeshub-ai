@@ -172,6 +172,47 @@ describe('G2 the Inbox routes (ADR-INBOX-01)', () => {
     }
   });
 
+  for (const limit of ['knowledgeLimit', 'oauthAppKnowledgeLimit']) {
+    it(`IBX-H12: a token with a knowledge limit (${limit}) reads and changes only the notices of the sources it names`, async () => {
+      const person = { orgId: ORG, userId: `65a00000000000000000001${limit === 'knowledgeLimit' ? '1' : '2'}` };
+      const about = (title: string, status: 'unread' | 'archived', connectorId?: string) =>
+        repo.seed(person, {
+          createdAt: new Date(9_000 + repo.rows.length),
+          title,
+          status,
+          ...(connectorId !== undefined && { type: 'CONNECTOR_SYNC_ERROR', originService: 'Connector Service', payload: { connectorId } }),
+        });
+      const inside = about('Inside', 'unread', 'in');
+      const none = about('No source', 'unread');
+      const outside = about('Outside', 'unread', 'out');
+      const oldInside = about('Old inside', 'archived', 'in');
+      const oldOutside = about('Old outside', 'archived', 'out');
+      const idsOf = (body: Record<string, any>) => (body['items'] as { id: string }[]).map((i) => i.id);
+      const n = (...rows: { _id: string }[]) => rows.map((r) => `n:${r._id}`);
+      caller = { ...person, isOAuth: true, oauthScopes: ['conversation:read', 'conversation:write'], [limit]: { apps: ['in'], recordGroups: [], records: [] } };
+
+      const feed = await call('GET', `${INBOX_PREFIX}/`);
+      expect(idsOf(feed.body)).to.deep.equal(n(none, inside));
+      expect(feed.body.counts.unread).to.equal(2);
+      expect((await call('GET', `${INBOX_PREFIX}/count`)).body.unread).to.equal(2);
+      expect(idsOf((await call('GET', `${INBOX_PREFIX}/?filter=connectors`)).body)).to.deep.equal(n(inside));
+      expect(idsOf((await call('GET', `${INBOX_PREFIX}/?view=archived`)).body)).to.deep.equal(n(oldInside));
+
+      const change = async (body: unknown, path = 'notices', method = 'PATCH') =>
+        (await call(method, `${INBOX_PREFIX}/${path}`, body)).body['changed'] as string[];
+      for (const action of ['read', 'archive']) expect(await change({ action, ids: n(outside) }), action).to.deep.equal([]);
+      expect(await change({ action: 'unarchive', ids: n(oldOutside) })).to.deep.equal([]);
+      expect(await change({ action: 'read', all: true })).to.have.members(n(none, inside));
+      expect(await change({ ids: n(oldOutside, oldInside) }, 'notices/delete', 'POST')).to.deep.equal(n(oldInside));
+      expect(await change({ all: true }, 'notices/delete', 'POST')).to.deep.equal([]);
+
+      // Without the limit the person has them as they were.
+      caller = person;
+      expect(idsOf((await call('GET', `${INBOX_PREFIX}/?filter=unread`)).body)).to.deep.equal(n(outside));
+      expect(idsOf((await call('GET', `${INBOX_PREFIX}/?view=archived`)).body)).to.deep.equal(n(oldOutside));
+    });
+  }
+
   it('IBX-H6: no token, no Inbox', async () => {
     caller = undefined;
     expect((await call('GET', `${INBOX_PREFIX}/`)).status).to.equal(401);

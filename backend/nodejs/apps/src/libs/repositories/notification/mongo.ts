@@ -15,6 +15,17 @@ import type {
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
+/** The notices about these sources, and those about no source (see `NotificationScope.onlySources`). */
+const sourcesFilter = (sources: readonly string[]): object => ({
+  $or: [
+    { 'payload.connectorId': { $in: [...sources] } },
+    {
+      type: { $not: /^(CONNECTOR_|collection\.)/ },
+      originService: { $nin: ['Connector Service', 'Indexing Service'] },
+    },
+  ],
+});
+
 function retentionFilter(
   scope: NotificationScope,
   notificationStatus: string | null,
@@ -26,7 +37,10 @@ function retentionFilter(
     isDeleted: false,
     createdAt: { $gte: retentionCutoff() },
     // a scheduled notification is invisible to every read and change until its time
-    $and: [{ $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] }],
+    $and: [
+      { $or: [{ visibleAt: null }, { visibleAt: { $lte: new Date() } }] },
+      ...(scope.onlySources ? [sourcesFilter(scope.onlySources)] : []),
+    ],
     ...(notificationStatus
       ? { status: notificationStatus }
       : includeArchived

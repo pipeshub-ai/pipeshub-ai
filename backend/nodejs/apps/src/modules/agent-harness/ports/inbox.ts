@@ -14,7 +14,15 @@ export interface InboxViewer {
   isAdmin: boolean;
   /** The caller's own bearer credential, for sources another service decides (skill proposals, memory labels). */
   authorization?: string;
+  /** A token's knowledge limit: the sources it names (`NotificationScope.onlySources`); absent: no limit. */
+  onlySources?: readonly string[];
 }
+
+/** Whose notices a call reads or changes, and which of them the caller's token reaches. */
+export type NoticeViewer = Pick<
+  InboxViewer,
+  'orgId' | 'userId' | 'onlySources'
+>;
 
 /**
  * A person's Inbox settings (ADR-INBOX-01): muted workflows, the pause, and which channels beyond the Inbox carry
@@ -115,7 +123,7 @@ export type NoticeSelection =
  */
 export interface InboxNotices {
   page(
-    viewer: Pick<InboxViewer, 'orgId' | 'userId'>,
+    viewer: NoticeViewer,
     query: {
       view: InboxView;
       filter: InboxFilter;
@@ -124,18 +132,18 @@ export interface InboxNotices {
       muted: ReadonlySet<string>;
     },
   ): Promise<NoticePage>;
-  unreadCount(viewer: Pick<InboxViewer, 'orgId' | 'userId'>): Promise<number>;
+  unreadCount(viewer: NoticeViewer): Promise<number>;
   /**
    * Deletes archived notices only (UIP3-FU-2): those named, or every archived one (up to the bulk bound); a notice
    * not archived, or not the caller's, is left alone. The notification ids it deleted.
    */
   removeArchived(
-    viewer: Pick<InboxViewer, 'orgId' | 'userId'>,
+    viewer: NoticeViewer,
     selection: { ids: readonly string[] } | { all: true },
   ): Promise<string[]>;
   /** The notification ids it changed. */
   apply(
-    viewer: Pick<InboxViewer, 'orgId' | 'userId'>,
+    viewer: NoticeViewer,
     action: NoticeAction,
     selection: NoticeSelection,
   ): Promise<string[]>;

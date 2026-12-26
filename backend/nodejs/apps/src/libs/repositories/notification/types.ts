@@ -50,6 +50,11 @@ export interface NotificationScope {
   userId: string;
   /** Chat notices (`chat.*`) are neither read nor changed: a token without `conversation:read`. */
   hideChatNotices?: boolean;
+  /**
+   * A token with a knowledge limit: of the notices about a source (of kind `CONNECTOR_*` or `collection.*`, or sent by
+   * the connector or indexing service), only those whose `payload.connectorId` is one of these ids are read or changed.
+   */
+  onlySources?: readonly string[];
 }
 
 /** A notification to store; ids are strings. */

@@ -1,6 +1,10 @@
 /// <reference types="mocha" />
 import { expect } from 'chai';
-import { NotificationEventRegistry } from '../../../src/modules/notification/registry/notification-event.registry';
+import { ACCESS_EVENTS } from '../../../src/modules/notification/registry/access-events';
+import {
+  type NotificationEventDefinition,
+  NotificationEventRegistry,
+} from '../../../src/modules/notification/registry/notification-event.registry';
 import {
   DISABLED_EVENTS_ENV,
   LIVE_EVENTS_ENV,
@@ -17,7 +21,11 @@ const entry = (type: string) => ({
   message: () => 'm',
 });
 
-function setup(env: NodeJS.ProcessEnv = {}, gate?: () => boolean) {
+function setup(
+  env: NodeJS.ProcessEnv = {},
+  gate?: () => boolean,
+  events: readonly NotificationEventDefinition<any>[] = [],
+) {
   const published: any[] = [];
   const logs: string[] = [];
   const publisher = {
@@ -42,6 +50,7 @@ function setup(env: NodeJS.ProcessEnv = {}, gate?: () => boolean) {
       mail: { template: 'thingCreated' },
     })
     .register({ ...entry('thing.off'), enabled: false });
+  for (const event of events) registry.register(event);
   return {
     published,
     logs,
@@ -50,6 +59,15 @@ function setup(env: NodeJS.ProcessEnv = {}, gate?: () => boolean) {
 }
 
 describe('notification/notification-emitter', () => {
+  it('a notice about a collection carries its id, whatever happened to it; one about a team carries none', async () => {
+    const { published, emitter } = setup({}, undefined, ACCESS_EVENTS);
+    const kinds = ACCESS_EVENTS.map((e) => e.type).filter((t) => t.startsWith('collection.'));
+    expect(kinds).to.have.length(4);
+    for (const type of [...kinds, 'team.deleted'])
+      await emitter.emit(type, { orgId, recipientUserIds: [userId], data: { subjectId: 'kb-1', name: 'n', bucket: 1 } });
+    expect(published.map((p) => p.payload)).to.deep.equal([...kinds.map(() => ({ connectorId: 'kb-1' })), undefined]);
+  });
+
   it('builds the event from the registry entry', async () => {
     const { emitter, published } = setup();
     const sent = await emitter.emit('thing.created', {

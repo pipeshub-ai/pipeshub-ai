@@ -1173,6 +1173,7 @@ class TokenRefreshService:
                     "again from the connector's settings and turns sync back on."
                 ),
                 redirect_link=f"workspace/connectors/{app_doc.get('scope')}/?connectorType={connector_type}",
+                payload={"connectorId": connector_id},
                 recipient_user_ids=recipients,
             )
         except Exception as e:

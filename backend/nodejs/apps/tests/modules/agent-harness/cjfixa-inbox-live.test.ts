@@ -170,6 +170,37 @@ describe('CJFIX-A F1: an ask raised or settled reaches Needs you as a count push
     expect(pushed, 'two pushes, the last one the newest count').to.deep.equal([2, 2]);
   });
 
+  it('CJA-5b: counts pushed with a pause are not followed by the older counts of an announcement that began before', async () => {
+    let waiting = 1;
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const source: InboxWaitingSource = {
+      name: 'approvals',
+      waiting: async () => {
+        const items = Array.from({ length: waiting }, (_, i) => ({ id: `a:r:${i}`, waiting: true, at: i }) as unknown as InboxItem);
+        calls += 1;
+        if (calls === 1) await slow;
+        return items;
+      },
+    };
+    const pushed: number[] = [];
+    const feed = new InboxFeedService({
+      notices,
+      waiting: [source],
+      preferences: new InMemoryInboxStore(),
+      schedules: async () => false,
+      publisher: { publish: (_userId, counts) => pushed.push(counts.waiting) },
+    });
+    const announced = feed.announce(ORG, 'ana');
+    await new Promise((resolve) => setImmediate(resolve));
+    waiting = 2;
+    await feed.updatePreferences({ orgId: ORG, userId: 'ana', isAdmin: false }, { pause: { choice: 'tomorrow', timeZone: 'Asia/Kolkata' } });
+    release();
+    await announced;
+    expect(pushed).to.deep.equal([2, 1, 2]);
+  });
+
   it('CJA-6: a new turn that answers a question tells the Inbox its asker’s question is gone; a turn that answers nothing does not', async () => {
     const told: string[] = [];
     const store = {
