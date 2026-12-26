@@ -16,6 +16,7 @@ import {
   ForkResult,
   answersToOthers,
   foreignAnswers,
+  foreignEarlier,
   ForkSourceMessage,
   forkTranscript,
   indexesOf,
@@ -207,10 +208,12 @@ export class SessionForkService<Tx> {
         ? new Set<string>()
         : await this.options.citations.passingAnswers(
             forker,
-            foreignAnswers(
-              source.messages,
-              request.actorId,
-              source.participants.ownerId,
+            [foreignAnswers, foreignEarlier].flatMap((turnsOf) =>
+              turnsOf(
+                source.messages,
+                request.actorId,
+                source.participants.ownerId,
+              ),
             ),
           );
     const transcript = forkTranscript(
@@ -267,6 +270,12 @@ export class SessionForkService<Tx> {
       return {
         ...message,
         content: rewriteArtifactMarkers(message.content, copies),
+        ...(message.earlier !== undefined && {
+          earlier: message.earlier.map((part) => ({
+            ...part,
+            content: rewriteArtifactMarkers(part.content, copies),
+          })),
+        }),
         citations: kept,
       };
     });
@@ -537,4 +546,10 @@ const dedupe = (refs: readonly MarkerArtifactRef[]): MarkerArtifactRef[] => [
 ];
 
 const refsOf = (messages: readonly ForkedMessage[]): MarkerArtifactRef[] =>
-  dedupe(messages.flatMap((message) => markerArtifactRefs(message.content)));
+  dedupe(
+    messages.flatMap((message) =>
+      [message, ...(message.earlier ?? [])].flatMap(({ content }) =>
+        markerArtifactRefs(content),
+      ),
+    ),
+  );

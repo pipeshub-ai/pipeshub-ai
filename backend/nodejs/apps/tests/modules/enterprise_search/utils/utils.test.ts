@@ -4112,6 +4112,8 @@ describe('chatSessions helpers', () => {
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
         viewWriter: (row) => row,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
       },
     })
     try {
@@ -4142,6 +4144,8 @@ describe('chatSessions helpers', () => {
         rowShownTo: () => Promise.resolve(true),
         viewOthersRow: (view) => view,
         viewWriter: (row) => row,
+        runReads: (rows) => Promise.resolve(rows.map(() => undefined)),
+        addedText: (text) => text,
       },
     })
     try {

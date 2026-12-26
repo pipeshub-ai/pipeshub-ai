@@ -92,6 +92,13 @@ export interface ConversationViewExtension {
    */
   viewOthersRow<T extends object>(view: T, row: object): T;
   /**
+   * What the run of each of `rows` read, as it is stored (`sourcesRead`), one for one: undefined for a row that says
+   * nothing of it. For the check of a reader alone, never part of a view. Left out, what the rows carry.
+   */
+  runReads(rows: readonly object[], orgId: string): Promise<unknown[]>;
+  /** The words of a message someone added to their run, as another reader is given them. Left out, as written. */
+  addedText(text: string): string;
+  /**
    * What the runs of these messages read (`sourcesRead`), by message id, for a store whose rows come without it. Asked
    * for the asker's own rows that keep answers an ended run gave; a failure fails the check. Left out, as on the row.
    */
@@ -520,6 +527,11 @@ const defaults = (): ConversationExtensions => ({
     viewOthersRow: (view) => view,
     viewWriter: (row, viewerId) =>
       withoutPeople(row, ['authorUserId', 'requestedBy'], viewerId),
+    runReads: (rows) =>
+      Promise.resolve(
+        rows.map((row) => (row as { sourcesRead?: unknown }).sourcesRead),
+      ),
+    addedText: (text) => text,
   },
   lists: {
     select: () => defaultListSelect(schemaExtensions),

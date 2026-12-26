@@ -47,6 +47,7 @@ import {
 } from '../../agent-harness/domain/started-actions';
 import {
   messageActor,
+  newReadable,
   othersFiltersFor,
   othersReferencesFor,
   referenceIdsOf,
@@ -77,6 +78,7 @@ import {
   unlabelledAnswers,
   visibilityDeps,
   visibleRows,
+  withEarlierReplies,
   withheldCardAnswer,
   withoutQuote,
   type ReaderRow,
@@ -1082,14 +1084,15 @@ async function forkerMaySee<R extends object>(
   identity?: CallerIdentity,
 ): Promise<Array<ForkRow<R>>> {
   // Without the forker's identity an agent behind their own answer cannot be checked, and the answer would stay behind.
+  const known = newReadable();
   const verdicts = await visibleRows(
     { userId, orgId, member: true, ...(identity && { identity }) },
     source,
     batch,
-    { member: true, fresh: true, chatsRead: [forkId] },
+    { member: true, fresh: true, chatsRead: [forkId], known },
   );
   const ownerId = idOfValue(source.initiator) ?? idOfValue(source.userId) ?? '';
-  const kept = batch.flatMap((row) => {
+  const kept = batch.flatMap((row): Array<ForkRow<R>> => {
     const r = row as unknown as ReaderRow;
     const judged = verdicts.get(String(r._id));
     const mine = rowAuthorOf(r, ownerId) === idOfValue(userId);
@@ -1122,15 +1125,26 @@ async function forkerMaySee<R extends object>(
       },
     ];
   });
+  // What another person's run answered before its last reply goes where the forker may read it, with who asked for it.
+  const replied = await withEarlierReplies(
+    { userId, orgId },
+    kept.map((row) => row.stored),
+    kept.map((row) => row.view),
+    { ownerId, known },
+  );
+  const repliedOf = new Map(kept.map((row, i) => [row, replied[i]]));
   const theirs = kept.filter(
     ({ stored }) => !isForkersOwn(stored, ownerId, userId),
   );
   const views = await withSourcesFor(
     { userId, orgId },
-    theirs.map(({ view }) => view),
+    theirs.map((row) => repliedOf.get(row) ?? row.view),
   );
   const viewOf = new Map(theirs.map((row, i) => [row, views[i]]));
-  return kept.map((row) => ({ ...row, view: viewOf.get(row) ?? row.view }));
+  return kept.map((row) => ({
+    ...row,
+    view: viewOf.get(row) ?? repliedOf.get(row) ?? row.view,
+  }));
 }
 
 /** Another person's row as a copy holds it: their own words alone, with nothing they quoted or replied to. */

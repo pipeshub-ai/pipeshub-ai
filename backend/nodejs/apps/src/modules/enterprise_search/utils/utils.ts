@@ -1,3 +1,4 @@
+import { afterLastInput } from './finished-replies';
 import { RAN_ACTION } from '../../agent-harness/domain/started-actions';
 import { parseTurnLabel } from '../../agent-harness/domain/turn-labels';
 import {
@@ -1682,6 +1683,18 @@ export const historyTurns = (
   const parts = msg.parts;
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
     return [historyTurn(msg, parts, askResults)];
+  }
+  // A copy of another person's answer: what the run said earlier is that person's, and judged for each reader.
+  if (
+    parts.some(
+      (part) =>
+        isTakenInput(part) &&
+        (part.askedBy !== undefined || part.askedByOther !== undefined),
+    )
+  ) {
+    return [
+      historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
+    ];
   }
   const turns: HistoryTurn[] = [];
   let segment: IMessagePart[] = [];

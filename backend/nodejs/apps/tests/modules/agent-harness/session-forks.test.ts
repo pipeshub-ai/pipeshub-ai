@@ -28,6 +28,7 @@ import {
   rewriteArtifactMarkers,
   UNAVAILABLE_ARTIFACT_MARKER,
 } from '../../../src/modules/agent-harness/projection/artifact-access';
+import { sourceMessage } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { testCipher } from './support/data-protection';
 import {
   describeSessionForkContract,
@@ -264,7 +265,9 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
           fields: {
             ...(typeof m.extra?.['confidence'] === 'string' ? { confidence: m.extra['confidence'] } : {}),
             ...(m.extra?.['appliedFilters'] !== undefined ? { appliedFilters: m.extra['appliedFilters'] as Record<string, unknown> } : {}),
+            ...(m.extra?.['sourcesRead'] !== undefined ? { sourcesRead: m.extra['sourcesRead'] } : {}),
           },
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
           ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),
@@ -310,6 +313,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),
+            ...(m.parts !== undefined && { parts: m.parts }),
             fields: [
               'messageType',
               'content',
