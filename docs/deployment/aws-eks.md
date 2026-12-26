@@ -222,6 +222,8 @@ The sandbox broker never gets the Redis password. It logs in as its own Redis us
 
 The password comes from `SANDBOX_BROKER_COMPONENT_KEY`: rotate that key and you create the user again.
 
+A user you created keeps its rules when you upgrade. The broker no longer needs `+scan`, so if your user has it, run step 1 again and set the printed access string with `aws elasticache modify-user --user-id <id> --access-string "<rules>"`.
+
 ```bash
 PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
   --domain pipeshub.internal.example.com --region us-east-1 \

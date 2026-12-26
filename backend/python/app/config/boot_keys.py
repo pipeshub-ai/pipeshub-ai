@@ -15,6 +15,14 @@ from app.config.key_fence import ensure_key_fence, keep_lease
 from app.config.secret_key_registry_data import REGISTRY
 from app.core.org_context import spawn_detached
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.encryption.secret_key_ring import (
+    SECRET_KEY_ENV,
+    SecretKeyRingError,
+    ring_secret,
+    secret_key_configured,
+    weak_secret_message,
+    weak_secret_reason,
+)
 
 if TYPE_CHECKING:
     import asyncio
@@ -58,6 +66,23 @@ def boot_message(keys: list[str]) -> str:
     )
 
 
+# Node's copy from etcd marks itself done before any service checks, also when there was nothing to copy.
+_COPIED_FROM_ETCD_KEY = "/migrations/etcd_to_redis"
+
+
+async def refuse_published_key_on_new_store(logger: logging.Logger) -> None:
+    """On a first start (nothing stored yet) a published ``SECRET_KEY`` is refused on either security profile, as Node
+    refuses it (``refusePublishedKeyOnNewStore``): nothing depends on the key yet, and anybody who reads the templates
+    could open what is stored under it. The services start beside each other, so each checks before it writes."""
+    if not secret_key_configured() or weak_secret_reason(ring_secret(SECRET_KEY_ENV)) != "placeholder":
+        return
+    from app.config.providers.encrypted_store import EncryptedKeyValueStore
+
+    # A listing that fails stops the start, as in Node: an unreachable store is never taken for one with data in it.
+    if not set(await EncryptedKeyValueStore(logger).store.get_all_keys()) - {_COPIED_FROM_ETCD_KEY}:
+        raise SecretKeyRingError(weak_secret_message(SECRET_KEY_ENV, "placeholder"))
+
+
 def boot_guard(
     service: str, lifespan: Callable[[Any], Any], store: Callable[[Any], Any], logger: logging.Logger,
 ) -> Callable[[Any], Any]:
@@ -67,6 +92,7 @@ def boot_guard(
     @contextlib.asynccontextmanager
     async def guarded(app: Any) -> AsyncIterator[None]:  # noqa: ANN401
         lease: asyncio.Task | None = None
+        await refuse_published_key_on_new_store(logger)
         try:
             async with lifespan(app):
                 kv = store(app)

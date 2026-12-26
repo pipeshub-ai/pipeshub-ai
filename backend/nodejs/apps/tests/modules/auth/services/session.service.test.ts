@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
@@ -11,6 +12,9 @@ function expectRedisNotInitialized(error: unknown): void {
   expect(err.code).to.equal('REDIS_ERROR');
   expect(err.message).to.include('Redis service is not initialized');
 }
+
+// The token itself is never in a key's name.
+const KEY = `session:${createHash('sha256').update('abc-123').digest('hex')}`;
 
 describe('SessionService', () => {
   let sessionService: SessionService;
@@ -73,7 +77,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.set.calledOnce).to.be.true;
       const [key, data, options] = mockRedisService.set.firstCall.args;
-      expect(key).to.match(/^session:/);
+      expect(key).to.match(/^session:[0-9a-f]{64}$/);
       expect(data.userId).to.equal('user1');
       expect(data.email).to.equal('test@example.com');
       expect(options.ttl).to.equal(3600);
@@ -121,7 +125,7 @@ describe('SessionService', () => {
       const result = await sessionService.getSession('abc-123');
 
       expect(result).to.deep.equal(sessionData);
-      expect(mockRedisService.get.calledOnceWith('session:abc-123')).to.be.true;
+      expect(mockRedisService.get.calledOnceWith(KEY)).to.be.true;
     });
 
     it('should return null for a non-existent session', async () => {
@@ -158,7 +162,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.set.calledOnce).to.be.true;
       const [key, data, options] = mockRedisService.set.firstCall.args;
-      expect(key).to.equal('session:abc-123');
+      expect(key).to.equal(KEY);
       expect(data.currentStep).to.equal(1);
       expect(options.ttl).to.equal(3600);
     });
@@ -192,7 +196,7 @@ describe('SessionService', () => {
       await sessionService.completeAuthentication(session);
 
       expect(session.isAuthenticated).to.be.true;
-      expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.be
+      expect(mockRedisService.delete.calledOnceWith(KEY)).to.be
         .true;
     });
 
@@ -217,7 +221,7 @@ describe('SessionService', () => {
 
       await sessionService.deleteSession('abc-123');
 
-      expect(mockRedisService.delete.calledOnceWith('session:abc-123')).to.be
+      expect(mockRedisService.delete.calledOnceWith(KEY)).to.be
         .true;
     });
 
@@ -243,7 +247,7 @@ describe('SessionService', () => {
 
       expect(mockRedisService.increment.calledOnce).to.be.true;
       const [key, options] = mockRedisService.increment.firstCall.args;
-      expect(key).to.equal('session:abc-123');
+      expect(key).to.equal(KEY);
       expect(options.ttl).to.equal(3600);
     });
 

@@ -106,7 +106,11 @@ import {
   isPlaceholderSecretKey,
   loadConfigurationManagerConfig,
 } from './modules/configuration_manager/config/config';
-import { ringSecret, SECRET_KEY_ENV } from './libs/encryptor/secret-key-ring';
+import {
+  refusePublishedKeyOnNewStore,
+  ringSecret,
+  SECRET_KEY_ENV,
+} from './libs/encryptor/secret-key-ring';
 import { MigrationService } from './modules/configuration_manager/services/migration.service';
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
@@ -519,6 +523,7 @@ export class Application {
       await enforceDataEdition(
         KeyValueStoreService.getInstance(configurationManagerConfig),
         this.logger,
+        refusePublishedKeyOnNewStore,
       );
       // Once per process. Existing installs cannot change the key yet, so log and continue.
       if (isPlaceholderSecretKey(ringSecret(SECRET_KEY_ENV))) {

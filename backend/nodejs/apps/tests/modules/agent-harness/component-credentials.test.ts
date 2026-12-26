@@ -121,6 +121,11 @@ describe('ADR-KEY-02: component keys derive alike in both languages', () => {
     }
   });
 
+  it('only the proxy, which lists its own state, may SCAN: it shows the key names of the whole database', () => {
+    expect(componentAclRules('sandboxBroker', '', 'pipeshub:kv:')).to.not.include('+scan');
+    expect(componentAclRules('egressProxy', '', 'pipeshub:kv:')).to.include('+scan');
+  });
+
   it('a component key must be random; the message says what to do and never the value', () => {
     expect(componentKey('egressProxy', {})).to.equal(null);
     expect(componentKey('egressProxy', { EGRESS_PROXY_COMPONENT_KEY: PROXY_KEY })).to.equal(PROXY_KEY);
