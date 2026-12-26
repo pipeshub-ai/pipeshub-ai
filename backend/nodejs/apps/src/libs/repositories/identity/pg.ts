@@ -414,6 +414,14 @@ export class PgIdentityPort implements IdentityPort, Importable {
     );
   }
 
+  async storedPasswordHash(
+    userId: string,
+    orgId: string,
+    _email: string,
+  ): Promise<string | undefined> {
+    return (await this.find(userId, orgId))?.hashedPassword;
+  }
+
   clearPassword(
     userId: string,
     _email: string,

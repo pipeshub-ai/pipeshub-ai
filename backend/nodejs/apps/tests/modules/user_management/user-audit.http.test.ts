@@ -276,7 +276,7 @@ describe('user and group audit lines (HTTP)', function () {
     sinon.stub(credentialRepo, 'getCredentialRepository').returns(fake('credential', {
       unblock: async (id: string) => blocked.delete(id),
       blockedUserIds: async () => [],
-      find: async () => ({ hashedPassword: 'hash-before' }),
+      storedPasswordHash: async () => 'hash-before',
       clearPassword: async () => {
         if (clearPasswordFails) throw new Error('credential store down');
       },

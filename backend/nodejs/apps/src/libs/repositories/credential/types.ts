@@ -104,6 +104,12 @@ export interface CredentialRepository {
   unblock(userId: string, orgId: string): Promise<boolean>;
   /** Ids of locked people in the organisation, optionally among these. */
   blockedUserIds(orgId: string, among?: string[]): Promise<string[]>;
+  /** The hash of the password stored for an account, removed or not; undefined when it has none. */
+  storedPasswordHash(
+    userId: string,
+    orgId: string,
+    email: string,
+  ): Promise<string | undefined>;
   /**
    * The account at this address was removed (mark it removed first): its password goes
    * once no live account is left at the address. With `storedHash`, only while that is still the stored password: one

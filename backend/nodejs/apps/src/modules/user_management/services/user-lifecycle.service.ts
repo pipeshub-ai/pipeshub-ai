@@ -307,7 +307,7 @@ export async function endEarlierAccess(
   if (!removedByDelete(account)) return;
   const { orgId, _id: userId, email } = account;
   const credentials = getCredentialRepository();
-  const earlier = (await credentials.find(userId, orgId))?.hashedPassword;
+  const earlier = await credentials.storedPasswordHash(userId, orgId, email);
   const now = await getUserRepository().getAny(orgId, userId);
   if (!now?.isDeleted) return;
   await leaveGroups(now, rsAvailable);
@@ -325,7 +325,7 @@ export async function clearEarlierPassword({
   email,
 }: UserDto): Promise<void> {
   const credentials = getCredentialRepository();
-  const earlier = (await credentials.find(userId, orgId))?.hashedPassword;
+  const earlier = await credentials.storedPasswordHash(userId, orgId, email);
   const now = await getUserRepository().getAny(orgId, userId);
   if (!now?.isDeleted) throw new RemovedNoLongerError();
   if (earlier) await credentials.clearPassword(userId, email, earlier);
