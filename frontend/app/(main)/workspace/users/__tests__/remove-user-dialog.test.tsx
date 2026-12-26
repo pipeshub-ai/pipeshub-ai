@@ -58,6 +58,7 @@ describe('Remove user dialog', () => {
     expect(screen.getByText(/chats and uploaded files may be kept/)).toBeTruthy();
     // They move to an admin only where chats are erased at the removal.
     expect(screen.getByText('Chats they shared with others are not erased.')).toBeTruthy();
+    expect(screen.getByText("If they are a team's only active owner, an admin becomes its owner.")).toBeTruthy();
   });
 
   it('offers to leave their private items with the account instead of handing them over, unticked by default', async () => {

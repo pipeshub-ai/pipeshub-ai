@@ -18,6 +18,7 @@ from app.utils.chat_helpers import (
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.citation_fields import ASSEMBLED_TEXT, QuoteMemo, finish_answer_citations
 from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
@@ -1294,6 +1295,8 @@ def _enrich_metadata_from_fragment(
     if metadata.get("blockText"):
         return
     metadata["blockText"] = display_content
+    # Joined from the children, with a placeholder per image: shown, but not the source's words to quote.
+    metadata[ASSEMBLED_TEXT] = True
     if not fragment_text or metadata.get("hideWeburl"):
         return
     origin = metadata.get("origin") or record.get("origin") or ""
@@ -1381,6 +1384,7 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1390,6 +1394,7 @@ def normalize_citations_and_chunks(
     and create corresponding citation chunks with correct mapping.
 
     Supports tiny refs (ref1, ref2), legacy full URL citations, and web citations (#wcite=).
+    A caller that resolves one answer again as it streams passes the same `quote_memo` each time.
     """
 
     if records is None:
@@ -1405,12 +1410,13 @@ def normalize_citations_and_chunks(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations(
+        answer_text, citations = _normalize_markdown_link_citations(
             answer_text, md_matches, final_results, records,
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1634,6 +1640,7 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1657,10 +1664,11 @@ def normalize_citations_and_chunks_for_agent(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations_for_agent(
+        answer_text, citations = _normalize_markdown_link_citations_for_agent(
             answer_text, md_matches, final_results, virtual_record_id_to_result, records,
             ref_to_url=ref_to_url, web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 

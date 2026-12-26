@@ -179,9 +179,10 @@ function RunRow({ run, source, details = [] }: { run: SyncRun; source: string; d
             run.outcome ? t(`workspace.connectors.overview.lastRun.outcome.${run.outcome}`) : null,
             duration,
             // A run too large to count each record once keeps its line without numbers that may be doubled.
-            // No removed count, here or in the cells above: it takes in records "found" leaves out (folders, a
-            // table's columns), so one dropped table read "4 removed".
             run.approximate ? null : t(`${K}.history.counts`, { found: run.counts.found, changed }),
+            run.approximate || run.counts.removedCounted == null
+              ? null
+              : t(`${K}.history.removed`, { removed: run.counts.removedCounted }),
             run.outcome === 'failed' ? errorTitle(t, run.error?.code, source) : null,
           ].filter(Boolean).join(' · ')}
         </Text>
@@ -330,7 +331,7 @@ export function ConnectorOverview({
           </Box>
         ) : null}
         {/* Nothing to break down until something is found: the line says what the sync is doing. */}
-        {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0) ? (
+        {liveRun && (liveRun.approximate || liveRun.counts.found > 0 || liveRun.counts.filtered > 0 || (liveRun.counts.removedCounted ?? 0) > 0) ? (
           <Flex direction="column" gap="2">
             <Grid columns={{ initial: '2', sm: '4' }} gap="3">
               {liveRun.approximate ? null : (
@@ -338,6 +339,9 @@ export function ConnectorOverview({
                   <Stat label={t(`${K}.count.found`)} value={liveRun.counts.found} />
                   <Stat label={t(`${K}.count.changed`)} value={liveRun.counts.new + liveRun.counts.changed} />
                   <Stat label={t(`${K}.count.unchanged`)} value={liveRun.counts.unchanged} />
+                  {liveRun.counts.removedCounted == null ? null : (
+                    <Stat label={t(`${K}.count.removed`)} value={liveRun.counts.removedCounted} />
+                  )}
                 </>
               )}
               {liveRun.unit ? (

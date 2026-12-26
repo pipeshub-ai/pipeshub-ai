@@ -2,13 +2,17 @@
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node-runtime
 # npm 11.21.3 bundles tar 7.5.22; 7.5.24 (same dependencies) fixes CVE-2026-140242 in the archives npm and npx
 # unpack. Swapped here, in the stage every image copies npm from, so no copy of npm keeps the old tar.
+# The pack and install at the end prove that npm still packs and unpacks archives with it.
 RUN cd /tmp && npm pack --silent tar@7.5.24 && \
     test "$(node -p "'sha512-'+require('crypto').createHash('sha512').update(require('fs').readFileSync('tar-7.5.24.tgz')).digest('base64')")" \
         = "sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==" && \
     dir=/usr/local/lib/node_modules/npm/node_modules/tar && rm -rf "$dir" && mkdir -p "$dir" && \
     tar -xzf tar-7.5.24.tgz -C "$dir" --strip-components=1 && rm -f tar-7.5.24.tgz && \
     test "$(node -p "require('$dir/package.json').version")" = 7.5.24 && \
-    npm --version && rm -rf /root/.npm
+    mkdir -p /tmp/npm-check/use && cd /tmp/npm-check && printf '{"name":"npm-check","version":"1.0.0"}' > package.json && \
+    npm pack --silent && cd use && printf '{"name":"use","version":"1.0.0","dependencies":{"npm-check":"file:../npm-check-1.0.0.tgz"}}' > package.json && \
+    npm install --package-lock-only --ignore-scripts --offline --no-audit --no-fund --silent && npm ci --ignore-scripts --offline --no-audit --no-fund --silent && \
+    test -f node_modules/npm-check/package.json && cd / && rm -rf /tmp/npm-check /root/.npm
 
 # Pinned to a patch release: 3.12.11 fixed tarfile's 'data' filter bypasses (CVE-2025-4517 and related). Bump
 # deliberately, never below 3.12.11; the digest pins it (SEC-SC-11) and is that release's.

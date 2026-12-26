@@ -46,6 +46,7 @@ interface RemoveUserDialogProps {
  * to their data (CLEANUP-G2). What becomes of private chats, and whether items
  * left with the account are deleted later, depends on the server's settings,
  * which this page doesn't know, so the words promise neither.
+ * An admin takes over a team only they owned.
  */
 export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, onConfirm }: RemoveUserDialogProps) {
   const { t } = useTranslation();
@@ -71,6 +72,7 @@ export function RemoveUserDialog({ target, oauthAppCount, isLoading, onClose, on
           </Text>
           <Text size="2">{t(`${K}.removeUserErases`)}</Text>
           <Text size="2">{t(`${K}.removeUserSharedChats`)}</Text>
+          <Text size="2">{t(`${K}.removeUserTeams`)}</Text>
           {oauthAppCount ? (
             <Text size="2">
               {oauthAppCount === 1

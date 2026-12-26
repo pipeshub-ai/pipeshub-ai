@@ -602,7 +602,7 @@ describe('User routes: who may do what', () => {
       expect(users.get(ids.memberA)!.isDisabled).to.equal(true);
       expect(activities).to.have.length(1);
       expect(activities[0]).to.include({ activityType: 'ACCOUNT DISABLED', disabledThen: false });
-      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA)).to.equal(true);
+      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA, 'owner_deactivated')).to.equal(true);
       expect(deactivation.deactivate.calledOnceWithExactly(orgA, ids.memberA, ids.adminA)).to.equal(true);
       expect(tokenRevoker.revokeEveryTokenForUser.calledBefore(deactivation.deactivate)).to.equal(true);
       const session = await call('GET', `/${ids.otherMemberA}`, sessionFor(ids.memberA));
@@ -683,7 +683,7 @@ describe('User routes: who may do what', () => {
       const res = await call('GET', '/me/role', sessionFor(ids.memberA, { role: 'member' }));
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({ role: 'admin' });
+      expect(res.body).to.deep.equal({ role: 'admin', kind: 'person' });
     });
   });
 

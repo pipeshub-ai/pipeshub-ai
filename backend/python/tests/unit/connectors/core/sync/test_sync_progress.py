@@ -969,7 +969,7 @@ def test_odd_reports_from_a_connector_are_tamed_not_raised() -> None:
     p.note_containers([None, ""])
     p.note_record(None, ChangeKind.NEW)
     p.note_record("", ChangeKind.NEW)
-    assert p.counts() == {"found": 0, "new": 0, "changed": 0, "unchanged": 0, "removed": 0, "filtered": 0, "containers": 0}
+    assert p.counts() == {"found": 0, "new": 0, "changed": 0, "unchanged": 0, "removedCounted": 0, "filtered": 0, "containers": 0}
     json.dumps(p.snapshot())
 
 

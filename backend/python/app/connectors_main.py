@@ -1600,6 +1600,13 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
         except Exception as e:
             logger.warning(f"Error shutting down startup services: {error_text(e)}")
 
+        try:
+            from app.services.permissions.wiring import stop_scope_generation_follower
+
+            await stop_scope_generation_follower()
+        except Exception as e:
+            error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
+
         # Close configuration service (stops Redis Pub/Sub subscription)
         try:
             config_service = container.config_service()
@@ -2080,6 +2087,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.late_write_sweep_task = spawn_detached(
         run_late_write_sweep_loop(app_container, graph_provider), name="late_write_sweep",
     )
+    # Keeps the graph's deletion log to its retention; a Redis lease keeps it to one replica.
+    from app.connectors.services.deletion_log_trim import run_deletion_log_trim_loop
+    app.state.deletion_log_trim_task = spawn_detached(
+        run_deletion_log_trim_loop(app_container, graph_provider), name="deletion_log_trim",
+    )
 
     # Here, not in indexing: it publishes re-index events on this service's producer.
     from app.connectors.services.stored_content_heal import run_stored_content_heal_loop
@@ -2102,6 +2114,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     app.state.skill_resources_blob_migration_task = spawn_detached(
         run_skill_resources_blob_migration_loop(app_container, graph_provider),
         name="skill_resources_blob_migration",
+    )
+    # Finishes the cross-connector link work a save left owed, and stores the link keys of records saved before
+    # them; one replica leads.
+    from app.connectors.core.base.data_processor.link_jobs import (
+        run_link_reconcile_loop,
+    )
+    app.state.link_reconcile_task = spawn_detached(
+        run_link_reconcile_loop(app_container, graph_provider), name="link_reconcile",
     )
     from app.services.janitor.registry import start_janitor
     app.state.janitor_task = start_janitor(app_container, graph_provider)
@@ -2180,8 +2200,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The code-edge reconciler stops before the task managers drain, so its
     # sweep cannot start a build into the unwind.
     for task_name in (
-        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task",
-        "late_write_sweep_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
+        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
+        "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",
     ):

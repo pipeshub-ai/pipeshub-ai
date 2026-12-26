@@ -95,6 +95,7 @@
   },
   "chatStream": {
     "thinkingFallback": "思考中…",
+    "takingLonger": "所需时间比平时长。你可以继续等待，也可以停止。",
     "refiningResponse": "正在优化回复…",
     "reconnecting": "正在重新连接…",
     "durableStreamLost": "连接已断开，但回答仍在生成中。请刷新页面查看。",
@@ -1242,6 +1243,8 @@
     "temporaryChatTooltip": "开始临时聊天。不会保存到历史记录或搜索中。",
     "temporaryChatClose": "关闭临时聊天",
     "temporaryChatDeleted": "临时聊天已删除",
+    "temporaryChatDeleteFailed": "无法删除临时聊天",
+    "temporaryChatDeleteFailedDescription": "下次打开应用时以及 24 小时后，我们会再次尝试删除。",
     "temporaryChatNoticeSaved": "它不会出现在聊天历史或搜索中，也无法分享、置顶或分叉。",
     "temporaryChatNoticeDeleted": "关闭后即删除，最迟 24 小时后删除。刷新页面会保留它。",
     "temporaryChatPlaceholder": "随便问点什么。此聊天不会被保存",
@@ -1375,6 +1378,8 @@
     },
     "loadFailedTitle": "无法加载此聊天",
     "loadFailedDescription": "请检查网络连接后重试。",
+    "loadRefusedTitle": "此聊天不可用",
+    "loadRefusedDescription": "它可能已被删除，或者你没有访问权限。",
     "toasts": {
       "stopStreamTitle": "正在停止…",
       "stopStreamDescription": "响应即将停止，已生成的部分内容将被保留。",
@@ -1624,6 +1629,7 @@
         "visibilityPrivateOwner": "仅所有者可见",
         "toolsStatusNone": "未启用",
         "toolsSubtitle": "此项目中的对话只能使用您在此勾选的工具。",
+        "toolUnavailable": "你无法使用的工具",
         "toolKind": {
           "read": "读取数据",
           "write": "进行更改",
@@ -2019,6 +2025,11 @@
     "mentionYourApps": "你的应用",
     "mentionCollections": "收藏集",
     "sourceUnavailable": "你无法打开的来源",
+    "notSentChatChanged": "你的问题未发送，因为聊天在此期间发生了变化。请在该问题所属的聊天中重新提问。",
+    "nothingOpen": {
+      "picked": "此聊天所限定的来源你都无法打开。请选择其他来源，或移除这些来源，以便在你可以打开的所有内容中提问。",
+      "question": "提出此问题时所用的来源你都无法打开。请选择其他来源，然后重新提问。"
+    },
     "sourceLoading": "加载中…",
     "mentionBack": "返回",
     "mentionRemove": "移除 {{name}}",
@@ -2084,6 +2095,8 @@
       "keysHintTick": "↑ ↓ 移动 · Enter 选择 · Alt+Enter 勾选 · → 打开来源 · Esc 关闭",
       "tooManySources": "一条消息最多可指定 {{max}} 个来源。请移除一些后再发送。",
       "projectFiles": "项目文件",
+      "internalSearchOff": "内部搜索已关闭，因此不会搜索您选择的来源。",
+      "internalSearchTurnOn": "开启内部搜索",
       "notInProject": "不在此项目中，因此不会发送：{{names}}",
       "projectSourcesFailed": "部分项目来源无法加载。",
       "someSourcesNotSearched": "部分来源未被搜索。打开某个来源即可在其中搜索。"
@@ -2122,6 +2135,8 @@
       "description": "请检查链接，或询问分享给你的人。",
       "back": "返回聊天"
     },
+    "loadOlderMessages": "加载更早的消息",
+    "loadOlderMessagesFailed": "无法加载更早的消息。请重试。",
     "latestMessages": "最新消息",
     "questionRail": "此聊天中的问题",
     "sendFeedback": "发送反馈",
@@ -2459,6 +2474,7 @@
         "removeUserThisOrg": "此组织",
         "removeUserErases": "此人已连接的账户、计划任务和记忆会立即删除，且无法撤销。此人的聊天和上传的文件可能会保留。",
         "removeUserSharedChats": "与他人共享的聊天不会被清除。",
+        "removeUserTeams": "如果此人是某个团队唯一的有效拥有者，将由一位管理员成为该团队的拥有者。",
         "removeUserDeleteData": "不将其私人内容转给管理员",
         "removeUserDeleteDataHint": "仅此人可访问的合集、智能体、模板、技能和项目会留在被移除的账户中。只有当服务器设置为删除被移除人员的数据时，它们才会在之后被删除。与他人共享的内容仍会转给管理员。",
         "removeButton": "移除",
@@ -2580,6 +2596,8 @@
         "userCount_other": "{{count}} 位用户",
         "successDescriptionCount_other": "已邀请 {{count}} 位用户",
         "alreadyMembersSkipped_other": "{{count}} 个地址已属于成员，因此未向其发送邀请。",
+        "noSeatsTitle": "并非所有人都已受邀",
+        "noSeatsDescription": "仍在列表中的地址没有空闲席位。移除用户或增加席位后，请重新发送。",
         "alreadyMembersTitle": "已是成员 — 未发送邀请",
         "alreadyMembersDescription_other": "所有地址都已属于活跃成员。",
         "importUnsupportedType": "只能导入 .csv、.xlsx 和 .xls 文件。",
@@ -2587,7 +2605,10 @@
         "invalidBlocksSend_other": "{{count}} 个无效地址已标红。请修正或删除后再发送邀请。",
         "warnMember": "{{email}} 已是成员，因此不会向该地址发送邀请。",
         "warnInvited": "{{email}} 已被邀请。再次发送将重新发送其邀请。",
-        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。"
+        "warnMany": "部分地址已是成员或已被邀请。成员将被跳过，待处理的邀请会重新发送。",
+        "warnRemoved": "{{email}} 已被移出此工作区。邀请此人会恢复其旧账户以及仍为其保留的数据。",
+        "warnErasing": "{{email}} 正在被永久删除，目前无法邀请。请从列表中移除该地址，或稍后重试。",
+        "warnManyRemoved": "部分地址属于已被移除的人员。邀请会恢复其旧账户以及仍为其保留的数据。成员将被跳过，待处理的邀请会重新发送。"
       },
       "bulk": {
         "resendInvite": "重新发送邀请",
@@ -5177,6 +5198,7 @@
           "found": "已找到",
           "changed": "新增或更改",
           "unchanged": "未更改",
+          "removed": "已移除",
           "filtered": "被筛选器排除",
           "failed": "无法索引"
         },
@@ -5239,7 +5261,8 @@
           "full": "完整同步",
           "quick": "同步",
           "line": "{{kind}} · {{trigger}} · {{time}}",
-          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改"
+          "counts": "已找到 {{found, number}} 项 · {{changed, number}} 项新增或更改",
+          "removed": "已移除 {{removed, number}} 项"
         },
         "trigger": {
           "manual": "手动启动",
@@ -5388,7 +5411,8 @@
           "applies": "此更改会在 30 秒内应用于搜索。",
           "blocker": {
             "serving_off": "此部署已关闭更快的搜索。",
-            "store_unsupported": "此部署的向量存储不支持更快的搜索。"
+            "store_unsupported": "此部署的向量存储不支持更快的搜索。",
+            "switch_again": "更快的搜索尚未重新开启。请先切换到经典检查，再切换回更快的搜索。"
           },
           "saveError": "无法更改此设置。请重试。"
         },
@@ -6709,7 +6733,9 @@
         "title": "搜索索引超出了向量数据库的内存",
         "message": "搜索索引需要约 {{needed}} GB 内存才能保持快速；向量数据库只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
         "messageHost": "搜索索引需要约 {{needed}} GB 内存才能保持快速；运行向量数据库的服务器总共只有约 {{available}} GB，因此搜索会从磁盘读取，多个搜索同时运行时会更慢。",
-        "guide": "向量数据库容量规划指南"
+        "guide": "向量数据库容量规划指南",
+        "layoutColdTitle": "部分搜索索引从磁盘读取",
+        "layoutColdMessage": "每次搜索读取的部分数据保存在磁盘上，因此搜索比应有的速度慢。容量规划指南说明了如何将其保留在内存中。"
       }
     },
     "tenants": {
@@ -7203,6 +7229,7 @@
       },
       "notForProduction": "不可用于生产环境",
       "unlimitedSeats": "不限",
+      "seatsInUse": "已使用 {{used}} / {{seats}}",
       "fields": {
         "type": "方案",
         "licensee": "授权给",
@@ -7285,6 +7312,9 @@
         "seatsChanged": "席位已更改。",
         "seatsGoDown": "将于 {{date}} 减少到 {{seats}} 位用户。在此之前，您已付费的席位保持不变。",
         "seatsHint": "增加用户：立即收取剩余周期的差额。减少用户：从下次续订起生效，不退款，也不抵扣后续账单。",
+        "seatsHintCancelled": "此订阅将于 {{date}} 结束，因此没有可让较少用户数生效的续订。增加用户：立即收取剩余周期的差额。",
+        "seatsRenewalShort": "目前有 {{used}} 人占用席位，但自 {{date}} 起仅涵盖 {{seats}} 人。请在此之前移除用户或选择更大的数量。否则将无法添加新用户，付费功能也会在 14 天后停止。",
+        "seatsTooMany": "如需超过 {{max}} 名用户，请发送邮件至 {{email}}。",
         "manageSubscription": "管理订阅",
         "subscriptionLoadFailed": "无法读取订阅。这里的密钥仍可使用；请稍后重试。",
         "errors": {
@@ -7307,6 +7337,7 @@
           "seats_in_use": "已占用席位的人数超过该数量。请选择更大的数字，或先移除部分人员。",
           "payment_failed": "银行卡被拒，因此没有任何更改。请在“管理订阅”中更新银行卡。",
           "subscription_not_active": "订阅未处于有效状态。请先在“管理订阅”中处理。",
+          "subscription_cancelled": "此订阅已取消，因此没有可让较少用户数生效的续订。",
           "license_expired": "这里的密钥已到期。它会在下次每日刷新时被替换，或打开“管理订阅”。",
           "license_revoked": "此订阅已被撤销。",
           "rate_limited": "请求过多。请等待一分钟后重试。",
@@ -8108,6 +8139,9 @@
     "signUp": {
       "title": "开始使用",
       "subtitle": "欢迎使用 Pipeshub——让我们开始吧！",
+      "setupTokenLabel": "设置令牌*",
+      "setupTokenPlaceholder": "粘贴设置令牌",
+      "setupTokenHint": "用于证明此服务器由您运行。安装程序完成时会显示它；在 Kubernetes 上，它是应用 Secret 的 setup-token 键。如果您设置了 PIPESHUB_SETUP_TOKEN，它就是该值；否则，在第一个账户创建之前，应用每次启动时都会将它写入日志（搜索 \"Setup token\"）。",
       "firstNameLabel": "名字*",
       "lastNameLabel": "姓氏*",
       "orgNameLabel": "组织名称*",
@@ -8141,6 +8175,8 @@
       "emailFailedToast": "组织已创建",
       "emailFailedDescription": "我们无法发送验证电子邮件。请联系支持团队。",
       "errors": {
+        "setupTokenRequired": "设置令牌为必填项。",
+        "setupTokenInvalid": "设置令牌不正确。",
         "firstNameRequired": "名字为必填项。",
         "lastNameRequired": "姓氏为必填项。",
         "orgNameRequired": "组织名称为必填项。",
@@ -8490,7 +8526,7 @@
       "about": "关于你的一条记忆",
       "here": "此对话中的一条记忆",
       "unknown": "你的一条记忆",
-      "note": "除非你保留它，否则它不会再被使用，也不会因再次提及而被重新保存。"
+      "note": "这会删除该记忆。如果在对话中再次提到，它可能会被重新保存。"
     }
   },
   "codeTaskCard": {
@@ -9580,6 +9616,9 @@
     "editedByYou": "由您编辑",
     "unknownOrigin": "这来自来源不明的内容。只有您能看到它，在您接受之前不会被使用。",
     "followedOutsideContent": "这是助手读取了组织外部的内容（例如网页或外部邮件）后提出的。接受之前，请确认这是您想要的。",
+    "targetChanged": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本。",
+    "targetChangedTo": "此项要更正的记忆在提出后已被更改。接受后，它将替换当前版本：“{{content}}”。",
+    "targetDeleted": "此项要更正的记忆在提出后已被删除。接受后，它将作为一条新记忆保存。",
     "status": {
       "pending": "尚未审核",
       "proposed": "等待审核",
@@ -9606,7 +9645,7 @@
     },
     "confirmDelete": {
       "title": "删除这条记忆？",
-      "message": "它会立即被删除，之后的任务不会再使用它。"
+      "message": "它会立即被删除。如果在对话中再次提到，它可能会被重新保存。"
     },
     "refusal": {
       "notFound": "这条记忆已不存在。",
@@ -9616,7 +9655,8 @@
       "notReviewable": "这条记忆已审核过。",
       "policyInvalid": "请检查记忆设置。",
       "replaceUnknown": "此处无法替换该记忆。",
-      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。"
+      "forgetNotApproved": "这条记忆没有被忘记：无法确认你对该请求的批准。你可以在这里删除它。",
+      "changed": "此记忆在此期间已更改。请重新加载以查看当前版本。"
     },
     "notSaving": "持久化代理聊天关闭期间，代理不会保存新的记忆。你仍可以在此查看、编辑和删除已保存的内容。"
   },
@@ -11911,8 +11951,9 @@
     "graceKeyWithoutSync": "您的许可证密钥将于 {{start}} 生效，但不包含从数据源复制访问权限。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后，即使密钥生效，它们也将仅限其创建者使用。不会删除任何内容。",
     "graceKeyEnded": "您的许可证密钥已于 {{ended}} 到期。升级宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "openLicensePage": "打开许可证设置",
-    "seatsOver": "您的安装有 {{used}} 名活跃用户；您的许可证涵盖 {{seats}} 名。自 {{date}} 起将无法添加新用户，付费功能也会停止。",
-    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
+    "seatsFull": "您的许可证的 {{seats}} 个席位已全部占用（含已邀请和已停用的用户）。如需添加其他人，请增加席位或移除用户。",
+    "seatsOver": "您的安装有 {{used}} 名用户（含已邀请和已停用的用户）；您的许可证涵盖 {{seats}} 名。现在无法添加新用户，付费功能将于 {{date}} 停止。",
+    "seatsRefusing": "您的安装用户数已超出许可证范围。在您移除用户（停用用户不会释放席位）或安装支持更多用户的密钥之前，无法添加新用户，付费功能也会停用。",
     "syncEndingKeyEnded": "您的许可证密钥已于 {{ended}} 到期。其宽限期会让全公司连接器继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。",
     "syncEndingKeyEnds": "您的许可证密钥将于 {{ended}} 到期。加上其宽限期，全公司连接器会继续从数据源复制访问权限，直至 {{date}}。之后如果没有新密钥，它们将仅限其创建者使用。不会删除任何内容。"
   },

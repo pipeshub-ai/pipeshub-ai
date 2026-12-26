@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import affected_tests as at  # noqa: E402
+from git_fixture_env import fixture_git_env  # noqa: E402
 
 PY = "backend/python/"
 NODE = "backend/nodejs/apps/"
@@ -444,8 +445,7 @@ class GitRangeTest(unittest.TestCase):
             repo = Path(d)
 
             def g(*args):
-                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=repo, check=True,
-                               capture_output=True)
+                subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True, capture_output=True)
 
             g("init", "-q", "-b", "main")
             (repo / "a.txt").write_text("a")
@@ -462,6 +462,61 @@ class GitRangeTest(unittest.TestCase):
             g("checkout", "-q", "harness/wp")
             rng = at.default_range(cwd=repo, base="main")
             self.assertEqual(at.changed_paths(rng, cwd=repo), ["b.txt"])
+
+    def test_paths_with_spaces_and_non_ascii_names_stay_whole(self):
+        names = ["new tests/test_a.py", "tab\there.py", "caf\u00e9.py"]
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+
+            def g(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=fixture_git_env(), check=True,
+                                      capture_output=True, text=True).stdout
+
+            g("init", "-q", "-b", "main")
+            g("commit", "-q", "--allow-empty", "-m", "base")
+            for name in names:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("x")
+            g("add", ".")
+            g("commit", "-qm", "names")
+
+            self.assertEqual(at.changed_paths("HEAD~1..HEAD", cwd=repo), sorted(names))
+            self.assertEqual(at.git_paths("ls-files", cwd=repo), sorted(names))
+
+    def test_a_name_that_is_not_utf8_is_still_a_path(self):
+        # Linux allows any bytes in a name; -z turns off git's quoting, so the raw bytes reach the reader.
+        name = b"scripts/test_\xff.py"
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d)
+            env = fixture_git_env()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
+            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=repo, env=env, input=b"x", check=True,
+                                  capture_output=True).stdout.strip()
+            subprocess.run([b"git", b"update-index", b"--add", b"--cacheinfo", b"100644," + blob + b"," + name], cwd=repo,
+                           env=env, check=True)
+
+            self.assertEqual(at.git_paths("ls-files", cwd=repo), [os.fsdecode(name)])
+
+    def test_the_callers_repository_and_index_do_not_redirect_the_queries(self):
+        # git exports GIT_INDEX_FILE to its hooks and a linked worktree's hook gets GIT_DIR; cwd does not override them.
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as other:
+            repo = Path(d)
+
+            def g(*args, cwd=repo):
+                subprocess.run(["git", *args], cwd=cwd, env=fixture_git_env(), check=True, capture_output=True)
+
+            g("init", "-q", "-b", "main")
+            g("commit", "-q", "--allow-empty", "-m", "base")
+            (repo / "a.txt").write_text("a")
+            g("add", ".")
+            g("commit", "-qm", "a")
+            g("init", "-q", other, cwd=other)
+            callers = {"GIT_DIR": f"{other}/.git", "GIT_WORK_TREE": other, "GIT_INDEX_FILE": f"{other}/hook-index"}
+
+            with mock.patch.dict(os.environ, callers):
+                self.assertEqual(at.git_paths("ls-files", cwd=repo), ["a.txt"])
+                self.assertEqual(at.changed_paths(at.default_range(cwd=repo, base="main~1"), cwd=repo), ["a.txt"])
+            self.assertFalse(Path(other, "hook-index").exists())
 
 
 if __name__ == "__main__":

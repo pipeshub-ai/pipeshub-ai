@@ -18,7 +18,7 @@ const t = ((key: string, params?: Record<string, unknown>) =>
 
 const NOW = 1_800_000_000_000;
 
-const counts = { found: 0, new: 0, changed: 0, unchanged: 0, removed: 0, filtered: 0, containers: 0 };
+const counts = { found: 0, new: 0, changed: 0, unchanged: 0, removedCounted: 0, filtered: 0, containers: 0 };
 
 function run(partial: Partial<SyncRun> = {}): SyncRun {
   return { runId: 'r1', trigger: 'manual', full: false, startedAt: NOW - 60_000, counts, ...partial };

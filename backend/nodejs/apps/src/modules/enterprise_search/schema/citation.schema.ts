@@ -3,6 +3,7 @@ import {
   assertNotCitationUpsert,
   CITATION_VERIFICATION_FIELDS,
   cleanCitation,
+  CHAT_TEXT,
   cleanCitationUpdate,
   isChatCitation,
   logDroppedCitationFields,
@@ -219,10 +220,7 @@ const citationSchema = new Schema<ICitation, ICitationModel>(
  * metadata except the record redaction, which writes a whitelist (record-redaction.ts).
  */
 const GUARDED = [
-  ...CITATION_VERIFICATION_FIELDS,
-  'blockText',
-  'recordName',
-  'sourceKind',
+  ...new Set([...CITATION_VERIFICATION_FIELDS, ...CHAT_TEXT, 'sourceKind']),
 ];
 
 /** A citation document, cleaned in place. */
@@ -310,6 +308,8 @@ citationSchema.index({ 'metadata.recordName': 1 });
 citationSchema.index({ 'metadata.orgId': 1 });
 // The deleted-record sweep walks an organisation's cited records in order.
 citationSchema.index({ 'metadata.orgId': 1, 'metadata.recordId': 1 });
+// The citation backfill (MEM-V2-CIT-5) pages an organisation's citations in id order.
+citationSchema.index({ 'metadata.orgId': 1, _id: 1 });
 
 citationSchema.statics.createFromAIResponse = async function (
   aiCitation,

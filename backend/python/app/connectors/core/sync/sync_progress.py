@@ -251,7 +251,9 @@ class SyncProgress:
             "new": self.new,
             "changed": self.changed,
             "unchanged": self.unchanged,
-            "removed": self.removed,
+            # Not "removed": runs recorded before the stores said which removed records the counts held keep an
+            # over-count under that name (folders, a table's columns), and a reader shows nothing for those.
+            "removedCounted": self.removed,
             "filtered": sum(self.filtered_by_reason.values()),
             "containers": self.containers,
         }

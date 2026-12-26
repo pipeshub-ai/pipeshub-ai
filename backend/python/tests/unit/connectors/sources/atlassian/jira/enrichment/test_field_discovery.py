@@ -12,6 +12,7 @@ from app.connectors.sources.atlassian.jira.enrichment.field_discovery import (
     _matches_schema_rule,
     _parse_fields_response,
     discover_custom_field_ids,
+    filled_field_ids,
 )
 
 
@@ -104,7 +105,7 @@ class TestDiscoverCustomFieldIds:
 
         data_source.get_fields.assert_awaited_once()
         data_source.get_fields_v2.assert_not_called()
-        assert result["sprint"] == "customfield_10110"
+        assert result["sprint"] == ["customfield_10110"]
 
     @pytest.mark.asyncio
     async def test_dc_uses_get_fields_v2(self):
@@ -125,11 +126,11 @@ class TestDiscoverCustomFieldIds:
         )
 
         data_source.get_fields_v2.assert_awaited_once()
-        assert result["story_points"] == "customfield_10016"
+        assert result["story_points"] == ["customfield_10016"]
 
     @pytest.mark.asyncio
     async def test_returns_cached_result_without_api_call(self):
-        field_discovery._discovery_cache["conn-cached"] = (time.monotonic(), {"sprint": "customfield_999"})
+        field_discovery._discovery_cache["conn-cached"] = (time.monotonic(), {"sprint": ["customfield_999"]})
         data_source = MagicMock()
         data_source.get_fields = AsyncMock()
 
@@ -139,14 +140,14 @@ class TestDiscoverCustomFieldIds:
             connector_id="conn-cached",
         )
 
-        assert result == {"sprint": "customfield_999"}
+        assert result == {"sprint": ["customfield_999"]}
         data_source.get_fields.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_cache_refreshes_after_ttl(self) -> None:
         field_discovery._discovery_cache["conn-old"] = (
             time.monotonic() - field_discovery.DISCOVERY_TTL_S - 1,
-            {"sprint": "customfield_old"},
+            {"sprint": ["customfield_old"]},
         )
         data_source = MagicMock()
         data_source.get_fields = AsyncMock(
@@ -157,19 +158,19 @@ class TestDiscoverCustomFieldIds:
 
         result = await discover_custom_field_ids(data_source, is_cloud=True, connector_id="conn-old")
 
-        assert result == {"sprint": "customfield_new"}
+        assert result == {"sprint": ["customfield_new"]}
         data_source.get_fields.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_failed_refresh_keeps_stale_ids_and_retries_next_call(self) -> None:
         stored_at = time.monotonic() - field_discovery.DISCOVERY_TTL_S - 1
-        field_discovery._discovery_cache["conn-stale"] = (stored_at, {"sprint": "customfield_old"})
+        field_discovery._discovery_cache["conn-stale"] = (stored_at, {"sprint": ["customfield_old"]})
         data_source = MagicMock()
         data_source.get_fields = AsyncMock(return_value=_fields_response([], status=500))
 
         for _ in range(2):
             result = await discover_custom_field_ids(data_source, is_cloud=True, connector_id="conn-stale")
-            assert result == {"sprint": "customfield_old"}
+            assert result == {"sprint": ["customfield_old"]}
 
         assert data_source.get_fields.await_count == 2  # timestamp untouched, so it retried
         assert field_discovery._discovery_cache["conn-stale"][0] == stored_at
@@ -232,7 +233,7 @@ class TestDiscoverCustomFieldIds:
             connector_id="conn-sp",
         )
 
-        assert result["story_points"] == "customfield_10050"
+        assert result["story_points"] == ["customfield_10050"]
 
     @pytest.mark.asyncio
     async def test_field_without_id_is_not_discovered(self):
@@ -252,3 +253,29 @@ class TestDiscoverCustomFieldIds:
         )
 
         assert result == {}
+
+
+class TestTwoFieldsOfOneName:
+    """A site with two "Severity" fields, the first never used: its value was lost on every issue."""
+
+    @pytest.mark.asyncio
+    async def test_discovery_keeps_both(self) -> None:
+        select = {"custom": "com.atlassian.jira.plugin.system.customfieldtypes:select"}
+        data_source = MagicMock()
+        data_source.get_fields = AsyncMock(return_value=_fields_response([
+            {"id": "customfield_1", "name": "Severity", "schema": select},
+            {"id": "customfield_2", "name": "Severity", "schema": select},
+        ]))
+        result = await discover_custom_field_ids(data_source, is_cloud=True, connector_id="conn-two")
+        assert result == {"severity": ["customfield_1", "customfield_2"]}
+
+    @pytest.mark.parametrize(("fields", "expected"), [
+        ({"customfield_1": None, "customfield_2": {"value": "Sev 2"}}, "customfield_2"),
+        ({"customfield_1": [], "customfield_2": {"value": "Sev 2"}}, "customfield_2"),
+        ({"customfield_1": {"value": "Sev 1"}, "customfield_2": {"value": "Sev 2"}}, "customfield_1"),
+        ({"customfield_1": None, "customfield_2": 0}, "customfield_2"),
+        ({}, "customfield_1"),
+    ])
+    def test_an_issue_is_read_by_the_field_it_fills(self, fields: dict, expected: str) -> None:
+        ids = {"severity": ["customfield_1", "customfield_2"]}
+        assert filled_field_ids({"fields": fields}, ids) == {"severity": expected}

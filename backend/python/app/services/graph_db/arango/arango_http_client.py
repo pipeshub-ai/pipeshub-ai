@@ -41,6 +41,7 @@ from app.services.graph_db.common.utils import (
 from app.utils import error_class, graph_call_metrics
 from app.utils.db_query_log import query_ended, query_logged
 from app.utils.error_class import error_text as _error_text
+from app.utils.store_deadline import store_timeout
 from harness_core.deadline import CONNECT_TIMEOUT_S, bounded_read
 
 # ArangoDB Error Code Constants
@@ -328,6 +329,13 @@ def _same_schema(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
     # Compared as JSON text: Python equality would call True and 1 (or 1.0) the same, and an enum change would be skipped.
     norm = lambda s: json.dumps([s.get("rule"), s.get("level") or "strict", s.get("message") or ""], sort_keys=True, separators=(",", ":"))  # noqa: E731
     return norm(live) == norm(wanted)
+
+
+def _same_computed_value(live: dict[str, Any] | None, wanted: dict[str, Any]) -> bool:
+    """The live computed value says what ``wanted`` says, by the fields ``wanted`` names (the server fills the rest)."""
+    if not live:
+        return False
+    return all(json.dumps(live.get(k), sort_keys=True) == json.dumps(v, sort_keys=True) for k, v in wanted.items())
 
 
 class ArangoHTTPClient:
@@ -997,6 +1005,7 @@ class ArangoHTTPClient:
             Exception: Any other failure (connection, error flag in the body).
         """
         url = f"{self.base_url}/_db/{self.database}/_api/cursor"
+        max_runtime = store_timeout(max_runtime)
 
         payload = {
             "query": query,
@@ -1556,6 +1565,16 @@ class ArangoHTTPClient:
             if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.NOT_FOUND.value):
                 raise Exception(f"Could not drop index {index_id}: {await resp.text()}")
 
+    async def ensure_ttl_index(self, collection_name: str, field: str, expire_after_s: int, *, name: str) -> None:
+        """Create the TTL index on ``field`` (idempotent): the server removes a document once ``field``, a Unix time in seconds,
+        is ``expire_after_s`` old; a document without a number there is never removed. Raises when it cannot be ensured."""
+        url = f"{self.base_url}/_db/{self.database}/_api/index?collection={collection_name}"
+        payload = {"type": "ttl", "fields": [field], "expireAfter": int(expire_after_s), "name": name}
+        session = await self._get_session()
+        async with session.post(url, json=payload) as resp:
+            if resp.status not in (HttpStatusCode.OK.value, HttpStatusCode.CREATED.value):
+                raise Exception(f"Could not ensure the TTL index of {collection_name}: {await resp.text()}")
+
     async def ensure_persistent_index(
         self,
         collection_name: str,
@@ -1690,6 +1709,27 @@ class ArangoHTTPClient:
                 return True
             error_class.log_failure(self.logger, "db.schema.failed", e, backend="arango", op="update_collection_schema")
             return False
+
+    async def ensure_computed_values(self, name: str, wanted: list[dict[str, Any]]) -> None:
+        """Make the collection's computed values include ``wanted`` (by name), leaving any others as they are.
+
+        Read first: a properties change takes the collection's exclusive lock (see ``update_collection_schema``), so one
+        already in place is not sent again. Raises when the collection cannot be read or changed.
+        """
+        url = f"{self.base_url}/_db/{self.database}/_api/collection/{name}/properties"
+        session = await self._get_session()
+        async with session.get(url) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"collection properties of {name} not read (HTTP {resp.status})")
+            have = list((await resp.json()).get("computedValues") or [])
+        by_name = {cv.get("name"): cv for cv in have}
+        if all(_same_computed_value(by_name.get(cv["name"]), cv) for cv in wanted):
+            return
+        names = {cv["name"] for cv in wanted}
+        payload = {"computedValues": [cv for cv in have if cv.get("name") not in names] + wanted}
+        async with session.put(url, json=payload) as resp:
+            if resp.status != HttpStatusCode.OK.value:
+                raise RuntimeError(f"computed values of {name} not set (HTTP {resp.status})")
 
     @_observed(ddl=True)
     async def rename_collection(self, name: str, new_name: str) -> bool:

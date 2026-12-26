@@ -85,7 +85,7 @@ async def batch_fetch_issues(
     *,
     is_cloud: bool,
     issue_ids: list[str],
-    discovered_custom_ids: dict[str, str],
+    discovered_custom_ids: dict[str, list[str]],
     by_key: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Fetch issues by numeric id (or, with ``by_key``, by issue key) in chunked JQL searches.
