@@ -2,8 +2,11 @@ import {
   detachedInterval,
   forEnumeratedOrg,
   spawnDetached,
+  systemTick,
 } from '../../../../libs/context/orgContext';
+import { networkCode } from '../../../../libs/http/upstream-call';
 import type { ConversationRepository } from '../../../../libs/repositories/conversation/types';
+import { classifyError } from '../../../../libs/utils/error-class';
 import type { LeaderLease } from '../../ports/leader-lease';
 import type { PartRegistry } from '../../ports/part-registry';
 import { harnessLogMeta, type HarnessLogger } from '../harness-log';
@@ -18,8 +21,21 @@ const statusCodeOf = (error: unknown): number | undefined => {
   return typeof code === 'number' ? code : undefined;
 };
 
+/** An outage of the graph's service (no answer, a timeout, a 503) heals by itself; a refusal or a bug of ours does not. */
+const isOutage = (error: unknown): boolean => {
+  const errorClass = classifyError(error);
+  return errorClass === 'unavailable' || errorClass === 'timeout';
+};
+
 /** N3 (design 10.1): the reconciliation period. */
 export const PART_RECONCILE_INTERVAL_MS = 60 * 60 * 1000;
+/**
+ * The waits before each retry of the chat nodes an outage kept from being reconciled, after which the next period is
+ * waited for. Together longer than the 15 minutes the connectors service may take to start behind this process.
+ */
+export const CHAT_NODE_RETRY_DELAYS_MS: readonly number[] = [
+  60_000, 120_000, 300_000, 600_000,
+];
 const LEASE_NAME = 'memory-part-reconciler';
 const LEASE_MS = 10 * 60 * 1000;
 const PAGE = 100;
@@ -48,6 +64,11 @@ export class PartReconciler {
   private running: Promise<unknown> | null = null;
   private readonly asked = new Set<string>();
   private stopping = false;
+  /** Orgs whose last chat-node pass met an outage; each is reconciled under its own org again. */
+  private readonly chatNodesOwed = new Set<string>();
+  private chatNodeRetryTimer: NodeJS.Timeout | null = null;
+  /** Retries scheduled since the last full pass. */
+  private chatNodeRetries = 0;
 
   constructor(
     private readonly deps: {
@@ -81,6 +102,8 @@ export class PartReconciler {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    if (this.chatNodeRetryTimer) clearTimeout(this.chatNodeRetryTimer);
+    this.chatNodeRetryTimer = null;
     let timeUp: NodeJS.Timeout | undefined;
     await Promise.race([
       Promise.resolve(this.running)
@@ -128,6 +151,7 @@ export class PartReconciler {
         await this.giveUpLease();
         return null;
       }
+      if (only === undefined) this.chatNodeRetries = 0;
       const orgs = only ?? (await this.deps.orgs());
       const total: PartReconcileReport = {
         sessions: 0,
@@ -191,8 +215,72 @@ export class PartReconciler {
       return await pass;
     } finally {
       this.running = null;
+      this.scheduleChatNodeRetry();
       if (this.asked.size > 0 && only === undefined)
         void this.tick([...this.asked]);
+    }
+  }
+
+  /** While started, the chat nodes an outage left are tried again soon, a bounded number of times per period. */
+  private scheduleChatNodeRetry(): void {
+    if (this.timer === null || this.chatNodeRetryTimer !== null) return;
+    const delay = CHAT_NODE_RETRY_DELAYS_MS[this.chatNodeRetries];
+    if (this.chatNodesOwed.size === 0 || delay === undefined) return;
+    this.chatNodeRetries += 1;
+    this.chatNodeRetryTimer = spawnDetached(() =>
+      setTimeout(
+        systemTick(() => {
+          this.chatNodeRetryTimer = null;
+          void this.retryChatNodes();
+        }),
+        delay,
+      ),
+    );
+    this.chatNodeRetryTimer.unref();
+  }
+
+  /** The chat nodes only, of the owed orgs only, under the same lease and never beside a pass. */
+  private async retryChatNodes(): Promise<void> {
+    // The running pass schedules the next retry as it ends, if one is still owed.
+    if (this.running || this.stopping) return;
+    const pass = (async () => {
+      if (
+        !(await this.deps.lease.tryAcquire(
+          LEASE_NAME,
+          this.deps.holderId,
+          LEASE_MS,
+        ))
+      ) {
+        // Another process leads now, and its passes cover every org.
+        this.chatNodesOwed.clear();
+        return;
+      }
+      // Taken only after the stop had given it up: nobody else would release it.
+      if (this.isStopping()) {
+        await this.giveUpLease();
+        return;
+      }
+      for (const orgId of [...this.chatNodesOwed]) {
+        if (this.isStopping()) return;
+        await forEnumeratedOrg(orgId, 'memory-chat-nodes-reconcile', () =>
+          this.reconcileChatNodes(orgId),
+        );
+      }
+    })();
+    this.running = pass;
+    try {
+      await pass;
+    } catch (error) {
+      this.deps.logger.warn(
+        'memory_chat_nodes.retry_failed',
+        harnessLogMeta('memory_chat_nodes.retry_failed', {
+          errorType: error instanceof Error ? error.name : typeof error,
+        }),
+      );
+    } finally {
+      this.running = null;
+      this.scheduleChatNodeRetry();
+      if (this.asked.size > 0) void this.tick([...this.asked]);
     }
   }
 
@@ -295,7 +383,7 @@ export class PartReconciler {
     return report;
   }
 
-  /** A graph that cannot be reached fails only the chat nodes: the parts stand, and the next pass tries again. */
+  /** A graph that cannot be reached fails only the chat nodes: the parts stand, and a retry or the next pass tries again. */
   private async reconcileChatNodes(orgId: string): Promise<void> {
     const chatNodes = this.deps.chatNodes;
     if (chatNodes === undefined) return;
@@ -314,6 +402,9 @@ export class PartReconciler {
     } catch (error) {
       failure ??= { error };
     }
+    if (failure !== undefined && isOutage(failure.error))
+      this.chatNodesOwed.add(orgId);
+    else this.chatNodesOwed.delete(orgId);
     if (failure === undefined) {
       // A stopped pass wrote only part of the org: nothing is reported as reconciled.
       if (r != null)
@@ -331,6 +422,8 @@ export class PartReconciler {
         errorType: error instanceof Error ? error.name : typeof error,
         // A 4xx from the graph's service is a bug that will not heal; a 503 is an outage that will.
         statusCode: statusCodeOf(error),
+        // No answer at all: why (`ECONNREFUSED`), which the `TypeError` of a failed fetch does not say.
+        networkCode: networkCode(error),
       }),
     );
   }
