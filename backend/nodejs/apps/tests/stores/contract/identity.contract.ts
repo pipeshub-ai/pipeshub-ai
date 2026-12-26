@@ -1195,9 +1195,14 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect(back!.deletedAt ?? undefined).to.equal(undefined);
       expect(back!.purge ?? undefined).to.equal(undefined);
       const again = await users.markDeleted(org, u._id);
-      expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
-      expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
-      expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);
+      // 0: the purge has started, and its first request is not stored yet.
+      for (const purge of [{ requestedAt: 0 }, { requestedAt: 1, attempts: 1 }]) {
+        expect(await users.setPurgeState(org, u._id, again!.deletedAt!, purge)).to.equal(true);
+        const removed = await users.getAny(org, u._id);
+        expect(removed).to.deep.include({ isDeleted: true, purge });
+        expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
+        expect(await users.getAny(org, u._id)).to.deep.equal(removed);
+      }
     });
 
     it('markDeleted with onlyLive: of two removals, the second answers null and changes nothing', async () => {
@@ -1916,8 +1921,16 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       const s = await mkSvc(org);
       const input = { fullName: 'again', description: undefined, restoreOpId: uniq('op'), role: 'member' as const };
       expect(await users.restoreServiceAccount(org, s._id, input)).to.equal(null); // still live
-      await users.markDeleted(org, s._id);
+      const at = (await users.markDeleted(org, s._id))!.deletedAt!;
       expect(await users.restoreServiceAccount(await fx.newOrg(), s._id, input)).to.equal(null);
+      // Not once its purge has started, also when the first request is not stored yet (0).
+      for (const requestedAt of [0, 1]) {
+        expect(await users.setPurgeState(org, s._id, at, { requestedAt })).to.equal(true);
+        const removed = await users.getAny(org, s._id);
+        expect(await users.restoreServiceAccount(org, s._id, input)).to.equal(null);
+        expect(await users.getAny(org, s._id)).to.deep.equal(removed);
+      }
+      expect(await users.setPurgeState(org, s._id, at, { heirUserId: fx.newId() })).to.equal(true);
       const r = await users.restoreServiceAccount(org, s._id, input);
       expect(r).to.include({ isDeleted: false, isDisabled: true, fullName: 'again', restoreOpId: input.restoreOpId });
       expect(r!.description).to.equal(undefined); // old text cleared
