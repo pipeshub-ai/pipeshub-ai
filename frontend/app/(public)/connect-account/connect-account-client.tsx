@@ -11,6 +11,7 @@ import { ConnectorsApi } from '@/app/(main)/workspace/connectors/api';
 import type { UserAccessLinkInfo } from '@/app/(main)/workspace/connectors/types';
 import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { apiErrorStatus } from '@/lib/api/caught-api-error';
+import { webUrlOrThrow } from '@/lib/utils/web-url';
 
 type View =
   | { kind: 'loading' }
@@ -107,7 +108,7 @@ export function ConnectAccountClient() {
   const proceed = async () => {
     setBusy(true);
     try {
-      window.location.assign(await ConnectorsApi.authorizeUserAccessLink(token));
+      window.location.assign(webUrlOrThrow(await ConnectorsApi.authorizeUserAccessLink(token)));
     } catch (e) {
       setBusy(false);
       setView(failedView(e, false));

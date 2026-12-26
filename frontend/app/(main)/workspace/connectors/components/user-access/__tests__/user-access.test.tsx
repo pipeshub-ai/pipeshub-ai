@@ -125,6 +125,20 @@ describe('ConnectAccountAction (the Connect button on a notification)', () => {
     expect(onConnected).toHaveBeenCalledTimes(1);
   });
 
+  it('sends the sign-in window to a web address only', async () => {
+    api.getMyUserAccessConnectors.mockResolvedValue([notion]);
+    api.startUserAccessSignIn.mockResolvedValue('javascript:alert(1)');
+    const popup = { closed: false, close: vi.fn(), location: { href: '' } };
+    vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+    renderInTheme(<ConnectAccountAction connectorId="c-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect' }));
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(popup.location.href).toBe('');
+    expect(popup.close).toHaveBeenCalled();
+  });
+
   it('shows why a sign-in failed, and says so when the browser blocks the window', async () => {
     api.getMyUserAccessConnectors.mockResolvedValue([notion]);
     api.startUserAccessSignIn.mockResolvedValue('https://api.notion.com/v1/oauth/authorize?state=s');
@@ -470,6 +484,18 @@ describe('connect-account landing page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Continue to Notion' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith('https://api.notion.com/v1/oauth/authorize?state=s'));
     expect(api.authorizeUserAccessLink).toHaveBeenCalledWith('c-1.abc');
+  });
+
+  it('leaves this page for a web address only', async () => {
+    at('?token=c-1.abc');
+    api.getUserAccessLinkInfo.mockResolvedValue(info);
+    api.authorizeUserAccessLink.mockResolvedValue('javascript:alert(1)');
+    renderInTheme(<ConnectAccountClient />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Continue to Notion' }));
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Continue to Notion' })).toBeNull());
+    expect(assign).not.toHaveBeenCalled();
   });
 
   it('stops the spinner when Back restores the page from the back/forward cache', async () => {

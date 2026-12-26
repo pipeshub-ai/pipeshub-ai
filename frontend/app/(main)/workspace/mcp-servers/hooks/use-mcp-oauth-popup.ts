@@ -16,6 +16,9 @@ import {
   isElectron,
   runDesktopIntegrationOAuth,
 } from '@/lib/electron';
+import { isWebUrl } from '@/lib/utils/web-url';
+
+export { isWebUrl };
 
 // ── Constants — match the connector/toolset OAuth popup timing ──────────
 const OAUTH_POPUP_POLL_MS = 1000;
@@ -26,16 +29,6 @@ const OAUTH_VERIFY_ATTEMPTS = 5;
 const OAUTH_VERIFY_GAP_MS = 1500;
 const OAUTH_POPUP_WIDTH = 600;
 const OAUTH_POPUP_HEIGHT = 700;
-
-/** Only http(s) sign-in URLs may be opened; a `javascript:` URL would run in this page's origin. */
-export function isWebUrl(url: string): boolean {
-  try {
-    const { protocol } = new URL(url);
-    return protocol === 'https:' || protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
 
 function openCenteredOAuthWindow(url: string, name: string): Window | null {
   const w = OAUTH_POPUP_WIDTH;
