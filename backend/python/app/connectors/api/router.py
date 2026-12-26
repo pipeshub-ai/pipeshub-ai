@@ -10834,6 +10834,7 @@ async def delete_connector_instance(
         # 4a. Block deletion if any active agent has this connector as a knowledge source and its keeper can use it.
         # Must run BEFORE the Kafka events below — once those publish, the deletion is
         # effectively committed. Fail-closed: if the check itself errors, block deletion.
+        uses: object = None
         try:
             agents = await graph_provider.check_connector_in_use(connector_id)
             if not isinstance(agents, list):
@@ -10847,8 +10848,12 @@ async def delete_connector_instance(
                 )
             if agents:
                 # Here, not at the top: it loads the agent stack, which only this case needs.
-                from app.modules.agents.knowledge_scope import agents_that_can_use
+                from app.modules.agents.knowledge_scope import (
+                    agents_that_can_use,
+                    connector_uses,
+                )
 
+                uses = await connector_uses(graph_provider, connector_id, agents)
                 agents = await agents_that_can_use(graph_provider, connector_id, agents, org_id)
             if agents:
                 agent_names = await _agent_names_open_to(graph_provider, agents, user_id, org_id)
@@ -10873,6 +10878,20 @@ async def delete_connector_instance(
                 detail="Cannot delete connector: Unable to verify if it's in use by agents. Please try again or contact support."
             ) from e
 
+        async def refuse_if_uses_changed() -> None:
+            """An agent was given the connector, or a person access to it, since the check in 4a."""
+            naming = await graph_provider.check_connector_in_use(connector_id)
+            uses_now: object = None
+            if naming:
+                from app.modules.agents.knowledge_scope import connector_uses
+
+                uses_now = await connector_uses(graph_provider, connector_id, naming)
+            if uses_now != uses:
+                raise HTTPException(
+                    status_code=HttpStatusCode.CONFLICT.value,
+                    detail="Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again.",
+                )
+
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
 
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
@@ -10880,6 +10899,7 @@ async def delete_connector_instance(
         audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
         if not await request_connector_delete(
             graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
+            recheck=refuse_if_uses_changed,
         ):
             raise HTTPException(
                 status_code=HttpStatusCode.CONFLICT.value,

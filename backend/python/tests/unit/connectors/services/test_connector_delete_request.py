@@ -4,6 +4,8 @@ import asyncio
 import logging
 from typing import Any
 
+import pytest
+
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.services.graph_db.conditions import Cond, holds
 
@@ -38,7 +40,11 @@ class _Graph:
         await asyncio.sleep(0)
         return dict(self.node) if self.node is not None else None
 
-    async def update_node_fields_if_match(self, *args: object, **kwargs: object) -> bool:
+    async def update_node_fields_if_match(self, key: str, collection: str, updates: dict, expected: dict) -> bool:
+        assert self.node is not None
+        if any(self.node.get(field) != value for field, value in expected.items()):
+            return False
+        self.node.update(updates)
         return True
 
 
@@ -98,3 +104,35 @@ async def test_a_connector_already_gone_is_not_published() -> None:
     graph.node = None
     assert await _request(graph, producer, "IDLE") is False
     assert producer.sent == []
+
+
+async def _refuse() -> None:
+    raise ValueError("somebody was given it")
+
+
+async def test_a_refused_recheck_clears_the_mark_and_sends_nothing() -> None:
+    graph, producer, seen = _Graph("IDLE"), _Producer(), []
+
+    async def recheck() -> None:
+        assert graph.node is not None
+        seen.append(graph.node["status"])
+        await _refuse()
+
+    with pytest.raises(ValueError, match="somebody"):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert seen == ["DELETING"]
+    assert graph.node is not None and graph.node["status"] is None
+    assert producer.sent == []
+
+
+async def test_a_refused_recheck_leaves_the_mark_of_a_newer_delete() -> None:
+    graph = _Graph("IDLE")
+
+    async def recheck() -> None:
+        assert graph.node is not None
+        graph.node["updatedAtTimestamp"] += 1
+        await _refuse()
+
+    with pytest.raises(ValueError, match="somebody"):
+        await request_connector_delete(graph, _Producer(), "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node is not None and graph.node["status"] == "DELETING"

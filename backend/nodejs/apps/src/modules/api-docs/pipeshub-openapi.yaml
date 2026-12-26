@@ -72149,8 +72149,11 @@ paths:
         every agent that names it counts. Otherwise an agent counts if
         its owner can use the instance or its owner's account is no
         longer active, and a service agent only if the instance is a
-        collection that its service account can open. The message names
-        only agents the caller can open and counts the others.
+        collection that its service account can open, now or in a
+        version that was published. The message names only agents the
+        caller can open and counts the others. Also `409` when the
+        agents that use the instance, or who can open it, changed while
+        the request ran: nothing is deleted, and it can be sent again.
       operationId: deleteConnectorInstance
       x-pipeshub-sdk: true
       security:

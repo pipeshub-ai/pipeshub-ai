@@ -601,7 +601,7 @@ async def agents_that_can_use(
     """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
     belongs to, by their own access also when an admin (``sources_not_open_to``). A service agent searches what is shared with
     the whole organization (``service_account_knowledge``), or a collection its bound account can open: the account it has now
-    or the one of its published version, which its chats go by until the change is published. An agent in
+    or the one of any published version, which a running chat or a schedule can still go by. An agent in
     ``agents`` whose keeper is gone counts: others may still use it. A store may already leave out one without a creator, or
     whose creator's user record is gone. A failed read raises."""
     apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
@@ -626,9 +626,9 @@ async def agents_that_can_use(
         if not collection:
             return []
         async with gate:
-            published = await versions.latest(org_id, agent["id"])
-        accounts = (agent.get("serviceAccountUserId"), published and published.definition.get("serviceAccountUserId"))
-        return [(account, True) for a in accounts if (account := str(a or "").strip())]
+            published = await versions.history(org_id, agent["id"])
+        accounts = (agent.get("serviceAccountUserId"), *(v.definition.get("serviceAccountUserId") for v in published))
+        return [(account, True) for account in {str(a or "").strip() for a in accounts} if account]
 
     async def opens(who: str, *, is_account: bool) -> bool:
         if not who:
@@ -653,6 +653,22 @@ async def agents_that_can_use(
     answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
     using = {k for k, can in zip(keepers, answers, strict=True) if can}
     return [a for a, ks in zip(agents, by_agent, strict=True) if using.intersection(ks)]
+
+
+async def connector_uses(graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]]) -> object:
+    """What ``agents_that_can_use`` goes by that somebody may change while it runs, to compare with ``==``: the agents that
+    name the connector (``agents``), its limit, and who was given it. Read without an access check, which admits nobody to a
+    connector that is being deleted. A change of who is in a team is not in it. A failed read raises."""
+    if not agents:
+        return None
+    apps = CollectionNames.APPS.value
+    app = await graph_provider.get_document(connector_id, apps, raise_on_error=True) or {}
+    grants = await graph_provider.get_edges_to_node(f"{apps}/{connector_id}", CollectionNames.PERMISSION.value, raise_on_error=True)
+    return (
+        {(a.get("id"), a.get("createdBy"), bool(a.get("isServiceAccount")), a.get("serviceAccountUserId")) for a in agents},
+        app.get("accessLimit"),
+        {json.dumps(grant, sort_keys=True, default=str) for grant in grants},
+    )
 
 
 async def hide_gone_nodes(

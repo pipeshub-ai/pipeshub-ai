@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from app.config.constants.arangodb import AccessLimit, CollectionNames, Connectors
 from app.core.org_context import for_org
-from app.modules.agents.knowledge_scope import agents_that_can_use
+from app.modules.agents.knowledge_scope import agents_that_can_use, connector_uses
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -97,6 +97,16 @@ async def check(graph: IGraphDBProvider) -> None:
                 assert {a["id"]: a["name"] for a in naming} == {agents[a]: a for a in _AGENTS}, name
                 using = await agents_that_can_use(graph, apps[name], naming, org)
                 assert {a["name"] for a in using} == expected, name
+
+            # What a delete compares once the connector is marked: the mark changes nothing in it, a new grant does.
+            shared, naming = apps["shared"], await graph.check_connector_in_use(apps["shared"])
+            uses = await connector_uses(graph, shared, naming)
+            assert await graph.update_node(shared, APPS, {"status": "DELETING"})
+            assert await connector_uses(graph, shared, await graph.check_connector_in_use(shared)) == uses
+            assert await graph.batch_create_edges([
+                {"from_id": people["creator"], "from_collection": USERS, "to_id": shared, "to_collection": APPS,
+                 "type": "USER", "role": "READER", **stamps}], CollectionNames.PERMISSION.value)
+            assert await connector_uses(graph, shared, await graph.check_connector_in_use(shared)) != uses
 
         # An agent of another organization that names the same connectors holds up nothing here, and is not told of.
         foreign = await _agent_of_another_organization(graph, other, apps, run)

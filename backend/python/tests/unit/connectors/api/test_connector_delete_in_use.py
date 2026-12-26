@@ -4,7 +4,7 @@ person deleting can open, and a check that cannot be made refuses the delete."""
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -21,6 +21,9 @@ from tests.support.agent_routes import (
     user_key,
 )
 from tests.unit.connectors.api.test_router_part2 import _make_request
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 IN_USE = "Cannot delete connector 'Drive': currently in use by "
 
@@ -53,12 +56,21 @@ def _attach(graph: InMemoryGraph, connector: str, *agents: str) -> None:
 
 async def _delete(
     graph: InMemoryGraph, connector: str, monkeypatch: pytest.MonkeyPatch, *, user: str = "u-bob", is_admin: bool = False,
+    meanwhile: Callable[[], object] | None = None,
 ) -> tuple[int, str]:
-    """The answer of the delete, which is not started further than its check."""
+    """The answer of the delete, which is not started further than its checks: the first, and the one once the connector
+    is marked. ``meanwhile`` runs in between."""
     app = graph.nodes["apps"][connector]
     request = _make_request(user_id=user, org_id="org-1", is_admin=is_admin)
     request.app.state.connector_registry.get_connector_instance_for_deletion = AsyncMock(return_value=dict(app))
-    started = AsyncMock(return_value=True)
+    async def mark(*_: object, recheck: Callable[[], Awaitable[None]], **__: object) -> bool:
+        if meanwhile is not None:
+            meanwhile()
+        app["status"] = "DELETING"
+        await recheck()
+        return True
+
+    started = AsyncMock(side_effect=mark)
     monkeypatch.setattr(router, "check_beta_connector_access", AsyncMock())
     monkeypatch.setattr(router, "removal_audience", AsyncMock(return_value=[]))
     monkeypatch.setattr(router, "request_connector_delete", started)
@@ -66,7 +78,7 @@ async def _delete(
     try:
         response = await router.delete_connector_instance(connector, request, graph)
     except HTTPException as e:
-        started.assert_not_awaited()
+        assert started.await_count == (meanwhile is not None)
         return e.status_code, str(e.detail)
     started.assert_awaited_once()
     return response.status_code, json.loads(response.body)["status"]
@@ -133,6 +145,55 @@ async def test_a_service_agent_holds_up_what_its_published_version_searches(
     await AgentVersionStore(graph).publish("org-1", "sa-bound", graph.nodes[AGENTS]["sa-bound"], published_by=None)
     graph.nodes[AGENTS]["sa-bound"]["serviceAccountUserId"] = account_now
     assert (await _delete(graph, "collection", monkeypatch))[0] == status
+
+
+@pytest.mark.parametrize(("opens", "status"), [("svc", 409), ("other", 202)])
+async def test_a_service_agent_holds_up_what_an_earlier_version_searches(graph, monkeypatch, opens: str, status: int) -> None:
+    """A running chat and a schedule go by the version they were given, also after another was published."""
+    graph.add_node(USERS_COLL, {"_key": "k-other", "userId": "u-other", "orgId": "org-1", "kind": "service"})
+    graph.add_node(USERS_COLL, {"_key": "k-last", "userId": "u-last", "orgId": "org-1", "kind": "service"})
+    _attach(graph, "collection", "sa-bound")
+    if opens == "svc":
+        graph.let_open("svc", "collection")
+    agent, versions = graph.nodes[AGENTS]["sa-bound"], AgentVersionStore(graph)
+    for account in ("u-svc", "u-last"):
+        agent["serviceAccountUserId"] = account
+        await versions.publish("org-1", "sa-bound", agent, published_by=None)
+    assert (await _delete(graph, "collection", monkeypatch))[0] == status
+
+
+CHANGED = "Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again."
+
+
+@pytest.mark.parametrize("change", ["grant", "role", "agent", "limit", "account", "nothing"])
+async def test_a_change_between_the_check_and_the_mark_holds_up_the_delete(graph, monkeypatch, change: str) -> None:
+    connector = "limited" if change == "limit" else "collection"
+    _attach(graph, connector, "of-alice", "sa-bound")
+    graph.add_edge(PERMISSION, {"_from": f"{USERS_COLL}/{user_key('dave')}", "_to": f"apps/{connector}", "type": "USER", "role": "READER"})
+    changes = {
+        "grant": lambda: graph.add_edge(
+            PERMISSION, {"_from": f"{USERS_COLL}/{user_key('alice')}", "_to": f"apps/{connector}", "type": "USER", "role": "READER"}),
+        "role": lambda: next(e for e in graph.edges[PERMISSION] if e["_to"] == f"apps/{connector}").update(role="WRITER"),
+        "agent": lambda: _attach(graph, connector, "of-bob"),
+        "limit": lambda: graph.nodes["apps"][connector].update(accessLimit="ORG"),
+        "account": lambda: graph.nodes[AGENTS]["sa-bound"].update(serviceAccountUserId="u-other"),
+        "nothing": lambda: None,
+    }
+    answer = await _delete(graph, connector, monkeypatch, meanwhile=changes[change])
+    assert answer == ((202, "DELETING") if change == "nothing" else (409, CHANGED))
+
+
+async def test_the_first_agent_given_the_connector_after_the_check_holds_up_the_delete(graph, monkeypatch) -> None:
+    assert await _delete(graph, "team", monkeypatch, meanwhile=lambda: _attach(graph, "team", "of-alice")) == (409, CHANGED)
+
+
+@pytest.mark.parametrize("method", ["check_connector_in_use", "get_document", "get_edges_to_node"])
+async def test_a_second_check_that_cannot_be_made_refuses_the_delete(graph, monkeypatch, method: str) -> None:
+    _attach(graph, "personal", "of-alice")
+    status, detail = await _delete(
+        graph, "personal", monkeypatch, meanwhile=lambda: graph.fail(method, GraphOutage("connection refused")))
+    assert status in (500, 503)
+    assert "again" in detail
 
 
 @pytest.mark.parametrize("created_by", [None, "k-gone", "k-removed", "k-elsewhere"])
