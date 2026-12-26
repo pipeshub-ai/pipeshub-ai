@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import pickle
 import time
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from bs4 import BeautifulSoup
 
 from app.modules.parsers.email import eml_to_html as eml_module
 from app.modules.parsers.email import msg_to_html as msg_module
@@ -17,6 +19,9 @@ from app.services.parsing.interface import (
 )
 from app.services.parsing.text_fallback import is_content_rejection
 from tests.support.new_type_samples import make_eml
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 _HEADERS = b"From: a@x.test\r\nSubject: s\r\nMIME-Version: 1.0\r\n"
 
@@ -173,10 +178,17 @@ def test_a_message_outside_the_body_tag_is_not_lost(html: bytes) -> None:
 
 
 def test_a_deeply_nested_page_is_cleaned_in_linear_time() -> None:
-    page = "<html><body>" * 20_000 + "message" + "</body></html>" * 20_000
-    start = time.process_time()
+    page = "<html><body>" * 4_000 + "message" + "</body></html>" * 4_000
+
+    def cpu(read: Callable[[], object]) -> float:
+        start = time.process_time()
+        read()
+        return time.process_time() - start
+
     assert msg_module.body_html(page) == "message"
-    assert time.process_time() - start < 20  # unwrapping the tags one by one took minutes
+    parsing = min(cpu(lambda: BeautifulSoup(page, "html.parser")) for _ in range(3))
+    # Against parsing the same page, so the machine's speed cancels out: about 2 times it, and 65 when unwrapped.
+    assert min(cpu(lambda: msg_module.body_html(page)) for _ in range(3)) < 20 * parsing
 
 
 def test_accents_in_a_transcoded_mail_are_read_whatever_charset_it_declares() -> None:
