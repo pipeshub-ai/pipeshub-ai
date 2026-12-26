@@ -168,6 +168,11 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w = _World(graph=graph, processor=processor, org_id=f"org-rgt-{suffix}", connector_id=f"conn-rgt-{suffix}")
         processor.org_id = w.org_id
         cleanup.push_async_callback(_remove, graph, w)
+        now = get_epoch_timestamp_in_ms()
+        assert await graph.batch_upsert_nodes([{"id": w.connector_id, "name": "Shop", "type": "PostgreSQL", "appGroup": "Databases", "scope": "team",
+                                                "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now, "updatedAtTimestamp": now}],
+                                              collection=CollectionNames.APPS.value)
+        cleanup.push_async_callback(graph.delete_nodes_and_edges, [w.connector_id], CollectionNames.APPS.value)
         yield w
 
 

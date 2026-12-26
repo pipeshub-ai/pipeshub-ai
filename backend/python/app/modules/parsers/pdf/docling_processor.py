@@ -176,6 +176,7 @@ def _build_converter(choice: tuple[str | None, str, str | None] | None = None) -
         WordFormatOption,
     )
 
+    from app.modules.parsers.pdf.line_joining import CodeKeepingPdfPipeline
     from app.modules.parsers.pptx.chart_smartart import pptx_format_option
 
     # Stage batch sizes and queue depth are held far below docling's defaults (4 / 100)
@@ -203,7 +204,9 @@ def _build_converter(choice: tuple[str | None, str, str | None] | None = None) -
     return DocumentConverter(
         allowed_formats=list(docling_routed_formats()),
         format_options={
-            InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options, backend=PyPdfiumDocumentBackend),
+            InputFormat.PDF: PdfFormatOption(
+                pipeline_cls=CodeKeepingPdfPipeline, pipeline_options=pipeline_options, backend=PyPdfiumDocumentBackend,
+            ),
             InputFormat.DOCX: WordFormatOption(),
             InputFormat.MD: MarkdownFormatOption(),
             InputFormat.PPTX: pptx_format_option(),

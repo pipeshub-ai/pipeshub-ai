@@ -9683,7 +9683,7 @@ describe('ConfigurationManager Controller', () => {
     it('should return 400 for unsupported storage type', async () => {
       const kvs = createMockKeyValueStore({
         get: sinon.stub().resolves(JSON.stringify({
-          storageType: 'gcs',
+          storageType: 'gcp',
         })),
       })
 

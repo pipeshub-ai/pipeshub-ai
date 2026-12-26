@@ -647,6 +647,8 @@ jobs:
       # What the real-service tests read, matching the ports in the integration
       # compose files. A suite skips a backend whose host or URL is unset (it
       # never dials a default), so each one this workflow runs is named here.
+      # These graph jobs run the real-store files against real stores: a missing URL there is a failure, not a skip (tests/support/require_service.py).
+      REQUIRE_SERVICES: '1'
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529
