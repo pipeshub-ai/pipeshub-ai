@@ -186,15 +186,19 @@ def writes_day_first(texts: Sequence[str]) -> bool:
         return False
     if language in _TOLD_BY_SCRIPT:
         return True
-    own = sum(word in _DAY_FIRST_WORDS for word in words) + len(_BEFORE_DATE.findall(sample.casefold()))
-    if own <= sum(word in _ENGLISH_WORDS for word in words):
+    before_date = len(_BEFORE_DATE.findall(sample.casefold()))
+    more = sum(word in _DAY_FIRST_WORDS for word in words) + before_date - sum(word in _ENGLISH_WORDS for word in words)
+    if more <= 0:
         return False
     each = [word for word in dict.fromkeys(words) if len(word) > 2][:_WORDS_READ]
     leaning = 0
     for word in each:
         alone = {} if word in _DAY_FIRST_WORDS else language_confidences(word)
         leaning += word in _DAY_FIRST_WORDS or alone.get(language, 0) > alone.get("en", 0)
-    return leaning > _WORDS_OF_LANGUAGE * len(each)
+    # Three or four words and a date can be an English note about "Bonjour Paris": it takes more to tell those.
+    if more >= 3:
+        return leaning * 3 >= 2 * len(each)
+    return (before_date > 0 or len(each) >= 5) and leaning > _WORDS_OF_LANGUAGE * len(each)
 
 
 def _day_first_as_iso(found: re.Match[str]) -> str:
