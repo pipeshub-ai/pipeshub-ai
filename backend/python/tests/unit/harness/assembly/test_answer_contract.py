@@ -116,6 +116,27 @@ def test_ac1_a_record_shown_under_two_names_is_found_by_either() -> None:
     assert [h.name for h in hits_from_state({"final_results": [block], "tool_records": [listed, read]})] == ["Draft", "Quarterly Plan"]
 
 
+def test_ac1_one_record_under_two_names_is_one_source_for_the_confidence() -> None:
+    listed = {"_key": "rec-1", "recordName": "Orion plan"}
+    read = {"id": "rec-1", "record_name": "Orion plan 2026"}
+    other = {"id": "rec-2", "record_name": "Orion budget"}
+    one = assess("Orion", hits_from_state({"tool_records": [listed, read]}), searches=1)
+    two = assess("Orion", hits_from_state({"tool_records": [listed, read, other]}), searches=1)
+    assert (one.status, one.relevant, one.hits) == ("found", 1, 1)
+    assert (two.relevant, two.hits) == (2, 2)
+
+
+def test_ac1_kept_words_are_matched_as_the_block_was() -> None:
+    from app.harness.grounding import SEARCHABLE_WORDS_KEY, searchable_words
+
+    # Lowercased, the first letter becomes two characters, and the second is not a word character.
+    block = {"metadata": {"recordId": "rec-1", "recordName": "Offices"}, "content": "\u0130stanbul opens in May"}
+    stub = {"metadata": block["metadata"], "trimmed": True, SEARCHABLE_WORDS_KEY: searchable_words(block)}
+    for subject, status in (("Offices May", "found"), ("Stanbul", "not_found")):
+        for state in ({"final_results": [block]}, {"citation_stubs": {"finalResults": [stub]}}):
+            assert assess(subject, hits_from_state(state), searches=1).status == status
+
+
 def test_ac1_nothing_searched_or_a_failed_search_says_nothing_is_missing() -> None:
     assert assess(None, [Hit("a", "a")], searches=3).status == "unchecked"
     assert assess("SAAS launch", [], searches=0).status == "unchecked"

@@ -181,12 +181,14 @@ def is_web_read(tool_id: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Hit:
-    """One search result as grounding reads it: the record it came from and the words it showed."""
+    """One search result as grounding reads it: the record it came from and the words it showed. ``words``: those the
+    journal kept of a trimmed block, matched as they are (splitting them again could cut one in two)."""
 
     name: str
     text: str
     score: float = 0.0
     record_id: str = ""
+    words: frozenset[str] | None = None
 
 
 # Where a block the journal trimmed keeps ``searchable_words`` of the text it lost.
@@ -240,7 +242,8 @@ def hits_from_state(tool_state: Mapping[str, Any]) -> list[Hit]:
         hits.append(
             Hit(
                 name=_block_name(block),
-                text=words if isinstance(words, str) else _block_text(block),
+                text=_block_text(block),
+                words=frozenset(words.split(" ")) if isinstance(words, str) else None,
                 score=float(score) if isinstance(score, int | float) else 0.0,
                 record_id=str(meta.get("recordId") or meta.get("virtualRecordId") or ""),
             )
@@ -382,7 +385,7 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
     relevant: list[Hit] = []
     partial: list[tuple[int, float, Hit]] = []
     for hit in hits:
-        words = _match_words(hit.text)
+        words = _match_words(hit.text) if hit.words is None else hit.words
         held = sum(1 for t in terms if t in words)
         if held == len(terms):
             relevant.append(hit)
@@ -395,8 +398,8 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
         "found" if relevant else "not_found",
         subject=subject,
         searches=max(searches, 1),
-        hits=len(_distinct(h.name or h.record_id for h in hits)),
-        relevant=len(records) or len(relevant),
+        hits=_record_count(hits),
+        relevant=_record_count(h for h in relevant if h.name.strip()) or len(relevant),
         near=() if relevant else near,
         sources=tuple(records[:NEAR_MAX]),
     )
@@ -404,6 +407,12 @@ def assess(subject: str | None, hits: Sequence[Hit], *, searches: int, failed: b
 
 def _distinct(names: Iterable[str]) -> list[str]:
     return [n for n in dict.fromkeys(n.strip() for n in names) if n]
+
+
+def _record_count(hits: Iterable[Hit]) -> int:
+    """How many records ``hits`` come from: one shown under two names is one, and so are two of the same name."""
+    held = list(hits)
+    return min(len(_distinct(h.name or h.record_id for h in held)), len(_distinct(h.record_id or h.name for h in held)))
 
 
 def combined(before: Grounding | None, job: Grounding | None) -> Grounding | None:
