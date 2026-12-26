@@ -1889,9 +1889,11 @@ async def test_times_that_cannot_order_two_accounts_grant_the_address_to_nobody(
         assert not accounts.holds("guest@else.com", account)
     directory.calls.clear()
 
-    # Later pages and runs, in any order, change nothing until a listing shows who holds the address.
+    # Later pages and runs, in any order, change nothing until a listing shows who holds the address. Where every time
+    # is known, an account shown later than both would hold it (``test_who_holds_an_address_depends_on_the_times_only``).
     restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
-    for pair in (second, first, ("guest@else.com", "ext-third", 3_000)):
+    third = [] if case == "same_time" else [("guest@else.com", "ext-third", 3_000)]
+    for pair in (second, first, *third):
         assert await restarted.before_grants([pair])
     await restarted.ensure_loaded()
     assert directory.calls == []
