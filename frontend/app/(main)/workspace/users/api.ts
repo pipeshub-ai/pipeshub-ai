@@ -84,10 +84,18 @@ export interface InviteUsersResult {
   reinvited?: number;
   restored?: number;
   alreadyActive?: number;
+  /** Addresses not invited, and why, in the server's words. */
+  refused?: string[];
+  refusedReason?: string;
 }
 
-/** What an address already is in the workspace: has signed in, or has a pending invite. */
-export type InviteAddressStatus = 'member' | 'invited';
+/**
+ * What an address already is in the workspace: has signed in, has a pending invite, was removed (an invite brings the
+ * account back), or was removed and is being permanently deleted (an invite is refused).
+ */
+export type InviteAddressStatus = 'member' | 'invited' | 'removed' | 'erasing';
+
+const INVITE_ADDRESS_STATUSES: readonly unknown[] = ['member', 'invited', 'removed', 'erasing'] satisfies InviteAddressStatus[];
 
 const INVITE_CHECK_BATCH = 500;
 
@@ -275,13 +283,15 @@ export const UsersApi = {
       reinvited: count(data?.reinvited),
       restored: count(data?.restored),
       alreadyActive: count(data?.alreadyActive),
+      refused: Array.isArray(data?.refused) ? data.refused : undefined,
+      refusedReason: typeof data?.refusedReason === 'string' ? data.refusedReason : undefined,
     };
   },
 
   /**
-   * Which of these addresses already belong to the workspace, so the invite form
-   * can warn before anything is sent. Addresses that would get a fresh invite
-   * are left out. Sends nothing.
+   * Which of these addresses already have an account in the workspace, removed
+   * ones included, so the invite form can warn before anything is sent.
+   * Addresses that would get a new account are left out. Sends nothing.
    * POST /api/v1/users/bulk/invite/check
    */
   async checkInviteStatus(emails: string[]): Promise<Record<string, InviteAddressStatus>> {
@@ -298,8 +308,8 @@ export const UsersApi = {
       );
       for (const item of data?.existing ?? []) {
         if (typeof item.email !== 'string') continue;
-        if (item.status === 'member' || item.status === 'invited') {
-          found[item.email.toLowerCase()] = item.status;
+        if (INVITE_ADDRESS_STATUSES.includes(item.status)) {
+          found[item.email.toLowerCase()] = item.status as InviteAddressStatus;
         }
       }
     }

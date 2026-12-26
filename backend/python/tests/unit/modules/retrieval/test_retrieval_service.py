@@ -18,7 +18,9 @@ from app.modules.retrieval.retrieval_service import (
     ACCESSIBLE_RECORDS_NOT_FOUND_MESSAGE,
     DEFAULT_SEARCH_LIMIT,
     PERMISSION_CHECK_UNAVAILABLE_MESSAGE,
+    SEARCH_STORAGE_OUTAGE_MESSAGE,
     SEARCH_STORAGE_UNAVAILABLE_MESSAGE,
+    QueryEmbeddingUnavailableError,
     RetrievalService,
 )
 from app.modules.transformers.blob_storage import StorageDocumentNotFoundError, StorageLookupUnavailableError
@@ -593,8 +595,9 @@ class TestQueryEmbeddingAttemptBound:
         mock_vector_db_service.query_nearest_points.return_value = [[]]
 
         async def search_fails_at_the_deadline() -> None:
-            with pytest.raises(TimeoutError):
+            with pytest.raises(QueryEmbeddingUnavailableError) as failed:
                 await retrieval_service._execute_parallel_searches(["q"], models.Filter(must=[]), 10, "org-1")
+            assert isinstance(failed.value.__cause__, TimeoutError)
 
         with patch("app.modules.retrieval.retrieval_service.LOCAL_QUERY_EMBEDDING_DEADLINE_SECONDS", 0.05):
             # Outside pytest.raises: if the deadline were gone, this watchdog's own TimeoutError fails the test.
@@ -1284,6 +1287,12 @@ class TestSearchWithFilters:
 
         kwargs = mock_graph_provider.get_accessible_virtual_record_ids.await_args.kwargs
         assert kwargs.get("raise_on_error") is True
+
+    def test_the_gateway_lets_the_storage_outage_message_through(self) -> None:
+        """A full storage outage answers 503 with a sentence written for the reader. Node repeats it only when its
+        allowlist holds it word for word; without it the caller is told something generic and the outage is lost."""
+        gateway = Path(__file__).resolve().parents[6] / "backend/nodejs/apps/src/libs/errors/reader-friendly.ts"
+        assert SEARCH_STORAGE_OUTAGE_MESSAGE in gateway.read_text(encoding="utf-8")
 
     def test_the_gateway_lets_the_permission_message_through(self):
         """Node repeats a 503's message only when it is on its allowlist, and
@@ -2323,6 +2332,8 @@ class TestSearchWithFilters:
         gone.assert_awaited()
         assert result["status"] == "success"
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
+        assert [r["_key"] for r in result["records"]] == ["rec2"], "a left-out record is not listed"
+        assert "searchIncomplete" not in result, "a record the store says is gone is an answer, not an outage"
 
     @pytest.mark.asyncio
     async def test_a_record_whose_storage_cannot_say_is_left_out_and_the_page_says_so(
@@ -2356,19 +2367,22 @@ class TestSearchWithFilters:
         assert result["status"] == "success"
         assert [sr["content"] for sr in result["searchResults"]] == ["still here"]
         assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
+        assert result["message"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE, "never 'Relevant records retrieved' when some could not be read"
         assert result["searchDegraded"] is True
-        assert [r["_key"] for r in result["records"]] == ["rec2"]
+        assert result["storageIncomplete"] is True
+        assert [r["_key"] for r in result["records"]] == ["rec2"], "a left-out record is not listed"
         lines = [r for r in caplog.records if r.getMessage() == "search.record_storage_unavailable"]
         assert [r.levelno for r in lines] == [logging.ERROR]
         assert getattr(lines[0], "record_id", None) == "rec1" or "rec1" in str(lines[0].__dict__)
         assert_text_free(lines, "mapping-secret")
 
     @pytest.mark.asyncio
-    async def test_when_storage_cannot_say_for_every_record_the_answer_is_an_incomplete_empty_one(
+    async def test_when_storage_cannot_say_for_every_record_the_answer_is_an_outage_not_an_empty_one(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,
     ) -> None:
-        """Every matching record's stored text is unknown: nothing was read, so the answer is empty and says why,
-        never "Relevant records retrieved" over records with no passage."""
+        """Every matching record's stored text is unknown: nothing was read. That is an outage (503
+        ``storage_unavailable``), never an empty answer a caller reads as "no documents match", and never
+        "Relevant records retrieved" over records with no passage."""
         mock_graph_provider.get_accessible_virtual_record_ids.return_value = {"vr1": "rec1"}
         mock_graph_provider.get_user_by_user_id.return_value = {"_key": "user-key", "email": "u@t.com"}
         mock_graph_provider.get_records_by_record_ids.return_value = [
@@ -2385,12 +2399,14 @@ class TestSearchWithFilters:
                 queries=["test"], user_id="u1", org_id="o1", knowledge_search=True,
             )
         down.assert_awaited()
+        assert (result["status"], result["status_code"]) == (Status.STORAGE_UNAVAILABLE.value, 503)
         assert result["searchResults"] == []
         assert result.get("records", []) == []
-        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
-        assert result["message"].startswith(SEARCH_STORAGE_UNAVAILABLE_MESSAGE)
+        assert result["message"] == SEARCH_STORAGE_OUTAGE_MESSAGE
         assert "Relevant records retrieved" not in result["message"]
+        assert result["searchIncomplete"] == SEARCH_STORAGE_UNAVAILABLE_MESSAGE
         assert result["searchDegraded"] is True
+        assert result["storageIncomplete"] is True, "merges read storage loss from this flag, never from the wording"
 
     async def _knowledge_search_over_a_thread(
         self, retrieval_service: RetrievalService, mock_graph_provider: MagicMock,

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from app.utils.citation_fields import ASSEMBLED_TEXT
 from app.utils.citations import (
     _enrich_metadata_from_fragment,
     _fragment_children_format,
@@ -71,7 +72,8 @@ class TestEnrichMetadataFromFragment:
             )
 
         gen.assert_called_once_with("https://x.io/doc", "fragment words here", SourceFormat.HTML)
-        assert metadata == {"blockText": "shown", "webUrl": "https://x.io/doc#:~:text=a"}
+        # The mark keeps text joined from the children out of the quote (MEM-V2-CIT-1b); it is dropped before emit.
+        assert metadata == {"blockText": "shown", "webUrl": "https://x.io/doc#:~:text=a", ASSEMBLED_TEXT: True}
 
     def test_noop_when_block_text_already_set(self) -> None:
         metadata = {"blockText": "existing"}

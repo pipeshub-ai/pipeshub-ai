@@ -27,6 +27,9 @@ spec:
         {{- include "pipeshub-ai.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: arango
     spec:
+      {{- with include "pipeshub-ai.imagePullSecrets" $ }}
+      {{- . | nindent 6 }}
+      {{- end }}
       # Store pods never call the Kubernetes API: no service-account token to steal (SEC-D-10).
       automountServiceAccountToken: false
       securityContext:
@@ -111,6 +114,9 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "pipeshub-ai.fullname" . }}-arango
+  annotations:
+    # `helm uninstall` leaves the graph data.
+    helm.sh/resource-policy: keep
   labels:
     {{- include "pipeshub-ai.labels" . | nindent 4 }}
     app.kubernetes.io/component: arango

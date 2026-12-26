@@ -343,6 +343,7 @@ def seed() -> None:
             "confirmPassword": PASSWORD,
             "registeredName": "E2E Org",
             "shortName": "E2E",
+            "setupToken": os.environ.get("PIPESHUB_SETUP_TOKEN", ""),
         })
         state["orgId"] = str((org or {}).get("_id") or (org or {}).get("orgId") or "")
         save_state(state)

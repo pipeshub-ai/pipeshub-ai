@@ -24,15 +24,6 @@ import textwrap
 from pathlib import Path
 from typing import Any
 
-# Keep Python's logging module silent — the CLI uses its own event-based output.
-logging.disable(logging.INFO)
-# logging.basicConfig(
-#     level=logging.DEBUG,
-#     format="%(asctime)s %(name)s [%(levelname)s] %(message)s",
-#     datefmt="%H:%M:%S",
-#     stream=sys.stderr,
-# )
-
 from app.agent_loop_lib.core.responses import RunUsage
 from app.agent_loop_lib.events.base import AgentEvent, EventEmitter, EventType
 from app.agent_loop_lib.modules.providers.budget.pricing import get_pricing
@@ -54,7 +45,9 @@ def _fmt_usage(usage: "RunUsage | None", model: str) -> str:
     if not (in_tok or out_tok):
         return ""
 
-    cost = get_pricing(model).cost_usd(in_tok, out_tok, cache_read, cache_write)
+    cost = get_pricing(model).cost_usd(
+        in_tok, out_tok, cache_read, cache_write, cache_write_1h_tokens=usage.cache_write_1h_tokens,
+    )
 
     def _k(n: int) -> str:
         return f"{n/1000:.1f}k" if n >= 1000 else str(n)
@@ -866,6 +859,9 @@ def _serve_main(argv: list[str]) -> None:
 # ── CLI entry point ────────────────────────────────────────────────────────
 
 def main() -> None:
+    # Keep Python's logging module silent: the CLI uses its own event-based output. Done here, not at import, so a
+    # module that imports the CLI (a test, a tool) keeps its log lines.
+    logging.disable(logging.INFO)
     # Load .env before argparse so env vars are available as defaults
     dotenv = _find_dotenv()
     if dotenv:

@@ -51,7 +51,8 @@ __all__ = ["CORE_FIELDS", "MAX_KEYWORD_CHARS", "MAX_VALUES_PER_ATTRIBUTE", "Buil
 
 #: Core fields the document carries: every stored or derived field except people, organisations,
 #: links and the container (which the access fields already hold).
-CORE_FIELDS = tuple(f for f in FIELDS.values() if f.store is not Store.EDGE and f.name != "container")
+# A parent is kept only once the asker's access check admits it; one index document serves every asker.
+CORE_FIELDS = tuple(f for f in FIELDS.values() if f.store not in (Store.EDGE, Store.PARENT) and f.name != "container")
 
 
 @dataclass
@@ -110,11 +111,15 @@ class _Builder:
                     continue
             elif attr_type is AttributeType.DATE:
                 ms = epoch_ms(v)
-                if ms is not None:
+                # Qdrant and Redis compare a date as a double, and the document's canonical digest has no exact number
+                # for an integer past 2**53, so such a date (beyond any calendar) is unreadable, not filterable.
+                if ms is not None and abs(ms) <= _MAX_EXACT_MS:
                     self.date.append({ELEMENT_KEY: key, ELEMENT_VALUE: ms})
                     continue
             self.notes.unreadable_values += 1
 
+
+_MAX_EXACT_MS = 2**53
 
 #: Types stored as exact keywords: an enum's option id, a person's or record's source form, as given.
 _KEYWORD_TYPES = frozenset({AttributeType.KEYWORD, AttributeType.ENUM, AttributeType.PERSON, AttributeType.REFERENCE})

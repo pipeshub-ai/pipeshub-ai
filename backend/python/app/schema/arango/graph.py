@@ -113,6 +113,12 @@ EDGE_DEFINITIONS = [
         "to_vertex_collections": [CollectionNames.RECORDS.value, CollectionNames.BLOCKS.value],
     },
     {
+        # A record's link references and the link keys it can be found at (kind REFERS_TO, LIVES_AT, LIVED_AT).
+        "edge_collection": CollectionNames.LINK_REFS.value,
+        "from_vertex_collections": [CollectionNames.RECORDS.value],
+        "to_vertex_collections": [CollectionNames.LINK_KEYS.value],
+    },
+    {
         "edge_collection": CollectionNames.USER_DRIVE_RELATION.value,
         "from_vertex_collections": [CollectionNames.USERS.value],
         "to_vertex_collections": [CollectionNames.DRIVES.value],

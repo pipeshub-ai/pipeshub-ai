@@ -8,8 +8,8 @@
 set -euo pipefail
 export PYTHONPATH=/site:/backend PYTHONDONTWRITEBYTECODE=1
 cd /backend
-PG_ADMIN_URL="postgresql://postgres:${PG_ADMIN_PASSWORD}@postgres:5432/${PG_DATABASE}" \
+PG_ADMIN_URL="postgresql://postgres:${PG_ADMIN_PASSWORD}@postgres:5432/${PG_DATABASE}?sslmode=disable" \
 PG_BOOTSTRAP_EXTENSIONS=vector,pg_trgm PG_BOOTSTRAP_ALLOW_NO_PASSWORD=1 \
   python -m db.bootstrap_roles
-PG_MIGRATE_URL="postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD}@postgres:5432/${PG_DATABASE}" \
+PG_MIGRATE_URL="postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD}@postgres:5432/${PG_DATABASE}?sslmode=disable" \
   python -m db.migrate

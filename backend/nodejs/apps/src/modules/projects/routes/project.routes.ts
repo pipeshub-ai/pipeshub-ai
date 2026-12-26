@@ -72,7 +72,7 @@ export function createProjectsRouter(container: Container): Router {
     requireProjectsEnabled,
     requireScopes(OAuthScopeNames.PROJECT_WRITE),
     ValidationMiddleware.validate(createProjectSchema),
-    createProject,
+    createProject(appConfig),
   );
 
   router.get(

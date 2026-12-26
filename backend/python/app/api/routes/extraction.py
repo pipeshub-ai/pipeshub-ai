@@ -68,6 +68,7 @@ require_classify_token = require_service_token(TokenScopes.DOCUMENT_CLASSIFY)
 # is above that and below what would exhaust the process when parsed.
 MAX_CLASSIFY_REQUEST_BYTES = env_positive_int("EXTRACTION_MAX_REQUEST_BYTES", 128 * 1024 * 1024)
 CLASSIFY_PATH = "/api/v1/extract/classify"
+ENTITIES_PATH = "/api/v1/extract/entities"  # the same container as the classify body, so the same cap
 
 # On the router, not the app, so the checks hold wherever this router is included.
 router = APIRouter(
@@ -93,6 +94,8 @@ class ClassifyRequest(BaseModel):
     departments: list[str] = []
     record_name: str = ""
     record_type: str = ""
+    # The record's id: it picks the provider prompt-cache shard (a name would put every same-type copy on one).
+    record_id: str = Field(default="", max_length=256)
     # The caller's stage job (its state key). The model calls are admitted as that job, so the half-open trials of an
     # open breaker rotate over the waiting jobs instead of one job carrying them all.
     job_key: str | None = Field(default=None, max_length=256)
@@ -239,6 +242,7 @@ async def classify(
                             record_name=body.record_name,
                             record_type=body.record_type,
                             block_groups=body.block_container.block_groups,
+                            shard_key=body.record_id,
                         )
                 except (LLMUnavailableError, ExtractionLLMError) as exc:
                     # Logged here, while the call scope still binds the org; the handlers below answer. A refusal by
@@ -323,6 +327,8 @@ class ExtractEntitiesRequest(BaseModel):
     org_id: str | None = None
     record_name: str = ""
     record_type: str = ""
+    # The record's id: it picks the provider prompt-cache shard (a name would put every same-type copy on one).
+    record_id: str = Field(default="", max_length=256)
     reference_time_ms: int | None = None
     tz: str = "UTC"
     enabled_kinds: list[str] = []
@@ -399,7 +405,7 @@ async def extract_entities(
                     config_service,
                     enabled if enabled is not None else default_enabled_kinds(),
                     org_id=org_id,
-                    shard_key=body.record_name,
+                    shard_key=body.record_id,
                 )
                 extraction = await NamedEntityExtractor().extract(
                     NamedEntityRequest(

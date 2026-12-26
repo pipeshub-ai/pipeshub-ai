@@ -98,6 +98,7 @@ from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
     SHAREPOINT_HEALTH_REFUSED,
+    GraphReadFailedError,
     LicenceGateUnreadable,
     OneDrivePermissionsMixin,
     _read_failure,
@@ -652,6 +653,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
         """Forget what SharePoint said about unique permissions, at the start of a run."""
         # Per drive, for this run; None when it couldn't be read.
         self._drive_scopes: dict[str, ListUniquePermissions | None] = {}
+        self._unified_groups: dict[str, bool | None] = {}
+        self._m365_group_owners: dict[str, list[AppUser]] = {}
         # Drives that had a record written this run without knowing whether it inherits.
         self._item_acl_drives: set[str] = set()
         # Set once SharePoint refuses the app itself; no list is asked again this run.
@@ -824,10 +827,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
 
             if not self._pass_date_filters(item):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to date filters.")
+                self.progress.note_filtered("date")
                 return None
 
             if not self._pass_extension_filter(item):
                 self.logger.debug(f"Skipping item {item.name} (ID: {item.id}) due to extention filters.")
+                self.progress.note_filtered("extension")
                 return None
 
             # Get existing record if any
@@ -957,14 +962,24 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 if unresolved_access is not None:
                     unresolved_access.append(item.id)
 
+            unread_owners: list[GraphReadFailedError] = []
             try:
-                new_permissions = await self._convert_to_permissions(permission_result)
+                new_permissions = await self._convert_to_permissions(permission_result, unread_owners=unread_owners)
             except Exception as state_error:
                 # The account state could not be read, so no grant can be judged: the page is read again rather than
                 # moved past an item it did not save, which an unchanged item never brings back.
                 if hold_page_on_incomplete_walk:
                     raise DrivePageIncompleteError(f"account state for item {item.id} could not be read") from state_error
                 raise
+            if unread_owners:
+                # Some groups' owners could not be read. The page is read again while that may help; then the item is
+                # saved with its other grants, and its access is read again on later runs until they can be read.
+                if hold_page_on_incomplete_walk and not all(failure.permanent for failure in unread_owners):
+                    raise DrivePageIncompleteError(f"who item {item.id} is shared with could not be read") from unread_owners[0]
+                if unresolved_access is None:
+                    raise unread_owners[0]  # a reindex: the item keeps its stored access
+                self.logger.warning(f"Item {item.id}: {unread_owners[0]}; saved without that share, to be read again")
+                unresolved_access.append(item.id)
 
             if permission_failure is None:
                 # Graph's list is the item's whole effective access and does not say which
@@ -1758,6 +1773,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 )
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -1767,6 +1783,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 ]
 
                 results = await asyncio.gather(*sync_tasks, return_exceptions=True)
+                self.progress.advance_units("user", len(batch))
                 gate_failure: LicenceGateUnreadable | None = None
                 for user, result in zip(batch, results):
                     if not isinstance(result, BaseException):
@@ -2418,6 +2435,8 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 return
 
             self.logger.debug(f"Starting reindex for {len(records)} OneDrive records")
+            # Read since the last sync started: an owner removed after that must not be granted access again.
+            self._m365_group_owners.clear()
 
             if not self.msgraph_client:
                 self.logger.error("MS Graph client not initialized. Call init() first.")

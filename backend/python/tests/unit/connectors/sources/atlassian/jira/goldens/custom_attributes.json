@@ -1,0 +1,281 @@
+{
+ "bounded": {
+  "definitions": [
+   {
+    "aliases": [
+     "Story point estimate",
+     "story_points"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10016",
+    "label": "Story point estimate",
+    "origin": "connector",
+    "type": "number",
+    "visibility": "record"
+   },
+   {
+    "aliases": [
+     "Go-live"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10040",
+    "label": "Go-live",
+    "origin": "connector",
+    "type": "date",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10041",
+    "label": "Signed off at",
+    "origin": "connector",
+    "type": "date",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10050",
+    "label": "Support level",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   }
+  ],
+  "fetched": [
+   "customfield_10016",
+   "customfield_10040"
+  ],
+  "issues": [
+   {
+    "jira-site-1/customfield_10016": 5,
+    "jira-site-1/customfield_10040": "2026-03-01"
+   },
+   {
+    "jira-site-1/customfield_10016": 0
+   },
+   {
+    "jira-site-1/customfield_10016": 2.5
+   },
+   {}
+  ],
+  "left_out": 9
+ },
+ "unbounded": {
+  "definitions": [
+   {
+    "aliases": [
+     "Story point estimate",
+     "story_points"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10016",
+    "label": "Story point estimate",
+    "origin": "connector",
+    "type": "number",
+    "visibility": "record"
+   },
+   {
+    "aliases": [
+     "Go-live"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10040",
+    "label": "Go-live",
+    "origin": "connector",
+    "type": "date",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10041",
+    "label": "Signed off at",
+    "origin": "connector",
+    "type": "date",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10050",
+    "label": "Support level",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10051",
+    "label": "Platforms",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10052",
+    "label": "Tags",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10053",
+    "label": "Region / country",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10057",
+    "label": "Code",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10060",
+    "label": "Kostenstelle",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10063",
+    "label": "Has spaces in id?",
+    "origin": "connector",
+    "type": "number",
+    "visibility": "record"
+   },
+   {
+    "aliases": [
+     "Customer tier",
+     "tier"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10064",
+    "label": "Customer tier",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [
+     "Release train"
+    ],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_10300",
+    "label": "Release train",
+    "origin": "connector",
+    "type": "keyword",
+    "visibility": "record"
+   },
+   {
+    "aliases": [],
+    "connectorId": "jira-site-1",
+    "connectorName": "JIRA",
+    "description": "",
+    "key": "jira-site-1/customfield_x",
+    "label": "Odd id",
+    "origin": "connector",
+    "type": "number",
+    "visibility": "record"
+   }
+  ],
+  "fetched": [
+   "customfield_10016",
+   "customfield_10040",
+   "customfield_10041",
+   "customfield_10050",
+   "customfield_10051",
+   "customfield_10052",
+   "customfield_10053",
+   "customfield_10057",
+   "customfield_10060",
+   "customfield_10063",
+   "customfield_10064",
+   "customfield_10300",
+   "customfield_x"
+  ],
+  "issues": [
+   {
+    "jira-site-1/customfield_10016": 5,
+    "jira-site-1/customfield_10040": "2026-03-01",
+    "jira-site-1/customfield_10041": "2026-03-02T10:11:12.000+0100",
+    "jira-site-1/customfield_10050": "Gold",
+    "jira-site-1/customfield_10051": [
+     "Web",
+     "iOS"
+    ],
+    "jira-site-1/customfield_10052": [
+     "alpha",
+     "beta"
+    ],
+    "jira-site-1/customfield_10053": "EMEA / France",
+    "jira-site-1/customfield_10060": "CC-7",
+    "jira-site-1/customfield_10064": "Platinum",
+    "jira-site-1/customfield_10300": "Q3"
+   },
+   {
+    "jira-site-1/customfield_10016": 0,
+    "jira-site-1/customfield_10050": "Silver",
+    "jira-site-1/customfield_10053": "APAC",
+    "jira-site-1/customfield_10057": "X-1"
+   },
+   {
+    "jira-site-1/customfield_10016": 2.5,
+    "jira-site-1/customfield_10051": [
+     "Android",
+     "Desktop"
+    ],
+    "jira-site-1/customfield_10053": "AMER"
+   },
+   {}
+  ],
+  "left_out": 0
+ }
+}

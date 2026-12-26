@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3 end to end on a real Redis Streams broker (QA-P3-3; QA's probe `qa-p3-e2e.itest.ts`): the
+ * MEM-V2 V1.1 PR 3 end to end on a real Redis Streams broker: the
  * production outbox lanes (`startOutboxDispatchers`), the real Redis producer, `PartChangeConsumer` with the production
  * consumer count in group `memory-part-registry`, a second unrelated group on the same stream, and injected outages
  * (each fails once and is retried). Shared by the correctness itest (`memory-parts-e2e.redis.itest.ts`, test:itest)
@@ -148,7 +148,7 @@ export function describePartsE2e(
         new OrgLedger(),
         CONVERSATION_ORG_ARGS,
       );
-      const stored = createPartRegistry();
+      const stored = createPartRegistry(null);
       // When each message's holder write committed (after the write, not the `registeredAt` the store set before it).
       const committedAt = new Map<string, number>();
       const registry = new Proxy(stored, {

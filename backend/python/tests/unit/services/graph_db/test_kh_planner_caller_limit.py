@@ -144,7 +144,7 @@ async def test_a_check_waits_for_another_requests_plan_no_longer_than_its_limit(
     await listing
     assert client.calls[0]["timeout"] == Neo4jProvider._KH_QUERY_TIMEOUT_S
     await p._kh_query(STATEMENT, timeout=2.0)
-    assert client.calls[-1]["timeout"] == 2.0
+    assert 0 < client.calls[-1]["timeout"] <= 2.0  # what the read of the server's start time left of it
     assert len(client.calls) == 3  # one planning, two reads
 
 

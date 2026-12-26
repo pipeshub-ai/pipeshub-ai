@@ -37,7 +37,8 @@ import {
 import { CollectionLeadingIcon } from './connectors-collections/collection-row';
 import { MAX_TOOLSETS_LIST_LIMIT, ToolsetsApi, type BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import { ToolsetConnectRows, actionName, actionsToConnect } from './toolset-connect-rows';
-import { hasAnyFilter, sameSelection } from '@/chat/utils/tree-selection';
+import { hasAnyFilter, openSources, sameSelection } from '@/chat/utils/tree-selection';
+import { isHiddenSource } from '@/chat/project-types';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
 import { AgentMcpTabNotice, AgentPanelFooterExtras } from '@/config';
 import type { AgentCapabilities, ChatKnowledgeFilters } from '@/chat/types';
@@ -387,7 +388,8 @@ export function AgentScopedResourcesPanel({
    * Omit when the agent never had knowledge (tools-only / retrieval-less agents).
    */
   const showKnowledgeClearedWarning = useMemo(
-    () => !hasAnyFilter(eff) && hasAnyFilter(defaults),
+    // A source the person can't open leaves nothing to search, though it is still on.
+    () => !hasAnyFilter(openSources(eff)) && hasAnyFilter(defaults),
     [eff, defaults]
   );
 
@@ -553,7 +555,10 @@ export function AgentScopedResourcesPanel({
   const serverQuery = useDebouncedSearch(search.trim(), 300);
   const knowledgeTabRows = tab === 'collections' ? collectionRows : tab === 'connectors' ? connectors : EMPTY_ROWS;
   const searchRoots = useMemo(
-    () => knowledgeTabRows.map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
+    () =>
+      knowledgeTabRows
+        .filter((row) => !isHiddenSource(row.id))
+        .map((row) => ({ id: row.id, nodeType: row.nodeType ?? 'app' })),
     [knowledgeTabRows]
   );
   const listedIds = useMemo(() => new Set(knowledgeTabRows.map((row) => row.id)), [knowledgeTabRows]);
@@ -986,7 +991,7 @@ export function AgentScopedResourcesPanel({
                 name: labelOf(c.id, c.label),
                 nodeType: c.nodeType ?? 'app',
                 connector: connectorIconHint(c),
-                hasChildren: true,
+                hasChildren: !isHiddenSource(c.id),
                 ancestorIds: [],
               }))
             )}

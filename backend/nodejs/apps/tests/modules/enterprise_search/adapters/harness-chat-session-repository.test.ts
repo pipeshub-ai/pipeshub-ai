@@ -68,6 +68,8 @@ describe('HarnessChatSessionRepository', () => {
     ).to.deep.equal({
       ownerId: scope.actorId,
       shared: true,
+      // Its session names no hand-over: the turn's history need not look for one.
+      neverHandedOver: true,
       // Shared with someone as the turn starts: its run is given the earlier answers only.
       readByOthers: true,
       // PERF-E3: what the turn's write needs, so it does not read the session again.
@@ -96,7 +98,7 @@ describe('HarnessChatSessionRepository', () => {
     });
     expect(options).to.deep.equal({ returnDocument: 'after', session: tx });
     expect(
-      select.calledWith('+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev'),
+      select.calledWith('+sessionType +harnessVersion +nextSeq +harnessLedger userId isShared sharedWith projectVisibility rev metadata'),
     ).to.equal(true);
   });
 
@@ -121,6 +123,46 @@ describe('HarnessChatSessionRepository', () => {
     expect(await bound({ isShared: false, sharedWith: [{ userId: 'u2', accessLevel: 'read' }] })).to.equal(false);
   });
 
+  it('a chat handed over: its owner was not its first, or got it back, and some of its turns may be somebody else\'s', async () => {
+    const scope = {
+      orgId: '507f1f77bcf86cd799439011',
+      actorId: '507f191e810c19729de860ea',
+      sessionId: '507f1f77bcf86cd799439012',
+    };
+    const read = async (from: string[]) => {
+      sinon.restore();
+      const session = { userId: scope.actorId, metadata: { handedOver: from.map((by, i) => ({ from: by, seq: i + 1 })) } };
+      const query = { select: sinon.stub().returns({ lean: sinon.stub().resolves(session) }) };
+      sinon.stub(ChatSession, 'findOneAndUpdate').returns(query as never);
+      sinon.stub(ChatSession, 'findOne').returns(query as never);
+      const repo = new HarnessChatSessionRepository();
+      const bound = await repo.bindDurableSession(scope, 1_000, { id: 'tx' } as never);
+      const access = await repo.findStreamAccess(scope);
+      return { shared: bound?.shared, takenOver: bound?.takenOver, seen: access?.takenOver };
+    };
+    expect(await read(['someone'])).to.deep.equal({ shared: true, takenOver: true, seen: true });
+    expect(await read([scope.actorId, 'someone'])).to.deep.equal({ shared: true, takenOver: undefined, seen: undefined });
+    expect(await read([])).to.deep.equal({ shared: false, takenOver: undefined, seen: undefined });
+  });
+
+  it('only a session with no hand-over key at all is said to have had one owner: an odd or empty one is still looked up', async () => {
+    const scope = {
+      orgId: '507f1f77bcf86cd799439011',
+      actorId: '507f191e810c19729de860ea',
+      sessionId: '507f1f77bcf86cd799439012',
+    };
+    const said = async (metadata: unknown): Promise<boolean | undefined> => {
+      sinon.restore();
+      const lean = sinon.stub().resolves({ userId: scope.actorId, metadata });
+      sinon.stub(ChatSession, 'findOneAndUpdate').returns({ select: sinon.stub().returns({ lean }) } as never);
+      return (await new HarnessChatSessionRepository().bindDurableSession(scope, 1_000, { id: 'tx' } as never))
+        ?.neverHandedOver;
+    };
+    for (const none of [undefined, null, {}, { other: 1 }]) expect(await said(none), JSON.stringify(none)).to.equal(true);
+    for (const kept of [null, [], 'odd', {}, 0, [{ from: 'someone', seq: 1 }]])
+      expect(await said({ handedOver: kept }), JSON.stringify(kept)).to.equal(undefined);
+  });
+
   it('CA-5: binds a collaborator only through a write share of a shared session, in the transaction', async () => {
     const lean = sinon.stub().resolves({
       userId: 'owner-1',
@@ -143,7 +185,7 @@ describe('HarnessChatSessionRepository', () => {
         tx as never,
         'collaborator',
       ),
-    ).to.deep.equal({ ownerId: 'owner-1', shared: true, readByOthers: true, accounted: { lastSeq: 0, ledger: null, rev: 0 } });
+    ).to.deep.equal({ ownerId: 'owner-1', shared: true, neverHandedOver: true, readByOthers: true, accounted: { lastSeq: 0, ledger: null, rev: 0 } });
     const [filter, , options] = update.firstCall.args;
     expect(filter).to.not.have.property('userId');
     expect(filter).to.include({ isShared: true, isDeleted: false });

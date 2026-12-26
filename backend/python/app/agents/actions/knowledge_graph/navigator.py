@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     MAX_PAGE_WALK,
@@ -23,6 +24,7 @@ from app.models.entities import (
     link_source_of,
     shown_web_url,
 )
+from app.services.graph_db.common.containment import CONTAINMENT_RELATIONS
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
 
@@ -100,15 +102,9 @@ def cursor_page_held_to_dates(
     return all(getattr(item.nodeType, "value", item.nodeType) == "app" for item in items)
 
 
-# All RecordRelations that represent containment (excluded from "Related" section)
-_CONTAINMENT_RELATIONS = frozenset({
-    RecordRelations.PARENT_CHILD.value,
-    RecordRelations.ATTACHMENT.value,
-})
-
-# All cross-reference relation types (everything else)
+# Every relation that is not containment: the "Related" section.
 _CROSS_REF_RELATIONS = [
-    r.value for r in RecordRelations if r.value not in _CONTAINMENT_RELATIONS
+    r.value for r in RecordRelations if r.value not in CONTAINMENT_RELATIONS
 ]
 
 _MAX_RELATED = 10
@@ -165,6 +161,7 @@ def _node_item_to_row(item: Any) -> NodeRow:
         node_type=node_type or "record",
         sub_type=sub_type,
         is_record=node_type in ("record", "folder"),
+        is_placeholder=getattr(item, "isPlaceholder", None) is True,
         has_children=getattr(item, "hasChildren", False),
         detail=", ".join(detail_parts) or None,
         web_url=getattr(item, "webUrl", None),
@@ -269,6 +266,7 @@ class GraphNavigator:
             return None
         if record is None:
             return None
+        await prepare_shown_fields([record])
         try:
             block = record.to_llm_context(frontend_url=self._frontend_url)
         except Exception as e:
@@ -421,6 +419,8 @@ class GraphNavigator:
                     node_info["nodeType"],
                     node_info.get("subType"),
                 )
+                # The catalog may not have learned this app (a failed or earlier lookup), and the link is fixed here.
+                await learn_app_types(self._graph, [node_info.get("connectorId")])
                 web_url = answered_link(
                     node_info.get("webUrl"), node_info.get("hideWeburl"), node_info.get("connector"), node_id,
                     connector_id=node_info.get("connectorId"), is_record=node_info["nodeType"] in ("record", "folder"),
@@ -513,6 +513,7 @@ class GraphNavigator:
 
         # Enrich rows with typed record context
         if response.typed_records:
+            await prepare_shown_fields(response.typed_records.values())
             self._enrich_rows_from_typed_records(rows, response.typed_records)
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
@@ -537,6 +538,8 @@ class GraphNavigator:
                 logger.error("get_linked_records failed for %s: %s", node_id, error_text(e), exc_info=True)
 
         return NavigationView(
+            cursor_after=response.cursor_after,
+            depth=depth,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

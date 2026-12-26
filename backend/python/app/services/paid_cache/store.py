@@ -32,6 +32,7 @@ from app.modules.transformers.blob_storage import (
     get_shared_session,
 )
 from app.services.paid_cache import call_failures
+from app.utils.http_client_events import expected_statuses
 
 if TYPE_CHECKING:
     from app.modules.transformers.blob_storage import BlobStorage
@@ -49,6 +50,8 @@ _CONFLICT_PAUSE_S = 0.05
 _LOST_RACE = frozenset({HttpStatusCode.PRECONDITION_FAILED.value, HttpStatusCode.CONFLICT.value})
 #: A signed GET of a missing key is 403 when the signer may not list the bucket.
 _ABSENT = frozenset({HttpStatusCode.NOT_FOUND.value, HttpStatusCode.FORBIDDEN.value})
+#: The refusals a bump reads as an outcome: the object is gone, or another write of it came first.
+_BUMP_OUTCOMES = _LOST_RACE | {HttpStatusCode.NOT_FOUND.value}
 
 
 #: The most ids one batch-purge request names (the storage service refuses more).
@@ -557,6 +560,7 @@ class NodePaidResultStore:
                     async with get_shared_session().put(
                         # encoded=True: re-quoting the query would break the signature.
                         URL(entry.url, encoded=True), data=data, headers=headers, skip_auto_headers={"Content-Type"},
+                        trace_request_ctx=expected_statuses(_LOST_RACE),
                     ) as response:
                         body = await response.read()
                         status = response.status
@@ -599,6 +603,7 @@ class NodePaidResultStore:
                 try:
                     async with get_shared_session().put(
                         URL(entry.url, encoded=True), data=data, headers=headers, skip_auto_headers={"Content-Type"},
+                        trace_request_ctx=expected_statuses(_BUMP_OUTCOMES),
                     ) as response:
                         await response.read()
                         status = response.status
@@ -630,7 +635,9 @@ class NodePaidResultStore:
 
         async def attempt() -> VersionedBytes | None:
             try:
-                async with get_shared_session().get(URL(entry.url, encoded=True), headers=dict(entry.headers)) as response:
+                async with get_shared_session().get(
+                    URL(entry.url, encoded=True), headers=dict(entry.headers), trace_request_ctx=expected_statuses(absent),
+                ) as response:
                     if response.status in absent:
                         await response.read()
                         return None
@@ -656,7 +663,9 @@ class NodePaidResultStore:
 
         async def attempt() -> bytes | None:
             try:
-                async with get_shared_session().get(URL(entry.url, encoded=True), headers=dict(entry.headers)) as response:
+                async with get_shared_session().get(
+                    URL(entry.url, encoded=True), headers=dict(entry.headers), trace_request_ctx=expected_statuses(_ABSENT),
+                ) as response:
                     if response.status in _ABSENT:
                         await response.read()
                         return None

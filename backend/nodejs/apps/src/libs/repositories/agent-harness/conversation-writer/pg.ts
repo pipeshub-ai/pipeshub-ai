@@ -1,3 +1,4 @@
+import { writerOf } from '../../conversation/chat-files';
 import {
   getConversationRepository,
   type HarnessSessionRow,
@@ -29,12 +30,13 @@ import type {
   ConversationStatus,
   ConversationWriter,
   RunTranscript,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { isAnswerRow } from './answer-rows';
 import { appendAccountedPg, lockAccounted } from '../history-source/pg';
 import { hasValidIds, sessionIs } from '../chat-session-repository/pg';
-import { runFailureFields, withHostFields } from './mongo';
+import { failureSources, runFailureFields, withHostFields } from './mongo';
 import { hostRowFields } from '../../../../modules/agent-harness/application/host-answer-fields';
 
 type DurableRun = Pick<
@@ -82,6 +84,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         >[3],
         turn.command,
       ),
+      ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),
     };
     const known = accounted ?? (await lockAccounted(ref, tx));
@@ -118,13 +121,18 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedQuestion | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
       await repo.listMessages(
         ref.sessionId,
-        { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, order: 'desc' },
+        {
+          orgId: ref.orgId,
+          limit: REGENERATE_TAIL_MESSAGES,
+          order: 'desc',
+          withSenders: true,
+        },
         tx,
       )
     ).map((row) => row.dto);
@@ -134,6 +142,15 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       .slice(answerAt + 1)
       .find((m) => m.messageType === 'user_query');
     if (question === undefined) return null;
+    // Read before the row goes: the question is written again below everything, as a new row of whoever asks now.
+    const filesPutBy = question.attachments?.length
+      ? await repo.whoPutQuestionFiles(
+          ref.orgId,
+          ref.sessionId,
+          question._id,
+          tx,
+        )
+      : undefined;
     // The tail is newest first, so every row from the question on is in it.
     await repo.deleteMessages(
       tail.filter((m) => m.seq >= question.seq).map((m) => m._id),
@@ -141,7 +158,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: question._id,
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {
@@ -155,6 +175,7 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       attachments: (question.attachments ?? []) as unknown as Array<
         Record<string, unknown>
       >,
+      ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
     };
   }
@@ -184,14 +205,14 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         tx,
         accounted,
         [
-          withHostFields(
-            run,
-            buildAIFailureResponseMessage(
+          withHostFields(run, {
+            ...buildAIFailureResponseMessage(
               transcript.message,
               transcript.parts as IMessagePart[] | undefined,
               runFailureFields(run.runId, transcript),
             ),
-          ),
+            ...failureSources(run, transcript),
+          }),
         ],
         failed(transcript.message, transcript.code),
       );
@@ -268,6 +289,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         ...(label !== undefined ? { label } : {}),
         // Its run was given what earlier turns' tools returned: shown to its asker alone.
         ...(run.earlierResults === true ? { earlierResults: true } : {}),
+        // What the earlier answers its run was given used: it is judged by them too.
+        ...(run.sourcesGiven !== undefined
+          ? { sourcesGiven: run.sourcesGiven }
+          : {}),
       });
       // A turn whose host pinned it: the host's fields, as its own routes store them.
       Object.assign(

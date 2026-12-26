@@ -95,6 +95,12 @@ class Store(Protocol):
 
     async def load_more(self, world: World) -> None: ...
 
+    async def remove_node_only(self, org: str, key: str, collection: str) -> None: ...
+
+    async def add_user_node(self, org: str, key: str, email: str, name: str) -> None: ...
+
+    async def add_stray_membership(self, org: str, user: str) -> None: ...
+
 
 _LOG = logging.getLogger("people-lookup-it")
 
@@ -249,6 +255,48 @@ async def check_members_listed_after_linked_people(store: Store) -> None:
     assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
 
 
+async def check_member_whose_node_is_gone(store: Store) -> None:
+    """A membership edge that outlives its user node (ArangoDB keeps the edge when only the document is removed) is no
+    member: the picker still lists the others instead of failing with a 503."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_other_orgs_dangling_member(store: Store) -> None:
+    """Another org's member whose node is gone: that org's lookup answers (no 503) and this org's list is unchanged."""
+    bob = "u-bob-globex"
+    world = lookup_world()
+    world.users[bob] = {**_user(bob, ORG_B, "bob@globex.test"), "name": "Bob Brown"}
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_B), bob, "users")
+    assert await lookup(store, world, ORG_B, SAM, "bo", AUTHOR, members=True) == []
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False), (PRIYANKA, False)], got
+
+
+async def check_reused_key_of_a_dangling_member(store: Store) -> None:
+    """A removed member's edge into this org stays, and another org writes a user under the same key: this org lists
+    nobody for it, the other org's user is not its member."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.remove_node_only(store.org(ORG_A), PRIYANKA, "users")
+    await store.add_user_node(store.org(ORG_B), PRIYANKA, "priyanka@globex.test", "Priyanka Das")
+    got = await lookup(store, world, ORG_A, ARJUN, "pri", AUTHOR, members=True)
+    assert [(p["id"], p["linked"]) for p in got] == [(PRIYA, True), (PRITAM, False)], got
+
+
+async def check_stray_membership_edge_from_another_org(store: Store) -> None:
+    """Another org's user with a membership edge into this org is not listed by this org."""
+    world = lookup_world()
+    await _load(store, world)
+    await store.add_stray_membership(store.org(ORG_A), SAM)
+    got = await lookup(store, world, ORG_A, ARJUN, "sam", AUTHOR, members=True)
+    assert got == [], got
+
+
 async def check_outsider_only_for_readers_of_p2(store: Store) -> None:
     """TS-PPL-05 (D4): Lena, not a member, is listed by name to Arjun, who reads P2, and to nobody else."""
     world = lookup_world()
@@ -328,9 +376,9 @@ def _with_many_unreadable(world: World, count: int) -> World:
 
 
 async def check_no_match_unreadable_and_other_org_alike(store: Store, rounds: int = 15) -> dict[str, float]:
-    """TS-ISO-02 / TS-ISO-04 / R1-1: no match, a random name, a person with only unreadable records (30, and 1,000)
+    """TS-ISO-02 / TS-ISO-04: no match, a random name, a person with only unreadable records (30, and 1,000)
     and another org's person all answer the same (empty). The time may differ: the lookup probes the named people's
-    records under one deadline, and a deadline counts as timing (scale review R1-10). Returns the
+    records under one deadline, and a deadline counts as timing. Returns the
     medians, for the report."""
     world = _with_many_unreadable(lookup_world(), 1000)
     await _load(store, world)
@@ -407,7 +455,7 @@ async def check_connector_ids_narrow(store: Store) -> None:
 
 
 async def check_matching_parity(store: Store) -> None:
-    """R1-10 on a real store: the bounded lookup answers as the lookup it replaces
+    """On a real store, the bounded lookup answers as the lookup it replaces
     (``people_filter.readable_people_named`` over the reader-checked map), for exact and prefix names, emails, the
     caller and namesakes known only through unreadable records."""
     from app.core.org_context import OrgContext, bind
@@ -457,7 +505,7 @@ def crowded_world() -> World:
 
 
 async def check_no_cap_exact_hit_or_namesake_decides(store: Store) -> None:
-    """R1-2/R1-3/R1-4 by name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
+    """By name: 220 unreadable namesakes, an unreadable exact "Priya" and an unreadable node of
     Priya's email under another name change nothing. Every answer equals the one with unreadable records (and the nodes
     they leave linked to nothing) deleted, and Priya is listed under her own name."""
     world = crowded_world()
@@ -489,7 +537,7 @@ def two_app_world() -> World:
 
 
 async def check_agent_scope(store: Store) -> None:
-    """TS-PPL-03 / R1-5: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
+    """TS-PPL-03: with an agent whose knowledge is the first connector, Xavier (readable only through X2, in the
     second) is not listed and Priya (P1, first connector) is; without the agent both are. An agent with no source lists
     no one. The agent's filters come from the real ``_resolve_turn_filters``, read as the caller."""
     world = two_app_world()
@@ -881,13 +929,25 @@ async def _load_in_chunks(store: Store, world: World) -> None:
             records={k: world.records[k] for k in part}, edges=[e for e in world.edges if e.src in part],
             grants=[g for g in world.grants if g.get("record") in part],
         ))
+    # The planner's statistics, once the whole world is in (a store with a planner to inform names ``analyze``).
+    if (analyze := getattr(store, "analyze", None)) is not None:
+        await analyze()
 
 
-async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10) -> list[dict]:
+async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds: int = 10, hidden_decides: bool = False) -> list[dict]:
     """Bench on a real store: at each size, the broad prefix "person" (every one of the 200 people), a rare
     name, the hidden-only person and no match, through the route; each answer checked, then the median and worst of
-    ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name. Hidden Heavy's
-    unreadable records sit in an app the reader reaches, so past the scan cap the lookup may only fail closed (503)."""
+    ``rounds`` calls. The broad prefix must answer (never the 503) and lists the first 20 people by name.
+    ``hidden_decides``: Hidden Heavy's unreadable records sit in an app the reader reaches, and the lookup must decide that person as nobody,
+    every round, inside the deadline, at the sizes of the bench. ``probe_any_readable`` walks a ref with no candidate count or scan cap
+    (PostgreSQL's person any-order and by-key scans return ``capped=False``), so a 503 there is only the deadline, which is the slow statement this
+    bench exists to catch. The cost of deciding is the person's edges (the by-key read sorts their ids, one each) plus one record read per edge whose record fails the
+    filters (each a primary-key read, so not bounded by the window): about 0.4 s at 20,000 records,
+    0.9 s at 50,000, and 1.7 s at 100,000, where it nears the deadline. Without the flag (the other stores, whose cost for that is not yet bounded)
+    the person may fail closed (503) or answer nobody.
+    """
+    from app.modules.retrieval.people_lookup import DEADLINE_SECONDS
+
     out = []
     for size in sizes:
         world = scale_world(size)
@@ -899,8 +959,9 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
             for label, q, want in (("broad prefix", "person", 20), ("rare name", "person 7", 1),
                                    ("hidden-only", "hidden heavy", 0), ("no match", "zebedee", 0)):
                 got = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
-                if label == "hidden-only" and got == 503:
-                    # Past the store's scan cap of a person's unreadable records the probe cannot decide them: the
+                decided = label != "hidden-only" or hidden_decides
+                if not decided and got == 503:
+                    # A store that does not decide hidden-only (``hidden_decides`` off) may fail closed on a person's unreadable records: the
                     # lookup fails closed (the generic 503), never "no one" from a part. Recorded, not a pass.
                     row["hidden-only answer"] = 503
                 else:
@@ -908,11 +969,202 @@ async def check_broad_prefix_at_scale(store: Store, sizes: list[int], *, rounds:
                 times = []
                 for _ in range(rounds):
                     t = time.monotonic()
-                    await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
+                    again = await lookup(store, world, ORG_A, ARJUN, q, AUTHOR)
                     times.append((time.monotonic() - t) * 1000)
+                    # Every round answers as the first did. Where the answer is not required to be decided, hidden-only may answer 503
+                    # (past the scan cap, or a deadline) or nobody, whichever round.
+                    ok = again == got if decided else again in ([], 503)
+                    assert ok, (size, q, "a later round answered differently", again)
                 row[label] = {"p50_ms": round(statistics.median(times), 1), "max_ms": round(max(times), 1)}
+                if decided:
+                    assert statistics.median(times) < 0.5 * DEADLINE_SECONDS * 1000 and max(times) < DEADLINE_SECONDS * 1000, (
+                        size, q, f"rounds took {row[label]} against a {DEADLINE_SECONDS} s deadline")
         finally:
             await store.clear(world)
         print(f"people lookup scale {row}")
         out.append(row)
     return out
+
+
+# ---- the people merge, as an asker sees it -----------------------------------------------------------------------------
+
+TWYLA_JIRA, TWYLA_CONF = "p-twyla-jira", "p-twyla-conf"
+TWIN_SEEN, TWIN_HIDDEN = "TW1", "TW2"
+TWYLA, OUTSIDE = "Twyla Wren", "twyla@outside.test"
+MEMBER = "pritam@acme.test"
+
+
+def _twin_world(email: str | None, *, hidden_author: str | None = "conf") -> World:
+    """``lookup_world`` plus one Atlassian Cloud account on two records: TW1, which Arjun alone reads, and TW2, which nobody
+    reads. With ``email`` the account's two nodes from before the merge: Jira hid the address (TW1's author), Confluence
+    showed it (TW2's). ``hidden_author`` "member": TW2 names the member himself; None: TW2 does not exist."""
+    world = lookup_world()
+    for rid in (TWIN_SEEN, *((TWIN_HIDDEN,) if hidden_author else ())):
+        world.records[rid] = _rec(rid, ORG_A, "FILE", 9100, 9100)
+    world.grants.append({"kind": "user", "user": ARJUN, "record": TWIN_SEEN})
+    if email is not None:
+        world.person_nodes[TWYLA_JIRA] = {**_user(TWYLA_JIRA, ORG_A, None), "name": TWYLA}
+        world.edges.append(Edge("records", TWIN_SEEN, "person", TWYLA_JIRA, "AUTHORED_BY"))
+        if hidden_author != "member":
+            world.person_nodes[TWYLA_CONF] = {**_user(TWYLA_CONF, ORG_A, email), "name": TWYLA}
+        if hidden_author:
+            world.edges.append(Edge("records", TWIN_HIDDEN, *(
+                ("users", PRITAM) if hidden_author == "member" else ("person", TWYLA_CONF)), "AUTHORED_BY"))
+    return world
+
+
+async def _load_twin(store: Store, world: World) -> tuple[str, str]:
+    """The world, its Jira and Confluence Cloud apps, and the source keys its two nodes had before the merge."""
+    await _load(store, world)
+    org, provider = store.org(ORG_A), store.provider
+    jira, conf = f"{org}-jira-cloud", f"{org}-confluence-cloud"
+    await provider.batch_upsert_nodes([
+        {"_key": a, "orgId": org, "name": t, "type": t, "appGroup": "Atlassian", "scope": "team", "isActive": True,
+         "createdAtTimestamp": 1, "updatedAtTimestamp": 1} for a, t in ((jira, "Jira"), (conf, "Confluence"))], "apps")
+    await provider.batch_create_edges([
+        {"from_id": org, "from_collection": "organizations", "to_id": a, "to_collection": "apps", "createdAtTimestamp": 1}
+        for a in (jira, conf)], "orgAppRelation")
+    nodes = [{"_key": k, "orgId": org, "fullName": TWYLA, "sourceKey": f"{cid}:acc-tw", "createdAtTimestamp": at, "updatedAtTimestamp": at,
+              **({"email": world.person_nodes[k]["email"]} if world.person_nodes[k]["email"] else {})}
+             for k, cid, at in ((TWYLA_JIRA, jira, 1), (TWYLA_CONF, conf, 5)) if k in world.person_nodes]
+    if nodes:
+        await provider.batch_upsert_nodes(nodes, "person")
+    return jira, conf
+
+
+async def _drop_twin(store: Store) -> None:
+    """What the world's own cleanup does not know: the apps, and a person the resolver made."""
+    org, provider = store.org(ORG_A), store.provider
+    made = [p["id"] for p in await provider.get_people_by_source_keys(org, ["atlassian-cloud:acc-tw"]) if p["id"] not in (TWYLA_JIRA, TWYLA_CONF)]
+    if made:
+        await provider.delete_nodes_and_edges(made, "person")
+    await provider.delete_nodes_and_edges([f"{org}-jira-cloud", f"{org}-confluence-cloud"], "apps")
+
+
+async def _fold(store: Store) -> object:
+    from app.connectors.core.base.data_processor import people_merge_job as job
+    from app.connectors.core.interfaces.connector.identity import ATLASSIAN_CLOUD
+
+    with patch.object(job, "MERGE_DELETE_GRACE_S", 0):
+        return await job.merge_namespace_people(store.provider, store.org(ORG_A), ATLASSIAN_CLOUD)
+
+
+async def _listed(store: Store, world: World) -> dict[str, dict[str, dict]]:
+    """asker -> {person id: entry}: whom ``GET /search/people`` lists for each member of the org."""
+    out: dict[str, dict[str, dict]] = {}
+    for asker in sorted(u for u, d in world.users.items() if d["org"] == ORG_A and u != LEFT):
+        for q in ("twy", "pri", "pritam"):
+            got = await lookup(store, world, ORG_A, asker, q, AUTHOR)
+            assert isinstance(got, list), (asker, q, got)
+            out.setdefault(asker, {}).update({p["id"]: p for p in got})
+    return out
+
+
+async def check_a_people_merge_with_an_outsiders_email(store: Store, logged: Callable[[], str]) -> None:
+    """The address belongs to no member: each asker's people after the merge are among those before, the survivor standing
+    for the folded node, and the address is in no answer and no log line."""
+    world = _twin_world(OUTSIDE)
+    try:
+        await _load_twin(store, world)
+        before = await _listed(store, world)
+        assert [a for a, people in before.items() if TWYLA_JIRA in people] == [ARJUN]
+        run = await _fold(store)
+        assert (run.folded, run.deleted) == (1, 1), run
+        after = await _listed(store, world)
+        assert TWYLA_CONF in after[ARJUN]
+        for asker, people in after.items():
+            assert set(people) <= {TWYLA_CONF if p == TWYLA_JIRA else p for p in before[asker]}, asker
+        assert OUTSIDE not in f"{before}{after}{logged()}"
+    finally:
+        await _drop_twin(store)
+
+
+async def check_a_people_merge_with_a_members_email(store: Store) -> None:
+    """The address is a member's, Pritam's: a reader of a record that named the folded node now sees that account as
+    Pritam, by the entry any linked member has. Nobody else's list changes. (An account the org's own connectors tie to a
+    member is shown as that member wherever a readable record names it.)"""
+    world = _twin_world(MEMBER)
+    try:
+        await _load_twin(store, world)
+        before = await _listed(store, world)
+        assert [a for a, people in before.items() if TWYLA_JIRA in people] == [ARJUN]
+        assert PRITAM not in before[ARJUN]
+        run = await _fold(store)
+        assert (run.folded, run.deleted) == (1, 1), run
+        after = await _listed(store, world)
+        for asker, people in after.items():
+            assert set(people) - set(before[asker]) == ({PRITAM} if asker == ARJUN else set()), asker
+            assert set(before[asker]) - set(people) == ({TWYLA_JIRA} if asker == ARJUN else set()), asker
+        assert after[ARJUN][PRITAM] == {"id": PRITAM, "name": NAMES[PRITAM], "isCurrentUser": False, "linked": True}
+    finally:
+        await _drop_twin(store)
+
+
+async def check_an_unreadable_record_changes_no_answer_after_a_people_merge(store: Store) -> None:
+    """The merged graph with TW2, which nobody reads, and without it: every asker's answers are the same."""
+    answers = []
+    for hidden in ("conf", None):
+        world = _twin_world(MEMBER, hidden_author=hidden)
+        try:
+            await _load_twin(store, world)
+            assert (await _fold(store)).folded == 1
+            answers.append(await _listed(store, world))
+        finally:
+            await _drop_twin(store)
+            await store.clear(world)
+    assert PRITAM in answers[0][ARJUN]
+    assert answers[0] == answers[1]
+
+
+async def check_a_people_merge_equals_a_fresh_install(store: Store, *, joined_first: bool) -> None:
+    """The same sightings, Confluence's first, written by the resolver of this build with no merge, against the nodes of
+    an older build plus the merge: every asker sees the same people, so the merge shows nothing the resolver does not.
+    ``joined_first``: Pritam was a member when Confluence showed his address, so its record names him, not a person node."""
+    from app.config.constants.arangodb import Connectors, OriginTypes
+    from app.connectors.core.base.data_processor.record_people import link_record_people
+    from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+    from app.models.entities import RecordType, SourcePerson, WebpageRecord
+
+    class _NotYetAMember:
+        """The store as it was before Pritam joined."""
+
+        def __init__(self, tx: object) -> None:
+            self._tx = tx
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._tx, name)
+
+        async def get_users_by_emails(self, *_: object, **__: object) -> dict:
+            return {}
+
+    def seen(answer: dict[str, dict[str, dict]]) -> dict[str, list[tuple]]:
+        return {a: sorted((p["name"], p["isCurrentUser"], p["linked"]) for p in people.values()) for a, people in answer.items()}
+
+    world = _twin_world(MEMBER, hidden_author="member" if joined_first else "conf")
+    try:
+        await _load_twin(store, world)
+        run = await _fold(store)
+        assert (run.folded, run.rekeyed) == ((0, 1) if joined_first else (1, 1)), run
+        merged = seen(await _listed(store, world))
+    finally:
+        await _drop_twin(store)
+        await store.clear(world)
+    world = _twin_world(None)
+    try:
+        jira, conf = await _load_twin(store, world)
+        org = store.org(ORG_A)
+        for rid, kind, cid, email in ((TWIN_HIDDEN, Connectors.CONFLUENCE, conf, MEMBER), (TWIN_SEEN, Connectors.JIRA, jira, None)):
+            record = WebpageRecord(
+                id=rid, org_id=org, external_record_id=rid, record_name=rid, origin=OriginTypes.CONNECTOR.value,
+                connector_name=kind, connector_id=cid, version=1, record_type=RecordType.CONFLUENCE_PAGE,
+                source_created_at=1000, source_updated_at=1000,
+                authored_by=SourcePerson(source_id="acc-tw", email=email, display_name=TWYLA))
+            async with GraphDataStore(_LOG, store.provider).transaction() as tx:
+                assert await link_record_people(record, tx if joined_first else _NotYetAMember(tx), _LOG) == 1
+        nodes = await store.provider.get_people_by_source_keys(org, ["atlassian-cloud:acc-tw"])
+        assert [p["email"] for p in nodes] == [None if joined_first else MEMBER]
+        fresh = seen(await _listed(store, world))
+    finally:
+        await _drop_twin(store)
+    assert fresh == merged
+    assert any(name == (TWYLA if joined_first else NAMES[PRITAM]) for name, _, _ in fresh[ARJUN]), fresh[ARJUN]

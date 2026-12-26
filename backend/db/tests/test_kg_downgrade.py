@@ -909,6 +909,7 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
+        head = c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0]
     r = run_migrate(url, "downgrade", "kg_0035", PG_MIGRATE_ALLOW_DOWNGRADE="1")
     assert r.returncode == 0, r.stdout
     with connect(cluster, name) as c:
@@ -920,4 +921,4 @@ def test_the_default_order_depth_index_is_built_online_the_name_one_retired_afte
     assert "index kg.records_depth_updated: built in" in r.stdout and "index kg.records_depth_name: dropped (retired by a revision)" in r.stdout, r.stdout
     with connect(cluster, name) as c:
         assert _indexes(c) == (False, True)
-        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == 38
+        assert c.execute("SELECT epoch FROM kernel.schema_epoch WHERE branch = 'kg'").fetchone()[0] == head

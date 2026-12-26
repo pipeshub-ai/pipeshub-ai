@@ -57,6 +57,34 @@ project="$(sed -n '1s/^name: //p' <<<"$config")"
 grep -qx pg-backup <<<"$services" \
   || { echo "pg-restore: the pg-backup service is not in this stack; add docker-compose.postgres-backup.yml and the postgres profile" >&2; exit 2; }
 
+# pg-restore-copy extends pg-backup in docker-compose.postgres-backup.yml only; a Compose file of the operator's that changes pg-backup
+# (another repository, a mounted credential) would not reach it, and the restore would read an older repository without an error. Refused
+# here, before anything is touched (exit 2), naming what differs (scripts/pg-restore-compare.pl). The two resolved services carry the
+# repository's credentials, so they go only to a runtime already trusted with them: the image the scheduler runs, started with no
+# network, no capability and a read-only root, and only after the host has seen that pg-restore-copy runs that same image (so the image
+# that restores is the one that compared, and no image is shown another service's secrets). Needs only Docker.
+pair="$(compose config --format json pg-backup pg-restore-copy)" || {
+  echo "pg-restore: Compose cannot resolve the pg-backup and pg-restore-copy services (above); use the compose files of docker-compose.postgres-backup.yml" >&2; exit 2; }
+# `docker compose config` prints services at four spaces and their keys at six, on every release
+svc_image() { awk -v s="$1" '$0 == "    \"" s "\": {" { f = 1; next } f && /^    }/ { f = 0 }
+  f && /^      "image": "/ { sub(/^      "image": "/, ""); sub(/",?$/, ""); print; exit }' <<<"$pair"; }
+sched_image="$(svc_image pg-backup)"; copy_image="$(svc_image pg-restore-copy)"
+[ -n "$sched_image" ] && [ -n "$copy_image" ] || {
+  echo "pg-restore: the configuration check could not run (no image found for pg-backup or pg-restore-copy); nothing was restored" >&2; exit 5; }
+[ "$sched_image" = "$copy_image" ] || {
+  echo "pg-restore: pg-backup runs $sched_image but pg-restore-copy runs $copy_image; the restore must run the scheduler's image (give pg-restore-copy the same image in your Compose file); nothing was restored" >&2; exit 2; }
+# the program is read first: a missing or empty file must not become `perl -e ''`, which succeeds without comparing anything
+compare_pl="$(cat scripts/pg-restore-compare.pl)" && [ -n "$compare_pl" ] || {
+  echo "pg-restore: the configuration check could not run (scripts/pg-restore-compare.pl is missing or empty); nothing was restored" >&2; exit 5; }
+rc=0
+docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+  --entrypoint perl "$sched_image" -e "$compare_pl" <<<"$pair" || rc=$?
+case "$rc" in
+  0) ;;
+  10) exit 2 ;;
+  *) echo "pg-restore: the configuration check could not run (exit $rc; the cause is above: no perl or JSON::PP in the image, or the image could not be pulled); nothing was restored" >&2; exit 5 ;;
+esac
+
 restore=(pgbackrest restore ${set_label:+"--set=$set_label"} ${timeline:+"--target-timeline=$timeline"})
 case "$target" in
   latest) ;;
@@ -66,7 +94,7 @@ esac
 # A target the repository's WAL cannot carry recovery to (past a gap where the server dropped WAL, or past the last archived segment)
 # would stop the restored server at the end of recovery, and in place, with restart: always, start it again and again. The repository
 # decides, not the gap markers of pg-backup (on this machine, and lost with it): refused here, before anything is touched (exit 4).
-reach() { compose run --rm --no-deps -T --entrypoint perl pg-backup - "$1" "$2" "$set_label" "$timeline" < scripts/pg-restore-reach.pl; }
+reach() { compose run --rm --no-deps -T --entrypoint perl pg-restore-copy - "$1" "$2" "$set_label" "$timeline" < scripts/pg-restore-reach.pl; }
 case "$target" in
   latest) ;;
   lsn:*) reach lsn "${target#lsn:}" ;;
@@ -97,11 +125,11 @@ echo "pg-restore: restoring ${target} into volume ${volume}"
 # A new named volume takes the owner of the image's /pgbackrest-restore (postgres); one that does not (another volume driver, or a volume
 # made elsewhere) is handed to postgres here, as root, so that pgBackRest itself never runs as root. pg-backup drops every capability, and
 # root without them may neither chown (CHOWN) nor chmod a directory it no longer owns (FOWNER); this step takes back only those two.
-compose run --rm --no-deps -T -u root --cap-add CHOWN --cap-add FOWNER -v "$volume:/pgbackrest-restore" --entrypoint sh pg-backup \
+compose run --rm --no-deps -T -u root --cap-add CHOWN --cap-add FOWNER -v "$volume:/pgbackrest-restore" --entrypoint sh pg-restore-copy \
   -c 'chown postgres:postgres /pgbackrest-restore && chmod 0700 /pgbackrest-restore'
 # pg1-path through the environment, not the command line: pgBackRest copies command-line options into the restored restore_command, and
 # the server that replays the WAL has its data at another path (the stack's server at /var/lib/postgresql/data)
-compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" -e PGBACKREST_PG1_PATH=/pgbackrest-restore pg-backup "${restore[@]}"
+compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" -e PGBACKREST_PG1_PATH=/pgbackrest-restore pg-restore-copy "${restore[@]}"
 trap - EXIT   # from here on the copy stays, to inspect
 
 if [ "$in_place" = 1 ]; then
@@ -113,7 +141,7 @@ fi
 # hot-standby.html, 26.4.3), so the copy takes them from the restored control file.
 # shortcut: a size raised on the original after this backup pauses recovery (below: the script stops and shows the log naming it);
 # restart the copy with that setting raised.
-sizes=$(compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" --entrypoint pg_controldata pg-backup /pgbackrest-restore |
+sizes=$(compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" --entrypoint pg_controldata pg-restore-copy /pgbackrest-restore |
   awk -F': *' '{ n = $1; sub(/ setting$/, "", n) }
     n ~ /^max_(connections|worker_processes|wal_senders)$/ { print "-c " n "=" $2 }
     n == "max_prepared_xacts" { print "-c max_prepared_transactions=" $2 }
@@ -123,8 +151,9 @@ sizes=$(compose run --rm --no-deps -T -v "$volume:/pgbackrest-restore" --entrypo
 # shortcut: the copy runs within the pg-backup service's memory limit (PG_BACKUP_MEMORY_LIMIT, 1G); raise it before restoring a large
 # database you want to query hard, or restore --in-place.
 # shellcheck disable=SC2086 # $sizes is "-c name=value" words
+# a service of its own, not pg-backup: Compose before v2.39.3 sends `exec pg-backup` to a running one-off of that service (see its definition)
 compose run -d --no-deps --name "$volume" -v "$volume:/pgbackrest-restore" \
-  -e PGDATA=/pgbackrest-restore -e PGBACKREST_PG1_PATH=/pgbackrest-restore --entrypoint docker-entrypoint.sh pg-backup \
+  -e PGDATA=/pgbackrest-restore -e PGBACKREST_PG1_PATH=/pgbackrest-restore --entrypoint docker-entrypoint.sh pg-restore-copy \
   postgres -c shared_preload_libraries=pg_stat_statements,auto_explain,pg_textsearch -c unix_socket_directories=/tmp \
   -c archive_mode=off $sizes >/dev/null
 # Recovery is over once the server accepts writes (it promotes at the target). A target past the end of the archive stops the server;

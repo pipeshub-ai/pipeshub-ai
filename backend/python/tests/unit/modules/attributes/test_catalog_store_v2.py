@@ -19,6 +19,7 @@ from app.modules.attributes.catalog_store import (
 from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
+    ClaimMethod,
     InvalidAttribute,
 )
 from app.modules.record_index.catalog import definitions_to_rows
@@ -187,19 +188,44 @@ def test_a_shape_change_bumps_the_key_epoch_and_a_label_change_does_not() -> Non
     assert {d.key: d.key_epoch for d in asyncio.run(_store(config).load("org"))}[changed[0].key] == 2
 
 
+
+def test_a_key_that_loses_a_claim_method_gets_a_new_key_epoch() -> None:
+    # Without EXTRACTED the resolver no longer takes an extracted value, so every projected document of the key changes.
+    config = _Config()
+    store = _store(config)
+    asyncio.run(store.save_scope("org", "jira-1", _defs("jira-1", 1, claim_methods=(ClaimMethod.CONNECTOR, ClaimMethod.EXTRACTED))))
+    asyncio.run(store.save_scope("org", "jira-1", _defs("jira-1", 1, claim_methods=(ClaimMethod.CONNECTOR,))))
+    assert [d.key_epoch for d in asyncio.run(_store(config).load("org"))] == [1]
+
 def test_a_scope_without_a_pointer_is_read_from_v1_and_one_with_a_pointer_never_is() -> None:
     config = _Config()
     config.values[f"{CATALOG_ROOT}/org/jira-9/00000"] = definitions_to_rows(_defs("jira-9", 2))
     config.values[f"{CATALOG_ROOT}/org/jira-1/00000"] = definitions_to_rows(_defs("jira-1", 9))
-    asyncio.run(_store(config, write_v1=False).save_scope("org", "jira-1", _defs("jira-1", 1)))
+    asyncio.run(_store(config).save_scope("org", "jira-1", _defs("jira-1", 1)))
     keys = sorted(d.key for d in asyncio.run(_store(config).load("org")))
     assert keys == ["jira-1/customfield_00000", "jira-9/customfield_00000", "jira-9/customfield_00001"]
 
 
-def test_a_save_also_writes_v1_pages_for_a_release_that_reads_only_v1() -> None:
+def test_load_scopes_answers_what_load_answers_for_those_scopes_and_lists_no_other_scope() -> None:
     config = _Config()
+    config.values[f"{CATALOG_ROOT}/org/jira-9/00000"] = definitions_to_rows(_defs("jira-9", 2))
+    config.values[f"{CATALOG_ROOT}/org/jira-1/00000"] = definitions_to_rows(_defs("jira-1", 9))
+    config.values[f"{CATALOG_ROOT}/org/jira-5/00000"] = definitions_to_rows(_defs("jira-5", 3))
+    asyncio.run(_store(config).save_scope("org", "jira-1", _defs("jira-1", 1)))
+    store = _store(config)
+    whole = asyncio.run(store.load("org"))
+    some = asyncio.run(store.load_scopes("org", ["jira-1", "jira-9", "jira-1", "*"]))
+    assert sorted(d.key for d in some) == sorted(d.key for d in whole if d.connector_id in ("jira-1", "jira-9"))
+
+
+def test_a_save_writes_no_v1_page_and_leaves_the_seal() -> None:
+    config = _Config()
+    config.values[f"{CATALOG_ROOT}/org/jira-1/00000"] = definitions_to_rows(_defs("jira-1", 9))
     asyncio.run(_store(config).save_scope("org", "jira-1", _defs("jira-1", 2)))
-    assert len(config.values[f"{CATALOG_ROOT}/org/jira-1/00000"]) == 2
+    v1 = {k: v for k, v in config.values.items() if k.startswith(f"{CATALOG_ROOT}/")}
+    seal = v1.pop(f"{CATALOG_ROOT}/org/jira-1/{cs.V1_SEAL}")
+    assert v1 == {}
+    assert seal["v"] == cs.V1_SEAL_VERSION and seal["seal"] == config.values[f"{cs.V2_ROOT}/org/jira-1/pointer"]["v1_sealed"]
 
 
 def test_an_unreadable_definition_or_a_failed_read_raises_never_reads_empty() -> None:

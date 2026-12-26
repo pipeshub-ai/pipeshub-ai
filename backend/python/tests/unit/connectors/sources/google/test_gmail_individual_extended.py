@@ -178,22 +178,22 @@ class TestPassDateFilter:
 class TestProcessMessage:
     async def test_new_message(self, connector):
         msg = _make_gmail_message()
-        result = await connector._process_gmail_message("u@e.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@e.com", msg, "t1")
         assert result is not None
         assert result.is_new is True
 
     async def test_no_id(self, connector):
-        result = await connector._process_gmail_message("u@e.com", {"payload": {}}, "t1", None)
+        result = await connector._process_gmail_message("u@e.com", {"payload": {}}, "t1")
         assert result is None
 
     async def test_sent_label(self, connector):
         msg = _make_gmail_message(label_ids=["SENT"])
-        result = await connector._process_gmail_message("u@e.com", msg, "t1", None)
+        result = await connector._process_gmail_message("u@e.com", msg, "t1")
         assert "SENT" in result.record.external_record_group_id
 
     async def test_sender_gets_owner_permission(self, connector):
         msg = _make_gmail_message(from_email="user@e.com")
-        result = await connector._process_gmail_message("user@e.com", msg, "t1", None)
+        result = await connector._process_gmail_message("user@e.com", msg, "t1")
         assert result.new_permissions == []
 
 

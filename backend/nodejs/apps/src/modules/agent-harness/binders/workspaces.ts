@@ -24,9 +24,17 @@ import { EngineSignInService } from '../application/engine-signin-service';
 import { HarnessCapabilityService } from '../application/capability-service';
 import { CodingEngineService } from '../application/coding-engine-service';
 import { SessionRepositoryService } from '../application/session-repository-service';
-import { sessionPullRequests } from '../application/session-pull-requests';
+import {
+  sessionClonedRepository,
+  sessionPullRequests,
+} from '../application/session-pull-requests';
 import type { ExecutionStore } from '../ports/execution-store';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  ownRunViewsOf,
+} from './context';
 import {
   AGENT_HARNESS_EXECUTION_SERVICE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -98,6 +106,8 @@ export const bindSessionForks: HarnessBinder = (binding) => {
           artifacts: context.container.get<SharedArtifactService>(
             AGENT_HARNESS_SHARED_ARTIFACTS,
           ),
+          sources: forks.sources,
+          ...(forks.shown !== undefined ? { shown: forks.shown } : {}),
           copier: forks.artifacts,
           workspaces: {
             service: context.container.get<WorkspaceService>(
@@ -107,6 +117,10 @@ export const bindSessionForks: HarnessBinder = (binding) => {
               workspaceKeys(binding),
               forks.objects,
             ),
+            shown: (scope, revision) =>
+              context.container
+                .get<SessionWorkspaceService>(AGENT_HARNESS_SESSION_WORKSPACES)
+                .shownFiles(scope, revision),
           },
           transaction: inDurableTransaction,
           newSessionId: newObjectId,
@@ -141,6 +155,7 @@ export const bindSessionWorkspaces: HarnessBinder = (binding) => {
           files !== undefined
             ? (orgId, sessionId) => files.writer(orgId, sessionId)
             : undefined,
+          ownRunViewsOf(context.container),
         ),
     )
     .inSingletonScope();
@@ -217,26 +232,28 @@ export const bindSessionRepositories: HarnessBinder = ({
   }
   container
     .bind<SessionRepositoryService>(AGENT_HARNESS_SESSION_REPOSITORIES)
-    .toDynamicValue(
-      (context) =>
-        new SessionRepositoryService({
-          preferences,
-          transaction: controlPlane,
-          toolsets,
-          workspaces: context.container.get<WorkspaceService>(
-            AGENT_HARNESS_WORKSPACES,
-          ),
-          engines: context.container.get<CodingEngineService>(
-            AGENT_HARNESS_CODING_ENGINES,
-          ),
-          pullRequests: sessionPullRequests({
-            runs: context.container.get<ExecutionStore>(
-              AGENT_HARNESS_EXECUTION_STORE,
-            ),
-            journal: journal.runJournal,
-          }),
-          ...(logger !== undefined ? { logger } : {}),
-        }),
-    )
+    .toDynamicValue((context) => {
+      const runJournals = {
+        runs: context.container.get<ExecutionStore>(
+          AGENT_HARNESS_EXECUTION_STORE,
+        ),
+        journal: journal.runJournal,
+      };
+      return new SessionRepositoryService({
+        sessions: dependencies.sessions,
+        preferences,
+        transaction: controlPlane,
+        toolsets,
+        workspaces: context.container.get<WorkspaceService>(
+          AGENT_HARNESS_WORKSPACES,
+        ),
+        engines: context.container.get<CodingEngineService>(
+          AGENT_HARNESS_CODING_ENGINES,
+        ),
+        pullRequests: sessionPullRequests(runJournals),
+        clonedRepository: sessionClonedRepository(runJournals),
+        ...(logger !== undefined ? { logger } : {}),
+      });
+    })
     .inSingletonScope();
 };

@@ -8,12 +8,17 @@ from harness_core.memories.recall import (
     MEMORY_STEP,
     MemoryContextHost,
     MemoryContextShaper,
+    MemoryNoteResolver,
     MemoryRecallStep,
     memory_slot,
     memory_text,
     with_memory,
 )
-from harness_core.memories.recall_tool import RECALL_MEMORIES_TOOL, RecallMemoriesTool
+from harness_core.memories.recall_tool import (
+    MEMORY_LABEL_PREFIX,
+    RECALL_MEMORIES_TOOL,
+    RecallMemoriesTool,
+)
 from harness_core.memories.render import (
     MemoryRenderLimits,
     RenderedMemories,
@@ -40,6 +45,7 @@ from harness_core.memories.unavailable import (
 __all__ = [
     "FORGET_MEMORY_TOOL",
     "MEMORY_KINDS",
+    "MEMORY_LABEL_PREFIX",
     "MEMORY_SCOPES",
     "MEMORY_SLOT",
     "MEMORY_STEP",
@@ -49,6 +55,7 @@ __all__ = [
     "InMemoryMemorySource",
     "MemoryContextHost",
     "MemoryContextShaper",
+    "MemoryNoteResolver",
     "MemoryKind",
     "MemoryProposal",
     "MemoryRecallStep",

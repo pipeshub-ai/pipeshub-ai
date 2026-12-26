@@ -132,7 +132,7 @@ async def test_the_take_covers_what_asyncpg_sends_for_both_statements_with_the_c
             await conn.fetch(writes._INSERT_NEW, warm.org, coll, space, warm.point_ids, warm.group_keys, warm.vrids, warm.block_ids,
                              warm.ent_types, warm.ent_ids, warm.ent_kinds, warm.ent_levels, warm.embeddings, warm.term_start,
                              warm.term_end, warm.terms, warm.weights, warm.payloads, warm.contents, warm.owner_ids, warm.item_ids,
-                             warm.partition_keys, warm.statuses, list(warm.point_ids))
+                             warm.partition_keys, warm.statuses, list(warm.point_ids), warm.said_ats)
             await wtx.rollback()
             for n, nnz, membership in ((1, 0, "none"), (1, 2, "small"), (1, 200, "scope"), (2, 30, "small"), (20, 200, "small"), (50, 150, "small")):
                 points = wp.make_points(rng, n, DIMS, org=ORG, nnz=nnz, membership=membership)
@@ -150,7 +150,7 @@ async def test_the_take_covers_what_asyncpg_sends_for_both_statements_with_the_c
                         if name == "update":
                             await conn.fetch(writes._LOCK_OLD, b.org, coll, space, todo)
                         before = sent
-                        await conn.fetch(sql, *args, todo)
+                        await conn.fetch(sql, *args, todo, b.said_ats)
                         await asyncio.sleep(0.05)
                         got = sent - before
                         model = model_args + ws.BIND_FRAMING + ws.parse_bytes(sql)

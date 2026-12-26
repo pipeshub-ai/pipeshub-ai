@@ -1,3 +1,4 @@
+import { keepLinkSignIn, takeLinkSignIn } from './link-sign-in';
 import { apiClient } from '@/lib/api';
 import { publicAuthClient } from '@/lib/api/public-auth-client';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
@@ -34,6 +35,7 @@ import { expandRelativeDatetimeFiltersForSave } from './utils/expand-relative-da
 import { pruneInactiveFilterValues } from './utils/prune-inactive-filter-values';
 import { isDesktopOfflineError } from './utils/local-fs-helpers';
 import { browserOAuthBaseUrl } from '@/lib/api/frontend-public-url';
+import type { ConnectorProgress } from './utils/connector-progress';
 const BASE_URL = '/api/v1/connectors';
 
 /** Normalized DELETE /connectors/:id body for optimistic UI merge. */
@@ -564,6 +566,19 @@ export const ConnectorsApi = {
     return data;
   },
 
+  /** What a connector (or collection) is doing now; `full` adds recent runs and stats by reason. */
+  async getConnectorProgress(
+    connectorId: string,
+    detail: 'summary' | 'full' = 'summary',
+    options?: { suppressErrorToast?: boolean }
+  ): Promise<ConnectorProgress> {
+    const { data } = await apiClient.get<{ data: ConnectorProgress }>(
+      `${BASE_URL}/${connectorId}/progress`,
+      { params: { detail }, ...options }
+    );
+    return data.data;
+  },
+
   /** Why a person can or cannot read a record. Org admins only. The caller words every failure. */
   async explainAccess(
     connectorId: string,
@@ -714,11 +729,13 @@ export const ConnectorsApi = {
     return data;
   },
 
+  /** Where to sign in with the source. This browser keeps what lets it, and no other, finish. */
   async authorizeUserAccessLink(token: string): Promise<string> {
-    const { data } = await publicAuthClient.post<{ authorizationUrl: string }>(
+    const { data } = await publicAuthClient.post<{ authorizationUrl: string; browserKey: string }>(
       `${BASE_URL}/user-access/link/authorize`,
       { token }
     );
+    keepLinkSignIn(data.authorizationUrl, data.browserKey);
     return data.authorizationUrl;
   },
 
@@ -733,7 +750,7 @@ export const ConnectorsApi = {
   ): Promise<{ success: boolean; connectorName?: string; error_message?: string }> {
     const { data } = await publicAuthClient.post<{ success: boolean; connectorName?: string; error_message?: string }>(
       `${BASE_URL}/user-access/link/complete`,
-      { code, state }
+      { code, state, browserKey: takeLinkSignIn(state) }
     );
     return data;
   },

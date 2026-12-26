@@ -71,6 +71,7 @@ import {
   getConnectorEgressIps,
   getActiveAgentInstances,
   getConnectorStats,
+  getConnectorProgress,
   getPermissionStatus,
   getConnectorDeletionStatus,
   setPermissionFilter,
@@ -364,6 +365,8 @@ const connectLinkCompleteSchema = z.object({
   body: z.object({
     code: z.string().min(1).max(4000),
     state: z.string().min(1).max(4000),
+    // What `authorize` gave the browser that started; without it the connector service refuses the sign-in.
+    browserKey: z.string().max(200).optional(),
   }),
 });
 
@@ -653,6 +656,15 @@ export const getRecordBlockPositionSchema = z.object({
       z.number().check(integerCheck()).min(0).max(MAX_BLOCK_INDEX),
     ),
   }),
+});
+
+/**
+ * Schema for getting what a connector is doing now: `summary` for cards,
+ * `full` (adds the stats and why records are not searchable) for the panel.
+ */
+const getConnectorProgressSchema = z.object({
+  params: z.object({ connectorId: z.string().min(1) }),
+  query: z.object({ detail: z.enum(['summary', 'full']).optional() }),
 });
 
 /**
@@ -1082,6 +1094,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_READ, OAuthScopeNames.KB_READ),
     ValidationMiddleware.validate(getConnectorStatsSchema),
     getConnectorStats(config),
+  );
+
+  /**
+   * GET /:connectorId/progress
+   * The running sync, recent runs, the last failure and indexing progress
+   */
+  router.get(
+    '/:connectorId/progress',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ, OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(getConnectorProgressSchema),
+    getConnectorProgress(config),
   );
 
   /**

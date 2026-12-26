@@ -188,6 +188,33 @@
    "sessionId": "ses-1",
    "streamId": "ses-1",
    "seq": 7,
+   "type": "x.pipeshub.citations.recorded",
+   "schemaVersion": 1,
+   "critical": false,
+   "ts": "2026-01-01T00:00:00.000Z",
+   "writer": "worker",
+   "visibility": "owner",
+   "data": {
+    "skillLabels": [
+     {
+      "skill": "harness/marks_unnamed/run-golden.a1",
+      "label": {
+       "complete": true,
+       "sources": [],
+       "unnamedReads": false
+      }
+     }
+    ]
+   },
+   "runId": "run-golden",
+   "attemptId": "run-golden.a1",
+   "fence": 1
+  },
+  {
+   "orgId": "org-1",
+   "sessionId": "ses-1",
+   "streamId": "ses-1",
+   "seq": 8,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -211,7 +238,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 8,
+   "seq": 9,
    "type": "turn.started",
    "schemaVersion": 1,
    "critical": true,
@@ -229,7 +256,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 9,
+   "seq": 10,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -259,7 +286,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 10,
+   "seq": 11,
    "type": "loop.state_saved",
    "schemaVersion": 1,
    "critical": true,
@@ -288,7 +315,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 11,
+   "seq": 12,
    "type": "model.request",
    "schemaVersion": 1,
    "critical": true,
@@ -311,7 +338,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 12,
+   "seq": 13,
    "type": "model.response",
    "schemaVersion": 1,
    "critical": true,
@@ -353,7 +380,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 13,
+   "seq": 14,
    "type": "x.pipeshub.message.presented",
    "schemaVersion": 1,
    "critical": false,
@@ -371,7 +398,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 14,
+   "seq": 15,
    "type": "x.pipeshub.tool.call_presented",
    "schemaVersion": 1,
    "critical": false,
@@ -392,7 +419,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 15,
+   "seq": 16,
    "type": "tool.intent",
    "schemaVersion": 1,
    "critical": true,
@@ -417,7 +444,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 16,
+   "seq": 17,
    "type": "tool.outcome",
    "schemaVersion": 1,
    "critical": true,
@@ -444,7 +471,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 17,
+   "seq": 18,
    "type": "x.pipeshub.tool.result_presented",
    "schemaVersion": 1,
    "critical": false,
@@ -466,7 +493,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 18,
+   "seq": 19,
    "type": "x.pipeshub.citations.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -544,6 +571,7 @@
       "is_dependent_node": false,
       "is_file": true,
       "extension": "txt",
+      "fetched_at": "<timestamp>",
       "context_metadata": "Record ID: live:00000000000000000000000000000001\nName: Q3 plan.txt\nConnector: DRIVE\nType: FILE\nExternal ID: file-q3\nCreated At: N/A\nLast Updated At: N/A\nConnector ID: N/A\nMIME Type: text/plain\nFile Information:\n* Extension: txt",
       "frontend_url": ""
      }
@@ -558,7 +586,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 19,
+   "seq": 20,
    "type": "x.pipeshub.provenance.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -589,7 +617,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 20,
+   "seq": 21,
    "type": "turn.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -607,7 +635,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 21,
+   "seq": 22,
    "type": "turn.started",
    "schemaVersion": 1,
    "critical": true,
@@ -625,7 +653,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 22,
+   "seq": 23,
    "type": "model.request",
    "schemaVersion": 1,
    "critical": true,
@@ -633,7 +661,7 @@
    "writer": "worker",
    "visibility": "owner",
    "data": {
-    "contextDigest": "sha256:c61f08e79b19255cf333648c7da21ad9147848405caf97eeef7a06bf984caf36",
+    "contextDigest": "sha256:26104a0b0d5f31ac9c56a24d44396f0ef3cf65fedfd54776e96e3f186e5c522e",
     "route": {
      "provider": "openai",
      "model": "scripted-model"
@@ -648,7 +676,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 23,
+   "seq": 24,
    "type": "model.response",
    "schemaVersion": 1,
    "critical": true,
@@ -684,7 +712,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 24,
+   "seq": 25,
    "type": "x.pipeshub.message.presented",
    "schemaVersion": 1,
    "critical": false,
@@ -702,7 +730,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 25,
+   "seq": 26,
    "type": "message.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -726,7 +754,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 26,
+   "seq": 27,
    "type": "turn.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -744,7 +772,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 27,
+   "seq": 28,
    "type": "x.pipeshub.answer.finalized",
    "schemaVersion": 1,
    "critical": false,
@@ -789,7 +817,17 @@
        "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
-       "externalRecordId": "file-q3"
+       "externalRecordId": "file-q3",
+       "fetchedAt": "<timestamp>",
+       "blockId": "block-0",
+       "span": {
+        "start": 0,
+        "end": 27
+       },
+       "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+       "quote": {
+        "exact": "The Q3 launch moves to May."
+       }
       },
       "citationType": "vectordb|document"
      },
@@ -823,7 +861,17 @@
        "hideWeburl": true,
        "updatedAt": null,
        "sourceKind": "live",
-       "externalRecordId": "file-q3"
+       "externalRecordId": "file-q3",
+       "fetchedAt": "<timestamp>",
+       "blockId": "block-1",
+       "span": {
+        "start": 0,
+        "end": 27
+       },
+       "quoteHash": "sha256-/7Re8xyetFgtZ8O1dw2V9PU0qcHhn0tWM9C+liz+i9Q=",
+       "quote": {
+        "exact": "The Q3 budget is unchanged."
+       }
       },
       "citationType": "vectordb|document"
      }
@@ -843,7 +891,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 28,
+   "seq": 29,
    "type": "x.pipeshub.outcome.recorded",
    "schemaVersion": 1,
    "critical": false,
@@ -871,7 +919,7 @@
    "orgId": "org-1",
    "sessionId": "ses-1",
    "streamId": "ses-1",
-   "seq": 29,
+   "seq": 30,
    "type": "run.completed",
    "schemaVersion": 1,
    "critical": true,
@@ -888,7 +936,7 @@
  ],
  "live": [
   {
-   "afterSeq": 6,
+   "afterSeq": 7,
    "frameId": "d:run-golden:1:1:1",
    "frame": {
     "runId": "run-golden",
@@ -902,7 +950,7 @@
    }
   },
   {
-   "afterSeq": 19,
+   "afterSeq": 20,
    "frameId": "d:run-golden:1:2:1",
    "frame": {
     "runId": "run-golden",
@@ -944,7 +992,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-0",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+        "quote": {
+         "exact": "The Q3 launch moves to May."
+        }
        },
        "citationType": "vectordb|document"
       }
@@ -953,7 +1011,7 @@
    }
   },
   {
-   "afterSeq": 19,
+   "afterSeq": 20,
    "frameId": "d:run-golden:1:2:2",
    "frame": {
     "runId": "run-golden",
@@ -995,7 +1053,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-0",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-ifvfxY5klCvnuwMLEuYa9WqKVCDZffXmOcidRWySWug=",
+        "quote": {
+         "exact": "The Q3 launch moves to May."
+        }
        },
        "citationType": "vectordb|document"
       },
@@ -1029,7 +1097,17 @@
         "hideWeburl": true,
         "updatedAt": null,
         "sourceKind": "live",
-        "externalRecordId": "file-q3"
+        "externalRecordId": "file-q3",
+        "fetchedAt": "<timestamp>",
+        "blockId": "block-1",
+        "span": {
+         "start": 0,
+         "end": 27
+        },
+        "quoteHash": "sha256-/7Re8xyetFgtZ8O1dw2V9PU0qcHhn0tWM9C+liz+i9Q=",
+        "quote": {
+         "exact": "The Q3 budget is unchanged."
+        }
        },
        "citationType": "vectordb|document"
       }

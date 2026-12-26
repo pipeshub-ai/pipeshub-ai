@@ -2,12 +2,18 @@ import axios from 'axios';
 import { injectRequestHeaders } from '../../../libs/context/request-context';
 import FormData from 'form-data';
 import { markdownToSlackMrkdwn, markdownToText } from './utils/md_to_mrkdwn';
-import { escapeSlackText, safeLinkLabel } from './utils/slack-escape';
+import {
+  escapeSlackText,
+  safeLinkLabel,
+  slackFileLink,
+  slackLink,
+} from './utils/slack-escape';
 import { type SlackBotConfig } from './botRegistry';
 import {
   CUT_OFF_FAIL_REASON,
   isCutOffAnswer,
 } from '../../../modules/enterprise_search/utils/cut-off-answer';
+import { hasSignedUrlQuery } from '../../../modules/enterprise_search/utils/signed-url';
 
 // ---------------------------------------------------------------------------
 // Interfaces & Types
@@ -2213,7 +2219,13 @@ export function resolveSlackArtifactLink(artifact: {
     return buildFrontendRecordUrl(recordId);
   }
   const downloadUrl = artifact.downloadUrl?.trim() || "";
-  if (!downloadUrl || downloadUrl.startsWith("record:")) {
+  // A signed storage link opens the file for whoever reads the message, with no
+  // access check, so it is never posted.
+  if (
+    !downloadUrl ||
+    downloadUrl.startsWith("record:") ||
+    hasSignedUrlQuery(downloadUrl)
+  ) {
     return null;
   }
   if (/^https?:\/\//i.test(downloadUrl)) {
@@ -2223,6 +2235,16 @@ export function resolveSlackArtifactLink(artifact: {
     return `${getFrontendBaseUrl()}${downloadUrl}`;
   }
   return null;
+}
+
+/**
+ * The link to an artifact from resolveSlackArtifactLink. Only a page of this app shows the file name as given: another
+ * address can come from a marker the model wrote, so its label goes through the check of every other link.
+ */
+export function slackArtifactLink(link: string, fileName: string): string {
+  return link.startsWith(`${getFrontendBaseUrl()}/`)
+    ? slackFileLink(link, fileName)
+    : slackLink(link, fileName);
 }
 
 // ---------------------------------------------------------------------------

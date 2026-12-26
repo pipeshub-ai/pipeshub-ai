@@ -6,7 +6,7 @@
 #   PIPESHUB_COMPOSE_OVERRIDES=docker-compose.postgres-only.yml ./install.sh      (generates the passwords), or by hand:
 #   docker compose -f docker-compose.yml -f docker-compose.postgres-only.yml -p pipeshub-ai up -d --build
 #
-# Needs Docker Compose v2.24.4 or later (!override, !reset), a repository checkout (the PostgreSQL and migration images are built
+# Needs Docker Compose v2.29.1 or later (the oldest that reads docker-compose.yml), a repository checkout (the PostgreSQL and migration images are built
 # from ./postgres and backend/db/Dockerfile) and, by hand, the nine PG_*_PASSWORD values in .env (see env.template). The postgres, pgbouncer and pipeshub-migrate services start without
 # their profiles. Start order: postgres healthy, pgbouncer healthy, pipeshub-migrate exits 0, then the placement, fold and upkeep
 # workers and the app; if the migration fails the app never starts (see postgres/README.md).
@@ -55,11 +55,13 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        # An upgrade recreates the job: stop this service before it runs and start it after it exits 0 (as every service below).
+        restart: true
     restart: always
     deploy:
       resources:
@@ -81,10 +83,11 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -106,11 +109,12 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+      - PG_MIGRATE_URL=postgresql+psycopg://pipeshub_migrate:${PG_MIGRATE_PASSWORD:?PG_MIGRATE_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
     depends_on:
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
     restart: always
     deploy:
       resources:
@@ -129,24 +133,26 @@ services:
       - MESSAGE_BROKER=postgres
       - REDIS_MODE=postgres
       - CRAWL_SCHEDULER=postgres
-      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD:?PG_NODE_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
-      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      # Empty: this project has no sandbox broker, so nothing waits for one.
+      - SANDBOX_BROKER_BACKEND=
+      - PG_NODE_URL=postgresql://pipeshub_node_login:${PG_NODE_PASSWORD:?PG_NODE_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_JOBS_URL=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
       # Creating a vector collection or an org's first embedding space is a jobs path.
-      - PGVECTOR_JOBS_DSN=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      - PGVECTOR_JOBS_DSN=postgresql://pipeshub_jobs:${PG_JOBS_PASSWORD:?PG_JOBS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
       # process_monitor.sh gives query, indexing and connectors their own login (also used for pgvector); the other processes only
       # read configuration, as the key-value role.
-      - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
-      - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
-      - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
-      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub_kh
+      - PG_CORE_QUERY_URL=postgresql://pipeshub_query_login:${PG_QUERY_PASSWORD:?PG_QUERY_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_CORE_INDEXING_URL=postgresql://pipeshub_indexing_login:${PG_INDEXING_PASSWORD:?PG_INDEXING_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_CORE_CONNECTORS_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
+      - PG_CORE_KH_READ_URL=postgresql://pipeshub_connectors_login:${PG_CONNECTORS_PASSWORD:?PG_CONNECTORS_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub_kh?sslmode=disable
       # Each service's sign-in reads, through PgBouncer pools of their own (the pipeshub_signin alias), as its own login.
       - PG_RESERVED_DATABASE=pipeshub_signin
-      - PG_CORE_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub
+      - PG_CORE_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@pgbouncer:6432/pipeshub?sslmode=disable
       - PG_RUNTIME_SERVICE=kv
       # The bundled PgBouncer tracks prepared statements (max_prepared_statements in postgres/pgbouncer.ini), so the statement cache stays on.
       - PG_POOLER_PREPARED=1
       # LISTEN needs a session, so this one bypasses the transaction pooler; the login only listens.
-      - PG_LISTEN_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub
+      - PG_LISTEN_URL=postgresql://pipeshub_kv_login:${PG_KV_PASSWORD:?PG_KV_PASSWORD is empty or unset in .env}@postgres:5432/pipeshub?sslmode=disable
     depends_on:
       mongodb: !reset null
       qdrant: !reset null
@@ -162,5 +168,6 @@ services:
         condition: service_healthy
       pipeshub-migrate:
         condition: service_completed_successfully
+        restart: true
       pipeshub-placement:
         condition: service_started

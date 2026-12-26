@@ -11,6 +11,16 @@ if [ "$(id -u)" = "0" ]; then
         /root/.cache/huggingface/.pipeshub-ownership-v1 || true
 fi
 
+# Refuses to start on stores other than the ones this install has been running on (the store record in the data
+# volume, backend/nodejs/apps/src/libs/config/store-record.ts), before any process opens a store or changes a schema.
+# Only that refusal (78) stops the start. The parsing role has no data volume, so only the app checks.
+if [ "${PIPESHUB_ROLE:-all}" != "parsing" ] && [ -f /app/backend/dist/scripts/store-record.js ]; then
+    store_check=0
+    (cd /app/backend 2>/dev/null && timeout 60 node dist/scripts/store-record.js check) || store_check=$?
+    if [ "$store_check" = 78 ]; then exit 78; fi
+    [ "$store_check" = 0 ] || echo "WARNING: the store record could not be checked (exit ${store_check}); starting anyway" >&2
+fi
+
 CHECK_INTERVAL=${CHECK_INTERVAL:-20}
 NODEJS_PORT=${NODEJS_PORT:-3000}
 EMBEDDING_PORT=${EMBEDDING_SERVER_PORT:-8002}
@@ -26,6 +36,7 @@ KH_READ_PID=""
 QUERY_PID=""
 AGENT_HARNESS_WORKER_PID=""
 MODEL_GATEWAY_PID=""
+PAID_CALLS_PID=""
 PARSING_PID=""
 EXTRACTION_PID=""
 # The monitoring loop's sleep, which cleanup stops so its final wait does not sit it out.
@@ -54,6 +65,23 @@ while IFS= read -r capacity_line; do
             ;;
     esac
 done <<< "$capacity_facts"
+
+# PIPESHUB_* proxy and private CA, worked out once and inherited by every service: NODE_USE_ENV_PROXY
+# must be set before Node starts. Never evaluated. Standard proxy variables alone are left as they are.
+outbound_settings=""
+if [ -n "${PIPESHUB_HTTP_PROXY:-}${PIPESHUB_HTTPS_PROXY:-}${PIPESHUB_CA_CERT_FILE:-}" ]; then
+    outbound_settings=$(cd /app/python && timeout 30 python -m app.utils.outbound_proxy) || {
+        log "Could not apply the proxy or CA settings; see the error above."
+        exit 1
+    }
+fi
+while IFS= read -r outbound_line; do
+    case "$outbound_line" in
+        HTTP_PROXY=*|HTTPS_PROXY=*|ALL_PROXY=*|NO_PROXY=*|http_proxy=*|https_proxy=*|all_proxy=*|no_proxy=*|NODE_USE_ENV_PROXY=*|SSL_CERT_FILE=*|NODE_EXTRA_CA_CERTS=*|REQUESTS_CA_BUNDLE=*|CURL_CA_BUNDLE=*|HTTPLIB2_CA_CERTS=*|GRPC_DEFAULT_SSL_ROOTS_FILE_PATH=*)
+            export "${outbound_line?}"
+            ;;
+    esac
+done <<< "$outbound_settings"
 unset capacity_facts capacity_line capacity_value
 
 # A Private AI mode calls no public model hub: every Python process loads its models from HF_HOME (the image or
@@ -140,7 +168,10 @@ cpu_ticks() {
 # wait_ready <name> <pid> <health url>: 0 once the URL answers, 1 if the process died, hung or took too long.
 wait_ready() {
     local name=$1 pid=$2 url=$3
-    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit
+    local began=$SECONDS last_move=$SECONDS last_ticks="" ticks request_limit insecure_loopback=""
+    # The paid-call endpoint serves a certificate for its Service name; this check dials its own pod over loopback, so it
+    # checks that the port answers, not who does.
+    case "$url" in https://localhost[:/]*) insecure_loopback="-k" ;; esac
 
     log "Waiting for $name health check..."
     while true; do
@@ -148,7 +179,7 @@ wait_ready() {
         request_limit=$((STARTUP_MAX_SECONDS - (SECONDS - began)))
         [ "$request_limit" -le "$STARTUP_STALL_SECONDS" ] || request_limit=$STARTUP_STALL_SECONDS
         [ "$request_limit" -ge 1 ] || request_limit=1
-        if curl -s -f --max-time "$request_limit" "$url" > /dev/null 2>&1; then
+        if curl -s -f $insecure_loopback --max-time "$request_limit" "$url" > /dev/null 2>&1; then
             log "$name health check passed after $((SECONDS - began))s!"
             return 0
         fi
@@ -213,26 +244,7 @@ start_nodejs() {
     node dist/index.js &
     NODEJS_PID=$!
     log "Node.js started with PID: $NODEJS_PID"
-    
-    log "Waiting for Node.js health check..."
-    local MAX_RETRIES=30
-    local RETRY_COUNT=0
-    local HEALTH_CHECK_URL="http://localhost:${NODEJS_PORT}/api/v1/health"
-    
-    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
-        if curl -s -f "$HEALTH_CHECK_URL" > /dev/null 2>&1; then
-            log "Node.js health check passed!"
-            break
-        fi
-        RETRY_COUNT=$((RETRY_COUNT + 1))
-        log "Health check attempt $RETRY_COUNT/$MAX_RETRIES failed, retrying in 2 seconds..."
-        sleep 2
-    done
-    
-    if [ $RETRY_COUNT -eq $MAX_RETRIES ]; then
-        log "ERROR: Node.js health check failed after $MAX_RETRIES attempts"
-        return 1
-    fi
+    wait_ready "Node.js" "$NODEJS_PID" "http://localhost:${NODEJS_PORT}/api/v1/health"
 }
 
 start_slackbot() {
@@ -364,6 +376,25 @@ model_gateway_enabled() {
     local follows=false
     harness_worker_enabled && follows=true
     env_flag MODEL_GATEWAY_ENABLED "$follows"
+}
+
+# The trusted core's paid-call endpoint (port 8094): the parsing pods' model calls run here when their
+# parsing.podMode is remotePaidCore. The chart sets PAID_CALLS_ENABLED=true on the application pods whenever
+# parsing.enabled; it is off everywhere else.
+paid_calls_enabled() {
+    env_flag PAID_CALLS_ENABLED false
+}
+
+paid_calls_scheme() {
+    if [ -n "${PAID_CALLS_TLS_CERT_FILE:-}" ]; then echo https; else echo http; fi
+}
+
+spawn_paid_calls() {
+    log "Starting paid-call endpoint (port ${PAID_CALLS_PORT:-8094})..."
+    cd /app/python
+    (use_own_pg_login kv; PIPESHUB_SERVICE=paid_calls PAID_CALLS_PORT=${PAID_CALLS_PORT:-8094} exec python -m app.paid_calls_main) &
+    PAID_CALLS_PID=$!
+    log "Paid-call endpoint started with PID: $PAID_CALLS_PID"
 }
 
 start_model_gateway() {
@@ -533,6 +564,7 @@ cleanup() {
     [ -n "$PARSING_PID" ] && kill "$PARSING_PID" 2>/dev/null || true
     [ -n "$EXTRACTION_PID" ] && kill "$EXTRACTION_PID" 2>/dev/null || true
     [ -n "$MODEL_GATEWAY_PID" ] && kill "$MODEL_GATEWAY_PID" 2>/dev/null || true
+    [ -n "$PAID_CALLS_PID" ] && kill "$PAID_CALLS_PID" 2>/dev/null || true
     
     wait
     log "All services stopped."
@@ -620,6 +652,11 @@ fi
 if model_gateway_enabled; then
     start_model_gateway
 fi
+# Both flags are parsed here, before anything is waited for, like the two above.
+paid_calls_enabled || true
+if paid_calls_enabled; then
+    spawn_paid_calls
+fi
 start_docling
 # Conditionally start the standalone Parsing and Extraction services.
 # Set USE_PARSING_SERVICE=true in the environment to enable them.
@@ -667,6 +704,12 @@ wait_url_ready() {
         sleep "${STARTUP_POLL_SECONDS:-2}"
     done
 }
+
+# The endpoint is waited for here, once, like the services above; it is not part of continuous readiness (a pod
+# whose endpoint restarts stays Ready, and the monitor restarts the endpoint below).
+if paid_calls_enabled; then
+    await_services "Paid-call endpoint" "$PAID_CALLS_PID" "$(paid_calls_scheme)://localhost:${PAID_CALLS_PORT:-8094}/health" || exit 1
+fi
 
 # The first failed wait ends the monitor, as it did when the waits were serial.
 if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
@@ -718,6 +761,9 @@ while true; do
     fi
     if model_gateway_enabled; then
         keep_running "Model gateway" MODEL_GATEWAY_PID start_model_gateway
+    fi
+    if paid_calls_enabled; then
+        keep_running "Paid-call endpoint" PAID_CALLS_PID spawn_paid_calls
     fi
     if [ "${USE_PARSING_SERVICE:-false}" = "true" ]; then
         if [ "$RUN_LOCAL_PARSING" = "true" ]; then

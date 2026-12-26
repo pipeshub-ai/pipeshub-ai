@@ -30,6 +30,7 @@ import {
   isValidDesktopState,
 } from '../services/samlDesktopHandoff.service';
 import { ValidationMiddleware } from '../../../../libs/middlewares/validation.middleware';
+import { routerBuiltOnFirstUse } from '../../../../libs/http/serving-router';
 import {
   SamlController,
   SamlRequestContext,
@@ -104,9 +105,9 @@ export const SAML_ERROR_CODES: readonly string[] = [
 export const samlErrorCode = (code: string): string =>
   SAML_ERROR_CODES.includes(code) ? code : 'unknown';
 
-/** What every SAML route answers while the licence key does not cover SSO. */
+/** What every SAML route answers while the licence does not cover SSO, or too many users have turned it off. */
 export const SAML_NOT_AVAILABLE =
-  'SAML single sign-on is not available: the license key here does not cover SSO. Sign in another way, or ask an admin to enter a license key that covers it.';
+  'SAML single sign-on is not available: the license here does not cover it, or this installation has more users than its license covers. Sign in another way, or ask an admin to check the License page.';
 
 /** Refuses the request while the edition's sign-in gate holds SAML back; the saved settings stay as they are. */
 export const requireSamlAvailable = async (
@@ -512,7 +513,10 @@ export function createSamlRouter(container: Container): Router {
           return redirectSamlError(req, res, 'sign_in_next_step');
         }
 
-        await sessionService.completeAuthentication(samlSession);
+        const signedIn = { userId: user._id, orgId };
+        await forOrg(orgId, 'saml-sign-in', () =>
+          sessionService.completeAuthentication(samlSession, signedIn),
+        );
         // Every credential is proven; only now may the lifecycle hook say why the account cannot sign in.
         const lifecycleRefusal =
           (await orgLifecycle().orgLifecycleHook?.signInRefusal(user._id, {
@@ -771,23 +775,12 @@ export function mountSaml(
       .inSingletonScope();
   }
   // Built on the first request, so mounting needs nothing from the container yet.
-  const lazy = (build: () => Router): RequestHandler => {
-    let router: Router | undefined;
-    return (req, res, next) => {
-      try {
-        router ??= build();
-        void router(req, res, next);
-      } catch (error) {
-        next(error);
-      }
-    };
-  };
   app.use(
     '/api/v1/saml',
-    lazy(() => createSamlRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlRouter(container)),
   );
   app.use(
     '/api/v1/configurationManager',
-    lazy(() => createSamlConfigRouter(container)),
+    routerBuiltOnFirstUse(() => createSamlConfigRouter(container)),
   );
 }

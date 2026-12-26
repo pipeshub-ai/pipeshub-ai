@@ -84,6 +84,17 @@ async def test_a_webhook_asks_the_dispatcher_for_a_sync(cls: type, monkeypatch: 
     assert (spec.connector_id, spec.connector_name, spec.org_id, spec.full_sync) == ("c1", Connectors.DROPBOX.value, "o1", False)
 
 
+async def test_a_connector_that_keeps_its_name_as_text_asks_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub, GitHub Teams, GitLab and GitLab Personal set ``connector_name`` to the plain value, not the enum member."""
+    dispatcher = SimpleNamespace(submit=AsyncMock(return_value=SubmitResult.ACCEPTED))
+    monkeypatch.setattr(sync_dispatcher._Registry, "dispatcher", dispatcher)
+    connector = _connector(DropboxConnector, None)
+    connector.connector_name = Connectors.GITHUB_TEAMS.value
+    await connector.request_sync()
+    (spec,), _ = dispatcher.submit.call_args
+    assert spec.connector_name == Connectors.GITHUB_TEAMS.value
+
+
 async def test_a_request_declined_while_a_sync_runs_is_kept_for_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sync_dispatcher._Registry, "dispatcher", SimpleNamespace(
         submit=AsyncMock(return_value=SubmitResult.DECLINED_RUNNING), is_running=AsyncMock(return_value=True),

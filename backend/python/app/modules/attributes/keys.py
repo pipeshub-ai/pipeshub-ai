@@ -20,6 +20,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 ANY_SOURCE = "*"
 ORG_SCOPE = "@org"
@@ -31,14 +32,12 @@ PACK_SEPARATOR = "."
 #: an unbounded source field id would grow all of them; real source ids are far shorter.
 MAX_KEY_CHARS = 512
 
-_UNRESERVED = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
 _ENCODED_PART = re.compile(r"^(?:[A-Za-z0-9._-]|%[0-9A-F]{2})+$")
 _SCOPE = re.compile(r"^[A-Za-z0-9._-]+$")
 _VERSION = re.compile(r"^[1-9][0-9]{0,5}$")
 #: The highest version ``_VERSION`` reads back; ``make_key`` writes none above it.
 MAX_VERSION = 999_999
 _PACK_NAME = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
-_PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
 
 
 class InvalidKey(ValueError):
@@ -60,16 +59,7 @@ def _nfc(text: str) -> str:
 
 
 def _percent_decode(text: str) -> str:
-    raw = bytearray()
-    i = 0
-    while i < len(text):
-        found = _PERCENT.match(text, i)
-        if found:
-            raw.append(int(found.group(1), 16))
-            i = found.end()
-        else:
-            raw.extend(text[i].encode("utf-8"))
-            i += 1
+    raw = unquote_to_bytes(text)
     try:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -88,7 +78,8 @@ def encode_part(raw: str, *, pre_encoded: bool = False) -> str:
         data = text.encode("utf-8")
     except UnicodeEncodeError:
         raise InvalidKey("a key part holds a lone surrogate") from None
-    return "".join(chr(b) if b in _UNRESERVED else f"%{b:02X}" for b in data)
+    # ``quote`` leaves ``~`` as it is; a key's part does not.
+    return quote_from_bytes(data, safe="").replace("~", "%7E")
 
 
 def decode_part(encoded: str) -> str:

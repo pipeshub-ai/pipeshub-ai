@@ -541,10 +541,11 @@ class DocumentExtraction(Transformer):
             record.semantic_metadata = await self.process_document(
                 record.block_containers.blocks,
                 record.org_id,
-                record_name=record.record_name,
+                record_name=file_types.prompt_record_name(record.record_name, getattr(record, "md5_hash", "unknown")),
                 record_type=record.record_type.value,
                 block_groups=record.block_containers.block_groups,
                 allow_remote_image_uri=not record_is_push_origin(record),
+                shard_key=record.id,
             )
         except LLMNotConfiguredError as e:
             self.logger.debug("Extraction skipped for record %s: %s", record.id, error_text(e))
@@ -720,8 +721,10 @@ class DocumentExtraction(Transformer):
         record_name: str = "",
         record_type: str = "",
         block_groups: list[BlockGroup] | None = None,
+        shard_key: str = "",
     ) -> SemanticMetadata | None:
-        """Classify with pre-fetched *departments*; makes no graph call.
+        """Classify with pre-fetched *departments*; makes no graph call. *shard_key* (the record's id) picks the
+        provider prompt-cache shard.
 
         For the standalone Extraction Service and the classify stage, which pass
         the org's departments themselves. Empty *departments* falls back to the
@@ -743,6 +746,7 @@ class DocumentExtraction(Transformer):
             # Blocks arrive over the wire without their record. Pushed content was
             # asserted inline before it was stored, so none of it carries a remote URL.
             allow_remote_image_uri=True,
+            shard_key=shard_key,
         )
 
     async def extract_metadata(
@@ -753,6 +757,7 @@ class DocumentExtraction(Transformer):
         record_type: str = "",
         *,
         allow_remote_image_uri: bool,
+        shard_key: str = "",
     ) -> SemanticMetadata | None:
         """Extract metadata from document content, reading the org's departments."""
         self.logger.debug("Extracting departments for org_id: %s", org_id)
@@ -764,6 +769,7 @@ class DocumentExtraction(Transformer):
             record_name,
             record_type,
             allow_remote_image_uri=allow_remote_image_uri,
+            shard_key=shard_key,
         )
 
     async def _classify_blocks(
@@ -775,6 +781,7 @@ class DocumentExtraction(Transformer):
         record_type: str,
         *,
         allow_remote_image_uri: bool,
+        shard_key: str = "",
     ) -> SemanticMetadata | None:
         """Classify *blocks*; ``None`` means there was nothing to classify.
 
@@ -811,7 +818,7 @@ class DocumentExtraction(Transformer):
         # the same prefix and the provider can serve it from cache.
         model_name = str((config.get("configuration") or {}).get("model") or "")
         cache = family_cache_strategy(
-            llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=record_name, model_name=model_name,
+            llm, family=PROMPT_FAMILY, org_id=org_id, shard_key=shard_key, model_name=model_name,
         )
         system = cache.system(instructions, "")
 
@@ -939,6 +946,7 @@ class DocumentExtraction(Transformer):
         block_groups: list[BlockGroup] | None = None,
         *,
         allow_remote_image_uri: bool,
+        shard_key: str = "",
     ) -> SemanticMetadata | None:
         if not file_types.classifies(record_name):
             return None  # indexed for search only (a .log/.cfg): no model call, on any path
@@ -948,7 +956,7 @@ class DocumentExtraction(Transformer):
             return code
         return await self.extract_metadata(
             blocks, org_id, record_name=record_name, record_type=record_type,
-            allow_remote_image_uri=allow_remote_image_uri,
+            allow_remote_image_uri=allow_remote_image_uri, shard_key=shard_key,
         )
 
     async def _classify_code(

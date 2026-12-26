@@ -119,9 +119,12 @@ async def graph(graph_server: tuple[str, Any], monkeypatch: pytest.MonkeyPatch) 
             await arango.disconnect(provider)
 
 
-def _org() -> str:
-    """Each test its own org: the containers are shared by the module's tests."""
-    return uuid.uuid4().hex[:24]
+async def _org(graph: Any) -> str:  # noqa: ANN401
+    """Each test its own org: the containers are shared by the module's tests. Its document exists, as every org's does: a grant
+    on a skill is refused without one."""
+    org = uuid.uuid4().hex[:24]
+    await graph.batch_upsert_nodes([{"id": org, "name": f"Org {org}", "accountType": "enterprise", "isActive": True}], "organizations")
+    return org
 
 
 async def _relegacy(graph: Any, collection: str, key: str, files: dict[str, str], *, nested_map: bool) -> dict:  # noqa: ANN401
@@ -149,7 +152,7 @@ class TestTheMove:
     async def test_a_skill_and_its_version_move_field_by_field_and_lose_the_legacy_map(
         self, graph: Any, skill_blobs: InMemorySkillResourceBlobs,  # noqa: ANN401
     ) -> None:
-        org = _org()
+        org = await _org(graph)
         store = GraphSkillStore(graph, org, "user-1")
         await store.create_skill(_NAME, _SKILL_MD)
         await store.update_skill(_NAME, _EDITED)
@@ -184,7 +187,7 @@ class TestTheMove:
     async def test_a_stale_binding_writes_nothing_and_a_field_bound_absent_matches_only_while_absent(
         self, graph: Any, skill_blobs: InMemorySkillResourceBlobs,  # noqa: ANN401
     ) -> None:
-        org = _org()
+        org = await _org(graph)
         await GraphSkillStore(graph, org, "user-1").create_skill(_NAME, _SKILL_MD)
         key = f"{org}_{_NAME}"
         doc = await graph.get_document(key, _SKILLS)
@@ -210,7 +213,7 @@ class TestTheColumns:
     async def test_every_backend_keeps_the_file_columns_as_written(
         self, graph: Any, skill_blobs: InMemorySkillResourceBlobs,  # noqa: ANN401
     ) -> None:
-        org = _org()
+        org = await _org(graph)
         store = GraphSkillStore(graph, org, "user-1")
         await store.create_skill("empty", _SKILL_MD.replace(_NAME, "empty"))
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "n", "assets/deck.pptx": _BINARY})
@@ -242,7 +245,7 @@ class TestTheColumns:
     ) -> None:
         from app.agents.agent_loop.skills.graph_store import _VERSION_OWNER_FIELDS
 
-        org = _org()
+        org = await _org(graph)
         store = GraphSkillStore(graph, org, "user-1")
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "n"})
         await store.update_skill(_NAME, _EDITED)
@@ -261,7 +264,7 @@ class TestUpsertOverAMovedVersion:
     async def test_an_old_writers_snapshot_under_a_moved_versions_id_reads_inline_and_is_moved_again(
         self, graph: Any, skill_blobs: InMemorySkillResourceBlobs,  # noqa: ANN401
     ) -> None:
-        org = _org()
+        org = await _org(graph)
         store = GraphSkillStore(graph, org, "user-1")
         await store.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "moved"})
         await store.update_skill(_NAME, _EDITED)
@@ -293,7 +296,7 @@ class TestErasure:
     ) -> None:
         import asyncio
 
-        org = _org()
+        org = await _org(graph)
         first = GraphSkillStore(graph, org, "user-1")
         await first.create_skill(_NAME, _SKILL_MD, resources={"notes.md": "user 1"})
         await first.update_skill(_NAME, _EDITED)

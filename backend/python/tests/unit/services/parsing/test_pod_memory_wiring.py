@@ -38,6 +38,7 @@ async def test_a_memory_read_between_governor_ticks_leaves_the_cpu_window_alone(
     from app.services.resource_governor import probe as probe_mod
 
     monkeypatch.setattr(probe_mod, "_resolve_memory", lambda: (4096 * 2**20, 1200 * 2**20, "cgroup_v2"))
+    monkeypatch.setattr(probe_mod, "_host_available_memory", lambda: 64 * 2**30)  # the reading adds what the real host lacks
     monkeypatch.setattr(probe_mod, "_resolve_cpu_usage_usec", lambda: (1_000_000, "cgroup_v2"))
     clock = Clock()
     probe = probe_mod.SystemResourceProbe(clock=clock)

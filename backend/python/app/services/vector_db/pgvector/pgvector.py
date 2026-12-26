@@ -25,6 +25,7 @@ from app.services.permissions.scope_fields import (
     SCOPE_FIELDS_VERSION,
     current_scope_generation,
 )
+from app.services.vector_db.errors import SparseLegUnavailable
 from app.services.vector_db.filters import (
     build_filter_expression,
     build_generic_conditions,
@@ -73,6 +74,7 @@ from app.services.vector_db.pgvector.errors import (
 )
 from app.services.vector_db.pgvector.placement import OwnLeafPolicy, PlacementPolicy
 from app.services.vector_db.pgvector.probe import PgCapabilities, evaluate
+from app.services.vector_db.pgvector.record_index import PgRecordIndexWriter
 from app.services.vector_db.pgvector.sampler import Sample, Sampler
 from app.services.vector_db.pgvector.scope import (
     ambient_or_required,
@@ -110,6 +112,7 @@ _CAPABILITIES = VectorDBCapabilities(
 )
 MAX_SEARCH_LIMIT = 1000   # results one request asks for at most; a leg is twice that many rows, as the prefetch of the other providers
 _MAX_LEG = 2 * MAX_SEARCH_LIMIT
+EXACT_SEARCH_MAX_POINTS = 100_000
 MAX_SCROLL_LIMIT = 10_000   # rows one scroll page returns at most: the ceiling the other backends have (OpenSearch caps a page at 10,000)
 # The legs of a search run together, a pooled connection each. Per database and event loop (each loop has its own pool, and providers built
 # per call share one database), at most pool_max // 2 searches run their legs at once: the others wait here, before their budgets start,
@@ -275,6 +278,11 @@ class PgVectorService(IVectorDBService):
         per_flush = 736 + 2 * max(len(writes._INSERT_NEW.encode()), len(writes._UPDATE_OLD.encode()))
         return WireCosts(per_point=256, dense_per_dim=13, sparse_per_nnz=20, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=per_flush)
 
+    def exact_search_max_points(self) -> int:
+        """The exact tiers' reach (``e0x`` scans up to 4 x ``n_e0`` candidates), read from this store's tuning so there is no second
+        constant to drift from it; bounded so one search's vrid list stays a size every store's filter takes."""
+        return min(4 * self._cfg.search.n_e0, EXACT_SEARCH_MAX_POINTS)
+
     def get_capabilities(self) -> VectorDBCapabilities:
         return _CAPABILITIES
 
@@ -299,6 +307,13 @@ class PgVectorService(IVectorDBService):
 
         with org_scope(org_id):
             return bool(await db.run(read, custom_plan=True))
+
+    def record_index_writer(self) -> PgRecordIndexWriter | None:
+        # None, as the interface answers for a store without a writer: the caller runs detached, where a raise is lost.
+        if self._db is None:
+            logger.warning("record_index.v2.unsupported", extra={"store": "pgvector", "reason": "not_connected"})
+            return None
+        return PgRecordIndexWriter(self._db)
 
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_pg_search_error(error)
@@ -329,6 +344,7 @@ class PgVectorService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         return build_filter_expression(
@@ -337,7 +353,7 @@ class PgVectorService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=filters or None,
             build_conditions=build_generic_conditions,
         )
@@ -669,6 +685,8 @@ class PgVectorService(IVectorDBService):
             raise ValueError("a sparse query's indices and values must have the same length")        # as Qdrant refuses it; [] and [] is the empty query
         sparse = req.sparse_query if req.sparse_query is not None and req.sparse_query.indices and coll.sparse_enabled else None
         if req.dense_query is None and sparse is None:
+            if req.sparse_query is not None and req.sparse_query.indices:
+                raise SparseLegUnavailable(f"collection '{coll.name}' keeps no sparse vectors")
             return []
         if sparse is not None:
             lexical.terms_of(sparse)           # a malformed lexical query is refused before either leg runs
@@ -720,7 +738,8 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         q = dense.Query(org, coll.collection_id, space.space_id, space.dim, space.metric, writes.halfvec_text(req.dense_query), scope, leg)
         bq_ok = self._bq.get((org, space.space_id), True) and self.pg_capabilities.bit_hnsw
-        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok)
+        exact = {"exact": True} if req.exact else {}
+        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok, **exact)
         self._after_dense(q, found, sizing, space.space_id)
         return found.rows, found.degraded
 

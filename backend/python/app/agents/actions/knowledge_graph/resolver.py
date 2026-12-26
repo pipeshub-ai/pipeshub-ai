@@ -43,6 +43,7 @@ from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
 )
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import NodeType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
@@ -517,6 +518,11 @@ class RecordResolver:
             return await self._by_slack_ts(ref, connectors)
         return []
 
+    async def _match(self, rec: Any, raw: str) -> LookupMatch | None:  # noqa: ANN401
+        """``rec`` as a match, once its source metadata may be shown."""
+        await prepare_shown_fields([rec])
+        return _record_to_match(rec, raw, self._frontend_url)
+
     async def _by_record_id(self, record_id: str, raw: str) -> list[LookupMatch]:
         """``get_record_by_id``; the connector hint never narrows an exact id, the catalog and the ACL gate still bound it."""
         try:
@@ -528,7 +534,7 @@ class RecordResolver:
         connector_id = rec.connector_id if isinstance(rec, Record) else rec.get("connectorId") if isinstance(rec, dict) else None
         if connector_id not in set(self._catalog.connector_ids()):
             return []
-        m = _record_to_match(rec, raw, self._frontend_url)
+        m = await self._match(rec, raw)
         return [m] if m and m.id else []
 
     async def _by_kb_name(
@@ -597,7 +603,7 @@ class RecordResolver:
             if isinstance(rec, Exception):
                 logger.debug("_by_issue_key(%r): connector %s raised: %s", key, connectors[i].id, rec)
                 continue
-            m = _record_to_match(rec, raw, self._frontend_url)
+            m = await self._match(rec, raw)
             if m and m.id:
                 matches.append(m)
         return matches
@@ -614,7 +620,7 @@ class RecordResolver:
         for rec in results:
             if isinstance(rec, Exception) or rec is None:
                 continue
-            m = _record_to_match(await self._typed(rec), raw, self._frontend_url)
+            m = await self._match(await self._typed(rec), raw)
             if m and m.id:
                 matches.append(m)
         return matches
@@ -666,8 +672,8 @@ class RecordResolver:
         except Exception as exc:
             logger.debug("_weburl_match(%r): %s", record_id, error_text(exc))
         if base is not None and base.id == record_id:
-            return _record_to_match(base, weburl, self._frontend_url)
-        return _record_to_match(row, weburl, self._frontend_url)
+            return await self._match(base, weburl)
+        return await self._match(row, weburl)
 
     async def _by_slack_ts(
         self, ref: CanonicalRef, connectors: list[ConnectorInfo]
@@ -708,7 +714,7 @@ class RecordResolver:
         for rec in results:
             if isinstance(rec, Exception) or rec is None:
                 continue
-            m = _record_to_match(rec, ref.value, self._frontend_url)
+            m = await self._match(rec, ref.value)
             if m and m.id:
                 matches.append(m)
         return matches

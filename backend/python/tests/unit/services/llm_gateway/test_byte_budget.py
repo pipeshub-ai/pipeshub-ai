@@ -570,6 +570,7 @@ async def test_reserve_admit_send_and_release_before_backoff() -> None:
 # --- calibration and the wire gate -----------------------------------------------------------------------
 
 
+@pytest.mark.timeout(180)        # 24 s on its own (tracemalloc over 16 shapes): a loaded runner passes 60 s
 def test_point_charge_calibration() -> None:
     """``measured <= point_charge``, and ``<= 1.5 x`` for the sentence and block shapes with a small membership; the large
     membership (8,420 ids) only needs the lower bound, and without the ``8 * ids`` term it is far under."""
@@ -649,8 +650,8 @@ def test_wire_costs_per_store() -> None:
         "opensearch": WireCosts(208, 25, 0, 1.0, 0, True, 0),
         "redis32": WireCosts(320, 4, 0, 1.0, 24, False, 0),
         "redis16": WireCosts(320, 2, 0, 1.0, 24, False, 0),
-        # per_flush: the upsert statements' text, measured (MEM-V2 V1.3 added the memory columns' four unnest arrays: 9642 -> 10512)
-        "pgvector": WireCosts(256, 13, 20, 1.0, 0, False, 10512),
+        # per_flush: the upsert statements' text, measured (MEM-V2 V1.3 added the memory columns' four unnest arrays: 9642 -> 10512; V1.4 the said time: -> 10646)
+        "pgvector": WireCosts(256, 13, 20, 1.0, 0, False, 10646),
     }
     assert IVectorDBService.wire_costs(object.__new__(QdrantService)) == WireCosts(320, 25, 36, 1.25, 24, True, 16_384)
 
@@ -882,7 +883,7 @@ def test_per_flush_is_charged_once_per_flush_and_never_for_an_empty_one() -> Non
     rng = random.Random(7)
     pg = stores["pgvector"]
     costs = pg.wire_costs()
-    assert costs.per_flush == 10512 == 736 + 2 * max(len(pgw._INSERT_NEW.encode()), len(pgw._UPDATE_OLD.encode()))
+    assert costs.per_flush == 10646 == 736 + 2 * max(len(pgw._INSERT_NEW.encode()), len(pgw._UPDATE_OLD.encode()))
     assert {n: s.wire_costs().per_flush for n, s in stores.items() if n != "pgvector"} == dict.fromkeys(stores.keys() - {"pgvector"}, 0)
     one = wp.make_points(rng, 1, 128, shape="empty", membership="none")
     many = wp.make_points(rng, 9, 128, shape="empty", membership="none")
