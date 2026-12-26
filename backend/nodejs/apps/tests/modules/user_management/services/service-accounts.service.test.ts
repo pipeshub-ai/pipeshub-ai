@@ -16,13 +16,22 @@ import { setProjectRepository } from '../../../../src/libs/repositories/project'
 import { REMOVAL_NOT_FINISHED } from '../../../../src/modules/user_management/services/user-lifecycle.service';
 
 /** The account as main's user and group repositories hold it: removal marks it deleted there. */
-const storesHold = (account: { isDeleted: boolean }): void => {
+const storesHold = (account: { isDeleted: boolean; purge?: any }, admins: string[] = []): void => {
   setUserRepository({
     getServiceAccount: async () => (account.isDeleted ? null : account),
     getAny: async () => account,
-    markDeleted: async () => {
+    markDeleted: async (_org: string, _id: string, { heirUserId, handedOverProjects }: any) => {
       account.isDeleted = true;
+      if (heirUserId) account.purge = { heirUserId, handedOverProjects };
       return account;
+    },
+    listAdminIds: async () => admins,
+    listLiveByIds: async (_org: string, ids: string[]) => ids.map((_id) => ({ _id })),
+    holdLiveAdmin: async () => true,
+    holdRemoved: async () => account.purge ?? {},
+    setPurgeState: async (_org: string, _id: string, _at: Date, purge: unknown) => {
+      account.purge = purge;
+      return true;
     },
   } as never);
   setGroupRepository({ removeFromAll: async () => undefined } as never);
@@ -464,13 +473,15 @@ describe('ServiceAccountsService', () => {
       });
       const service = new ServiceAccountsService(events as any, null, null, { assertHandOverPossible, handOverUser } as any);
       service.setTokenRevoker(tokens as any);
-      storesHold(account);
-      setProjectRepository({ transferOwner: async () => [] } as never);
+      storesHold(account, ['admin-1']);
+      setProjectRepository({ transferOwner: async () => [], list: async () => ({ rows: [] }) } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
       expect(assertHandOverPossible.calledOnceWith(orgId, id)).to.be.true;
-      expect(handOverUser.calledOnceWith(orgId, id, 'admin-1', { onlyLive: true })).to.be.true;
+      expect(handOverUser.calledOnceWith(orgId, id, 'admin-1', {
+        onlyLive: true, heirUserId: 'admin-1', handedOverProjects: [], heirProjectRoles: [],
+      })).to.be.true;
       expect(tokens.revokeAllForServiceAccount.calledOnce).to.equal(true);
       expect(events.publishEvent.calledOnce).to.equal(true);
     });
@@ -508,12 +519,16 @@ describe('ServiceAccountsService', () => {
     it('hands what the account made to the admin who removes it, as for a removed person', async () => {
       const { service, events } = makeService();
       const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
-      storesHold(account);
+      storesHold(account, ['admin-1']);
       const transferOwner = sinon.stub().callsFake(async () => {
         expect(account.isDeleted).to.equal(true);
         return ['p1'];
       });
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({
+        transferOwner,
+        list: async () => ({ rows: [{ _id: 'p1', visibility: 'private', members: [] }] }),
+        listWithLinkedKb: async () => [],
+      } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
@@ -522,6 +537,30 @@ describe('ServiceAccountsService', () => {
         eventType: 'userDeleted',
         payload: { orgId, userId: id, email: account.email, reason: 'delete', heirUserId: 'admin-1' },
       });
+    });
+
+    it("a repeated delete by another admin names the owner of each project that moved, so its files go there", async () => {
+      const { service, events } = makeService();
+      const account: any = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, kind: 'service', isDeleted: false };
+      storesHold(account, ['admin-1', 'admin-2']);
+      const project = { _id: 'p1', userId: id, visibility: 'private', members: [], linkedKnowledgeBaseId: 'kb-1' };
+      setProjectRepository({
+        transferOwner: async (_o: string, from: string, to: string) => {
+          if (project.userId !== from) return [];
+          project.userId = to;
+          return ['p1'];
+        },
+        list: async (_o: string, who: string) => ({ rows: project.userId === who ? [project] : [] }),
+        listWithLinkedKb: async (_o: string, ids: string[]) => (ids.includes('p1') ? [project] : []),
+      } as never);
+      events.publishEvent.onFirstCall().rejects(new Error('outbox down'));
+
+      const failed = await service.remove(orgId, id, 'admin-1').then(() => null, (error: Error) => error.message);
+      expect(failed).to.equal(REMOVAL_NOT_FINISHED);
+      await service.remove(orgId, id, 'admin-2');
+
+      expect(project.userId).to.equal('admin-1');
+      expect(events.publishEvent.lastCall.args[0].payload.projectCollections).to.deep.equal([{ id: 'kb-1', ownerUserId: 'admin-1' }]);
     });
 
     it("ER-3: erases the account's model keys once it is removed", async () => {

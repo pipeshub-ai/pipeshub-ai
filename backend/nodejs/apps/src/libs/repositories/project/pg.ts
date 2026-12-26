@@ -536,10 +536,11 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]> {
     const me = oidOf(userId);
     if (!me) return [];
-    const ids = await inUnit(undefined, { write: true }, async (k) => {
+    const ids = await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<{ project_id: string }>(
         "/* pipeshub:content.project_remove_user */ DELETE FROM content.project_members WHERE org_id = $1 AND principal_type = 'user' AND principal_id = $2 RETURNING project_id",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 from unittest.mock import AsyncMock
@@ -113,8 +114,12 @@ async def test_the_files_of_a_project_go_to_its_owner_when_the_hand_over_did_not
     g.link("permission", "users", "hk", "apps", "kb-p", role="OWNER")
     item = {"c": "apps", "id": "kb-p", "at": 1, "set": {"createdBy": "u1"}, "heirRole": None}
     kv = FakeKv({handover_key(ORG, "u1"): {"heirUserId": "admin1", "heirKey": "hk", "items": [item]}})
+    before = copy.deepcopy((g.docs, g.edges, kv.keys[handover_key(ORG, "u1")]))
+    counted = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin2", dry_run=True, project_owners={"kb-p": "admin2"})
+    assert (g.docs, g.edges, kv.keys[handover_key(ORG, "u1")]) == before
     result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin2", dry_run=False, project_owners={"kb-p": "admin2"})
     assert result["state"] == "done"
+    assert counted["counts"]["kbs"] == result["counts"]["kbs"]
     assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
     assert g.edge("permission", "users", "jk", "apps", "kb-p")["role"] == "OWNER"
     assert g.edge("permission", "users", "hk", "apps", "kb-p") is None

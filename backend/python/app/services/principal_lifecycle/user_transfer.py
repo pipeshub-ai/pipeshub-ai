@@ -2,8 +2,9 @@
 have no other active owner.
 
 Shares the user gave others stay: only the user's own OWNER edge moves. Each item is selected by "still created
-by the user" and its creator is rewritten last, so a second run finds nothing and a crashed one resumes. Every call
-is on the graph interface, so the same steps run on every graph store.
+by the user" and moves in one transaction, its creator with its owner's edges: a second run finds nothing, a crashed one
+resumes, and an heir named in between never shares an item with one named before. Every call is on the graph interface,
+so the same steps run on every graph store.
 """
 
 from __future__ import annotations
@@ -67,17 +68,41 @@ def runs_as_creator(agent: dict[str, Any]) -> bool:
     return bool(agent.get("isServiceAccount")) and not agent.get("serviceAccountUserId")
 
 
-async def _move_owner_edge(graph: Any, user_key: str | None, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
+async def _move_owner_edge(tx_store: Any, user_key: str | None, heir_key: str, key: str, collection: str, **edge: Any) -> None:  # noqa: ANN401
     """The heir's edge becomes OWNER (created, or its role replaced); the user's edge goes."""
     now = get_epoch_timestamp_in_ms()
-    await graph.batch_create_edges([{
+    await tx_store.batch_create_edges([{
         "from_id": heir_key, "from_collection": _USERS, "to_id": key, "to_collection": collection,
         "type": "USER", "role": "OWNER", "createdAtTimestamp": now, "updatedAtTimestamp": now, **edge,
     }], _PERMISSION)
     if user_key:
-        await graph.batch_delete_edges(
+        await tx_store.batch_delete_edges(
             [{"from_id": user_key, "from_collection": _USERS, "to_id": key, "to_collection": collection}], _PERMISSION,
         )
+
+
+async def _move_item(
+    graph: Any, user_key: str | None, to_key: str, collection: str, key: str, update: dict[str, Any],  # noqa: ANN401
+) -> None:
+    """The item is the new owner's (``update`` names them as its creator), all of it or nothing."""
+
+    async def write(tx_store: Any) -> None:  # noqa: ANN401
+        txn = tx_store.txn
+        # First: it locks the item.
+        await graph.update_node(key, collection, update, txn)
+        if collection != _APPS:
+            await _move_owner_edge(tx_store, user_key, to_key, key, collection)
+            return
+        await _move_owner_edge(
+            tx_store, user_key, to_key, key, _APPS,
+            externalPermissionId="", lastUpdatedTimestampAtSource=update["updatedAtTimestamp"],
+        )
+        await tx_store.ensure_app_membership(to_key, _USERS, key, is_external=False)
+        if user_key:
+            # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
+            await drop_membership(graph, user_key, key, txn)
+
+    await GraphDataStore(graph.logger, graph).execute_idempotent_in_transaction(write, explicit=True)
 
 
 def from_elsewhere(membership: dict[str, Any]) -> bool:
@@ -308,24 +333,15 @@ async def transfer_user_ownership(
         await notify_principals_changed(org_id, user_ids=[heir_user_id])  # what is shared with a team is the heir's to read now
 
     for collection, key, _doc, update in planned:
+        to_key = others[key][1] if collection == _APPS and key in others else heir_key
+        await _move_item(graph, user_key, to_key, collection, key, update)
         if collection == _APPS:
-            to_key = others[key][1] if key in others else heir_key
-            await _move_owner_edge(
-                graph, user_key, to_key, key, _APPS, externalPermissionId="", lastUpdatedTimestampAtSource=now,
-            )
-            await graph.ensure_app_membership(to_key, _USERS, key, is_external=False)
-            if user_key:
-                # A restore makes them a member again of what comes back; what the heir keeps is not theirs to read.
-                await drop_membership(graph, user_key, key)
             result.kbs += 1
+        elif collection == CollectionNames.AGENT_INSTANCES.value:
+            result.agents += 1
+            result.deactivated_agents += "isActive" in update
         else:
-            await _move_owner_edge(graph, user_key, heir_key, key, collection)
-            if collection == CollectionNames.AGENT_INSTANCES.value:
-                result.agents += 1
-                result.deactivated_agents += "isActive" in update
-            else:
-                result.templates += 1
-        await graph.update_node(key, collection, update)
+            result.templates += 1
     if not_found:
         # Not to the heir instead: the files stay until the event is delivered again.
         raise HeirNotFoundError(f"project owner(s) {sorted(not_found)} have no graph user")

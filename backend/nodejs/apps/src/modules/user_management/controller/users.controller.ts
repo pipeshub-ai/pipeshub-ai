@@ -130,6 +130,7 @@ import {
   assertCanPromoteAdmin,
   writeEnsuringAdminCap,
 } from '../services/user-admin.service';
+import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { safeParsePagination } from '../../../utils/safe-integer';
 import { buildPaginationMetadata } from '../../enterprise_search/utils/utils';
@@ -173,6 +174,7 @@ import {
   giveBackProjects,
   handOverProjects,
   leaveGroups,
+  leaveProjects,
   handOverUserApps,
   planHandOver,
   projectCollections,
@@ -2046,43 +2048,20 @@ export class UserController {
     userId: string,
     remove: () => Promise<UserDto | null>,
   ): Promise<UserDto> {
-    const headers = req.headers as Record<string, string>;
     const taken: string[] = [];
-    const gone = async (): Promise<boolean> =>
-      (await getUserRepository().getAny(orgId, userId))?.isDeleted ?? true;
     try {
       await this.revokeDeletedUserProjectAccess(req, orgId, userId, taken);
       const removed = await remove();
       if (removed) return removed;
-      if (await gone()) throw new NotFoundError('User not found');
+      if (await this.isGone(orgId, userId))
+        throw new NotFoundError('User not found');
       throw userRefusal(
         new BadRequestError(USER_PROMOTED_DURING_DELETE),
         'not_member',
       );
     } catch (error) {
       try {
-        const projects =
-          taken.length === 0 || (await gone())
-            ? []
-            : (
-                await ProjectService.findProjectsWithLinkedKbForUser(
-                  orgId,
-                  userId,
-                )
-              ).filter((p) => taken.includes(p._id));
-        const kb = ProjectKnowledgeBaseService;
-        for (const p of projects)
-          await kb.regrantMember(this.config, headers, p, userId);
-        // Removed by another delete meanwhile. One that removes them later revokes again itself.
-        if (projects.length > 0 && (await gone()))
-          for (const p of projects)
-            await kb.revokePrincipalPermission(
-              this.config,
-              headers,
-              p,
-              userId,
-              'user',
-            );
+        await this.giveProjectAccessBack(req, orgId, userId, taken);
       } catch {
         throw markClientSafe(
           withCause(new ServiceUnavailableError(USER_DELETE_STOPPED), error),
@@ -2090,6 +2069,37 @@ export class UserController {
       }
       throw error;
     }
+  }
+
+  private async isGone(orgId: string, userId: string): Promise<boolean> {
+    return (await getUserRepository().getAny(orgId, userId))?.isDeleted ?? true;
+  }
+
+  /** Gives back what `revokeDeletedUserProjectAccess` took, of the projects a person who is there is still a member of. */
+  private async giveProjectAccessBack(
+    req: AuthenticatedUserRequest,
+    orgId: string,
+    userId: string,
+    taken: string[],
+  ): Promise<void> {
+    if (taken.length === 0 || (await this.isGone(orgId, userId))) return;
+    const headers = req.headers as Record<string, string>;
+    const projects = (
+      await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId)
+    ).filter((p) => taken.includes(p._id));
+    const kb = ProjectKnowledgeBaseService;
+    for (const p of projects)
+      await kb.regrantMember(this.config, headers, p, userId);
+    // Removed by another delete meanwhile. One that removes them later revokes again itself.
+    if (projects.length > 0 && (await this.isGone(orgId, userId)))
+      for (const p of projects)
+        await kb.revokePrincipalPermission(
+          this.config,
+          headers,
+          p,
+          userId,
+          'user',
+        );
   }
 
   /**
@@ -2175,9 +2185,21 @@ export class UserController {
       [
         'members',
         async () => {
-          if (String(req.user?.userId ?? req.user?._id) !== userId)
-            await this.revokeDeletedUserProjectAccess(req, orgId, userId);
-          await ProjectService.removeUserFromAllProjects(orgId, userId);
+          const taken: string[] = [];
+          try {
+            if (String(req.user?.userId ?? req.user?._id) !== userId)
+              await this.revokeDeletedUserProjectAccess(
+                req,
+                orgId,
+                userId,
+                taken,
+              );
+            await leaveProjects(user, this.config.rsAvailable === 'true');
+          } catch (error) {
+            // Only for a person restored meanwhile: their memberships stay, and so does their access to the files.
+            await this.giveProjectAccessBack(req, orgId, userId, taken);
+            throw error;
+          }
         },
       ],
       [
@@ -3314,6 +3336,8 @@ export class UserController {
     let returned: Partial<UserAddedEvent>;
     try {
       const returnedCollections = await giveBackProjects(orgId, userId, purge);
+      // Another run finished this restore: nothing is left to do or to announce.
+      if (returnedCollections === null) return undefined;
       returned = { returnedCollections };
       if (returnedCollections.length > 0 && purge?.heirUserId)
         returned.heirUserId = purge.heirUserId;
@@ -3323,25 +3347,34 @@ export class UserController {
     }
     try {
       await this.eventService.start();
-      await this.eventService.publishEvent({
-        eventType: EventType.NewUserEvent,
-        timestamp: Date.now(),
-        payload: {
-          orgId,
-          userId,
-          email,
-          syncAction: SyncAction.Immediate,
-          restored: true,
-          ...returned,
+      const users = getUserRepository();
+      await createUnitOfWork(this.config.rsAvailable === 'true').run(
+        async (tx) => {
+          // Closed meanwhile, and the person may be removed again: a late event would bring them back in the graph.
+          if (
+            restoredAt !== undefined &&
+            !(await users.holdOpenRestore(orgId, userId, restoredAt, tx))
+          )
+            return;
+          await this.eventService.publishEvent(
+            {
+              eventType: EventType.NewUserEvent,
+              timestamp: Date.now(),
+              payload: {
+                orgId,
+                userId,
+                email,
+                syncAction: SyncAction.Immediate,
+                restored: true,
+                ...returned,
+              },
+            },
+            tx,
+          );
+          if (!failed && restoredAt !== undefined)
+            await users.setOpenRestore(orgId, userId, restoredAt, null, tx);
         },
-      });
-      if (!failed && restoredAt !== undefined)
-        await getUserRepository().setOpenRestore(
-          orgId,
-          userId,
-          restoredAt,
-          null,
-        );
+      );
     } catch (error) {
       report(
         'Restored user not announced; what was handed over is not given back',

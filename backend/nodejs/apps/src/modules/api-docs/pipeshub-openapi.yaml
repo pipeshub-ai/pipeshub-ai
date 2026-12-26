@@ -45160,10 +45160,13 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           description: |
-            `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account is
-            removed; the same request finishes the clean-up and answers `204`.
+            Told apart by the message. Any other message: a service the deletion needs did not answer, so nothing was
+            changed and it is safe to retry.
 
-            Any other message: a service the deletion needs did not answer, so nothing was changed and it is safe to retry.
+            - `The account is deleted, but part of the clean-up did not finish. Delete it again to finish.` The account
+              is removed; the same request finishes the clean-up and answers `204`.
+            - `The account was restored while it was being deleted, and part of the clean-up had failed. Check what the
+              account can still use.` The account is there again; do not repeat the request to finish.
           content:
             application/json:
               schema:

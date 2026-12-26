@@ -744,8 +744,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # the organisation-to-app edge of a new connector instance
     ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
     # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
-    ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
-    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the membership of someone whose collection moved to another owner",
     # erases a deleted organisation's whole graph: no connector of it is left to be current
     ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",

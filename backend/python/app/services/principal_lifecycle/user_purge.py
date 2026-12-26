@@ -34,6 +34,7 @@ from app.services.principal_lifecycle.user_connectors import (
     personal_connectors_of,
 )
 from app.services.principal_lifecycle.user_handover import (
+    collections_to_follow,
     follow_projects,
     forget_handover,
 )
@@ -236,7 +237,12 @@ async def _purge(
                 graph, org_id, user_key=user_key, user_id=user_id, heir_user_id=heir_user_id, dry_run=True,
                 only_shared=delete_data, project_owners=project_owners,
             )
-            counts.update(kbs=planned.kbs, agents=planned.agents, templates=planned.templates, teams=planned.teams)
+            # What follows its project comes back to the user first, and then goes to the project's owner.
+            follows = [
+                item for item, *_ in await collections_to_follow(graph, deps.config_service, org_id, user_id, project_owners or {})
+                if (project_owners or {}).get(str(item["id"])) != user_id
+            ] if has_node else []
+            counts.update(kbs=planned.kbs + len(follows), agents=planned.agents, templates=planned.templates, teams=planned.teams)
         if delete_data:
             private = await private_items(graph, org_id, user_id, user_key)
             counts.update({f"{name}Deleted": len(docs) for name, (_, docs) in private.items()})

@@ -375,7 +375,18 @@ export interface UserRepository {
     id: string,
     restoredAt: number,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<void>;
+  /**
+   * Inside `tx`, holds the account restored at `restoredAt` while that restore is open, until `tx` ends, so a removal of
+   * it and the caller's write cannot both commit; false when the restore is closed or the account was removed again.
+   */
+  holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean>;
   /**
    * Takes one project off `purge.heirProjectRoles` of the person restored at `restoredAt`, while that restore is open.
    * False when it is not on the list any more: another run took it, and its role is not this run's to give.

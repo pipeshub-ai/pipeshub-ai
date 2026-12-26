@@ -185,6 +185,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
         const u = { _id: oid(), orgId: o, isDeleted: false, ...f }; users.push(u); return { ...u };
       },
       getAny: async (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o) ?? null,
+      listAdminIds: async () => [],
+      holdRemoved: async () => ({}),
       listServiceAccounts: async (o: string) => users.filter((u) => u.orgId === o && u.kind === 'service' && !u.isDeleted),
       getServiceAccount: async (o: string, id: string) => { const u = liveSa(o, id); return u ? { ...u } : null; },
       getLiveFields: async (o: string, id: string) => liveSa(o, id),
@@ -208,7 +210,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', { latestSessionEnding: async () => null, latestPasswordChange: async () => null }));
     sinon.stub(pictureRepo, 'getPictureRepository').returns(fake('picture', { listSet: async () => [] }));
     // What a deleted account owned goes to the admin who deletes it.
-    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [] }));
+    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [], list: async () => ({ rows: [], total: 0 }) }));
     const tokenApp = { clientId: `svc-system:${orgId}` };
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,

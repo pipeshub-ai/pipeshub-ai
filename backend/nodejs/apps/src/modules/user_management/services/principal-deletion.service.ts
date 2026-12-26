@@ -39,6 +39,26 @@ export class NoAdminForHandoverError extends BadRequestError {
   }
 }
 
+/** How often an admin who stopped being one before they could be held is chosen anew. */
+const ADMIN_TRIES = 5;
+
+/**
+ * The org's earliest active admin other than `except`, held until `tx` ends: a demotion or removal of them waits for the
+ * hand-over, or comes first and another one is chosen. Null when there is none.
+ */
+async function heldAdmin(
+  orgId: string,
+  except: string,
+  tx: StoreSession,
+): Promise<string | null> {
+  for (let attempt = 0; attempt < ADMIN_TRIES; attempt += 1) {
+    const admin = await earliestActiveAdmin(orgId, except, tx);
+    if (admin === null) return null;
+    if (await getUserRepository().holdLiveAdmin(orgId, admin, tx)) return admin;
+  }
+  throw new Error('The admin who takes the shared chats over kept changing');
+}
+
 /**
  * Deleting a user or an org (CLEANUP-G1, G2): what
  * happens in the request, in one transaction; the rest is the durable job the
@@ -105,9 +125,7 @@ export class PrincipalDeletionService {
         .filter((session) => session.shared)
         .map((session) => session.sessionId);
       const admin =
-        sharedIds.length > 0
-          ? await earliestActiveAdmin(orgId, userId, tx)
-          : null;
+        sharedIds.length > 0 ? await heldAdmin(orgId, userId, tx) : null;
       if (sharedIds.length > 0 && admin === null)
         throw new NoAdminForHandoverError();
       const erased = owned

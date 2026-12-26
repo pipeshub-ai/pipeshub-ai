@@ -1054,11 +1054,30 @@ export class MongoUserRepository implements UserRepository {
     id: string,
     restoredAt: number,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<void> {
+    const session = sessionOf(tx);
     await Users.updateOne(
       { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
       purge ? { $set: { purge } } : { $unset: { purge: '' } },
+      session ? { session } : {},
     );
+  }
+
+  async holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    // A write in the transaction: a concurrent removal of the same document conflicts with it.
+    const held = await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      { $inc: { approvalDecisionFence: 1 } },
+      { strict: false, ...(session ? { session } : {}) },
+    );
+    return held.matchedCount === 1;
   }
 
   async takeHeirProjectRole(

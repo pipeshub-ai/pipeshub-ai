@@ -119,14 +119,12 @@ async def record_handover(
         raise RuntimeError(f"the hand-over record of user {user_id} was not stored")
 
 
-async def follow_projects(
-    graph: Any, config_service: ConfigurationService, org_id: str, user_id: str, user_key: str,  # noqa: ANN401
-    project_owners: dict[str, str],
-) -> None:
-    """Before a hand-over: the recorded files of a project that is not with the heir who got them any more are the user's
-    again, for the hand-over to pass them to the project's owner (``project_owners``). That heir keeps the access they had
-    before, except an ownership. One changed meanwhile raises, so the event is delivered again."""
+async def collections_to_follow(
+    graph: Any, config_service: ConfigurationService, org_id: str, user_id: str, project_owners: dict[str, str],  # noqa: ANN401
+) -> list[tuple[dict[str, Any], dict[str, Any], str, str]]:
+    """What ``follow_projects`` takes back: (the recorded item, its collection now, the heir's user id, their graph key)."""
     record = await config_service.get_config(handover_key(org_id, user_id), use_cache=False, raise_on_error=True) if project_owners else None
+    found = []
     for item in (record or {}).get("items") or []:
         key = str(item.get("id"))
         heir_user_id, heir_key = item.get("heirUserId") or record.get("heirUserId"), item.get("heirKey") or record.get("heirKey")
@@ -135,6 +133,19 @@ async def follow_projects(
         kb = await graph.get_document(key, _APPS, raise_on_error=True) or {}
         if org_of(kb) != org_id or kb.get("createdBy") != heir_user_id or kb.get("isDeleted"):
             continue
+        found.append((item, kb, heir_user_id, heir_key))
+    return found
+
+
+async def follow_projects(
+    graph: Any, config_service: ConfigurationService, org_id: str, user_id: str, user_key: str,  # noqa: ANN401
+    project_owners: dict[str, str],
+) -> None:
+    """Before a hand-over: the recorded files of a project that is not with the heir who got them any more are the user's
+    again, for the hand-over to pass them to the project's owner (``project_owners``). That heir keeps the access they had
+    before, except an ownership. One changed meanwhile raises, so the event is delivered again."""
+    for item, kb, heir_user_id, heir_key in await collections_to_follow(graph, config_service, org_id, user_id, project_owners):
+        key = str(item["id"])
         # A project has one owner: an earlier OWNER is one left over, as in a give-back.
         role = item.get("heirRole")
         await give_back_item(graph, user_key, heir_key, kb, {**item, "heirRole": None if role == "OWNER" else role})

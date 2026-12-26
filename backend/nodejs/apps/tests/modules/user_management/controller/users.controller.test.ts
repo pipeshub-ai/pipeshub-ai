@@ -252,6 +252,7 @@ describe('UserController', () => {
       .callsFake(async (orgId: string, ids: string[]) => ids.map((_id) => ({ _id, email: 'a@x', orgId }) as any));
     // Nobody restores the account while its groups are left.
     sinon.stub(MongoUserRepository.prototype, 'holdRemoved').resolves({});
+    sinon.stub(MongoUserRepository.prototype, 'holdOpenRestore').resolves(true);
   };
 
   describe('getAllUsers', () => {
@@ -3648,6 +3649,26 @@ describe('UserController', () => {
       expect((ProjectService.removeUserFromAllProjects as sinon.SinonStub).calledOnce).to.be.true;
     });
 
+    it('a person restored while their access is taken again keeps their memberships and gets the access back', async () => {
+      req.user._id = req.user.userId = '507f1f77bcf86cd799439013';
+      const revoke = sinon.stub(ProjectKnowledgeBaseService, 'revokePrincipalPermission').resolves(true);
+      const giveBack = sinon.stub(ProjectKnowledgeBaseService, 'regrantMember').resolves();
+      const left = sinon.stub().resolves([]);
+      (ProjectService.removeUserFromAllProjects as sinon.SinonStub).callsFake(async (_o, _u, inUnit) => void (await inUnit(left)));
+      revoke.onSecondCall().callsFake(async () => {
+        mockUser.isDeleted = false;
+        removedStill.callsFake(async () => null);
+        return true;
+      });
+
+      await deleting(null).deleteUser(req, res, next);
+
+      expect(revoke.calledTwice).to.be.true;
+      expect(left.called, 'still a project member').to.be.false;
+      expect(giveBack.args.map(([, , p, who]: any[]) => [p._id, who])).to.deep.equal([['p1', userId]]);
+      expect((UserCredentials.updateOne as sinon.SinonStub).called, 'nothing more is taken').to.be.false;
+    });
+
     describe('of a person whose restore is not finished', () => {
       const heir = '65a0000000000000000000b1';
       let order: string[];
@@ -4877,6 +4898,7 @@ describe('UserController', () => {
         stubActorAsOrgAdmin();
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
         clear = sinon.stub(Users, 'updateOne').resolves({} as any);
+        sinon.stub(MongoUserRepository.prototype, 'holdOpenRestore').resolves(true);
         const removed = ['one', 'two'].map((n) => ({
           _id: n, email: `${n}@test.com`, isDeleted: true, purge: { heirUserId: heir, handedOverProjects: [n], restoredAt: 7 },
         }));
@@ -4947,10 +4969,12 @@ describe('UserController', () => {
         purge: { heirUserId: heir, handedOverProjects: ['p1'], restoredAt: 7 },
       };
       let clear: sinon.SinonStub;
+      let hold: sinon.SinonStub;
 
       beforeEach(() => {
         sinon.stub(Org, 'findOne').resolves({ registeredName: 'Test Org' } as any);
         clear = sinon.stub(Users, 'updateOne').resolves({} as any);
+        hold = sinon.stub(MongoUserRepository.prototype, 'holdOpenRestore').resolves(true);
         setProjectRepository({
           transferOwner: sinon.stub().resolves([]), // the earlier request moved it
           listWithLinkedKb: sinon.stub().resolves([{ _id: 'p1', userId: id, linkedKnowledgeBaseId: 'kb1', members: [] }]),
@@ -4986,7 +5010,23 @@ describe('UserController', () => {
         sinon.stub(Users, 'findOne').resolves(open as any);
         await controller.resendInvite(req, res, next);
         expectFinished();
+        // The event and the end of the restore are one unit of work, with the check that it is open.
+        const tx = hold.lastCall.args[3];
+        expect(tx).to.be.an('object');
+        expect(mockEventService.publishEvent.firstCall.args[1]).to.equal(tx);
+        expect(hold.alwaysCalledWith(req.user.orgId, id, 7)).to.be.true;
       });
+
+      for (const when of ['before the projects', 'before the event'] as const) {
+        it(`announces nothing once another run finished it (${when}): the person may be removed again`, async () => {
+          req.params.id = id;
+          sinon.stub(Users, 'findOne').resolves(open as any);
+          hold.onCall(when === 'before the projects' ? 0 : 1).resolves(false);
+          await controller.resendInvite(req, res, next);
+          expect(mockEventService.publishEvent.called).to.be.false;
+          expect(clear.called).to.be.false;
+        });
+      }
     });
 
     it('refuses with 409 and restores nothing while the account is being permanently deleted', async () => {

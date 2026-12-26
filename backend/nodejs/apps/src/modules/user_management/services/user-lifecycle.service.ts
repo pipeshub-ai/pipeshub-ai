@@ -245,6 +245,25 @@ export async function leaveGroups(
   if (!left) throw new RemovedNoLongerError();
 }
 
+/** Takes a removed account out of its projects, in one transaction with the check that it is still removed, as above. */
+export async function leaveProjects(
+  { orgId, _id: userId, deletedAt }: UserDto,
+  rsAvailable: boolean,
+): Promise<void> {
+  await ProjectService.removeUserFromAllProjects(orgId, userId, (removal) =>
+    createUnitOfWork(rsAvailable).run(async (tx) => {
+      const removed = await getUserRepository().holdRemoved(
+        orgId,
+        userId,
+        new Date(deletedAt ?? 0),
+        tx,
+      );
+      if (!removed) throw new RemovedNoLongerError();
+      return removal(tx);
+    }),
+  );
+}
+
 const union = (a: string[], b: string[]): string[] => [
   ...new Set([...a, ...b]),
 ];
@@ -570,8 +589,9 @@ export async function runRemovalSteps(
 /**
  * A restore inside the grace window: the projects the delete handed to the heir come back while the heir still owns
  * them and they are live, and the heir is a member again of those they were a member of. `purge` is the account's, as
- * the restore left it. Returns the collections of their files, for the restore's event. One that stopped half-way can
- * run again: what counts is who owns the projects now, not what this run moved.
+ * the restore left it. Returns the collections of their files, for the restore's event, or null, moving nothing, when that
+ * restore is not open any more: another run finished it, and the person may have been removed again since. One that
+ * stopped half-way can run again: what counts is who owns the projects now, not what this run moved.
  * shortcut: a project's update time also moves with chat activity, so it is not compared; a project the heir edited
  * comes back too. Record a content version on projects if that matters.
  */
@@ -579,13 +599,27 @@ export async function giveBackProjects(
   orgId: string,
   userId: string,
   purge: UserPurgeState | undefined,
-): Promise<ReturnedCollection[]> {
+): Promise<ReturnedCollection[] | null> {
   const ids = purge?.handedOverProjects ?? [];
   if (!purge?.heirUserId || ids.length === 0) return [];
-  const heirUserId = purge.heirUserId;
+  const { heirUserId, heirProjectRoles, restoredAt } = purge;
   const projects = getProjectRepository();
-  await projects.transferOwner(orgId, heirUserId, userId, ids);
-  const { heirProjectRoles, restoredAt } = purge;
+  // On a standalone MongoDB, which has no transactions, a removal between the check and the move is not seen.
+  const open = await createUnitOfWork(isReplicaSet()).run(async (tx) => {
+    if (
+      restoredAt !== undefined &&
+      !(await getUserRepository().holdOpenRestore(
+        orgId,
+        userId,
+        restoredAt,
+        tx,
+      ))
+    )
+      return false;
+    await projects.transferOwner(orgId, heirUserId, userId, ids, undefined, tx);
+    return true;
+  });
+  if (!open) return null;
   if (heirProjectRoles?.length) {
     const owned = new Map(
       (await ownedProjects(orgId, userId)).map((p) => [p._id, p]),

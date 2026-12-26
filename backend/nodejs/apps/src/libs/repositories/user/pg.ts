@@ -1103,10 +1103,11 @@ export class PgUserRepository implements UserRepository, Importable {
     id: string,
     restoredAt: number,
     purge: UserPurgeState | null,
+    tx?: Tx,
   ): Promise<void> {
     const oid = oidOf(id);
     if (oid === undefined) return;
-    await inUnit(undefined, { write: true }, async (k) => {
+    await inUnit(tx, { write: true }, async (k) => {
       assertOrg(k, orgId);
       await k.query(
         "/* pipeshub:identity.user_set_open_restore */ UPDATE identity.users u SET purge = $4::jsonb WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint)",
@@ -1117,6 +1118,25 @@ export class PgUserRepository implements UserRepository, Importable {
           purge ? JSON.stringify(stripNul(purge, 'user', 'purge')) : null,
         ],
       );
+    });
+  }
+
+  async holdOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(tx, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      // As in `holdRemoved`: a removal updates the row, so it waits for the caller's commit, or comes first.
+      const { rows } = await k.query(
+        "/* pipeshub:identity.user_hold_open_restore */ SELECT 1 FROM identity.users u WHERE u.org_id = $1 AND u.id = $2::text AND NOT u.is_deleted AND u.purge->'restoredAt' = to_jsonb($3::bigint) FOR NO KEY UPDATE",
+        [k.orgId, oid, restoredAt],
+      );
+      return rows.length > 0;
     });
   }
 

@@ -1202,15 +1202,28 @@ export function describeIdentityContract(fx: IdentityFixture): void {
       expect((await users.getForEdit(org, u._id))!.purge).to.deep.equal(back!.purge);
       expect((await users.getLive(org, u._id))!.purge ?? undefined).to.equal(undefined);
       expect((await users.listLiveByIds(org, [u._id])).map((x) => x.purge ?? undefined)).to.deep.equal([undefined]);
+      const other = await fx.newOrg();
+      const held = await fx.uow.run(
+        async (tx) => [
+          await users.holdOpenRestore(org, u._id, restoredAt!, tx),
+          await users.holdOpenRestore(org, u._id, restoredAt! + 1, tx),
+          await users.holdOpenRestore(org, fx.newId(), restoredAt!, tx),
+        ],
+        { org },
+      );
+      expect(held).to.deep.equal([true, false, false]);
+      expect(await fx.uow.run((tx) => users.holdOpenRestore(other, u._id, restoredAt!, tx), { org: other })).to.equal(false);
       // Another restore's, or another organisation's, leaves it.
       await users.setOpenRestore(org, u._id, restoredAt! + 1, null);
       await users.setOpenRestore(await fx.newOrg(), u._id, restoredAt!, null);
       expect((await users.getAny(org, u._id))!.purge).to.deep.equal(back!.purge);
       await users.setOpenRestore(org, u._id, restoredAt!, { restoredAt });
       expect((await users.getAny(org, u._id))!.purge).to.deep.equal({ restoredAt });
-      await users.setOpenRestore(org, u._id, restoredAt!, null);
+      await fx.uow.run((tx) => users.setOpenRestore(org, u._id, restoredAt!, null, tx), { org });
       expect((await users.getAny(org, u._id))!.purge ?? undefined).to.equal(undefined);
+      expect(await users.holdOpenRestore(org, u._id, restoredAt!), 'closed').to.equal(false);
       const again = await users.markDeleted(org, u._id);
+      expect(await users.holdOpenRestore(org, u._id, restoredAt!), 'removed again').to.equal(false);
       expect(await users.setPurgeState(org, u._id, again!.deletedAt!, { requestedAt: 1, attempts: 1 })).to.equal(true);
       expect(await users.restoreByEmails(org, [u.email])).to.deep.equal([]);
       expect((await users.getAny(org, u._id))!.isDeleted).to.equal(true);

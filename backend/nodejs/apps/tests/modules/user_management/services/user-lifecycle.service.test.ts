@@ -17,6 +17,7 @@ import {
   giveBackProjects,
   handOverProjects,
   leaveGroups,
+  leaveProjects,
   pickHeir,
   settleProjectsForDataDelete,
   transferProjects,
@@ -38,6 +39,7 @@ const openRestore = (state: { open: UserPurgeState | null }) => ({
     state.open = { ...state.open, heirProjectRoles: roles.filter((r) => r.projectId !== projectId) };
     return true;
   },
+  holdOpenRestore: async (_o: string, _u: string, at: number) => state.open?.restoredAt === at,
   putBackHeirProjectRole: async (_o: string, _u: string, at: number, role: HeirProjectRole) => {
     if (state.open?.restoredAt === at) state.open = { ...state.open, heirProjectRoles: [...(state.open.heirProjectRoles ?? []), role] };
   },
@@ -60,6 +62,7 @@ function install(admins: Array<Partial<UserDto> & { _id: string }>) {
   } as never);
   setUserRepository({
     setOpenRestore: async () => undefined,
+    holdOpenRestore: async () => true,
     listAdminIds: async () => admins.map((a) => a._id),
     listLiveByIds: async (_o: string, ids: string[]) =>
       admins.filter((a) => ids.includes(a._id)) as UserDto[],
@@ -260,6 +263,24 @@ describe('user lifecycle service', () => {
       expect(tx).to.be.an('object');
       expect(removeFromAll.args).to.deep.equal(still ? [[ORG, U, undefined, tx]] : []);
       if (still) expect(removeFromAll.firstCall.args[3]).to.equal(tx);
+    });
+  }
+
+  for (const still of [true, false]) {
+    it(`leaveProjects: ${still ? 'an account that is still removed leaves its projects, in the unit of work that holds it' : 'one restored meanwhile keeps the projects it is in now'}`, async () => {
+      const deletedAt = new Date(5);
+      const holdRemoved = sinon.stub().resolves(still ? {} : null);
+      const removeUserFromAll = sinon.stub().resolves([]);
+      setUserRepository({ holdRemoved } as never);
+      setProjectRepository({ removeUserFromAll } as never);
+      const failed = await leaveProjects({ _id: U, orgId: ORG, email: 'u@x', isDeleted: true, deletedAt } as UserDto, false).then(() => false, () => true);
+      expect(failed).to.equal(!still);
+      expect(holdRemoved.firstCall.args.slice(0, 3)).to.deep.equal([ORG, U, deletedAt]);
+      expect(removeUserFromAll.callCount).to.equal(still ? 1 : 0);
+      if (still) {
+        expect(removeUserFromAll.firstCall.args.slice(0, 2)).to.deep.equal([ORG, U]);
+        expect(removeUserFromAll.firstCall.args[3]).to.be.an('object').and.equal(holdRemoved.firstCall.args[3]);
+      }
     });
   }
 
@@ -604,6 +625,25 @@ describe('user lifecycle service', () => {
       projects[0]!.members = [member(A2, 'editor')];
       await run(readBefore);
       expect(projects[0]!.members).to.deep.equal([member(A2, 'editor')]);
+    });
+
+    it('a run that comes after another delete handed the projects to the same heir moves nothing', async () => {
+      const { projects, state, run } = world();
+      const readBefore = state.open;
+      await run();
+      state.open = null; // finished, and then U was removed again
+      for (const p of projects) p.userId = A1;
+      expect(await run(readBefore)).to.equal(null);
+      expect(projects.map((p) => p.userId)).to.deep.equal([A1, A1]);
+    });
+
+    it('holds the open restore in the unit of work that moves the projects', async () => {
+      const { run } = world();
+      const move = sinon.spy(getProjectRepository(), 'transferOwner');
+      const hold = sinon.spy(getUserRepository(), 'holdOpenRestore');
+      await run();
+      expect(hold.firstCall.args.slice(0, 3)).to.deep.equal([ORG, U, 7]);
+      expect(hold.firstCall.args[3]).to.be.an('object').and.equal(move.firstCall.args[5]);
     });
 
     it('a member who was added although the write reported a failure is not put back once the owner removed them', async () => {

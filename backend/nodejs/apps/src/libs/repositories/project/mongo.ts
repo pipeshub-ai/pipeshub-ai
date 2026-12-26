@@ -383,7 +383,9 @@ export class MongoProjectRepository implements ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]> {
+    const session = sessionOf(tx);
     const member = {
       principalType: 'user',
       principalId: new Types.ObjectId(userId),
@@ -395,7 +397,7 @@ export class MongoProjectRepository implements ProjectRepository {
       const row = await Project.findOneAndUpdate(
         { orgId: new Types.ObjectId(orgId), members: { $elemMatch: member } },
         { $pull: { members: member } },
-        { projection: { _id: 1 } },
+        { projection: { _id: 1 }, ...(session ? { session } : {}) },
       ).lean();
       if (!row) return ids;
       ids.push(String(row._id));

@@ -150,6 +150,7 @@ export interface ProjectRepository {
     orgId: string,
     userId: string,
     onRemoved?: (projectId: string) => void,
+    tx?: Tx,
   ): Promise<string[]>;
   /**
    * Moves the access version of the projects, which cached access decisions are keyed on. Only an access policy that keeps

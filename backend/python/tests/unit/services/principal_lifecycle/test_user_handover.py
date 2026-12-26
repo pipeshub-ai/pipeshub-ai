@@ -644,6 +644,41 @@ async def test_a_team_given_to_two_heirs_in_turn_comes_back_from_both() -> None:
     assert [g.edge("permission", "users", who, "teams", "alone") for who in ("hk", "jk")] == [None, None]
 
 
+@pytest.mark.parametrize("stop_after", range(5))
+async def test_a_move_that_stopped_leaves_nothing_with_the_heir_when_the_next_delete_names_another(stop_after: int) -> None:
+    g, kv = _world(), FakeKv({})
+    g.rolls_back = True
+    g.put("users", "jk", userId="admin2", email="a2@test.local", isActive=True)
+    g.link("permission", "users", "hk", "apps", "kb-1", role="READER")
+    writes, names = 0, ("update_node", "batch_create_edges", "batch_delete_edges", "ensure_app_membership")
+    real = {n: getattr(g, n) for n in names}
+
+    def stopping(name: str) -> Callable[..., Awaitable[Any]]:
+        async def run(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            nonlocal writes
+            writes += 1
+            if writes > stop_after:
+                raise ConnectionError("stopped")
+            return await real[name](*args, **kwargs)
+        return run
+
+    for n in names:
+        setattr(g, n, stopping(n))
+    with pytest.raises(ConnectionError):
+        await _delete(g, kv)
+    for n in names:
+        setattr(g, n, real[n])
+
+    async def record(items: list[dict]) -> None:
+        await record_handover(g, kv, ORG, "u1", heir_user_id="admin2", heir_key="jk", items=items)
+
+    await transfer_user_ownership(g, ORG, user_key="uk", user_id="u1", heir_user_id="admin2", record=record)
+    owners = [who for who in ("uk", "hk", "jk") if _role(g, who, "kb-1") == "OWNER"]
+    creator = {"admin1": "hk", "admin2": "jk"}[g.docs["apps"]["kb-1"]["createdBy"]]
+    assert owners == [creator]
+    assert creator == "hk" or _role(g, "hk", "kb-1") == "READER"
+
+
 async def test_only_recorded_files_of_the_organization_follow_a_project() -> None:
     g, kv = _with_two_heirs(), FakeKv({})
     g.put("apps", "kb-elsewhere", orgId="org-2", type="KB", isHidden=True, createdBy="admin1", name="project:x")

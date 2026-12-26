@@ -39,10 +39,15 @@ import {
   UserUpdatedEvent,
 } from './entity_events.service';
 import {
+  handOverProjects,
+  planHandOver,
+  projectCollections,
   runRemovalSteps,
-  transferProjects,
   userDeletedEvent,
+  withActiveHeir,
+  withProjectsLeft,
 } from './user-lifecycle.service';
+import { isReplicaSet } from '../../../libs/utils/replica-set';
 import {
   SERVICE_ACCOUNT_ROLE,
   buildServiceAccountEmail,
@@ -409,7 +414,14 @@ export class ServiceAccountsService {
     await this.personalInstances?.assertAnswers?.();
 
     // Of two deletes at once, one removes and announces the account; the other answers as for a removed one.
-    const removal = { onlyLive: true };
+    // What it made goes to the admin who removes it: kept with the removal, so a repeated delete by another admin sends
+    // the files of a project that moved already to the project's owner.
+    const removal = {
+      onlyLive: true,
+      ...(by === undefined
+        ? {}
+        : await planHandOver(orgId, idOf(account), { actorUserId: by })),
+    };
     const removed = chatHandOver
       ? await chatHandOver.handOverUser(
           orgId,
@@ -436,6 +448,11 @@ export class ServiceAccountsService {
   ): Promise<void> {
     const id = idOf(account);
     const { email } = account;
+    let heir = account;
+    const activeHeir = async (): Promise<string | null> => {
+      heir = await withActiveHeir(heir, isReplicaSet());
+      return heir.purge?.heirUserId ?? null;
+    };
     return runRemovalSteps(account, [
       // First. One issued after the removal is refused anyway.
       [
@@ -446,7 +463,12 @@ export class ServiceAccountsService {
       // its knowledge bases, agents and skills by the event below.
       [
         'projects',
-        () => (by === undefined ? [] : transferProjects(orgId, id, by)),
+        async () => {
+          if (by === undefined) return;
+          heir = await withProjectsLeft(heir);
+          await activeHeir();
+          await handOverProjects(heir, isReplicaSet());
+        },
       ],
       ['modelAccounts', () => this.modelAccounts?.eraseUser(orgId, id)],
       ['memories', () => this.memories?.eraseUser(orgId, id)],
@@ -461,12 +483,16 @@ export class ServiceAccountsService {
       ],
       [
         'event',
-        () =>
-          this.publish(
+        async () => {
+          const heirUserId = by === undefined ? null : await activeHeir();
+          const now = await getUserRepository().getAny(orgId, id);
+          await this.publish(
             userDeletedEvent({ orgId, _id: id, email }, 'delete', {
-              heirUserId: by ?? null,
+              heirUserId,
+              ...(await projectCollections(orgId, now?.purge)),
             }),
-          ),
+          );
+        },
       ],
     ]);
   }

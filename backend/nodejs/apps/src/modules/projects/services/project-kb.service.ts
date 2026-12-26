@@ -466,7 +466,10 @@ export class ProjectKnowledgeBaseService {
     return response.statusCode === 200;
   }
 
-  /** Undoes `revokePrincipalPermission` for a member: this person alone, in the role the project gives them. */
+  /**
+   * Undoes `revokePrincipalPermission` for a member: this person alone, in the role the project gives them now. Taken
+   * back when they stopped being a member while the grant was on its way.
+   */
   static async regrantMember(
     appConfig: AppConfig,
     headers: Record<string, string>,
@@ -474,17 +477,36 @@ export class ProjectKnowledgeBaseService {
     userId: string,
   ): Promise<void> {
     const kbId = project.linkedKnowledgeBaseId;
-    const role = project.members.find(
-      (m) => m.principalType === 'user' && m.principalId === userId,
-    )?.role;
+    const roleIn = (p: ProjectDto | null): 'editor' | 'viewer' | undefined =>
+      p?.members.find(
+        (m) => m.principalType === 'user' && m.principalId === userId,
+      )?.role;
+    const role = roleIn(project);
     if (!kbId || !role) return;
-    await this.grantUsers(
-      appConfig,
-      headers,
-      kbId,
-      [userId],
-      KB_ROLE_BY_PROJECT_ROLE[role],
-    );
+    const grant = (as: 'editor' | 'viewer'): Promise<void> =>
+      this.grantUsers(
+        appConfig,
+        headers,
+        kbId,
+        [userId],
+        KB_ROLE_BY_PROJECT_ROLE[as],
+      );
+    let now: 'editor' | 'viewer' | undefined;
+    try {
+      await grant(role);
+      now = roleIn(await getProjectRepository().getLive(project._id));
+      if (now && now !== role) await grant(now);
+    } finally {
+      // Also when the grant or the read failed: only a confirmed member keeps it.
+      if (!now)
+        await this.revokePrincipalPermission(
+          appConfig,
+          headers,
+          project,
+          userId,
+          'user',
+        );
+    }
   }
 
   /** Revokes the `all_{orgId}` team's READER edge — call when a project's `visibility` changes away from `'org'`. No-op without a linked KB, or if the edge was never granted (upstream 404). */

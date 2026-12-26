@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -12,12 +13,13 @@ if TYPE_CHECKING:
 
 
 class FakeGraph:
-    """A transaction writes at once; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
+    """A transaction writes at once, and stays with ``rolls_back`` off; ``in_transaction`` runs, once, as one opens, for what another writer did just before it."""
 
     logger = logging.getLogger("fake-graph")
 
     def __init__(self) -> None:
         self.in_transaction: Callable[[], None] | None = None
+        self.rolls_back = False  # on: only for a test in which nobody else writes during a transaction
         self.docs: dict[str, dict[str, dict[str, Any]]] = {}
         # (edge collection, from coll, from key, to coll, to key) -> properties
         self.edges: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
@@ -37,11 +39,14 @@ class FakeGraph:
         meanwhile, self.in_transaction = self.in_transaction, None
         if meanwhile:
             meanwhile()
+        self._before = copy.deepcopy((self.docs, self.edges))
         return "txn"
 
     async def commit_transaction(self, transaction: str) -> None: ...
 
-    async def rollback_transaction(self, transaction: str) -> None: ...
+    async def rollback_transaction(self, transaction: str) -> None:
+        if self.rolls_back:
+            self.docs, self.edges = self._before
 
     def opens_explicit_transaction(self, explicit: bool | None) -> bool:
         return explicit is not False

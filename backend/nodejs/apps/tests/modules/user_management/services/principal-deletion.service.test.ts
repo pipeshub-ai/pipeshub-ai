@@ -71,7 +71,9 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
     const REMOVAL = { onlyMember: true, onlyLive: true, heirUserId: ADMIN };
     const GONE = { _id: USER, orgId: ORG, isDeleted: true } as UserDto;
     let remove: sinon.SinonStub;
+    let hold: sinon.SinonStub;
     beforeEach(() => {
+      hold = sinon.stub(MongoUserRepository.prototype, 'holdLiveAdmin').resolves(true);
       remove = sinon.stub(MongoUserRepository.prototype, 'markDeleted').resolves(GONE);
     });
 
@@ -152,6 +154,25 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
         { orgId: ORG, userId: USER, by: `p_${BY}`, requestedAt: NOW, transfers: [{ sessionId: String(sharedOne._id), to: ADMIN }] },
         TX,
       ]);
+    });
+
+    it('hands the shared ones to an admin it holds: one demoted meanwhile is passed over', async () => {
+      const next = new Types.ObjectId().toHexString();
+      const sharedOne = owned(true);
+      sinon.stub(ChatSession, 'find').returns(query([sharedOne]));
+      sinon.stub(Users, 'findOne')
+        .onFirstCall().returns(query({ _id: new Types.ObjectId(ADMIN) }))
+        .onSecondCall().returns(query({ _id: new Types.ObjectId(next) }));
+      hold.onFirstCall().resolves(false);
+      sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+      sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
+      const jobs = jobsStub();
+      const { svc } = service(jobs);
+
+      expect(await svc.handOverUser(ORG, USER, BY, REMOVAL)).to.equal(GONE);
+
+      expect(hold.args).to.deep.equal([[ORG, ADMIN, TX], [ORG, next, TX]]);
+      expect(jobs.requestUser.firstCall.args[0].transfers).to.deep.equal([{ sessionId: String(sharedOne._id), to: next }]);
     });
 
     it('a shared conversation another deletion moved first is neither retired nor journaled again', async () => {
