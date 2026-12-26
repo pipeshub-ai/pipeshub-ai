@@ -17,7 +17,10 @@ import { conversationExtensions } from '../../../../modules/enterprise_search/se
 import { finishedReplies } from '../../../../modules/enterprise_search/utils/finished-replies';
 import { splitQuotedSelection } from '../../../../modules/enterprise_search/utils/quoted-selection';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
-import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import {
+  ChatSessionMessage,
+  NOT_REMOVED,
+} from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import {
   sessionParticipantsOf,
   ParticipantFields,
@@ -56,7 +59,9 @@ const COPIED_FIELDS = [
   'modelInfo',
   'appliedFilters',
   'metadata',
+  'label',
   'sourcesRead',
+  'sourcesGiven',
 ] as const;
 
 /** A stored citation's own content, without the document's bookkeeping. */
@@ -275,6 +280,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
     const messages = await ChatSessionMessage.find({
       sessionId: new Types.ObjectId(scope.sessionId),
       orgId: new Types.ObjectId(scope.orgId),
+      ...NOT_REMOVED,
     })
       .select('+label')
       .sort({ seq: 1 })

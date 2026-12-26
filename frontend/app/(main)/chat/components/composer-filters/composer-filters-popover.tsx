@@ -20,6 +20,7 @@ import { PEOPLE_LOOKUP_LIMIT, type PersonOption } from '@/chat/types';
 import { toast } from '@/lib/store/toast-store';
 import { COMPOSER_PANEL_WIDTH } from './constants';
 import { holdUndoToast, releaseUndoToast, useComposerFilters } from './use-composer-filters';
+import { useToolsOutsideFilters } from './use-tools-outside-filters';
 import { takeFiltersViewRequest, useFiltersNav } from './composer-filters-nav';
 import { HIT_LIMIT, MIN_QUERY, combineStatus, rankPeople, usePeopleOptions, type PeopleRole } from './use-people-options';
 import { andMore, dateMode, dateWords, peopleWords, personName } from './filter-words';
@@ -65,6 +66,7 @@ export interface ComposerFiltersPanelProps {
 export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hideTitle = false }: ComposerFiltersPanelProps) {
   const { t, i18n } = useTranslation();
   const { key, filters } = useComposerFilters();
+  const toolsOutside = useToolsOutsideFilters(agentKey);
   const store = useComposerFiltersStore.getState;
   // A chip opens the filters on its own kind: the ask is left in the nav store and read here.
   const [view, setView] = useState<string>(() => useFiltersNav.getState().request ?? HOME);
@@ -562,6 +564,11 @@ export function ComposerFiltersPanel({ agentKey, selection, bounded = false, hid
             {viewLabel}
           </Text>
         </Flex>
+      )}
+      {onHome && toolsOutside && (
+        <Text as="p" size="1" data-testid="composer-filters-tools-note" style={{ color: 'var(--gray-11)' }}>
+          {t('chat.composerFilterToolsNote')}
+        </Text>
       )}
       {view !== 'date' && (
         <TextField.Root

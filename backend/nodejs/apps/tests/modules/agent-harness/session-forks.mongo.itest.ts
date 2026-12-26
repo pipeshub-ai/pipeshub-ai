@@ -439,6 +439,28 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
     expect(copied, "Bob's answer is a stub in Alice's fork, as for a turn with Bob's senderId").to.not.include('BOB-ONLY');
   });
 
+  it('a message removed from the chat is not copied', async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    const extra = { removedAt: new Date() };
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [],
+      title: 'Edited chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'REMOVED question', extra },
+        { messageType: 'bot_response', senderId: null, content: 'REMOVED answer', extra },
+        { messageType: 'user_query', senderId: null, content: 'kept question' },
+        { messageType: 'bot_response', senderId: null, content: 'kept answer' },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = await world.backend.messages(outcome.sessionId);
+    expect(copied.map((m) => m.content)).to.deep.equal(['kept question', 'kept answer']);
+  });
+
   it('a citation whose document is gone is not copied (nothing to copy)', async () => {
     const world = forkWorld(mongoForkBackend());
     const s = await aliceAndBob(world);
