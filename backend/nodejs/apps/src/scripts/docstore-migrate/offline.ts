@@ -123,7 +123,7 @@ export async function migrateOffline(
       preflight: pre,
       postLoad: pl,
       message:
-        'post-load checks failed; MongoDB is unchanged and still the store',
+        `post-load checks failed: ${pl.problems.join('; ')}; MongoDB is unchanged and still the store`,
     };
   }
   say('verify');
