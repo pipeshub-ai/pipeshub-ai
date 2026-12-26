@@ -196,7 +196,12 @@ class ListingCheckpoint:
         for _ in range(REREAD_WRITES):
             stored = await self._sync_point.read_sync_point(self._reread_key)
             if not stored:
-                if await self._sync_point.create_sync_point_if_absent(self._reread_key, {"since": since, "asked": 1}):
+                request = {"since": since, "asked": 1}
+                try:
+                    if await self._sync_point.create_sync_point_if_absent(self._reread_key, request):
+                        return
+                except NotImplementedError:  # a Neo4j without the sync points' uniqueness constraint
+                    await self._sync_point.update_sync_point(self._reread_key, request)
                     return
                 continue
             seen = {"since": stored["since"], "asked": stored["asked"]}
