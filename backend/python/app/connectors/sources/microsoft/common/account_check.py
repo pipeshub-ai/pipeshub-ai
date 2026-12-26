@@ -325,6 +325,12 @@ class GroupMemberGrace:
         too): its count and any owed notice go. Once only, it may still be there (a replica behind, a brief outage),
         so both stay and the next sync reads it again."""
         if group_id in self.not_found_before:
+            if group_id in self.pending:
+                # Low and accepted: a group that still exists but answered 404 twice keeps no access, untold.
+                self.connector.logger.warning(
+                    f"Group {group_id} answered 404 on two syncs in a row and is taken as deleted; "
+                    "the owed notice of its close is not sent"
+                )
             self.read(group_id)
             return True
         self.not_found.add(group_id)

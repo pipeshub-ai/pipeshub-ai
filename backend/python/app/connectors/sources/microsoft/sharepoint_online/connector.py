@@ -324,6 +324,10 @@ PERMISSION_MODEL_SYNC_POINT_KEY = "sharepoint-permission-model"
 SITES_SYNC_POINT_KEY = "sharepoint-known-sites"
 INACTIVE_USERS_SYNC_POINT_KEY = "sharepoint-inactive-users"
 GRAPH_PERMISSION_SYNC_POINT_KEY = "sharepoint-graph-permission"
+# How long the proof of a full read made with the Graph permission granted lets delta be trusted. A removal, a sharing
+# change and a grant all between two runs cannot be seen at all, so a full read at least this often bounds how long such
+# a change can stay unread, at one full read per connector per period. Tunable on its measured cost.
+GRANTED_FULL_READ_TRUST_MS = 7 * 24 * 60 * 60 * 1000
 # When a run last read every item's permissions in full (epoch ms), for the re-scan (permission_rescan_due).
 PERMISSION_RESCAN_SYNC_POINT_KEY = "sharepoint-permission-rescan"
 FILTERED_SITES_SYNC_POINT_KEY = "sharepoint-filtered-out-sites"
@@ -4577,6 +4581,8 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         self._chosen_libraries = []
         self._synced_drive_keys = set()
         self._reset_created_by()
+        # Set while the permission was seen missing but that could not be saved; saved again at the run's end.
+        self._graph_missing_unsaved = False
         places: contextvars.Token[FolderPlaces | None] | None = None
 
         try:
@@ -4728,7 +4734,9 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                     and self._read_only.refusals == run_refusals and not self._unread_site_ids
                     and not self._unconfirmed_sites and not self._unconfirmed_libraries and not self._unconfirmed_records
                     and not await self._copies_no_source_access()):
-                await self._record_permissions_confirmed(run_started_ms, full_read=self._rewrite_all_items)
+                await self._record_permissions_confirmed(
+                    run_started_ms, full_read=self._rewrite_all_items, graph_missing=graph_missing
+                )
 
             duration = datetime.now() - start_time
             self.last_sync_summary = {
@@ -4759,6 +4767,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             duration = datetime.now() - start_time
             raise
         finally:
+            await self._resave_missing_graph_permission()
             try:
                 await self._group_grace.finish()
             except Exception as e:
@@ -4839,9 +4848,12 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         missing = await graph_sites_fullcontrol_missing(self.credential)
         if missing is None:
             return None
-        known = await self.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY) or {}
+        known = await self._graph_permission_marker()
         # A missing permission whose notice was not sent is kept with told False: a later grant still reads as a change.
-        if bool(known.get("missing")) == missing and (not missing or known.get("told", True) is not False):
+        # A marker never written is written now, so the proof of a granted full read has a marker to be saved on.
+        if "missing" in known and bool(known["missing"]) == missing and (
+            not missing or known.get("told", True) is not False
+        ):
             return missing
         if not missing:
             # Granted now: delta may never report a sharing change made before the grant, so every item is read in
@@ -4852,16 +4864,23 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         if missing:
             # Saved before the notice: a stop, a crash or a store failure while it goes out still leaves the permission
             # recorded as missing, so a later grant reads as a change. Told only once the notice was SENT.
+            # The stores merge a write into the stored point: the proof goes only when it is written as None.
+            self._graph_missing_unsaved = True
             try:
                 await self.drive_delta_sync_point.update_sync_point(
-                    GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": True, "told": False}
+                    GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": True, "told": False, "fullReadAt": None}
                 )
             except Exception:
+                self.logger.error(
+                    f"Could not save that the app has no Microsoft Graph {GRAPH_PERMISSION}; it is saved again at the "
+                    "end of this run, and the next run reads every item"
+                )
                 # Not recorded: a grant before the next run would not read as a change, so that run reads every item.
                 await self.drive_delta_sync_point.update_sync_point(
                     PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": 0}
                 )
                 raise
+            self._graph_missing_unsaved = False
             # A supported setup for a read-only app: the admin is told how changes are kept, not alerted.
             interval = permission_rescan_interval_text()
             self.logger.info(f"The app has no Microsoft Graph {GRAPH_PERMISSION}; permissions are re-read every {interval}")
@@ -4883,16 +4902,50 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             if outcome is not NotificationOutcome.SENT:
                 return missing  # kept as not told: the next run tells the admin again
         await self.drive_delta_sync_point.update_sync_point(
-            GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing, "told": True}
+            GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": missing, "told": True, "fullReadAt": None}
         )
         return missing
+
+    async def _graph_permission_marker(self) -> dict:
+        """The saved Graph permission marker; empty when there is none, or it is not a document this build reads."""
+        known = await self.drive_delta_sync_point.read_sync_point(GRAPH_PERMISSION_SYNC_POINT_KEY)
+        if known and not isinstance(known, dict):
+            self.logger.warning(
+                f"The saved Microsoft Graph permission state is not readable ({type(known).__name__}); "
+                "every item is read in full"
+            )
+            return {}
+        return known or {}
+
+    async def _resave_missing_graph_permission(self) -> None:
+        """At the end of a run that saw the permission missing but could not save it: save it now, so a grant before
+        the next run still reads as a change. Never raises; a store that refuses this too is logged."""
+        if not getattr(self, "_graph_missing_unsaved", False):
+            return
+        try:
+            await self.drive_delta_sync_point.update_sync_point(
+                GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={"missing": True, "told": False, "fullReadAt": None}
+            )
+            self._graph_missing_unsaved = False
+        except Exception as e:
+            self.logger.error(
+                f"Could not save that the app has no Microsoft Graph {GRAPH_PERMISSION}: {type(e).__name__}. If it is "
+                "granted before the next run, a sharing change made meanwhile may stay unread until the next full read"
+            )
 
     async def _full_read_due(self, *, graph_missing: bool | None) -> bool:
         """Whether this run lists every library in full and reads every item's permissions: the stored records
         predate the permission model, or delta may have left out a change to who can open an item and the
-        re-scan interval has passed. A rescan time that cannot be read counts as none."""
+        re-scan interval has passed. A rescan time that cannot be read counts as none.
+
+        A granted permission lets delta be trusted only while the saved proof of a complete full read made with it
+        granted is there and under GRANTED_FULL_READ_TRUST_MS old. A missing, unreadable or older proof means a full
+        read, so a run whose writes the store refused (the missing permission could not be recorded) still leads to
+        one after a grant, and a change no run could see is read within that time."""
         model = await self.drive_delta_sync_point.read_sync_point(PERMISSION_MODEL_SYNC_POINT_KEY)
         if int((model or {}).get("version") or 0) < PERMISSION_MODEL_VERSION:
+            return True
+        if graph_missing is False and not await self._granted_full_read_recorded():
             return True
         return permission_rescan_due(
             graph_missing=graph_missing, last_rescan_at_ms=await self._permissions_confirmed_at(),
@@ -4906,14 +4959,39 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         at = (rescan or {}).get("at")
         return at if isinstance(at, int) and not isinstance(at, bool) else None
 
-    async def _record_permissions_confirmed(self, started_ms: int, *, full_read: bool) -> None:
+    async def _granted_full_read_recorded(self) -> bool:
+        """Whether the Graph permission marker holds the proof of a complete full read made with it granted, started
+        within GRANTED_FULL_READ_TRUST_MS. Finding the permission missing, or granted again after that, writes the
+        marker with the proof removed, and so does a full read made without seeing it granted. A time in the future
+        proves nothing (a clock running fast, or set back)."""
+        known = await self._graph_permission_marker()
+        at = known.get("fullReadAt")
+        if known.get("missing") is not False or not isinstance(at, int) or isinstance(at, bool):
+            return False
+        return 0 <= int(datetime.now(timezone.utc).timestamp() * 1000) - at < GRANTED_FULL_READ_TRUST_MS
+
+    async def _record_permissions_confirmed(self, started_ms: int, *, full_read: bool, graph_missing: bool | None) -> None:
         """After a complete run that confirmed every item's permissions (a full read, or delta while Graph reports
         sharing changes): the re-scan interval and the freshness bound start again from when its reads began. After a
-        full read the stored records also follow the permission model."""
+        full read the stored records also follow the permission model, and one made with the Graph permission granted
+        is saved as the proof that lets later runs trust delta (_full_read_due)."""
+        if graph_missing is not False:
+            # This run did not see the permission granted: a proof from before (a loss whose marker was refused) must
+            # not outlive it. Removed before the model is stamped, so a refused write leaves the next run reading all.
+            known = await self._graph_permission_marker()
+            if known.get("fullReadAt") is not None:
+                await self.drive_delta_sync_point.update_sync_point(
+                    GRAPH_PERMISSION_SYNC_POINT_KEY, sync_point_data={**known, "fullReadAt": None}
+                )
         if full_read:
             await self.drive_delta_sync_point.update_sync_point(
                 PERMISSION_MODEL_SYNC_POINT_KEY, sync_point_data={"version": PERMISSION_MODEL_VERSION}
             )
+            # Only over the granted marker this run saw: a newer run that found the permission missing wins.
+            if graph_missing is False and not await self.drive_delta_sync_point.update_sync_point_if(
+                GRAPH_PERMISSION_SYNC_POINT_KEY, expected={"missing": False}, sync_point_data={"fullReadAt": started_ms}
+            ):
+                self.logger.info("The Microsoft Graph permission changed during this run; delta is not trusted yet")
         # Kept by a full sync's prep: starting one confirms nothing, so the bound runs on through it.
         await self.drive_delta_sync_point.update_sync_point(
             PERMISSION_RESCAN_SYNC_POINT_KEY, sync_point_data={"at": started_ms, "keepOnFullSync": True}

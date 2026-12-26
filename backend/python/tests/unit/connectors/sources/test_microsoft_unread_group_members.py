@@ -732,7 +732,9 @@ async def test_one_404_on_a_closed_group_keeps_its_count_and_its_owed_notice() -
     w = _Bounded(full=False, stale=False)
     await _closed_and_off_the_change_page(w)
     _group_reads(w, [_odata(404)])
+    w.c._health = SyncHealth()
     await w.sync()
+    assert w.c._health.complete is False, "a first 404 is a part this run could not read: it confirms nothing"
     streaks, pending = _state(w)
     assert streaks.get("g1", 0) >= N and pending == ["g1"]
     await w.sync()  # there again, still refused: stays closed and owed
@@ -742,13 +744,18 @@ async def test_one_404_on_a_closed_group_keeps_its_count_and_its_owed_notice() -
 
 
 @pytest.mark.asyncio
-async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone() -> None:
+async def test_two_404s_in_a_row_on_a_closed_group_confirm_it_is_gone(caplog: pytest.LogCaptureFixture) -> None:
+    """Its owed close notice goes with it, at WARNING: a group that still exists but answered 404 twice in a row keeps
+    no access (fails closed), and an operator can see that its close was never told."""
     w = _Bounded(full=False, stale=False)
     await _closed_and_off_the_change_page(w)
     _group_reads(w, [_odata(404), _odata(404)])
     await w.sync()
     assert "g1" in _state(w)[0], "one 404 confirms nothing"
-    await w.sync()
+    with caplog.at_level(logging.WARNING, logger="t"):
+        await w.sync()
     streaks, pending = _state(w)
     assert "g1" not in streaks and pending == [], "gone: its count and owed notice go with it"
+    lost = [r for r in caplog.records if r.levelno == logging.WARNING and "g1" in r.getMessage()]
+    assert len(lost) == 1 and "notice" in lost[0].getMessage(), [r.getMessage() for r in caplog.records]
 

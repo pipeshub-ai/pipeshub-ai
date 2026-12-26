@@ -45,7 +45,11 @@ from test_sharepoint_online_sync_behaviour import (  # noqa: F401  (fixtures)
 from app.connectors.sources.microsoft.common.account_check import (
     UNCONFIRMED_SYNCS_BEFORE_CLOSE,
 )
+import app.connectors.sources.microsoft.sharepoint_online.connector as sharepoint_connector
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    GRAPH_PERMISSION_SYNC_POINT_KEY,
+    PERMISSION_MODEL_SYNC_POINT_KEY,
+    PERMISSION_MODEL_VERSION,
     PERMISSION_RESCAN_SYNC_POINT_KEY,
     SharePointConnector,
 )
@@ -419,3 +423,96 @@ class TestAGroupRefusedPastTheGrace:
             with contextlib.suppress(SharePointSyncIncomplete):
                 await connector.run_sync()
             assert checkpoints.values_for(PERMISSION_RESCAN_SYNC_POINT_KEY)["at"] == before
+
+
+# The Graph permission and the proof of a granted full read, through whole runs ----------------------------------------
+
+def _serve_unchanged(api) -> None:  # noqa: F811
+    """A full listing once, then delta tokens that report nothing."""
+    serve_eng_and_ops(api)
+    full = page([root_item(), file_item("i1", "plan.pdf"), file_item("i2", "budget.pdf")], delta_link=delta_url("d1"))
+    delta_pages(api, {None: full, **{f"d{i}": page([], delta_link=delta_url(f"d{i + 1}")) for i in range(1, 12)}})
+    api.on("GET", f"/v1.0/sites/{SITE_ID}/drives/{OPS_DRIVE}/root/delta", page([], delta_link=delta_url("o2", OPS_DRIVE)))
+
+
+def _graph_permission(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
+    async def check(_credential: object) -> bool | None:
+        return state["missing"]
+
+    monkeypatch.setattr(sharepoint_connector, "graph_sites_fullcontrol_missing", check)
+
+
+def _refuse(checkpoints, suffixes: set[str], times: int) -> None:
+    """The store refuses the next ``times`` writes to keys ending in one of ``suffixes``."""
+    update = checkpoints.update_sync_point
+    left = {"n": times}
+
+    async def refusing(key: str, data: dict) -> None:
+        if left["n"] and any(key.endswith(s) for s in suffixes):
+            left["n"] -= 1
+            raise RuntimeError("store refused")
+        await update(key, data)
+
+    checkpoints.update_sync_point = refusing
+
+
+@pytest.mark.timeout(240)
+class TestTheGrantedFullReadProof:
+    async def test_an_upgraded_connector_reads_in_full_once_then_trusts_delta(
+        self, connector, api, checkpoints, monkeypatch  # noqa: F811
+    ) -> None:
+        _serve_unchanged(api)
+        _graph_permission(monkeypatch, {"missing": False})
+        # An older build's state: the model current, a granted marker with no proof
+        await checkpoints.update_sync_point(connector.drive_delta_sync_point._get_full_sync_point_key(
+            PERMISSION_MODEL_SYNC_POINT_KEY), {"version": PERMISSION_MODEL_VERSION})
+        await checkpoints.update_sync_point(connector.drive_delta_sync_point._get_full_sync_point_key(
+            GRAPH_PERMISSION_SYNC_POINT_KEY), {"missing": False, "told": True})
+        await connector.run_sync()
+        assert connector._rewrite_all_items is True
+        marker = checkpoints.values_for(GRAPH_PERMISSION_SYNC_POINT_KEY)
+        assert marker["missing"] is False and isinstance(marker.get("fullReadAt"), int), marker
+        await connector.run_sync()
+        assert connector._rewrite_all_items is False, "the proof is saved: delta is trusted"
+
+    async def test_a_full_read_without_the_permission_saves_no_proof_and_a_grant_reads_all(
+        self, connector, api, checkpoints, monkeypatch  # noqa: F811
+    ) -> None:
+        """run_sync passes the run's own Graph check: a complete full read made while the permission is missing
+        leaves no proof, so the run after a grant reads every item once."""
+        _serve_unchanged(api)
+        state = {"missing": True}
+        _graph_permission(monkeypatch, state)
+        await connector.run_sync()
+        assert connector._rewrite_all_items is True
+        marker = checkpoints.values_for(GRAPH_PERMISSION_SYNC_POINT_KEY)
+        assert marker["missing"] is True and marker.get("fullReadAt") is None, marker
+        state["missing"] = False
+        await connector.run_sync()
+        assert connector._rewrite_all_items is True, "the grant reads every item once"
+        await connector.run_sync()
+        assert connector._rewrite_all_items is False, "then that full read's proof lets delta be trusted"
+
+    @pytest.mark.parametrize("refused", [
+        pytest.param({GRAPH_PERMISSION_SYNC_POINT_KEY}, id="marker"),
+        pytest.param({GRAPH_PERMISSION_SYNC_POINT_KEY, PERMISSION_MODEL_SYNC_POINT_KEY}, id="marker-and-model"),
+    ])
+    async def test_a_loss_whose_writes_were_refused_still_reads_everything_after_a_grant(
+        self, refused: set[str], connector, api, checkpoints, monkeypatch  # noqa: F811
+    ) -> None:
+        """The run that finds the permission missing has its first writes refused, and the store is back later in
+        that run. A sharing change after it, while still missing (delta never reports it), then the grant."""
+        _serve_unchanged(api)
+        state = {"missing": False}
+        _graph_permission(monkeypatch, state)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert connector._rewrite_all_items is False
+        state["missing"] = True
+        _refuse(checkpoints, refused, times=len(refused))
+        await connector.run_sync()
+        state["missing"] = False
+        await connector.run_sync()
+        assert connector._rewrite_all_items is True, (
+            f"delta trusted after the grant: {checkpoints.values_for(GRAPH_PERMISSION_SYNC_POINT_KEY)}")
+

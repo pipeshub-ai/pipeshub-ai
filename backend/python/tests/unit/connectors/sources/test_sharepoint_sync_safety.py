@@ -3,7 +3,11 @@ removal of what a complete listing lacks, the memory of known containers, and Sh
 retry rather than pass a failure off as an empty answer."""
 
 import asyncio
+import contextlib
+import json
 import logging
+import os
+import random
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -19,6 +23,7 @@ from app.connectors.core.base.connector.connector_service import ConnectorInitEr
 from app.connectors.core.registry.filters import FilterOperator, SyncFilterKey
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
+    GRANTED_FULL_READ_TRUST_MS,
     GRAPH_PERMISSION_SYNC_POINT_KEY,
     PERMISSION_MODEL_SYNC_POINT_KEY,
     PERMISSION_MODEL_VERSION,
@@ -459,7 +464,123 @@ class TestGraphPermissionCheck:
         """the old check read the root site's permissions; a Sites.Selected grant on the root passed it."""
         credential = _credential({"roles": ["Sites.Selected"]})
         assert await graph_sites_fullcontrol_missing(credential) is True
-        credential.get_token.assert_awaited_once_with("https://graph.microsoft.com/.default")
+        credential.get_token.assert_awaited_once_with("https://graph.microsoft.com/.default", enable_cae=True)
+
+    async def test_the_check_reads_the_token_the_graph_client_sends(self) -> None:
+        """The Graph client asks for a CAE token, which azure-identity caches apart from a plain one and which lives
+        up to a day. A grant after Graph's token was issued must not read as granted while Graph still sends the
+        token from before it: delta would then be trusted while it leaves sharing changes out."""
+        from azure.identity.aio import ClientSecretCredential
+        from kiota_authentication_azure.azure_identity_access_token_provider import (
+            AzureIdentityAccessTokenProvider,
+        )
+
+        entra = _FakeEntra()
+        credential = ClientSecretCredential("contoso", "client", "secret", transport=entra)
+        graph = AzureIdentityAccessTokenProvider(credential, None, ["https://graph.microsoft.com/.default"],
+                                                 ["graph.microsoft.com"])
+        try:
+            sent = await graph.get_authorization_token("https://graph.microsoft.com/v1.0/sites")
+            entra.granted = True  # the admin grants the permission; Graph's token is still the one from before
+            assert await graph_sites_fullcontrol_missing(credential) is True
+            assert await graph.get_authorization_token("https://graph.microsoft.com/v1.0/sites") == sent
+            assert entra.issued == [("cae", ["Sites.Read.All"])], "the check reads Graph's own cached token"
+        finally:
+            await credential.close()
+
+
+class _FakeEntra:
+    """A token endpoint for azure-identity: each token names the roles the app holds when it is issued, and says
+    whether it was asked for as a CAE token (the client capability CP1 in the request's claims)."""
+
+    def __init__(self) -> None:
+        self.granted = False
+        self.issued: list[tuple[str, list[str]]] = []
+
+    async def send(self, request: object, **_kwargs: object) -> object:
+        from azure.core.pipeline.transport import HttpResponse
+
+        if "/token" not in request.url:  # authority metadata
+            body = {"token_endpoint": "https://login.microsoftonline.com/contoso/oauth2/v2.0/token",
+                    "authorization_endpoint": "https://login.microsoftonline.com/contoso/oauth2/v2.0/authorize",
+                    "issuer": "https://login.microsoftonline.com/contoso/v2.0"}
+        else:
+            form = request.body if isinstance(request.body, (str, bytes)) else str(request.data)
+            cae = b"cp1" in (form if isinstance(form, bytes) else form.encode()).lower()
+            roles = [GRAPH_PERMISSION] if self.granted else ["Sites.Read.All"]
+            self.issued.append(("cae" if cae else "plain", roles))
+            token = jwt.encode({"roles": roles}, "k", algorithm="HS256")
+            body = {"token_type": "Bearer", "expires_in": 86400 if cae else 3600, "access_token": token}
+
+        class _Response(HttpResponse):
+            def __init__(self) -> None:
+                super().__init__(request, None)
+                self.status_code, self.reason = 200, "OK"
+                self.headers = {"Content-Type": "application/json"}
+
+            def body(self) -> bytes:
+                return json.dumps(body).encode()
+
+            def text(self, encoding: str | None = None) -> str:
+                return json.dumps(body)
+
+        return _Response()
+
+    async def open(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    async def __aenter__(self) -> "_FakeEntra":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None: ...
+
+
+def _now_ms() -> int:
+    return int(datetime.now(timezone.utc).timestamp() * 1000)
+
+
+def _sync_points(stored: dict) -> SimpleNamespace:
+    """Sync points as the stores keep them: a write merges into the stored point and a None removes that field
+    (ArangoDB UPDATE keepNull false, Neo4j SET +=); update_sync_point_if writes only while every expected field
+    holds (None matches a missing one), and never creates the point."""
+
+    async def read(key: str) -> dict:
+        return dict(stored.get(key, {}))
+
+    async def update(key: str, sync_point_data: dict) -> None:
+        point = stored.setdefault(key, {})
+        point.update(sync_point_data)
+        for field in [k for k, v in point.items() if v is None]:
+            del point[field]
+
+    async def update_if(key: str, expected: dict, sync_point_data: dict) -> bool:
+        point = stored.get(key)
+        if point is None or any(point.get(k) != v for k, v in expected.items()):
+            return False
+        await update(key, sync_point_data)
+        return True
+
+    return SimpleNamespace(read_sync_point=read, update_sync_point=update, update_sync_point_if=update_if)
+
+
+def _refuse(connector: object, keys: set[str]) -> set[str]:
+    """The store refuses every write to these keys while the returned set holds them (clear it to stop)."""
+    store = connector.drive_delta_sync_point
+    update, update_if = store.update_sync_point, store.update_sync_point_if
+
+    async def refusing(key: str, sync_point_data: dict) -> None:
+        if key in keys:
+            raise RuntimeError("store refused")
+        await update(key, sync_point_data)
+
+    async def refusing_if(key: str, expected: dict, sync_point_data: dict) -> bool:
+        if key in keys:
+            raise RuntimeError("store refused")
+        return await update_if(key, expected, sync_point_data)
+
+    store.update_sync_point, store.update_sync_point_if = refusing, refusing_if
+    return keys
 
 
 def _permission_connector(claims: object) -> object:
@@ -475,15 +596,8 @@ def _permission_connector(claims: object) -> object:
     connector.created_by = "admin"
     connector.notify = AsyncMock()
     connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
-    stored: dict = {}
-
-    async def read(key: str) -> dict:
-        return stored.get(key, {})
-
-    async def update(key: str, sync_point_data: dict) -> None:
-        stored[key] = sync_point_data
-
-    connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=update)
+    connector.stored = {}
+    connector.drive_delta_sync_point = _sync_points(connector.stored)
     return connector
 
 
@@ -631,25 +745,25 @@ class TestPermissionRescan:
             stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": now - rescanned_minutes_ago * _MINUTE_MS}
         if stored_at is not None:
             stored[PERMISSION_RESCAN_SYNC_POINT_KEY] = {"at": stored_at}
-
-        async def read(key: str) -> dict:
-            return stored.get(key, {})
-
-        async def update(key: str, sync_point_data: dict) -> None:
-            stored[key] = sync_point_data
-
-        connector.drive_delta_sync_point = SimpleNamespace(read_sync_point=read, update_sync_point=update)
+        connector.drive_delta_sync_point = _sync_points(stored)
         connector.stored = stored
         return connector
 
-    @pytest.mark.parametrize(("graph_missing", "minutes_ago", "due"), [
-        (True, 90, True), (True, 10, False), (False, 90, False), (None, None, True),
+    @pytest.mark.parametrize(("graph_missing", "granted_read", "minutes_ago", "due"), [
+        (True, False, 90, True), (True, False, 10, False), (False, True, 90, False), (False, False, 90, True),
+        (None, False, None, True),
     ])
     async def test_a_run_reads_everything_when_the_rescan_is_due(
-        self, graph_missing: bool | None, minutes_ago: int | None, due: bool, monkeypatch: pytest.MonkeyPatch
+        self, graph_missing: bool | None, granted_read: bool, minutes_ago: int | None, due: bool,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.delenv(PERMISSION_RESCAN_HOURS_ENV, raising=False)
-        assert await self._connector(minutes_ago)._full_read_due(graph_missing=graph_missing) is due
+        connector = self._connector(minutes_ago)
+        if granted_read:
+            connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {"missing": False, "told": True}  # a granted check
+            at = connector.stored[PERMISSION_RESCAN_SYNC_POINT_KEY]["at"]
+            await connector._record_permissions_confirmed(at, full_read=True, graph_missing=False)
+        assert await connector._full_read_due(graph_missing=graph_missing) is due
 
     async def test_an_unreadable_rescan_time_reads_everything(self) -> None:
         assert await self._connector(None, stored_at="yesterday")._full_read_due(graph_missing=True) is True
@@ -665,7 +779,7 @@ class TestPermissionRescan:
         assert await connector._full_read_due(graph_missing=True) is True
 
         started = int(datetime.now(timezone.utc).timestamp() * 1000)
-        await connector._record_permissions_confirmed(started, full_read=True)
+        await connector._record_permissions_confirmed(started, full_read=True, graph_missing=True)
 
         assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION}
         assert connector.stored[PERMISSION_RESCAN_SYNC_POINT_KEY] == {"at": started, "keepOnFullSync": True}
@@ -677,7 +791,7 @@ class TestPermissionRescan:
         connector = self._connector(None)
         began = int(datetime.now(timezone.utc).timestamp() * 1000) - 70 * _MINUTE_MS
 
-        await connector._record_permissions_confirmed(began, full_read=True)
+        await connector._record_permissions_confirmed(began, full_read=True, graph_missing=True)
 
         assert await connector._full_read_due(graph_missing=True) is True
 
@@ -685,7 +799,7 @@ class TestPermissionRescan:
         connector = self._connector(None)
         connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": PERMISSION_MODEL_VERSION - 1}
 
-        await connector._record_permissions_confirmed(1, full_read=False)
+        await connector._record_permissions_confirmed(1, full_read=False, graph_missing=True)
 
         assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": PERMISSION_MODEL_VERSION - 1}
         assert connector.stored[PERMISSION_RESCAN_SYNC_POINT_KEY]["at"] == 1
@@ -699,7 +813,7 @@ class TestPermissionRescan:
         assert await connector._report_missing_graph_permission() is False
 
         assert await connector._full_read_due(graph_missing=False) is True
-        await connector._record_permissions_confirmed(1, full_read=True)
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
         assert await connector._full_read_due(graph_missing=False) is False
 
     async def test_a_grant_after_a_notice_that_was_not_sent_still_reads_everything_once(self) -> None:
@@ -742,7 +856,7 @@ class TestPermissionRescan:
         connector.credential = _credential(GRANTED)
         if before == "granted-before":
             assert await connector._report_missing_graph_permission() is False
-        await connector._record_permissions_confirmed(1, full_read=True)
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
         connector.credential = _credential(NOT_GRANTED)
         connector.notify_and_wait = AsyncMock(side_effect=asyncio.CancelledError())
         with pytest.raises(asyncio.CancelledError):
@@ -759,8 +873,9 @@ class TestPermissionRescan:
         connector = self._connector(10)
         connector.logger = MagicMock()
         connector.created_by = "admin"
+        # The last run read everything with the permission granted: its proof would let delta be trusted.
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
         connector.credential = _credential(NOT_GRANTED)
-        await connector._record_permissions_confirmed(1, full_read=True)
         store = connector.drive_delta_sync_point
         real = store.update_sync_point
 
@@ -784,10 +899,91 @@ class TestPermissionRescan:
     async def test_a_permission_granted_all_along_reads_nothing_again(self) -> None:
         connector = self._connector(10)
         connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
 
         assert await connector._report_missing_graph_permission() is False
 
         assert await connector._full_read_due(graph_missing=False) is False
+
+    async def test_delta_is_trusted_only_after_a_full_read_made_while_the_permission_was_granted(self) -> None:
+        """Absence of proof is not proof: a granted permission lets delta be trusted only once a complete full read
+        made with it granted was recorded. A delta run, or a full read without the permission, proves nothing, and
+        finding the permission missing again takes the proof away."""
+        connector = self._connector(10)
+        connector.logger = MagicMock()
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+        await connector._record_permissions_confirmed(_now_ms(), full_read=False, graph_missing=False)
+        assert await connector._full_read_due(graph_missing=False) is True
+        await connector._record_permissions_confirmed(1, full_read=True, graph_missing=None)
+        assert await connector._full_read_due(graph_missing=False) is True
+        await connector._record_permissions_confirmed(1, full_read=True, graph_missing=True)
+        assert await connector._full_read_due(graph_missing=False) is True
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+        assert await connector._full_read_due(graph_missing=False) is False
+
+        connector.credential = _credential(NOT_GRANTED)
+        assert await connector._report_missing_graph_permission() is True
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    @pytest.mark.parametrize("before", ["none", "granted-before"])
+    async def test_a_missing_permission_that_cannot_be_recorded_at_all_still_reads_everything_after_a_grant(
+        self, before: str
+    ) -> None:
+        """The store refuses both the marker and the permission model reset of the run that finds the permission
+        missing, and is back by the end of that run: the run saves what it saw then, so after a grant the next run
+        reads every item, also when a full read made with the permission granted had left its proof."""
+        connector = self._connector(10)
+        connector.logger = MagicMock()
+        if before == "granted-before":
+            connector.credential = _credential(GRANTED)
+            assert await connector._report_missing_graph_permission() is False
+            await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+            assert await connector._full_read_due(graph_missing=False) is False
+        connector.credential = _credential(NOT_GRANTED)
+        refused = _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY, PERMISSION_MODEL_SYNC_POINT_KEY})
+        with pytest.raises(RuntimeError):
+            await connector._report_missing_graph_permission()
+        refused.clear()
+        await connector._resave_missing_graph_permission()  # run_sync's last step
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    @pytest.mark.xfail(strict=True, reason="accepted: no write of the run that saw the loss could be saved; bounded "
+                                           "by GRANTED_FULL_READ_TRUST_MS (test_a_proof_older_than_the_horizon...)")
+    async def test_a_loss_that_no_write_of_its_run_could_save_is_not_seen_after_a_grant(self) -> None:
+        connector = self._connector(10)
+        connector.logger = MagicMock()
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+        connector.credential = _credential(NOT_GRANTED)
+        _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY, PERMISSION_MODEL_SYNC_POINT_KEY})
+        with pytest.raises(RuntimeError):
+            await connector._report_missing_graph_permission()
+        await connector._resave_missing_graph_permission()  # refused too: logged, never raised
+
+        connector.credential = _credential(GRANTED)
+        assert await connector._report_missing_graph_permission() is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    @pytest.mark.parametrize("marker", [
+        {"missing": False, "told": True},  # recorded before a full read was needed as proof
+        {"missing": False, "told": True, "fullReadAt": "yesterday"},
+        {"missing": False, "told": True, "fullReadAt": True},
+        {"missing": True, "told": True, "fullReadAt": 1},
+    ])
+    async def test_a_missing_or_unreadable_proof_of_a_granted_full_read_reads_everything(self, marker: dict) -> None:
+        connector = self._connector(10)
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = marker
+        assert await connector._full_read_due(graph_missing=False) is True
 
     @pytest.mark.parametrize(("minutes_ago", "reflected"), [(61, True), (10, False)])
     async def test_a_sharing_change_delta_does_not_report_shows_after_the_interval(
@@ -904,6 +1100,282 @@ def _selected_sites_connector(granted: dict[str, object], *chosen: str) -> objec
     connector._withdrawn_site_ids = set()
     connector._unread_site_ids = set()
     return connector
+
+
+class TestGrantedFullReadProof:
+    """Delta is trusted with the Graph permission granted only on the saved proof of a complete full read made with
+    it granted, under GRANTED_FULL_READ_TRUST_MS old. The stores merge writes, as _sync_points does."""
+
+    @staticmethod
+    def _connector() -> object:
+        connector = _permission_connector(GRANTED)
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": PERMISSION_MODEL_VERSION}
+        return connector
+
+    @staticmethod
+    async def _check(connector: object) -> bool | None:
+        """As run_sync takes it: a check that raises leaves the permission unknown (None)."""
+        try:
+            return await connector._report_missing_graph_permission()
+        except Exception:
+            return None
+
+    async def _granted_and_read(self, connector: object) -> None:
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+        assert await connector._full_read_due(graph_missing=False) is False
+
+    async def test_a_loss_whose_marker_was_refused_and_that_run_s_own_full_read_leave_no_proof(self) -> None:
+        """One refused write: the run that finds the permission missing resets the model, so it reads every item
+        itself while the permission is missing. That full read must not leave the proof from before standing."""
+        connector = self._connector()
+        await self._granted_and_read(connector)
+        connector.credential = _credential(NOT_GRANTED)
+        refused = _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY})
+        graph_missing = await self._check(connector)
+        refused.clear()
+        assert graph_missing is None and connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": 0}
+        assert await connector._full_read_due(graph_missing=graph_missing) is True
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=graph_missing)
+        # a sharing change while still missing, which delta never reports, then the grant
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_refused_removal_of_the_proof_leaves_the_model_unstamped(self) -> None:
+        connector = self._connector()
+        await self._granted_and_read(connector)
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": 0}
+        _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY})
+        with pytest.raises(RuntimeError):
+            await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=None)
+        assert connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] == {"version": 0}
+
+    async def test_finding_the_permission_missing_or_granted_again_removes_the_proof(self) -> None:
+        connector = self._connector()
+        await self._granted_and_read(connector)
+        connector.credential = _credential(NOT_GRANTED)
+        assert await self._check(connector) is True
+        assert connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] == {"missing": True, "told": True}
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] == {"missing": False, "told": True}
+
+    async def test_a_regrant_with_an_unfinished_full_read_then_a_run_that_could_not_check(self) -> None:
+        connector = self._connector()
+        await self._granted_and_read(connector)
+        connector.credential = _credential(NOT_GRANTED)
+        assert await self._check(connector) is True
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert await connector._full_read_due(graph_missing=False) is True  # this run does not finish
+        connector.credential = _credential(RuntimeError("token endpoint down"))
+        assert await self._check(connector) is None
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=None)
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_slow_granted_run_saves_no_proof_over_a_newer_missing_marker(self) -> None:
+        """Two runs of one connector: B saw the permission granted and reads in full; meanwhile it is removed and A
+        records that. B's proof must not land over A's marker."""
+        connector = self._connector()
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": 0}
+        assert await self._check(connector) is False
+        connector.credential = _credential(NOT_GRANTED)
+        assert await self._check(connector) is True  # run A
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)  # run B ends
+        assert "fullReadAt" not in connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY]
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    @pytest.mark.parametrize("marker", [
+        {}, {"missing": False}, {"missing": False, "told": True}, {"told": True, "fullReadAt": 1},
+        {"missing": None, "fullReadAt": 1}, {"missing": 0, "fullReadAt": 1}, {"missing": "false", "fullReadAt": 1},
+        {"missing": False, "fullReadAt": None}, {"missing": False, "fullReadAt": "1"},
+        {"missing": False, "fullReadAt": 1.0}, {"missing": False, "fullReadAt": True},
+        {"missing": False, "fullReadAt": False}, {"missing": False, "fullReadAt": [1]},
+        {"missing": False, "fullReadAt": {"at": 1}}, {"missing": True, "told": False, "fullReadAt": "now"},
+        {"missing": True, "told": True, "fullReadAt": "now"},
+    ])
+    async def test_no_proof_or_a_malformed_one_reads_everything(self, marker: dict) -> None:
+        connector = self._connector()
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {
+            k: (_now_ms() if v == "now" else v) for k, v in marker.items()
+        }
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    @pytest.mark.parametrize(("age_ms", "trusted"), [
+        (60_000, True), (GRANTED_FULL_READ_TRUST_MS - 60_000, True), (GRANTED_FULL_READ_TRUST_MS, False),
+        (GRANTED_FULL_READ_TRUST_MS + 60_000, False), (-60_000, False),
+    ])
+    async def test_a_proof_older_than_the_horizon_or_from_the_future_reads_everything(
+        self, age_ms: int, trusted: bool
+    ) -> None:
+        """A change no run could see (removed, changed and granted again between two runs) is read within the
+        horizon; a time in the future proves nothing."""
+        connector = self._connector()
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {
+            "missing": False, "told": True, "fullReadAt": _now_ms() - age_ms,
+        }
+        assert await connector._full_read_due(graph_missing=False) is (not trusted)
+
+    async def test_a_marker_that_is_not_a_document_reads_everything_and_says_so(self) -> None:
+        connector = self._connector()
+        real = connector.drive_delta_sync_point.read_sync_point
+
+        async def read(key: str) -> object:
+            return ["junk"] if key == GRAPH_PERMISSION_SYNC_POINT_KEY else await real(key)
+
+        connector.drive_delta_sync_point.read_sync_point = read
+        assert await connector._full_read_due(graph_missing=False) is True
+        assert any("not readable" in str(c.args[0]) for c in connector.logger.warning.call_args_list)
+
+    @pytest.mark.parametrize(("full_read", "graph_missing"), [
+        (False, False), (True, None), (True, True), (False, None), (False, True),
+    ])
+    async def test_only_a_complete_full_read_with_the_permission_granted_saves_the_proof(
+        self, full_read: bool, graph_missing: bool | None
+    ) -> None:
+        connector = self._connector()
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {"missing": False, "told": True}
+        await connector._record_permissions_confirmed(_now_ms(), full_read=full_read, graph_missing=graph_missing)
+        assert "fullReadAt" not in connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY]
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_a_refused_proof_write_restarts_no_rescan_and_the_next_run_reads_again(self) -> None:
+        connector = self._connector()
+        connector.stored[PERMISSION_MODEL_SYNC_POINT_KEY] = {"version": 0}
+        connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] = {"missing": False, "told": True}
+        _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY})
+        with pytest.raises(RuntimeError):
+            await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+        assert PERMISSION_RESCAN_SYNC_POINT_KEY not in connector.stored
+        assert await connector._full_read_due(graph_missing=False) is True
+
+    async def test_the_proof_is_the_time_the_run_began(self) -> None:
+        connector = self._connector()
+        assert await self._check(connector) is False
+        began = _now_ms() - 3_600_000
+        await connector._record_permissions_confirmed(began, full_read=True, graph_missing=False)
+        assert connector.stored[GRAPH_PERMISSION_SYNC_POINT_KEY] == {"missing": False, "told": True, "fullReadAt": began}
+
+    @pytest.mark.parametrize("notice", ["sent", "failed", "cancelled"])
+    async def test_a_permission_lost_then_granted_again_reads_in_full_once_then_trusts_delta(self, notice: str) -> None:
+        connector = self._connector()
+        await self._granted_and_read(connector)
+        connector.credential = _credential(NOT_GRANTED)
+        connector.notify_and_wait = AsyncMock(side_effect=[{
+            "sent": NotificationOutcome.SENT, "failed": NotificationOutcome.FAILED, "cancelled": asyncio.CancelledError(),
+        }[notice]])
+        try:
+            await connector._report_missing_graph_permission()
+        except asyncio.CancelledError:
+            pass
+        connector.notify_and_wait = AsyncMock(return_value=NotificationOutcome.SENT)
+        connector.credential = _credential(GRANTED)
+        assert await self._check(connector) is False
+        assert await connector._full_read_due(graph_missing=False) is True
+        await connector._record_permissions_confirmed(_now_ms(), full_read=True, graph_missing=False)
+        assert await connector._full_read_due(graph_missing=False) is False
+
+    async def test_a_loss_saved_at_the_run_s_end_says_when_it_could_not_be(self) -> None:
+        connector = self._connector()
+        connector.credential = _credential(NOT_GRANTED)
+        _refuse(connector, {GRAPH_PERMISSION_SYNC_POINT_KEY, PERMISSION_MODEL_SYNC_POINT_KEY})
+        with pytest.raises(RuntimeError):
+            await connector._report_missing_graph_permission()
+        await connector._resave_missing_graph_permission()
+        errors = [str(c.args[0]) for c in connector.logger.error.call_args_list]
+        assert len(errors) == 2 and all("Could not save" in e for e in errors), errors
+        assert connector._graph_missing_unsaved is True
+
+
+async def _permission_world(seed: int, rescan_hours: str, p_fault: float, p_unknown: float,
+                            monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int, str]]:
+    """One generated history of 14 runs over the Graph permission marker, with store faults, notice outcomes,
+    unreadable checks and runs that do not finish. Oracle: a sharing change made while the permission is missing is
+    owed until a complete full read starts after it; a run that trusts delta while one is owed is an over-admit,
+    classed "unobserved" (no run saw that loss), "unsaved" (every run that saw it had all later writes refused) or
+    "defect" (anything else)."""
+    rnd = random.Random(seed)
+    monkeypatch.setenv(PERMISSION_RESCAN_HOURS_ENV, rescan_hours)
+    connector = TestGrantedFullReadProof._connector()
+    store = connector.drive_delta_sync_point
+    update, update_if = store.update_sync_point, store.update_sync_point_if
+    written = {"n": 0}
+
+    async def faulty(key: str, sync_point_data: dict) -> None:
+        if rnd.random() < p_fault:
+            raise RuntimeError("store refused")
+        await update(key, sync_point_data)
+        written["n"] += 1
+
+    async def faulty_if(key: str, expected: dict, sync_point_data: dict) -> bool:
+        if rnd.random() < p_fault:
+            raise RuntimeError("store refused")
+        written["n"] += 1
+        return await update_if(key, expected, sync_point_data)
+
+    store.update_sync_point, store.update_sync_point_if = faulty, faulty_if
+    base = _now_ms() - 86_400_000
+    missing, window, t = False, 0, 0
+    seen: dict[int, str] = {}
+    owed: list[tuple[int, int]] = []
+    found = []
+    for run in range(14):
+        for _ in range(rnd.randint(0, 3)):
+            t += 1
+            if rnd.random() < 0.3:
+                missing, window = (True, window + 1) if not missing else (False, window)
+            elif missing:
+                owed.append((window, t))
+        t += 1
+        started = t
+        unknown = rnd.random() < p_unknown
+        connector.credential = _credential(RuntimeError("no token") if unknown else (NOT_GRANTED if missing else GRANTED))
+        connector.notify_and_wait = AsyncMock(return_value=rnd.choice([
+            NotificationOutcome.SENT, NotificationOutcome.SENT, NotificationOutcome.FAILED,
+        ]))
+        connector._graph_missing_unsaved = False
+        before = written["n"]
+        graph_missing = await TestGrantedFullReadProof._check(connector)
+        try:
+            full = await connector._full_read_due(graph_missing=graph_missing)
+        except Exception:
+            continue
+        complete = rnd.random() < 0.7
+        if complete and (full or graph_missing is False):
+            with contextlib.suppress(Exception):
+                await connector._record_permissions_confirmed(base + started * 60_000, full_read=full,
+                                                              graph_missing=graph_missing)
+        await connector._resave_missing_graph_permission()  # run_sync's last step
+        if missing and not unknown:
+            seen[window] = "saved" if written["n"] > before or seen.get(window) == "saved" else seen.get(window, "unsaved")
+        if full and complete:
+            owed = [(w, at) for w, at in owed if at > started]
+        elif graph_missing is False and not full and owed:
+            found += [(seed, run, {"saved": "defect", "unsaved": "unsaved"}.get(seen.get(w), "unobserved"))
+                      for w, _ in owed]
+            owed = []
+    return found
+
+
+@pytest.mark.parametrize(("rescan_hours", "p_fault", "p_unknown"), [
+    ("0", 0.0, 0.0), ("0", 0.15, 0.1), ("1000", 0.15, 0.1), ("0", 0.05, 0.0), ("1000", 0.3, 0.0),
+])
+async def test_generated_permission_histories_never_trust_delta_over_a_loss_that_was_seen_and_saved(
+    rescan_hours: str, p_fault: float, p_unknown: float, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fixed seeds, so a failure reproduces; a nightly run may pass other seeds through the environment."""
+    seed_base = int(os.environ.get("SHAREPOINT_PERMISSION_WORLD_SEED", "2722196584"))
+    found = []
+    for i in range(int(os.environ.get("SHAREPOINT_PERMISSION_WORLDS", "60"))):
+        found += await _permission_world(seed_base + i, rescan_hours, p_fault, p_unknown, monkeypatch)
+    defects = [f for f in found if f[2] == "defect"]
+    assert not defects, f"seed base {seed_base}: first (seed, run) {defects[:5]}"
 
 
 class TestFreshnessBound:
