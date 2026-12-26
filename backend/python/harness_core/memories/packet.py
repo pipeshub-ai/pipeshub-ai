@@ -85,6 +85,8 @@ _REF = re.compile(r"^passage:([A-Za-z0-9][A-Za-z0-9_.:-]*):(\d+)-(\d+)$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 Outcome = Literal["results", "none", "incomplete", "off"]
+# When a passage was said: ``[start, end)`` in epoch milliseconds, either end open (None).
+SaidPeriod = tuple[int | None, int | None]
 
 
 class PacketUnavailable(MemoryUnavailable):
@@ -138,6 +140,8 @@ class SearchFound:
     candidates: tuple[PacketCandidate, ...]
     # The index vouched for the whole search (caught up, every leg ran): only then may finding nothing be "none".
     complete: bool = True
+    # Candidates said outside the period the search asked for (a period never empties a result on its own).
+    outside: frozenset[PacketCandidate] = frozenset()
 
 
 class PacketHost(Protocol):
@@ -155,8 +159,9 @@ class PacketHost(Protocol):
 
 
 class PacketSearch(Protocol):
-    async def search(self, query: str, seq: int, limit: int) -> SearchFound:
-        """The person's passages best matching ``query``, best first, at most ``limit``. Raises ``PacketUnavailable``."""
+    async def search(self, query: str, seq: int, limit: int, *, said: SaidPeriod | None = None) -> SearchFound:
+        """The person's passages best matching ``query``, best first, at most ``limit``; with ``said``, those said in
+        that period first. Raises ``PacketUnavailable``."""
         ...
 
 
@@ -179,12 +184,14 @@ def _day(said_at_ms: int, zone: tzinfo | None) -> str:
         return "unknown"
 
 
-def render_passage(passage: Passage, zone: tzinfo | None = None) -> str:
-    """One passage as the model reads it: the day it was said, whose words, where they came from, and the words."""
+def render_passage(passage: Passage, zone: tzinfo | None = None, *, outside: bool = False) -> str:
+    """One passage as the model reads it: the day it was said, whose words, where they came from, and the words.
+    ``outside``: said outside the period a search asked for."""
     speaker = "user" if passage.speaker == "user" else "assistant"
     origin = "typed" if passage.origin == "typed" else "not recorded"
+    period = ' period="outside"' if outside else ""
     return (
-        f'<passage said="{_day(passage.said_at_ms, zone)}" speaker="{speaker}" origin="{origin}">'
+        f'<passage said="{_day(passage.said_at_ms, zone)}" speaker="{speaker}" origin="{origin}"{period}>'
         f"{_escape(passage.text)}</passage>"
     )
 
@@ -196,14 +203,17 @@ class Packet:
     truncated: bool
 
 
-def choose(passages: Sequence[Passage], budget: int = PACKET_TOKENS, zone: tzinfo | None = None) -> Packet:
-    """Whole passages within ``budget`` tokens: the person's own words first, each group in rank order; then shown in
-    the order they were said. A passage too long for what is left is skipped, never cut."""
+def choose(
+    passages: Sequence[Passage], budget: int = PACKET_TOKENS, zone: tzinfo | None = None, *,
+    header: str = PACKET_HEADER, outside: frozenset[PacketCandidate] = frozenset(),
+) -> Packet:
+    """Whole passages within ``budget`` tokens, ``header`` included: the person's own words first, each group in rank
+    order; then shown in the order they were said. A passage too long for what is left is skipped, never cut."""
     ranked = [p for p in passages if p.speaker == "user"] + [p for p in passages if p.speaker != "user"]
-    used = dense_tokens(PACKET_HEADER)
+    used = dense_tokens(header)
     kept: list[Passage] = []
     for passage in ranked:
-        cost = dense_tokens(render_passage(passage, zone)) + 1
+        cost = dense_tokens(render_passage(passage, zone, outside=passage.candidate in outside)) + 1
         if used + cost > budget:
             continue
         kept.append(passage)
@@ -387,6 +397,7 @@ __all__ = [
     "PacketUnavailable",
     "RoutedNoteResolver",
     "Passage",
+    "SaidPeriod",
     "SearchFound",
     "choose",
     "gave_passages",
@@ -413,16 +424,25 @@ def _fixed_text(slots: Mapping[str, JsonValue]) -> str:
 
 class PacketContextShaper:
     """Without the context compiler: the run's packet before its input on each turn, resolved for this request (as
-    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one."""
+    ``MemoryContextShaper`` gives the standing note); the fixed note when the packet carries one. ``given``: filled with
+    the references of every packet note the model is sent, for ``recall_memories`` not to serve them again."""
 
-    def __init__(self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None) -> None:
+    def __init__(
+        self, inner: TurnShaper, notes: NoteResolver | None, *, log: HarnessLog | None = None,
+        given: set[str] | None = None,
+    ) -> None:
         self._inner = inner
         self._notes = notes
         self._log = log
+        self._given = given
 
     async def shape(self, call: ModelCall, turn: int, state: RunState) -> ModelCall:
         shaped = await self._inner.shape(call, turn, state)
         note = packet_note(shaped.slots.get(PACKET_SLOT))
+        if self._given is not None:
+            self._given.update(ref for m in shaped.messages if _is_packet_note(m) for ref in m.note_refs)
+            if note is not None:
+                self._given.update(note.refs)
         if note is not None and any(_is_packet_note(m) and m.note_refs == note.refs for m in shaped.messages):
             return shaped
         message = await self._message(note, shaped.slots)
@@ -456,15 +476,18 @@ class PacketContextShaper:
 
 class PacketContextHost:
     """With the context compiler on: the run's packet as a resolved note of its own key, journaled once and left in
-    history; the fixed note in the tail."""
+    history; the fixed note in the tail. ``given``: as ``PacketContextShaper``'s, the run's own packet note only."""
 
-    def __init__(self, inner: ContextHost) -> None:
+    def __init__(self, inner: ContextHost, *, given: set[str] | None = None) -> None:
         self._inner = inner
+        self._given = given
 
     async def bands(self, call: ModelCall, turn: int, state: RunState) -> HostBands:
         bands = await self._inner.bands(call, turn, state)
         slots = {**state.slots, **call.slots}
         note = packet_note(slots.get(PACKET_SLOT))
+        if note is not None and self._given is not None:
+            self._given.update(note.refs)
         if note is not None:
             return replace(bands, resolved_notes=(*bands.resolved_notes, note))
         text = _fixed_text(slots)
