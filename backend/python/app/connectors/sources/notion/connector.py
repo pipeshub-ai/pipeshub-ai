@@ -15,7 +15,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from logging import Logger
-from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Dict, List, NoReturn, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, AsyncIterator, Awaitable, Callable, Collection, Dict, List, Mapping, NoReturn, Optional, Tuple, Union
 from http import HTTPStatus
 from urllib.parse import quote, unquote, urlparse
 from uuid import uuid4
@@ -1530,11 +1530,19 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if getattr(me, "status_code", None) == _UNAUTHORIZED_STATUS:
                     complete = None
                     return None
-                await self._sync_objects_by_type("data_source", for_user=True)
-                await self._sync_objects_by_type("page", for_user=True)
+                walked = True
+                try:
+                    await self._sync_objects_by_type("data_source", for_user=True)
+                    await self._sync_objects_by_type("page", for_user=True)
+                except Exception as e:
+                    if self._is_unauthorized(e):
+                        raise
+                    # What changed is read by the next pass. What the user lost is still taken back by this one.
+                    walked = False
+                    log_skipped_part(self.logger, e, "Notion per-user walk for user %s stopped: %s", connection.user_id, e)
                 # shortcut: every sync lists each user's whole view (users x pages / 100 calls under one
                 # workspace rate limit); upgrade to a reconcile interval setting once workspaces outgrow the hour.
-                complete = await self._reconcile_user_view(connection, user)
+                complete = await self._reconcile_user_view(connection, user) and walked
                 try:
                     await self._refresh_touched_data_sources()
                 except Exception as e:
@@ -1573,6 +1581,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         grant = user_grant(connection)
         readable: set[str] = set()
         data_source_ids: set[str] = set()
+        # What the user lost goes first, for both types: a failure while giving access must not keep access they lost.
+        views: list[tuple[str, RecordType, dict[str, dict[str, Any]], dict[str, Record], list[str]]] = []
         for object_type, record_type in (("data_source", RecordType.DATASOURCE), ("page", RecordType.WEBPAGE)):
             listed = await self._list_visible_objects(object_type)
             if listed is None:
@@ -1584,6 +1594,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
                 if r.external_record_id and not r.is_placeholder
             }
+            confirmed, decided = await self._take_back_lost_grants(connection, user, granted, live, stored)
+            complete = complete and decided
+            views.append((object_type, record_type, live, stored, confirmed))
+
+        for object_type, record_type, live, stored, confirmed in views:
             if object_type == "data_source":
                 data_source_ids = set(stored)
 
@@ -1614,36 +1629,43 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if record.id not in first_read:
                     await self.data_entities_processor.add_permission_to_record(record, [grant])
             readable.update(live)
-            candidates = [stored[e] for e in granted if e in stored and e not in live]
-            verdicts = await gather_with_concurrency(
-                self._PLACEHOLDER_SWEEP_CONCURRENCY,
-                *[self._fetch_placeholder_object(r) for r in candidates],
-                return_exceptions=True,
-            )
-            lost: list[str] = []
-            confirmed: list[str] = []
-            for record, verdict in zip(candidates, verdicts):
-                if isinstance(verdict, BaseException) or verdict[0] == "unknown":
-                    complete = False  # not confirmed either way: the grant stays
-                elif verdict[0] == "gone":
-                    lost.append(granted[record.external_record_id])
-                else:
-                    confirmed.append(record.external_record_id)
             readable.update(confirmed)
             # The walk no longer reaches an unchanged page.
             await self._queue_waiting(record_type, [
                 stored[e] for e in (*live, *confirmed)
                 if e in stored and stored[e].id not in first_read and _waits_for_a_reader(stored[e])])
-            if lost:
-                self.logger.debug(
-                    "Notion per-user sync: user %s can no longer open %d %s(s)", connection.user_id, len(lost), object_type
-                )
-                await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)
         # A file is read through its page: it waits for the page's reader too, and no listing names it.
         files = await self.data_entities_processor.get_records_by_record_type(self.connector_id, RecordType.FILE)
         await self._queue_waiting(RecordType.FILE, [
             f for f in files or [] if f.parent_external_record_id in readable and _waits_for_a_reader(f)])
         return complete
+
+    async def _take_back_lost_grants(
+        self, connection: UserConnection, user: User, granted: Mapping[str, str],
+        live: Collection[str], stored: Mapping[str, Record],
+    ) -> tuple[list[str], bool]:
+        """Remove the user's grants on the stored records their listing leaves out and Notion says are gone for them.
+        Returns the external ids it confirmed they can still open, and whether every one was decided."""
+        candidates = [stored[e] for e in granted if e in stored and e not in live]
+        verdicts = await gather_with_concurrency(
+            self._PLACEHOLDER_SWEEP_CONCURRENCY,
+            *[self._fetch_placeholder_object(r) for r in candidates],
+            return_exceptions=True,
+        )
+        lost: list[str] = []
+        confirmed: list[str] = []
+        decided = True
+        for record, verdict in zip(candidates, verdicts):
+            if isinstance(verdict, BaseException) or verdict[0] == "unknown":
+                decided = False  # not confirmed either way: the grant stays
+            elif verdict[0] == "gone":
+                lost.append(granted[record.external_record_id])
+            else:
+                confirmed.append(record.external_record_id)
+        if lost:
+            self.logger.debug("Notion per-user sync: user %s can no longer open %d record(s)", connection.user_id, len(lost))
+            await self.data_entities_processor.remove_user_grants(self.connector_id, user.id, lost)
+        return confirmed, decided
 
     async def _queue_waiting(self, record_type: RecordType, records: list[Record]) -> None:
         if records:

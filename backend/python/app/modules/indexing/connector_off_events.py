@@ -217,13 +217,17 @@ def auto_indexing_turned_off(
     A record parked while its connector was off (reason CONNECTOR_OFF) only when ``held_for_manual``: otherwise the
     turn-on re-queue and the stranded sweep send those as they stand, and with manual indexing on its release may not
     have reached it yet. Not a reindexRecord: it is published before its record is marked QUEUED. Nor an
-    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild.
+    event that asks for the run itself: a forced reindex, a first use, a vector-store rebuild. An ``automatic`` forced
+    reindex is one nobody asked for, sent only for records that were not switched off then, so it counts.
     """
-    return (
+    unasked = bool(payload.get("automatic")) or (
         event_type in (EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value)
         and not payload.get("forceReindex")
         and not payload.get("firstUse")
         and not payload.get("vectorDbOnly")
+    )
+    return (
+        unasked
         and record.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value
         and (record.get("reason") != CONNECTOR_OFF or held_for_manual)
     )

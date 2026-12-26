@@ -277,7 +277,8 @@ Notion's switch to per-user access is the example (`_prepare_per_user_workspace`
 - Call `queue_waiting_records` once a new read gives the content wanted (in Notion, after the first person who can open the page has their grant). It sends only what is still waiting, so calling it again is safe, and a record whose event was lost is sent by the next call. A record you are about to save with a new revision needs no call: its save publishes.
 - A record already `AUTO_INDEX_OFF` leaves search and stays `AUTO_INDEX_OFF`; neither call queues it.
 - A forced reindex asks no indexing filter, so ask it yourself and pass `indexing_off=True` for the types whose filter is off now. `drop_indexed_copies` then leaves the records `AUTO_INDEX_OFF`; `queue_waiting_records` switches off the waiting ones that have no copy in search and still queues those that have one, since an indexed record is kept up to date whatever its filter says.
-- A run that had already read a record before the drop can still finish and store what it read. Check `is_indexing` first where that matters.
+- A run that had already read a record before the drop cannot finish on what it read: its writes apply only while the record holds the copy it started with (`app/modules/indexing/run_copy.py`), and the event is handed back.
+- The events of `queue_waiting_records` are marked `automatic`: a record whose indexing is switched off before its event is read stays off.
 
 ### The licence gate
 

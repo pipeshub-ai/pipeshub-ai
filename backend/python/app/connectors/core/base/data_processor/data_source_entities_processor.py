@@ -6252,8 +6252,11 @@ class DataSourceEntitiesProcessor:
         stages: list[str] | None = None,
         stage_rev: str | None = None,
         selected: bool = False,
+        automatic: bool = False,
     ) -> dict:
         payload = {**record.to_kafka_record(), "forceReindex": True}
+        if automatic:
+            payload["automatic"] = True
         if user_forced_reindex():
             # A user's Force reindex: every stored paid result is bypassed and paid for again. The platform's own
             # reindexes of unchanged records (a policy change) keep reusing them.
@@ -6280,6 +6283,7 @@ class DataSourceEntitiesProcessor:
         vector_db_only: bool = False,
         stages: list[str] | None = None,
         stage_revisions: Mapping[str, str | None] | None = None,
+        automatic: bool = False,
     ) -> list[str]:
         """
         Publish reindex events for existing records without DB operations.
@@ -6295,6 +6299,8 @@ class DataSourceEntitiesProcessor:
             stage_revisions: Record id -> the revision its stages were selected on (None
                 when it had none). A record that has moved to another revision by the time
                 indexing reads the event is left to that revision's own stages.
+            automatic: Nobody asked for these runs: a record whose automatic indexing is
+                turned off before its event is read is left off.
 
         Returns:
             The ids whose reindex event reached the broker.
@@ -6350,6 +6356,7 @@ class DataSourceEntitiesProcessor:
                                 stages=stages,
                                 stage_rev=(stage_revisions or {}).get(record.id),
                                 selected=record.id in (stage_revisions or {}),
+                                automatic=automatic,
                             ),
                         },
                     )
@@ -9363,7 +9370,7 @@ class DataSourceEntitiesProcessor:
                 typed = (await self.get_typed_records_by_ids(batch, raise_on_error=True)).values()
                 # Indexing may have moved one on since it was read: a forced event would index it again.
                 waiting = [r for r in typed if r.indexing_status == ProgressStatus.NOT_STARTED.value]
-                queued = await self.reindex_existing_records(waiting)
+                queued = await self.reindex_existing_records(waiting, automatic=True)
             except Exception as e:
                 self.logger.warning("Connector %s: %d records wait to be queued: %s",
                                     connector_id, len(batch), type(e).__name__)

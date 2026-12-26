@@ -316,6 +316,18 @@ class TestReconcile:
         connector.data_entities_processor.remove_user_grants.assert_awaited_once_with("notion-1", "user-node", ["r-p1"])
         connector.data_entities_processor.on_record_deleted.assert_not_awaited()
 
+    @pytest.mark.parametrize("lost_type", ["page", "data_source"])
+    async def test_access_the_user_lost_goes_even_when_access_they_gain_cannot_be_given(self, lost_type: str) -> None:
+        kind = RecordType.WEBPAGE if lost_type == "page" else RecordType.DATASOURCE
+        lost, gained = _record("lost", record_type=kind), _record("gained", record_type=RecordType.DATASOURCE)
+        connector = _reconcile_setup({"data_source": {"gained": {"id": "gained"}}, "page": {}}, [lost, gained],
+                                     granted=[lost], verdicts={"lost": ("gone", None)})
+        dep = connector.data_entities_processor
+        dep.get_users_with_permission_to_node.side_effect = ConnectionError("graph")
+        with acting_as(_connection()), pytest.raises(ConnectionError):
+            await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
+        dep.remove_user_grants.assert_awaited_once_with("notion-1", "user-node", ["r-lost"])
+
     async def test_search_lag_keeps_the_grant(self) -> None:
         page = _record("p1")
         connector = _reconcile_setup({"data_source": {}, "page": {}}, [page], granted=[page],
@@ -486,6 +498,18 @@ class TestUserPass:
             assert await connector._run_user_pass(connection, SimpleNamespace(id="user-node")) is False
         assert connection.status == STATUS_REVOKED
         connector.data_entities_processor.withdraw_user_from_connector.assert_awaited_once()
+
+    async def test_a_walk_that_stops_still_takes_back_what_the_user_lost_and_leaves_the_pass_incomplete(self) -> None:
+        connector = _connector()
+        datasource = MagicMock()
+        datasource.retrieve_bot_user = AsyncMock(return_value=SimpleNamespace(status_code=200, success=True))
+        connector._get_fresh_datasource = AsyncMock(return_value=datasource)
+        connector._sync_objects_by_type = AsyncMock(side_effect=ConnectionError("graph"))
+        connector._reconcile_user_view = AsyncMock(return_value=True)
+        connector._refresh_touched_data_sources = connector._sweep_placeholder_records = AsyncMock()
+        assert await connector._run_user_pass(_connection(), SimpleNamespace(id="user-node")) is False
+        connector._reconcile_user_view.assert_awaited_once()
+        assert connector._sync_incomplete is True
 
     async def test_a_revoke_never_brings_back_a_connection_the_user_removed(self) -> None:
         connector = _connector()
@@ -1248,8 +1272,8 @@ class TestQueueWaitingRecords:
         processor, tx, published = _dropping_processor(_processor_class(), docs)
         # Plain records, as a read by type returns them.
         await processor.queue_waiting_records(_plain(tx), "c1")
-        assert [(e["eventType"], e["payload"]["recordId"], e["payload"]["forceReindex"]) for e in published] == [
-            ("reindexRecord", "a", True)]
+        assert [(e["eventType"], e["payload"]["recordId"], e["payload"]["forceReindex"], e["payload"]["automatic"])
+                for e in published] == [("reindexRecord", "a", True, True)]
         processor._mark_queued_after_publish.assert_awaited_once_with(["a"])
 
     @pytest.mark.parametrize("lost", ["unreadable", "refused"])
