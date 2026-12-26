@@ -417,7 +417,7 @@ describe('UserAccountController sign-in flow', () => {
 
   function googleSignsInAs(email: string | undefined) {
     return stubGoogleIdTokenCheck().resolves({
-      getPayload: () => (email ? { email, name: 'Someone' } : { name: 'Someone' }),
+      getPayload: () => (email ? { email, email_verified: true, name: 'Someone' } : { name: 'Someone' }),
     } as unknown as LoginTicket);
   }
 

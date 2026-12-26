@@ -60,7 +60,8 @@ export default function MicrosoftCallbackPage() {
     const expectedState = localStorage.getItem('microsoft_oauth_state');
     localStorage.removeItem('microsoft_oauth_state');
 
-    if (expectedState && state !== expectedState) {
+    // None stored: this browser started no sign-in, so whose answer this is cannot be told.
+    if (!expectedState || state !== expectedState) {
       if (window.opener) {
         window.opener.postMessage(
           {

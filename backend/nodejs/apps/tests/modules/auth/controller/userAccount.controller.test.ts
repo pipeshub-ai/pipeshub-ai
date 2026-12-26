@@ -3943,7 +3943,7 @@ describe('UserAccountController', () => {
       });
 
       stubGoogleIdTokenCheck().resolves({
-        getPayload: () => ({ email: 'other@test.com' }),
+        getPayload: () => ({ email: 'other@test.com', email_verified: true }),
       } as any);
 
       try {
@@ -3963,7 +3963,7 @@ describe('UserAccountController', () => {
       });
 
       stubGoogleIdTokenCheck().resolves({
-        getPayload: () => ({ email: 'test@test.com' }),
+        getPayload: () => ({ email: 'test@test.com', email_verified: true }),
       } as any);
       sinon.stub(UserActivities, 'create').resolves({} as any);
 

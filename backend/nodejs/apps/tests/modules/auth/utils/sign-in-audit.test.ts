@@ -83,7 +83,7 @@ describe('sign-in audit: reason lists and the sites a request cannot reach', () 
       if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
       return this;
     } as any);
-    google({ email: EMAILS[2] });
+    google({ email: EMAILS[2], email_verified: true });
     const mismatch = await inRequest(() => controller().authenticateWithGoogle(user, 't', '1.1.1.1')).catch((e: unknown) => e);
     expect(refusalReason(mismatch)).to.equal('sso_email_mismatch');
     noEmails();
