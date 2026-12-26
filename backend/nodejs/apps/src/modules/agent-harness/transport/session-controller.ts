@@ -274,6 +274,7 @@ export class AgentHarnessSessionController {
       const view = await this.views.timelines.timeline(
         executionScope(req, this.sessionKind),
         req.params['runId'] as string,
+        authorizationOf(req).authorization,
       );
       res.status(HTTP_STATUS.OK).json(view);
     } catch (error) {

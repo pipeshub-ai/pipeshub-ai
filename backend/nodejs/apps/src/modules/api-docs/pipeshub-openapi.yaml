@@ -14862,9 +14862,11 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names such as
             "jira.create_issue") that the AI agent is permitted to invoke for this
-            request. When omitted the agent may use any configured tool. Applicable
-            only when `chatMode` is `agent`. Web search is not governed by this
-            list; `agentCapabilities.webSearch` turns it on or off.
+            request. When omitted the agent may use any configured tool; an empty
+            list leaves out all of them. A chat in a project never gets more than
+            the project's own tools. Applicable only when `chatMode` is `agent`.
+            Web search is not governed by this list;
+            `agentCapabilities.webSearch` turns it on or off.
             `agentCapabilities.actions` set to `false` leaves out every toolset
             and MCP tool, whatever this list names.
           example: ["jira.create_issue", "confluence.search_content"]
@@ -15643,7 +15645,10 @@ components:
           description: |
             Optional list of tool identifiers (fully-qualified action names
             such as `jira.create_issue`) the agent may invoke when
-            regenerating. Applicable only in agent chat modes. Regenerating
+            regenerating. When omitted the agent may use any configured tool;
+            an empty list leaves out all of them. A chat in a project never gets
+            more than the project's own tools.
+            Applicable only in agent chat modes. Regenerating
             in the assistant's agent mode, web search is not governed by this
             list; `agentCapabilities.webSearch` turns it on or off.
             Regenerating a named agent's message (`AgentRegenerateRequest`),
@@ -97337,8 +97342,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getChatHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -97886,7 +97894,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getChatHarnessWorkspaceFiles
       security:
         - bearerAuth: []
@@ -98894,8 +98904,11 @@ paths:
         The run's saved parts (an engine's task, approvals and child runs among
         them), its engine progress lines, approvals with what became of them,
         its child runs with what their workspace merge did, and its spend from
-        the budget ledger. A child run is read from its own stream. Only the
-        session's owner; anyone else gets 404.
+        the budget ledger. A child run is read from its own stream. Once the
+        run has ended it shows no more than the conversation does: only how it
+        ended when the conversation hides its answer, and no result of a call
+        that read a source the caller can't open now. Only the session's
+        owner; anyone else gets 404.
       operationId: getAgentHarnessRunTimeline
       security:
         - bearerAuth: []
@@ -99291,7 +99304,9 @@ paths:
         under a folder, with their sizes and modes; never their content. Engine
         plug-in paths are listed with `hidden`, since engines never see them. At
         most 5,000 entries; the rest are counted in `omitted`. Only the session's
-        owner; org and user come from the credential.
+        owner. A file written by a run whose answer the chat hides from them is
+        left out, as it is by the content, archive and diff routes, unless the
+        revision before already held the same content; org and user come from the credential.
       operationId: getAgentHarnessWorkspaceFiles
       security:
         - bearerAuth: []
