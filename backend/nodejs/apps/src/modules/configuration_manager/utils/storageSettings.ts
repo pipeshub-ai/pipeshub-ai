@@ -8,6 +8,7 @@ import {
   resolveS3Credentials,
   S3_PARTIAL_CREDENTIALS_MESSAGE,
 } from '../../storage/utils/s3-credentials.util';
+import { AZURE_IDENTITY_AUTH } from '../../storage/utils/azure-identity.util';
 import { CONFIG_SECRET_PLACEHOLDER } from './maskConfigSecrets';
 
 /**
@@ -34,12 +35,21 @@ export type StoredStorageSettings =
             accountKey?: string;
             endpointSuffix?: string;
             containerName?: string;
+            authMethod?: string;
           }
         | {
             kind: 'connectionString';
             connectionString: string;
             containerName?: string;
           };
+    }
+  | {
+      storageType: 'gcs';
+      gcs: {
+        bucketName?: string;
+        authMethod?: string;
+        serviceAccountKey?: string;
+      };
     }
   | {
       storageType: 'local';
@@ -130,6 +140,24 @@ export function decodeStoredStorageSettings(
         accountKey: str(azure.accountKey),
         endpointSuffix: str(azure.endpointSuffix),
         containerName: str(azure.containerName),
+        ...(azure.authMethod !== undefined && {
+          authMethod: str(azure.authMethod),
+        }),
+      },
+    };
+  }
+
+  if (storageType === storageTypes.GCS) {
+    const encrypted = str(parsed.gcs);
+    if (!encrypted) return null;
+    const gcs = parseObject(decrypt(encrypted));
+    if (!gcs) return null;
+    return {
+      storageType: 'gcs',
+      gcs: {
+        bucketName: str(gcs.bucketName),
+        authMethod: str(gcs.authMethod),
+        serviceAccountKey: str(gcs.serviceAccountKey),
       },
     };
   }
@@ -198,8 +226,20 @@ export function storageSettingsForAdmin(
         endpointSuffix: azure.endpointSuffix,
         containerName: azure.containerName,
         ...(azure.accountKey ? { accountKey: CONFIG_SECRET_PLACEHOLDER } : {}),
+        ...(azure.authMethod === AZURE_IDENTITY_AUTH
+          ? { azureAuthMethod: AZURE_IDENTITY_AUTH }
+          : {}),
       };
     }
+    case 'gcs':
+      return {
+        storageType: storageTypes.GCS,
+        gcsBucketName: stored.gcs.bucketName,
+        gcsAuthMethod: stored.gcs.authMethod,
+        ...(stored.gcs.serviceAccountKey
+          ? { gcsServiceAccountKey: CONFIG_SECRET_PLACEHOLDER }
+          : {}),
+      };
     case 'local':
       return {
         storageType: storageTypes.LOCAL,
@@ -230,6 +270,7 @@ export function azureSettingsForService(
     accountKey: azure.accountKey,
     endpointSuffix: azure.endpointSuffix,
     containerName: azure.containerName,
+    ...(azure.authMethod !== undefined && { authMethod: azure.authMethod }),
   };
 }
 
@@ -238,6 +279,7 @@ export const STORAGE_CREDENTIAL_FIELDS = [
   's3SecretAccessKey',
   'accountKey',
   'azureBlobConnectionString',
+  'gcsServiceAccountKey',
 ] as const;
 
 export const STORAGE_PLACEHOLDER_NOT_A_VALUE_MESSAGE =
@@ -250,6 +292,8 @@ export const S3_KEYS_KEPT_ONLY_FOR_SAME_BUCKET_MESSAGE =
   'A stored S3 key pair is kept only for the bucket and region it was saved with. Enter the access key ID and the secret access key again.';
 export const AZURE_KEY_KEPT_ONLY_FOR_SAME_ENDPOINT_MESSAGE =
   'A stored Azure account key is kept only for the endpoint it was saved with. Enter the account key again.';
+export const GCS_KEY_NOT_STORED_MESSAGE =
+  'No service account key is stored for this bucket. Upload the key file again.';
 export const AZURE_CREDENTIAL_KEPT_ONLY_FOR_SAME_CONTAINER_MESSAGE =
   'A stored Azure credential is kept only for the container it was saved with. Enter the account key or connection string again.';
 
@@ -317,7 +361,9 @@ export async function restoreStorageSecretPlaceholders(
         ? connectionStringMode
           ? ['azureBlobConnectionString']
           : ['accountKey']
-        : [];
+        : storageType === storageTypes.GCS
+          ? ['gcsServiceAccountKey']
+          : [];
   for (const field of STORAGE_CREDENTIAL_FIELDS) {
     if (
       restored[field] === CONFIG_SECRET_PLACEHOLDER &&
@@ -422,6 +468,15 @@ export async function restoreStorageSecretPlaceholders(
       }
       restored.azureBlobConnectionString = azure.connectionString;
     }
+  }
+
+  if (storageType === storageTypes.GCS) {
+    const gcs = stored?.storageType === 'gcs' ? stored.gcs : null;
+    // Kept only for the bucket it was saved with, so it is never tried against one the caller picks.
+    if (!gcs?.serviceAccountKey || !same(body.gcsBucketName, gcs.bucketName)) {
+      throw new BadRequestError(GCS_KEY_NOT_STORED_MESSAGE);
+    }
+    restored.gcsServiceAccountKey = gcs.serviceAccountKey;
   }
 
   return { config: restored, keptStoredCredential: true, storedRaw: raw };
