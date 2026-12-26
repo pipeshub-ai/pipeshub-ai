@@ -61086,9 +61086,13 @@ paths:
         '422':
           description: |
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
-            and none of the sources it was limited to can be opened any more
+            and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
             may have been removed, or you may no longer have access to them.").
+
+            A source stored with its id is not checked here. Whether it still exists and the caller
+            can read it is settled after the stream opens, where a turn that has nothing else to
+            answer from ends with a `RUN_ERROR` event instead of this status.
           content:
             application/json:
               schema:
@@ -68565,9 +68569,12 @@ paths:
         '422':
           description: |
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
-            and none of the sources it was limited to can be opened any more
+            and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
             may have been removed, or you may no longer have access to them.").
+
+            A source stored with its id is not checked here. Whether it still exists and the caller
+            can read it is settled after the stream opens.
           content:
             application/json:
               schema:
