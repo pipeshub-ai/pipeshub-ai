@@ -781,7 +781,7 @@ class KbPushService:
             storage_url = await self.storage._storage_url()
             record.external_record_id = new_doc
             record.external_revision_id = revision
-            record.md5_hash = None
+            record.content_replaced()
             record.strand_republish = True
             record.indexing_status = ProgressStatus.NOT_STARTED.value
             record.size_in_bytes = v.size

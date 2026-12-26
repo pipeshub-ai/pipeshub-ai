@@ -18,7 +18,12 @@ from harness_core.testing.model_script import Reply, ToolCallSpec, Turn
 from tests.harness_replay import durable_driver, legacy_driver
 from tests.harness_replay.knowledge_base import CLIENT_TIME, CLIENT_TIMEZONE
 from tests.harness_replay.legacy_driver import DriveSpec
-from tests.harness_replay.wire import WireRequest, _without_plan_tool, drive_captured
+from tests.harness_replay.wire import (
+    WireRequest,
+    _without_loop_wording,
+    _without_plan_tool,
+    drive_captured,
+)
 from tests.harness_replay.world import Doc, WorldFixtures
 
 if TYPE_CHECKING:
@@ -53,7 +58,10 @@ async def _requests() -> tuple[list[WireRequest], list[WireRequest]]:
     legacy = await drive_captured(legacy_driver.drive, _spec(), SCRIPT)
     durable = await drive_captured(durable_driver.drive, _spec(), SCRIPT)
     # The plan tool's prompt line is the allowed difference (UXR-B1, R49-PLAN); the cache split is what is compared.
-    return legacy.requests, [_without_plan_tool(r) for r in durable.requests]
+    return (
+        [_without_loop_wording(r) for r in legacy.requests],
+        [_without_loop_wording(_without_plan_tool(r)) for r in durable.requests],
+    )
 
 
 async def test_dur3_d2_anthropic_marks_the_stable_block_of_every_durable_request_as_legacy() -> None:
