@@ -51,6 +51,18 @@ def indexed_copy_fields(indexing_status: object) -> dict[str, bool]:
     return {}
 
 
+def reference_still_stands(reference: Mapping[str, object], new_status: object, virtual_record_id: str | None) -> bool:
+    """Whether the copies waiting on ``reference`` may take ``new_status`` and ``virtual_record_id`` from it.
+
+    A caller read both before the store read the reference's checksum, which says who waits. A record sent for indexing
+    again in between has the checksum of its new content while ``virtual_record_id`` still holds the old one. A field
+    the reference does not hold says nothing against it."""
+    status = getattr(new_status, "value", new_status)
+    if status not in (ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value):
+        return True
+    return reference.get("indexingStatus") in (None, status) and reference.get("virtualRecordId") in (None, virtual_record_id)
+
+
 def is_searchable_record(record: Mapping[str, object]) -> bool:
     """The Python form of the search gate below, for a record already read."""
     return (

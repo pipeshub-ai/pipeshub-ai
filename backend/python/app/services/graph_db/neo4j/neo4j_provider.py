@@ -269,6 +269,7 @@ from app.services.graph_db.common.record_visibility import (
     cypher_searchable_record,
     indexed_copy_fields,
     is_live_record,
+    reference_still_stands,
 )
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
@@ -10466,6 +10467,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self.logger.debug(f"Record {record_id} missing orgId, skipping queued duplicate update")
                 return 0
 
+            if not reference_still_stands(ref_record, new_indexing_status, virtual_record_id):
+                self.logger.debug(f"Record {record_id} is being indexed again, skipping queued duplicate update")
+                return 0
+
             # Find all queued duplicate records directly from RECORDS collection
             query = f"""
             MATCH (record:Record)
@@ -10539,6 +10544,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "lastIndexTimestamp": current_timestamp,
                     "isDirty": False,
                     "virtualRecordId": virtual_record_id,
+                    "md5Checksum": md5_checksum,
                     # The status and the owed-enrichment markers are one write: a copy is searchable
                     # as soon as its twin is indexed, and carries what it still owes from then on.
                     **copy_enrichment_fields(
@@ -10584,9 +10590,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def _promote_queued_copies(
         self, updates: list[dict], transaction: str | None, promoted_ids: list[str] | None = None
     ) -> int:
-        """Write each copy's new status only while it is still QUEUED and holds no Force reindex request, in the statement that
-        checks it (a request stored after the copies were read is not overwritten). Returns how many copies were written;
-        ``promoted_ids``, when given, gets their ids."""
+        """Write each copy's new status only while it is still QUEUED, has the ``md5Checksum`` its update names and holds no
+        Force reindex request, in the statement that checks it (what was stored after the copies were read is not
+        overwritten). Returns how many copies were written; ``promoted_ids``, when given, gets their ids."""
         if not updates:
             return 0
         collection = CollectionNames.RECORDS.value
@@ -10598,7 +10604,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             f"""
             UNWIND $nodes AS node_data
             MATCH (n:{label} {{id: node_data.id}})
-            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL
+            WHERE n.indexingStatus = 'QUEUED' AND n.refreshIntentId IS NULL AND n.md5Checksum = node_data.md5Checksum
             SET n += node_data
             {_cypher_kh_state_for("n", label, {k for node in nodes for k in node})}
             RETURN n.id AS id
