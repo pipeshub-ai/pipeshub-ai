@@ -99,9 +99,20 @@ export function scopeOf(
   };
 }
 
-/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+/**
+ * A stored question's scope as it is sent again (Ask again, Regenerate, Try again). A source shown without its id
+ * can't be named; the server reads it back from the question.
+ */
 export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
-  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).flatMap((node) => node?.id || []), forAgent);
+
+/** The stored scope as it is stored with the question sent again: the sources `resendScope` names, and no other. */
+export const resendApplied = (applied: AppliedFilters): AppliedFilters => ({
+  ...applied,
+  ...Object.fromEntries(
+    BUCKETS.flatMap((bucket) => (applied[bucket] ? [[bucket, applied[bucket].filter((node) => node?.id)]] : []))
+  ),
+});
 
 /**
  * The selection a stored message carried, as a plain chat's filters. Collections that an
@@ -138,6 +149,28 @@ export function filtersToRestore(
   const unclear = (applied: AppliedFilters) => applied.narrowed === undefined && namesOnly(applied);
   if (!inProject || !latest || !unclear(latest)) return latest;
   return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
+}
+
+/** A source deleted since a question was asked: shown and left out like any the person can't open, with no name. */
+const deletedMeta = (node: AppliedFilterNode): CollectionMeta => ({
+  name: '',
+  nodeType: node.nodeType,
+  connector: node.connector,
+  ancestorIds: useChatStore.getState().collectionMetaCache[node.id]?.ancestorIds ?? [],
+  unavailable: true,
+  refusedAt: Date.now(),
+});
+
+/**
+ * The questions of a chat read just now mark sources as deleted: a check that found one open before does not hold any
+ * more, also for a question that is not the latest. Only a check made from here on can lift it (`refusedAt`).
+ */
+export function noteDeletedSources(asked: ReadonlyArray<AppliedFilters | null | undefined>): void {
+  const { collectionMetaCache: known, setCollectionMetaCache } = useChatStore.getState();
+  const gone = asked
+    .flatMap((applied) => BUCKETS.flatMap((bucket) => applied?.[bucket] ?? []))
+    .filter((node) => selectable(true)(node) && node.deleted === true && known[node.id]?.unavailable === false);
+  if (gone.length > 0) setCollectionMetaCache(Object.fromEntries(gone.map((node) => [node.id, deletedMeta(node)])));
 }
 
 /**
@@ -188,15 +221,7 @@ export function restoreAppliedFilters(
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
       if (node.deleted) {
-        // Shown and left out like any source the person can't open, with no name.
-        meta[node.id] = {
-          name: '',
-          nodeType: node.nodeType,
-          connector: node.connector,
-          ancestorIds: store.collectionMetaCache[node.id]?.ancestorIds ?? [],
-          unavailable: true,
-          refusedAt: Date.now(),
-        };
+        meta[node.id] = deletedMeta(node);
         continue;
       }
       // A scope an API caller sent is stored by id alone; the pill then looks its name up.

@@ -42,6 +42,7 @@ const atMost = (checks: Promise<unknown>): Promise<void> => {
 
 async function checkOne(id: string, nodeType: NodeType): Promise<void> {
   const asker = askerNow();
+  const since = Date.now();
   try {
     const { breadcrumbs } = await KnowledgeHubApi.getNodeChildren(nodeType, id, {
       onlyContainers: false,
@@ -53,6 +54,8 @@ async function checkOne(id: string, nodeType: NodeType): Promise<void> {
     const known = useChatStore.getState().collectionMetaCache[id];
     // Said also of one never refused here: a stored question may still mark it as one that can't be opened.
     if (known?.unavailable === false) return;
+    // Refused, or read as deleted, after this check was made: that is the newer answer.
+    if (known?.unavailable && (known.refusedAt ?? 0) > since) return;
     // The refusal took its name and place away; without a place here, the lookup of places asks for it.
     const path = breadcrumbs ?? [];
     const self = path[path.length - 1];

@@ -107,7 +107,7 @@ import { BuiltinResultRows } from '@/chat/components/message-area/builtin-result
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
-import { shouldQueueSend } from '@/chat/utils/queued-send';
+import { giveBackWithFiles, shouldQueueSend } from '@/chat/utils/queued-send';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
@@ -223,6 +223,10 @@ function NothingOpenLine() {
     </Text>
   );
 }
+
+/** The files a message can be sent with: those uploaded. */
+const uploadedRefs = (files: UploadedFile[]): AttachmentRef[] =>
+  files.flatMap((file) => (file.status === 'uploaded' && file.ref ? [file.ref as AttachmentRef] : []));
 
 const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
   a.length === b.length && a.every((file) => b.some((other) => other.recordId === file.recordId));
@@ -1783,9 +1787,30 @@ export function ChatInput({
     };
   }, [handleShowRegenBar, handleShowEditQuery, handleShowQuoteBar, handleFillComposer]);
 
+  // An edit whose sources are asked about again. `words` and `files`: as they are now, since they can still be changed
+  // meanwhile. `open`: not closed yet; `left`: closed by a switch to another chat, not by the person.
+  const askingSourcesRef = useRef<{
+    action: NonNullable<ActiveMessageAction>;
+    words: string;
+    files: AttachmentRef[];
+    open: boolean;
+    left: boolean;
+  } | null>(null);
+
   // Dismiss message action on slot switch
   useEffect(() => {
-    leaveEditFilesRef.current(false);
+    const asking = askingSourcesRef.current;
+    const waits = asking?.open === true;
+    if (waits) {
+      asking.left = true;
+      // Only what is uploaded can wait with the edit's words.
+      for (const file of uploadedFilesRef.current) {
+        if (file.status !== 'uploading') continue;
+        uploadControllersRef.current.get(file.id)?.abort();
+        uploadControllersRef.current.delete(file.id);
+      }
+    }
+    leaveEditFilesRef.current(waits);
     setActiveMessageAction(null);
     setRegenModelOverride(null);
     if (!persistDraft) {
@@ -1797,14 +1822,16 @@ export function ChatInput({
   // ── Execute message action (regenerate or edit query) ──
   // Runs the action as the box is by then, after its sources were asked about again.
   const runActionRef = useRef<(asked: NonNullable<ActiveMessageAction>) => void>(() => undefined);
-  const askingSourcesForRef = useRef<ActiveMessageAction>(null);
+  const editWords = useCallback(() => {
+    const words = stripMentionPads(message, retainedMentions(message, mentions)).trim();
+    return quotedExcerpt ? formatQuotedSelection(quotedExcerpt, words) : words;
+  }, [message, mentions, quotedExcerpt]);
   const executeMessageAction = useCallback((sourcesAsked = false) => {
-    if (!activeMessageAction || askingSourcesForRef.current === activeMessageAction) return;
+    if (!activeMessageAction || askingSourcesRef.current?.action === activeMessageAction) return;
 
     const isEdit = activeMessageAction.type === 'editQuery';
     const af = activeMessageAction.appliedFilters;
-    const editedText = isEdit ? stripMentionPads(message, retainedMentions(message, mentions)).trim() : '';
-    const nextQuery = quotedExcerpt ? formatQuotedSelection(quotedExcerpt, editedText) : editedText;
+    const nextQuery = isEdit ? editWords() : '';
     // An empty edit has no question to answer; stay in edit mode so the text can be fixed.
     if (isEdit && !nextQuery.trim()) return;
     const modelOverride = regenModelOverride ?? undefined;
@@ -1812,9 +1839,7 @@ export function ChatInput({
     const originalFilters = appliedFiltersToApi(af, isAgentChat);
     // Only what changed is sent; an unchanged edit is a plain regenerate.
     const storedFiles = isEdit ? (activeMessageAction.attachments ?? []) : [];
-    const editedFiles = uploadedFiles
-      .filter((file) => file.status === 'uploaded' && file.ref)
-      .map((file) => file.ref as AttachmentRef);
+    const editedFiles = uploadedRefs(uploadedFiles);
     const filesChanged = isEdit && !sameFiles(editedFiles, storedFiles);
     const textChanged = isEdit && nextQuery !== activeMessageAction.text.trim();
     const edit = textChanged || filesChanged
@@ -1827,14 +1852,21 @@ export function ChatInput({
       const asked = originalFilters ?? state.settings.filters;
       if (isPlainChat(state, regenSlotId) && !looksInNoSource(state.settings) && nothingOpenIn(asked, state.collectionMetaCache)) {
         // Access can be given back: asked once more while the edit is still open, and refused only if it still can't.
-        askingSourcesForRef.current = activeMessageAction;
+        const asking = { action: activeMessageAction, words: nextQuery, files: editedFiles, open: true, left: false };
+        askingSourcesRef.current = asking;
         void askedAgainHere(asked, regenSlotId).then((here) => {
-          askingSourcesForRef.current = null;
-          if (here) runActionRef.current(activeMessageAction);
-          // The switch to another chat closed the edit: its words wait in the box of the chat they were written in.
-          else if (activeSlotId && useChatStore.getState().activeSlotId !== activeSlotId) {
-            useChatStore.getState().updateSlot(activeSlotId, { composerRestore: nextQuery });
+          if (askingSourcesRef.current === asking) askingSourcesRef.current = null;
+          if (here && !asking.left) {
+            runActionRef.current(activeMessageAction);
+            return;
           }
+          const switched = asking.left || (asking.open && useChatStore.getState().activeSlotId !== activeSlotId);
+          if (!activeSlotId || !switched) return;
+          // The switch closed the edit: it waits in the chat it was written in, its words in the box, or above it with
+          // its files, since the box takes back words only.
+          if (asking.files.length > 0) {
+            giveBackWithFiles(activeSlotId, { query: asking.words, attachments: asking.files }, t('chat.notSentChatChanged'));
+          } else useChatStore.getState().updateSlot(activeSlotId, { composerRestore: asking.words });
         });
         return;
       }
@@ -1871,10 +1903,14 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat, t]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, editWords, uploadedFiles, leaveEditFiles, isAgentChat, t]);
   useEffect(() => {
+    const asking = askingSourcesRef.current;
+    if (asking) asking.open = asking.action === activeMessageAction;
+    if (asking?.open) Object.assign(asking, { words: editWords(), files: uploadedRefs(uploadedFiles) });
     runActionRef.current = (asked) => {
-      if (activeMessageAction === asked) executeMessageAction(true);
+      // A file added meanwhile is still on its way: the edit stays open, as when it is submitted.
+      if (activeMessageAction === asked && !waitForUploads()) executeMessageAction(true);
     };
   });
 

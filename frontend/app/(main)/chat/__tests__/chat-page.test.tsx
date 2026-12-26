@@ -653,6 +653,20 @@ describe('Chat page — opening a conversation', () => {
     expect(slots.find((slot) => slot.convId === 'conv-1')?.projectId).toBe('proj-7');
   });
 
+  it('a source an older question marks as deleted no longer counts as open from an earlier check', async () => {
+    const gone = { id: 'gone', name: '', nodeType: 'app', connector: 'KB', deleted: true };
+    useChatStore.setState({ collectionMetaCache: { gone: { name: 'Handbook', nodeType: 'app', connector: 'KB', unavailable: false } } });
+    fetchConversation.mockResolvedValueOnce(conversationDetail({
+      messages: [
+        apiMessage({ _id: 'u1', messageType: 'user_query', content: 'From the handbook?', appliedFilters: { apps: [gone], kb: [] } } as never),
+        apiMessage({ _id: 'u2', messageType: 'user_query', content: 'And in general?' } as never),
+      ],
+    }));
+    renderPage('conversationId=conv-1');
+    expect(await screen.findByText('And in general?')).toBeTruthy();
+    expect(useChatStore.getState().collectionMetaCache.gone).toMatchObject({ name: '', unavailable: true });
+  });
+
   describe('a temporary chat opened by its address', () => {
     const openByAddress = async () => {
       purgeTemporaryConversation.mockReset().mockResolvedValue(undefined);

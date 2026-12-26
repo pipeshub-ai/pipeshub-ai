@@ -2408,6 +2408,8 @@ class _ListingDiscovery:
 
     def __init__(self, deadline_seconds: Optional[float] = None) -> None:
         self._slots = asyncio.Semaphore(LISTING_DISCOVERY_CONCURRENCY)
+        # By the task that holds a slot: its discovery, given up on, that still closes its connection.
+        self._closing: dict[Optional[asyncio.Task[Any]], asyncio.Task[Any]] = {}
         self.limit_seconds = deadline_seconds or LISTING_DISCOVERY_DEADLINE_SECONDS
         self._deadline = asyncio.get_running_loop().time() + self.limit_seconds
         # Half of a short wait is enough to start a server: at 1 s, the whole second would never be left.
@@ -2415,11 +2417,40 @@ class _ListingDiscovery:
 
     @asynccontextmanager
     async def slot(self) -> AsyncIterator[float]:
-        """Held while one server is discovered; yields the seconds it may take, 0 when too little
-        is left before the deadline."""
-        async with self._slots:
+        """Held while one server is discovered, and until a discovery given up on (`within`) has closed its connection;
+        yields the seconds it may take, 0 when too little is left before the deadline."""
+        try:
+            async with asyncio.timeout_at(self._deadline):
+                await self._slots.acquire()
+        except TimeoutError:
+            yield 0
+            return
+        try:
             remaining = self._deadline - asyncio.get_running_loop().time()
             yield min(LISTING_DISCOVERY_BUDGET_SECONDS, remaining) if remaining >= self._min_seconds else 0
+        finally:
+            closing = self._closing.pop(asyncio.current_task(), None)
+            if closing is None:
+                self._slots.release()
+            else:
+                closing.add_done_callback(lambda _: self._slots.release())
+
+    async def within[T](self, discovery: Coroutine[Any, Any, T], seconds: float) -> T:
+        """``discovery``'s answer, or ``asyncio.TimeoutError`` once ``seconds`` are over. Unlike ``asyncio.wait_for`` it
+        does not wait for a cancelled discovery to close its connection, which a server that hangs can hold up: that
+        goes on in the background, and keeps the slot."""
+        task = asyncio.ensure_future(discovery)
+        try:
+            await asyncio.wait({task}, timeout=seconds)
+            if task.done():
+                return task.result()
+            raise asyncio.TimeoutError
+        finally:
+            if not task.done():
+                _given_up.add(task)
+                task.add_done_callback(_forget)
+                self._closing[asyncio.current_task()] = task
+                task.cancel()
 
 
 def _discovery_error(error: BaseException) -> str:
@@ -2477,23 +2508,6 @@ def _forget(task: asyncio.Task[Any]) -> None:
         task.exception()  # read, or asyncio reports it as never retrieved
 
 
-async def _within[T](discovery: Coroutine[Any, Any, T], seconds: float) -> T:
-    """``discovery``'s answer, or ``asyncio.TimeoutError`` once ``seconds`` are over. Unlike ``asyncio.wait_for`` it does
-    not wait for a cancelled discovery to close its connection, which a server that hangs can hold up: that goes on
-    in the background."""
-    task = asyncio.ensure_future(discovery)
-    try:
-        await asyncio.wait({task}, timeout=seconds)
-        if task.done():
-            return task.result()
-        raise asyncio.TimeoutError
-    finally:
-        if not task.done():
-            _given_up.add(task)
-            task.add_done_callback(_forget)
-            task.cancel()
-
-
 async def _discover_listing_tools(
     entry: dict[str, Any],
     instance: dict[str, Any],
@@ -2524,7 +2538,7 @@ async def _discover_listing_tools(
             log_discover_end(logger, instance["_id"], None, source="listing", reason="listing_deadline")
             return
         try:
-            tools, _ = await _within(
+            tools, _ = await discovery.within(
                 discover_tools_for_owner(instance, effective_auth, credential_owner, config_service, namespace=namespace),
                 budget,
             )
