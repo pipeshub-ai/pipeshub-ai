@@ -20,8 +20,11 @@ export const clearUnitChangeRows = (): void => {
 };
 
 const insertMany = OutboxEvent.insertMany.bind(OutboxEvent);
-// Both: some unit tests fake `readyState` alone, and a connection a test opened and closed keeps its database handle.
-const connected = (): boolean => mongoose.connection.readyState === mongoose.ConnectionStates.connected && mongoose.connection.db !== undefined;
+// Some unit tests fake `readyState` on the connection itself, and one a test opened and closed keeps its database handle.
+const connected = (): boolean =>
+  !Object.prototype.hasOwnProperty.call(mongoose.connection, 'readyState') &&
+  mongoose.connection.readyState === mongoose.ConnectionStates.connected &&
+  mongoose.connection.db !== undefined;
 
 OutboxEvent.insertMany = ((docs: unknown, ...rest: unknown[]) => {
   if (connected()) return (insertMany as (...a: unknown[]) => unknown)(docs, ...rest);
