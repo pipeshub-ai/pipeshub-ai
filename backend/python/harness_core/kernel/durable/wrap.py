@@ -140,7 +140,7 @@ def with_addition(earlier: str, reply: str) -> str:
     kept, added = earlier.strip(), reply.strip()
     if not kept or _whole_lines(kept, added):
         return reply
-    if _whole_lines(added, kept):
+    if not added or _whole_lines(added, kept):
         return earlier
     return f"{kept}\n\n{added}"
 

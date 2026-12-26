@@ -1416,7 +1416,7 @@ class _ClaimedRun:
                 return await self._model_turn(turn)
             except _CutShort as cut:
                 held = self.k.wrap_up is not None and self.k.wrap_up.held
-                if self._ending_by_itself(turn):
+                if self._closes_failed_save(turn) is not None:
                     # The answer it was ending with stands.
                     await self._keep_answer(turn)
                 if self._save_turn == turn and cut.reason == "budget" and self._cut_short != "budget" and held:
@@ -1509,9 +1509,14 @@ class _ClaimedRun:
         """Whether ``turn`` is one of the run's closing turns: a step for saving or its answer-only turn."""
         return turn in (self._final_turn, self._save_turn)
 
-    def _ending_by_itself(self, turn: int) -> bool:
-        """Whether ``turn`` closes a run no limit cut: one that was ending after a failed save."""
-        return self._closing(turn) and self._cut_short is None and self._closing_steps() is not None
+    def _closes_failed_save(self, turn: int) -> Closing | None:
+        """The closing of a run that was ending after a failed save, when ``turn``'s ending is still the end of it: a
+        step for saving, or the turn after the last one (the answer-only turn, or a reply sent back or continued).
+        ``None`` for a run a limit cut, and for later work."""
+        closing = self._closing_steps()
+        if closing is None or closing.reason is not None:
+            return None
+        return closing if closing.turns[0] <= turn <= closing.turns[-1] + 1 else None
 
     async def _answer_before_closing(self) -> str:
         closing = self._closing_steps()
@@ -2880,24 +2885,12 @@ class _ClaimedRun:
         response = self.run.response_for(turn)
         assert response is not None
         message = decode_assistant(await self.renderer.blob(response.message_ref))
-        closing = self._closing_steps()
         cut = self._cut_reason(turn)
         parts = await self._cut_off_parts(turn)
-        cut_off = "".join(parts)
-        # A closing reply, or the rest of one that was cut off at the output limit and continued.
-        closing_reply = (
-            closing is not None
-            and closing.reason is None
-            and closing.turns[0] <= turn - len(parts) <= closing.turns[-1] + 1
-        )
+        if self._closes_failed_save(turn - len(parts)) is not None and not ("".join(parts) + message.text).strip():
+            await self._keep_answer(turn + 1)
         # What the run answers with, should this be its last turn.
-        answer = message.text
-        if closing_reply:
-            # The reply is put together first: the earlier answer goes in front of the whole of it, once.
-            reply, cut_off = cut_off + message.text, ""
-            if not reply.strip():
-                await self._keep_answer(turn + 1)
-            answer = await self._beside_earlier_answer(closing, reply)
+        answer, cut_off = await self._ending_answer(turn, message.text)
         # The answer-only turn has no turn after it to continue a cut answer in.
         if self.k.review is not None and not (cut is not None and message.truncated):
             recovery = await self.k.review.review(message, turn, self.run)
@@ -2949,11 +2942,20 @@ class _ClaimedRun:
             "completed", transcript=tuple(await self.renderer.render(self.session))
         )
 
-    async def _beside_earlier_answer(self, closing: Closing | None, reply: str) -> str:
-        """``reply``, the closing step's or the one after it, of a run that was ending by itself: when nothing was
-        saved, the answer the run had already given stands and the reply adds to it."""
-        assert closing is not None
-        for turn in closing.turns:
+    async def _ending_answer(self, turn: int, said: str) -> tuple[str, str]:
+        """What ``turn`` ends the run with when it says ``said``, in text or through a tool: ``(answer, cut_off)``,
+        ``cut_off`` being the earlier parts of a reply continued after the output limit, still to go in front. A
+        turn that closes a failed save has them joined already, beside the answer the run had given."""
+        parts = await self._cut_off_parts(turn)
+        closing = self._closes_failed_save(turn - len(parts))
+        if closing is None:
+            return said, "".join(parts)
+        return await self._beside_earlier_answer(closing, "".join(parts) + said), ""
+
+    async def _beside_earlier_answer(self, closing: Closing, reply: str) -> str:
+        """``reply``, said by a run that was ending by itself once its closing had begun: when nothing has been saved
+        since, the answer the run had already given stands and the reply adds to it."""
+        for turn in range(closing.turns[0], self.run.turn + 1):
             if any(a.saved for a in await self._save_attempts(turn)):
                 return reply
         earlier = await self._answer_before_closing()
@@ -2998,16 +3000,15 @@ class _ClaimedRun:
         one more step for a save that failed, the earlier answer kept when the closing step saved nothing, and the
         limit that cut the run."""
         answer, confidence = terminal
-        closing = self._closing_steps()
-        if closing is not None and closing.reason is None and turn in closing.turns:
-            answer = await self._beside_earlier_answer(closing, answer)
-        elif not self.run.queued_inputs:
+        if not self.run.queued_inputs:
             response = self.run.response_for(turn)
             assert response is not None
             message = decode_assistant(await self.renderer.blob(response.message_ref))
             if note := await self._note_before_ending(turn, response, message):
                 await self._start_closing_step(turn, note, events, answer=answer)
                 return None
+        # A tool's answer stands alone: what was cut off before it is narration, unless it closes a failed save.
+        answer, _ = await self._ending_answer(turn, answer)
         return await self._complete_with(
             turn,
             answer,
@@ -3125,9 +3126,9 @@ class _ClaimedRun:
 
     async def _model_failed(self, failed: ModelFailed) -> Disposition:
         self.log.warning("model.failed", errorType=_error_type(failed.error_type))
-        closing_turn = self._final_turn or self._save_turn
-        if closing_turn is not None and self._ending_by_itself(closing_turn):
-            await self._keep_answer(closing_turn)
+        turn = self.run.cursor.turn
+        if self._closes_failed_save(turn) is not None:
+            await self._keep_answer(turn)
         if self._final_turn is None and self._save_turn is not None:
             return await self._turns_exhausted(self._save_turn, reason=self._cut_short or "turns")
         if self._final_turn is not None:
@@ -3154,6 +3155,10 @@ class _ClaimedRun:
                 "run.cut_short_fallback", reason=reason, maxTurns=self.claim.spec.budgets.max_turns, toolCalls=len(calls)
             )
             answer = cut_short_fallback(reason, [_model_tool_name(c.name) for c in calls])
+        closing = self._closing_steps()
+        if closing is not None and closing.reason is None:
+            # A limit ran out on work that followed the closing: the answer the run had given is still its best.
+            answer = await self._beside_earlier_answer(closing, answer)
         done = await self._complete_with(
             turn - 1 if answered_turn is None else answered_turn, answer, reason="cut_short", truncated_by=reason
         )

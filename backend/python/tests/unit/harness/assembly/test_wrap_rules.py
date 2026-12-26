@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.harness.assembly.wrap_rules import requested_by, wrap_rules
-from harness_core.engines.outcome.deliverable import requested_files
+from harness_core.engines.outcome import deliverable
+from harness_core.engines.outcome.deliverable import (
+    MAX_PARSED_REQUEST,
+    requested_files,
+)
 from harness_core.kernel.durable.wrap import SaveAttempt
 from harness_core.testing.run_spec import minimal_run_spec
 
@@ -213,3 +218,63 @@ def test_a_run_with_no_tool_that_saves_cannot_save() -> None:
 def test_a_sub_agent_owes_its_parent_an_answer_not_a_file() -> None:
     run: RunContext = _Run("save report.md", sub_agent=object())  # type: ignore[assignment]
     assert requested_by(minimal_run_spec(), run) == ()
+
+
+@pytest.mark.parametrize(
+    ("request_text", "names"),
+    [
+        ("Write a summary as guide.md covers.", ()),
+        ("Write a summary as notes.md describes it", ()),
+        ("Draft it as brief.md and plan.md describe.", ()),
+        ("Save the summary same as template.xlsx to report.docx", ()),
+        ("make it the same layout as template.xlsx", ()),
+        # Left unnamed on purpose: nothing says the second is a file to make rather than one to follow.
+        ("Save the summary in the same layout as template.xlsx to report.docx", ()),
+        ("Save it as totals.csv with a header row", ("totals.csv",)),
+        ("just save it as notes.md, please", ("notes.md",)),
+        ("save the answer as a.md and b.md.", ("a.md", "b.md")),
+    ],
+)
+def test_after_as_a_name_is_claimed_only_when_nothing_could_be_said_about_it(
+    request_text: str, names: tuple[str, ...]
+) -> None:
+    assert requested_files(request_text) == names
+
+
+def test_a_request_too_long_to_read_cheaply_names_no_file() -> None:
+    ask = "save it as report.md"
+    assert requested_files(ask.rjust(MAX_PARSED_REQUEST)) == ("report.md",)
+    assert requested_files(ask.rjust(MAX_PARSED_REQUEST + 1)) == ()
+
+
+class _Counted(str):
+    """A sentence that counts the characters copied out of it."""
+
+    copied: list[int]
+
+    def __getitem__(self, key: Any) -> str:  # noqa: ANN401
+        piece = super().__getitem__(key)
+        self.copied.append(len(piece))
+        return piece
+
+
+def test_the_parse_copies_no_more_of_a_sentence_the_more_files_it_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    copied: list[int] = []
+
+    def split(text: str) -> list[str]:
+        sentence = _Counted(text)
+        sentence.copied = copied
+        return [sentence]
+
+    monkeypatch.setattr(deliverable, "_SENTENCE", SimpleNamespace(split=split))
+    text = "save it as a.md and " * 900
+
+    assert requested_files(text) == ("a.md",)
+    # A fixed window before each "as", never the whole of what came before it.
+    assert sum(copied) <= 900 * 64
+
+
+@pytest.mark.parametrize("lead", ["save", "save it as", "save (", "save a.md"])
+def test_a_long_run_of_spaces_is_read_once(lead: str) -> None:
+    # Two adjacent parts of a pattern that both take spaces would make this take tens of seconds.
+    assert requested_files(f"{lead}{' ' * 19_000}q") == (("a.md",) if lead.endswith(".md") else ())

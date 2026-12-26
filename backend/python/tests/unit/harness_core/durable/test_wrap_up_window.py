@@ -1402,3 +1402,81 @@ async def test_a_save_the_store_took_only_part_of_keeps_the_earlier_answer() -> 
     _ = await world.run(world.kernel(port, wrap=partial))
 
     assert await _final_text(world) == f"{PASTED}\n\nNo."
+
+
+# ---- every ending of a failed save's closing shares one decision (``_ending_answer``)
+
+
+def _fails_again(n: int) -> Reply:
+    return Reply(tool_calls=[ToolCallSpec(id=f"bad-{n}", name="run_code", args={"name": "report.md", "fail": True})])
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+@pytest.mark.parametrize("by_tool", [False, True], ids=["text", "final_answer"])
+async def test_the_answer_only_turn_after_both_steps_keeps_the_earlier_answer(category: str, by_tool: bool) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    last = _ends_with(REFUSAL) if by_tool else reply(REFUSAL)
+    _, port = scripted(reply("", BAD), reply(PASTED), _fails_again(2), _fails_again(3), last)
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert len(port.calls) == 5 and port.calls[-1].tool_choice == "none"
+    assert await _final_text(world) == f"{PASTED}\n\n{REFUSAL}"
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_tool_that_ends_the_turn_after_a_reply_sent_back_keeps_the_earlier_answer(category: str) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("No."), _ends_with(REFUSAL))
+    _ = await world.run(world.kernel(port, wrap=_rules(), review=_SendsBack("No.")))  # type: ignore[arg-type]
+
+    assert await _final_text(world) == f"{PASTED}\n\n{REFUSAL}"
+
+
+@pytest.mark.parametrize("back", ["cut off", "sent back"])
+async def test_a_turn_limit_after_the_closing_step_keeps_the_earlier_answer(back: str) -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=2)
+    last = _cut("Saving failed again.") if back == "cut off" else reply("No.")
+    _, port = scripted(reply("", BAD), reply(PASTED), last, reply("never"))
+    presenter = _Ending()
+    _ = await world.run(
+        world.kernel(port, wrap=_rules(), review=_SendsBack("No."), presenter=presenter)  # type: ignore[arg-type]
+    )
+
+    assert len(port.calls) == 3
+    assert (await _final_text(world)).startswith(f"{PASTED}\n\n")
+    assert presenter.seen[-1].truncated_by == "turns"
+
+
+async def test_work_that_saved_after_the_closing_step_answers_for_itself_at_a_limit() -> None:
+    world, saved = _world()
+    world.admit(text=ASK, max_turns=4)
+    # The answer-only turn writes nothing: the fallback answers, and the earlier text was saved by then.
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("No."), reply("", SAVE), reply(""))
+    _ = await world.run(world.kernel(port, wrap=_rules(), review=_SendsBack("No.")))  # type: ignore[arg-type]
+
+    assert saved == ["report.md"] and PASTED not in await _final_text(world)
+
+
+async def test_a_provider_failure_on_a_closing_reply_being_continued_keeps_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), _cut("Saving failed again, so please co"), reply("never"))
+    done = await world.run(world.kernel(_Between(port, 4, _fail), wrap=_rules(), review=_SendsBack()))  # type: ignore[arg-type]
+
+    assert done.status == "completed" and await _final_text(world) == PASTED
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_closing_tool_that_answers_with_nothing_adds_nothing(category: str) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), _ends_with(""))
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert await _final_text(world) == PASTED
