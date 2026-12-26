@@ -77,7 +77,7 @@ test('FIX-TOOLWORDS: a job call that asks first is one step in the Activity pane
   await job.getByRole('button', { name: /^(\d+ steps?|Steps)$/ }).click();
   const steps = job.getByTestId('child-run-panel');
   await expect(steps.getByText(STEP_HELD).first()).toBeVisible({ timeout: 30_000 });
-  await expect(steps.locator('[style*="spin"]')).toHaveCount(0);
+  await expect(steps.locator('.trail-node-running, [style*="spin"]')).toHaveCount(0);
   await job.getByTestId('job-card-details').click();
   const panel = page.getByTestId('activity-panel');
   await expect(panel).toBeVisible({ timeout: 30_000 });

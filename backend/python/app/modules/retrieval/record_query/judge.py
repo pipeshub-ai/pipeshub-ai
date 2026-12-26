@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.agent_loop_lib.core.usage_source import llm_usage_source
+from app.modules.agents.privacy.ledger import CallKind, model_call_scope, note_shown
 from app.utils.aimodels import coerce_message_content_to_text
 
 if TYPE_CHECKING:
@@ -49,6 +50,8 @@ PASSAGE_CHARS_PER_CANDIDATE = 1200
 INPUT_TOKEN_BUDGET = 5000
 _CHARS_PER_TOKEN = 4
 QUOTE_CHARS = 200
+# What a candidate must have left to quote from; less, and it is not worth sending.
+MIN_PASSAGE_CHARS = 2 * QUOTE_CHARS
 USAGE_SOURCE = "record_judge"
 
 SYSTEM = (
@@ -135,11 +138,17 @@ def bounded_passages(passages: Sequence[str], limit: int = PASSAGE_CHARS_PER_CAN
 
 
 def _budget(conditions: str, candidates: list[Candidate]) -> list[Candidate]:
-    """Shorter passages, last candidate first, until the prompt fits the token budget."""
-    fixed = len(SYSTEM) + len(INSTRUCTIONS) + len(REPLY_SHAPE) + len(conditions)
-    fixed += sum(len(json.dumps(c.known, ensure_ascii=False)) + 40 for c in candidates)
-    room = INPUT_TOKEN_BUDGET * _CHARS_PER_TOKEN - fixed
-    sized = list(candidates)
+    """Shorter passages, last candidate first, until the prompt fits the token budget. Where the known fields leave no
+    room to quote from, the last candidates are left out (they stay unclear), so the first are still judged."""
+    room = INPUT_TOKEN_BUDGET * _CHARS_PER_TOKEN
+    room -= len(SYSTEM) + len(INSTRUCTIONS) + len(REPLY_SHAPE) + len(conditions)
+    sized: list[Candidate] = []
+    for c in candidates:
+        known = len(json.dumps(c.known, ensure_ascii=False)) + 40
+        if sized and room - known < MIN_PASSAGE_CHARS * (len(sized) + 1):
+            break
+        sized.append(c)
+        room -= known
     while sum(len(p) for c in sized for p in c.passages) > max(room, 0):
         widest = max(range(len(sized)), key=lambda i: (sum(len(p) for p in sized[i].passages), i))
         current = sized[widest]
@@ -229,7 +238,9 @@ async def judge(
         model = await llm()
         if model is None:
             return None
-        with llm_usage_source(USAGE_SOURCE):
+        # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
+        note_shown(records=[c.record_id for c in candidates])
+        with llm_usage_source(USAGE_SOURCE), model_call_scope("record_judge", CallKind.INSIDE_TOOL):
             reply = await model.ainvoke(
                 [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
                 config={"callbacks": callbacks} if callbacks else None,

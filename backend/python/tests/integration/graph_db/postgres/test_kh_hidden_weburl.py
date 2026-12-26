@@ -25,18 +25,21 @@ pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 HIDDEN_LINK = "https://console.example.com/bucket/hidden.pdf"
 SHOWN_LINK = "https://drive.example.com/shown.pdf"
 ODD_LINK = "https://console.example.com/bucket/odd.pdf"
+BUCKET_LINK = "https://console.example.com/bucket"
 RECORDS = ("hidden", "shown", "odd")
 
 
 async def _seed(p: PostgresGraphProvider, db: object, org: str) -> None:
     def record(key: str, link: str, **kw: object) -> dict:
-        return {"_key": key, "recordName": key, "connectorId": "app1", "orgId": org, "recordType": "FILE", "origin": "CONNECTOR",
+        # Records of the S3 app, named as its connector writes them (the link rule checks the name against the app).
+        return {"_key": key, "recordName": key, "connectorId": "app1", "connectorName": "S3", "orgId": org, "recordType": "FILE",
+                "origin": "CONNECTOR",
                 "mimeType": "application/pdf", "webUrl": link, **kw}
 
     with ctx(org):
         await p.batch_upsert_nodes([{"_key": "app1", "name": "Bucket", "type": "S3", "orgId": org}], "apps")
         await p.batch_upsert_nodes([{"_key": "g1", "groupName": "G", "connectorId": "app1", "orgId": org, "accessRule": "OPEN",
-                                     "permissionModel": "RECORD_LEVEL"}], "recordGroups")
+                                     "permissionModel": "RECORD_LEVEL", "webUrl": BUCKET_LINK, "hideWeburl": True}], "recordGroups")
         # "odd" stores a value that is neither absent nor false: it hides the link too.
         await p.batch_upsert_nodes([record("hidden", HIDDEN_LINK, hideWeburl=True), record("shown", SHOWN_LINK, hideWeburl=False),
                                     record("odd", ODD_LINK, hideWeburl="yes")], "records")
@@ -65,6 +68,18 @@ async def test_a_listing_row_leaves_out_a_hidden_link_and_keeps_a_shown_one(worl
     assert rows["hidden"]["webUrl"] is None
     assert rows["odd"]["webUrl"] is None
     assert rows["shown"]["webUrl"] == SHOWN_LINK
+
+
+async def test_a_listing_row_carries_the_records_hide_flag_name_and_app(world) -> None:
+    """The service decides a row's link from the row (``answered_link``): the hide flag, the record's own source name
+    and its app travel with it, so a store that nulled no link would still give none for a record that hides it."""
+    p, org = world
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(
+            app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=list(RECORDS), limit=10)
+    rows = {r["id"]: r for r in page["rows"]}
+    assert (rows["hidden"]["hideWeburl"], rows["shown"]["hideWeburl"], rows["odd"]["hideWeburl"]) == (True, False, "yes")
+    assert {(r["connectorName"], r["connectorId"]) for r in rows.values()} == {("S3", "app1")}
 
 
 async def test_an_opened_node_leaves_out_a_hidden_link_and_keeps_a_shown_one(world) -> None:
@@ -97,3 +112,16 @@ async def test_named_nodes_listed_as_rows_leave_out_a_hidden_link_and_keep_a_sho
             items = {item.id: item for item in await service.named_node_items("u1", org, named)}
     assert items["hidden"].webUrl is None and items["odd"].webUrl is None
     assert items["shown"].webUrl == SHOWN_LINK
+
+
+async def test_a_bucket_group_leaves_out_its_hidden_link_when_listed_and_opened(world) -> None:
+    p, org = world
+    with ctx(org):
+        page = await p.get_knowledge_hub_connector_page_v3(
+            app_id="app1", org_id=org, grantee_ids=["u1"], gated_app_ids=["app1"], granted_ids=["g1", *RECORDS], limit=10, flatten=False)
+        opened = await p.get_knowledge_hub_node_access("g1", "u1", org, [])
+        named = await readable_named_nodes(p, "u1", org, {"recordGroups": ["g1"]}, [])
+    rows = {r["id"]: r for r in page["rows"]}
+    assert "g1" in rows and rows["g1"]["webUrl"] is None
+    assert opened is not None and opened["webUrl"] is None
+    assert [(n.id, n.doc.get("webUrl"), bool(n.doc.get("hideWeburl"))) for n in named] == [("g1", BUCKET_LINK, True)]

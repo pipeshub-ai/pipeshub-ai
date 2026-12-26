@@ -174,7 +174,7 @@ async def test_the_clock_is_the_stores_not_the_pods(monkeypatch: pytest.MonkeyPa
     assert abs(a.boot_ms - (store_ms - age_ms)) < 3000
 
     real = time.time
-    monkeypatch.setattr(rc.time, "time", lambda: real() + 300)
+    monkeypatch.setattr(rc.time, "time", lambda: real() + 120)  # inside the supported envelope: no skew alarm is logged
     got = await a.claim(_id(), "t", 0)
     assert abs(got.stamp - store_ms) < 4000, "the stamp is the database's time, whatever the pod's clock says"
     await a.close()

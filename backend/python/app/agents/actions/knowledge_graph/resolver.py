@@ -43,12 +43,13 @@ from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
 )
+from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import NodeType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
-from app.models.entities import Record, shown_weburl
+from app.models.entities import Record, answered_link
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.concurrency import GRAPH_FANOUT_CONCURRENCY, gather_with_concurrency
 from app.utils.error_class import error_text, log_failure
@@ -194,8 +195,10 @@ def _record_to_match(
             id=record.id or "",
             name=record.record_name or "",
             record_type=record.record_type.value if record.record_type else None,
-            connector_name=record.connector_name.value if record.connector_name else None,
-            web_url=None if record.hide_weburl else record.weburl,
+            # The record's app (else the name its document held), never a parser's default.
+            connector_name=record.source_label,
+            web_url=answered_link(record.weburl, record.hide_weburl, record.link_source, record.id,
+                                  connector_id=record.connector_id),
             indexing_status=_lookup_status(
                 record.indexing_status, getattr(record, "is_file", None), record.mime_type,
             ),
@@ -209,7 +212,10 @@ def _record_to_match(
             name=record.get("recordName") or record.get("name") or "",
             record_type=record.get("recordType"),
             connector_name=record.get("connectorName"),
-            web_url=shown_weburl(record),
+            web_url=answered_link(
+                record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
+                record.get("id") or record.get("_key"), connector_id=record.get("connectorId"),
+            ),
             indexing_status=_lookup_status(
                 record.get("indexingStatus"), record.get("isFile"), record.get("mimeType"),
             ),
@@ -370,8 +376,15 @@ class RecordResolver:
                     match.record_type = node.get("recordType")
                 if not match.connector_name:
                     match.connector_name = node.get("connector")
-                if "webUrl" in node:  # the node's link honours the hide flag on every store; a URL-index row's does not
-                    match.web_url = node["webUrl"]
+                if node.get("hideWeburl"):
+                    # The node read carries the hide flag on every store; a URL-index row standing in does not.
+                    match.web_url = None
+                elif not match.web_url:
+                    match.web_url = answered_link(
+                        node.get("webUrl"), node.get("hideWeburl"), node.get("connector"), match.id,
+                        connector_id=node.get("connectorId"),
+                        is_record=node.get("nodeType") in (None, "record", "folder"),
+                    )
                 if not match.name:
                     match.name = node.get("name", "")
                 gated.append(match)
@@ -505,6 +518,11 @@ class RecordResolver:
             return await self._by_slack_ts(ref, connectors)
         return []
 
+    async def _match(self, rec: Any, raw: str) -> LookupMatch | None:  # noqa: ANN401
+        """``rec`` as a match, once its source metadata may be shown."""
+        await prepare_shown_fields([rec])
+        return _record_to_match(rec, raw, self._frontend_url)
+
     async def _by_record_id(self, record_id: str, raw: str) -> list[LookupMatch]:
         """``get_record_by_id``; the connector hint never narrows an exact id, the catalog and the ACL gate still bound it."""
         try:
@@ -516,7 +534,7 @@ class RecordResolver:
         connector_id = rec.connector_id if isinstance(rec, Record) else rec.get("connectorId") if isinstance(rec, dict) else None
         if connector_id not in set(self._catalog.connector_ids()):
             return []
-        m = _record_to_match(rec, raw, self._frontend_url)
+        m = await self._match(rec, raw)
         return [m] if m and m.id else []
 
     async def _by_kb_name(
@@ -585,7 +603,7 @@ class RecordResolver:
             if isinstance(rec, Exception):
                 logger.debug("_by_issue_key(%r): connector %s raised: %s", key, connectors[i].id, rec)
                 continue
-            m = _record_to_match(rec, raw, self._frontend_url)
+            m = await self._match(rec, raw)
             if m and m.id:
                 matches.append(m)
         return matches
@@ -602,7 +620,7 @@ class RecordResolver:
         for rec in results:
             if isinstance(rec, Exception) or rec is None:
                 continue
-            m = _record_to_match(await self._typed(rec), raw, self._frontend_url)
+            m = await self._match(await self._typed(rec), raw)
             if m and m.id:
                 matches.append(m)
         return matches
@@ -654,8 +672,8 @@ class RecordResolver:
         except Exception as exc:
             logger.debug("_weburl_match(%r): %s", record_id, error_text(exc))
         if base is not None and base.id == record_id:
-            return _record_to_match(base, weburl, self._frontend_url)
-        return _record_to_match(row, weburl, self._frontend_url)
+            return await self._match(base, weburl)
+        return await self._match(row, weburl)
 
     async def _by_slack_ts(
         self, ref: CanonicalRef, connectors: list[ConnectorInfo]
@@ -696,7 +714,7 @@ class RecordResolver:
         for rec in results:
             if isinstance(rec, Exception) or rec is None:
                 continue
-            m = _record_to_match(rec, ref.value, self._frontend_url)
+            m = await self._match(rec, ref.value)
             if m and m.id:
                 matches.append(m)
         return matches

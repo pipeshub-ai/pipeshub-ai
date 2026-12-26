@@ -130,14 +130,22 @@ class RssModel:
         return int(self.a + self.b * objects + self.c * largest)
 
 
+_MIN_LARGEST_SPREAD = 1 << 20  # bytes between the smallest and largest "largest object" before its cost is fitted
+
+
 def fit_rss_model(samples: Sequence[tuple[int, int, int]], fallback: RssModel) -> RssModel:
     """Least squares over ``(objects, largest, rss_anon_sum)`` samples. Fewer than 4 samples, a singular system or a
-    negative coefficient keeps the corresponding part of ``fallback``: the model never prices below what it was told."""
+    negative coefficient keeps the corresponding part of ``fallback``: the model never prices below what it was told.
+    Largest objects that differ by less than ``_MIN_LARGEST_SPREAD`` keep the fallback's per-byte cost."""
     if len(samples) < 4:
         return fallback
-    rows = [[1.0, float(o), float(lg)] for o, lg, _ in samples]
-    ys = [float(y) for _, _, y in samples]
-    n = 3
+    # The same small fetch peaks at 0.7 MB or 7.8 MB depending on when it is sampled (measured on a busy host), so a
+    # per-byte cost read over largest objects closer than this is that noise; it keeps the fallback's and a, b are fitted.
+    sizes = [lg for _, lg, _ in samples]
+    per_byte = max(sizes) - min(sizes) >= _MIN_LARGEST_SPREAD
+    n = 3 if per_byte else 2
+    rows = [[1.0, float(o), float(lg)][:n] for o, lg, _ in samples]
+    ys = [float(y) - (0.0 if per_byte else fallback.c * lg) for _, lg, y in samples]
     ata = [[sum(r[i] * r[j] for r in rows) for j in range(n)] for i in range(n)]
     aty = [sum(r[i] * y for r, y in zip(rows, ys, strict=True)) for i in range(n)]
     for i in range(n):  # a ridge so a constant column (all chunks one size) stays solvable
@@ -156,6 +164,8 @@ def fit_rss_model(samples: Sequence[tuple[int, int, int]], fallback: RssModel) -
     sol = [0.0] * n
     for i in reversed(range(n)):
         sol[i] = (aty[i] - sum(ata[i][j] * sol[j] for j in range(i + 1, n))) / ata[i][i]
+    if not per_byte:
+        sol.append(fallback.c)
     a, b, c = (s if s >= 0 else f for s, f in zip(sol, (fallback.a, fallback.b, fallback.c), strict=True))
     return RssModel(a, b, c)
 

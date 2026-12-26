@@ -1,4 +1,6 @@
 import 'reflect-metadata'
+import { validateHeaderValue } from 'http'
+import { StorageValidationError } from '../../../../src/libs/errors/storage.errors'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import mongoose from 'mongoose'
@@ -786,6 +788,46 @@ describe('UploadDocumentService', () => {
       expect(placeholderDoc.save.calledOnce).to.be.true
       expect(res.status.calledWith(HTTP_STATUS.PERMANENT_REDIRECT)).to.be.true
       expect(res.setHeader.calledWith('x-document-id', 'doc-8')).to.be.true
+    })
+
+    for (const name of ['report', 'Résumé 2024 – 日本語 😀', 'sales 50% a%20b', 'half \ud800']) {
+      it(`names a direct upload of ${JSON.stringify(name)} in a header HTTP can carry`, async () => {
+        const placeholderDoc: any = {
+          _id: 'doc-10', documentName: name, documentPath: '507f1f77bcf86cd799439011/PipesHub/Finance',
+          isVersionedFile: false, save: sinon.stub().resolves(),
+        }
+        mockAdapter.generatePresignedUrlForDirectUpload.resolves({
+          statusCode: 200, data: { url: 'https://bucket.s3.amazonaws.com/presigned?x=1' },
+        })
+        const { service, req, res } = directUpload(placeholderDoc)
+        // Node's own check of the value, as `setHeader` on a real response makes it.
+        res.setHeader.callsFake((header: string, value: string) => validateHeaderValue(header, value))
+
+        await withTokenOrg(service).uploadDocument(req, res, () => undefined)
+
+        const [, sent] = res.setHeader.getCalls().find((c: any) => c.args[0] === 'x-document-name').args
+        expect(decodeURIComponent(sent)).to.equal(Buffer.from(name).toString())
+        if (name === 'report') expect(sent).to.equal('report')
+      })
+    }
+
+    it('answers a path storage cannot hold as the caller\'s error, not an outage', async () => {
+      const placeholderDoc: any = {
+        _id: 'doc-11', documentName: 'big', documentPath: '507f1f77bcf86cd799439011/PipesHub/a/..',
+        isVersionedFile: false, save: sinon.stub().resolves(),
+      }
+      sinon.stub(DocumentModel, 'deleteOne').resolves({} as any)
+      mockAdapter.generatePresignedUrlForDirectUpload.rejects(new StorageValidationError('Invalid document path'))
+      const { service, req, res } = directUpload(placeholderDoc)
+
+      let error: any
+      try {
+        await withTokenOrg(service).uploadDocument(req, res, () => undefined)
+      } catch (e) {
+        error = e
+      }
+
+      expect(error?.statusCode).to.equal(400)
     })
 
     it('should answer not found when the placeholder is removed before the direct upload starts', async () => {

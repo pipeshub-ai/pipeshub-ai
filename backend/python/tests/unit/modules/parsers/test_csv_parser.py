@@ -1,11 +1,12 @@
 """Unit tests for app.modules.parsers.csv.csv_parser.CSVParser."""
 
 import io
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.modules.parsers.csv.csv_parser import CSVParser
+from app.services.paid_calls import table_sites
 from app.utils.indexing_helpers import deduplicate_headers
 from tests.support.table_model import keyed_answer
 
@@ -680,7 +681,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -705,7 +706,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -730,7 +731,7 @@ class TestDetectHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -746,7 +747,7 @@ class TestDetectHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("LLM error"),
         ):
@@ -770,7 +771,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -794,7 +795,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -818,7 +819,7 @@ class TestDetectHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -843,7 +844,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = ["Name", "Age", "City"]
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -861,7 +862,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = ["Name", "Age"]  # Only 2 instead of 3
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -876,7 +877,7 @@ class TestGenerateHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -890,7 +891,7 @@ class TestGenerateHeadersWithLlm:
         from unittest.mock import AsyncMock, patch
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("LLM error"),
         ):
@@ -907,7 +908,7 @@ class TestGenerateHeadersWithLlm:
         mock_response.headers = []
 
         with patch(
-            "app.modules.parsers.csv.csv_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_response,
         ):
@@ -1172,7 +1173,7 @@ class TestGetBlocksFromCsvWithMultipleTables:
 
 
 # ---------------------------------------------------------------------------
-# _call_llm — retry behaviour
+# the summary call (table_sites.call_summary_model) — retry behaviour
 # ---------------------------------------------------------------------------
 class TestCallLlm:
     @pytest.mark.asyncio
@@ -1181,7 +1182,7 @@ class TestCallLlm:
         mock_llm = AsyncMock()
         mock_llm.ainvoke.return_value = "response text"
 
-        result = await parser._call_llm(mock_llm, ["prompt"])
+        result = await table_sites.call_summary_model(mock_llm, ["prompt"])
         assert result == "response text"
         # config carries the usage/Opik callbacks re-merged by get_llm_invoke_config
         mock_llm.ainvoke.assert_awaited_once_with(["prompt"], config={})
@@ -1193,7 +1194,7 @@ class TestCallLlm:
         mock_llm.ainvoke.side_effect = RuntimeError("bad request")
 
         with pytest.raises(RuntimeError):
-            await parser._call_llm(mock_llm, ["prompt"])
+            await table_sites.call_summary_model(mock_llm, ["prompt"])
 
         assert mock_llm.ainvoke.await_count == 1
 
@@ -1210,7 +1211,7 @@ class TestCallLlm:
         mock_llm = AsyncMock()
         mock_llm.ainvoke.side_effect = [rate_limited, "success"]
 
-        result = await parser._call_llm(mock_llm, ["prompt"])
+        result = await table_sites.call_summary_model(mock_llm, ["prompt"])
         assert result == "success"
         assert mock_llm.ainvoke.await_count == 2
 
@@ -1602,18 +1603,16 @@ class TestGetTableSummaryContentCoercion:
             {"type": "text", "text": "Table of "},
             {"type": "text", "text": "sales data"},
         ]
-        parser._call_llm = AsyncMock(return_value=response)
-
-        result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1, "b": 2}])
+        with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(return_value=response)):
+            result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1, "b": 2}])
         assert result == "Table of sales data"
 
     @pytest.mark.asyncio
     async def test_list_content_with_think_tags_coerced_and_split(self, parser):
         response = MagicMock()
         response.content = ["<think>reasoning</think>", "Final summary"]
-        parser._call_llm = AsyncMock(return_value=response)
-
-        result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1}])
+        with patch("app.services.paid_calls.table_sites.call_summary_model", AsyncMock(return_value=response)):
+            result = await parser.get_table_summary(llm=MagicMock(), rows=[{"a": 1}])
         assert result == "Final summary"
 
 

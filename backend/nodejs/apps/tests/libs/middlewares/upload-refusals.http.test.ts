@@ -13,6 +13,7 @@ import { createMulter } from '../../../src/libs/utils/multer.utils'
 import { FileProcessorService } from '../../../src/libs/middlewares/file_processor/fp.service'
 import { FileProcessingType } from '../../../src/libs/middlewares/file_processor/fp.constant'
 import type { FileProcessorConfiguration } from '../../../src/libs/middlewares/file_processor/fp.interface'
+import { extensionToMimeType } from '../../../src/modules/storage/mimetypes/mimetypes'
 import { Logger } from '../../../src/libs/services/logger.service'
 
 type Answer = { status: number; body: any; text: string }
@@ -235,6 +236,33 @@ describe('upload refusals over HTTP', () => {
           code: 'HTTP_BAD_REQUEST',
           message: 'Invalid file type. Allowed types: text/plain, application/octet-stream',
         })
+      })
+
+      it('takes a macro-enabled Office file under its registered type, and hands that type on', async () => {
+        const service = new FileProcessorService({
+          ...base,
+          allowedMimeTypes: Object.values(extensionToMimeType),
+        })
+        const app = express()
+        app.post('/up', ...service.getMiddleware(), (req, res) => {
+          res.json({ types: req.body.fileBuffers.map((f: { mimetype: string }) => f.mimetype) })
+        })
+        const office = await serve(app)
+        try {
+          for (const ext of ['pptm', 'xlsm', 'docm', 'potx', 'dotx']) {
+            const type = extensionToMimeType[ext] as string
+            const f = new FormData()
+            f.append('files', new Blob(['PK'], { type }), `a.${ext}`)
+            const r = await send(office.url, f)
+            expect(r.status, ext).to.equal(200)
+            expect((r.body as unknown as { types: string[] }).types).to.deep.equal([type])
+          }
+          const f = new FormData()
+          f.append('files', new Blob(['PK'], { type: 'application/vnd.ms-powerpoint.slideshow.macroEnabled.12' }), 'a.ppsm')
+          expect((await send(office.url, f)).status).to.equal(400)
+        } finally {
+          office.close()
+        }
       })
 
       it('keeps a body cut short at 400 with its plain sentence', async () => {

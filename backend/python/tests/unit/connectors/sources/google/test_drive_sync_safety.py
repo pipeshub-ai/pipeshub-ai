@@ -13,6 +13,12 @@ from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.sync_point.checkpoint_hold import (
+    HELD_RUNS_FIELD,
+    MAX_HELD_RUNS,
+    hold_again,
+    released,
+)
 from app.connectors.sources.google.common.access_problems import (
     AccessProblem,
     classify_access_problem,
@@ -21,12 +27,6 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
     ServiceAccountKeyError,
 )
 from app.connectors.sources.google.drive.team.user_status import UserStatusTracker
-from app.connectors.sources.google.drive.utils.checkpoint_hold import (
-    HELD_RUNS_FIELD,
-    MAX_HELD_RUNS,
-    hold_again,
-    released,
-)
 from app.connectors.sources.google.drive.utils.drive_full_sync_reconciler import (
     FullSyncLedger,
 )
@@ -362,6 +362,7 @@ class TestRunReport:
 
         monkeypatch.setattr(team_connector.asyncio, "sleep", AsyncMock())
         conn = object.__new__(team_connector.GoogleDriveTeamConnector)
+        conn.connector_id = "conn-1"
         conn.logger = MagicMock()
         conn.max_concurrent_batches = 10
         conn._sync_ledger = MagicMock()
@@ -517,6 +518,39 @@ class TestCheckpointHold:
         assert hold_again(point) is None
         assert released(point) == {HELD_RUNS_FIELD: 0}
         assert released({}) == {}
+
+
+class TestProvenOwnerGrant:
+    async def test_the_owner_grant_names_the_owner_by_the_permission_id_the_metadata_gives(self) -> None:
+        """At a re-used address the metadata's owner may be the earlier account. Named by its own permissionId, that
+        grant fails closed; named by the address's current Directory id, it would reach the current holder."""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from app.ee.permission_sync.google_drive_workspace import (
+            GoogleDriveWorkspacePermissionsMixin,
+        )
+        from tests.support.address_handoff import handed_over
+
+        accounts = await handed_over("drive-1", "ana@x.com", "dir-old", "dir-new")
+        await accounts.note_other_ids([("ana@x.com", "dir-new", "perm-new")])
+        stub = SimpleNamespace(
+            _empty_list_lock=asyncio.Lock(), _empty_list_counted={"f1"}, _empty_list_readers={},
+            _load_empty_list_runs=AsyncMock(return_value={"f1": MAX_HELD_RUNS}), _save_empty_list_runs=AsyncMock(),
+            _is_inactive_email=lambda _email: False, _listed_id=lambda _email: "dir-new", logger=MagicMock(),
+        )
+
+        async def owner_grant(permission_id: str) -> object:
+            batch, _, _ = await GoogleDriveWorkspacePermissionsMixin._proven_grants_after_held_runs(
+                stub, "f1", {"owners": [{"emailAddress": "ana@x.com", "permissionId": permission_id}]}, None)
+            [grant] = list(batch)
+            return grant
+
+        earlier, current = await owner_grant("perm-old"), await owner_grant("perm-new")
+
+        assert earlier.external_id == "perm-old" and not accounts.holds(earlier.email, earlier.external_id)
+        assert current.external_id == "perm-new" and accounts.holds(current.email, current.external_id)
 
 
 class TestNativeRevisions:

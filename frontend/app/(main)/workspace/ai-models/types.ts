@@ -25,6 +25,8 @@ export interface AIModelProviderField {
    * might need (e.g. Azure AI endpoints differ per model family).
    */
   examples?: { label: string; value: string }[];
+  /** Shown, and required, only while the field named here holds this value. */
+  showWhen?: { field: string; equals: string };
 }
 
 export interface AIModelProvider {

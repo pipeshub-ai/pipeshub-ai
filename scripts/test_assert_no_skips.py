@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from assert_no_skips import collect, junit_id, main, shard_problems
+from assert_no_skips import collect, junit_id, main, shard_problems, skipped, skipped_occurrences
 
 XML = '<testsuites><testsuite><testcase classname="a.b" name="t1"/><testcase classname="a.b" name="t2"><skipped/></testcase></testsuite></testsuites>'
 
@@ -21,6 +21,37 @@ class AssertNoSkips(unittest.TestCase):
         f = self._report(XML)
         self.assertEqual(main([f]), 1)
         self.assertEqual(main([f, "--allow", "a.b::t2"]), 0)
+
+    def test_allow_xfail_passes_an_expected_failure_but_never_a_skip(self) -> None:
+        f = self._report(
+            '<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/></testcase>'
+            '<testcase classname="m.twins" name="hub[b]"><skipped type="pytest.skip" message="store down"/></testcase>'
+            '<testcase classname="m.other" name="x"><skipped type="pytest.xfail" message="gap"/></testcase></testsuite></testsuites>'
+        )
+        self.assertEqual(main([f, "--allow-xfail", "m.twins::", "--allow", "m.other::x"]), 1, "the store-down skip of the same module still fails")
+        self.assertEqual(main([f, "--allow-xfail", "m.twins::", "--allow", "m.twins::hub[b]", "--allow", "m.other::x"]), 0)
+        only_xfail = self._report(
+            '<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/>'
+            '</testcase></testsuite></testsuites>'
+        )
+        self.assertEqual(main([only_xfail]), 1, "an xfail is still refused unless named")
+        self.assertEqual(main([only_xfail, "--allow-xfail", "m.twins::"]), 0)
+
+    def test_allow_xfail_judges_each_occurrence_of_a_case_id(self) -> None:
+        # Two reports (two shards, two stores) can hold the same case id: an xfail in one never excuses a skip in the other.
+        xfail = self._report('<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.xfail" message="gap"/>'
+                             '</testcase></testsuite></testsuites>')
+        skip = self._report('<testsuites><testsuite><testcase classname="m.twins" name="hub[a]"><skipped type="pytest.skip" message="store down"/>'
+                            '</testcase></testsuite></testsuites>')
+        self.assertEqual(main([xfail, skip, "--allow-xfail", "m.twins::"]), 1)
+        self.assertEqual(main([xfail, xfail, "--allow-xfail", "m.twins::"]), 0)
+
+    def test_skipped_names_ids_and_the_occurrences_carry_their_type(self) -> None:
+        # security_gate.py looks each id up in a reason map: skipped() stays a list of ids.
+        f = self._report('<testsuites><testsuite><testcase classname="m" name="a"><skipped type="pytest.xfail"/></testcase>'
+                         '<testcase classname="m" name="b"><skipped type="pytest.skip"/></testcase></testsuite></testsuites>')
+        self.assertEqual(skipped([f]), (2, ["m::a", "m::b"]))
+        self.assertEqual(skipped_occurrences([f]), (2, [("m::a", True), ("m::b", False)]))
 
     def test_empty_run_fails(self) -> None:
         self.assertEqual(main([self._report("<testsuites/>")]), 1)

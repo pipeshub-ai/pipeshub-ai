@@ -229,7 +229,7 @@ class RetryManager(IRetryTracker):
         self._redis_config = redis_config
         self._owns_client = redis_client is None
         self.ttl_seconds = ttl_seconds
-        # REDIS_KEY_NAMESPACE (R9): resolved once the provider is known
+        # REDIS_KEY_NAMESPACE: resolved once the provider is known
         # (`initialize()`); stays empty when a raw `redis_client` is
         # injected directly (mostly tests), same as an unset namespace.
         self._key_namespace = ""

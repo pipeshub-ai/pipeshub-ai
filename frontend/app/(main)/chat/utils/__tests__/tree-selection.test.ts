@@ -4,6 +4,7 @@ import {
   bucketFor,
   checkStateOf,
   hasAnyFilter,
+  openSources,
   removeSelected,
   sameSelection,
   selectedIds,
@@ -185,5 +186,21 @@ describe('hasAnyFilter and selectedIds', () => {
       'g',
       'r',
     ]);
+  });
+});
+
+describe('openSources', () => {
+  const HIDDEN = 'hidden-0123456789abcdef';
+
+  it('leaves the stand-ins out of every list, of a selection and of a stored question', () => {
+    const lists = { apps: ['a', HIDDEN], kb: [HIDDEN], recordGroups: [HIDDEN], records: ['r', HIDDEN], recordsExact: [HIDDEN] };
+    expect(openSources(lists)).toEqual({ apps: ['a'], kb: [], recordGroups: [], records: ['r'], recordsExact: [] });
+    const node = (id: string) => ({ id, name: '', nodeType: 'hidden', connector: '' });
+    expect(openSources({ apps: [], kb: [], records: [node('r'), node(HIDDEN)] }).records).toEqual([node('r')]);
+  });
+
+  it('gives back the same selection when there is nothing to leave out', () => {
+    const lists = { apps: ['a'], kb: [] };
+    expect(openSources(lists)).toBe(lists);
   });
 });

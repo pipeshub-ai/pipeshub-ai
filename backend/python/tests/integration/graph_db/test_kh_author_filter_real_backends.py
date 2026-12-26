@@ -84,6 +84,11 @@ async def test_a_dated_listing_keeps_one_clock(kit: cases.Kit) -> None:
     await cases.check_dated_listing_keeps_one_clock(kit, page_size=100)
 
 
+async def test_a_collection_item_is_dated_by_its_own_date_first(kit: cases.Kit) -> None:
+    """An old file uploaded late is outside a recent window and inside an old one, on Neo4j and ArangoDB as on PostgreSQL."""
+    await cases.check_collection_items_are_dated_by_their_own_date(kit)
+
+
 async def test_linked_records_keep_to_the_dates(kit: cases.Kit) -> None:
     """A chat turn's dates hold the opened record's linked records in the store's read, before its cut."""
     await cases.check_linked_records_keep_to_the_dates(kit)

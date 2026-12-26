@@ -71,6 +71,28 @@ class AdminRoute:
         return re.sub(r":\w+|\{\w+\}", value, self.path)
 
 
+@dataclass(frozen=True)
+class NotServed:
+    """A row's route that this build does not serve at all, and why.
+
+    The row is taken out of ``NODE_ADMIN_ROUTES``, so no test calls it.
+    ``unit/test_admin_route_inventory.py`` fails while the route inventory lists a route
+    that answers it, admin-gated or not, so an entry cannot hide a dropped admin check.
+    """
+
+    method: str
+    path: str
+    why: str
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.method, self.path
+
+    @property
+    def id(self) -> str:
+        return f"{self.method} {self.path}"
+
+
 def _no_admin(method: str, path: str, why: str, **kw: Any) -> AdminRoute:
     return AdminRoute(method, path, admin=None, why_no_admin=why, **kw)
 
@@ -180,6 +202,15 @@ NODE_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
     # Publishing is an admin's; a member is refused before the prompt is looked up.
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/publish"),
     AdminRoute("POST", "/api/v1/prompt-library/:promptId/unpublish"),
+    # data_explorer/routes/data-explorer.routes.ts (router-level access check, userAdminCheck in this build); mounted
+    # only when the install sets DATA_EXPLORER_ENABLED. Node validates no body and relays every request to the query
+    # service, so only the read is called as the admin.
+    AdminRoute("GET", "/api/v1/data-explorer/status"),
+    _no_admin("POST", "/api/v1/data-explorer/session",
+              "starts an explorer session for the admin; nothing in Node after the check stops it"),
+    *(_no_admin("POST", f"/api/v1/data-explorer/graph/{op}",
+                "relayed to the query service with no Node validator after the check and no id to aim at")
+      for op in ("schema", "search", "node", "expand")),
     AdminRoute("GET", "/api/v1/service-tokens"),
     AdminRoute("POST", "/api/v1/service-tokens", admin="invalid"),
     AdminRoute("GET", "/api/v1/service-tokens/scopes"),
@@ -336,6 +367,8 @@ PYTHON_ADMIN_ROUTES: tuple[AdminRoute, ...] = (
         member_body={"clientId": "x"}),
     _py("DELETE", f"{_TOOLSETS}/oauth-configs/:toolsetType/:oauthConfigId",
         "api/routes/toolsets.py::delete_toolset_oauth_config"),
+    _py("GET", f"{_TOOLSETS}/agents-awaiting-confirmation",
+        "api/routes/toolsets.py::list_agents_awaiting_confirmation"),
     # A member gets the 404 of a missing connector, so the route does not confirm the connector exists.
     _py("GET", "/api/v1/connectors/:connectorId/permissions/status",
         "connectors/api/router.py::get_permission_status", refusal_status=404, refusal_words="removed"),
@@ -395,6 +428,7 @@ PYTHON_CONDITIONAL_ADMIN = {
     "connectors/api/router.py::get_filter_field_options": "team connectors need admin",
     "connectors/api/router.py::save_connector_instance_filters": "team connectors need admin",
     "connectors/api/router.py::toggle_connector_instance": "team connectors need admin",
+    "connectors/api/router.py::update_connector_records_when_off": "team connectors need admin",
     "connectors/api/router.py::update_connector_instance_auth_config": "team connectors need admin",
     # Only when the check is for an instance being edited; a new connector's has no admin check.
     "connectors/api/router.py::check_connector_connection": "team connectors need admin",
@@ -438,6 +472,8 @@ PYTHON_CONDITIONAL_ADMIN = {
     "api/routes/toolsets.py::reauthenticate_agent_toolset": _AGENT_CREDENTIALS,
     "api/routes/toolsets.py::remove_agent_toolset_credentials": _AGENT_CREDENTIALS,
     "api/routes/toolsets.py::update_agent_toolset_credentials": _AGENT_CREDENTIALS,
+    "api/routes/toolsets.py::confirm_agent_tools":
+        "an ordinary agent has nothing to confirm; a service account agent's tools need admin",
     # Record reads: the caller's own access to the record decides, admin or not.
     # The admin flag only reaches the connector loader, which refuses nobody on it.
     "connectors/api/router.py::stream_record": "record permission, admin or not",
@@ -610,6 +646,9 @@ SWITCHED_OFF: tuple[SwitchedOff, ...] = (
                 "the agent harness is off on this stack"),
     SwitchedOff(_HARNESS, 404, HARNESS_OFF_FOR_ORG,
                 "the agent harness is off for the test org"),
+    # app.ts mounts the data explorer only when the install sets DATA_EXPLORER_ENABLED; off, its paths are unknown.
+    SwitchedOff("/api/v1/data-explorer", 404, "Cannot",
+                "the data explorer is off on this stack"),
     # prompt_library/utils/prompt-library-feature.ts: off until an admin turns on its Labs flag.
     SwitchedOff("/api/v1/prompt-library", 403, "The prompt library is turned off",
                 "the prompt library is off for the test org"),
@@ -633,5 +672,17 @@ PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY = suite_extensions.add_items(
     PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY, "PYTHON_CONDITIONAL_ADMIN_UNIT_ONLY", _extensions)
 SWITCHED_OFF = suite_extensions.add_rows(
     SWITCHED_OFF, "SWITCHED_OFF", _extensions, key=lambda rule: rule.path_prefix)
+# This tree serves every row; a downstream build that replaces a router lists the routes it no longer serves.
+NOT_SERVED: tuple[NotServed, ...] = suite_extensions.add_rows(
+    (), "NOT_SERVED", _extensions, key=lambda entry: entry.key)
+# Every row, served or not: the inventory checks each NOT_SERVED entry against these.
+LISTED_NODE_ADMIN_ROUTES = NODE_ADMIN_ROUTES
+NODE_ADMIN_ROUTES = tuple(row for row in NODE_ADMIN_ROUTES if row.key not in {entry.key for entry in NOT_SERVED})
+
+
+def served(calls: tuple[tuple[Any, ...], ...]) -> tuple[tuple[Any, ...], ...]:
+    """The (method, path, ...) calls a live test makes, without the routes NOT_SERVED lists."""
+    unserved = {entry.key for entry in NOT_SERVED}
+    return tuple(call for call in calls if (call[0], call[1]) not in unserved)
 PYTHON_BEHIND_NODE_ADMIN = frozenset(suite_extensions.add_rows(
     PYTHON_BEHIND_NODE_ADMIN, "PYTHON_BEHIND_NODE_ADMIN", _extensions, key=lambda handler: handler))

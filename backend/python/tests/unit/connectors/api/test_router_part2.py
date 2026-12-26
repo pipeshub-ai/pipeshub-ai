@@ -2541,7 +2541,8 @@ class TestToggleLocalFsOwnerClaim:
              patch("app.connectors.api.router._ensure_connector_initialized", new=init), \
              patch("app.connectors.api.router.get_epoch_timestamp_in_ms", return_value=1000):
             await toggle_connector_instance("c1", req, graph_provider=graph_provider)
-        return registry.update_connector_instance.await_args.kwargs["updates"], init
+        # The flip is the first write; a published on then records its handoff and clears its off markers.
+        return registry.update_connector_instance.await_args_list[0].kwargs["updates"], init
 
     async def test_unclaimed_without_device_is_refused(self):
         with pytest.raises(HTTPException) as exc_info:
@@ -2740,7 +2741,8 @@ class TestToggleRollsBackOnPublishFailure:
         )
 
         assert error is None and result["success"] is True
-        assert len(updates) == 1
+        # One flip and no revert: the handoff record and the marker clear that follow a published on change no state.
+        assert [u["isActive"] for u in updates if "isActive" in u] == [True]
         assert connectors_map == {"c1": conn}
 
 

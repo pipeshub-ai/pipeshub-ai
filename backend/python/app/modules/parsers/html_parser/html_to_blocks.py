@@ -1569,12 +1569,17 @@ class _DomWalker:
         document ``<title>`` was provided, it is emitted first as a HEADING.
         """
         if self.document_title:
+            start = len(self.blocks)
             self._emit_text_chunks(
                 text=self.document_title,
                 block_type=BlockType.TEXT,
                 sub_type=BlockSubType.HEADING,
                 format=DataFormat.MARKDOWN,
             )
+            # Level 0: the title is above every h1, so a section under an h1 keeps it.
+            for block in self.blocks[start:]:
+                if block.type == BlockType.TEXT:
+                    block.heading_level = 0
         self._walk_children(root, depth=0)
         return BlocksContainer(blocks=self.blocks, block_groups=self.block_groups)
 
@@ -2486,6 +2491,7 @@ class _DomWalker:
         container / fragment / IMAGE structure as the markdown parser.
         """
         segments, data_format, markdown_source, image_nodes = _element_to_segments(node)
+        start = len(self.blocks)
         self._emit_with_image_splits(
             block_type=BlockType.TEXT,
             sub_type=sub_type,
@@ -2494,6 +2500,12 @@ class _DomWalker:
             markdown_source=markdown_source,
             image_nodes=image_nodes,
         )
+        tag = _tag_name(node)
+        if sub_type == BlockSubType.HEADING and tag in _HEADING_TAGS:
+            # A heading on its own block keeps its level in the block, not in its text.
+            for block in self.blocks[start:]:
+                if block.type == BlockType.TEXT:
+                    block.heading_level = int(tag[1])
 
     def _emit_inline_block(self, node: LexborNode) -> None:
         """Emit a standalone paragraph for orphaned inline elements.

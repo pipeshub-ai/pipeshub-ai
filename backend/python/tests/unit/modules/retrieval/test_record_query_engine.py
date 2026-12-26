@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from app.modules.retrieval import entity_permissions
+from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import (
     EntityAccessContext,
     EntityAccessError,
@@ -21,6 +22,7 @@ from app.services.graph_db.common.record_query_rows import (
     CandidateKey,
     RecordCandidates,
 )
+from app.utils import clock
 
 MAR_1 = day_start_ms("2026-03-01")
 
@@ -37,7 +39,7 @@ def _row(i: int, *, assignee: str, status: str = "OPEN", amount: float | None = 
         "connectorId": "zd", "recordGroupId": "queue", "createdAt": MAR_1 + i, "updatedAt": MAR_1 + i,
         "ticket": {"status": status, "sourceStatus": status.title(), "priority": "HIGH", "resolvedAt": None},
         "deal": {"amount": amount, "isClosed": True, "isWon": True} if amount is not None else None,
-        "people": [{"role": "ASSIGNED_TO", "id": assignee, "name": assignee.title()}],
+        "people": [{"role": "ASSIGNED_TO", "id": assignee, "collection": "users", "name": assignee.title()}],
         "organizations": [{"id": "orrin", "name": "Orrin Biotech"}], "links": [],
     }
 
@@ -88,7 +90,8 @@ class FakeProvider:
             return SimpleNamespace(rows=window, window_size=len(window), capped=capped)
         return RecordCandidates([CandidateKey(r["_key"], r["updatedAt"]) for r in rows], capped=capped)
 
-    async def get_record_query_rows(self, org_id: str, *, record_ids: list[str], **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        record_ids = list(admitted.ids)
         self.row_reads.append(list(record_ids))
         by_id = {r["_key"]: r for r in self.rows}
         return [dict(by_id[i]) for i in reversed(record_ids) if i in by_id]
@@ -109,6 +112,7 @@ def readable(monkeypatch: pytest.MonkeyPatch) -> set[str]:
         return frozenset(k for k in keys if k in allowed)
 
     monkeypatch.setattr(engine, "admitted_node_ids", admitted)
+    monkeypatch.setattr(access_module, "admitted_node_ids", admitted)
     return allowed
 
 
@@ -168,7 +172,7 @@ async def test_rows_page_with_a_cursor_and_unknowns_are_counted(readable: set[st
     readable.update(r["_key"] for r in rows)
     query = {"where": [{"field": "status", "in": ["open"]}], "limit": 3}
     first = await run_record_query(FakeProvider(rows), CONTEXT, q(**query))
-    assert (first.total, first.unknown, len(first.rows), first.offset) == (4, {"status": 1}, 3, 0)
+    assert (first.total, first.unknown, first.lacking, len(first.rows), first.offset) == (4, {}, {"status": 1}, 3, 0)
     assert first.next_cursor
     rest = await run_record_query(FakeProvider(rows), CONTEXT, q(**query, cursor=first.next_cursor))
     assert (len(rest.rows), rest.offset, rest.next_cursor) == (1, 3, None)
@@ -315,7 +319,8 @@ async def test_me_is_the_person_asking(readable: set[str]) -> None:
     assert {r["record_id"] for r in result.rows} == {"r001", "r002"}
 
 
-async def test_people_group_by_person_with_a_readable_label(readable: set[str]) -> None:
+async def test_people_group_by_person_with_a_readable_label(readable: set[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HIDE_EMAIL", raising=False)
     rows = [_row(1, assignee="ravi"), _row(2, assignee="ravi-zd"), _row(3, assignee="ama")]
     rows[0]["people"][0]["email"] = "ravi@x.io"
     rows[1]["people"][0].update(email="RAVI@x.io", name=None)
@@ -430,3 +435,86 @@ async def test_every_container_condition_must_hold_so_an_unreached_one_narrows_t
         {"field": "container", "in": ["queue"]}, {"entity": {"type": "record_group", "id": "secret"}},
     ]))
     assert provider.calls[0]["connector_ids"] == ["drive"]
+
+
+class _LoadedRows(FakeProvider):
+    """Each row read costs ``step`` seconds on ``now``: a loaded host, where a page stops at its deadline."""
+
+    def __init__(self, rows: list[dict[str, Any]], now: list[float], step: float) -> None:
+        super().__init__(rows)
+        self.now, self.step = now, step
+
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        self.now[0] += self.step
+        return await super().get_record_query_rows(org_id, admitted=admitted, **kw)
+
+
+def _c19_world(readable: set[str]) -> tuple[list[dict[str, Any]], set[str]]:
+    """C19's shape: 159 matches spread over 1908 candidates, some of which the user cannot read."""
+    rows = [_row(i, assignee="ravi", status="OPEN" if i % 12 == 0 else "CLOSED") for i in range(1908)]
+    readable.update(r["_key"] for i, r in enumerate(rows) if i % 12 == 0 or i % 5)
+    return rows, {r["_key"] for i, r in enumerate(rows) if i % 12 == 0}
+
+
+@pytest.mark.parametrize("sort", ["newest", "oldest"])
+async def test_a_continuation_stopped_by_its_deadline_keeps_a_cursor_until_every_match_is_listed(
+    readable: set[str], sort: str,
+) -> None:
+    rows, matches = _c19_world(readable)
+    query = {"where": [{"field": "status", "in": ["open"]}], "limit": 50, "sort": sort}
+    now = [0.0]
+    with clock.use_monotonic(lambda: now[0]):
+        first = await run_record_query(FakeProvider(rows), CONTEXT, q(**query), window=100, deadline_seconds=20)
+        assert (first.total, first.approximate, len(first.rows)) == (159, False, 50)
+        seen = [r["record_id"] for r in first.rows]
+        cursor, calls = first.next_cursor, 0
+        while cursor and calls < 60:
+            calls += 1
+            # Three windows fit in a deadline: the page stops long before the scan reaches its last candidate.
+            page = await run_record_query(_LoadedRows(rows, now, 8.0), CONTEXT, q(**query, cursor=cursor),
+                                          window=100, deadline_seconds=20)
+            seen += [r["record_id"] for r in page.rows]
+            if page.next_cursor:
+                # A cursor names only a record the user can open, never one the access check refused.
+                assert paging.decode_cursor(sort, page.next_cursor)[-1] in readable
+            else:
+                assert not getattr(page, "page_stopped", False)
+            cursor = page.next_cursor
+    assert len(seen) == len(set(seen))
+    assert set(seen) == matches
+
+
+async def test_a_page_stopped_with_no_place_to_resume_says_so_rather_than_ending(readable: set[str]) -> None:
+    rows, _ = _c19_world(readable)
+    now = [0.0]
+    with clock.use_monotonic(lambda: now[0]):
+        page = await run_record_query(_LoadedRows(rows, now, 30.0), CONTEXT,
+                                      q(where=[{"field": "status", "in": ["open"]}], sort="amount desc"),
+                                      window=100, deadline_seconds=20)
+    # A field sort orders rows only once read, so a stopped scan has no place a cursor could resume from safely.
+    assert (page.next_cursor, page.page_stopped, page.approximate) == (None, True, True)
+
+
+async def test_a_full_field_sorted_page_from_a_stopped_scan_keeps_no_cursor(readable: set[str]) -> None:
+    rows, _ = _c19_world(readable)
+    now = [0.0]
+    with clock.use_monotonic(lambda: now[0]):
+        page = await run_record_query(_LoadedRows(rows, now, 30.0), CONTEXT,
+                                      q(where=[{"field": "status", "in": ["open"]}], sort="amount desc", limit=3),
+                                      window=100, deadline_seconds=20)
+    # The page is full, but of the scan's prefix: a record never read may sort before its last row.
+    assert len(page.rows) == 3
+    assert (page.next_cursor, page.page_stopped, page.approximate) == (None, True, True)
+
+
+async def test_the_last_page_of_a_whole_scan_neither_stops_nor_keeps_a_cursor(readable: set[str]) -> None:
+    rows, matches = _c19_world(readable)
+    query = {"where": [{"field": "status", "in": ["open"]}], "limit": 50}
+    seen: list[str] = []
+    cursor = None
+    for _ in range(4):
+        page = await run_record_query(FakeProvider(rows), CONTEXT, q(**query, cursor=cursor), window=100)
+        assert (page.total, page.approximate, page.page_stopped) == (159, False, False)
+        seen += [r["record_id"] for r in page.rows]
+        cursor = page.next_cursor
+    assert cursor is None and set(seen) == matches and len(seen) == 159

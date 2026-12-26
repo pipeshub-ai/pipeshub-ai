@@ -544,7 +544,7 @@ class ConfluenceCloudPermissionsMixin:
                     # One the search did not return (its index behind) is checked again next sync.
                     failed.update(chunk if not result.complete else set(chunk) - set(result.seen))
                 if changed:
-                    self.logger.info(
+                    self.logger.debug(
                         f"Synced {len(changed)} {record_type.value} items in space {space.short_name} again: "
                         "their read restriction changed"
                     )
@@ -594,7 +594,7 @@ class ConfluenceCloudPermissionsMixin:
     async def _save_with_access(self, records_with_permissions: list[tuple[Record, list[Permission]]]) -> None:
         """Save records whose access was read again, and pass it to their stored files and comments."""
         await self.data_entities_processor.on_new_records(records_with_permissions)
-        self.logger.info(f"Updated permissions for {len(records_with_permissions)} content items")
+        self.logger.debug(f"Updated permissions for {len(records_with_permissions)} content items")
         await self._drop_legacy_comment_records(self._saved_as_blocks(r for r, _ in records_with_permissions))
         # Their stored files and comments would otherwise keep the page's old access.
         for record, permissions in records_with_permissions:
@@ -1220,7 +1220,7 @@ class ConfluenceCloudPermissionsMixin:
 
             # Save to database (empty members list)
             await self.data_entities_processor.on_new_user_groups([(pseudo_group, [])])
-            self.logger.info(f"Created pseudo-group for user without email: {account_id}")
+            self.logger.debug(f"Created pseudo-group for user without email: {account_id}")
 
             return pseudo_group
 
@@ -1634,7 +1634,7 @@ class ConfluenceCloudPermissionsMixin:
                 continue
             try:
                 await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
-                self.logger.info(f"Removed group {group.name}: Confluence no longer has it")
+                self.logger.debug(f"Removed group {group.name}: Confluence no longer has it")
             except Exception as e:
                 self.logger.warning(f"Could not remove group {group.name}: {error_text(e)}")
                 self._note_problem(

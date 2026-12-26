@@ -27,9 +27,10 @@ The differences:
 A difference whose type is in ``KNOWN_GAPS`` is logged and tolerated; any other fails the test. So does an injected fault
 that never fired.
 
-A public repository's records count as readable by every person with a GitHub account and by nobody without one: PipesHub
-shows people without an account in the source nothing, whatever signed-out visitors see on github.com. The PipesHub user
-who connected the connector also reads what the connected GitHub account reads (the product's authenticated-account link).
+A public repository's records count as readable by the people whose GitHub account the connector lists (the members and
+the outside collaborators of the repository's organisation) and by nobody else: PipesHub shows a person with no GitHub
+account, or with one the connector does not know, nothing, whatever github.com shows any visitor. The PipesHub user who
+connected the connector also reads what the connected GitHub account reads (the product's authenticated-account link).
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
 
@@ -95,18 +97,16 @@ USER_GRAPH_TIMEOUT_SEC = 120
 REFUSED = "refused"
 # What a sync is advanced by before it runs: syncs are minutes apart on GitHub.
 SYNC_GAP_SEC = 180
+# How long a repository GitHub answers 404 for stays hidden before its records are deleted.
+MISSING_REPO_DAYS = 7
+NOTICE_TIMEOUT_SEC = 60
 
 # What the connector calls, as the simulator names it ("METHOD /route-template"): filled by the endpoint test.
 CALLED: set[str] = set()
 
 # The differences from GitHub's rules the connector still shows, each strict: a test fails when the difference is gone,
 # so the entry is removed with the fix. Maps a difference type to the open pull request that fixes it.
-KNOWN_GAPS: dict[str, str] = {
-    # A public repository's records are granted to the whole organisation, so a PipesHub user with no GitHub account reads
-    # them; GitHub's rule (and the product's: "content open to anyone reaches only people with an account in the source")
-    # needs an account. Fixed by the open pull request below; pinned strictly by test_tc_ghsim_acl_015.
-    "LEAK:public-without-account": "#6209",
-}
+KNOWN_GAPS: dict[str, str] = {}
 
 # Requests the connector makes that GitHub's description does not declare (GitHub ignores them): operation -> parameter
 # texts. Listed in GITHUB_TEAMS_SIM_ITS.md; every other spec problem fails the test.
@@ -198,6 +198,11 @@ class Truth:
         self.exp, self.scope = exp, scope
         self.repos_by_id = {r["id"]: r for r in exp["repos"]}
         self.in_scope = {r["id"] for r in exp["repos"] if r["full_name"] in scope.repos}
+        owners = {self.repos_by_id[rid]["owner"] for rid in self.in_scope}
+        # The GitHub accounts the connector lists: every reader of a private or internal repository is among them, while
+        # a public one is open to accounts it never hears of.
+        self.listed = {login for org in exp["orgs"] if org["login"] in owners
+                       for login in (*org["members"], *org["outside_collaborators"])}
         self.items = {(i["repo_id"], i["kind"], i["number"]): i for i in exp["issues"]}
         self.uploads = {u["url"]: u for u in exp["uploads"]}
         self._files: dict[int, list[dict[str, Any]]] = {}
@@ -210,35 +215,29 @@ class Truth:
                 and ((f["branch"] == self.scope.branch) if self.scope.branch else f["default_branch"])]
         return self._files[repo_id]
 
-    def wanted(self) -> dict[str, tuple[set[str], bool]]:
-        """External id -> (logins who may read, public) of everything a complete sync holds."""
-        out: dict[str, tuple[set[str], bool]] = {}
+    def wanted(self) -> dict[str, set[str]]:
+        """External id -> logins who may read it on GitHub, for everything a complete sync holds."""
+        out: dict[str, set[str]] = {}
         for rid in self.in_scope:
             repo = self.repos_by_id[rid]
             if repo["deleted"]:
                 continue
             for i in self.exp["issues"]:
                 if i["repo_id"] == rid and i["live"]:
-                    out[f"{rid}/{'pull' if i['kind'] == 'pull' else 'issues'}/{i['number']}"] = (
-                        set(i["readers"]), i["public"])
+                    out[f"{rid}/{'pull' if i['kind'] == 'pull' else 'issues'}/{i['number']}"] = set(i["readers"])
             for f in self.files(rid):
-                out[f"/{rid}/blob/{f['path']}"] = (set(f["readers"]), f["public"])
+                out[f"/{rid}/blob/{f['path']}"] = set(f["readers"])
                 parts = f["path"].split("/")
                 for depth in range(1, len(parts)):
-                    out.setdefault(f"/{rid}/tree/{'/'.join(parts[:depth])}", (set(repo["readers"]), repo["public"]))
+                    out.setdefault(f"/{rid}/tree/{'/'.join(parts[:depth])}", set(repo["readers"]))
         for url, up in self.uploads.items():
             for o in up["owners"]:
                 if o["repo_id"] in self.in_scope and not self.repos_by_id[o["repo_id"]]["deleted"]:
                     parent = f"{o['repo_id']}/{'pull' if o['kind'] == 'pull' else 'issues'}/{o['number']}"
                     item = self.items.get((o["repo_id"], o["kind"], o["number"]))
                     if item and item["live"]:
-                        out[f"{url}#{parent}"] = (set(item["readers"]), item["public"])
+                        out[f"{url}#{parent}"] = set(item["readers"])
         return {k: v for k, v in out.items() if k not in self.scope.left_out}
-
-    def truth(self, external_id: str) -> tuple[set[str], bool] | None:
-        """(readers, public) for one external id; None: gone or out of scope. A tree entry counts when the connector
-        keeps a folder record for it (``wanted`` lists them)."""
-        return self.wanted().get(external_id)
 
 
 def _login_of(exp: dict[str, Any], email: str) -> str | None:
@@ -278,22 +277,19 @@ def compare(exp: dict[str, Any], scope: Scope, records: list[dict[str, Any]],
     for email, seen in readable.items():
         login = _login_of(exp, email)
         for ext, found in by_ext.items():
-            t = wanted.get(ext)
+            readers = wanted.get(ext)
             ids = {r["id"] for r in found}
-            if t is None:
+            if readers is None:
                 allowed = False
             elif scope.personal:
                 allowed = email == scope.creator
             else:
-                readers, public = t
-                allowed = ((public and (login is not None or email == scope.creator))
-                           or (login in readers if login else False)
+                allowed = (login in (readers & truth.listed)
                            # the user who connected it also reads what its GitHub account reads
                            or (email == scope.creator and linked in readers))
             finds = bool(ids & seen)
-            if finds and not allowed and t is not None:
-                kind = "LEAK:public-without-account" if (t[1] and login is None and not scope.personal) else "LEAK"
-                problems.append({"type": kind, "record": ext, "user": email, "name": found[0].get("recordName")})
+            if finds and not allowed and readers is not None:
+                problems.append({"type": "LEAK", "record": ext, "user": email, "name": found[0].get("recordName")})
             elif allowed and not finds:
                 problems.append({"type": "DENIED", "record": ext, "user": email, "name": found[0].get("recordName")})
     return problems
@@ -373,6 +369,7 @@ class GithubWorld:
         self.graph = graph_provider
         self.people = people            # email -> PipesHub user id
         self.connector_id: str | None = None
+        self.connector_name = ""
         self.connector_type = TEAMS_TYPE
         self.scenario: dict[str, Any] = {}
         self.scope = Scope()
@@ -401,8 +398,9 @@ class GithubWorld:
                               "clientSecret": client_secret or OAUTH_APP["client_secret"]}
         if filters:
             config["filters"] = filters
+        self.connector_name = f"github-sim-{uuid.uuid4().hex[:8]}"
         created = self.client.create_connector(
-            connector_type=self.connector_type, instance_name=f"github-sim-{uuid.uuid4().hex[:8]}",
+            connector_type=self.connector_type, instance_name=self.connector_name,
             scope="personal" if personal else "team", auth_type="API_TOKEN" if auth == "pat" else "OAUTH",
             config=config)
         assert created.connector_id, "Connector must have a valid ID"
@@ -597,6 +595,41 @@ class GithubWorld:
         if allow_gains or new_records_ok:
             leaks = [p for p in await self.differences() if p["type"].startswith("LEAK") and p["type"] not in KNOWN_GAPS]
             assert not leaks, f"{label}: {leaks}"
+
+    async def notice(self, text: str) -> str:
+        """The message of this connector's notice that says ``text``, once the person who connected it has it."""
+        async def arrived() -> str | None:
+            resp = self.client.request("GET", "/api/v1/notifications", params={"limit": 50})
+            assert resp.status_code == 200, f"GET /api/v1/notifications: HTTP {resp.status_code} {resp.text[:200]}"
+            return next((n["message"] for n in resp.json().get("notifications", [])
+                         if str(n.get("title", "")).startswith(f"{self.connector_name}: ") and text in n["message"]), None)
+
+        return await async_poll_until(arrived, timeout=NOTICE_TIMEOUT_SEC, interval=2, description=f"a notice saying {text!r}")
+
+    async def assert_hidden(self, before: dict[str, set[str]], repo: str, label: str) -> None:
+        """After GitHub answered 404 for ``repo``: every record ``before`` held is kept, nobody reads one, and the
+        person who connected the connector is told the day they are deleted."""
+        after = await self.holdings()
+        assert after.pop("records") == before["records"] != set(), f"{label}: the repository's records were not kept"
+        assert any(seen for who, seen in before.items() if who != "records"), f"{label}: nobody read them before either"
+        reads = {who: sorted(seen)[:5] for who, seen in after.items() if seen}
+        assert not reads, f"{label}: records of a repository that answers 404 are still read: {reads}"
+        message = await self.notice(f"GitHub answers 404 for {repo}")
+        today = datetime.now(UTC)
+        days = {(today - ago + timedelta(days=MISSING_REPO_DAYS)).strftime("%Y-%m-%d") for ago in (timedelta(), timedelta(minutes=10))}
+        assert any(f"will delete their records on {day}" in message for day in days), message
+
+    async def let_the_missing_days_pass(self) -> None:
+        """Move the stored moment a repository went missing back past ``MISSING_REPO_DAYS``, so the next sync deletes it."""
+        point = await self.graph.get_sync_point(self.connector_id, "/missing-repos/")
+        since = json.loads(point["repos"]) if point else {}
+        assert since, "no repository is noted as missing"
+        past = {repo: at - (MISSING_REPO_DAYS * 24 * 3600 + 60) * 1000 for repo, at in since.items()}
+        key = point["syncPointKey"]
+        ok = await self.graph.upsert_sync_point(
+            key, {"orgId": self.client.org_id, "connectorId": self.connector_id, "syncPointKey": key,
+                  "repos": json.dumps(past, sort_keys=True)}, collection=CollectionNames.SYNC_POINTS.value)
+        assert ok, f"could not write {key}"
 
     async def stream(self, external_id: str) -> bytes:
         """What PipesHub streams for a record: the bytes of the HTTP answer; raises on an HTTP error."""

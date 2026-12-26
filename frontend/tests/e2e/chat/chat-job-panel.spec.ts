@@ -310,7 +310,7 @@ test.describe('Chat — the job details panel (CJ-3, needs the e2e stack)', () =
       const card = panel(page).getByTestId('job-outputs-delivered').getByTestId('artifact-card');
       await expect(card).toHaveCount(1);
       await expect(card).toContainText('q3-report.md');
-      await expect(card.getByRole('button', { name: 'Download artifact' })).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Download q3-report.md' })).toBeVisible();
       await shoot(page, `03-done-outputs-${l.name}`);
       await panel(page).getByRole('tab', { name: 'Machine' }).click();
       await expect(panel(page).getByTestId('activity-section-workspace')).toBeVisible();

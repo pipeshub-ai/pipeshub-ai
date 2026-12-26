@@ -171,8 +171,8 @@ def _graph() -> MagicMock:
 def _registry() -> ConnectorRegistry:
     container = MagicMock()
     container.logger.return_value = MagicMock()
-    # No licence key in the config store, which counts as licensed.
-    container.config_service.return_value.get_config = AsyncMock(return_value=None)
+    # A licence is in force.
+    container.config_service.return_value.get_config = AsyncMock(return_value={"allowed": True})
     return ConnectorRegistry(container)
 
 
@@ -236,6 +236,8 @@ class TestPersistAndBackfill:
         assert doc["permissionModel"] == PermissionModel.APP_LEVEL.value
         upserted = graph.batch_upsert_nodes.await_args.args[0][0]
         assert upserted["permissionModel"] == PermissionModel.APP_LEVEL.value
+        # A new connector hides its records while an admin has it off (app_visibility; one made before the setting has none).
+        assert upserted["recordsWhenOff"] == "hide"
 
     @pytest.mark.asyncio
     async def test_backfills_missing_and_stale_flags(self) -> None:

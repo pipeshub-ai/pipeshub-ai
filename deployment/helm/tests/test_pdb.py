@@ -85,7 +85,7 @@ class AppPdb(unittest.TestCase):
         self.assertNotIn("minAvailable", got)
 
     def test_every_preset_renders_max_unavailable_and_a_user_value_wins(self) -> None:
-        for preset in ("values.yaml", "values-eks.yaml", "values-cloud.yaml"):
+        for preset in ("values.yaml", "values-eks.yaml", "values-cloud.yaml", "values-gke.yaml", "values-aks.yaml"):
             with self.subTest(preset=preset):
                 got = spec("-f", str(CHART / preset))
                 self.assertEqual(got.get("maxUnavailable"), 1)

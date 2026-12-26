@@ -75,6 +75,27 @@ async def _point_exists(graph_provider: IGraphDBProvider, key: str) -> bool:
     return bool(await graph_provider.get_sync_point(key, CollectionNames.SYNC_POINTS.value, raise_on_error=True))
 
 
+async def fill_org(graph_provider: IGraphDBProvider, org_id: str) -> tuple[bool, int]:
+    """Fill one org's rows by key pages like the store-wide walk, so the cost stays linear in the org's code files. Returns whether none is
+    left and how many rows were updated; False when rows remain that the fill cannot reach."""
+    total = idle = passes = 0
+    cursor = ScopeCursor()
+    while True:
+        updated = await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id, cursor=cursor)
+        total += updated
+        if updated:
+            idle = 0
+        if updated or not cursor.exhausted:
+            continue
+        if not await graph_provider.code_path_scope_pending(org_id=org_id):
+            return True, total
+        idle += 1
+        passes += 1
+        cursor = ScopeCursor()
+        if idle >= _IDLE_PASSES or passes >= _MAX_PASSES:
+            return False, total
+
+
 async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger: Logger) -> int:
     """Backfill every organisation and mark each once none of its rows is left. Returns how many rows were updated.
 
@@ -168,25 +189,11 @@ async def run_code_path_scope_backfill(graph_provider: IGraphDBProvider, logger:
             unmarked += skipped          # nothing is pending anywhere now, so a skipped org's rows have been repaired or removed: mark it in the same step
 
     async def fill_one(org_id: str) -> bool:
-        """Fill one org on its own (the store-wide walk is off while an org is skipped), by key pages like the store-wide walk, so the cost stays linear in
-        the org's code files; False when rows remain that the fill cannot reach."""
+        """Fill one org on its own (the store-wide walk is off while an org is skipped)."""
         nonlocal total
-        idle = passes = 0
-        cursor = ScopeCursor()
-        while True:
-            updated = await graph_provider.backfill_code_path_scope(_BATCH, org_id=org_id, cursor=cursor)
-            total += updated
-            if updated:
-                idle = 0
-            if updated or not cursor.exhausted:
-                continue
-            if not await graph_provider.code_path_scope_pending(org_id=org_id):
-                return True
-            idle += 1
-            passes += 1
-            cursor = ScopeCursor()
-            if idle >= _IDLE_PASSES or passes >= _MAX_PASSES:
-                return False
+        done, updated = await fill_org(graph_provider, org_id)
+        total += updated
+        return done
 
     # Nothing pending anywhere: every unmarked org is done, with no further read of the code files. Otherwise each is asked for itself.
     async def mark(org_id: str) -> None:

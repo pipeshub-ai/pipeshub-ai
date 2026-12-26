@@ -556,8 +556,29 @@ class TestUserUpdated:
     """Tests for __handle_user_updated."""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("held", "active", "stored"), [
+        ("removed+u-1@removed.invalid", False, "removed+u-1@removed.invalid"),  # gave its address up: keeps what it got
+        ("removed+u-1@removed.invalid", True, "removed+u-1@removed.invalid"),  # its removal is not applied yet
+        ("old@test.com", False, "alice@test.com"),
+    ])
+    async def test_a_late_update_leaves_a_given_up_address_alone(self, held: str, active: bool, stored: str) -> None:
+        graph_provider = AsyncMock()
+        graph_provider.get_user_by_user_id = AsyncMock(return_value={"id": "user-key-1", "email": held, "isActive": active})
+        svc = _make_entity_service(graph_provider=graph_provider)
+        svc._relink_source_accounts = AsyncMock()
+
+        assert await svc.process_event("userUpdated", {"userId": "u-1", "orgId": "org-1", "email": "alice@test.com"}) is True
+
+        assert "email" not in graph_provider.batch_upsert_nodes.call_args[0][0][0]
+        writes = [c.args for c in graph_provider.update_node_fields_if_match.await_args_list]
+        assert writes == ([] if stored == held else [
+            ("user-key-1", CollectionNames.USERS.value, {"email": stored}, {"email": held, "isActive": active}),
+        ])
+        svc._relink_source_accounts.assert_awaited_once_with("org-1", stored, user_key="user-key-1")
+
+    @pytest.mark.asyncio
     async def test_success(self):
-        existing_user = {"id": "user-key-1", "_key": "user-key-1"}
+        existing_user = {"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com"}
 
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(return_value=existing_user)
@@ -612,7 +633,7 @@ class TestUserUpdated:
         that is the field a bound agent's identity is checked against."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": False},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": False},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 
@@ -668,7 +689,7 @@ class TestUserUpdated:
         """The window the guard has to survive: the delete commits after the
         read and before the upsert. Written against a store that merges the way
         both providers do, rather than against the call arguments."""
-        store = {"user-key-1": {"id": "user-key-1", "isActive": True}}
+        store = {"user-key-1": {"id": "user-key-1", "email": "alice@test.com", "isActive": True}}
 
         async def read_then_delete(user_id: str, **_: object) -> dict:
             seen = dict(store["user-key-1"])
@@ -708,7 +729,7 @@ class TestUserUpdated:
         no reason to spend a second write on every rename."""
         graph_provider = AsyncMock()
         graph_provider.get_user_by_user_id = AsyncMock(
-            return_value={"id": "user-key-1", "_key": "user-key-1", "isActive": True},
+            return_value={"id": "user-key-1", "_key": "user-key-1", "email": "alice@test.com", "isActive": True},
         )
         graph_provider.batch_upsert_nodes = AsyncMock()
 
@@ -813,7 +834,7 @@ class TestUserDeleted:
         svc = _make_entity_service(graph_provider=graph_provider)
         assert await svc.process_event("userDeleted", {"orgId": "org-1", "userId": "u-old", "email": "alice@test.com"}) is True
         written = graph_provider.batch_upsert_nodes.call_args[0][0][0]
-        assert (written["id"], written["email"], written["isActive"]) == ("key-old", "old@test.com", False)
+        assert (written["id"], written["isActive"], "email" in written) == ("key-old", False, False)
 
     @pytest.mark.asyncio
     async def test_a_failed_skill_erasure_fails_the_event_so_it_is_redelivered(self) -> None:

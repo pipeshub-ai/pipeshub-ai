@@ -1,4 +1,5 @@
 import {
+  ConflictError,
   NotFoundError,
   InternalServerError,
 } from '../../../libs/errors/http.errors';
@@ -10,6 +11,7 @@ import {
 import { AppConfig } from '../../tokens_manager/config/config';
 import { Logger } from '../../../libs/services/logger.service';
 import { getProjectRepository } from '../../../libs/repositories/project';
+import { getUserRepository } from '../../../libs/repositories/user';
 import { ProjectDto } from '../types/project.interfaces';
 
 const logger = Logger.getInstance({ service: 'ProjectKnowledgeBaseService' });
@@ -190,6 +192,10 @@ export class ProjectKnowledgeBaseService {
         }
         return previousKbId;
       }
+      // While the owner's restore is open the files are still on their way back to them, and not found until then.
+      const owner = await getUserRepository().getAny(orgId, project.userId);
+      if (owner?.purge?.restoredAt !== undefined)
+        throw new ConflictError('Another change holds this record; try again');
       // Self-heal: Mongo points at a KB that no longer exists upstream —
       // fall through and recreate, racing on the same stale value below.
     }
@@ -478,6 +484,32 @@ export class ProjectKnowledgeBaseService {
         response,
         'revoke project knowledge base org visibility',
       );
+    }
+  }
+
+  /**
+   * Gives the org's grant back after `revokeOrgVisibility` when the save it was for failed, if the project as it is
+   * stored now is still org-wide.
+   */
+  static async restoreOrgVisibility(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    projectId: string,
+  ): Promise<void> {
+    const stored = await getProjectRepository().getLive(projectId);
+    const kbId = stored?.linkedKnowledgeBaseId;
+    if (!stored || !kbId || stored.visibility !== 'org') return;
+    let stillOrg = false;
+    try {
+      await this.grantTeams(appConfig, headers, kbId, [
+        allOrgTeamId(stored.orgId),
+      ]);
+      // Another save may have made it private while the grant was on its way.
+      const after = await getProjectRepository().getLive(projectId);
+      stillOrg = after?.visibility === 'org';
+    } finally {
+      // Also when the grant or the read failed: only a confirmed org project keeps it.
+      if (!stillOrg) await this.revokeOrgVisibility(appConfig, headers, stored);
     }
   }
 

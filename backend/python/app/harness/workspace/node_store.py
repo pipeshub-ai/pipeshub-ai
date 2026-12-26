@@ -71,6 +71,9 @@ _ERRORS: dict[str, type[WorkspaceError]] = {
     "WORKSPACE_FORK_CONFLICT": WorkspaceForkConflict,
     "WORKSPACE_NOT_A_FORK": WorkspaceNotAFork,
     "WORKSPACE_FORBIDDEN": WorkspaceAccessDenied,
+    # The session's workspace while its new owner waits for the root tree's manifests, fork and skill heads and write
+    # leases to be deleted (the sealed objects and the session key stay): refused, as before.
+    "WORKSPACE_OWNER_CHANGING": WorkspaceAccessDenied,
     "WORKSPACE_INVALID_CHANGE": InvalidChangeSet,
     "WORKSPACE_TOO_LARGE": InvalidChangeSet,
     "WORKSPACE_KEY_DESTROYED": WorkspaceKeyDestroyed,

@@ -68,6 +68,14 @@ class TestSubstituteUserEmail:
         assert substitute_user_email(weburl, email, self.GMAIL) == weburl
 
 
+@pytest.fixture(autouse=True)
+def _drive_app() -> None:
+    # The records built here are of app conn-456, a Drive app as the store holds it (the link rule reads the app).
+    from app.models.entities import remember_app_types
+
+    remember_app_types({"conn-456": "Drive"})
+
+
 def _record_kwargs(**overrides):
     """Provide default keyword args for creating a Record."""
     defaults = {
@@ -2542,8 +2550,9 @@ class TestDealRecord:
 
     def test_sold_in_edges_products_to_llm_lines_empty(self):
         rec = DealRecord(**_record_kwargs(record_type=RecordType.DEAL))
-        lines = rec._sold_in_edges_products_to_llm_lines([])
-        assert any("No products in this deal" in line for line in lines)
+        assert rec._sold_in_edges_products_to_llm_lines([]) == []
+        without_items = [{"edge": {"_from": "records/prod-1", "quantities": []}, "product": {"recordName": "Widget Pro"}}]
+        assert rec._sold_in_edges_products_to_llm_lines(without_items) == []
 
     def test_sold_in_edges_products_to_llm_lines_with_data(self):
         rec = DealRecord(**_record_kwargs(record_type=RecordType.DEAL))
@@ -2562,6 +2571,7 @@ class TestDealRecord:
             }
         ]
         lines = rec._sold_in_edges_products_to_llm_lines(relations)
+        assert lines[0] == "Products in this deal:"
         assert any("Widget Pro" in line for line in lines)
         assert any("qty: 2" in line for line in lines)
         assert any("unitPrice: 500.0" in line for line in lines)
@@ -2579,7 +2589,7 @@ class TestDealRecord:
         ctx = asyncio.run(rec.to_llm_context_with_graph(graph_provider=mock_provider))
         assert "Graph Deal" in ctx
         assert "DealInfo relations" in ctx
-        assert "Products in this deal" in ctx
+        assert "roducts in this deal" not in ctx
 
 
 # ============================================================================
@@ -3268,21 +3278,24 @@ class TestDealRecordCoverageGaps:
                 "from_id": "prod-key-2",
             },
             {"_from": None},
+            {"_from": "records/prod-key-3"},
         ])
         mock_provider.get_document = AsyncMock(return_value={"recordName": "Widget"})
+        readable_ids = AsyncMock(return_value={"prod-key", "prod-key-2"})
         relations = asyncio.run(
-            DealRecord.fetch_sold_in_edges_with_products_to_deal(mock_provider, "deal-1")
+            DealRecord.fetch_sold_in_edges_with_products_to_deal(mock_provider, "deal-1", readable_ids)
         )
-        assert len(relations) == 3
+        readable_ids.assert_awaited_once_with({"prod-key", "prod-key-2", "prod-key-3"})
+        assert len(relations) == 2
         assert relations[0]["product"]["recordName"] == "Widget"
-        assert mock_provider.get_document.await_count >= 2
+        assert [c.kwargs["document_key"] for c in mock_provider.get_document.await_args_list] == ["prod-key", "prod-key-2"]
 
     def test_fetch_sold_in_get_document_error_returns_none_product(self):
         mock_provider = MagicMock()
         mock_provider.get_edges_to_node = AsyncMock(return_value=[{"_from": "records/x"}])
         mock_provider.get_document = AsyncMock(side_effect=ValueError("missing"))
         relations = asyncio.run(
-            DealRecord.fetch_sold_in_edges_with_products_to_deal(mock_provider, "deal-1")
+            DealRecord.fetch_sold_in_edges_with_products_to_deal(mock_provider, "deal-1", AsyncMock(return_value={"x"}))
         )
         assert relations[0]["product"] is None
 

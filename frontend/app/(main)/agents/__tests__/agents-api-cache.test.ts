@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { apiClient } from '@/lib/api';
-import { refreshSwrKey, revalidateSwrNamespace, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
+import { refreshSwrKey, revalidateSwrKey, revalidateSwrNamespace, SWR_NS, writeSwrKey } from '@/lib/api/swr-cache';
 import { clearSessionCache } from '@/lib/api/session-cache';
-import { AgentsApi, agentDetailKey } from '../api';
+import { AgentsApi, AgentPublishIncompleteError, agentDetailKey, agentToolConfirmationKey } from '../api';
 
 vi.mock('@/lib/api', () => ({
   apiClient: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
@@ -12,6 +12,7 @@ vi.mock('@/lib/api/swr-cache', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/api/swr-cache')>()),
   revalidateSwrNamespace: vi.fn(),
   refreshSwrKey: vi.fn(),
+  revalidateSwrKey: vi.fn(),
   writeSwrKey: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ const api = vi.mocked(apiClient);
 const revalidate = vi.mocked(revalidateSwrNamespace);
 const refreshKey = vi.mocked(refreshSwrKey);
 const writeKey = vi.mocked(writeSwrKey);
+const revalidateKey = vi.mocked(revalidateSwrKey);
 const AGENT = { _key: 'a1', name: 'Helper' };
 
 function deferred<T>() {
@@ -131,6 +133,16 @@ describe('agent writes update the cached agent detail', () => {
 
     expect(refreshKey).toHaveBeenCalledTimes(1);
     expect(refreshKey).toHaveBeenCalledWith(agentDetailKey('a1'));
+  });
+
+  it('a saved draft whose publish failed still refreshes its tool confirmation', async () => {
+    // The save (and an admin's confirmation of its tools) went through; only the publish did not.
+    api.put.mockResolvedValue({ data: { status: 'partial_success', message: 'Saved, not published' } });
+    api.get.mockResolvedValue({ data: { agent: AGENT } });
+
+    await expect(AgentsApi.updateAgent('a1', {})).rejects.toBeInstanceOf(AgentPublishIncompleteError);
+
+    expect(revalidateKey).toHaveBeenCalledWith(agentToolConfirmationKey('a1'));
   });
 
   it('a delete marks the agent gone without asking the server', async () => {

@@ -9,6 +9,7 @@ import { useToastStore } from '@/lib/store/toast-store';
 import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { useConnectorsStore } from '../store';
 import { ConnectorsApi } from '../api';
+import type { RecordsWhenOff } from '../types';
 import { localFsDesktopToast, readDesktopRefusal } from '../utils/local-fs-helpers';
 
 // ========================================
@@ -62,6 +63,12 @@ export interface DisableFirstDialogProps {
    */
   disabledNoticeSource?: string;
 
+  /** The off is only to save a configuration change: the backend hides the connector's records only after 30 minutes. */
+  forConfigSave?: boolean;
+
+  /** What the connector's records do while it is off. With `hide` and `forConfigSave`, the notice says they hide after 30 minutes. */
+  recordsWhenOff?: RecordsWhenOff;
+
   /**
    * Called immediately after the connector has been successfully disabled.
    * The parent is responsible for handling errors from this callback; any
@@ -98,6 +105,8 @@ export function DisableFirstDialog({
   actionLabel,
   removes = false,
   disabledNoticeSource,
+  forConfigSave = false,
+  recordsWhenOff,
   onProceed,
   container,
 }: DisableFirstDialogProps) {
@@ -108,7 +117,7 @@ export function DisableFirstDialog({
   const handleProceed = useCallback(async () => {
     setIsBusy(true);
     try {
-      await ConnectorsApi.toggleConnector(connectorId, 'sync', false);
+      await ConnectorsApi.toggleConnector(connectorId, 'sync', false, undefined, { forConfigSave });
     } catch (err: unknown) {
       // A timed-out disable may still have landed; show the state the backend has.
       // Read while the dialog is still busy, so the user can neither switch the
@@ -154,7 +163,7 @@ export function DisableFirstDialog({
       // Parent is expected to handle errors from the action via its own
       // toast / error state; swallow here to prevent double-toasting.
     }
-  }, [connectorId, onProceed, onOpenChange, addToast, t]);
+  }, [connectorId, forConfigSave, onProceed, onOpenChange, addToast, t]);
 
   return (
     <Dialog.Root open={open} onOpenChange={(v) => { if (!isBusy) onOpenChange(v); }}>
@@ -199,7 +208,9 @@ export function DisableFirstDialog({
             size="2"
             style={{ color: 'var(--slate-11)', lineHeight: '20px', marginTop: 'var(--space-3)' }}
           >
-            {t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
+            {forConfigSave && recordsWhenOff === 'hide'
+              ? t('workspace.connectors.disabledForSaveHiddenNotice')
+              : t('workspace.connectors.disabledSearchNotice', { source: disabledNoticeSource })}
           </Text>
         ) : null}
 

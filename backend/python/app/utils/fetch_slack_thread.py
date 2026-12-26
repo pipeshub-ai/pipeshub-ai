@@ -258,27 +258,15 @@ async def _fetch_record_by_id(
         if vrid in virtual_record_id_to_result:
             return virtual_record_id_to_result.get(vrid)
 
-        record_id_value = meta.get("id") or meta.get("_key") or record_id
-        virtual_to_record_map: Dict[str, Dict[str, Any]] = {
-            vrid: {
-                "id": record_id_value,
-                "_key": record_id_value,
-                "recordName": meta.get("record_name"),
-                "recordType": meta.get("record_type"),
-                "version": meta.get("version"),
-                "origin": meta.get("origin"),
-                "connectorName": meta.get("connector_name"),
-                "connectorId": meta.get("connector_id"),
-                "webUrl": meta.get("weburl"),
-                "previewRenderable": meta.get("preview_renderable", True),
-                "hideWeburl": meta.get("hide_weburl", False),
-                "mimeType": meta.get("mime_type"),
-                "sourceCreatedAtTimestamp": meta.get("source_created_at"),
-                "sourceLastModifiedTimestamp": meta.get("source_updated_at"),
-            }
-        }
+        from app.utils.chat_helpers import (
+            attach_connector_instance_names,
+            get_record,
+            record_graph_map,
+        )
 
-        from app.utils.chat_helpers import attach_connector_instance_names, get_record
+        record_id_value = meta.get("id") or meta.get("_key") or record_id
+        # The map carries the source name the stored document held: a missing one stays missing.
+        virtual_to_record_map: Dict[str, Dict[str, Any]] = {vrid: record_graph_map(graph_record, record_id_value)}
 
         await attach_connector_instance_names(graph_provider, virtual_to_record_map.values(), connection_sources)
         await get_record(
@@ -1036,7 +1024,7 @@ def create_fetch_slack_thread_tool(
                 if graph_provider is not None and org_id and user_id
                 else None
             )
-            return await _fetch_thread_records_impl(
+            result = await _fetch_thread_records_impl(
                 record_id=record_id,
                 virtual_record_id_to_result=virtual_record_id_to_result,
                 graph_provider=graph_provider,
@@ -1047,6 +1035,11 @@ def create_fetch_slack_thread_tool(
                 user_id=user_id,
                 scope_state=tool_state,
             )
+            if result.get("records"):
+                # When a record was read is for its citations, which take it from the run's record map; in the answer it
+                # would make every read of one thread a different text.
+                result = {**result, "records": [{k: v for k, v in r.items() if k != "fetched_at"} for r in result["records"]]}
+            return result
         except Exception as e:
             logger.exception("fetch_slack_thread_tool failed")
             return {"ok": False, "error": f"Failed to fetch Slack thread: {e}"}

@@ -1245,7 +1245,7 @@ class Salesforce:
             ToolParameter(name="account_id", type=ParameterType.STRING, description="Filter by parent Account ID", required=False),
             ToolParameter(name="limit", type=ParameterType.INTEGER, description="Maximum number of results (default 10, max 50)", required=False),
         ],
-        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read")],
+        tags=[Tag(key="category", value="crm"), Tag(key="type", value="search"), Tag(key="effect", value="read"), Tag(key="people", value="resolve")],
     )
     async def search_contacts(
         self,

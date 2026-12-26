@@ -72,6 +72,12 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       }
     });
 
+    it('drops a chat citation\'s link, whose text fragment spells the words (CIT-08); a record citation keeps its link', () => {
+      const webUrl = 'https://x.test/c#:~:text=Private%20plan';
+      expect(cleanCitation('', { recordId: 'c', sourceKind: 'chat', webUrl }).metadata).to.not.have.property('webUrl');
+      expect(cleanCitation('', { recordId: 'r', webUrl }).metadata.webUrl).to.equal(webUrl);
+    });
+
     it('drops a chat citation\'s record name', () => {
       expect(cleanCitation('', { recordId: 'c', sourceKind: 'chat', recordName: 'Private plan' }).metadata).to.deep.equal({
         recordId: 'c',
@@ -156,7 +162,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
         cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'chat', content: 'S', 'metadata.quote': { exact: 'S' }, 'metadata.blockText': 'S' } }).update,
       ).to.deep.equal({
         $set: { 'metadata.sourceKind': 'chat', content: '' },
-        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
+        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '', 'metadata.webUrl': '' },
       });
       expect(
         cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'web', 'metadata.quote': { exact: 'S' } } }).update,
@@ -166,7 +172,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
     it('clears the text a citation held when an update turns it into a chat citation (QA r2 N2)', () => {
       expect(cleanCitationUpdate({ $set: { 'metadata.sourceKind': ' Chat ' }, $unset: { x: 1 } }).update).to.deep.equal({
         $set: { 'metadata.sourceKind': 'chat', content: '' },
-        $unset: { x: 1, 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
+        $unset: { x: 1, 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '', 'metadata.webUrl': '' },
       });
       // On insert only there is no stored text to clear.
       expect(cleanCitationUpdate({ $setOnInsert: { 'metadata.sourceKind': 'chat' } }).update).to.deep.equal({
@@ -200,7 +206,7 @@ describe('conversation citation fields (MEM-V2-CIT-1a)', () => {
       expect(() => cleanCitationUpdate({ $set: { 'metadata.recordName': 'n' } })).to.throw('citation.text_update_needs_source_kind');
       expect(cleanCitationUpdate({ $set: { 'metadata.sourceKind': 'chat', 'metadata.recordName': 'n' } }).update).to.deep.equal({
         $set: { 'metadata.sourceKind': 'chat', content: '' },
-        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '' },
+        $unset: { 'metadata.quote': '', 'metadata.blockText': '', 'metadata.recordName': '', 'metadata.webUrl': '' },
       });
       expect(cleanCitationUpdate({ $set: { 'metadata.recordName': '' } }).update).to.deep.equal({ $set: { 'metadata.recordName': '' } });
     });

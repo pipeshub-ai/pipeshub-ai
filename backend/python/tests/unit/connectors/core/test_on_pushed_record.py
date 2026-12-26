@@ -55,6 +55,8 @@ def _store(*, explicit: bool, stored: FileRecord | None = None) -> AsyncMock:
     store.get_record_by_key = AsyncMock(return_value=stored.to_arango_base_record() if stored else None)
     store.get_record_by_external_id = AsyncMock(return_value=stored)
     store.get_record_group_by_external_id = AsyncMock(return_value=None)
+    store.replace_record_refs = AsyncMock(return_value=[])
+    store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     return store
 
 

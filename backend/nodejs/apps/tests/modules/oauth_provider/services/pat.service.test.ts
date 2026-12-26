@@ -459,6 +459,20 @@ describe('PatService', () => {
     })
   })
 
+  it("takes a reason only the server sets as no reason, from the owner and from an administrator", async () => {
+    sinon.stub(OAuthApp, 'findOne').resolves({ clientId: patClientId } as any)
+    mockOAuthTokenService.revokeAccessTokenById.resolves(true)
+    mockOAuthTokenService.revokeAccessTokenByIdForClient.resolves(true)
+
+    for (const reserved of ['owner_removed', 'owner_deactivated', 'owner_\u0000removed\u0000']) {
+      await service.revokeToken(orgId, userId, 'tok-1', reserved)
+      await service.adminRevokeToken(orgId, userId, 'tok-1', reserved)
+    }
+
+    expect(mockOAuthTokenService.revokeAccessTokenById.args.map((a: unknown[]) => a[4])).to.deep.equal(Array(3).fill('Revoked by owner'))
+    expect(mockOAuthTokenService.revokeAccessTokenByIdForClient.args.map((a: unknown[]) => a[3])).to.deep.equal(Array(3).fill('Revoked by org admin'))
+  })
+
   describe('listAllTokens', () => {
     function stubUsersFind(users: any[]) {
       sinon.stub(Users, 'find').returns({
@@ -513,6 +527,7 @@ describe('PatService', () => {
         ownerEmail: 'owner@example.com',
         ownerFullName: 'Owner',
         ownerDeleted: false,
+        isRevoked: false,
       })
       expect(result.pagination).to.deep.equal({ page: 1, limit: 100, total: 1, totalPages: 1 })
       expect(mockOAuthTokenService.listAccessTokensForClientPaginated.firstCall.args).to.deep.equal([
@@ -548,7 +563,7 @@ describe('PatService', () => {
             scopes: ['kb:read'],
             createdAt: now,
             expiresAt: now,
-            isRevoked: false,
+            isRevoked: true,
             name: 'named token',
           },
         ],
@@ -572,6 +587,7 @@ describe('PatService', () => {
         ownerEmail: 'gone@example.com',
         ownerFullName: 'Departed Employee',
         ownerDeleted: true,
+        isRevoked: true,
       })
     })
 

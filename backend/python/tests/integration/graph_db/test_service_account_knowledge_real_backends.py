@@ -95,7 +95,7 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
             # An agent whose knowledge names one of its org's apps and one of another org's.
             await graph.batch_upsert_nodes([{
                 "_key": agent_key, "name": "agent", "description": "d", "startMessage": "s", "systemPrompt": "p",
-                "models": [], "createdBy": creator, "isDeleted": False, "isServiceAccount": True,
+                "models": [], "createdBy": creator, "isDeleted": False, "isServiceAccount": True, "orgId": org,
                 "createdAtTimestamp": 1, "updatedAtTimestamp": 1,
             }], AGENTS)
             await graph.batch_upsert_nodes([{

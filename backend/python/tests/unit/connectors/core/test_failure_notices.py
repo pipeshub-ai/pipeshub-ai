@@ -201,7 +201,7 @@ APP = {"orgId": "o1", "type": "GitHub Teams", "name": "Eng", "scope": "team", "c
 def _service(app: dict[str, Any] = APP) -> tuple[TokenRefreshService, AsyncMock, AsyncMock]:
     graph = AsyncMock()
     graph.get_document = AsyncMock(return_value=app)
-    graph.update_node = AsyncMock(return_value=True)
+    graph.update_node_fields_if = AsyncMock(return_value=True)
     producer = AsyncMock()
     producer.send_message = AsyncMock(return_value=True)
     return TokenRefreshService(MagicMock(), graph, producer), graph, producer
@@ -215,7 +215,7 @@ async def test_the_third_rejection_in_a_row_switches_off_and_tells_creator_and_l
     service, graph, producer = _service()
     error = fn.ReconnectRequiredError("401")
     assert [await service.note_access_token_rejected("c1", "tok", error) for _ in range(3)] == [False, False, True]
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     [notice] = _notices(producer)
     assert notice["recipientUserIds"] == ["u1", "u2"] and notice["type"] == "CONNECTOR_AUTH_ERROR"
     assert "tok" not in str(notice["title"])
@@ -228,7 +228,7 @@ async def test_a_new_token_or_a_good_run_starts_the_count_again() -> None:
         assert not await service.note_access_token_rejected("c1", token, error)
     service.note_access_token_accepted("c1")
     assert not await service.note_access_token_rejected("c1", "b", error)
-    graph.update_node.assert_not_awaited()
+    graph.update_node_fields_if.assert_not_awaited()
 
 
 async def test_a_dead_refresh_token_tells_the_owner_once_per_person() -> None:
@@ -243,7 +243,7 @@ async def test_a_notice_that_fails_still_leaves_the_connector_off() -> None:
     service, graph, producer = _service()
     producer.send_message.side_effect = [None, ConnectionError("broker down")]
     await service._mark_connector_unauthenticated("c1")
-    graph.update_node.assert_awaited_once()
+    assert graph.update_node_fields_if.await_count == 2      # signed out, then turned off, both under the mark
 
 
 async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() -> None:
@@ -251,7 +251,11 @@ async def test_switched_off_without_a_notice_leaves_the_run_to_tell_the_owner() 
     producer.send_message.side_effect = ConnectionError("broker down")
     results = [await service.note_access_token_rejected("c1", "tok", fn.ReconnectRequiredError("401")) for _ in range(3)]
     assert results == [False, False, False]
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    # Switched off under the mark first; with the broker down, isActive is then written directly.
+    switch_off, turned_off = (call.args[2] for call in graph.update_node_fields_if.await_args_list[:2])
+    assert switch_off == {"isAuthenticated": False, "updatedAtTimestamp": switch_off["updatedAtTimestamp"]}
+    # With the marker of the notice still owed: the broker is down, so the scan sends both later.
+    assert turned_off == {"isActive": False, "switchOffNoticePendingAt": turned_off["switchOffNoticePendingAt"]}
 
 
 async def test_a_run_whose_refresh_token_switched_the_connector_off_sends_no_second_notice(refresher: MagicMock) -> None:
@@ -320,7 +324,7 @@ async def test_the_owner_is_told_even_when_switching_off_stops_the_sync_doing_it
         await release.wait()
         return True
 
-    graph.update_node = AsyncMock(side_effect=slow_write)
+    graph.update_node_fields_if = AsyncMock(side_effect=slow_write)
     sync = asyncio.create_task(service._mark_connector_unauthenticated("c1"))
     await write_started.wait()
     sync.cancel()  # what the appDisabled consumer does to a running sync
@@ -353,7 +357,7 @@ async def test_the_owner_is_told_even_when_the_sync_is_stopped_while_the_event_i
         await sync
     release.set()
     await asyncio.gather(*service._switch_off_tasks)
-    graph.update_node.assert_awaited_once()
-    assert graph.update_node.await_args.args[2]["isAuthenticated"] is False
+    assert [call.args[2].get("isActive") for call in graph.update_node_fields_if.await_args_list] == [None, False]
+    assert graph.update_node_fields_if.await_args_list[0].args[2]["isAuthenticated"] is False
     assert len(_notices(producer)) == 1
     assert service.told_switched_off_recently("c1") is True

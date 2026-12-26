@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config import file_types
 from app.events.events import DedupDecision, EventProcessor
 from app.exceptions.indexing_exceptions import PasswordProtectedError
 from tests.support import new_type_samples as samples
@@ -57,19 +58,20 @@ async def _dispatch(ext: str | None, mime: str, content: bytes, *, record_type: 
         ("pptm", samples.make_pptm("s"), "process_pptx_document"),
         ("xlsm", samples.make_xlsm("s"), "process_excel_document"),
         ("msg", samples.msg_with_text_body(), "process_msg_document"),
+        ("eml", samples.make_eml("s"), "process_msg_document"),
         ("odt", samples.make_odt("s"), "process_libreoffice_document"),
         ("rtf", samples.make_rtf("s"), "process_libreoffice_document"),
         ("log", samples.make_log("s"), "process_plain_text_document"),
         ("cfg", samples.make_cfg("s"), "process_plain_text_document"),
     ],
-    ids=["docm", "dotx", "potx", "pptm", "xlsm", "msg", "odt", "rtf", "log", "cfg"],  # the sample bytes hold a timestamp
+    ids=["docm", "dotx", "potx", "pptm", "xlsm", "msg", "eml", "odt", "rtf", "log", "cfg"],  # the sample bytes hold a timestamp
 )
 @pytest.mark.parametrize("mime", ["application/octet-stream", "text/plain"])
 @pytest.mark.parametrize("record_type", ["FILE", "CODE_FILE"])
 async def test_the_extension_decides_the_handler_whatever_the_stored_mime(
     ext: str, content: bytes, handler: str, mime: str, record_type: str
 ) -> None:
-    if ext in ("log", "cfg") and mime == "text/plain" and record_type == "FILE":
+    if ext in ("log", "cfg", "eml") and mime == "text/plain" and record_type == "FILE":
         handler = "process_txt_document"  # main read these whole, as text; they still are
     _, routed = await _dispatch(ext, mime, content, record_type=record_type)
     assert routed == [handler]
@@ -166,10 +168,11 @@ async def test_an_encrypted_odt_is_password_protected_before_conversion() -> Non
         ("potx", samples.make_potx("s"), "pptx", _PPTX),
         ("pptm", samples.make_pptm("s"), "pptm", "text/plain"),
         ("msg", samples.msg_with_text_body(), "msg", "text/plain"),
+        ("eml", samples.make_eml("s"), "eml", "text/plain"),
         ("log", samples.make_log("s"), "log", "text/plain"),
         ("xlsm", samples.make_xlsm("s"), "xlsm", "text/plain"),
     ],
-    ids=["docm", "dotx", "potx", "pptm", "msg", "log", "xlsm"],
+    ids=["docm", "dotx", "potx", "pptm", "msg", "eml", "log", "xlsm"],
 )
 async def test_the_parsing_service_gets_the_prepared_file(
     ext: str, content: bytes, service_ext: str, service_mime: str
@@ -197,8 +200,8 @@ async def test_the_parsing_service_gets_the_prepared_file(
 
 @pytest.mark.parametrize(
     ("ext", "name", "service_ext"),
-    [("idl", "node.idl", "code_lines"), ("py", "app.py", "py")],
-    ids=["no-grammar-source-goes-as-code_lines", "grammar-source-keeps-its-extension"],
+    [("idl", "node.idl", "code_lines"), ("py", "app.py", "py"), ("eml", "fixture.eml", "eml")],
+    ids=["no-grammar-source-goes-as-code_lines", "grammar-source-keeps-its-extension", "mail-is-read-as-mail"],
 )
 async def test_the_parsing_service_gets_repository_source_under_the_extension_that_picks_its_reader(
     ext: str, name: str, service_ext: str
@@ -221,3 +224,5 @@ async def test_the_parsing_service_gets_repository_source_under_the_extension_th
         await _drain(ep.on_event(_make_event_payload(
             extension=ext, mime_type="text/plain", buffer=b"x = 1\n", record_name=name)))
     assert seen["extension"] == service_ext
+    if ext == "eml":  # stored as text/plain, it would reach the service's text reader with its encoded attachments
+        assert file_types.parse_format(str(seen["mime_type"]), service_ext) == "eml"
