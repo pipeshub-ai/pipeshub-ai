@@ -715,7 +715,7 @@ class SalesforcePermissionsMixin:
                 permission=permission,
                 upgrade_only=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"Created/updated permission for user {user.id} on record {record_external_id} to {access_level.value}"
             )
         except Exception as e:

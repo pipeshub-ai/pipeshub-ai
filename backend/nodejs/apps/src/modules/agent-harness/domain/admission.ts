@@ -1,3 +1,5 @@
+import { conversationTitleFromQuery } from '../../../libs/utils/quoted-selection';
+import type { AskedAgain } from '../ports/asked-again';
 import type { TurnRowFields } from './execution';
 import type { ScheduleSessionOrigin } from './schedules';
 import type { AdmissionQuotaCaps } from './admission-quotas';
@@ -124,6 +126,8 @@ export interface AdmitRunCommand {
     messageId: string;
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
+    /** The question as the actor may ask it again; absent, it is asked as stored and has to be the actor's own. */
+    asked?: AskedAgain;
   };
   /**
    * The earlier turns the host chose for this run's model (`previousConversations` entries), in place of the ones
@@ -299,7 +303,8 @@ export const durableSessionTitle = (
   command: Pick<AdmitRunCommand, 'input' | 'trigger'>,
 ): string =>
   // A schedule's run is titled with the schedule, as its classic turn is; a person's chat with its first ask.
-  (command.trigger?.scheduleName || command.input.query).slice(0, 100);
+  command.trigger?.scheduleName?.slice(0, 100) ||
+  conversationTitleFromQuery(command.input.query);
 
 /** The schedule a scheduled run's new conversation records as its origin (ADR-SCH-02 D3); none for a person's chat. */
 export const durableSessionOrigin = (

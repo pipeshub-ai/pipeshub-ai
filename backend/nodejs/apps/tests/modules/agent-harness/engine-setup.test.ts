@@ -670,6 +670,57 @@ describe('ENGINE-SETUP: every check coding engines need, in one answer', () => {
       }
     });
 
+    /** The broker client with no broker address on this server. */
+    const unaddressed = (
+      endpoint: () => Promise<string | null> = async () => null,
+    ) =>
+      new HttpEngineAvailability(
+        endpoint,
+        async () => 'worker-credential',
+        sinon.stub().rejects(new Error('nothing to ask')),
+      );
+
+    it('ES-33: no broker address on this server is no_sandbox_broker with the guide, not a check to run again', async () => {
+      for (const sandboxMode of ['docker', undefined]) {
+        const setup = await setupOf({
+          sandboxMode,
+          availability: unaddressed(),
+          workers: ['chat'],
+        });
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'action_needed',
+          reasonCode: 'no_sandbox_broker',
+          fix: {
+            kind: 'doc_link',
+            value: `${ADMIN_GUIDE_URL}#turning-the-harness-on`,
+          },
+        });
+        for (const id of ['engine_runs', 'isolation', 'images'] as const) {
+          expect(check(setup, id).reasonCode, id).to.equal(
+            'needs_engine_sandbox',
+          );
+        }
+        expect(setup.ready).to.equal(false);
+      }
+    });
+
+    it('ES-34: an address that cannot be read, or a worker that runs engines all the same, stays unknown', async () => {
+      const unread = await setupOf({
+        availability: unaddressed(() =>
+          Promise.reject(new Error('store unreadable')),
+        ),
+        workers: ['chat'],
+      });
+      const running = await setupOf({ availability: unaddressed() });
+      for (const setup of [unread, running]) {
+        expect(check(setup, 'engine_sandbox')).to.deep.equal({
+          id: 'engine_sandbox',
+          state: 'unknown',
+        });
+      }
+    });
+
     it('ES-29: the whole view (picker, gVisor notices and setup) asks the broker nothing when SANDBOX_MODE leaves no sandbox', async () => {
       for (const sandboxMode of ['', 'e2b']) {
         const { availability, calls } = counting();

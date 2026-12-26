@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
+from uuid import uuid4
 
 from app.config.constants.arangodb import ProgressStatus
 from app.core.org_context import for_org
@@ -709,5 +710,5 @@ class Coordinator:
     ) -> StageJob:
         return StageJob.for_view(
             view, stage=stage, stage_version=version, priority=priority, trigger=trigger, force=force,
-            record_events=record_events,
+            force_id=uuid4().hex if force else None, record_events=record_events,
         )

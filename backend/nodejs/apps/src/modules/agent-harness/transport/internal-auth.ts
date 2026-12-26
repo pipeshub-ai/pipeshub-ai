@@ -277,6 +277,8 @@ export const INTERNAL_JSON_LIMITS = {
   'worker-credential': '1mb',
   'attempt-token': '10mb',
   'run-token': '256kb',
+  // A worker's live frames: `NODE_BATCH_BYTES` in app/harness/livebus_node.py, escaped once more.
+  'live-frames': '1mb',
   edition: '1mb',
 } as const;
 
@@ -285,7 +287,7 @@ const jsonBody = (limit: string): RequestHandler => express.json({ limit });
 /** A guard, then its route's JSON parser: nothing reads a body before the caller is verified. */
 export function thenJson(
   guard: RequestHandler,
-  kind: Exclude<HarnessRouteGuard, 'run-token'>,
+  kind: Exclude<HarnessRouteGuard, 'run-token'> | 'live-frames',
 ): RequestHandler[] {
   return [guard, jsonBody(INTERNAL_JSON_LIMITS[kind])];
 }

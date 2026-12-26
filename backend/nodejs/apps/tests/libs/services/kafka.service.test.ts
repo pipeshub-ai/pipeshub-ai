@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
+import { deliveryHeartbeat } from '../../../src/libs/services/delivery-heartbeat';
 import sinon from 'sinon';
 import { ServiceUnavailableError } from '../../../src/libs/errors/http.errors';
 import { configureEnvelope, configureInbox, deriveKey, sign } from '../../../src/libs/context/envelope';
@@ -564,6 +565,23 @@ describe('Kafka Service', () => {
         const parsedMsg = handler.firstCall.args[0];
         expect(parsedMsg.key).to.equal('msg-key');
         expect(parsedMsg.value).to.deep.equal({ data: 'hello' });
+      });
+
+      it('a handler can heartbeat its delivery, so a long wait does not fence the member (review #8109)', async () => {
+        const heartbeat = sinon.stub().resolves();
+        const handler = sinon.stub().callsFake(async () => {
+          await deliveryHeartbeat()?.();
+        });
+        mockCons.run.callsFake(async ({ eachMessage }: any) => {
+          await eachMessage({
+            topic: 'test-topic',
+            partition: 0,
+            message: { key: Buffer.from('k'), value: Buffer.from(JSON.stringify({ data: 'hello' })), headers: {} },
+            heartbeat,
+          });
+        });
+        await consumer.consume(handler);
+        expect(heartbeat.calledOnce).to.be.true;
       });
 
       describe('org context', () => {

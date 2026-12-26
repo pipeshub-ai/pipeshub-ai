@@ -22,6 +22,7 @@ from harness_core.context.notes import (
     resolved_items,
     resolved_note_message,
 )
+from harness_core.context.quoted_selection import split_quoted_selection
 from harness_core.context.types import Attribution, HistoryItem
 from harness_core.contracts import canonical_json, validate_contract
 from harness_core.contracts.generated.labels import Labels
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
         NoteResolver,
     )
     from harness_core.kernel.fold import (
+        CompactionRecord,
         ResponseRecord,
         ResultRecord,
         SessionEntry,
@@ -232,6 +234,25 @@ class TranscriptRenderer:
             rendered = await self._history.messages(transcript)
             self._imported[ref.ref] = rendered
         return [m.model_copy(deep=True) for m in rendered]
+
+    async def owns_summary(self, session: SessionState, summary: CompactionRecord, run_id: str | None) -> bool:
+        """Whether the actor's own run wrote ``summary`` and every turn it covers is theirs; always with no audience.
+        One that can't be told is not theirs."""
+        audience, own = self._audience, run_id or self._run_id
+        if audience is None:
+            return True
+        if not audience.owns_run(summary.run_id, own):
+            return False
+        for entry in session.entries:
+            if not summary.range.from_seq <= entry.seq <= summary.range.to_seq:
+                continue
+            if entry.role == "imported":
+                turns = json.loads(await self.blob(entry.text_ref)) if entry.text_ref is not None else []
+                if not all(audience.owns_turn(turn) for turn in turns if isinstance(turn, dict)):
+                    return False
+            elif not audience.owns_run(entry.run_id, own) and entry.run_id not in session.command_runs:
+                return False
+        return True
 
     async def prime(self, session: SessionState) -> None:
         """Renders the session's imported histories now, for the side effects a
@@ -485,8 +506,11 @@ class TranscriptRenderer:
         return HistoryItem(first_seq=run.first_seq, last_seq=run.last_seq, messages=tuple(messages))
 
     async def _passed(self, turn: _PassedTurn) -> HistoryItem:
-        """A turn whose label passed: its question and its final answer's text, nothing it read or called."""
-        question = (await self.blob(turn.question)).decode("utf-8") if turn.question is not None else ""
+        """A turn whose label passed: its question in the asker's own words, without an excerpt it quotes, and its
+        final answer's text, nothing it read or called."""
+        question = ""
+        if turn.question is not None:
+            question = split_quoted_selection((await self.blob(turn.question)).decode("utf-8")).question.strip()
         answer = ""
         if turn.answer is not None:
             answer = text_of(decode_assistant(await self.blob(turn.answer.message_ref))).strip()

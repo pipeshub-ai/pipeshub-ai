@@ -364,10 +364,10 @@ class DropboxPermissionsMixin:
                 all_groups_list.extend(groups_response.data.groups)
                 if not groups_response.data.has_more:
                     break
-                self.logger.info("Fetching more groups...")
+                self.logger.debug("Fetching more groups...")
                 groups_response = await self.data_source.team_groups_list_continue(groups_response.data.cursor)
 
-            self.logger.info(f"Found {len(all_groups_list)} total groups. Now processing members.")
+            self.logger.debug(f"Found {len(all_groups_list)} total groups. Now processing members.")
 
             # --- 2. Define permission mapping (similar to record_groups) ---
             # Dropbox group members are either 'owner' or 'member'
@@ -394,9 +394,9 @@ class DropboxPermissionsMixin:
 
             # --- 4. Send the ENTIRE batch to the processor ONCE (outside the loop) ---
             if user_groups_batch:
-                self.logger.info(f"Submitting {len(user_groups_batch)} user groups to the processor...")
+                self.logger.debug(f"Submitting {len(user_groups_batch)} user groups to the processor...")
                 await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-                self.logger.info("Successfully submitted batch to on_new_user_groups.")
+                self.logger.debug("Successfully submitted batch to on_new_user_groups.")
             else:
                 self.logger.info("No user groups found or processed.")
 
@@ -459,7 +459,7 @@ class DropboxPermissionsMixin:
                         break
 
                     events = response.data.events
-                    self.logger.info(f"Processing {len(events)} new group-related events.")
+                    self.logger.debug(f"Processing {len(events)} new group-related events.")
 
                     # 4. Process each event individually
                     for event in events:
@@ -492,7 +492,7 @@ class DropboxPermissionsMixin:
 
             # 6. Save the final, most recent cursor back to the database
             if latest_cursor_to_save:
-                self.logger.info(f"Storing latest group sync cursor for key {sync_point_key}")
+                self.logger.debug(f"Storing latest group sync cursor for key {sync_point_key}")
                 await self.dropbox_cursor_sync_point.update_sync_point(
                     sync_point_key,
                     sync_point_data={
@@ -522,7 +522,7 @@ class DropboxPermissionsMixin:
                     external_group_id=group_id,
                     connector_id=self.connector_id
                 )
-                self.logger.info(f"Deleted group {group_id}, which an earlier run could not delete")
+                self.logger.debug(f"Deleted group {group_id}, which an earlier run could not delete")
             except Exception as e:
                 log_unexpected(self.logger, f"Deleted group {group_id} still could not be removed, so its members keep "
                     f"its access; will try again next run: {type(e).__name__}", e)
@@ -557,7 +557,7 @@ class DropboxPermissionsMixin:
         await self.data_entities_processor.on_new_user_groups(
             [self._create_user_group_with_permissions(group_id, stored_group.name, members)]
         )
-        self.logger.info(f"Saved the current members of group {group_id}, which an earlier run could not correct")
+        self.logger.debug(f"Saved the current members of group {group_id}, which an earlier run could not correct")
 
     async def _process_group_event(self, event: TeamEvent) -> None:
         """
@@ -614,7 +614,7 @@ class DropboxPermissionsMixin:
 
         # 3. Perform the appropriate action based on event_type
         if event_type == "group_add_member":
-            self.logger.info(f"Adding member {member_account_id} to group '{group_name}' ({group_id})")
+            self.logger.debug(f"Adding member {member_account_id} to group '{group_name}' ({group_id})")
 
             # Determine permission type (specific to 'add' events)
             permission_type = PermissionType.WRITE  # Default permission
@@ -630,7 +630,7 @@ class DropboxPermissionsMixin:
             )
 
         elif event_type == "group_remove_member":
-            self.logger.info(f"Removing member {member_account_id} from group '{group_name}' ({group_id})")
+            self.logger.debug(f"Removing member {member_account_id} from group '{group_name}' ({group_id})")
 
             try:
                 await self.data_entities_processor.on_user_group_member_removed(
@@ -656,7 +656,7 @@ class DropboxPermissionsMixin:
                 group_info = participant.get_group()
                 group_id = group_info.group_id
                 group_name = group_info.display_name
-                self.logger.info(f"Extracted deleted group: {group_name} ({group_id})")
+                self.logger.debug(f"Extracted deleted group: {group_name} ({group_id})")
                 break
 
         # Validate we have required information
@@ -664,7 +664,7 @@ class DropboxPermissionsMixin:
             self.logger.warning("Could not extract group_id from group_delete event")
             return
 
-        self.logger.info(f"Deleting group {group_name} ({group_id})")
+        self.logger.debug(f"Deleting group {group_name} ({group_id})")
 
         try:
             await self.data_entities_processor.on_user_group_deleted(
@@ -694,7 +694,7 @@ class DropboxPermissionsMixin:
             self.logger.warning("Could not extract group_id from group_create event")
             return
 
-        self.logger.info(f"Creating group {group_name} ({group_id})")
+        self.logger.debug(f"Creating group {group_name} ({group_id})")
 
         try:
             # Process the single newly created group
@@ -720,9 +720,9 @@ class DropboxPermissionsMixin:
             # Send to processor (reused from _sync_user_groups section 4)
             user_groups_batch = [(processor_group, member_permissions)]
 
-            self.logger.info(f"Submitting newly created group {group_name} to processor...")
+            self.logger.debug(f"Submitting newly created group {group_name} to processor...")
             await self.data_entities_processor.on_new_user_groups(user_groups_batch)
-            self.logger.info(f"Successfully processed group_create event for {group_name}")
+            self.logger.debug(f"Successfully processed group_create event for {group_name}")
 
         except Exception as e:
             log_unexpected(self.logger, f"Failed to process single group {group_name} ({group_id}): {type(e).__name__}", e)
@@ -801,7 +801,7 @@ class DropboxPermissionsMixin:
             )
             return
 
-        self.logger.info(f"Renaming group {group_id} from '{old_name}' to '{new_name}'")
+        self.logger.debug(f"Renaming group {group_id} from '{old_name}' to '{new_name}'")
 
         try:
             await self._update_group_name(group_id, new_name, old_name)
@@ -817,7 +817,7 @@ class DropboxPermissionsMixin:
             connector_id=self.connector_id,
         )
         if success:
-            self.logger.info(
+            self.logger.debug(
                 f"Successfully renamed group {group_id} from '{old_name}' to '{new_name}'"
             )
         else:
@@ -871,7 +871,7 @@ class DropboxPermissionsMixin:
         # Convert boolean to permission type
         new_permission_type = PermissionType.OWNER if new_is_owner else PermissionType.WRITE
 
-        self.logger.info(
+        self.logger.debug(
             f"Changing role for user {user_account_id} in group '{group_name}' ({group_id}) "
             f"to {'owner' if new_is_owner else 'member'} (permission: {new_permission_type})"
         )
@@ -882,7 +882,7 @@ class DropboxPermissionsMixin:
             )
 
             if success:
-                self.logger.info(
+                self.logger.debug(
                     f"Successfully updated role for {user_account_id} in group {group_name}"
                 )
             else:
@@ -921,7 +921,7 @@ class DropboxPermissionsMixin:
                     group_id, group_deleted=False,
                 ) from e
             if not self.source_accounts.admits(user_email, member_id):
-                self.logger.info(
+                self.logger.debug(
                     "Skipped a group role change for user %s: the event names an earlier account of the address", user.id
                 )
                 return False
@@ -971,6 +971,8 @@ class DropboxPermissionsMixin:
         latest_cursor_to_save = cursor
 
         restarted = False
+        sharing_events = 0
+        complete = True
         while has_more:
             try:
                 response = await self.data_source.team_log_get_events_continue(cursor)
@@ -985,6 +987,7 @@ class DropboxPermissionsMixin:
                     if restart is None:
                         self._health.skipped("sharing changes", "the activity log cursor was reset")
                         await self._initialize_event_cursor(sync_point_key, EventCategory.sharing)
+                        self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": False})
                         return
                     from dropbox.team_common import TimeRange
 
@@ -995,6 +998,7 @@ class DropboxPermissionsMixin:
                 if not response.success:
                     self.logger.error(f"Error fetching sharing event log: {error_kind(response.error)}")
                     self._health.skipped("sharing changes", error_kind(response.error))
+                    complete = False
                     break
 
                 for event in response.data.events:
@@ -1003,7 +1007,8 @@ class DropboxPermissionsMixin:
 
                         # 1. Check for the correct, specific event types
                         if event_type in SHARING_CHANGE_EVENTS:
-                            self.logger.info(f"Processing permission change event: {event_type}")
+                            self.logger.debug(f"Processing permission change event: {event_type}")
+                            sharing_events += 1
 
                             member = self._sharing_event_member(event)
                             if member is None:
@@ -1052,9 +1057,11 @@ class DropboxPermissionsMixin:
             except Exception as e:
                 log_unexpected(self.logger, f"Fatal error in sharing sync loop: {type(e).__name__}", e)
                 has_more = False
+                complete = False
 
+        self.logger.info("Read the sharing changes", extra={"events": sharing_events, "complete": complete})
         # 6. Save the final cursor
-        self.logger.info(f"Storing latest sharing sync cursor for key {sync_point_key}")
+        self.logger.debug(f"Storing latest sharing sync cursor for key {sync_point_key}")
         await self.dropbox_cursor_sync_point.update_sync_point(
             sync_point_key,
             sync_point_data={"cursor": latest_cursor_to_save}
@@ -1087,7 +1094,7 @@ class DropboxPermissionsMixin:
         ns_id: Optional[str] = None
     ) -> None:
         """Re-read one file after a sharing event on it and apply what changed."""
-        self.logger.info(f"Re-syncing file due to a permission event: {external_id}")
+        self.logger.debug(f"Re-syncing file due to a permission event: {external_id}")
         try:
             metadata_result = await self.data_source.files_get_metadata(
                 path=external_id,
@@ -1116,10 +1123,10 @@ class DropboxPermissionsMixin:
             )
 
             if record_update and record_update.record:
-                self.logger.info(f"Permissions updated for {record_update.record.record_name}")
+                self.logger.debug(f"Permissions updated for {record_update.record.record_name}")
                 await self._handle_record_updates(record_update)
             else:
-                self.logger.info(f"Re-sync for {external_id} did not result in an update.")
+                self.logger.debug(f"Re-sync for {external_id} did not result in an update.")
 
         except Exception as e:
             log_unexpected(self.logger, f"Error during single record re-sync for {external_id}: {type(e).__name__}", e)

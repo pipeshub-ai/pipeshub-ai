@@ -4,6 +4,7 @@
  * own row writes (`setMessageFields`) come through here.
  */
 import mongoose, { ClientSession, QueryFilter, UpdateQuery } from 'mongoose';
+import { PART_AUTHOR_FIELD } from '../../../../modules/agent-harness/domain/memory-parts';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import {
   ChatSessionMessage,
@@ -26,7 +27,13 @@ import { toPlain } from '../../plain';
 import { sessionOf } from '../../mongo';
 import type { Tx } from '../../uow';
 import { orgOfCall } from '../mongo-org';
-import type { MessageDto, NewMessage } from '../types';
+import {
+  questionAfterEdit,
+  type EditedQuestion,
+  type QuestionFiles,
+} from '../chat-files';
+import { handedOverChats } from '../hand-overs/mongo';
+import type { MessageDto, NewMessage, QuestionWriter } from '../types';
 import { appendChanges, inChangeUnit } from '../change-rows/mongo';
 
 type Session = ClientSession | null | undefined;
@@ -89,10 +96,12 @@ const textOf = (row: { content?: unknown; parts?: unknown }): string =>
 
 /** A message row as it leaves the store: never with its label, which no caller returns to a client. */
 export const messageOf = (doc: unknown): MessageDto => {
-  // The content revision is read by `currentPartVersions` alone; a write that hands the row back may carry it.
-  const { contentRev: _contentRev, ...row } = toPlain<
-    MessageDto & { contentRev?: number }
-  >(doc);
+  // The content revision and who put the files there stay in the store; a write that hands the row back may carry them.
+  const {
+    contentRev: _contentRev,
+    filesPutBy: _filesPutBy,
+    ...row
+  } = toPlain<MessageDto & { contentRev?: number; filesPutBy?: unknown }>(doc);
   return withoutLabelFields(row);
 };
 
@@ -226,13 +235,25 @@ export async function appendRows(
  * citations and feedback). The row gets a fresh change stamp, taken before it is written, and the label of the version
  * it replaces is archived whole into `labelHistory` in the same write.
  */
+const timeOf = (at: unknown): number | null =>
+  at instanceof Date
+    ? at.getTime()
+    : at == null
+      ? null
+      : new Date(at as string).getTime();
+
 export async function replaceRow(
   messageId: string,
   orgId: string,
   newContent: NewMessage,
   tx?: Tx,
   sealed = false,
-  onReplaced?: (previousCitationIds: string[], textChanged: boolean) => void,
+  onReplaced?: (
+    previousCitationIds: string[],
+    textChanged: boolean,
+    /** When it was said moved (a regenerated answer): readers keyed by that time are told, the revision is not. */
+    saidChanged: boolean,
+  ) => void,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // The history comes from the stored row, never from the new content.
@@ -284,6 +305,7 @@ export async function replaceRow(
           c.citationId ? [String(c.citationId)] : [],
         ),
         textChanged,
+        timeOf(existing.createdAt) !== timeOf(replaced.createdAt),
       );
       return messageOf(replaced);
     }
@@ -484,9 +506,11 @@ export async function rewriteQuestion(
   orgId: string,
   sessionId: string,
   content: string,
-  attachments: unknown,
+  files: QuestionFiles | undefined,
   tx?: Tx,
-  onRewritten?: (textChanged: boolean) => void,
+  /** Told whether its words, or whose question it is, changed. */
+  onRewritten?: (changed: boolean) => void,
+  writer?: QuestionWriter,
 ): Promise<MessageDto | null> {
   const session = sessionOf(tx);
   // Only a session of the org takes the stamp: an id from elsewhere changes nothing.
@@ -504,10 +528,48 @@ export async function rewriteQuestion(
     messageType: 'user_query',
     ...NOT_REMOVED,
   };
+  const before =
+    typeof files?.putBy === 'string' || writer !== undefined
+      ? await ChatSessionMessage.findOne(question, {
+          'attachments.recordId': 1,
+          filesPutBy: 1,
+          seq: 1,
+          senderId: 1,
+          authorUserId: 1,
+          requestedBy: 1,
+          copied: 1,
+        })
+          .session(session ?? null)
+          .lean<EditedQuestion>()
+      : null;
+  const chat =
+    writer &&
+    (await handedOverChats([sessionId], orgId, session)).get(sessionId);
+  const { becomes, filesPutBy } = questionAfterEdit(
+    before ?? { seq: 0 },
+    before ? chat : undefined,
+    files,
+    writer?.userId,
+  );
   const $set: Record<string, unknown> = {
     content,
     changeRev,
-    ...(attachments ? { attachments } : {}),
+    ...(files && { attachments: files.attachments }),
+    ...(filesPutBy && { filesPutBy }),
+    ...(becomes && {
+      authorUserId: writer?.userId,
+      referenceData: writer?.referenceData ?? [],
+      ...(writer?.appliedFilters && { appliedFilters: writer.appliedFilters }),
+    }),
+  };
+  const removed = becomes && {
+    $unset: {
+      senderId: 1,
+      requestedBy: 1,
+      // Who said the words it had, kept for the memory parts registry: these are the writer's.
+      [`metadata.${PART_AUTHOR_FIELD}`]: 1,
+      ...(!writer?.appliedFilters && { appliedFilters: 1 }),
+    },
   };
   // New text is a new version; the same text written again (with new files, say) keeps the one it has. Without a
   // transaction the text can change between the two tries, so they are tried again.
@@ -528,19 +590,19 @@ export async function rewriteQuestion(
     };
     const rewritten: unknown = await ChatSessionMessage.findOneAndUpdate(
       { ...question, $expr: { $not: [same] } },
-      { $set, $inc: { contentRev: 1 } },
+      { $set, ...removed, $inc: { contentRev: 1 } },
       { returnDocument: 'after', session },
     );
     const updated: unknown =
       rewritten ??
       (await ChatSessionMessage.findOneAndUpdate(
         { ...question, $expr: same },
-        { $set },
+        { $set, ...removed },
         { returnDocument: 'after', session },
       ));
     // In a transaction both tries read one snapshot: a miss there is a question that is not there.
     if (updated) {
-      onRewritten?.(rewritten !== null);
+      onRewritten?.(rewritten !== null || becomes);
       return messageOf(updated);
     }
     if (session) return null;

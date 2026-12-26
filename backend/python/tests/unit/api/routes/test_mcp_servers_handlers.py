@@ -61,6 +61,7 @@ from app.api.routes.mcp_servers import (
     update_oauth_config,
 )
 from app.config.constants.service import DefaultEndpoints
+from tests.support.agent_admin import caller_administers_the_org
 from tests.support.bound_org import bind_test_org
 from tests.support.config_double import bridge_cas
 
@@ -1044,6 +1045,10 @@ def _any_agent_viewable() -> AbstractContextManager[object]:
 
 
 class TestAgentMcpRoutes:
+    @pytest.fixture(autouse=True)
+    def _caller_administers_the_org(self) -> Iterator[AsyncMock]:
+        yield from caller_administers_the_org()
+
     @pytest.mark.asyncio
     async def test_get_agent_mcp_servers(self) -> None:
         config_service = MagicMock()

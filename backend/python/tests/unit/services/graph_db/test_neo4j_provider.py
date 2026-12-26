@@ -1724,7 +1724,10 @@ class TestAdvancedEdgeOperations:
         # Record deletes go through _delete_records_with_their_types (type nodes too).
         neo4j_provider.client.execute_query.assert_awaited_once()
         kwargs = neo4j_provider.client.execute_query.await_args.kwargs
-        assert kwargs["parameters"] == {"record_ids": ["r1", "r2"]}
+        params = kwargs["parameters"]
+        assert params["record_ids"] == ["r1", "r2"]
+        # The same statement gives a token to every link key the records lived at.
+        assert set(params) == {"record_ids", "link_token", "link_now"}
         assert kwargs["txn_id"] == "txn-delne"
         assert "IS_OF_TYPE" in neo4j_provider.client.execute_query.await_args.args[0]
 
