@@ -17,8 +17,8 @@ export const identityString = (value: unknown): string | null => {
  * limited to some knowledge (main #4451). Python enforces that limit on every
  * request the token makes; a durable run does its work later without the
  * token, so it could not hold the run to the limit. Such a credential never
- * starts one: a chat turn is answered by today's loop, and the harness's own
- * routes refuse it.
+ * starts, opens or resumes one: a chat turn is answered by today's loop, and
+ * the harness's own routes refuse it.
  */
 export function knowledgeLimited(req: Request): boolean {
   const user = (req as Request & { user?: Record<string, unknown> }).user;
@@ -31,6 +31,19 @@ export function knowledgeLimited(req: Request): boolean {
 
 export const KNOWLEDGE_LIMITED_MESSAGE =
   'This token is limited to some of your knowledge, and durable runs cannot hold to that limit yet. Use a token without a knowledge limit.';
+
+/** For every route that opens or continues an existing run: refuses a token a start refuses, in the same words. */
+export function requireUnlimitedKnowledge(
+  req: Request,
+  _res: Response,
+  next: NextFunction,
+): void {
+  next(
+    knowledgeLimited(req)
+      ? transportError(new HarnessForbiddenError(KNOWLEDGE_LIMITED_MESSAGE))
+      : undefined,
+  );
+}
 
 /**
  * How the caller authenticated (x.pipeshub `via`, audited), read only from

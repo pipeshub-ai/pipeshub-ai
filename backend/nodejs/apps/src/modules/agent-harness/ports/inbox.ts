@@ -14,6 +14,8 @@ export interface InboxViewer {
   isAdmin: boolean;
   /** The caller's own bearer credential, for sources another service decides (skill proposals, memory labels). */
   authorization?: string;
+  /** A token limited to certain knowledge: what its person's runs ask of them is neither listed nor counted. */
+  withoutRuns?: true;
 }
 
 /**
