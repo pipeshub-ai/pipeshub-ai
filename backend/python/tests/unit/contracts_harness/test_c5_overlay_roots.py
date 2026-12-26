@@ -180,10 +180,15 @@ def test_typescript_overlay_schemas_generate_into_an_ee_directory_with_a_barrel(
     overlay = _overlay(tmp_path / "overlay")
     into = tmp_path / "out"
     GENERATE.main(["--skip-python", "--skip-vectors", "--into", str(into), "--overlay", str(overlay)])
+    extended = {group.root for group in GENERATE.overlay_groups(overlay)}
+    assert {"harness", "control-plane"} <= extended
     for target in GENERATE.TS_TARGETS:
         out = into / target.out
         extra = out / GENERATE.OVERLAY_DIR
-        assert extra.is_dir(), target.out
+        assert extra.is_dir() == (target.root in extended), target.out
+        if target.root not in extended:
+            _same_built_in(REPO / target.out, out)
+            continue
         files = sorted(p.relative_to(extra).as_posix() for p in extra.rglob("*.ts"))
         own = [f.removeprefix(f"{GENERATE.OVERLAY_DIR}/") for f in _with_own([], REPO / target.out, "*.ts")]
         if target.root == "harness":

@@ -88,6 +88,16 @@ class TestDecisions(unittest.TestCase):
                 checks = runs(f"backend/nodejs/apps/tests/modules/storage/providers/{name}")
                 self.assertTrue({"node_unit", "python_unit"} <= checks)
 
+    def test_the_dashboard_contract_runs_both_readers(self) -> None:
+        # test_contract_vectors.py (Python) and contract-vectors.test.ts (Node) read the same files.
+        triggers = _workflow("unit-test.yml")[True]["pull_request"]["paths"]
+        self.assertIn("contracts/dashboards/**", triggers)
+        for name in ("definition.schema.json", "vectors/definitions.json"):
+            with self.subTest(name=name):
+                checks = runs(f"contracts/dashboards/{name}")
+                self.assertTrue({"node_unit", "python_unit"} <= checks)
+                self.assertFalse(checks & {"frontend", "node_build"})
+
     def test_a_migration_revision_runs_the_node_epoch_tests(self) -> None:
         checks = runs("backend/db/versions/conversation/0012_temporary_chat.py")
         self.assertIn("node_unit", checks)

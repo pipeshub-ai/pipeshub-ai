@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.pipeshub.com/dashboards/v1/definition.schema.json",
+  "title": "Definition",
+  "description": "One dashboard, version 1. Each value of `queries` is a Query (query.schema.json) and each item of `tiles` a Tile (tile.schema.json); they are left open here because a reader judges them apart: a tile it does not know, or whose query it does not know, is unsupported alone and only its id leaves the reader; anything unknown elsewhere makes the whole dashboard unsupported. A writer refuses both. A stored definition has an id on every tile. At most 65,536 bytes of canonical JSON; a draft over four times that is refused before it is read. A query no tile uses is refused, unless a tile is unsupported: it may use the query in a way this version cannot see. A dashboard of text tiles only is refused: one tile at least shows records.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "title",
+    "layout",
+    "timezone",
+    "weekStartsOn",
+    "refreshSeconds",
+    "queries",
+    "tiles"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "title": {
+      "$ref": "conditions.schema.json#/$defs/Text"
+    },
+    "layout": {
+      "const": "grid"
+    },
+    "timezone": {
+      "description": "`viewer`: the zone of whoever is looking.",
+      "anyOf": [
+        {
+          "const": "viewer"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/TimeZone"
+        }
+      ]
+    },
+    "weekStartsOn": {
+      "$ref": "vocabulary.schema.json#/$defs/WeekStart"
+    },
+    "refreshSeconds": {
+      "description": "Null: only when asked.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600
+        }
+      ]
+    },
+    "queries": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 12,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "tiles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 12,
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "title": "My overdue tickets",
+      "layout": "grid",
+      "timezone": "viewer",
+      "weekStartsOn": "monday",
+      "refreshSeconds": 300,
+      "queries": {
+        "overdue": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {
+          "id": "t1"
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "title": "Heute",
+      "layout": "grid",
+      "timezone": "Europe/Berlin",
+      "weekStartsOn": "saturday",
+      "refreshSeconds": null,
+      "queries": {
+        "a": {
+          "where": []
+        },
+        "b_2": {
+          "where": []
+        }
+      },
+      "tiles": [
+        {},
+        {}
+      ]
+    }
+  ]
+}

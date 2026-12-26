@@ -1,0 +1,416 @@
+[
+  {
+    "description": "a part besides the filters",
+    "instance": {
+      "where": [],
+      "sort": "newest"
+    }
+  },
+  {
+    "description": "no filters at all",
+    "instance": {}
+  },
+  {
+    "description": "an unknown condition",
+    "instance": {
+      "where": [
+        {
+          "colour": "red"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a field that does not exist",
+    "instance": {
+      "where": [
+        {
+          "field": "sprint",
+          "in": [
+            "7"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "a container written as a field",
+    "instance": {
+      "where": [
+        {
+          "field": "container",
+          "in": [
+            "c-1"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "a parent written as a field",
+    "instance": {
+      "where": [
+        {
+          "field": "parent",
+          "missing": true
+        }
+      ]
+    }
+  },
+  {
+    "description": "an attribute key",
+    "instance": {
+      "where": [
+        {
+          "field": "jira/customfield_1",
+          "in": [
+            "x"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "a value outside the closed list",
+    "instance": {
+      "where": [
+        {
+          "field": "priority",
+          "in": [
+            "High"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "no values",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": []
+        }
+      ]
+    }
+  },
+  {
+    "description": "an empty value",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": [
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "outer spaces",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": [
+            " bug"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "a control character",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": [
+            "a\nb"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "missing beside values",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": [
+            "bug"
+          ],
+          "missing": false
+        }
+      ]
+    }
+  },
+  {
+    "description": "a range on a value field",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "from": "today"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a range with neither end",
+    "instance": {
+      "where": [
+        {
+          "field": "due"
+        }
+      ]
+    }
+  },
+  {
+    "description": "values on a date field",
+    "instance": {
+      "where": [
+        {
+          "field": "due",
+          "in": [
+            "today"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "today with hours",
+    "instance": {
+      "where": [
+        {
+          "field": "due",
+          "to": "today-3h"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a calendar word with an offset",
+    "instance": {
+      "where": [
+        {
+          "field": "due",
+          "to": "end_of_week+1d"
+        }
+      ]
+    }
+  },
+  {
+    "description": "an epoch time",
+    "instance": {
+      "where": [
+        {
+          "field": "due",
+          "to": 1766620800000
+        }
+      ]
+    }
+  },
+  {
+    "description": "a number written as text",
+    "instance": {
+      "where": [
+        {
+          "field": "points",
+          "from": "3"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a person without a role",
+    "instance": {
+      "where": [
+        {
+          "person": {
+            "is": "me"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a person by name",
+    "instance": {
+      "where": [
+        {
+          "person": {
+            "role": "assignee",
+            "name": "Alice"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "two ways to say who",
+    "instance": {
+      "where": [
+        {
+          "person": {
+            "role": "assignee",
+            "is": "me",
+            "ids": [
+              "p-1"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a person with neither",
+    "instance": {
+      "where": [
+        {
+          "person": {
+            "role": "assignee"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a role that does not exist",
+    "instance": {
+      "where": [
+        {
+          "person": {
+            "role": "participant",
+            "is": "me"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "no keys",
+    "instance": {
+      "where": [
+        {
+          "container": {
+            "ids": []
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a container that is missing",
+    "instance": {
+      "where": [
+        {
+          "container": {
+            "missing": true
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a group with nothing in it",
+    "instance": {
+      "where": [
+        {
+          "all_of": []
+        }
+      ]
+    }
+  },
+  {
+    "description": "an organisation",
+    "instance": {
+      "where": [
+        {
+          "organization": {
+            "ids": [
+              "o-1"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a linked record",
+    "instance": {
+      "where": [
+        {
+          "linked_to": {
+            "ids": [
+              "r-1"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "description": "a range of an amount",
+    "instance": {
+      "where": [
+        {
+          "field": "amount",
+          "from": 1
+        }
+      ]
+    }
+  },
+  {
+    "description": "an amount that is missing",
+    "instance": {
+      "where": [
+        {
+          "field": "amount",
+          "missing": true
+        }
+      ]
+    }
+  },
+  {
+    "description": "now on a day of the calendar",
+    "instance": {
+      "where": [
+        {
+          "field": "due",
+          "to": "now"
+        }
+      ]
+    }
+  },
+  {
+    "description": "a mark that turns the direction in a value",
+    "instance": {
+      "where": [
+        {
+          "field": "labels",
+          "in": [
+            "a\u202eb"
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "description": "a line mark in a key",
+    "instance": {
+      "where": [
+        {
+          "container": {
+            "ids": [
+              "a\u2028b"
+            ]
+          }
+        }
+      ]
+    }
+  }
+]

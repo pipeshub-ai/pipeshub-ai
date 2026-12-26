@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.pipeshub.com/dashboards/v1/tile.schema.json",
+  "title": "Tile",
+  "description": "How to look at the records of one query. Each type takes exactly its own parts. The reader also holds the field of `sort` to a date or number field and `query` to a query of the same definition.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/NumberTile"
+    },
+    {
+      "$ref": "#/$defs/TableTile"
+    },
+    {
+      "$ref": "#/$defs/BarTile"
+    },
+    {
+      "$ref": "#/$defs/LineTile"
+    },
+    {
+      "$ref": "#/$defs/TextTile"
+    }
+  ],
+  "$defs": {
+    "TileId": {
+      "description": "Given by the server when the tile is first saved, never used again. Every stored tile has one; a new tile in a draft has none.",
+      "type": "string",
+      "maxLength": 16,
+      "pattern": "^t[1-9][0-9]*$"
+    },
+    "QueryName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "Measure": {
+      "description": "One number of a field over the records. Without it a number tile counts them; there is no other way to write a count.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "field"
+      ],
+      "properties": {
+        "op": {
+          "$ref": "vocabulary.schema.json#/$defs/MeasureOp"
+        },
+        "field": {
+          "$ref": "vocabulary.schema.json#/$defs/NumberField"
+        }
+      }
+    },
+    "Column": {
+      "anyOf": [
+        {
+          "const": "title"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/FixedField"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/FreeField"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/DateField"
+        },
+        {
+          "$ref": "vocabulary.schema.json#/$defs/NumberField"
+        }
+      ]
+    },
+    "Sort": {
+      "description": "`newest`, `oldest`, or a date or number field with its direction.",
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(newest|oldest|[a-z_]+ (asc|desc))$"
+    },
+    "NumberTile": {
+      "description": "One number.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "width",
+        "query"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TileId"
+        },
+        "type": {
+          "const": "number"
+        },
+        "title": {
+          "$ref": "conditions.schema.json#/$defs/Text"
+        },
+        "width": {
+          "$ref": "vocabulary.schema.json#/$defs/TileWidth"
+        },
+        "query": {
+          "$ref": "#/$defs/QueryName"
+        },
+        "measure": {
+          "$ref": "#/$defs/Measure"
+        }
+      }
+    },
+    "TableTile": {
+      "description": "The records themselves, a page at a time.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "width",
+        "query",
+        "columns",
+        "sort",
+        "rows"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TileId"
+        },
+        "type": {
+          "const": "table"
+        },
+        "title": {
+          "$ref": "conditions.schema.json#/$defs/Text"
+        },
+        "width": {
+          "$ref": "vocabulary.schema.json#/$defs/TileWidth"
+        },
+        "query": {
+          "$ref": "#/$defs/QueryName"
+        },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/Column"
+          }
+        },
+        "sort": {
+          "$ref": "#/$defs/Sort"
+        },
+        "rows": {
+          "description": "Rows a page.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      }
+    },
+    "BarTile": {
+      "description": "A count for each value of a field, or for each person in a role.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "width",
+        "query",
+        "group_by"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TileId"
+        },
+        "type": {
+          "const": "bar"
+        },
+        "title": {
+          "$ref": "conditions.schema.json#/$defs/Text"
+        },
+        "width": {
+          "$ref": "vocabulary.schema.json#/$defs/TileWidth"
+        },
+        "query": {
+          "$ref": "#/$defs/QueryName"
+        },
+        "group_by": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field"
+              ],
+              "properties": {
+                "field": {
+                  "anyOf": [
+                    {
+                      "$ref": "vocabulary.schema.json#/$defs/FixedField"
+                    },
+                    {
+                      "$ref": "vocabulary.schema.json#/$defs/FreeField"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "person_role"
+              ],
+              "properties": {
+                "person_role": {
+                  "$ref": "vocabulary.schema.json#/$defs/PersonRole"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "LineTile": {
+      "description": "A count for each month of a date field.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "width",
+        "query",
+        "group_by"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TileId"
+        },
+        "type": {
+          "const": "line"
+        },
+        "title": {
+          "$ref": "conditions.schema.json#/$defs/Text"
+        },
+        "width": {
+          "$ref": "vocabulary.schema.json#/$defs/TileWidth"
+        },
+        "query": {
+          "$ref": "#/$defs/QueryName"
+        },
+        "group_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "month"
+          ],
+          "properties": {
+            "month": {
+              "$ref": "vocabulary.schema.json#/$defs/DateField"
+            }
+          }
+        }
+      }
+    },
+    "TextTile": {
+      "description": "Plain text; it asks for no records.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "title",
+        "width",
+        "text"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/TileId"
+        },
+        "type": {
+          "const": "text"
+        },
+        "title": {
+          "$ref": "conditions.schema.json#/$defs/Text"
+        },
+        "width": {
+          "$ref": "vocabulary.schema.json#/$defs/TileWidth"
+        },
+        "text": {
+          "$ref": "conditions.schema.json#/$defs/Paragraphs"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "id": "t1",
+      "type": "number",
+      "title": "Past due",
+      "width": "third",
+      "query": "overdue"
+    },
+    {
+      "type": "number",
+      "title": "Points left",
+      "width": "third",
+      "query": "overdue",
+      "measure": {
+        "op": "sum",
+        "field": "points"
+      }
+    },
+    {
+      "id": "t2",
+      "type": "table",
+      "title": "The tickets",
+      "width": "full",
+      "query": "overdue",
+      "columns": [
+        "title",
+        "priority",
+        "due",
+        "status"
+      ],
+      "sort": "due asc",
+      "rows": 25
+    },
+    {
+      "id": "t3",
+      "type": "bar",
+      "title": "By priority",
+      "width": "half",
+      "query": "overdue",
+      "group_by": {
+        "field": "priority"
+      }
+    },
+    {
+      "id": "t4",
+      "type": "bar",
+      "title": "By person",
+      "width": "half",
+      "query": "overdue",
+      "group_by": {
+        "person_role": "assignee"
+      }
+    },
+    {
+      "id": "t5",
+      "type": "line",
+      "title": "Created",
+      "width": "half",
+      "query": "overdue",
+      "group_by": {
+        "month": "created"
+      }
+    },
+    {
+      "id": "t10",
+      "type": "text",
+      "title": "About",
+      "width": "full",
+      "text": "What each team still has to do.\n\nAsk in the channel of the team."
+    }
+  ]
+}

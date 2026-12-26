@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.pipeshub.com/dashboards/v1/query.schema.json",
+  "title": "Query",
+  "description": "Which records a tile is about, and nothing else: filters only, all of which hold; without one it is about every record the person may open. The reader also allows at most 20 conditions counting every group, three levels, one container and one parent condition and those only at the first level, and only days that exist.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "where"
+  ],
+  "properties": {
+    "where": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "conditions.schema.json#/$defs/Condition"
+      }
+    }
+  },
+  "examples": [
+    {
+      "where": [
+        {
+          "field": "record_type",
+          "in": [
+            "TICKET"
+          ]
+        },
+        {
+          "person": {
+            "role": "assignee",
+            "is": "me"
+          }
+        },
+        {
+          "field": "due",
+          "to": "today-1d"
+        }
+      ]
+    },
+    {
+      "where": [
+        {
+          "container": {
+            "ids": [
+              "c-1",
+              "c-2"
+            ]
+          }
+        },
+        {
+          "parent": {
+            "missing": true
+          }
+        },
+        {
+          "any_of": [
+            {
+              "field": "labels",
+              "in": [
+                "bug"
+              ]
+            },
+            {
+              "not": {
+                "field": "points",
+                "from": 0.5,
+                "to": 8
+              }
+            }
+          ]
+        },
+        {
+          "person": {
+            "role": "reporter",
+            "ids": [
+              "p-1"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "where": []
+    }
+  ]
+}
