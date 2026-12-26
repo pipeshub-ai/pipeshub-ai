@@ -1523,7 +1523,7 @@ export const agentReadsCheck = async (
   ownerOf: (message: ViewerMessage) => string | undefined,
   opts: Pick<
     RedactOptions<ViewerMessage>,
-    'timeoutMs' | 'whole' | 'sessionId' | 'rowsBefore'
+    'timeoutMs' | 'whole' | 'sessionId' | 'rowsBefore' | 'agentReadsCount'
   > &
     AgentChatOf & { known: Readable },
 ): Promise<ReadonlyMap<ViewerMessage, HiddenMarker>> => {
@@ -1547,9 +1547,12 @@ export const agentReadsCheck = async (
   const isViewersOwn = (m: ViewerMessage, id: string): boolean =>
     isOwn(m) &&
     (places.byViewer.get(id) ?? Number.POSITIVE_INFINITY) <= placeOf(m);
-  /** Whether the label asks this reader about an id already; the viewer's own answer is not judged by its label. */
+  /**
+   * Whether the label asks this reader about an id already; the viewer's own answer is not judged by its label, and
+   * none is as a model's history is made (`agentReadsCount`): there an id it names is checked like any other.
+   */
   const isLabelled = (m: ViewerMessage, id: string): boolean =>
-    !isOwn(m) && askedByLabel(m).has(id);
+    opts.agentReadsCount !== true && !isOwn(m) && askedByLabel(m).has(id);
   const { known } = opts;
   const deadline =
     known.deadline ?? Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);

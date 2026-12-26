@@ -606,6 +606,33 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         expect(given.recordIds).to.deep.equal([])
         expect(given.asAgents).to.deep.equal([{ agentKey: SVC, recordIds: [NAMED] }])
       })
+
+      it('goes to the other’s next turn by the same rule where its label names it too, also for a stopped answer whose steps alone name it', async () => {
+        const labelled = { ...label(SERVICE), direct: { ...label(SERVICE).direct, records: [NAMED] } }
+        const cut = {
+          requestedBy: ASKER,
+          status: 'stopped',
+          citations: undefined,
+          sourcesRead: undefined,
+          sourcesGiven: undefined,
+          parts: [
+            { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: `Record ID: ${NAMED}\nThe launch moved to May.` },
+            { type: 'text', content: answer().content },
+          ],
+        }
+        for (const provenance of [undefined, labelled]) {
+          const rows = [named, { ...theirs, authorUserId: ASKER }, reply({ ...cut, provenance })]
+          const told = async (agentOpens: string[], opens: string[] = []) => {
+            const known = knownFor(opens)
+            known.asAgents = new Map([[SVC, agentOpening(agentOpens)]])
+            return (await historyForModel(appConfig, viewerOf(OTHER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER }))[2]?.content
+          }
+          const what = provenance === undefined ? 'no label' : 'its label names the file'
+          expect(await told([]), what).to.equal('')
+          expect(await told([NAMED]), what).to.equal(answer().content)
+          expect(await told([], [NAMED]), what).to.equal(answer().content)
+        }
+      })
     })
 
     it('what was made from it closes with it and is not given to the model; both are back with the access', async () => {
