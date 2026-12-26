@@ -1,9 +1,9 @@
 """``find_records`` shows an enum attribute's options by label wherever an answer shows a value: a row's attributes,
 the groups (facets) of a grouping, ``describe``'s values, the values a condition that matched nothing could have
-matched, and the conditions as applied. The stored value is the option id (a label group's child id, a dropdown's
-option id), which names nothing the asker can read, so it is never shown: an option the definition does not list
-shows as unknown (removed, for a deprecated definition) and is still counted. Values shown alike count a record once,
-and a restricted enum's option names never show anywhere."""
+matched. The stored value is the option id (a label group's child id, a dropdown's option id), which names nothing
+the asker can read, so it is never shown: an option the definition does not list shows as unknown (removed, for a
+deprecated definition) and is still counted. Values shown alike count a record once. The conditions as applied stay in
+the asker's own words, and a restricted enum's option names never show anywhere."""
 
 from __future__ import annotations
 
@@ -174,12 +174,29 @@ async def test_a_keyword_miss_hint_keeps_its_wording(world: dict[str, Any]) -> N
     assert f"Values of Severity on records you can open ({ra.VALUES_MATCH}): High (1)" in text
 
 
-async def test_the_conditions_as_applied_name_the_option_by_label(world: dict[str, Any]) -> None:
+def _applied_line(text: str) -> str:
+    return next(ln for ln in text.splitlines() if ln.startswith("Conditions as applied: "))
+
+
+async def test_the_conditions_as_applied_keep_the_words_they_were_asked_in(world: dict[str, Any]) -> None:
     text = await _find(world, where=[{"any_of": [{"field": TYPE.key, "in": ["bug"]},
-                                                 {"field": TYPE.key, "in": [FEATURE]}]}], limit=0)
-    applied = next(ln for ln in text.splitlines() if ln.startswith("Conditions as applied: "))
-    assert '"in":["Bug"]' in applied and '"in":["Feature"]' in applied
+                                                 {"field": TYPE.key, "in": ["Feature", "Nope"]}]}], limit=0)
+    assert '"in":["bug"]' in _applied_line(text) and '"in":["Feature","Nope"]' in _applied_line(text)
     _no_stored_id(text)
+
+
+async def test_a_guessed_option_id_is_never_answered_with_its_name(world: dict[str, Any]) -> None:
+    """No readable record holds Chore, so nothing may say that the id names it."""
+    text = await _find(world, where=[{"field": TYPE.key, "in": [CHORE]}], limit=0)
+    assert "Total: 0 " in text and "Chore" not in text
+    assert f'"in":["{CHORE}"]' in _applied_line(text)
+
+
+async def test_one_of_two_options_sharing_a_label_is_not_shown_as_both(world: dict[str, Any]) -> None:
+    by_id = await _find(world, where=[{"field": AREAS.key, "in": ["a3"]}], limit=0)
+    by_label = await _find(world, where=[{"field": AREAS.key, "in": ["Web"]}], limit=0)
+    assert "Total: 1 " in by_id and '"in":["a3"]' in _applied_line(by_id)
+    assert "Total: 2 " in by_label and '"in":["Web"]' in _applied_line(by_label)
 
 
 @pytest.mark.parametrize(("asked", "total"), [("Bug", 2), ("bug", 2), ("Web", 2), ("Data", 1)])
@@ -250,10 +267,10 @@ async def test_the_judge_reads_the_conditions_and_the_rows_with_options_by_label
 
     monkeypatch.setattr(op.judge_module, "judge", judge)
     query = RecordQuery.model_validate({"where": [{"field": TYPE.key, "in": ["bug"]}]})
-    row = _row(1, {TYPE.key: BUG, AREAS.key: ["a1", GONE]}, due=_day("2026-12-01"))
-    binding = attr.AttributeBinding({TYPE.key: TYPE, AREAS.key: AREAS})
+    row = {**_row(1, None, due=_day("2026-12-01")), attr.VALUES: {TYPE.key: BUG, AREAS.key: ["a1", GONE]}}
+    binding = dataclasses.replace(attr.bind(query, {TYPE.key: TYPE}), definitions={TYPE.key: TYPE, AREAS.key: AREAS})
 
-    await op._judge(_state(), query, {}, [row], {}, "q1", {}, binding)
+    await op._judge(_state(), query, {}, {}, [row], {}, "q1", {}, binding)
 
     assert '"in":["Bug"]' in seen["conditions"]
     assert seen["candidates"][0].known["attributes"] == {"Type": "Bug", "Area": ["Web", attr.UNKNOWN_OPTION]}
@@ -283,3 +300,19 @@ def test_a_condition_value_names_every_option_whose_id_or_label_it_is_compared_c
     asked: str, options: list[str],
 ) -> None:
     assert sorted(attr.options_of(PADDED, asked)) == sorted(options)
+
+
+#: Two options whose labels differ only in case: shown, grouped and counted as two values.
+CASED = _definition(f"{JIRA}/labelgroup_cased", "Cased", AttributeType.ENUM, enum_values=(("c1", "Web"), ("c2", "web")))
+
+
+@pytest.mark.parametrize(("asked", "options"), [("Web", ["c1"]), ("web", ["c2"]), ("WEB", ["c1", "c2"])])
+def test_a_label_shown_as_its_own_value_selects_only_its_option(asked: str, options: list[str]) -> None:
+    assert attr.shown_value(CASED, ["c1", "c2"]) == ["Web", "web"]
+    assert attr.options_of(CASED, asked) == options
+
+
+async def test_the_retry_hint_says_an_unknown_option_cannot_be_asked_for(world: dict[str, Any]) -> None:
+    text = await _find(world, where=[{"field": TYPE.key, "in": ["Chore"]}])
+    line = next(ln for ln in text.splitlines() if ln.startswith("Values of Type"))
+    assert "an unknown or removed option cannot be asked for" in line and f"{attr.UNKNOWN_OPTION} (1)" in line

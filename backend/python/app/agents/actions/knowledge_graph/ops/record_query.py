@@ -834,8 +834,8 @@ def _search(
 def _judge_conditions(
     query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], binding: attr.AttributeBinding | None,
 ) -> str:
-    """The conditions as find_records echoes them, with the names of the ids they hold."""
-    applied = _applied(query, binding)
+    """The conditions with the names of the ids they hold."""
+    applied = _applied(query, binding, for_judge=True)
     named = [f"{i} is {n}" for i, n in names.items() if i and f'"{i}"' in applied]
     named += [f'person "{asked}" is {label}' for asked, label in people.items()]
     return applied + (" (" + "; ".join(named) + ")" if named else "")
@@ -975,8 +975,9 @@ async def resolve_person_names(
     return None, labels
 
 
-def _applied(query: RecordQuery, binding: attr.AttributeBinding | None) -> str:
-    """The conditions as the engine runs them, an enum option named as the rows show it, not by its stored id."""
+def _applied(query: RecordQuery, binding: attr.AttributeBinding | None, *, for_judge: bool = False) -> str:
+    """The conditions as the engine runs them. An enum option is in the asker's own words, never translated for them
+    (``asked_words``); the judge reads it by label, as in the rows it compares."""
     where = query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"]
     definitions = binding.definitions if binding is not None else {}
 
@@ -988,7 +989,8 @@ def _applied(query: RecordQuery, binding: attr.AttributeBinding | None) -> str:
         out = {k: shown(v) for k, v in node.items()}
         d = definitions.get(str(node.get("field")))
         if d is not None and isinstance(node.get("in"), list):
-            out["in"] = [attr.shown_asked(d, v) for v in node["in"]]
+            out["in"] = (attr.judged_words(d, node["in"]) if for_judge
+                         else attr.asked_words(binding, d.key, node["in"]))
         return out
 
     return json.dumps(shown(where), ensure_ascii=False, separators=(",", ":"))

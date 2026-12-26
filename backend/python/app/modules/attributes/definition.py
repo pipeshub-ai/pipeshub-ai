@@ -281,17 +281,18 @@ class AttributeDefinition:
 
     def enum_options_named(self, text: str) -> list[str]:
         """The options ``text`` names, in their stored (canonical) form: the option whose id it is and every option whose
-        label it is, in any case, both sides compared canonically. A label shared by two options names both."""
+        label it is, both sides compared canonically. A label shared by two options names both. A label is matched in
+        any case only when no label is ``text`` exactly: labels that differ only in case are shown as separate values,
+        so asking for one of them selects that one, as its count said."""
         wanted = canonical_keyword(text)
         if wanted is None:
             return []
+        listed = [(stored, canonical_keyword(label) or "") for option, label in self.enum_values
+                  if (stored := canonical_keyword(option)) is not None]
+        exact = [stored for stored, label in listed if label == wanted]
         folded = wanted.casefold()
-        named = []
-        for option, label in self.enum_values:
-            stored = canonical_keyword(option)
-            if stored is not None and (stored == wanted or (canonical_keyword(label) or "").casefold() == folded):
-                named.append(stored)
-        return list(dict.fromkeys(named))
+        by_label = exact or [stored for stored, label in listed if label.casefold() == folded]
+        return list(dict.fromkeys([*(stored for stored, _ in listed if stored == wanted), *by_label]))
 
     def projection_shape(self) -> tuple[object, ...]:
         """The fields that shape an index document: a change to any of them bumps ``key_epoch``. ``claim_methods`` is one:

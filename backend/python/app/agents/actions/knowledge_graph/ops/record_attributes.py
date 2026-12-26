@@ -607,8 +607,8 @@ async def held_keys(
 
 #: How a condition value matches, as the values a condition that matched nothing could have matched say.
 VALUES_MATCH = "matched exactly, case included"
-#: An option is matched by its name in any case; an unknown option cannot be asked for by name.
-OPTIONS_MATCH = "options, matched by name in any case"
+#: An option is matched by its name in any case; an unknown option cannot be asked for by name, so the line says so.
+OPTIONS_MATCH = "options, matched by name in any case; an unknown or removed option cannot be asked for"
 
 
 async def unmatched_value_lines(

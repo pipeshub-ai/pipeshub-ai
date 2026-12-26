@@ -122,10 +122,12 @@ def needs_coverage(d: AttributeDefinition) -> bool:
 @dataclass(frozen=True)
 class AttributeBinding:
     """The definitions of the keys a query names, as the asker may see them, and which connector keys are ``indexed``
-    (``needs_coverage``): every other one is unknown on every record of its connector."""
+    (``needs_coverage``): every other one is unknown on every record of its connector. ``asked`` holds the words each
+    enum condition was asked in, by its key and the option ids they resolved to."""
 
     definitions: Mapping[str, AttributeDefinition]
     indexed: frozenset[str] = frozenset()
+    asked: Mapping[tuple[str, tuple[str, ...]], tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def keys(self) -> list[str]:
@@ -172,9 +174,13 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
         if definition is None:
             raise UnknownAttribute(key)
         bound[key] = definition
+    asked: dict[tuple[str, tuple[str, ...]], tuple[str, ...]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, FieldCondition) and cond.attribute:
+            words = tuple(cond.in_ or ())
             _check_condition(cond, bound[cond.field])
+            if words and bound[cond.field].type is AttributeType.ENUM:
+                asked[cond.field, tuple(cond.in_ or ())] = words
     by = query.group_by
     if by is not None and is_attribute_key(by.field):
         d = bound[str(by.field)]
@@ -184,7 +190,7 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
         d = bound[str(query.aggregate.field)]
         if d.type is not AttributeType.NUMBER:
             raise AttributeQueryError(f"{query.aggregate.op} needs a number; {d.label} is {d.type.value}")
-    return AttributeBinding(bound)
+    return AttributeBinding(bound, asked=asked)
 
 
 #: How an enum value whose option the definition does not list is shown: never its stored id, which names nothing the
@@ -208,9 +214,18 @@ def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a 
     return REMOVED_OPTION if d.status is DefinitionStatus.DEPRECATED else UNKNOWN_OPTION
 
 
-def shown_asked(d: AttributeDefinition, value: str) -> str:
-    """A condition value as the conditions-as-applied line shows it: an option by its label, anything else as asked."""
-    return (d.enum_label(value) or value) if d.type is AttributeType.ENUM else value
+def asked_words(binding: AttributeBinding, key: str, values: Iterable[str]) -> list[str]:
+    """An enum condition's values in the words they were asked in. Naming the option of an id the asker sent would tell
+    them a name that no record they can read need hold, and a label two options share would not say which was counted."""
+    held = tuple(values)
+    return list(binding.asked.get((key, held), held))
+
+
+def judged_words(d: AttributeDefinition, values: Iterable[str]) -> list[str]:
+    """A condition's values as the judge reads them: options by label, as its rows show them."""
+    if d.type is not AttributeType.ENUM:
+        return list(values)
+    return list(dict.fromkeys(d.enum_label(v) or v for v in values))
 
 
 def options_of(d: AttributeDefinition, asked: str) -> list[str]:
@@ -427,7 +442,7 @@ def relative_bounds(query: RecordQuery) -> bool:
 __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
-    "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "relative_bounds",
+    "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "asked_words", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
-    "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_asked", "shown_value", "with_shown_values",
+    "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_value", "with_shown_values",
 ]
