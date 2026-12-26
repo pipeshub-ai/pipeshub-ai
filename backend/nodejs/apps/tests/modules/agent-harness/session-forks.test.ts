@@ -28,7 +28,6 @@ import {
   rewriteArtifactMarkers,
   UNAVAILABLE_ARTIFACT_MARKER,
 } from '../../../src/modules/agent-harness/projection/artifact-access';
-import { sourceMessage } from '../../../src/libs/repositories/agent-harness/session-forks/mongo';
 import { testCipher } from './support/data-protection';
 import {
   describeSessionForkContract,
