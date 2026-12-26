@@ -11,6 +11,10 @@ Code that opens an ``aiohttp`` session of its own, outside these wrappers, passe
 ``**aiohttp_tracing("<who is called>")`` to the session it opens: every request of that
 session is then announced the same way, through aiohttp's own tracing interface. A
 request sent with ``requests`` is timed with ``request(...)`` where it is made.
+
+A caller for which a refusal is a normal answer (a cache lookup answered 404) passes
+``trace_request_ctx=expected_statuses(...)`` to that one request: it is then announced as
+``expected``, so a listener does not count it as a failure.
 """
 
 from __future__ import annotations
@@ -21,9 +25,11 @@ from typing import TYPE_CHECKING, Any
 from app import platform_events
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from types import SimpleNamespace
 
 COMPLETED = "http.client.request.completed"
+_EXPECTED_STATUSES = "expected_statuses"
 NO_RESPONSE = "error"
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 _FIRST_STATUS, _LAST_STATUS = 100, 599
@@ -46,8 +52,11 @@ def upstream_of(client: object) -> str:
     return cls.__name__
 
 
-def completed(upstream: str, method: str, started: float, status: object = None, *, library: str = "httpx") -> None:
-    """One request ended: answered with ``status``, or failed with none. ``started``: ``time.perf_counter()`` before it."""
+def completed(
+    upstream: str, method: str, started: float, status: object = None, *, library: str = "httpx", expected: bool = False,
+) -> None:
+    """One request ended: answered with ``status``, or failed with none. ``started``: ``time.perf_counter()`` before it.
+    ``expected``: the caller said beforehand that this status is a normal answer to this request."""
     if not platform_events.has_listeners(COMPLETED):
         return
     verb = method.upper() if isinstance(method, str) else ""
@@ -58,7 +67,18 @@ def completed(upstream: str, method: str, started: float, status: object = None,
         status_class=status_class(status),
         duration_seconds=time.perf_counter() - started,
         library=library,
+        expected=expected,
     )
+
+
+def expected_statuses(statuses: frozenset[int]) -> Mapping[str, Any]:
+    """The ``trace_request_ctx`` of one aiohttp request whose caller handles ``statuses`` as normal answers. Only for a
+    session opened with ``aiohttp_tracing``; any other session ignores it."""
+    return {_EXPECTED_STATUSES: statuses}
+
+
+def _is_expected(status: int, request_context: object) -> bool:
+    return isinstance(request_context, dict) and status in request_context.get(_EXPECTED_STATUSES, ())
 
 
 class request:  # lower case: used as ``with request(...) as call``
@@ -94,7 +114,11 @@ def aiohttp_tracing(upstream: str) -> dict[str, Any]:
         context.method = params.method
 
     async def answered(_session: object, context: SimpleNamespace, params: aiohttp.TraceRequestEndParams) -> None:
-        completed(upstream, context.method, context.started, params.response.status, library="aiohttp")
+        status = params.response.status
+        completed(
+            upstream, context.method, context.started, status, library="aiohttp",
+            expected=_is_expected(status, context.trace_request_ctx),
+        )
 
     async def failed(_session: object, context: SimpleNamespace, _params: aiohttp.TraceRequestExceptionParams) -> None:
         completed(upstream, context.method, context.started, library="aiohttp")

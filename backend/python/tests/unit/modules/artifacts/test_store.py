@@ -18,6 +18,7 @@ from app.modules.artifacts.store import (
     NodeArtifactStore,
     artifact_writes_available,
 )
+from tests.support.platform_event_capture import captured_events, facts
 from tests.unit.modules.artifacts.fake_storage import SIGNATURE, FakeStorage
 
 if TYPE_CHECKING:
@@ -137,6 +138,19 @@ async def test_read_urls_get_and_ranges_list_and_delete(storage: FakeStorage) ->
     assert [r["rev"] for r in revisions] == [REV]
     assert await store.delete_revision("org-1", plan.document_id) == 1
     assert await store.list_revisions("org-1", "vr-1") == []
+
+
+async def test_a_missing_file_is_announced_as_expected_only_when_the_read_is_optional(storage: FakeStorage) -> None:
+    store = _store(storage)
+    with captured_events("http.client.request.completed") as events:
+        plan = await store.presign_revision("org-1", "vr-1", REV, [("record.json", "application/json")])
+        urls = await store.read_urls("org-1", plan.document_id, ["record.json"])
+        assert await store.get_if_present(urls["record.json"]) is None
+        with pytest.raises(aiohttp.ClientError):
+            await store.get(urls["record.json"])
+
+    reads = [r for r in facts(events, "http.client.request.completed") if r["method"] == "GET"]
+    assert [(r["status_class"], r["expected"]) for r in reads] == [("4xx", True), ("4xx", False)]
 
 
 async def test_delete_sends_the_listed_stamp_and_deletes_when_unchanged(storage: FakeStorage) -> None:
