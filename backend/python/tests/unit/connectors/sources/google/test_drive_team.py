@@ -1771,9 +1771,6 @@ class TestForeignSharedDrive:
 
         connector.data_entities_processor.delete_permission_from_record.assert_not_awaited()
         connector.data_entities_processor.add_permission_to_record.assert_awaited_once()
-        asked = [c for c in connector.data_entities_processor.inheritance_when_unreadable.await_args_list
-                 if c.args[1] == "rec-L"]
-        assert asked and all(c.kwargs.get("written_back") is False for c in asked), "the folder is only looked at"
 
     async def test_a_revoked_leaver_is_not_written_back_while_their_file_grants_wait(self, connector) -> None:
         """The group revocation is stored once written; a failed file cleanup is retried, not undone."""
@@ -2368,6 +2365,10 @@ class TestForeignSharedDrive:
 
         assert result.record.parent_external_record_id == folder
         assert result.record.inherit_permissions is inherits
+        looked_at = [c for c in connector.data_entities_processor.inheritance_when_unreadable.await_args_list
+                     if c.args[1] in ("rec-F", "rec-L")]
+        assert bool(looked_at) is (member and parent in ("folder-F", "folder-L") and not stand_in)
+        assert all(c.kwargs.get("written_back") is False for c in looked_at), "the folder is only looked at"
 
     @pytest.mark.parametrize(("shown", "folder"), [(["folder-L"], "folder-L"), (["own-drive"], None)], ids=["moved", "root"])
     async def test_a_hidden_folder_is_asked_of_a_manager_once_and_the_item_is_placed_there(self, connector, shown, folder) -> None:
