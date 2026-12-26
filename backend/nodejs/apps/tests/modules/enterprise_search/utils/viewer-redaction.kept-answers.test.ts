@@ -13,6 +13,7 @@ import {
   useConversationExtensions,
 } from '../../../../src/modules/enterprise_search/services/conversation/conversation-extensions';
 import {
+  ANSWER_DELETED,
   ANSWER_LOST,
   ANSWER_UNCONFIRMED,
   newReadable,
@@ -157,6 +158,17 @@ describe("the answers an asker's own failed run keeps", () => {
       expect(texts(kept)[0]).to.equal('Carol earns 185k.');
       expect(kept).to.not.have.property('sourcesRead');
       sinon.assert.alwaysCalledWithExactly(readsOfRows, ORG, ['a2']);
+    });
+
+    it('a record its run read that was deleted since is told as deleted, as on a row that comes with its list', async () => {
+      const known = settled(['r-1'], ['r-2']);
+      known.deleted = new Set(['r-2']);
+      for (const a of [row(), bare()]) {
+        const out = await own(a, known);
+        expect(out.answerHidden).to.deep.equal({ ...ANSWER_DELETED });
+        expect(JSON.stringify(out)).to.not.include('185k');
+      }
+      sinon.assert.calledOnce(readsOfRows);
     });
 
     it('a token limited to some knowledge: an answer the run just gave is judged by it too', async () => {

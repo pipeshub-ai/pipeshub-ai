@@ -1794,8 +1794,9 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
       // Both lists were written as the answer was made, from sources its run was given after an access check.
       const used = new Set([
         ...(m.citations ?? []).map(recordIdOf),
-        ...(parseSourcesRead((m as { sourcesRead?: unknown }).sourcesRead)
-          ?.recordIds ?? []),
+        ...(parseSourcesRead(
+          (withReads(m) as { sourcesRead?: unknown }).sourcesRead,
+        )?.recordIds ?? []),
       ]);
       const isDeleted = (id?: string): boolean =>
         id !== undefined && used.has(id) && readable.deleted?.has(id) === true;
