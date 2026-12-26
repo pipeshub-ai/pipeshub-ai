@@ -42,6 +42,7 @@ from app.sources.external.microsoft.outlook.outlook import (
     OutlookCalendarContactsResponse,
 )
 from app.utils.error_class import error_text
+from app.utils.logging_fields import log_event
 
 logger = logging.getLogger(__name__)
 
@@ -935,7 +936,7 @@ class Outlook:
         deleted = await self.client.me_delete_messages(message_id=draft_id)
         if deleted.success:
             return ""
-        logger.warning("Failed to delete the unsent Outlook draft %s", draft_id)
+        log_event(logger, "outlook.draft_delete.failed", level=logging.WARNING, draft_id=draft_id)
         return f" Its unsent draft could not be deleted and is still in the mailbox (message id {draft_id})."
 
     async def _send_reply(
@@ -981,12 +982,12 @@ class Outlook:
         path="/tools/outlook/reply_to_message",
         short_description="Reply to an Outlook email message",
         description=(
-            "Reply to a specific Outlook email message by its ID. Sends a reply only to the original sender."
+            "Reply to a specific Outlook email message by its ID. The reply goes to its reply-to address, or to its sender when it has none."
             + _OWN_ACCOUNT_ONLY
         ),
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="ID of the message to reply to", required=True),
-            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Who the reply goes to: the email address of the original sender, as the message gives it. The user sees it before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
+            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Who the reply goes to: the email addresses in the message's replyTo, or its sender's when it has none. The user sees it before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
             ToolParameter(name="comment", type=ParameterType.STRING, description="Reply comment / body text", required=True),
         ],
         tags=[Tag(key="category", value="email"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],
@@ -1013,7 +1014,7 @@ class Outlook:
         description="Reply to all recipients of an Outlook email message by its ID." + _OWN_ACCOUNT_ONLY,
         parameters=[
             ToolParameter(name="message_id", type=ParameterType.STRING, description="ID of the message to reply-all to", required=True),
-            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Everyone the reply goes to: the email addresses of the original sender and of all its To and Cc recipients, without the signed-in account. The user sees them before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
+            ToolParameter(name="to_recipients", type=ParameterType.LIST, description="Everyone the reply goes to: the email addresses in the message's replyTo, or its sender's when it has none, and of all its To and Cc recipients, without the signed-in account. The user sees them before approving, and nothing is sent if the reply would go to anyone else", required=True, items={"type": "string"}),
             ToolParameter(name="comment", type=ParameterType.STRING, description="Reply-all comment / body text", required=True),
         ],
         tags=[Tag(key="category", value="email"), Tag(key="type", value="destructive"), Tag(key="effect", value="write")],

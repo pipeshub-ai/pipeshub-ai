@@ -45,6 +45,7 @@ from app.sources.external.microsoft.outlook.outlook import (
     _dict_to_message,
     _dict_to_recipient,
 )
+from tests.support.log_capture import assert_text_free
 
 
 # ---------------------------------------------------------------------------
@@ -631,7 +632,7 @@ class TestReplyTools:
         ol = _replying(to=[ANA], me_messages_message_send=failed, me_delete_messages=failed)
         err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", stated))
         assert "still in the mailbox (message id DRAFT)" in err["error"]
-        assert "text from Graph" not in caplog.text
+        assert_text_free(caplog.records, "text from Graph")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("tool", "action", "body_type"), [
