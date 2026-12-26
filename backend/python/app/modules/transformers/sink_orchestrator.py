@@ -28,7 +28,7 @@ from app.modules.artifacts.models import WrittenRevision
 from app.modules.artifacts.store import ArtifactStoreError, NodeArtifactStore
 from app.modules.artifacts.writer import ArtifactWriter
 from app.modules.citation_verifier.indexed_events import publish_record_indexed_later
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.connector_off_events import indexed_revision_fields
 from app.modules.indexing.embed_resume import cleared_fields, current_attempt
 from app.modules.indexing.entity_facets import has_item_type, item_types_of
@@ -97,7 +97,7 @@ from app.services.graph_db.common.record_visibility import (
     indexed_copy_fields,
     is_live_record,
 )
-from app.services.graph_db.conditions import NOT_TRUE, Cond
+from app.services.graph_db.conditions import EQ, IS_NULL, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.precision_flip import PrecisionFlip
 from app.services.parsing.wait_reason import clearing_fields
@@ -645,8 +645,8 @@ class SinkOrchestrator(Transformer):
         if not rev or ctx.settings.get(RUN_SUPERSEDED):
             return
         try:
-            stored = await self.graph_provider.update_node(
-                ctx.record.id, CollectionNames.RECORDS.value, marker_fields(ParseNowStatus.STORED, str(rev)),
+            stored = await run_copy.write_while_held(
+                self.graph_provider, ctx.record.id, marker_fields(ParseNowStatus.STORED, str(rev)),
             )
         except Exception:
             if required:
@@ -1241,9 +1241,16 @@ class SinkOrchestrator(Transformer):
             updated = await self.swap.commit(ctx, swap, fields)
         else:
             # Not on a trashed record: its vectors stay for a restore, and the purge removes them.
+            run = run_copy.held(record.id)
+            holds = [] if run is None else [Cond("virtualRecordId", EQ, run.vrid) if run.vrid else Cond("virtualRecordId", IS_NULL)]
             updated = await self.graph_provider.update_node_fields_if(
-                record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE)],
+                record.id, CollectionNames.RECORDS.value, fields, [Cond("isDeleted", NOT_TRUE), *holds],
             )
+            if not updated and run is not None:
+                updated = await run_copy.raise_if_left(
+                    self.graph_provider, run, record.virtual_record_id, ProgressStatus.COMPLETED.value)
+        if updated:
+            run_copy.moved(record.id, record.virtual_record_id)
         if landed is not None:
             landed.append(bool(updated))
         if not updated:

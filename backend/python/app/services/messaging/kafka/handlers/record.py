@@ -72,7 +72,12 @@ from app.modules.code_graph.build_state import (
     claimed_build_already_ran,
     request_is_stale,
 )
-from app.modules.indexing import keep_old_copy, refresh_intent, replay_set
+from app.modules.indexing import (
+    keep_old_copy,
+    refresh_intent,
+    replay_set,
+    run_copy,
+)
 from app.modules.indexing.connector_off_events import (
     HELD_FOR_DELETE_DELAY_S,
     SAME_BYTES_GIVE_UP_LABEL,
@@ -3344,6 +3349,7 @@ class RecordEventHandler(BaseEventService):
                 return
             # Read before the download, so the COMPLETED write never names a revision newer than the bytes it indexed.
             begin_run_revision({**record, "_key": record_id})
+            run_copy.begin(record_id, record)
             run_started_ms = get_epoch_timestamp_in_ms()
             seen = record.get("lastIndexTimestamp")
             run_seen_done = seen if isinstance(seen, int) and not isinstance(seen, bool) else None
@@ -4292,6 +4298,7 @@ class RecordEventHandler(BaseEventService):
             # Last, so every status write above is shaped by the run.
             end_run()
             end_attempt()
+            run_copy.end()
             end_previous_rows()
             replay_set.end_delivery()
 

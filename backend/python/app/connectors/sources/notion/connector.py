@@ -1062,8 +1062,8 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             # Asked before this sync queues anything, so it never waits for its own work.
             if await self.data_entities_processor.is_indexing(self.connector_id):
                 raise RuntimeError(
-                    "pages are still being indexed, so the switch to per-person access has not started. "
-                    "It is tried again at the next sync"
+                    "pages are still being indexed, so the switch to per-person access has not started and everyone "
+                    "sees what they saw before. It is tried again at the next sync"
                 )
             # Close the way in through the workspace first, then the one through each parent.
             record_group.inherit_permissions = False
@@ -1566,11 +1566,6 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if record.id not in first_read:
                     await self.data_entities_processor.add_permission_to_record(record, [grant])
             readable.update(live)
-            # The walk no longer reaches an unchanged page.
-            await self._queue_waiting(record_type, [
-                stored[e] for e in live
-                if e in stored and stored[e].id not in first_read and _waits_for_a_reader(stored[e])])
-
             candidates = [stored[e] for e in granted if e in stored and e not in live]
             verdicts = await gather_with_concurrency(
                 self._PLACEHOLDER_SWEEP_CONCURRENCY,
@@ -1578,11 +1573,19 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 return_exceptions=True,
             )
             lost: list[str] = []
+            confirmed: list[str] = []
             for record, verdict in zip(candidates, verdicts):
                 if isinstance(verdict, BaseException) or verdict[0] == "unknown":
                     complete = False  # not confirmed either way: the grant stays
                 elif verdict[0] == "gone":
                     lost.append(granted[record.external_record_id])
+                else:
+                    confirmed.append(record.external_record_id)
+            readable.update(confirmed)
+            # The walk no longer reaches an unchanged page.
+            await self._queue_waiting(record_type, [
+                stored[e] for e in (*live, *confirmed)
+                if e in stored and stored[e].id not in first_read and _waits_for_a_reader(stored[e])])
             if lost:
                 self.logger.debug(
                     "Notion per-user sync: user %s can no longer open %d %s(s)", connection.user_id, len(lost), object_type

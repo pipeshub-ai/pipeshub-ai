@@ -5996,6 +5996,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """See :meth:`IGraphDBProvider.write_attempt_start`."""
         rev = fields.get("contentRev")
@@ -6006,16 +6008,25 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         }
         if rev is not None:
             bind_vars["rev"] = rev
-        rows = await self.http_client.execute_aql(
-            f"""
+        filters = []
+        for i, (name, value) in enumerate((expected or {}).items()):
+            bind_vars[f"f{i}"] = name
+            if value is not None:
+                bind_vars[f"v{i}"] = value
+            filters.append(f"FILTER doc[@f{i}] == " + ("null" if value is None else f"@v{i}"))
+        query = f"""
             FOR doc IN @@collection
                 FILTER doc._key == @key
+                {" ".join(filters)}
                 {lets}
                 UPDATE doc WITH MERGE({patch}, @fields) IN @@collection
                 RETURN 1
-            """,
-            bind_vars, transaction,
-        )
+            """
+        if expected:
+            # A write-write conflict is run again, so the expectation is checked against the winner's write (update_node_fields_if_match).
+            rows = await self._retry_write_conflicts(lambda: self.http_client.execute_aql(query, bind_vars, transaction), transaction)
+        else:
+            rows = await self.http_client.execute_aql(query, bind_vars, transaction)
         return bool(rows)
 
     async def update_node_if_unchanged(

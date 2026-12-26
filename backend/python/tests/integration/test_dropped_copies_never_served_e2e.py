@@ -14,6 +14,7 @@ import dataclasses
 import json
 import logging
 import uuid
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -54,7 +55,10 @@ from app.models.entities import (
 )
 from app.modules.indexing import run as run_module
 from app.modules.indexing.connector_off_events import INDEXED_REVISION_FIELD
+from app.modules.indexing.run_copy import RecordLeftCopy
 from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
+from app.modules.transformers import sink_orchestrator as sink_module
+from app.modules.transformers.transformer import TransformContext
 from app.services.graph_db.common.record_visibility import is_searchable_record
 from app.services.messaging.config import (
     IndexingEvent,
@@ -92,7 +96,7 @@ from tests.integration.test_duplicate_copies_found_by_real_search_e2e import (  
 from tests.support.vector_db import make_config_service
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Callable
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.events.events import EventProcessor
 
@@ -218,6 +222,7 @@ async def test_points_no_record_holds_are_never_served(
 
         for f in alone:
             doc = await _doc(w, f.twin_id)
+            assert doc.get("contentRev") is None, "a stage job of the old content is refused by its revision"
             assert doc["virtualRecordId"] not in (None, f.vrid) and not is_searchable_record(doc)
             assert await _points(w, f.vrid), "the points are still there: only the graph keeps them out of search"
         await only_the_rest()
@@ -288,9 +293,18 @@ class _Blobs:
         return self.stored.get(vrid)
 
 
-def _handler(w: _World) -> tuple[RecordEventHandler, list[str]]:
+async def _complete(w: _World, record_id: str, vrid: str) -> None:
+    """The sink's own write that ends a run."""
+    [record] = (await w.graph.get_typed_records_batch([record_id], raise_on_error=True)).values()
+    record.virtual_record_id = vrid
+    sink = SimpleNamespace(graph_provider=w.graph, logger=logger, config_service=None, _tell_record_indexed=AsyncMock())
+    with patch.object(sink_module, "notify_record_indexed", AsyncMock()):
+        assert await sink_module.SinkOrchestrator._update_indexing_status(sink, TransformContext(record=record))
+
+
+def _handler(w: _World, before_complete: Callable[[], Awaitable[object]] | None = None) -> tuple[RecordEventHandler, list[str]]:
     """The indexing service's handler over the world's stores. A parse writes one point of the new content under the
-    virtual record ``on_event`` chose, and completes the record as the sink does; the ids end in the list."""
+    virtual record ``on_event`` chose, and completes the record with the sink's write; the ids end in the list."""
     written: list[str] = []
 
     async def parse(*_a: object, **kwargs: Any) -> AsyncIterator[PipelineEvent]:  # noqa: ANN401
@@ -300,7 +314,9 @@ def _handler(w: _World) -> tuple[RecordEventHandler, list[str]]:
         await w.vectors.upsert_points(w.collection, [VectorPoint(
             id=str(uuid.uuid4()), dense_vector=[0.5, 0.5, 0.0, 0.0], sparse_vector=SPARSE,
             payload=vector_point_payload({"virtualRecordId": vrid, "orgId": w.org_id, "blockId": "n0"}, "a new reading"))])
-        await w.graph.update_node(record_id, RECORDS, {"indexingStatus": "COMPLETED", "hasIndexedCopy": True, "virtualRecordId": vrid})
+        if before_complete is not None:
+            await before_complete()
+        await _complete(w, record_id, vrid)
         yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE, data=PipelineEventData(record_id=record_id))
 
     processor: EventProcessor = _processor(w)
@@ -314,12 +330,22 @@ def _handler(w: _World) -> tuple[RecordEventHandler, list[str]]:
     return RecordEventHandler(logger=logger, config_service=config, event_processor=processor, producer=AsyncMock()), written
 
 
-async def _deliver(w: _World, handler: RecordEventHandler, event_type: str, payload: dict, answer: object) -> BaseException | None:
+async def _deliver(
+    w: _World, handler: RecordEventHandler, event_type: str, payload: dict, answer: object,
+    while_downloading: Callable[[], Awaitable[object]] | None = None, *, last_attempt: bool = False,
+) -> BaseException | None:
     """One delivery of the event, the connectors service answering the download with ``answer``; what it raised."""
-    api = AsyncMock(side_effect=answer) if isinstance(answer, BaseException) else AsyncMock(return_value={"data": answer})
+    async def download(*_a: object, **_k: object) -> dict:
+        if while_downloading is not None:
+            await while_downloading()
+        if isinstance(answer, BaseException):
+            raise answer
+        return {"data": answer}
+
+    api = AsyncMock(side_effect=download)
     with patch.object(record_module, "generate_jwt", AsyncMock(return_value="t")), patch.object(record_module, "make_api_call", api):
         try:
-            _ = [e async for e in handler.process_event(event_type, {**payload, "is_final_failure": False})]
+            _ = [e async for e in handler.process_event(event_type, {**payload, "is_final_failure": last_attempt})]
         except Exception as raised:
             return raised
     return None
@@ -415,6 +441,101 @@ async def test_a_reindex_published_before_the_drop_does_not_touch_the_twins_copy
         assert (await _doc(w, f.copy_id))["virtualRecordId"] == written[0]
         assert await _points(w, f.vrid, membership=True) == twin
         assert await _served(w, w.owner1) == theirs
+
+
+# ---------------------------------------------------------------- a run that read the page before the drop
+
+
+@pytest.mark.parametrize("event_type", [EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value])
+@pytest.mark.parametrize("dropped", ["while downloading", "before the duplicate check", "while indexing"])
+async def test_a_run_that_read_the_page_before_the_drop_cannot_finish(
+    world: _World, dropped: str, event_type: str,  # noqa: F811
+) -> None:
+    w = world
+    with org_context.for_org(w.org_id, job="dropped-copies-it"):
+        await _attach_and_promote(w)
+        f = w.copies()[0]
+        await _drop(w, [f.copy_id], w.k2)  # a page that waits for its first run
+        payload = await _event_of(w, f.copy_id)
+        drops: list[str] = []
+
+        async def drop_once() -> None:
+            if not drops:
+                drops.append((await _doc(w, f.copy_id))["virtualRecordId"])
+                await _drop(w, [f.copy_id], w.k2)
+
+        handler, written = _handler(w, drop_once if dropped == "while indexing" else None)
+        if dropped == "before the duplicate check":
+            check = handler.event_processor._check_duplicate_by_md5
+
+            async def dropped_then_checked(*a: object, **k: object) -> object:
+                await drop_once()
+                return await check(*a, **k)
+
+            handler.event_processor._check_duplicate_by_md5 = dropped_then_checked
+        raised = await _deliver(w, handler, event_type, payload, b"what everyone saw before",
+                                drop_once if dropped == "while downloading" else None, last_attempt=True)
+        assert isinstance(raised, RecordLeftCopy), raised
+        doc = await _doc(w, f.copy_id)
+        assert doc["indexingStatus"] in ("NOT_STARTED", "QUEUED"), "it costs no attempt, so the last one fails no page"
+        assert drops and doc["virtualRecordId"] not in (*drops, *written) and not doc["hasIndexedCopy"]
+        await _hidden(w, f)
+
+        # The same event again reads the page anew, and that is the copy served.
+        assert await _deliver(w, handler, event_type, payload, b"what the reader sees now") is None
+        doc = await _doc(w, f.copy_id)
+        assert is_searchable_record(doc) and doc["virtualRecordId"] == written[-1]
+        assert len(written) == (2 if dropped == "while indexing" else 1) and len(set(written)) == len(written)
+
+
+async def test_a_page_dropped_before_it_waits_for_a_running_twin_is_not_completed_by_it(world: _World) -> None:  # noqa: F811
+    w = world
+    with org_context.for_org(w.org_id, job="dropped-copies-it"):
+        await _attach_and_promote(w)
+        f = w.copies()[0]
+        await _drop(w, [f.copy_id], w.k2)
+        await w.graph.update_node(f.twin_id, RECORDS, {"indexingStatus": "IN_PROGRESS"})
+        payload = {k: v for k, v in (await _event_of(w, f.copy_id)).items() if k not in ("forceReindex", "refreshPaidOutputs")}
+        handler, written = _handler(w)
+        check = handler.event_processor._check_duplicate_by_md5
+
+        async def dropped_then_checked(*a: object, **k: object) -> object:
+            await _drop(w, [f.copy_id], w.k2)
+            return await check(*a, **k)
+
+        handler.event_processor._check_duplicate_by_md5 = dropped_then_checked
+        raised = await _deliver(w, handler, EventTypes.NEW_RECORD.value, payload, f.content)
+        assert isinstance(raised, RecordLeftCopy), raised
+        await w.graph.update_node(f.copy_id, RECORDS, {"indexingStatus": "QUEUED"})
+        await w.graph.update_node(f.twin_id, RECORDS, {"indexingStatus": "COMPLETED"})
+        assert await w.graph.update_queued_duplicates_status(f.twin_id, "COMPLETED", f.vrid) == 0
+        assert written == []
+        await _hidden(w, f)
+
+
+async def test_a_page_dropped_while_it_is_attached_to_a_twin_is_not_completed(world: _World) -> None:  # noqa: F811
+    w = world
+    with org_context.for_org(w.org_id, job="dropped-copies-it"):
+        await _attach_and_promote(w)
+        f = w.copies()[0]
+        await _drop(w, [f.copy_id], w.k2)
+        payload = {k: v for k, v in (await _event_of(w, f.copy_id)).items() if k not in ("forceReindex", "refreshPaidOutputs")}
+        theirs = await _points(w, f.vrid)
+        handler, written = _handler(w)
+        attached: list[str] = []
+
+        async def drop_when_attached(_doc_: dict) -> None:
+            attached.append((await _doc(w, f.copy_id))["virtualRecordId"])
+            await _drop(w, [f.copy_id], w.k2)
+
+        handler.event_processor._sync_entities_for_attached_copy = drop_when_attached
+        raised = await _deliver(w, handler, EventTypes.NEW_RECORD.value, payload, f.content)
+        assert attached == [f.vrid], "the page was on its twin's copy when it was dropped"
+        assert isinstance(raised, RecordLeftCopy), raised
+        doc = await _doc(w, f.copy_id)
+        assert doc["virtualRecordId"] != f.vrid and not doc["hasIndexedCopy"] and written == []
+        await _hidden(w, f)
+        assert await _points(w, f.vrid) == theirs
 
 
 # ---------------------------------------------------------------- nothing completes a dropped page from what it held
@@ -518,6 +639,7 @@ async def test_a_page_is_read_only_while_somebody_holds_it(world: _World) -> Non
             assert refused.value.status_code == 403 and refused.value.detail == _READ_REFUSALS[1]
             connector._stream_record_once.assert_not_awaited()
             assert await _notion(w, licensed=False).stream_record(record) == "content"
+        connections.return_value = [reader]  # connected again, so only the missing grant refuses
         await w.graph.batch_delete_edges([{
             "from_id": w.keys[w.owner2], "from_collection": CollectionNames.USERS.value, "to_id": record.id, "to_collection": RECORDS,
         }], collection=CollectionNames.PERMISSION.value)

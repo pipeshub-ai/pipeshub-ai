@@ -3962,6 +3962,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """See :meth:`IGraphDBProvider.write_attempt_start`."""
         collection = CollectionNames.RECORDS.value
@@ -3974,11 +3976,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         }
         if rev is not None:
             parameters["rev"] = rev
+        conditions = _cypher_expectations(expected, parameters) if expected else []
         rows = await self.client.execute_query(
             f"""
             MATCH (n:{collection_to_label(collection)} {{id: $key}})
             SET n.{_MATCH_LOCK} = true
             REMOVE n.{_MATCH_LOCK}
+            {"WITH n WHERE " + " AND ".join(conditions) if conditions else ""}
             {run_with}
             SET n += {run_patch}, n += $updates
             {_cypher_kh_state_for("n", collection_to_label(collection), updates)}

@@ -1155,6 +1155,30 @@ class TestQueueWaitingRecords:
         await processor.queue_waiting_records(_plain(tx), "c1")
         assert [e["payload"]["recordId"] for e in published] == ["a", "b"]
 
+    @pytest.mark.parametrize("read_as", ["NOT_STARTED", "FAILED"])
+    async def test_a_record_indexing_moved_on_since_it_was_read_is_not_sent(self, read_as: str) -> None:
+        reason = _READ_REFUSALS[0] if read_as == "FAILED" else None
+        processor, tx, published = _dropping_processor(
+            _processor_class(), {i: _waiting(i, indexingStatus=read_as, reason=reason) for i in ("moved", "still")})
+        records, store = _plain(tx), processor.data_store_provider
+        by_field = store.graph_provider.get_nodes_by_field_in.side_effect
+
+        async def read_then_moved(*args: object, **kw: object) -> list[dict]:
+            read = [dict(doc) for doc in by_field(*args, **kw)]
+            tx.docs["moved"]["indexingStatus"] = "COMPLETED"
+            return read
+
+        async def compare_and_set(ids: list[str], expected: str, new: str) -> list[str]:
+            changed = [i for i in ids if tx.docs[i]["indexingStatus"] == expected]
+            for i in changed:
+                tx.docs[i]["indexingStatus"] = new
+            return changed
+
+        store.graph_provider.get_nodes_by_field_in.side_effect = read_then_moved
+        store.compare_and_set_indexing_status = AsyncMock(side_effect=compare_and_set)
+        await processor.queue_waiting_records(records, "c1", refusals=_READ_REFUSALS)
+        assert [e["payload"]["recordId"] for e in published] == ["still"]
+
     @pytest.mark.parametrize("down", ["graph", "broker"])
     async def test_an_outage_fails_nothing_and_marks_nothing_queued(self, down: str) -> None:
         processor, tx, published = _dropping_processor(_processor_class(), {"a": _waiting("a")})
@@ -1309,6 +1333,21 @@ class TestFirstReader:
         with acting_as(_connection()):
             await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
         assert [step for step in order if step[0] != "grant"] == [("queue", ["r-p1"])]
+
+    @pytest.mark.parametrize(("verdict", "queued"), [
+        (("in_scope", {}), [("queue", ["r-p1"]), ("queue", ["r-f1"])]), (("gone", None), []), (("unknown", None), []),
+        (ConnectionError("notion"), [])], ids=["readable", "gone", "unknown", "outage"])
+    async def test_a_page_search_leaves_out_is_queued_with_its_files_only_once_confirmed_by_id(
+        self, verdict: tuple | Exception, queued: list[tuple],
+    ) -> None:
+        page = _record("p1", status="FAILED", reason=_READ_REFUSALS[1])
+        file = _record("f1", record_type=RecordType.FILE, parent="p1", status="FAILED", reason=_READ_REFUSALS[1])
+        connector = _reconcile_setup(
+            {"data_source": {}, "page": {}}, [page, file], granted=[page], verdicts={"p1": verdict})
+        order = self._ordered(connector, {})
+        with acting_as(_connection()):
+            await connector._reconcile_user_view(_connection(), SimpleNamespace(id="user-node"))
+        assert order == queued
 
     async def test_a_file_waits_for_a_reader_of_its_page_and_only_for_one(self) -> None:
         page, reason = _record("p1"), _READ_REFUSALS[0]

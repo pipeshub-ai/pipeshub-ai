@@ -1391,6 +1391,8 @@ class IGraphDBProvider(ABC):
         fields: dict[str, Any],
         now: int | None = None,
         transaction: str | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
     ) -> bool:
         """Write ``fields`` (an already-shaped status write) to the record and start an indexing attempt, in ONE statement.
 
@@ -1398,9 +1400,10 @@ class IGraphDBProvider(ABC):
         (``firstQueuedAt``), adds one to ``indexingAttempts`` (or sets it to 1 for a new run), and drops a stored
         ``pageCount`` when ``fields`` carry a ``contentRev`` the record does not hold. Reading the stored record
         where it is written is what keeps a reset that lands between a read and a write from being continued.
+        With ``expected`` the write applies only while every field in it still holds its value (``None`` means absent).
 
         Returns:
-            True iff the record exists and was written.
+            True iff the record exists, holds what was ``expected`` and was written.
         """
         pass
 

@@ -65,7 +65,7 @@ from app.modules.code_graph.block_projection import (
     drop_code_file_blocks,
     write_code_file_blocks_to_graph,
 )
-from app.modules.indexing import keep_old_copy
+from app.modules.indexing import keep_old_copy, run_copy
 from app.modules.indexing.embed_resume import chain_end_fields
 from app.modules.indexing.parse_now_marker import (
     run_settings,
@@ -2008,11 +2008,14 @@ class Processor:
                     virtual_record_id=prev_virtual_record_id,
                     event_type=event_type,
                 )
-            success = await self.graph_provider.update_node(
-                record_id,
-                CollectionNames.RECORDS.value,
-                shape_status_write(status_update),
-            )
+            if indexing_status == ProgressStatus.EMPTY:
+                success = await run_copy.write_while_held(self.graph_provider, record_id, shape_status_write(status_update))
+            else:
+                success = await self.graph_provider.update_node(
+                    record_id,
+                    CollectionNames.RECORDS.value,
+                    shape_status_write(status_update),
+                )
         if not success:
             self.logger.warning(
                 "Failed to update indexing status for record %s - record may not exist",
@@ -2445,9 +2448,7 @@ class Processor:
         async with fenced as write:
             if write:
                 await write.renew()      # before the write that matters, and before each long step: a body past its lease would be recovered while it runs
-            detached = await self.graph_provider.update_node(
-                record_id, CollectionNames.RECORDS.value, {"virtualRecordId": None}
-            )
+            detached = await run_copy.write_while_held(self.graph_provider, record_id, {"virtualRecordId": None})
             if not detached:
                 raise DocumentProcessingError(
                     "Failed to detach the virtual record of a skipped file", doc_id=record_id

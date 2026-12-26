@@ -9182,7 +9182,7 @@ class DataSourceEntitiesProcessor:
         virtual record from the record first, so it can neither bring the old copy back nor write over it for a
         record that still shares it; nor is the record a duplicate of an indexed one, its checksum being gone. The
         old copy stays with the records that share it, or goes with the orphan sweep. A run that already read the
-        record can still finish on the old one.
+        record cannot finish on what it read (``run_copy``).
 
         Queues nothing: what is read now may be the very copy taken out, so the caller queues them
         (``queue_waiting_records``) once a new read gives the content wanted. Until then they are NOT_STARTED,
@@ -9210,6 +9210,7 @@ class DataSourceEntitiesProcessor:
                         continue
                     dropped = {"id": record_id, HAS_INDEXED_COPY: False, "virtualRecordId": new_time_ordered_id(),
                                PENDING_VIRTUAL_RECORD_ID: None, "md5Checksum": None, INDEXED_REVISION_FIELD: None,
+                               "contentRev": None, "pageCount": None,  # a stage job of the old content finds its revision gone
                                **embed_resume.cleared_fields()}
                     if stored and stored.get("indexingStatus") == ProgressStatus.AUTO_INDEX_OFF.value:
                         updates.append({**dropped, PARSE_NOW_STATUS: None})
@@ -9279,7 +9280,9 @@ class DataSourceEntitiesProcessor:
                     await self.data_store_provider.compare_and_set_indexing_status(
                         refused, ProgressStatus.FAILED.value, ProgressStatus.NOT_STARTED.value)
                 # A read by type returns plain ``Record``s, which carry no reindex event.
-                waiting = list((await self.get_typed_records_by_ids(batch, raise_on_error=True)).values())
+                typed = (await self.get_typed_records_by_ids(batch, raise_on_error=True)).values()
+                # Indexing may have moved one on since it was read: a forced event would index it again.
+                waiting = [r for r in typed if r.indexing_status == ProgressStatus.NOT_STARTED.value]
                 queued = await self.reindex_existing_records(waiting)
             except Exception as e:
                 self.logger.warning("Connector %s: %d records wait to be queued: %s",
