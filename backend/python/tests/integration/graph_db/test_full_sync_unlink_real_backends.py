@@ -42,6 +42,9 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.core.base.sync_point.sync_point import SyncDataPointType, SyncPoint
 from app.connectors.core.sync.sync_coordinator import SyncLease
 from app.connectors.services.event_service import EventService
+from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
+    KnowledgeHubService,
+)
 from app.connectors.sources.web.connector import WebConnector
 from app.models.entities import (
     AppUserGroup,
@@ -266,10 +269,10 @@ class _Sync:
         return coordinator.task, lease
 
 
-async def _seed(graph: object) -> _Sync:
+async def _seed(graph: object, org_id: str | None = None) -> _Sync:
     run = uuid.uuid4().hex[:10]
     now = get_epoch_timestamp_in_ms()
-    org_id, connector_id = f"org-{run}", f"slack-{run}"
+    org_id, connector_id = org_id or f"org-{run}", f"slack-{run}"
     stamps = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
     assert await graph.batch_upsert_nodes(
         [{"id": connector_id, "orgId": org_id, "name": "Slack", "type": Connectors.SLACK_WORKSPACE.value,
@@ -1016,6 +1019,49 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     assert await members() == {sync.alice}
     assert await sync.can_read(sync.alice, "m1")
     assert not await sync.can_read(sync.bob, "m1"), "the licensed sync took bob's grant away first"
+
+
+async def _readers(sync: _Sync, name: str) -> dict[str, set[str]]:
+    """Who gets the record from the access check, from the search access list and from the knowledge hub's list."""
+    record, found = await sync.record_id(name), {"check": set(), "search": set(), "list": set()}
+    for who, user in (("alice", sync.alice), ("bob", sync.bob)):
+        if await sync.can_read(user, name):
+            found["check"].add(who)
+        if record in (await sync.graph.get_accessible_virtual_record_ids(user, sync.org_id, raise_on_error=True)).values():
+            found["search"].add(who)
+        page = await KnowledgeHubService(logger, sync.graph).get_nodes(
+            user_id=user, org_id=sync.org_id, q=name, flattened=True, node_types=["record"])
+        assert page.success, page.error
+        if record in {item.id for item in page.items}:
+            found["list"].add(who)
+    return found
+
+
+async def check_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync) -> None:
+    """Gone at the source, and kept as stored because without a licence nobody was asked whether it still opens there
+    (Google Drive, a file no listing shows): its grants stay, and only the connector's creator reads it."""
+    await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"createdBy": sync.alice})
+    await sync.processor.on_new_record_groups([sync.channel(readers=())])
+    record, grants = sync.message("kept", readers=(sync.alice, sync.bob), inherit=False)
+    record.virtual_record_id = str(uuid.uuid4())
+    await sync.processor.on_new_records([(record, grants)])
+    assert await _readers(sync, "kept") == dict.fromkeys(("check", "search", "list"), {"alice", "bob"})
+
+    async def source_without_it(s: _Sync) -> None:
+        await s.processor.on_new_record_groups([s.channel(readers=())])
+        s.processor.note_kept_records(s.connector_id, [await s.record_id("kept")])
+
+    await _licence(sync, allowed=False)
+    for _ in range(2):
+        task, _lease = await sync.full_sync(source_without_it)
+        await asyncio.wait_for(task, timeout=60)
+        assert (await _app_doc(sync)).get("accessLimit") == "CREATOR"
+        assert (await sync.links(RECORDS, await sync.record_id("kept")))["grants"] == 2, "kept as stored"
+        assert await _readers(sync, "kept") == dict.fromkeys(("check", "search", "list"), {"alice"})
+
+
+async def test_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync) -> None:
+    await check_a_record_kept_while_unlicensed_is_its_creators_alone(sync)
 
 
 _CURSOR_KEY = "messages"
