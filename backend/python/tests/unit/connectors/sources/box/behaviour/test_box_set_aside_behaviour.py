@@ -35,6 +35,7 @@ from test_box_departed_accounts_behaviour import (
 )
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.connector.failure_notices import ReconnectRequiredError
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.sync_runner import run_sync_task
 
@@ -304,3 +305,35 @@ class TestOpenedBeyondUsers:
         assert all(v == [] for v in got.values()), got
         for uid in (ALICE, BOB, CAROL, ERIN):
             assert over(box_api, db, uid) == set(), (uid, got)
+
+
+class TestARefusedSignInLeavesNoUnlink:
+    async def test_a_move_left_to_the_unlink_is_written_when_box_then_refuses_the_app(self, box_api, db, checkpoints) -> None:
+        """Zed, who is not in PipesHub, comes back, and the re-read of his records leaves file-plan, which Box moved out of
+        Team, to the platform's unlink: nobody in PipesHub reads it. Box then refuses the app at his next record. The
+        re-read keeps that gap out of the run's coverage, but the run fails, so nothing is unlinked: file-plan is written
+        where Box has it, or bob would go on reading it through Team."""
+        add(box_api, db, BOB)
+        add(box_api, db, ZED, pipeshub=False)
+        box_api.add_folder("fold-team", "Team", ZED)
+        box_api.collaborate("fold-team", BOB)
+        box_api.add_folder("fold-dest", "Dest", ZED)
+        box_api.add_file("file-plan", "plan.txt", ZED, parent="fold-team")
+        box_api.add_file("file-zz", "zz.txt", ZED, parent="fold-team")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        box_api.set_status(ZED, "inactive", keep_available=True)
+        await connector.run_sync()
+        box_api.items["file-plan"]["parent"] = "fold-dest"
+        # Bob's walk does not show file-zz either, so the re-read asks zed about both.
+        box_api.items["file-zz"]["parent"] = "fold-dest"
+        box_api.set_status(ZED, "active")
+        assert "file-plan" in db.readable(mail(BOB))
+        box_api.refuse_app_from("GET", "/2.0/files/file-zz", ZED)
+
+        with pytest.raises(ReconnectRequiredError):
+            await platform_full_sync_unlinking(connector, checkpoints, db)
+
+        assert connector.full_sync_coverage().complete is True, "the coverage alone does not tell that no unlink follows"
+        assert db.records["file-plan"].parent_external_record_id != "fold-team"
+        assert "file-plan" not in db.readable(mail(BOB))

@@ -377,7 +377,7 @@ class TestCreatePermissionFromPrincipal:
         assert result is not None
         assert result.entity_type == EntityType.GROUP
         assert result.external_id == "42"
-        c.data_entities_processor.note_kept_user_group.assert_awaited_once_with(c.connector_id, "42")
+        c.data_entities_processor.note_kept_user_group.assert_awaited_once_with(c.connector_id, "42", access_read=True)
         projects_sync._create_pseudo_group.assert_not_awaited()
         c.note_sync_problem.assert_not_called()
 

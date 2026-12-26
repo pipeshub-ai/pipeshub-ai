@@ -148,6 +148,7 @@
       "quarantined": "Tento běh opakovaně selhával a byl zastaven. Odešlete zprávu znovu a zkuste to ještě jednou.",
       "capabilityLost": "Nástroj nebo připojení, které tento agent potřebuje, už není k dispozici. Zkuste to znovu; pokud se to opakuje, obraťte se na správce.",
       "modelNoLongerConfigured": "Model AI, který tato konverzace používala, už není nastaven. Odešlete zprávu znovu a pokračujte s aktuálním modelem, nebo požádejte správce o kontrolu Modelů AI.",
+      "historyChanged": "Dřívější odpověď v tomto chatu už pro vás není dostupná, proto se tato úloha zastavila. Odešlete zprávu znovu a spusťte ji bez této odpovědi.",
       "engineUnavailable": "Programovací engine tohoto agenta teď na tomto nasazení nemůže běžet. Nic se neprovedlo. Obraťte se na správce.",
       "mcpUnavailable": "MCP servery teď nejsou dostupné. Zkuste to za minutu znovu; pokud se to opakuje, obraťte se na správce.",
       "mcpToolWithdrawn_one": "{{servers}} už nenabízí nástroj, který tento úkol používal, a proto se úkol zastavil. Pošlete zprávu znovu a pokračujte bez něj, nebo požádejte správce, ať nástroje aplikace zkontroluje.",
@@ -1257,6 +1258,7 @@
     "regenerate": "Vygenerovat znovu",
     "answerHidden": {
       "lost": "Tato odpověď je skrytá, protože použila zdroj, ke kterému už nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce, nebo se zeptejte znovu a dostanete odpověď z toho, co můžete otevřít teď.",
+      "sourceDeleted": "Tato odpověď je skrytá, protože asistent pro ni přečetl zdroj, který byl mezitím smazán. Zeptejte se znovu a dostanete odpověď z toho, co můžete otevřít teď.",
       "lostReader": "Tato odpověď je skrytá, protože použila zdroj, ke kterému nemáte přístup, například konektor nebo soubor, jehož sdílení se změnilo. Pokud ho potřebujete, požádejte správce.",
       "notTheirs": {
         "personal": "Tato odpověď je skrytá, protože vznikla s přístupem osoby, která se ptala, a ten vy nemáte.",
@@ -1979,6 +1981,7 @@
       "failed": "Do běžící úlohy to nelze přidat. Až úloha skončí, odešlete to znovu.",
       "send": "Přidat do běžící úlohy",
       "you": "Přidali jste",
+      "asker": "Přidala osoba, která se ptala",
       "notTaken": "Úloha skončila dřív, než mohla tuto zprávu použít."
     },
     "continuePrivately": {
@@ -2112,7 +2115,7 @@
     "mentionYourApps": "Vaše aplikace",
     "mentionCollections": "Kolekce",
     "sourceUnavailable": "Zdroj, který nemůžete otevřít",
-    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil. Položte ji znovu v chatu, do kterého patří.",
+    "notSentChatChanged": "Vaše otázka nebyla odeslána, protože se chat mezitím změnil nebo se začala psát jiná odpověď. Položte ji znovu v chatu, do kterého patří.",
     "nothingOpen": {
       "picked": "Nemůžete otevřít žádný ze zdrojů, na které je tento chat omezen. Vyberte jiné zdroje, nebo odeberte tyto a ptejte se ve všem, co můžete otevřít.",
       "question": "Nemůžete otevřít žádný ze zdrojů, ve kterých byla tato otázka položena. Vyberte jiné zdroje a zeptejte se znovu."
@@ -2748,6 +2751,8 @@
         "alreadyMembersSkipped_other": "{{count}} adres už patří členům, proto na ně nebyly odeslány pozvánky.",
         "noSeatsTitle": "Nebyli pozváni všichni",
         "noSeatsDescription": "Pro adresy, které zůstaly v seznamu, nebylo volné místo. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "noSeatsForDescription": "Pro tyto adresy nebylo volné místo: {{emails}}. Až budou odebráni uživatelé nebo přidána místa, odešlete pozvánky znovu.",
+        "notRestoredDescription": "Tyto osoby se teď nepodařilo vrátit zpět: {{emails}}. Za chvíli odešlete pozvánky znovu.",
         "alreadyMembersTitle": "Už jsou členy – pozvánky nebyly odeslány",
         "alreadyMembersDescription_one": "Tato adresa už patří aktivnímu členovi.",
         "alreadyMembersDescription_few": "Všechny adresy už patří aktivním členům.",
@@ -5336,6 +5341,14 @@
             "title": "Drupal Wiki odmítá dotazy na členy a strukturu stránek",
             "message": "Soukromé prostory se synchronizují jen s přístupem potvrzeným při dřívější synchronizaci, a to jen {{days}} dní po jeho potvrzení. Soukromé prostory, které nikdy nebyly synchronizovány nebo byly potvrzeny dříve, se přeskočí a hierarchie stránek není k dispozici. Otevřených prostorů se to netýká. Úplná synchronizace, včetně té spuštěné změnou filtrů, to pro soukromé prostory ukončí, dokud Drupal Wiki znovu nevypíše jejich členy.",
             "message_dated": "Soukromé prostory se synchronizují jen s přístupem potvrzeným při dřívější synchronizaci, a to jen {{days}} dní po jeho potvrzení. Soukromé prostory, které nikdy nebyly synchronizovány nebo byly potvrzeny dříve, se přeskočí a hierarchie stránek není k dispozici. Otevřených prostorů se to netýká. Úplná synchronizace, včetně té spuštěné změnou filtrů, to pro soukromé prostory ukončí, dokud Drupal Wiki znovu nevypíše jejich členy. Nejstarší používaný přístup byl potvrzen {{confirmedOn}}."
+          },
+          "access_limit_kept": {
+            "title": "Přístup se nepodařilo obnovit",
+            "message": "Přístup k obsahu tohoto konektoru zůstává omezený. Někteří lidé zde možná neotevřou obsah, který mohou otevřít ve zdroji. Poslední úplná synchronizace nemohla ve zdroji ověřit všechen obsah a přístupy. Spusťte úplnou synchronizaci znovu. Pokud se tato zpráva vrátí, zkontrolujte, zda účet konektoru může číst vše, co synchronizuje, včetně skupin a rolí."
+          },
+          "access_limit_held": {
+            "title": "Přístup se nepodařilo obnovit",
+            "message": "Přístup k obsahu tohoto konektoru zůstává omezený. Někteří lidé zde možná neotevřou obsah, který mohou otevřít ve zdroji. Poslední úplná synchronizace nemohla u části obsahu ověřit, kdo k němu má přístup. Skupiny a role: {{groups}}. Složky, kanály a prostory: {{places}}. Soubory a další položky: {{items}}. Zkontrolujte, zda je účet konektoru může číst včetně jejich členů, a pak spusťte úplnou synchronizaci znovu."
           },
           "folder_filter_unmatched": {
             "title": "Vzor složky nic nenašel",
@@ -12511,15 +12524,15 @@
     "memberRestoring": "Přístup k některým firemním zdrojům se obnovuje, takže vaše výsledky můžou být zatím neúplné.",
     "connector": {
       "affected": "Bude omezen",
-      "affectedTooltip": "Tento konektor přebírá přístupová práva ze svého zdroje, k čemuž je potřeba licenční klíč. Bez něj od {{date}} uvidí jeho obsah jen osoba, která ho vytvořila. Nic se nesmaže.",
-      "affectedTooltipKeyLater": "Váš licenční klíč začíná platit {{start}}, až po konci ochranné lhůty po upgradu {{date}}. Mezi těmito daty uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže.",
-      "affectedTooltipKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Od {{date}}, kdy končí ochranná lhůta po upgradu, uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže.",
+      "affectedTooltip": "Tento konektor přebírá přístupová práva ze svého zdroje, k čemuž je potřeba licenční klíč. Bez něj od {{date}} uvidí jeho obsah jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
+      "affectedTooltipKeyLater": "Váš licenční klíč začíná platit {{start}}, až po konci ochranné lhůty po upgradu {{date}}. Mezi těmito daty uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
+      "affectedTooltipKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Od {{date}}, kdy končí ochranná lhůta po upgradu, uvidí obsah tohoto konektoru jen osoba, která ho vytvořila. Nic se nesmaže. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "limited": "Omezený",
-      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže obsah tohoto konektoru vidí jen osoba, která ho vytvořila. Přístup obnovíte instalací klíče. Nic nebylo smazáno.",
+      "limitedTooltip": "Žádný licenční klíč nepovoluje synchronizaci oprávnění, takže obsah tohoto konektoru vidí jen osoba, která ho vytvořila. Přístup obnovíte instalací klíče. Nic nebylo smazáno. Tvůrcům zůstane jen to, co už mohli otevřít.",
       "restoring": "Obnovuje se přístup",
       "restoringTooltip": "Licenční klíč je nainstalovaný. Přístup se vrátí, jakmile skončí úplná synchronizace tohoto konektoru."
     },
-    "graceKeyStartsLater": "Váš licenční klíč začíná platit {{start}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Pokud lhůta skončí dřív, uvidí jejich obsah až do začátku platnosti klíče jen osoby, které je vytvořily.",
+    "graceKeyStartsLater": "Váš licenční klíč začíná platit {{start}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Pokud lhůta skončí dřív, uvidí jejich obsah až do začátku platnosti klíče jen osoby, které je vytvořily. Tvůrcům zůstane jen to, co už mohli otevřít.",
     "graceKeyWithoutSync": "Váš licenční klíč začíná platit {{start}}, ale nezahrnuje přebírání přístupových práv ze zdrojů. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou omezené na osoby, které je vytvořily, i po začátku platnosti klíče. Nic se nesmaže.",
     "graceKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Ochranná lhůta po upgradu nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "openLicensePage": "Otevřít nastavení licence",

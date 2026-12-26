@@ -9,7 +9,11 @@ import httpx
 import pytest
 
 from app.harness.journal_node.client import node_accepts
-from harness_core.journal.types import APPROVAL_REASONS, CHILD_LABELS
+from harness_core.journal.types import (
+    APPROVAL_REASONS,
+    CHILD_LABELS,
+    LABEL_UNNAMED_READS,
+)
 from harness_core.logs import HarnessLog
 from tests.unit.harness.test_node_journal_client import _claimed, _Node
 
@@ -22,6 +26,21 @@ async def _claim(body: dict[str, object]):  # noqa: ANN202
     claim = await node.journal().claim(worker_id="w1")
     assert claim is not None
     return claim
+
+
+@pytest.mark.parametrize("accepted", [True, False], ids=["accepts-it", "an-older-node"])
+async def test_a_memory_s_label_says_unnamed_reads_only_where_the_claim_accepts_it(accepted: bool) -> None:
+    """Two Node versions at once: the newer answers the memory route, the older may take the run's event."""
+    label = {"complete": True, "sources": []}
+    memory = {"memoryId": "m", "scope": "user", "kind": "fact", "content": "x", "label": label, "unnamedReads": False}
+    node = _Node()
+    features = [LABEL_UNNAMED_READS] if accepted else [CHILD_LABELS]
+    node.replies.append(httpx.Response(200, json={**_claimed(), "nodeCapabilities": {"harnessMajor": 2, "features": features}}))
+    claim = await node.journal().claim(worker_id="w1")
+    assert claim is not None and claim.memories is not None
+    node.replies.append(httpx.Response(200, json={"memories": [memory]}))
+    [found] = await claim.memories.recall()
+    assert dict(found.label) == {**label, **({"unnamedReads": False} if accepted else {})}
 
 
 async def test_vs3_a_claim_carries_what_its_node_accepts() -> None:

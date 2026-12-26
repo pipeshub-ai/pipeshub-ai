@@ -1,3 +1,4 @@
+import { broughtWithQuestion } from '../../../src/modules/enterprise_search/utils/stored-scope';
 import { mongoTx } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 /**
  * Node side of the L4 fault suite (`integration-tests/harness/fault`): the
@@ -211,6 +212,7 @@ async function main(): Promise<void> {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
     history: new HarnessHistorySource(),
+    questionSources: broughtWithQuestion,
     agentAccess: { authorizeRun: async ({ agentKey }) => agentDefinition(agentKey) },
     rollout: {
       decide: async (request) => decideChatModeRollout(ENABLED, request.model.chatMode, request.assistant === true),

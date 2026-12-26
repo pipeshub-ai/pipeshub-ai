@@ -126,13 +126,15 @@ class PermissionModel(Enum):
 
 
 class AccessLimit(Enum):
-    """Who reaches a connector while it is limited, whatever links exist: the
-    App's ``accessLimit``. Absent means no limit. While it is set the App's
-    ``permissionModel`` is written ``APP_LEVEL``, so whoever reaches the
-    connector reads every record of it.
+    """Who may still reach a connector while it is limited: the App's
+    ``accessLimit``. Absent means no limit.
 
-    ``CREATOR``: only the user in the App's ``createdBy``.
-    ``ORG``: every user of the App's org.
+    ``CREATOR``: only the user in the App's ``createdBy``, and only what they
+    could already read: they still need a link to the connector, and its
+    ``permissionModel`` stays its type's, so each record is checked as before.
+    ``ORG``: every user of the App's org, whatever links exist. The App's
+    ``permissionModel`` is written ``APP_LEVEL`` with it, so they read every
+    record. Nothing in the product sets it.
     """
 
     CREATOR = "CREATOR"

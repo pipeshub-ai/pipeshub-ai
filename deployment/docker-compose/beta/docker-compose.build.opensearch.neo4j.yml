@@ -104,7 +104,8 @@ services:
       - OPENSEARCH_USERNAME=${OPENSEARCH_USERNAME:-}
       - OPENSEARCH_PASSWORD=${OPENSEARCH_PASSWORD:-}
       - OPENSEARCH_USE_SSL=${OPENSEARCH_USE_SSL:-false}
-      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-false}
+      - OPENSEARCH_VERIFY_CERTS=${OPENSEARCH_VERIFY_CERTS:-}
+      - OPENSEARCH_CA_CERTS=${OPENSEARCH_CA_CERTS:-}
       # HNSW index tuning — change these to tune search/indexing performance.
       # OPENSEARCH_HNSW_M: bidirectional links per node (lower = faster insert + less memory;
       - OPENSEARCH_HNSW_M=${OPENSEARCH_HNSW_M:-16}

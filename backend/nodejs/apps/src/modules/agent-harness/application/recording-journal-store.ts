@@ -4,7 +4,7 @@ import {
   PreparedJournalAppend,
 } from '../domain/journal';
 import type { JournalAppendRecorder } from '../ports/journal-append-recorder';
-import { JournalStore } from '../ports/journal-store';
+import { JournalStore, RunReadOptions } from '../ports/journal-store';
 
 /**
  * Hands each append's events to the recorders (`JournalAppendRecorder`) in
@@ -72,7 +72,8 @@ export class RecordingJournalStore<Tx> implements JournalStore<Tx> {
     runId: string,
     afterSeq: number,
     limit: number,
+    options?: RunReadOptions<Tx>,
   ): Promise<JournalEvent[]> {
-    return this.inner.readRun(orgId, runId, afterSeq, limit);
+    return this.inner.readRun(orgId, runId, afterSeq, limit, options);
   }
 }

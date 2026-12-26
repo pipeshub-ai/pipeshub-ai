@@ -253,6 +253,30 @@ describe('license notice: what every signed-in user may read', () => {
       ).to.deep.equal({ limited: 0, restoring: 1, items: null });
     });
 
+    it('a connector a key alone will not bring back is not counted as restoring, and a member is still told of it', async () => {
+      upgradedDaysAgo(UPGRADE_GRACE_DAYS + 1);
+      connectors(
+        connector('a', { accessLimit: 'CREATOR', restores: true }),
+        connector('b', { accessLimit: 'CREATOR', restores: false }),
+        // Published before the field existed.
+        connector('c', { accessLimit: 'CREATOR' }),
+      );
+      // With no key, all three are limited.
+      expect((await licenseNotice(store, ADMIN, NOW)).connectors.limited).to.equal(3);
+      install({ type: 'trial' });
+      const admin = await licenseNotice(store, ADMIN, NOW);
+      expect(admin.connectors.restoring).to.equal(2);
+      expect(admin.connectors.items?.map((c) => c.id)).to.deep.equal(['a', 'c']);
+      expect(
+        (await licenseNotice(store, MEMBER, NOW)).connectors,
+      ).to.deep.equal({ limited: 1, restoring: 2, items: null });
+      expect(admin.connectors.limited).to.equal(0);
+      // Not to its creator, who still finds it.
+      expect(
+        (await licenseNotice(store, { ...MEMBER, userId: 'admin' }, NOW)).connectors.limited,
+      ).to.equal(0);
+    });
+
     it('a development key is not for production, in the upgrade grace or not', async () => {
       install({ type: 'development' });
       expect(

@@ -128,7 +128,7 @@ export const stop = (row: Row): void => {
 
 /** Writes a new version of an answer: the old one, its share with it, goes to the row's archive. */
 export const regenerate = (row: Row, content: string, direct: Record<string, unknown[]> = {}): Row => {
-  const old = { ver: row.labelVer, provenance: row.provenance, ...(row.consent !== undefined && { consent: row.consent }) }
+  const old = { ver: row.labelVer, provenance: row.provenance, steps: [{ type: 'text' }], ...(row.consent !== undefined && { consent: row.consent }) }
   const next = answer(content, String(row.requestedBy), { direct })
   row.labelHistory = [...((row.labelHistory as unknown[] | undefined) ?? []), old]
   stop(row)

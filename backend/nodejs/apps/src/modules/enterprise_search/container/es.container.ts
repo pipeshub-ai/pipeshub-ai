@@ -27,7 +27,6 @@ import { MailService as AuthMailService } from '../../auth/services/mail.service
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
 import { sourcesForCopier } from '../utils/fork-conversation';
-import { answersShownTo } from '../adapters/shown-answers';
 import { askedAgainFor } from '../utils/question-asked-again';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
@@ -46,6 +45,7 @@ import {
   startAgentHarnessBackgroundServices,
   startSessionErasureServices,
   startScheduleServices,
+  runJournal,
   stopAgentHarnessBackgroundServices,
 } from '../../agent-harness/composition';
 import {
@@ -151,6 +151,8 @@ import { HarnessAgentDeletionLookup } from '../adapters/harness-agent-deletions'
 import { HarnessArtifactEraser } from '../adapters/harness-artifact-eraser';
 import { createAttachmentCarriers } from '../../../libs/repositories/agent-harness/attachment-carriers';
 import { HarnessArtifactCopier } from '../adapters/harness-artifact-copier';
+import { answersShownTo, countedAnswers } from '../adapters/shown-answers';
+import { broughtWithQuestion } from '../utils/stored-scope';
 import { createSessionForkStore } from '../../../libs/repositories/agent-harness/session-forks';
 import {
   StorageObjectPurger,
@@ -278,6 +280,7 @@ export class EnterpriseSearchAgentContainer {
           feed: new RepositoryConversationHistory(),
           users: new MongoUserDirectory(),
           appConfig,
+          runJournal: () => runJournal(container),
         });
       // The Redis the workers stream token deltas to (REPORT 6.2.4); only
       // touched when the deployment asked for the harness.
@@ -446,6 +449,8 @@ export class EnterpriseSearchAgentContainer {
         ),
         roles: createSessionRoles(),
         collaboratorTurns: createCollaboratorTurns(keyValueStoreService),
+        countedAnswers,
+        questionSources: broughtWithQuestion,
         liveBus: liveBus,
         liveFrames,
         activity: {
