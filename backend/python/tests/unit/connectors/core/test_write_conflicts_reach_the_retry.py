@@ -22,6 +22,10 @@ from app.connectors.core.base.data_store.graph_data_store import (
 from app.connectors.sources.localKB.push.service import KbPushService
 from app.models.permission import PermissionType
 from app.services.graph_db.arango.arango_http_client import ArangoQueryError
+from app.services.permissions.structure_generation import (
+    ScopeConnectorGone,
+    ScopeGenerationConflict,
+)
 
 CONFLICT = "Batch insert failed with 1 error(s): Item 0: [1200] timeout waiting to lock key"
 
@@ -66,6 +70,27 @@ async def test_a_group_delete_that_lost_to_another_writer_runs_again() -> None:
 
     assert tx.get_record_group_by_external_id.await_count == 2
     tx.delete_nodes_and_edges.assert_awaited_once()
+
+
+@pytest.mark.parametrize("error, attempts, done", [
+    (ScopeGenerationConflict("another writer moved the structure generation of conn-1 first"), 2, True),
+    (RuntimeError(CONFLICT), 2, True),
+    (ScopeConnectorGone("could not bump the structure generation of conn-1: no such connector"), 1, False),
+])
+async def test_a_record_delete_whose_commit_lost_the_connector_to_another_writer_runs_again(error, attempts, done) -> None:
+    """The connector's document is written last, as the block closes, and the running sync writes it too (its progress)."""
+    tx = AsyncMock()
+    tx.delete_records_recursive = AsyncMock(return_value={
+        "success": True, "deleted_records": [], "failed_records": [], "successfully_deleted": 1, "eventData": None})
+    proc = _processor(tx)
+    proc._remember_deleted_code_files = AsyncMock()
+    proc.data_store_provider.transaction.return_value.__aexit__ = AsyncMock(side_effect=[error, False])
+
+    with patch("app.connectors.core.base.data_processor.data_source_entities_processor.asyncio.sleep", new=AsyncMock()):
+        result = await proc.on_records_deleted_cascade(["r1"], "conn-1", soft_delete=False)
+
+    assert result["success"] is done
+    assert tx.delete_records_recursive.await_count == attempts
 
 
 async def test_a_group_delete_that_failed_otherwise_still_answers_false() -> None:

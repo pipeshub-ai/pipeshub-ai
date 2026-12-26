@@ -314,6 +314,60 @@ describe("a plain chat whose picked source the person can't open any more", () =
     });
   });
 
+  /** Opened by its bare address, or by someone removed from the project since: the page has the chat, not the project. */
+  describe('a project’s chat without its project, whose last question there listed no source', () => {
+    const NONE = { apps: [], kb: [] };
+    const openChat = (narrowed: boolean) => {
+      useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [], kb: [] } } }));
+      restoreAppliedFilters(filtersToRestore([{ ...NONE, narrowed }], false), false);
+      const slotId = useChatStore.getState().createSlot('conv-1');
+      useChatStore.getState().updateSlot(slotId, { projectId: 'p1' });
+      return slotId;
+    };
+
+    it.each([true, false])('asks in no source, and says that the chat is limited (narrowed %s)', (narrowed) => {
+      const slotId = openChat(narrowed);
+      const [standIn] = useChatStore.getState().settings.filters.apps;
+      const request = buildStreamChatRequestForSlot(slotId, 'and then?');
+      expect(request).toMatchObject({ filters: NONE, noSources: true, appliedFilters: { ...NONE, narrowed: true } });
+      expect(JSON.stringify(request)).not.toContain(standIn);
+      // The next one too, once the chat has left the project on the server.
+      expect(buildStreamChatRequestForSlot(slotId, 'and now?')).toMatchObject({ noSources: true, appliedFilters: { narrowed: true } });
+    });
+
+    it('a web search and a source named with @ keep the chat limited for the next question', () => {
+      const slotId = openChat(true);
+      const named = buildStreamChatRequestForSlot(slotId, 'Q', question(['r1']));
+      expect(named).toMatchObject({ filters: { records: ['r1'] }, appliedFilters: { narrowed: true } });
+      expect(named).not.toHaveProperty('noSources');
+      useChatStore.setState((s) => ({ settings: { ...s.settings, queryMode: 'web-search' } }));
+      expect(buildStreamChatRequestForSlot(slotId, 'Q')?.appliedFilters).toEqual({ ...NONE, narrowed: true });
+    });
+
+    it('goes on in a source that is picked now, and in everything only when nothing was limited', () => {
+      const slotId = openChat(true);
+      useChatStore.getState().setFilters({ apps: ['a1'], kb: [] });
+      const picked = buildStreamChatRequestForSlot(slotId, 'Q');
+      expect(picked?.filters.apps).toEqual(['a1']);
+      expect(picked).not.toHaveProperty('noSources');
+      useChatStore.getState().setFilters({ apps: [], kb: [] });
+      expect(buildStreamChatRequestForSlot(slotId, 'Q')).not.toHaveProperty('noSources');
+    });
+
+    it.each([
+      ['every source off', NONE],
+      ['only sources shown without their id', { apps: [{ redacted: true, name: 'Restricted source' }], kb: [] } as unknown as AppliedFilters],
+    ])('Try again of a question with %s asks in no source either', (_label, appliedFilters) => {
+      const slotId = openChat(true);
+      const again = retryTurnMessage({ question: 'Q', appliedFilters, exactScope: true }) as ThreadMessageLike;
+      expect(buildStreamChatRequestForSlot(slotId, 'Q', again)).toMatchObject({
+        filters: NONE,
+        noSources: true,
+        appliedFilters: { ...NONE, narrowed: true },
+      });
+    });
+  });
+
   it('Try again sends what is left of the question’s own scope', () => {
     lose('a1');
     const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });

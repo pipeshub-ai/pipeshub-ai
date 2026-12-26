@@ -19,6 +19,7 @@ import type { AccessNotice } from '@/app/components/feedback/access-notice';
 import type { UnavailableTool } from '../../unavailable-tools';
 import { chatExtension } from '@/config';
 import type { PairMessage, RowCustom } from '../../chat-extension';
+import { resendScope } from '../../utils/restore-applied-filters';
 import { hasAnyFilter } from '../../utils/tree-selection';
 
 export interface MessagePair {
@@ -351,14 +352,19 @@ export function withoutFailedTurn<M extends PairMessage>(messages: readonly M[],
  */
 /**
  * A project question stored with no place was asked with every project source turned off (`noSources`, runtime.ts),
- * unless it says that nobody narrowed them (an API caller's, limited by dates or people alone).
+ * unless it says that nobody narrowed them (an API caller's, limited by dates or people alone). A source shown without
+ * its id is not sent again, so a question that lists only those counts as one with no place too.
  */
 export function allProjectSourcesOff(
   slot: { projectId?: string | null; threadAgentId?: string | null } | null | undefined,
   appliedFilters: MessagePair['appliedFilters'],
 ): boolean {
   return Boolean(
-    slot?.projectId && !slot.threadAgentId && appliedFilters && appliedFilters.narrowed !== false && !hasAnyFilter(appliedFilters)
+    slot?.projectId &&
+      !slot.threadAgentId &&
+      appliedFilters &&
+      appliedFilters.narrowed !== false &&
+      !hasAnyFilter(resendScope(appliedFilters, false))
   );
 }
 

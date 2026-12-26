@@ -220,7 +220,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
     })
 
     it('every source turned off counts only in a project, also when that is not loaded', () => {
-      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: object = {}, body: object = { noSources: true }) =>
+      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: Record<string, unknown> = {}, body: object = { noSources: true }) =>
         buildAiChatRequest(target, { query: 'q', ...body }, context(more)).payload.strictScope
 
       expect(strict({ kind: 'assistant' }, { inProject: true })).to.equal(true)
@@ -235,7 +235,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
     })
 
     it('asked of no source without a loaded project, the lists are sent empty: one left out is every source to the agent', () => {
-      const filters = (body: object, more: object = {}, target: Parameters<typeof buildAiChatRequest>[0] = { kind: 'assistant' }) =>
+      const filters = (body: object, more: Record<string, unknown> = {}, target: Parameters<typeof buildAiChatRequest>[0] = { kind: 'assistant' }) =>
         buildAiChatRequest(target, { query: 'q', noSources: true, ...body }, context(more)).payload.filters
       const none = { apps: [], kb: [] }
       // A tool declined in a chat whose picked sources can't be opened: the page leaves empty filters out.

@@ -7,15 +7,16 @@ Drupal Wiki on the simulator – what the wiki's own variants change
 Drupal Wiki's documentation leaves several behaviours open, and one wiki release refuses the internal GraphQL queries
 the connector reads private-space members and the page tree with. The simulator has a switch for each (its knobs);
 every test here sets the ones that change what the connector sees and checks the result against the oracle, which
-applies the same switches. A wiki that refuses a query for a token (Drupal Wiki 8.44, ``graphql_mode``) leaves private
-spaces unsynced unless the access an earlier sync confirmed is still fresh; the 30-day bound of that rule follows the
-connector's own clock, which this suite cannot move, so it is a unit test (test_drupal_wiki_connector.py).
+applies the same switches. When a wiki refuses the member query for a token (Drupal Wiki 8.44, ``graphql_mode``), nobody
+can be shown to be a member of a private space: its pages are stored and nobody reads them, whatever an earlier sync
+confirmed, until the wiki answers again.
 
   TC-DWSIM-VAR-001  GraphQL refused from the start (refuse_pat, refuse_all, trusted_documents): open spaces sync in full,
-                    private spaces and their pages are not stored, nobody gains, the admin is told; opened again, the
+                    the pages of private spaces are stored and read by nobody, the admin is told; opened again, the
                     next sync matches
-  TC-DWSIM-VAR-002  GraphQL refused after a sync: private spaces keep syncing under the access last confirmed, new
-                    pages included; a member removed meanwhile keeps the stored access (a bounded over-share, told)
+  TC-DWSIM-VAR-002  GraphQL refused after a sync: private spaces keep syncing, new pages included, and nobody reads
+                    them any more, a member removed meanwhile included; open spaces do not change, the admin is
+                    told, and the members read again once the wiki answers
   TC-DWSIM-VAR-003  GraphQL answers 401, or a member query comes back partial (graphql_partial): the run does not
                     succeed, nothing is lost, and recovers
   TC-DWSIM-VAR-004  A page tree query that comes back partial or with only the root node (graphql_partial,
@@ -38,7 +39,6 @@ connector's own clock, which this suite cannot move, so it is a unit test (test_
 import pytest
 from connectors.drupal_wiki.sim_instances import (
     ALICE,
-    ALICE_EMAIL,
     BOB,
     ENG_SPACE,
     HANDBOOK_SPACE,
@@ -47,9 +47,9 @@ from connectors.drupal_wiki.sim_instances import (
     PRODUCT_SPACE,
     TWO_FILES_PAGE,
 )
-from connectors.drupal_wiki.sim_world import SEED_SPECIAL_SPACES, DrupalWorld, gap, succeeded
+from connectors.drupal_wiki.sim_world import DrupalWorld, succeeded
 
-GRAPHQL_ACTION = "drupal_wiki_graphql_refused"
+GRAPHQL_ACTION = "drupal_wiki_page_structure_refused"
 PRIVATE_PAGES = {"page:301", "page:302", "page:303", "page:501", "page:502", "attachment:5004"}
 ALL_BUMPS = ["edit", "attach", "move", "reparent", "share", "trash", "restore"]
 
@@ -68,12 +68,16 @@ class TestDrupalWikiSimVariants:
         w = drupal_world
         await w.start(knobs={"graphql_mode": mode})
         held = {r["externalRecordId"] for r in await w.records(parents=False)}
-        assert not (held & PRIVATE_PAGES), f"private pages were stored although their members cannot be read: {held & PRIVATE_PAGES}"
+        assert PRIVATE_PAGES <= held, f"pages of private spaces were not stored: {PRIVATE_PAGES - held}"
         assert {f"page:{i}" for i in (101, 201, 401, 402)} <= held, "open spaces must sync in full"
         assert GRAPHQL_ACTION in _action_codes(w), f"the admin was not told ({_action_codes(w)})"
         holdings = await w.holdings()
         wiki = w.oracle_holdings()
-        assert all(holdings[e] <= wiki[e] for e in wiki), "someone reads more than the wiki lets them"
+        assert any(reads & PRIVATE_PAGES for reads in wiki.values()), "the wiki lets nobody read a private page"
+        # Exactly the open spaces: a private page's members cannot be read, so nobody reads it.
+        differ = {e: sorted(holdings[e] ^ (wiki[e] - PRIVATE_PAGES)) for e in wiki
+                  if holdings[e] != wiki[e] - PRIVATE_PAGES}
+        assert not differ, f"with the members refused, people must read the open spaces and nothing else: {differ}"
         w.knobs(graphql_mode="open")
         # The pages stored while the tree was unreadable have no parent; an incremental sync does not list them again
         # (no lastModified moved), so a full sync places them.
@@ -92,16 +96,15 @@ class TestDrupalWikiSimVariants:
                                            "add": False}))
         new_page = f"page:{created['page']}"
         await w.sync()
-        after = await w.assert_kept_not_overshared(before, "after the member query was refused")
+        # Who is a member can no longer be shown, so every read of a private space goes, and no other.
+        members = {who: before[who] & PRIVATE_PAGES for who in before if who != "records"}
+        assert any(members.values()), "nobody read a private page before, so losing it proves nothing"
+        after = await w.assert_kept_not_overshared(before, "after the member query was refused", withdrawn=members)
         assert new_page in after["records"], f"{new_page}, added while members were refused, was not stored"
-        # It inherits the space's kept access: whoever read People Ops before reads it too.
-        space_readers = {who for who in before if who != "records" and "page:301" in before[who]}
-        assert space_readers and all(new_page in after[who] for who in space_readers), (
-            f"{new_page} is not readable by the space's confirmed readers {sorted(space_readers)}")
+        private = PRIVATE_PAGES | {new_page}
+        readers = {who: sorted(after[who] & private) for who in after if who != "records" and after[who] & private}
+        assert not readers, f"private pages are read although their members cannot be shown: {readers}"
         assert GRAPHQL_ACTION in _action_codes(w), f"the admin was not told ({_action_codes(w)})"
-        # The access stored for the private spaces still applies: Alice was not given Leadership, Bob was not taken
-        # out of People Ops (the wiki's rule for a refused member query: keep what was confirmed).
-        assert after[ALICE_EMAIL] == before[ALICE_EMAIL] or not (after[ALICE_EMAIL] - before[ALICE_EMAIL]) & PRIVATE_PAGES
         w.knobs(graphql_mode="open")
         assert succeeded(await w.sync())
         await w.assert_matches_source("after the wiki answered the member query again")
@@ -176,9 +179,7 @@ class TestDrupalWikiSimVariants:
         w.mutate(("page_move", {"id": 203, "space": HANDBOOK_SPACE}), ("page_reparent", {"id": 107, "parent": 101}),
                  ("page_delete", {"id": 402, "mode": "ui"}))
         assert succeeded(await w.sync())
-        await w.assert_matches_source("after a move, a re-parent and a trash, each changing lastModified",
-                                      known={"STALE": gap("#5799", records=["page:402"]),
-                                             "LEAK:stale-record": gap("#5799", records=["page:402"])})
+        await w.assert_matches_source("after a move, a re-parent and a trash, each changing lastModified")
         w.mutate(("page_restore", {"id": 402}))
         assert succeeded(await w.sync())
         await w.assert_matches_source("after the restore, which changes lastModified")
@@ -211,23 +212,15 @@ class TestDrupalWikiSimVariants:
         assert await w.start(enable=False) is None
         types = ["BASIC", "CONTAINER", "CORPORATEBLOG", "CORPORATENEWS", "USERSPACE", "SYSTEMSPACE",
                  "CORPORATENEWSDRAFTS", "DESKTOP"]
-        odd_spaces: list[int] = []
-        odd_names: set[str] = set(SEED_SPECIAL_SPACES)
-        content = {"BASIC", "CONTAINER", "CORPORATEBLOG", "CORPORATENEWS"}
         for kind in types:
             for status in ("PRIVATE", "AUTHENTICATED", "ANONYMOUS"):
                 space, = (r["space"] for r in w.mutate(("space_create", {"name": f"{kind} {status}", "type": kind,
                                                                          "access": status})))
-                if kind not in content:
-                    odd_spaces.append(space)
-                    odd_names.add(f"{kind} {status}")
                 w.mutate(("page_create", {"space": space, "title": f"A page of {kind} {status}"}),
                          ("member", {"space": space, "principal_type": "user", "principal_id": BOB}))
         assert succeeded(await w.enable())
-        # Only the spaces that are not content spaces are synced although the wiki's rules leave them out.
-        await w.assert_matches_source("after the first sync of every kind of space", known={
-            "STALE": gap("#5799", spaces=odd_spaces), "LEAK:stale-record": gap("#5799", spaces=odd_spaces),
-            "STALE-GROUP": gap("#5799", names=odd_names)})
+        # Only content spaces (basic, container, corporate blog and news) are held: the oracle leaves the rest out.
+        await w.assert_matches_source("after the first sync of every kind of space")
 
     async def test_tc_dwsim_var_010_emails_hidden(self, drupal_world: DrupalWorld) -> None:
         w = drupal_world

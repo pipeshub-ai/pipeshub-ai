@@ -43,7 +43,7 @@ def guarded_transport(*, public_only: bool) -> AioHttpTransport:
         # the resolver, looks a proxied host up, so each hop's host is checked here (as MinIO's).
         kwargs["trust_env"] = True
         kwargs["middlewares"] = tuple(
-            functools.partial(_check_proxied_hop, public_only=False, guard=guard)
+            functools.partial(_check_proxied_hop, public_only=False, operator_hosts=True, guard=guard)
             for guard in kwargs["middlewares"]  # type: ignore[attr-defined]
         )
     session = aiohttp.ClientSession(

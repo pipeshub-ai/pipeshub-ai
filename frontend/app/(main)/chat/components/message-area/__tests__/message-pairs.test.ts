@@ -265,6 +265,11 @@ describe('allProjectSourcesOff', () => {
     expect(allProjectSourcesOff(project, { apps: [], kb: [], narrowed: false, createdAfter: '2026-01-01' })).toBe(false);
     expect(allProjectSourcesOff(project, { apps: [], kb: [], narrowed: true })).toBe(true);
   });
+  it('is a question that lists only sources shown without their id, which are not sent again', () => {
+    const hidden = { redacted: true, name: 'Restricted source' } as never;
+    expect(allProjectSourcesOff(project, { apps: [hidden], kb: [hidden] })).toBe(true);
+    expect(allProjectSourcesOff(project, { apps: [hidden, { id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] })).toBe(false);
+  });
   it('is not a question with a place, one stored with no scope, one outside a project or one with an agent', () => {
     expect(allProjectSourcesOff(project, { apps: [{ id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] })).toBe(false);
     expect(allProjectSourcesOff(project, undefined)).toBe(false);
