@@ -271,7 +271,7 @@ class LinkStore:
         }], CollectionNames.APPS.value)
         await self.graph.batch_create_edges([{
             "from_id": self.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": self.connector_id,
-            "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now, "updatedAtTimestamp": now,
+            "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now,
         }], collection=CollectionNames.ORG_APP_RELATION.value)
         self.apps.append(self.connector_id)
 
