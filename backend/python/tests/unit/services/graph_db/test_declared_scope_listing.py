@@ -67,11 +67,22 @@ class _Neo4j:
         raise AssertionError(f"unexpected statement: {query[:200]}")
 
 
+def _roots_reads(provider: Neo4jProvider) -> list[Any]:
+    """The kept-plan reads of the declared groups themselves (``_declared_scope``), not the seed read, which takes the same path."""
+    return [c for c in provider._kh_query.await_args_list if "AS roots" in c.args[0]]
+
+
 def _neo4j(driver: _Neo4j) -> Neo4jProvider:
     provider = Neo4jProvider(MagicMock(), MagicMock(), accessible_records_cache=None)
     provider.client = MagicMock()
     provider.client.execute_query = driver
-    provider._kh_query = AsyncMock(return_value=[{"roots": ["dec"]}])
+
+    async def kept_plan(query: str, parameters: dict[str, Any] | None = None, **_: object) -> list:
+        if "AS roots" in query:
+            return [{"roots": ["dec"]}]
+        return await driver(query, parameters)
+
+    provider._kh_query = AsyncMock(side_effect=kept_plan)
     provider.get_knowledge_hub_access_v3 = AsyncMock(return_value=ACCESS)
     return provider
 
@@ -125,7 +136,7 @@ async def test_neo4j_lists_a_member_of_a_declared_group_no_inheritance_reaches()
     assert got == {"v1": "r1"}
     members = next((q, p) for q, p in driver.calls if "<-[:BELONGS_TO]-(r:Record)" in q)
     assert "r.connectorId = $connectorId" in members[0] and members[1]["groups"] == ["dec"]
-    roots = provider._kh_query.await_args
+    [roots] = _roots_reads(provider)
     assert "dg.id IN $grantedIds" in roots.args[0] and roots.kwargs["parameters"]["grantedIds"] == ["dec"]
 
 
@@ -135,7 +146,8 @@ async def test_neo4j_reads_no_declared_scope_where_the_seed_read_saw_no_declared
     provider = _neo4j(driver)
     assert await provider._get_virtual_ids_for_connector("uid", "org", "app", raise_on_error=True) == {}
     provider.get_knowledge_hub_access_v3.assert_not_awaited()
-    provider._kh_query.assert_not_awaited()
+    assert _roots_reads(provider) == []
+    assert ["AS declaredHere" in q for q, _ in driver.calls] == [True]      # the seed read, and nothing after it
 
 
 @pytest.mark.asyncio
