@@ -7,6 +7,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from app.api.connection_limit import refuse_any_connection_limit
 from app.api.middlewares.auth import require_scopes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import OAuthScopes
@@ -82,7 +83,7 @@ def _access_unknown() -> HTTPException:
 
 @artifacts_router.get(
     "/api/v1/artifacts",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(refuse_any_connection_limit)],
 )
 async def list_artifacts_gallery(
     request: Request,
@@ -132,7 +133,7 @@ async def list_artifacts_gallery(
 
 @artifacts_router.get(
     "/api/v1/artifacts/{artifact_id}",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(refuse_any_connection_limit)],
 )
 async def get_artifact_gallery(
     request: Request,
@@ -155,7 +156,7 @@ async def get_artifact_gallery(
 
 @artifacts_router.get(
     "/api/v1/artifacts/{artifact_id}/versions",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(refuse_any_connection_limit)],
 )
 async def list_artifact_versions(
     request: Request,
@@ -189,7 +190,7 @@ def _sharing_error(error: Exception) -> HTTPException:
 
 @artifacts_router.get(
     "/api/v1/artifacts/{artifact_id}/permissions",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(refuse_any_connection_limit)],
 )
 async def list_artifact_members(
     request: Request,
@@ -208,7 +209,7 @@ async def list_artifact_members(
 
 @artifacts_router.post(
     "/api/v1/artifacts/{artifact_id}/permissions",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.KB_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.KB_WRITE)), Depends(refuse_any_connection_limit)],
 )
 async def share_artifact(
     request: Request,
@@ -228,7 +229,7 @@ async def share_artifact(
 
 @artifacts_router.delete(
     "/api/v1/artifacts/{artifact_id}/permissions",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.KB_WRITE))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE, OAuthScopes.KB_WRITE)), Depends(refuse_any_connection_limit)],
 )
 async def unshare_artifact(
     request: Request,
@@ -291,7 +292,7 @@ async def delete_artifact(
     actor = _actor_from_request(request)
     try:
         # The owner may delete a hidden or temporary artifact too; the registry checks ownership.
-        name, readers = await sharing.audience_before_delete(actor, artifact_id)
+        told = await sharing.audience_before_delete(actor, artifact_id)
         await ArtifactRegistryService(graph_provider, blob_store).delete(actor=actor, artifact_id=artifact_id)
     except ArtifactNotFoundError:
         raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Artifact not found") from None
@@ -303,7 +304,7 @@ async def delete_artifact(
         raise _access_unknown() from e
     except ArtifactStorageError as e:
         raise HTTPException(status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=_STORAGE_UNAVAILABLE) from e
-    if readers:
+    for name, readers in told.items():
         await sharing.notify_deleted(actor, name, readers)
     return Response(status_code=HttpStatusCode.NO_CONTENT.value)
 

@@ -589,7 +589,7 @@ class TestVersionPinnedRetrieval:
         latest_url = await service.get_download_url(actor=actor, artifact_id=created.artifact_id)
 
         assert "version=0" in v1_url
-        assert "version=" not in latest_url
+        assert "version=1" in latest_url
 
     async def test_get_download_url_uses_record_stream_when_storage_cannot_sign(self) -> None:
         service, _, blob = _make_service()

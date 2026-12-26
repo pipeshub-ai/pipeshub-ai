@@ -808,7 +808,7 @@ class RefusalConditionsTest(SwitchingBase):
                 self.assertIn(said, self.notes(*off, *extra({"value": "false"})))
                 self.assertNotIn(said, self.notes(*off, *extra({"value": "true"})))
                 unread = self.notes(*off, *extra({"valueFrom": {"configMapKeyRef": {"name": "c", "key": "k"}}}))
-                self.assertIn(f"{name} in extraEnv, which the chart cannot read", unread)
+                self.assertIn(f"{name} in extraEnv or extraEnvFrom, which the chart cannot read", unread)
 
     def test_the_offline_mongodb_note_names_the_tls_override(self) -> None:
         self.assertIn("without tls=false or ssl=false", self.notes(*MONGO))

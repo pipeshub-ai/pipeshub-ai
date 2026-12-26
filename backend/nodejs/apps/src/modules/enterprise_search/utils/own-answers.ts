@@ -159,7 +159,8 @@ export const senderHistoryCheck =
       },
     );
 
-    const shownRuns = stored.flatMap((row, i) => {
+    // Of the turns given: the answer a regeneration leaves is no turn of the chat once the new one is under way.
+    const shownRuns = rows.flatMap((row, i) => {
       const seen = judged[i];
       return isAnswer(row) &&
         !isOwn(row) &&
