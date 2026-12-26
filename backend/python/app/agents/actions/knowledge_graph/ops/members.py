@@ -52,7 +52,7 @@ async def _look_up(graph: Any, name: str) -> str:  # noqa: ANN401 - the graph pr
             f"{label}: no member has this name. Ask the user for the address: one found in a mail or document may be "
             "someone else's."
         )
-    all_read = total == len(users)
+    all_read = total == len(users) < _READ  # a full page may leave out a member added after the count was read
     if named and all_read:  # "Ann" is Ann Lee, not Joanna; undecided while matches are unread
         users, total = named, len(named)
         if total == 1:

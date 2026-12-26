@@ -73,10 +73,12 @@ async def test_a_name_no_member_has_is_asked_for_not_taken_from_a_mail() -> None
     assert found == '"Ann": Ann Lee (ann@acme.test)'
 
 
-async def test_one_whole_word_match_decides_nothing_while_matches_are_unread() -> None:
-    crowd = [{"name": f"Joanna {i}", "email": f"j{i}@acme.test"} for i in range(1500)]
+@pytest.mark.parametrize("others", [1500, 999])  # 999 and Ann fill the page: one more may have been added after the count
+async def test_one_whole_word_match_decides_nothing_while_matches_may_be_unread(others: int) -> None:
+    crowd = [{"name": f"Joanna {i}", "email": f"j{i}@acme.test"} for i in range(others)]
     ok, text = await _find(["Ann"], [*crowd[:50], ANN, *crowd[50:]])
-    assert ok and text.startswith('"Ann": 1501 members: Ann Lee (ann@acme.test); ') and text.endswith(" and 1496 more. Ask the user which one.")
+    assert ok and text.startswith(f'"Ann": {others + 1} members: Ann Lee (ann@acme.test); ')
+    assert text.endswith(f" and {others - 4} more. Ask the user which one.")
 
 
 @pytest.mark.parametrize("names", [None, [], ["  ", "."], [str(i) for i in range(11)]])
