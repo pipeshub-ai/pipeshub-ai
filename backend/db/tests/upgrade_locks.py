@@ -161,7 +161,7 @@ def gate(results: list[dict], limit: float = LIMIT_S, need: int = REQUIRED_RUNS,
         rule("no lock-timeout or deadlock retry with the app stopped", ok and bool(stopped), detail if stopped else "no app-stopped run", UPGRADE)
         walls = [r["wall_s"] for r in stopped]
         rule(f"migrate wall time at most {WALL_LIMIT_S:g} s with the app stopped", bool(walls) and max(walls) <= WALL_LIMIT_S,
-             f"longest {max(walls):.2f} s; per run {walls}" if walls else "no app-stopped run", UPGRADE)
+             f"longest {max(walls):.2f} s; per run {[round(w, 2) for w in walls]}" if walls else "no app-stopped run", UPGRADE)
         # rowlock holds a row of a table the upgrade locks for 3 s at a time: the runner's lock timeout and retry is the designed wait
         rule("no lock-timeout or deadlock retry beside application sessions", *_retries([r for r in rs if r["load"] not in ("stopped", "rowlock")]))
         stall, where = max(((p["max_s"], f"{r['load']} run {r['run']} {name}") for r in rs for name, p in r["probes"].items()),
@@ -419,7 +419,7 @@ def measure(pg: tuple[str, int], old: Path, new: Path, shape: str, load: str, n:
     for th in [*probes, *loads, sampler]:
         th.join(timeout=60)
     out = r.stdout + r.stderr
-    res = {"shape": shape, "load": load, "run": n, "rc": r.returncode, "wall_s": round(t1 - t0, 2),
+    res = {"shape": shape, "load": load, "run": n, "rc": r.returncode, "wall_s": t1 - t0,       # exact: the 60 s ceiling compares it; the report rounds
            "window_s": round(max((d for d, _ in sampler.sessions.done().values()), default=0.0), 3),
            "ae20_window_s": round(max((d for d, _ in sampler.ae20.done().values()), default=0.0), 3),
            "samples": sampler.count, "max_sample_gap_s": round(sampler.max_gap, 3),
@@ -441,7 +441,7 @@ def report(header: list[str], results: list[dict], rules: list[dict], top: int =
         for load in dict.fromkeys(r["load"] for r in results if r["shape"] == shape):
             rs = [r for r in results if r["shape"] == shape and r["load"] == load]
             lines += [f"## {shape}, load {load}: {len(rs)} runs", "",
-                      f"migrate exit codes {[r['rc'] for r in rs]}; wall s per run {[r['wall_s'] for r in rs]}; "
+                      f"migrate exit codes {[r['rc'] for r in rs]}; wall s per run {[round(r['wall_s'], 2) for r in rs]}; "
                       f"retry lines per run {[len(r['retry_lines']) for r in rs]}; "
                       f"window {_span([r['window_s'] for r in rs])} s (one upgrade session holding a writer-blocking lock without a break); "
                       f"AccessExclusive on 20+ tables {_span([r['ae20_window_s'] for r in rs])} s; "
@@ -493,6 +493,10 @@ def main(argv: list[str] | None = None) -> int:
     shapes, loads = a.shapes.split(","), a.loads.split(",")
     if unknown := (set(shapes) - set(SHAPES)) | (set(loads) - set(LOADS)):
         ap.error(f"unknown shape or load: {sorted(unknown)}")
+    if a.runs < 1:
+        ap.error("--runs must be at least 1")
+    if idle := [s for s in shapes if not set(loads) & set(SHAPE_LOADS.get(s, LOADS))]:    # the gate makes no rule for a shape with no result
+        ap.error(f"no given load runs on {idle}; {', '.join(f'{s} runs {SHAPE_LOADS[s]}' for s in idle)}")
     with _connect(pg) as c:
         server = c.execute("SELECT version()").fetchone()[0].split(" on ")[0]
     head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=a.new, capture_output=True, text=True).stdout.strip()
@@ -511,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
                     if a.json:
                         with a.json.open("a") as f:
                             f.write(json.dumps(res) + "\n")
-                    print(f"{shape} {load} run {n}: rc {res['rc']}, wall {res['wall_s']} s, retries {len(res['retry_lines'])}, "
+                    print(f"{shape} {load} run {n}: rc {res['rc']}, wall {res['wall_s']:.2f} s, retries {len(res['retry_lines'])}, "
                           f"window {res['window_s']} s, worst stall "
                           f"{max((p['max_s'] for p in res['probes'].values()), default=0):.2f} s", flush=True)
     rules = gate(results, online=a.online)
