@@ -63,3 +63,8 @@ class ExactSearchRefused(NonRetryableError):
     def __init__(self, message: str, *, reason: str = EXACT_TOO_MANY) -> None:
         super().__init__(message)
         self.reason = reason
+
+
+class SparseLegUnavailable(NonRetryableError):
+    """A request ranked by its sparse vector alone reached a collection that keeps no sparse vectors. An empty list would read as
+    "no passage holds these words"; this collection cannot say."""

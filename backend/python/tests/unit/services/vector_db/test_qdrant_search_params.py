@@ -77,6 +77,14 @@ def test_params_ride_on_the_dense_leg_only(monkeypatch) -> None:
     assert dense.limit == sparse.limit == 40 + TIE_MARGIN
 
 
+def test_a_request_with_no_dense_query_is_ranked_by_its_sparse_leg_alone() -> None:
+    """A search whose dense vector did not come in time sends its sparse vector alone: one leg, on the sparse vectors."""
+    (leg,) = QdrantUtils.search_request_to_qdrant(
+        HybridSearchRequest(dense_query=None, sparse_query=SparseVector(indices=[1, 4], values=[1.0, 0.5]), limit=10)
+    )
+    assert leg.using == "sparse" and list(leg.query.nearest.indices) == [1, 4]
+
+
 def _point(pid: str, score: float) -> MagicMock:
     return MagicMock(id=pid, score=score, payload={})
 

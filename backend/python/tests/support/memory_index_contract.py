@@ -67,6 +67,10 @@ class StubEmbedder:
             out.append([1.0 + b / 255.0 for b in digest[:DIM]])
         return out
 
+    async def embed_query(self, text: str) -> list[float]:
+        [vector] = await self.embed([text])
+        return vector
+
 
 class StubSparse:
     """BM25's shape without its model: one dimension per lower-cased word, weight 1, the same for a part and a query."""

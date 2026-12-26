@@ -46,6 +46,9 @@ class MemoryEmbedder(Protocol):
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
+    # A search's question, embedded as a query: a local embedding server encodes it ahead of indexing batches.
+    async def embed_query(self, text: str) -> list[float]: ...
+
 
 class SparseMemoryEmbedder(Protocol):
     async def embed_documents(self, texts: list[str]) -> list[SparseVector]: ...

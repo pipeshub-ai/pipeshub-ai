@@ -1119,7 +1119,20 @@ after the engine, on the first page only).
   such a record is not handed to first-use classification.
 - **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
   search that times out, fails or answers partially leaves the ranking
-  out and says so; the total stands.
+  out and says so; the total stands. The question's dense embed gets 2 of
+  them (`TEXT_EMBED_WAIT_SECONDS`, passed as `search_with_filters`'s
+  `dense_wait_seconds`). Past that, the same search runs its sparse leg alone
+  (same filter and access check, the sparse vector computed in the query
+  process) and the step is `words_only`: the answer says the order matches
+  words, not meaning (`WORDS_ONLY_RANKING` in `record_query/policy.py`), and
+  it is never reported as a ranking by meaning. The wait also ends 1 second
+  before the deadline (`TEXT_SEARCH_RESERVE_SECONDS`), however long the count
+  and the scope read took, and a second search of the same question does not
+  wait again. Ending the wait frees this search, not the embedding server: an
+  encode the server already started runs to its end there. A store that keeps no sparse
+  vectors (OpenSearch, Redis, a pgvector collection made without them), or a
+  question with no word the sparse index
+  keeps, leaves the ranking out (`did_not_run`, reason `timeout`).
 - **Text alone** (no `where`, no sources) ranks the records the user can open and is
   not a count; grouping, aggregates other than count, `describe` and
   `cursor` are refused with it. The ranking keeps to the conversation's

@@ -4,6 +4,8 @@ as text; text alone ranks without counting."""
 
 from __future__ import annotations
 
+import asyncio
+import functools
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,11 +21,17 @@ from app.modules.retrieval.record_query.model import (
     RecordQueryResult,
 )
 from app.modules.retrieval.record_query.paging import NEWEST, encode_cursor
+from app.modules.retrieval.record_query.policy import WORDS_ONLY_RANKING
 from app.modules.retrieval.record_query.text_step import (
+    TEXT_EMBED_WAIT_SECONDS,
+    Hits,
     Match,
     RankedWithin,
     TextOutcome,
     TextStep,
+)
+from app.modules.retrieval.record_query.text_step import (
+    run_text_step as real_run_text_step,
 )
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
@@ -96,6 +104,58 @@ async def test_every_text_outcome_has_its_fixed_line(world: dict[str, Any], outc
     world["outcome"] = outcome
     _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})
     assert line in text and text.splitlines()[0].startswith("Total: 3 ")
+
+
+@pytest.mark.parametrize(("within", "header"), [
+    (RankedWithin.FILTER, "WORDS_IN_FILTER"), (RankedWithin.TOP_PASSAGES, "WORDS_IN_TOP_PASSAGES"),
+    (RankedWithin.SCOPE, "WORDS_IN_SCOPE"),
+])
+async def test_a_words_only_ranking_is_labelled_so_and_never_as_one_by_meaning(
+    world: dict[str, Any], within: RankedWithin, header: str,
+) -> None:
+    world["outcome"] = TextOutcome(TextStep.WORDS_ONLY, ranked=["r1"], ranked_within=within)
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})
+    lines = text.splitlines()
+    label = lines.index(WORDS_ONLY_RANKING)
+    assert lines[label + 1] == getattr(op, header).format(about="refunds") and "Checkout slow" in lines[label + 2]
+    assert "relevan" not in lines[label + 1]
+    assert lines[0].startswith("Total: 3 ") and op.TEXT_DID_NOT_RUN.split("(")[0] not in text
+    world["outcome"] = TextOutcome(ranked=["r1"], ranked_within=RankedWithin.FILTER)
+    _, text = await op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"})
+    assert WORDS_ONLY_RANKING not in text
+
+
+async def test_the_filter_answer_never_waits_for_the_text_step(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine's total is decided before the text step starts, and a text search that never answers ends at the step's
+    deadline with the total standing."""
+    events: list[str] = []
+    engine = world["engine"]
+
+    async def counted(*a: Any, **k: Any) -> RecordQueryResult:  # noqa: ANN401
+        events.append("engine")
+        return engine.return_value
+
+    monkeypatch.setattr(op, "run_record_query", counted)
+
+    class Hanging:
+        def exact_cap(self) -> int:
+            return 40_000
+
+        async def count_points(self, vrids: list[str]) -> int:
+            events.append("text")
+            return 1
+
+        async def hybrid(self, *a: Any, **k: Any) -> Hits:  # noqa: ANN401
+            await asyncio.Event().wait()
+            raise AssertionError
+
+    monkeypatch.setattr(op, "_TextSearcher", lambda state, org_id: Hanging())
+    monkeypatch.setattr(op, "run_text_step", functools.partial(real_run_text_step, deadline_seconds=0.05))
+    ok, text = await asyncio.wait_for(
+        op.execute_find_records(_state_with_search(), where=WHERE, text={"about": "refunds"}), timeout=5)
+    assert ok and events == ["engine", "text"]
+    assert text.splitlines()[0] == "Total: 3 matching records you can open (exact)"
+    assert op.TEXT_DID_NOT_RUN.format(why="timed out") in text
 
 
 async def test_the_text_never_changes_the_total_or_the_groups(world: dict[str, Any]) -> None:
@@ -219,6 +279,21 @@ async def test_an_exact_refusal_keeps_its_reason(refused: str, state: str) -> No
 async def test_a_search_that_did_not_answer_is_failed_and_an_empty_scope_is_no_hits(status: str, state: str) -> None:
     searcher = _searcher({"status": status, "searchResults": []})
     assert (await searcher.hybrid("q", None, exact=False, limit=5)).state == state
+
+
+async def test_the_search_gives_the_dense_embed_its_wait_and_a_words_only_answer_is_marked() -> None:
+    searcher = _searcher({"status": "success", "searchResults": [HIT], "sparseOnly": True})
+    hits = await searcher.hybrid("q", ["v1"], exact=True, limit=5)
+    assert searcher.retrieval.search_with_filters.await_args.kwargs["dense_wait_seconds"] == TEXT_EMBED_WAIT_SECONDS
+    assert (hits.pairs, hits.state, hits.words_only) == ([("r1", "v1")], "ok", True)
+    full = await _searcher({"status": "success", "searchResults": [HIT]}).hybrid("q", ["v1"], exact=True, limit=5)
+    assert (full.state, full.words_only) == ("ok", False)
+
+
+async def test_a_late_meaning_on_a_store_with_no_sparse_leg_is_a_timeout_not_an_empty_ranking() -> None:
+    searcher = _searcher({"status": "search_timed_out", "searchResults": [], "denseLate": True})
+    hits = await searcher.hybrid("q", None, exact=False, limit=5)
+    assert (hits.pairs, hits.state, hits.words_only) == ([], "timeout", False)
 
 
 async def test_a_phrase_lookup_and_the_point_count_are_narrowed_to_the_matches() -> None:
