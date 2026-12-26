@@ -23,13 +23,13 @@ def _fresh_caches() -> None:
     access.clear_caches()
 
 
-def _client(store: dict[str, Any], indexed: bool = False) -> TestClient:
+def _client(store: dict[str, Any], indexed: bool = False, limit: dict[str, list[str]] | None = None) -> TestClient:
     app = FastAPI()
 
     @app.middleware("http")
     async def _signed_in(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         # The real auth middleware sets this.
-        request.state.user = {"orgId": "org", "userId": "u1"}
+        request.state.user = {"orgId": "org", "userId": "u1", "knowledgeLimit": limit}
         return await call_next(request)
 
     graph = MagicMock()
@@ -121,3 +121,17 @@ def test_nothing_is_saved_when_the_status_cannot_be_read_first(monkeypatch: pyte
     client = TestClient(_client(store).app, raise_server_exceptions=False)
     assert client.put("/api/v1/demo-data/workspace", json={"enabled": False}).status_code == 500
     assert access.workspace_key("org") not in store
+
+
+@pytest.mark.parametrize(("apps", "named"), [(["another-app"], []), (["demo-1"], ["demo-1"])])
+def test_a_limited_token_is_named_only_the_demo_connectors_in_its_limit(
+    monkeypatch: pytest.MonkeyPatch, apps: list[str], named: list[str],
+) -> None:
+    _as_role(monkeypatch, admin=True)
+    client = _client({}, limit={"apps": apps, "recordGroups": [], "records": []})
+    answers = [
+        client.get("/api/v1/demo-data/status"),
+        client.put("/api/v1/demo-data/preference", json={"include": True}),
+        client.put("/api/v1/demo-data/workspace", json={"enabled": True}),
+    ]
+    assert [(a.json()["hasDemo"], a.json()["demoConnectorIds"]) for a in answers] == [(True, named)] * 3

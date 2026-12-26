@@ -132,6 +132,13 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `knowledge_to_save(incoming, stored_knowledge)` answers the sources the save writes, or raises to refuse it, before
+    # they are checked: a caller limited to some knowledge adds only that and drops nothing else. Nothing is stored on a create.
+    knowledge_to_save: Callable[
+        [dict[str, dict[str, Any]], list[Any]], Awaitable[dict[str, dict[str, Any]]]
+    ] | None = None
+    # `may_name_source(connector_id)`: whether a refusal may name that knowledge source; it is named by its id otherwise.
+    may_name_source: Callable[[str], bool] | None = None
     # `check_sources(incoming, stored_knowledge, by_editor=...)` refuses the sources, folders and records a save adds that the
     # caller cannot open, in the words of one that does not exist. `by_editor`: an editor who is not the owner saves an
     # agent that searches as its service account, so what they add must be theirs to open unless they are an admin.
@@ -306,6 +313,8 @@ class AgentService:
         mcp_servers_with_tools = _bind_mcp_attachments_to_instances(mcp_servers_with_tools, attached_mcp_instances)
         await self._check_mcp_tools(mcp_servers_with_tools)
         knowledge_sources = _parse_knowledge_sources(spec.knowledge)
+        if self._hooks.knowledge_to_save is not None:
+            knowledge_sources = await self._hooks.knowledge_to_save(knowledge_sources, [])
         await self._check_sources(knowledge_sources, [])
         await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
         skill_names = _parse_skills(spec.skills)
@@ -335,6 +344,7 @@ class AgentService:
                 knowledge_sources, graph_provider, org_key, user_context["userId"],
                 bound=bool(service_account_binding),
                 licensed=lambda: permission_sync_licensed(self._config),
+                may_name=self._hooks.may_name_source,
             )
         if not is_service_account or service_account_binding:
             # An unbound service agent takes no collection and no personal connector (checked above).
@@ -792,6 +802,10 @@ class AgentService:
         first_read = held.first_read = held.first_read or agent
 
         agent.update(perm)
+        if "knowledge" in body and self._hooks.knowledge_to_save is not None:
+            body["knowledge"] = list((await self._hooks.knowledge_to_save(
+                _parse_knowledge_sources(body["knowledge"]), agent.get("knowledge") or [],
+            )).values())
         body.update(await self._document_fields(org_key, agent_id, agent))
 
         # Guard: once an agent is marked as a service account it cannot be downgraded.
@@ -970,6 +984,7 @@ class AgentService:
                 user_context["userId"],
                 bound=bool(account),
                 licensed=lambda: permission_sync_licensed(self._config),
+                may_name=self._hooks.may_name_source,
             )
         # A service agent that keeps its own access takes only API actions with a shared credential.
         api_actions_as_agent = (
@@ -1003,8 +1018,12 @@ class AgentService:
                 for read in (agent, first_read)
             ):
                 raise AgentChangedError
-            # What may be attached to the agent, and which link is written, depend on whether it is shared.
-            if bool(current.get("shareWithOrg")) != bool(agent.get("shareWithOrg")):
+            # What a limited caller keeps is what the agent has now, not what it had when this save began. The same goes
+            # for whether the agent is shared: what may be attached to it, and which link is written, depend on it.
+            if (
+                "knowledge" in body and self._hooks.knowledge_to_save is not None
+                and _stored_sources(current) != _stored_sources(agent)
+            ) or bool(current.get("shareWithOrg")) != bool(agent.get("shareWithOrg")):
                 raise _StartAgainError
 
         # After every check, before the first other write.
