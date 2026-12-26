@@ -859,6 +859,10 @@ class SourceAccounts:
             deleted_checked=None if self.deleted_users is None else read_deleted is not None,
             fresh=touched, open_touched=touched,
         )
+        if owed:
+            # Again, after the save: a full sync that started since the first request cleared it, and may have read before
+            # the change was saved. At worst one more full sync than needed.
+            await self.processor.owe_full_sync(self.connector_id)
         return True
 
     def _seen_of(self, email: str) -> dict[str, Span]:
