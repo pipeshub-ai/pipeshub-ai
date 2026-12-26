@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.services.graph_db.postgres.core import _HOT_PAGE
 from app.utils import mail_thread as module
 from app.utils.chat_helpers import record_header_metadata
 from app.utils.mail_thread import mail_thread
@@ -97,11 +98,16 @@ async def test_a_thread_past_the_limit_is_not_listed(monkeypatch: pytest.MonkeyP
     for i in range(3):
         graph.add(f"m{i}", i)
     assert await _thread(graph, "m0") == ["m0", "m1", "m2"]
-    for i in range(3):
-        graph.add(f"copy{i}", i, connector="outlook-2")
-    assert await _thread(graph, "m0") == ["m0", "m1", "m2"], "another connector's copies do not count"
+    graph.add("copy", 1, connector="outlook-2")
+    graph.add("private", 2, readable=False)
+    assert await _thread(graph, "m0") == ["m0", "m1", "m2"], "what the reader does not get does not count"
+    del graph.mails["private"]
     graph.add("m3", 3)
     assert await _thread(graph, "m0") == []
+
+
+def test_the_read_is_small_enough_for_the_index() -> None:
+    assert 2 * module.MAX_THREAD_MAILS <= _HOT_PAGE
 
 
 async def test_an_access_check_that_cannot_answer_raises() -> None:

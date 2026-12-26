@@ -3351,7 +3351,7 @@ async def knowledge_graph_navigate(
             cursor=cursor,
             thread_within=inside_connection,
         )
-    except SecretUnavailable:
+    except (SecretUnavailable, HTTPException):  # HTTPException: ``inside_connection`` could not be answered
         raise
     except ListingFailedError as e:
         logger.warning("Knowledge graph listing failed for node_id=%s: %s", node_id, e)

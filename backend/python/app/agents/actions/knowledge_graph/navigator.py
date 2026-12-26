@@ -10,6 +10,8 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
+from fastapi import HTTPException
+
 from app.config.constants.arangodb import (
     FOLDER_MIME_TYPES,
     RecordRelations,
@@ -338,7 +340,7 @@ class GraphNavigator:
         """
         try:
             mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id, within=within)
-        except PermissionVerificationUnavailableError:
+        except (PermissionVerificationUnavailableError, HTTPException):  # HTTPException: the API's own ``within``
             raise
         except Exception as e:
             logger.error("Mail thread read failed for %s: %s", node_id, error_text(e), exc_info=True)

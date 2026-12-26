@@ -39,7 +39,7 @@ async def mail_thread(
     """The mails of ``record_id``'s thread that the user can open, oldest first, ``record_id`` among them.
 
     Only mails of the same connector: a second connector on the mailbox holds its own copy of each. Empty for a record
-    that is not a mail, and for a thread of more than ``MAX_THREAD_MAILS``. A graph that cannot answer raises.
+    that is not a mail, and for a thread of more than ``MAX_THREAD_MAILS`` such mails. A graph that cannot answer raises.
 
     ``within``: of the ids, those the caller may show; asked before one of a mail's two copies is chosen.
     """
@@ -47,24 +47,25 @@ async def mail_thread(
     thread_id = (mail or {}).get("threadId")
     if not thread_id:
         return []
-    most = 4 * MAX_THREAD_MAILS  # a mail does not name its connector, so other connectors' copies are read too
+    # A mail does not name its connector, so other connectors' copies are read too. PostgreSQL serves at most 1,000 by index.
+    most = 2 * MAX_THREAD_MAILS
     found = await graph.get_documents_paginated(
-        CollectionNames.MAILS.value, limit=most + 1, filters={"threadId": thread_id},
+        CollectionNames.MAILS.value, limit=most, filters={"threadId": thread_id},
         return_fields=["_key", "from", "conversationIndex", "messageIdHeader"], raise_on_error=True,
     )
-    if len(found) > most:
+    if len(found) == most:
         return []
     mails = {m["_key"]: m for m in found}
     records = {r["_key"]: r for r in await graph.get_records_by_record_ids(list(mails), org_id, raise_on_error=True)}
     connector_id = records.get(record_id, {}).get("connectorId")
     own = {key for key, r in records.items() if r.get("connectorId") == connector_id}
-    if len(own) > MAX_THREAD_MAILS:
-        return []
     readable = await accessible_node_ids(graph, own, user_id, org_id)
     if record_id not in readable:
         return []
     if within is not None:
         readable = {record_id} | (readable & await within(sorted(readable)))
+    if len(readable) > MAX_THREAD_MAILS:
+        return []
 
     def sent_order(key: str) -> tuple[int, int, str]:
         # Two mails can share a second; a reply's conversation index is longer than that of the mail it answers.

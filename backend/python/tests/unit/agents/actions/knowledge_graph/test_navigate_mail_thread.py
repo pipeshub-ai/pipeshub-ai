@@ -5,12 +5,14 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from app.agents.actions.knowledge_graph.knowledge_graph import KnowledgeGraph
+from app.agents.actions.knowledge_graph.navigator import GraphNavigator
 from app.config.constants.arangodb import RecordRelations
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_STATE_KEY
-from tests.support.mail_threads import ROOT, MailGraph
+from tests.support.mail_threads import ORG, ROOT, USER, MailGraph
 from tests.unit.agents.actions.knowledge_graph.test_knowledge_graph_navigate import (
     _make_knowledge_hub_response,
     _make_state,
@@ -148,3 +150,9 @@ async def test_an_access_check_that_cannot_answer_fails_the_call() -> None:
     graph.check_access = AsyncMock(side_effect=PermissionVerificationUnavailableError("graph down"))  # type: ignore[attr-defined]
     ok, text, _ = await _open(graph, "m00")
     assert not ok and "m01" not in text
+
+
+async def test_a_connections_limit_that_cannot_be_checked_fails_the_call() -> None:
+    within = AsyncMock(side_effect=HTTPException(503, "try again"))
+    with pytest.raises(HTTPException):
+        await GraphNavigator(_thread_of(2), USER, "user-key", ORG)._thread_rows("m00", None, within)  # type: ignore[arg-type]
