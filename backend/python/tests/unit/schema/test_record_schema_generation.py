@@ -127,6 +127,7 @@ APPS_PINNED = {
     # 09e789dcff865c9b255786a2d534bbcff912c50cdf54ef758dc490c24fc2ca9d and
     # cd403930d101d369cdb139128ea11816c9f8196fd00edc8f08c632a7da646271). They collide with main's own; 19 is above them all.
     19: "775998681be994d9a97d899cea30b7859cec488af3c3c0327632899608598fb1",  # + accessLimitKept
+    20: "f2d5a3f30aa713dcd2ae67f2d148832a408d1330ae03411c71a813369d794dc7",  # + accessLimitHeldBy
 }
 
 

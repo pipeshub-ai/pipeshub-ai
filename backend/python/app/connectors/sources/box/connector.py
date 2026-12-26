@@ -1329,8 +1329,6 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
             else:
                 file_record.adds_permissions = True
                 permissions = links or None
-                if existing_record is not None:
-                    self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
 
             # Manual indexing is Box's one indexing switch. There is none for shared items: each item is stored once,
             # as its owner's, and everyone who can see it gets access to that one record, so "shared by me" or "shared

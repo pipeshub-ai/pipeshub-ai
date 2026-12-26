@@ -317,18 +317,16 @@ class TestProcessBoxEntry:
         assert result.is_updated is True
 
     @pytest.mark.parametrize("read", [True, False])
-    async def test_a_stored_item_whose_collaborators_were_not_read_is_noted_kept(self, box_connector, read: bool) -> None:
+    async def test_a_stored_item_whose_collaborators_were_not_read_only_adds_grants(self, box_connector, read: bool) -> None:
         existing = MagicMock(id="existing-id", version=1, source_updated_at=1705312200000)
         box_connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
-        box_connector.data_entities_processor.note_kept_records = MagicMock()
         box_connector.data_source.collaborations_get_file_collaborations = AsyncMock(
             return_value=MagicMock(success=read, data={"entries": []}, error="None")
         )
-        await box_connector._process_box_entry(
+        result = await box_connector._process_box_entry(
             _make_box_entry(), user_id="u1", user_email="user@test.com", record_group_id="rg1", ds=box_connector.data_source,
         )
-        noted = [c.args[1] for c in box_connector.data_entities_processor.note_kept_records.call_args_list]
-        assert noted == ([] if read else [["existing-id"]])
+        assert result.record.adds_permissions is not read, "the processor counts such a write as not read"
 
     async def test_shared_link_company_grants_no_one(self, box_connector):
         """A company link only opens the item for company members who hold the link; Box does not list it in their

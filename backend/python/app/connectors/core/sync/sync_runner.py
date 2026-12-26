@@ -58,7 +58,11 @@ from app.connectors.core.sync.failing_streak import (
     mail_failing_streak,
     next_streak,
 )
-from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage, FullSyncSeen
+from app.connectors.core.sync.full_sync_coverage import (
+    ACCESS_LIMIT_HELD,
+    FullSyncCoverage,
+    FullSyncSeen,
+)
 from app.connectors.core.sync.full_sync_delete import delete_what_full_sync_missed
 from app.connectors.core.sync.resume_claim import (
     HB_CLOCK,
@@ -83,7 +87,10 @@ from app.connectors.core.sync.run_context import (
     reset_timeout_budget,
     set_run_sync_id,
 )
-from app.connectors.core.sync.shares_outside_window import settle_shares_outside_window
+from app.connectors.core.sync.shares_outside_window import (
+    settle_shares_outside_window,
+    settles_shares,
+)
 from app.connectors.core.sync.sync_coordinator import (
     REPLACED_POD_STALE_AFTER_SEC,
     SYNC_RUN_POD,
@@ -1356,17 +1363,18 @@ async def _lift_access_limit(
         logger.warning("The access limit stays: the full sync kept stored access it could not read")
         return False
     try:
-        held = await access_kept_unread(graph_provider, seen)
+        held = await access_kept_unread(graph_provider, seen, settles_shares=settles_shares(connector))
     except Exception as e:
         error_class.log_failure(logger, "sync_step.failed", e, level=logging.ERROR, step="access_kept_unread")
         return None
     if held:
         logger.warning(
-            "The access limit stays: the full sync kept the stored access of %d or more items it could not read, such as %s",
-            len(held), ", ".join(held[:5]),
+            "The access limit stays: the full sync kept the stored access of %d item(s) it could not read, such as %s",
+            sum(map(len, held.values())), ", ".join([f"{c}/{key}" for c, keys in held.items() for key in keys[:5]][:5]),
         )
+        seen.memo[ACCESS_LIMIT_HELD] = {collection: len(keys) for collection, keys in held.items()}
         return False
-    # A record outside the date window kept the shares this run did not read: confirmed with the source, or dropped.
+    # A record outside the date window, or kept as stored, has shares this run did not read: confirmed with the source, or dropped.
     if not await settle_shares_outside_window(connector, connector_id, graph_provider, seen, coverage, logger):
         return False
     if ended():
@@ -1383,15 +1391,21 @@ async def _lift_access_limit(
     return None
 
 
-async def _note_access_limit_kept(graph_provider: IGraphDBProvider, connector_id: str, logger: logging.Logger) -> None:
+async def _note_access_limit_kept(
+    graph_provider: IGraphDBProvider, connector_id: str, logger: logging.Logger, held: dict[str, int] | None = None,
+) -> None:
     """Keep on the connector that a full sync with a licence ended and left it limited, for its card
     (``access_limit_kept_item``) and the licence page. In a field of its own, so no later run or save that writes the
-    action items takes it away; lifting the limit does (``set_app_access_limit``)."""
+    action items takes it away; lifting the limit does (``set_app_access_limit``). ``held``: how many nodes of each
+    collection kept access the sync could not read, when that is why."""
     logger.warning("The connector stays limited: its full sync did not read the whole source")
     try:
         ensure_written(
             await graph_provider.update_node(
-                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.ACCESS_LIMIT_KEPT: True},
+                connector_id, CollectionNames.APPS.value, {
+                    ConnectorStateKeys.ACCESS_LIMIT_KEPT: True,
+                    ConnectorStateKeys.ACCESS_LIMIT_HELD_BY: json.dumps(held) if held else None,
+                },
             ),
             f"why connector {connector_id} stays limited",
         )
@@ -1746,7 +1760,8 @@ async def run_sync_task(
                         lifted = await _lift_access_limit(connector, gate, connector_id, graph_provider, seen, logger, ended)
                     # Not while the retry this run owes may still lift it, nor once it was stopped: it owes a full sync.
                     if lifted is False and not unlink_failed and not ended():
-                        await _note_access_limit_kept(graph_provider, connector_id, logger)
+                        await _note_access_limit_kept(
+                            graph_provider, connector_id, logger, seen.memo.get(ACCESS_LIMIT_HELD))
             else:
                 # Also leaves the access limit on: the full sync it owes is the one that lifts it.
                 logger.warning(

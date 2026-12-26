@@ -686,6 +686,7 @@ class GraphTransactionStore(TransactionStore):
             fields["permissionModel"] = permission_model
         if access_limit is None:
             fields["accessLimitKept"] = None      # said of the limit that ends here, not of a later one
+            fields["accessLimitHeldBy"] = None
         ensure_written(
             await self.graph_provider.update_node(
                 connector_id, CollectionNames.APPS.value, fields, transaction=self.txn,

@@ -1296,7 +1296,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                     )
                     # Noted as seen by a full sync in progress when it has stored grants, so
                     # the unlink after that sync does not take away the access kept here.
-                    await self._keep_as_stored("record_group", str(group.external_group_id))
+                    await self._has_stored_access("record_group", str(group.external_group_id))
             readable_projects = await self._keep_stored_project_access(readable_projects)
             await self.data_entities_processor.on_new_record_groups(readable_projects)
             # A project kept as stored may still be granted through roles under its old key.
@@ -1824,14 +1824,6 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
                 f"Could not read the stored access of {entity} {external_id}: {e}"
             ) from e
 
-    async def _keep_as_stored(self, entity: str, external_id: str) -> bool:
-        """``_has_stored_access``, for a caller that leaves what is stored in place of what it could not read. The source
-        may have withdrawn some of it since, so a limited connector then stays limited (``kept_unread_access``)."""
-        kept = await self._has_stored_access(entity, external_id)
-        if kept:
-            self.kept_unread_access = True
-        return kept
-
     async def _keep_stored_project_access(
         self, projects: list[tuple[RecordGroup, list[Permission]]]
     ) -> list[tuple[RecordGroup, list[Permission]]]:
@@ -1839,7 +1831,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         have stored access, so their stored list is kept. The rest are saved as read."""
         kept: list[tuple[RecordGroup, list[Permission]]] = []
         for group, permissions in projects:
-            if self._project_access_may_be_partial(group.short_name) and await self._keep_as_stored(
+            if self._project_access_may_be_partial(group.short_name) and await self._has_stored_access(
                 "record_group", str(group.external_group_id)
             ):
                 self.logger.warning(

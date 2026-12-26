@@ -1257,7 +1257,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         *,
         only: AppUser | None = None,
         skip_email: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Remove the grant of each synced user the graph says can open the record (``only``: that user) who Drive
         says cannot: files.get answers 404 notFound when "the user doesn't have read access to a file, or the file
         doesn't exist" (https://developers.google.com/workspace/drive/api/guides/handle-errors#not-found). A file in
@@ -1278,15 +1278,21 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         shortcut: a holder outside this deployment's synced users (an external collaborator) cannot be asked and keeps
         their grant; ask through another source if one appears. A group none of whose asked members is cut off keeps
-        its grant; ask more members if that proves too few."""
+        its grant; ask more members if that proves too few.
+
+        Returns whether every holder and group could be asked about (but ``skip_email``, who just read the item): False
+        when a grant stays that nobody was asked about."""
         synced = await self._synced_user_emails()
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
         holders = await self.data_entities_processor.get_users_with_permission_to_node(
             record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
         failure: Exception | None = None  # the first; every other holder and group is still tried
+        all_asked = True
         for holder in holders:
             email = (holder.email or "").lower()
+            if not email or (email != (skip_email or "").lower() and not (email in synced and email in by_email)):
+                all_asked = False
             if (
                 not email
                 or email == (skip_email or "").lower()
@@ -1319,6 +1325,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         for group in groups:
             group_id = group.source_user_group_id
             if not group_id:
+                all_asked = False
                 continue
             if _is_audience_group(group_id):
                 # An audience (a discoverable share): the people it always holds decide, those of other domains it
@@ -1356,13 +1363,16 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
                 except Exception as e:
                     failure = failure or e
-            elif found and all(f is None for f in found):
+            elif not found:
+                all_asked = False
+            elif all(f is None for f in found):
                 undecided = True  # nobody asked answered: retried, never taken as kept
         if failure is not None:
             raise failure
         if undecided:
             # The item fails (and is read again by id), or the change or parked item stays listed.
             raise _RemovalUndecided(f"Whether a member of a group granted on {record.record_name} can open it is unknown")
+        return all_asked
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:
         """Note a folder that turned limited on the checkpoint at once: the user's feed checkpoint can move past
@@ -1643,9 +1653,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # A check that fails is listed and asked again on later runs; the item is still written,
                         # so one undecided answer does not hold the reader's feed.
                         try:
-                            await self._drop_grants_of_people_who_cannot_open(
+                            if await self._drop_grants_of_people_who_cannot_open(
                                 existing_record, self._holder_sources, skip_email=user_email
-                            )
+                            ):
+                                self.data_entities_processor.note_records_access_read(
+                                    self.connector_id, [existing_record.id])
                         except Exception as e:
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "

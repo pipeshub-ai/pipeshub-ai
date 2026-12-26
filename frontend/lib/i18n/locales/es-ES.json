@@ -5117,6 +5117,10 @@
             "title": "No se pudo restaurar el acceso",
             "message": "El acceso al contenido de este conector sigue limitado. Es posible que algunas personas no puedan abrir aquí contenido que sí pueden abrir en la fuente. La última sincronización completa no pudo confirmar todo el contenido y los accesos con la fuente. Ejecuta de nuevo una sincronización completa. Si este mensaje vuelve a aparecer, comprueba que la cuenta del conector pueda leer todo lo que sincroniza, incluidos grupos y roles."
           },
+          "access_limit_held": {
+            "title": "No se pudo restaurar el acceso",
+            "message": "El acceso al contenido de este conector sigue limitado. Es posible que algunas personas no puedan abrir aquí contenido que sí pueden abrir en la fuente. La última sincronización completa no pudo confirmar quién tiene acceso a una parte. Grupos y roles: {{groups}}. Carpetas, canales y espacios: {{places}}. Archivos y otros elementos: {{items}}. Comprueba que la cuenta del conector pueda leerlos, incluidos sus miembros, y ejecuta de nuevo una sincronización completa."
+          },
           "folder_filter_unmatched": {
             "title": "El patrón de carpeta no coincidió con nada",
             "message": "Ninguna carpeta que sincroniza este conector coincide con {{values}}, así que no se sincroniza nada por él. Revisa la ortografía en el filtro Folders.",

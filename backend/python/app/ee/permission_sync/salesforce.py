@@ -514,6 +514,10 @@ class SalesforcePermissionsMixin:
                 admitted = {id(p) for p in await accounts.recheck(asked)}
                 all_permission_tuples[:] = [t for t, p in zip(all_permission_tuples, asked) if id(p) in admitted]
                 record_edges, rg_edges = await self.data_store_provider.execute_in_transaction(write_permissions)
+            if not unknown_users:       # their stored grants were written back unread (kept_unread_access)
+                self.data_entities_processor.note_records_access_read(
+                    self.connector_id, [node_id for node_id, collection in delete_targets
+                                        if collection == CollectionNames.RECORDS.value])
         finally:
             # Even when the write raised: on Neo4j without explicit transactions each
             # delete commits on its own, and a rerun finds nothing left to delete.
@@ -572,10 +576,9 @@ class SalesforcePermissionsMixin:
     ) -> None:
         """Grant the product group to the users who may read Product2 in Salesforce: an
         exact list that replaces the stored one. When it cannot be read, the stored
-        grants stay, and the sync may not lift a licence limit (``kept_unread_access``)."""
+        grants stay."""
         readers = await eligibility.product_reader_ids()
         if readers is None:
-            self.kept_unread_access = True
             return
         permissions = [
             # The account id lets the processor tell a re-used address's current holder from the earlier account.

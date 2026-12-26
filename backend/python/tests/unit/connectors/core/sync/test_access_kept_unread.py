@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import logging
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -14,12 +15,19 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import app
-from app.config.constants.arangodb import AccessLimit, CollectionNames, Connectors
-from app.connectors.core.sync import sync_runner
+from app.config.constants.arangodb import (
+    AccessLimit,
+    CollectionNames,
+    Connectors,
+    OriginTypes,
+)
+from app.connectors.core.sync import shares_outside_window, sync_runner
 from app.connectors.core.sync.access_kept_unread import access_kept_unread
 from app.connectors.core.sync.full_sync_coverage import (
+    ACCESS_LIMIT_HELD,
+    ACCESS_PLACED,
     ACCESS_READ,
-    RECORDS_KEPT,
+    INHERITANCE_KEPT,
     FullSyncCoverage,
     FullSyncSeen,
 )
@@ -33,10 +41,13 @@ from app.connectors.sources.microsoft.onedrive.connector import OneDriveConnecto
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     SharePointConnector,
 )
+from app.connectors.sources.slack.common.bursts import SlackRegroupMixin
+from app.connectors.sources.slack.team.connector import SlackConnector
 from app.connectors.sources.zendesk.connector import ZendeskConnector
 from app.models.entities import (
     AccessRule,
     AppUserGroup,
+    FileRecord,
     RecordGroup,
     RecordGroupType,
     RecordType,
@@ -64,8 +75,10 @@ _LOG = logging.getLogger("test.access_kept_unread")
 class _Graph:
     """Which stored nodes have a grant (or members), and which inherit; the reads ``access_kept_unread`` makes."""
 
-    def __init__(self, granted: set[str], inheriting: set[str] = frozenset(), rules: dict[str, str] | None = None) -> None:
-        self.granted, self.inheriting, self.rules = set(granted), set(inheriting), rules or {}
+    def __init__(self, granted: set[str], inheriting: set[str] = frozenset(), rules: dict[str, str] | None = None,
+                 shared: dict[str, set[str]] | None = None) -> None:
+        self.granted, self.rules, self.shared = set(granted), rules or {}, shared or {}
+        self.inheriting = set(inheriting) | {f"{RECORDS}/{key}" for key in self.shared}
 
     async def keys_with_edges(self, collection: str, keys: list[str], *, match: tuple[Any, ...], **_: object) -> set[str]:
         (edge,) = match
@@ -74,7 +87,13 @@ class _Graph:
 
     async def get_nodes_by_field_in(self, collection: str, field: str, values: list[str], **_: object) -> list[dict]:
         assert (collection, field) == (RECORDS, "_key")
-        return [{"_key": v, "accessRule": self.rules.get(v)} for v in values]
+        return [{"_key": v, "accessRule": self.rules.get(v), "recordGroupId": "home"} for v in values]
+
+    async def edge_neighbors(self, collection: str, keys: list[str], *, match: Any, **_: object) -> dict[str, list[str]]:  # noqa: ANN401
+        """Each record that inherits does so from the group it is filed in, and from the groups it is ``shared`` into."""
+        assert (collection, match.collection) == (RECORDS, CollectionNames.INHERIT_PERMISSIONS.value)
+        return {key: [f"{RECORD_GROUPS}/{g}" for g in {"home"} | self.shared.get(key, set())]
+                for key in keys if f"{RECORDS}/{key}" in self.inheriting}
 
 
 def _user_group(key: str) -> AppUserGroup:
@@ -100,7 +119,7 @@ def _licensed() -> tuple[DataSourceEntitiesProcessor, AsyncMock, FullSyncSeen]:
 
 
 async def _lifts(proc: DataSourceEntitiesProcessor, seen: FullSyncSeen, graph: object, **fields: object) -> bool:
-    connector = MagicMock(data_entities_processor=proc, kept_unread_access=False, **fields)
+    connector = MagicMock(data_entities_processor=proc, kept_unread_access=False, **{"current_shared_groups": None, **fields})
     connector.full_sync_coverage = MagicMock(return_value=FullSyncCoverage())
     lifted = await sync_runner._lift_access_limit(connector, proc, CONNECTOR, graph, seen, _LOG)
     assert proc.lift_access_limit.await_count == (1 if lifted else 0)
@@ -120,8 +139,8 @@ async def test_a_node_seen_without_its_access_read_holds_the_limit_while_it_give
     seen.add(collection, "kept")
     seen.add(collection, "written")
     seen.add(ACCESS_READ, (collection, "written"))
-    assert await access_kept_unread(_Graph({f"{collection}/kept", f"{collection}/written"}), seen) == [f"{collection}/kept"]
-    assert await access_kept_unread(_Graph({f"{collection}/written"}), seen) == [], "emptied: it gives nobody access"
+    assert await access_kept_unread(_Graph({f"{collection}/kept", f"{collection}/written"}), seen) == {collection: ["kept"]}
+    assert await access_kept_unread(_Graph({f"{collection}/written"}), seen) == {}, "emptied: it gives nobody access"
 
 
 @pytest.mark.parametrize(("granted", "inherits", "rule", "holds"), [
@@ -134,18 +153,42 @@ async def test_a_node_seen_without_its_access_read_holds_the_limit_while_it_give
 ])
 async def test_a_kept_record_holds_the_limit_while_anyone_reads_it(granted: bool, inherits: bool, rule: str | None, holds: bool) -> None:
     seen = FullSyncSeen()
-    seen.add(RECORDS, "written")        # a record is written with its grants, or notes itself kept
-    seen.add(RECORDS_KEPT, "r")
+    seen.add(RECORDS, "written")
+    seen.add(ACCESS_READ, (RECORDS, "written"))
+    seen.add(RECORDS, "r")              # nobody said how: it holds by itself
     node = {f"{RECORDS}/r"}
     graph = _Graph({f"{RECORDS}/written"} | (node if granted else set()), node if inherits else set(), {"r": rule} if rule else {})
-    assert await access_kept_unread(graph, seen) == ([f"{RECORDS}/r"] if holds else [])
+    assert await access_kept_unread(graph, seen) == ({RECORDS: ["r"]} if holds else {})
+
+
+@pytest.mark.parametrize(("placed", "inheritance_kept", "node", "holds"), [
+    (True, False, {}, False),                                                   # inherits where it is filed
+    (True, False, {"granted": {f"{RECORDS}/r"}}, True),                         # a grant of its own nobody read
+    (True, False, {"shared": {"r": {"other"}}}, True),                          # a second group nobody read
+    (True, False, {"shared": {"r": {"other"}}, "rules": {"r": AccessRule.RESTRICTED.value}}, False),
+    (True, True, {}, True),                                                     # the stored inheritance written back
+    (False, True, {}, True),
+])
+async def test_a_record_written_without_its_grants_is_confirmed_only_where_it_is_filed(
+    placed: bool, inheritance_kept: bool, node: dict[str, Any], holds: bool,
+) -> None:
+    seen = FullSyncSeen()
+    seen.add(RECORDS, "r")
+    if placed:
+        seen.add(ACCESS_PLACED, "r")
+    if inheritance_kept:
+        seen.add(INHERITANCE_KEPT, "r")
+    graph = _Graph(**{"granted": set(), "inheriting": {f"{RECORDS}/r"}, **node})
+    assert await access_kept_unread(graph, seen) == ({RECORDS: ["r"]} if holds else {})
+    seen.add(ACCESS_READ, (RECORDS, "r"))
+    assert await access_kept_unread(graph, seen) == {}, "its whole list was read elsewhere in this sync"
 
 
 async def test_every_batch_is_checked() -> None:
     seen = FullSyncSeen()
     for n in range(2500):
-        seen.add(RECORDS_KEPT, f"r{n:05}")
-    assert await access_kept_unread(_Graph({f"{RECORDS}/r02499"}), seen) == [f"{RECORDS}/r02499"]
+        seen.add(RECORDS, f"r{n:05}")
+    assert await access_kept_unread(_Graph({f"{RECORDS}/r00000", f"{RECORDS}/r02499"}), seen) == {RECORDS: ["r00000", "r02499"]}
 
 
 async def test_a_check_that_fails_keeps_the_limit() -> None:
@@ -160,14 +203,119 @@ async def test_the_log_names_what_holds_the_limit(caplog: pytest.LogCaptureFixtu
     proc.note_kept_records(CONNECTOR, ["r1"])
     assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/r1"}))
     assert f"{RECORDS}/r1" in caplog.text
+    assert seen.memo[ACCESS_LIMIT_HELD] == {RECORDS: 1}, "for the connector's card"
 
 
 async def test_what_a_caller_says_it_read_does_not_hold_the_limit() -> None:
     proc, _, seen = _licensed()
-    proc.note_kept_records(CONNECTOR, ["r"], access_read=True)
+    proc.note_kept_records(CONNECTOR, ["r"])
+    proc.note_records_access_read(CONNECTOR, ["r"])
     proc.note_kept_user_groups(CONNECTOR, [SimpleNamespace(id="g1")], access_read=True)
     await proc.note_kept_user_group(CONNECTOR, "g2", access_read=True)
     assert await _lifts(proc, seen, _Graph({f"{RECORDS}/r", f"{GROUPS}/g1", f"{GROUPS}/g2"}))
+
+
+async def test_a_record_read_through_what_it_is_filed_under_still_holds_with_access_of_its_own() -> None:
+    proc, _, seen = _licensed()
+    proc.note_kept_records(CONNECTOR, ["r"], access_read=True)
+    assert not await _lifts(proc, seen, _Graph({f"{RECORDS}/r"}))
+    assert not await _lifts(proc, seen, _Graph(set(), shared={"r": {"other"}}))
+    assert await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"}))
+
+
+async def test_settling_a_records_grants_does_not_make_it_seen() -> None:
+    """The unlink after the sync still decides about a record the source no longer lists."""
+    proc, _, seen = _licensed()
+    proc.note_records_access_read(CONNECTOR, ["r"])
+    assert not seen.by_collection[RECORDS]
+
+
+def _file(**fields: object) -> FileRecord:
+    return FileRecord(**{
+        "id": "f", "org_id": "org-1", "record_name": "f", "record_type": RecordType.FILE, "external_record_id": "f",
+        "external_revision_id": "1", "version": 0, "origin": OriginTypes.CONNECTOR, "connector_name": Connectors.BOX,
+        "connector_id": CONNECTOR, "is_file": True, "mime_type": "text/plain",
+        "external_record_group_id": "home", **fields})
+
+
+_READ = [Permission(type=PermissionType.READ, entity_type=EntityType.ORG)]
+
+
+@pytest.mark.parametrize(("write", "fields", "whole"), [
+    (lambda p, r: p.on_new_records([(r, _READ)]), {}, True),
+    (lambda p, r: p.on_new_records([(r, [])]), {}, True),
+    (lambda p, r: p.on_new_records([(r, _READ)]), {"adds_permissions": True}, False),
+    (lambda p, r: p.on_updated_record_permissions(r, _READ), {}, True),
+    (lambda p, r: p.on_updated_record_permissions(r, _READ), {"adds_permissions": True}, False),
+    (lambda p, r: p.on_record_content_update(r), {}, False),
+    (lambda p, r: p.on_record_metadata_update(r), {}, False),
+    (lambda p, r: p.on_record_content_update(r, []), {"rewrite_permissions": True}, True),
+    # Where a record is shared was not in the answer: a stored share stands unread.
+    (lambda p, r: p.on_new_records([(r, _READ)]), {"connector_name": Connectors.SLACK_WORKSPACE}, False),
+    (lambda p, r: p.on_new_records([(r, _READ)]),
+     {"connector_name": Connectors.SLACK_WORKSPACE, "shared_groups_complete": True}, True),
+], ids=["new", "new_no_grants", "new_adds", "permissions", "permissions_adds", "content", "metadata", "content_rewrite",
+        "shares_unknown", "shares_known"])
+async def test_only_a_write_of_the_whole_list_confirms_a_records_access(write: Any, fields: dict[str, Any], whole: bool) -> None:  # noqa: ANN401
+    proc, tx, seen = _licensed()
+    stored = _file()
+    tx.get_record_by_external_id = AsyncMock(return_value=stored)
+    tx.get_record_by_key = AsyncMock(return_value=stored)
+    await write(proc, _file(**fields))
+    assert seen.by_collection[RECORDS] == {"f"}, "it was written"
+    assert ((RECORDS, "f") in seen.access_read) is whole
+    assert await _lifts(proc, seen, _Graph({f"{RECORDS}/f"})) is whole
+
+
+async def test_the_stored_inheritance_written_back_holds_the_limit() -> None:
+    proc, _, seen = _licensed()
+    await proc.inheritance_when_unreadable(RECORDS, "r")
+    seen.add(RECORDS, "r")
+    seen.add(ACCESS_PLACED, "r")        # the write that carries it back
+    assert not await _lifts(proc, seen, _Graph(set(), {f"{RECORDS}/r"}))
+
+
+@pytest.mark.parametrize(("confirms", "left"), [(["C-SECOND"], {"second"}), ([], set())])
+async def test_a_second_channel_of_a_kept_slack_file_is_settled_before_the_limit_lifts(
+    confirms: list[str], left: set[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Kept with its message, which the sync read through its own channel; the other share is asked about."""
+    proc, _, seen = _licensed()
+    proc.get_records_by_parent = AsyncMock(return_value=[SimpleNamespace(id="file")])
+    await SlackRegroupMixin._note_kept_record(_self(proc, SlackConnector), SimpleNamespace(id="msg", external_record_id="1.2"))
+    monkeypatch.setattr(shares_outside_window, "note_structure_change", AsyncMock(return_value=True))
+    graph = _Graph(set(), {f"{RECORDS}/msg"}, shared={"file": {"second"}})
+
+    async def fields(collection: str, _field: str, keys: list[str], **_: object) -> list[dict]:
+        return [{"_key": k, "recordGroupId": "home", "externalRecordId": "F1", "externalGroupId": f"C-{k.upper()}"} for k in keys]
+
+    async def delete_edge(_from: str, _fc: str, to_id: str, to_collection: str, collection: str) -> bool:
+        if collection == CollectionNames.INHERIT_PERMISSIONS.value:
+            graph.shared["file"].discard(to_id)
+        return True
+
+    graph.get_nodes_by_field_in, graph.delete_edge = fields, delete_edge
+    assert not await _lifts(proc, seen, graph), "without a way to ask, it holds"
+    asked = AsyncMock(return_value={"F1": confirms})
+    assert await _lifts(proc, seen, graph, current_shared_groups=asked)
+    asked.assert_awaited_once_with(["F1"])
+    assert graph.shared["file"] == left
+
+
+async def test_a_group_copy_the_membership_step_did_not_rewrite_is_not_confirmed() -> None:
+    """It writes only the copies this sync did not write; one written without its whole list still holds."""
+    proc, tx, seen = _licensed()
+    seen.add(GROUPS, "written")
+    tx.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "written"}, {"_key": "copy"}])
+    seen.group_memberships["g"] = {}
+
+    async def in_transaction(fn: Any, *args: object) -> object:  # noqa: ANN401
+        return await fn(tx, *args)
+
+    proc.data_store_provider.execute_in_transaction = in_transaction
+    await proc.finish_full_sync_memberships(CONNECTOR, seen)
+    assert seen.by_collection[GROUPS] == {"written", "copy"}
+    assert seen.access_read == {(GROUPS, "copy")}
 
 
 @pytest.mark.parametrize("replaced", [True, False])
@@ -289,6 +437,23 @@ async def test_what_a_connector_keeps_after_a_read_it_could_not_make_holds_the_l
 
 
 @pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
+async def test_a_jira_project_kept_after_a_partial_read_holds_the_limit(cls: type) -> None:
+    proc, _, seen = _licensed()
+    stored = _record_group("p")
+
+    async def has_stored(_entity: str, _connector_id: str, external_id: str, *, keep: bool) -> bool:
+        assert keep
+        await proc.note_kept_record_group(CONNECTOR, external_id)
+        return True
+
+    proc.has_stored_permissions = has_stored
+    c = _self(proc, cls, _project_access_may_be_partial=lambda _key: True)
+    c._has_stored_access = lambda entity, external_id: cls._has_stored_access(c, entity, external_id)
+    assert await cls._keep_stored_project_access(c, [(stored, [])]) == [], "nothing is written over what is stored"
+    assert not await _lifts(proc, seen, _Graph({f"{RECORD_GROUPS}/p"}))
+
+
+@pytest.mark.parametrize("cls", [JiraConnector, JiraDataCenterConnector])
 @pytest.mark.parametrize("emptied", [True, False])
 async def test_a_group_jira_refuses_holds_the_limit_only_while_it_is_kept(cls: type, emptied: bool) -> None:
     """Refused for good, the group is written with nobody in it: nothing unread is left to give."""
@@ -323,37 +488,50 @@ async def test_a_jira_security_level_group_kept_for_an_unread_holder_holds_the_l
 _ROOT = Path(app.__file__).parent
 _KEEPS = {"note_kept_records", "note_kept_user_groups", "note_kept_user_group", "_note_kept"}
 
-# Where a connector says the access of what it keeps was read, and why. Everything else it keeps holds the limit while it
-# gives anyone access. Add a place here only when this sync read who may open what it keeps.
+# Where a connector says more about what it keeps than "kept", how many times, and why. Everything else holds the limit
+# while it gives anyone access. Add a call here only when its reason holds for every node the call names.
+# ``access_read=True``: what it keeps is read through a parent or group this sync writes.
 _ACCESS_READ_AT = {
-    "connectors/core/work_periods.py": "releases and iterations are read through their container, which the sync writes",
-    "connectors/sources/atlassian/jira_cloud/connector.py": "filed under an issue the sync stored closed",
-    "connectors/sources/atlassian/jira_data_center/connector.py": "filed under an issue the sync stored closed",
-    "connectors/sources/drupal_wiki/connector.py": "an attachment is read through its page",
-    "connectors/sources/github_teams/comments.py": "read through the repository, written every sync",
-    "connectors/sources/github_teams/git_sync.py": "read through the repository, written every sync",
-    "connectors/sources/github_teams/repo_scope.py": "read through the repository, itself noted kept",
-    "connectors/sources/gitlab/repos.py": "read through the project's code group, written every sync",
-    "connectors/sources/notion/connector.py": "outside per-user mode everything is read through the workspace",
-    "connectors/sources/slack/common/bursts.py": "read through the channel, whose members were read",
-    "connectors/sources/zammad/connector.py": "a ticket read back in its group, and a ticket's attachment",
-    "connectors/sources/zoom/connector.py": "who took part in a meeting that is over does not change",
-    "ee/permission_sync/confluence_cloud.py": "a group that stands for one account",
-    "ee/permission_sync/confluence_datacenter.py": "a group that stands for one account",
-    "ee/permission_sync/gitlab.py": "a group that stands for one account",
-    "ee/permission_sync/google_drive_workspace.py": "the members were worked out and are the stored ones",
+    "connectors/core/work_periods.py": (1, "releases and iterations are read through their container, which the sync writes"),
+    "connectors/sources/atlassian/jira_cloud/connector.py": (1, "filed under an issue the sync stored closed"),
+    "connectors/sources/atlassian/jira_data_center/connector.py": (1, "filed under an issue the sync stored closed"),
+    "connectors/sources/drupal_wiki/connector.py": (1, "an attachment is read through its page"),
+    "connectors/sources/github_teams/comments.py": (1, "read through the repository, written every sync"),
+    "connectors/sources/github_teams/git_sync.py": (1, "read through the repository, written every sync"),
+    "connectors/sources/github_teams/repo_scope.py": (1, "read through the repository, itself noted kept"),
+    "connectors/sources/gitlab/repos.py": (1, "read through the project's code group, written every sync"),
+    "connectors/sources/notion/connector.py": (1, "a page is read through the workspace, a file through its page"),
+    "connectors/sources/slack/common/bursts.py": (1, "read through the channel, whose members were read"),
+    "connectors/sources/zammad/connector.py": (2, "a ticket read back in its group, and a ticket's attachment"),
+    "connectors/sources/zoom/connector.py": (1, "a meeting is read through its host's group"),
+    "ee/permission_sync/confluence_cloud.py": (1, "a group that stands for one account"),
+    "ee/permission_sync/confluence_datacenter.py": (1, "a group that stands for one account"),
+    "ee/permission_sync/gitlab.py": (1, "a group that stands for one account"),
+    "ee/permission_sync/google_drive_workspace.py": (1, "the members were worked out and are the stored ones"),
+}
+# ``note_records_access_read``: every stored grant was settled, though the list was not written whole.
+_GRANTS_SETTLED_AT = {
+    "connectors/sources/notion/connector.py": (1, "each connected user's own pass gave and took back their grants"),
+    "connectors/sources/zoom/connector.py": (2, "whom a finished meeting, or one Zoom no longer has, invited cannot change"),
+    "ee/permission_sync/google_drive_workspace.py": (1, "every holder was asked whether they still open the file"),
+    "ee/permission_sync/salesforce.py": (1, "it writes the whole list of grants itself"),
 }
 
 
-def test_only_the_listed_places_say_the_access_they_keep_was_read() -> None:
-    keeps, said = set(), set()
+def test_only_the_listed_calls_say_the_access_they_keep_was_read() -> None:
+    keeps: set[str] = set()
+    said: Counter[str] = Counter()
+    settled: Counter[str] = Counter()
     for folder in ("connectors/sources", "connectors/core", "ee/permission_sync"):
         for path in (_ROOT / folder).rglob("*.py"):
             name = path.relative_to(_ROOT).as_posix()
             for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _KEEPS:
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                    continue
+                if node.func.attr in _KEEPS:
                     keeps.add(name)
-                    if any(k.arg == "access_read" for k in node.keywords):
-                        said.add(name)
+                    said[name] += any(k.arg == "access_read" for k in node.keywords)
+                settled[name] += node.func.attr == "note_records_access_read"
     assert len(keeps) > 30, "the walk found the connectors"
-    assert said == set(_ACCESS_READ_AT)
+    assert dict(+said) == {name: count for name, (count, _) in _ACCESS_READ_AT.items()}
+    assert dict(+settled) == {name: count for name, (count, _) in _GRANTS_SETTLED_AT.items()}

@@ -1500,10 +1500,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 row["id"] for row in await self.data_entities_processor.get_user_granted_records(self.connector_id, user.id)
             )
         for record_type in GRANTED_TYPES:
-            doomed = [
-                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
-                if r.id and r.id not in held and not r.is_placeholder
-            ]
+            stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+            # Every connected user's pass gave and took back their own grants, and nobody else reaches the connector.
+            self.data_entities_processor.note_records_access_read(self.connector_id, [r.id for r in stored if r.id])
+            doomed = [r for r in stored if r.id and r.id not in held and not r.is_placeholder]
             if doomed:
                 self.logger.debug("Notion per-user sync: deleting %d %s record(s) no connected user can open",
                                  len(doomed), record_type.value)
@@ -3510,11 +3510,9 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         return out
 
     def _note_kept(self, record_ids: list[str]) -> None:
-        """Note stored records kept. Outside per-user mode every record is read through the workspace, so none has
-        access of its own that this sync could have left unread."""
-        self.data_entities_processor.note_kept_records(
-            self.connector_id, record_ids, access_read=not self._per_user
-        )
+        """Note stored records kept: a page through the workspace, a file through its page. The grants a page has in
+        per-user mode are read by each user's own pass (``_delete_records_nobody_sees``)."""
+        self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
 
     async def _note_stored_record_kept(self, external_id: Optional[str]) -> None:
         """During a full sync, note a stored record this run leaves unwritten as kept."""

@@ -5243,6 +5243,10 @@
             "title": "Non è stato possibile ripristinare gli accessi",
             "message": "L'accesso ai contenuti di questo connettore resta limitato. Alcune persone potrebbero non riuscire ad aprire qui contenuti che possono aprire nella fonte. L'ultima sincronizzazione completa non ha potuto confermare tutti i contenuti e gli accessi con la fonte. Esegui di nuovo una sincronizzazione completa. Se questo messaggio ricompare, verifica che l'account del connettore possa leggere tutto ciò che sincronizza, inclusi gruppi e ruoli."
           },
+          "access_limit_held": {
+            "title": "Non è stato possibile ripristinare gli accessi",
+            "message": "L'accesso ai contenuti di questo connettore resta limitato. Alcune persone potrebbero non riuscire ad aprire qui contenuti che possono aprire nella fonte. L'ultima sincronizzazione completa non ha potuto confermare chi ha accesso a una parte di essi. Gruppi e ruoli: {{groups}}. Cartelle, canali e spazi: {{places}}. File e altri elementi: {{items}}. Verifica che l'account del connettore possa leggerli, inclusi i loro membri, poi esegui di nuovo una sincronizzazione completa."
+          },
           "folder_filter_unmatched": {
             "title": "Il pattern di cartella non corrisponde a nulla",
             "message": "Nessuna cartella sincronizzata da questo connettore corrisponde a {{values}}, quindi non viene sincronizzato nulla. Controlla l'ortografia nel filtro Cartelle.",

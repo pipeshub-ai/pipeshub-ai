@@ -159,6 +159,7 @@ class ConnectorStateKeys:
     FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
     ACCESS_LIMIT_KEPT = "accessLimitKept"
+    ACCESS_LIMIT_HELD_BY = "accessLimitHeldBy"
     # app.connectors.core.sync.sync_progress: the running sync's live view, the
     # last runs, and why the last one failed. JSON text, so every graph store holds them.
     SYNC_PROGRESS = "syncProgress"

@@ -107,7 +107,7 @@ def _shown_action_items(app: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
     kept = app.get('accessLimit') and app.get(ConnectorStateKeys.ACCESS_LIMIT_KEPT) is True
-    return _parsed_action_items(app.get('actionItems')) + ([access_limit_kept_item()] if kept else [])
+    return _parsed_action_items(app.get('actionItems')) + ([access_limit_kept_item(app.get(ConnectorStateKeys.ACCESS_LIMIT_HELD_BY))] if kept else [])
 
 
 class Origin(str, Enum):

@@ -111,12 +111,13 @@ from app.connectors.core.interfaces.connector.apps import App, AppGroup
 from app.connectors.core.sql.graph_links import move_incoming_relations
 from app.connectors.core.sync import record_changes
 from app.connectors.core.sync.full_sync_coverage import (
+    ACCESS_PLACED,
     ACCESS_READ,
     GROUP_MEMBERS_UNSURE,
     GROUP_MEMBERSHIP,
     GROUP_WRITTEN_WITHOUT_MEMBERS,
+    INHERITANCE_KEPT,
     PERMISSIONS_REWRITTEN,
-    RECORDS_KEPT,
     FullSyncSeen,
 )
 from app.connectors.core.sync.record_changes import RecordChange
@@ -1146,10 +1147,20 @@ class DataSourceEntitiesProcessor:
             pending.add((connector_id, collection, node_id))
 
     def _note_access_read(self, connector_id: str | None, collection: str, node_id: str | None) -> None:
-        """Note that the running full sync of this connector read who has access to this node, in full
+        """Note that the running full sync of this connector read who has access to this node, in full, and wrote it
         (``access_kept_unread``)."""
         if node_id:
             self._note_full_sync_seen(connector_id, ACCESS_READ, (collection, node_id))
+
+    def _note_record_access(self, record: Record, *, listed: bool) -> None:
+        """What a write of ``record`` confirms of who reads it. ``listed``: the caller gave the record's whole list of
+        grants, which replaced the stored one. Every other write confirms only what it inherits where it is filed."""
+        if listed and not record.adds_permissions and (
+            record.shared_groups_complete or record.connector_name not in self.COMPLETE_SHARED_GROUP_CONNECTORS
+        ):
+            self._note_access_read(record.connector_id, CollectionNames.RECORDS.value, record.id)
+        else:
+            self._note_full_sync_seen(record.connector_id, ACCESS_PLACED, record.id)
 
     def _first_full_sync_visit(self, connector_id: str | None, collection: str, node_id: str) -> bool:
         """Whether a full sync is running and has not written this node yet."""
@@ -1814,6 +1825,7 @@ class DataSourceEntitiesProcessor:
                 # Never re-read as a real record, so a full sync sees a placeholder
                 # only through its children; left unseen it would be unlinked.
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, parent_record.id)
+                self._note_record_access(parent_record, listed=False)    # a stub: it holds no content
                 self._note_full_sync_seen(
                     record.connector_id, CollectionNames.RECORD_GROUPS.value, parent_record.record_group_id
                 )
@@ -1937,6 +1949,7 @@ class DataSourceEntitiesProcessor:
                 # full sync sees it only through the records linking to it. Left
                 # unseen, the unlink after the sync would drop this link.
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, related_record.id)
+                self._note_record_access(related_record, listed=False)
 
             # Create relation using the specific relation_type
             if related_record and isinstance(related_record, Record):
@@ -3751,7 +3764,7 @@ class DataSourceEntitiesProcessor:
                     )
                 self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
                 self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
-                self._note_access_read(record.connector_id, CollectionNames.RECORDS.value, record.id)
+                self._note_record_access(record, listed=True)
                 # The sync read the item and only its sharing was written: found, and unchanged.
                 if (
                     read_at_source and isinstance(stored, dict)
@@ -4388,8 +4401,7 @@ class DataSourceEntitiesProcessor:
         await self._handle_record_permissions(record, permissions, tx_store, replace=replace)
         if permissions_fetched:
             self._note_full_sync_seen(record.connector_id, PERMISSIONS_REWRITTEN, record.id)
-            if not record.adds_permissions:
-                self._note_access_read(record.connector_id, CollectionNames.RECORDS.value, record.id)
+        self._note_record_access(record, listed=permissions_fetched or replace_permissions)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORDS.value, record.id)
         self._note_full_sync_seen(record.connector_id, CollectionNames.RECORD_GROUPS.value, record_group_id)
         self._note_sync_progress(
@@ -5371,9 +5383,7 @@ class DataSourceEntitiesProcessor:
                         )
                         if permissions_fetched:
                             self._note_full_sync_seen(new_record.connector_id, PERMISSIONS_REWRITTEN, new_record.id)
-                            self._note_access_read(
-                                new_record.connector_id, CollectionNames.RECORDS.value, new_record.id
-                            )
+                        self._note_record_access(new_record, listed=permissions_fetched)
                         self._note_full_sync_seen(
                             new_record.connector_id, CollectionNames.RECORDS.value, new_record.id
                         )
@@ -6439,12 +6449,18 @@ class DataSourceEntitiesProcessor:
         sync in progress, if any, so the unlink after that sync leaves them alone.
 
         What a full sync keeps unread holds a licence access limit (``access_kept_unread``), here and
-        in the other ``note_kept_*`` methods. ``access_read=True`` only when this sync read who may
-        open them, or they have no access but that of a parent or group it writes."""
+        in the other ``note_kept_*`` methods. ``access_read=True`` only when they are read through a
+        parent or group whose access this sync wrote: one that has a grant of its own, or is shared
+        into another group, still holds the limit. See ``note_records_access_read`` for those."""
         for record_id in record_ids:
             self._note_full_sync_seen(connector_id, CollectionNames.RECORDS.value, record_id)
-            if not access_read:
-                self._note_full_sync_seen(connector_id, RECORDS_KEPT, record_id)
+            self._note_full_sync_seen(connector_id, ACCESS_PLACED if access_read else INHERITANCE_KEPT, record_id)
+
+    def note_records_access_read(self, connector_id: str, record_ids: Iterable[str]) -> None:
+        """Note that the full sync in progress, if any, settled who may open these stored records, every grant
+        included, by other means than a write of the whole list (``access_kept_unread``). They do not count as seen."""
+        for record_id in record_ids:
+            self._note_access_read(connector_id, CollectionNames.RECORDS.value, record_id)
 
     def note_kept_user_groups(
         self, connector_id: str, groups: list[AppUserGroup], *, access_read: bool = False
@@ -7062,9 +7078,14 @@ class DataSourceEntitiesProcessor:
 
         ``inherit_permissions`` is not stored on the record. A value loaded back
         from the graph is the model default, so a failed read must look at the edge.
+        The inheritance written back is then the stored one, which no write of it confirms
+        (``access_kept_unread``).
         """
         if not stored_id:
             return False
+        if collection == CollectionNames.RECORDS.value:
+            for connector_id in getattr(self, "_full_sync_runs", None) or ():
+                self._note_full_sync_seen(connector_id, INHERITANCE_KEPT, stored_id)
         async with self.data_store_provider.transaction() as tx_store:
             edges = await tx_store.get_edges_from_node(
                 f"{collection}/{stored_id}", CollectionNames.INHERIT_PERMISSIONS.value
@@ -8515,7 +8536,7 @@ class DataSourceEntitiesProcessor:
             members = run.group_memberships.get(external_id, {})
             async def give_members(
                 tx_store: TransactionStore, external_id: str, members: dict[str, tuple[str, str]]
-            ) -> tuple[list[str], list[str]]:
+            ) -> tuple[list[str], list[str], list[str]]:
                 copies = await tx_store.get_nodes_by_filters(
                     groups,
                     {"connectorId": connector_id, "externalGroupId": external_id},
@@ -8546,14 +8567,15 @@ class DataSourceEntitiesProcessor:
                         for user_id, (source_id, email) in members.items()
                     ]
                     await tx_store.replace_edges_to(group_id, groups, edges, CollectionNames.PERMISSION.value)
-                return group_ids, await self._member_user_ids(tx_store, changed)
+                return group_ids, pending, await self._member_user_ids(tx_store, changed)
 
             async with grant_fence().shared():      # judged and written with no change of hands in between
-                group_ids, people = await self.data_store_provider.execute_in_transaction(give_members, external_id, members)
+                group_ids, rewritten, people = await self.data_store_provider.execute_in_transaction(
+                    give_members, external_id, members)
             for group_id in group_ids:
                 run.add(groups, group_id)
-                if external_id not in run.groups_members_unsure:
-                    run.add(ACCESS_READ, (groups, group_id))
+            for group_id in rewritten:
+                run.add(ACCESS_READ, (groups, group_id))
             if people:
                 await notify_principals_changed(self.org_id or None, user_ids=people)
         await self._access_changed([connector_id])

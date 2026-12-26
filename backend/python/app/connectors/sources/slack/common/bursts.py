@@ -233,7 +233,8 @@ class SlackRegroupMixin:
         except Exception:
             self._full_sync_read_failed = True
             raise
-        # A message is read through its channel, whose members this sync read to get here.
+        # Read through the channel, whose members this sync read to get here. A file shared into a second channel keeps
+        # that share unread: it is settled with the source before a licence access limit lifts (current_shared_groups).
         processor.note_kept_records(self.connector_id, [stored.id, *(r.id for r in children)], access_read=True)
 
     async def _delete_regrouped_records(

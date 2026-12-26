@@ -529,7 +529,7 @@ class TestZoomConnectorSyncFlow:
         ds = MagicMock()
         ds.recording_get = AsyncMock(return_value=MagicMock(success=False, data=None))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         await connector._sync_meetings_for_user(zoom_user, today)
@@ -560,7 +560,7 @@ class TestZoomConnectorSyncFlow:
         ds = MagicMock()
         ds.recording_get = AsyncMock(return_value=MagicMock(success=False, data=None))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         with pytest.raises(RuntimeError, match="report_meetings failed"):
@@ -613,7 +613,7 @@ class TestZoomConnectorSyncFlow:
                 ZoomMeetingReport(id=222, uuid="good-uuid"),
             ]
         )
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         # First meeting build raises, second succeeds
@@ -718,6 +718,7 @@ class TestKeepMeetingsOlderThanTheReportRange:
             ("zoom-conn-1", "u1", 2, "d"),
         ]
         processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"], access_read=True)
+        processor.note_records_access_read.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
 
 
 # ============================================================================
@@ -735,7 +736,7 @@ class TestProcessOneMeeting:
             success=True, data={"participants": [], "next_page_token": None}
         ))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         sem = asyncio.Semaphore(1)
@@ -766,7 +767,7 @@ class TestProcessOneMeeting:
             success=True, data={"participants": [], "next_page_token": None}
         ))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         sem = asyncio.Semaphore(1)
@@ -840,7 +841,7 @@ class TestProcessOneMeetingAcl:
         connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
             return_value=_acl_datasource(participants_ok=True)
         )
-        connector._get_meeting_detail = AsyncMock(return_value=_ACL_DETAIL)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(_ACL_DETAIL, True))  # type: ignore[method-assign]
 
         result = await connector._process_one_meeting(
             asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
@@ -863,7 +864,7 @@ class TestProcessOneMeetingAcl:
         connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
             return_value=_acl_datasource(participants_ok=False)
         )
-        connector._get_meeting_detail = AsyncMock(return_value=detail)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(detail, True))  # type: ignore[method-assign]
 
         result = await connector._process_one_meeting(
             asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
@@ -878,25 +879,33 @@ class TestProcessOneMeetingAcl:
         ])
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("whole", [True, False])
-    async def test_a_stored_meeting_whose_grants_were_read_in_part_is_noted_kept(self, whole: bool) -> None:
+    @pytest.mark.parametrize(("detail", "participants_ok", "full_sync", "settled"), [
+        ((None, True), True, True, True),           # Zoom no longer has the meeting: whom it invited cannot change
+        ((None, True), True, False, False),
+        ((None, True), False, True, False),         # who took part was not read
+        ((None, False), True, True, False),         # any other failure
+        ((ZoomMeetingDetail(), True), False, True, False),
+        ((ZoomMeetingDetail(), True), True, True, False),    # written whole: the processor notes it
+    ])
+    async def test_only_a_meeting_zoom_no_longer_has_settles_the_grants_it_has_stored(
+        self, detail: tuple, participants_ok: bool, full_sync: bool, settled: bool,
+    ) -> None:
         connector = _make_connector()
         connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
-            return_value=_acl_datasource(participants_ok=whole)
+            return_value=_acl_datasource(participants_ok=participants_ok)
         )
-        connector._get_meeting_detail = AsyncMock(  # type: ignore[method-assign]
-            return_value=ZoomMeetingDetail.model_validate({"settings": {}})
-        )
+        connector._get_meeting_detail = AsyncMock(return_value=detail)  # type: ignore[method-assign]
         processor = connector.data_entities_processor
-        processor.full_sync_running = MagicMock(return_value=True)
-        processor.note_kept_records = MagicMock()
+        processor.full_sync_running = MagicMock(return_value=full_sync)
+        processor.note_records_access_read = MagicMock()
         processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-1"))
 
-        await connector._process_one_meeting(
+        rec, _ = await connector._process_one_meeting(
             asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
         )
 
-        assert [c.args[1] for c in processor.note_kept_records.call_args_list] == ([] if whole else [["rec-1"]])
+        assert rec.adds_permissions is (detail[0] is None or not participants_ok), "the stored grants stay"
+        assert [c.args[1] for c in processor.note_records_access_read.call_args_list] == ([["rec-1"]] if settled else [])
 
     @pytest.mark.asyncio
     async def test_a_failed_meeting_detail_read_adds_the_grants_read(self) -> None:
@@ -904,7 +913,7 @@ class TestProcessOneMeetingAcl:
         connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
             return_value=_acl_datasource(participants_ok=True)
         )
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
 
         result = await connector._process_one_meeting(
             asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
@@ -947,7 +956,7 @@ class TestProcessOneMeetingAcl:
         connector._get_fresh_datasource = AsyncMock(  # type: ignore[method-assign]
             return_value=_acl_datasource(participants_ok=False)
         )
-        connector._get_meeting_detail = AsyncMock(return_value=_ACL_DETAIL)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(_ACL_DETAIL, True))  # type: ignore[method-assign]
 
         await connector._sync_meetings_for_user(ZoomUser(id="u1", email="host@example.com"), today)
 
@@ -1226,14 +1235,17 @@ class TestZoomApiWrappers:
         assert len(result) == 2
 
     @pytest.mark.asyncio
-    async def test_get_meeting_detail_returns_none_on_failure(self) -> None:
+    @pytest.mark.parametrize(("status", "message", "gone"), [
+        (404, "", True), (None, "Request failed with status 404", True),
+        (403, "", False), (429, "", False), (500, "", False), (None, "no answer", False),
+    ])
+    async def test_only_a_404_says_a_meeting_is_gone(self, status: int | None, message: str, gone: bool) -> None:
         connector = _make_connector()
         ds = MagicMock()
-        ds.meeting = AsyncMock(return_value=MagicMock(success=False, data=None, message="404"))
+        ds.meeting = AsyncMock(return_value=MagicMock(success=False, data=None, message=message, status_code=status))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
 
-        result = await connector._get_meeting_detail("999")
-        assert result is None
+        assert await connector._get_meeting_detail("999") == (None, gone)
 
     @pytest.mark.asyncio
     async def test_get_meeting_detail_returns_none_on_exception(self) -> None:
@@ -1242,8 +1254,7 @@ class TestZoomApiWrappers:
         ds.meeting = AsyncMock(side_effect=Exception("network error"))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
 
-        result = await connector._get_meeting_detail("999")
-        assert result is None
+        assert await connector._get_meeting_detail("999") == (None, False)
 
 
 # ============================================================================
@@ -1773,7 +1784,8 @@ class TestApiWrapperEdgeCases:
         ))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
 
-        detail = await connector._get_meeting_detail("123")
+        detail, read = await connector._get_meeting_detail("123")
+        assert read
 
         assert detail is not None
         assert detail.join_url == "https://zoom.us/j/123"
@@ -1826,7 +1838,7 @@ class TestProcessOneMeetingBranches:
         ds = MagicMock()
         ds.recording_get = AsyncMock()
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         sem = asyncio.Semaphore(1)
@@ -1848,7 +1860,7 @@ class TestProcessOneMeetingBranches:
         ds = MagicMock()
         ds.recording_get = AsyncMock(return_value=MagicMock(success=False, data=None))
         connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._build_meeting_permissions = AsyncMock(return_value=([], True))  # type: ignore[method-assign]
 
         sem = asyncio.Semaphore(1)
@@ -2374,7 +2386,7 @@ class TestMeetingGrantsNameTheZoomAccount:
     @pytest.mark.asyncio
     async def test_a_meeting_is_granted_to_the_host_by_the_listed_users_id(self) -> None:
         connector = _make_connector()
-        connector._get_meeting_detail = AsyncMock(return_value=None)  # type: ignore[method-assign]
+        connector._get_meeting_detail = AsyncMock(return_value=(None, False))  # type: ignore[method-assign]
         connector._get_fresh_datasource = AsyncMock(side_effect=Exception("no recording"))  # type: ignore[method-assign]
         connector._list_meeting_participants = AsyncMock(return_value=[])  # type: ignore[method-assign]
 

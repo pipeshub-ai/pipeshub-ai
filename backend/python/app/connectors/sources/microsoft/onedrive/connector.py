@@ -951,8 +951,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 except Exception as read_error:
                     permission_failure = _read_failure(f"permissions of item {item.id}", read_error)
                     self.logger.warning(str(permission_failure))
-                    if existing_record is not None:
-                        self._keep_stored_record(existing_record.id)  # with the access it has stored
+                    file_record.adds_permissions = True     # what it has stored stays, and was not read
 
             if permission_failure and existing_record is None:
                 # A new file saved with no access stays that way until it next changes.

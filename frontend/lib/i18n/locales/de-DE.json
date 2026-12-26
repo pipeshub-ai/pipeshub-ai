@@ -5061,6 +5061,10 @@
             "title": "Zugriff konnte nicht wiederhergestellt werden",
             "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte nicht alle Inhalte und Zugriffsrechte mit der Quelle abgleichen. Starten Sie erneut eine vollständige Synchronisierung. Wenn diese Meldung wieder erscheint, prüfen Sie, ob das Konto des Connectors alles lesen kann, was er synchronisiert, einschließlich Gruppen und Rollen."
           },
+          "access_limit_held": {
+            "title": "Zugriff konnte nicht wiederhergestellt werden",
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte bei einem Teil davon nicht abgleichen, wer Zugriff hat. Gruppen und Rollen: {{groups}}. Ordner, Kanäle und Bereiche: {{places}}. Dateien und andere Elemente: {{items}}. Prüfen Sie, ob das Konto des Connectors sie und ihre Mitglieder lesen kann, und starten Sie dann erneut eine vollständige Synchronisierung."
+          },
           "folder_filter_unmatched": {
             "title": "Ordnermuster ohne Treffer",
             "message": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher wird dafür nichts synchronisiert. Prüfen Sie die Schreibweise im Filter „Folders“.",

@@ -2240,7 +2240,6 @@ class TestUnfinishedUserRead:
         assert "carol@example.com" in after["devs"], "the held group keeps its stored members"
         assert "carol@example.com" in after["developers"]
         assert "ENG_10002" in [p[2] for p in after["project"]], "the held project keeps its grants"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2266,7 +2265,6 @@ class TestUnfinishedUserRead:
         await run_full_sync(connector, db)
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the stored grants survive the unlink"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_full_sync_with_a_short_read_still_unlinks_what_is_gone(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2800,7 +2798,6 @@ class TestUnreadApplicationRoles:
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the role's group stays"
         assert connector.full_sync_coverage().complete is True, "the unlink still runs for what is really gone"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, jira, db, store, search) -> None:
         stub_site(jira, search)
@@ -2827,7 +2824,6 @@ class TestUnreadApplicationRoles:
         await run_full_sync(connector, db)
 
         assert acl_summary(db.record_group_permissions["10000"]) == before, "the stored grants survive the unlink"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_application_role_list_rewrites_the_project_access(self, jira, db, store, search) -> None:
         stub_site(jira, search)

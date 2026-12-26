@@ -72,8 +72,15 @@ GROUP_WRITTEN_WITHOUT_MEMBERS = "groupWrittenWithoutMembers"
 #: and wrote, or confirmed with the source.
 ACCESS_READ = "accessRead"
 
-#: Not a collection: a record noted kept as stored without its access read (``note_kept_records``).
-RECORDS_KEPT = "recordsKept"
+#: Not a collection: a record whose place this full sync wrote, or that is read through what it is filed under: what it
+#: inherits from there is confirmed, a grant of its own or a share into another record group is not.
+ACCESS_PLACED = "accessPlaced"
+
+#: Not a collection: a record kept, or written again, with the inheritance it has stored, which was not read.
+INHERITANCE_KEPT = "inheritanceKept"
+
+#: In ``FullSyncSeen.memo``: collection -> how many of its nodes kept a licence access limit on, for the connector's card.
+ACCESS_LIMIT_HELD = "accessLimitHeld"
 
 
 @dataclass
@@ -92,7 +99,8 @@ class FullSyncSeen:
     memo: dict[str, object] = field(default_factory=dict)
     #: What ``access_kept_unread`` judges before a licence access limit lifts.
     access_read: set[tuple[str, str]] = field(default_factory=set)
-    kept_records: set[str] = field(default_factory=set)
+    access_placed: set[str] = field(default_factory=set)
+    inheritance_kept: set[str] = field(default_factory=set)
     #: Set when the sync could not keep stored nodes it did not write (``note_full_sync_gap``): the unlink would
     #: take their links, so the run counts as incomplete whatever the connector's coverage says.
     has_gap: bool = False
@@ -111,8 +119,10 @@ class FullSyncSeen:
             self.groups_written_without_members.add(node_id)
         elif collection == ACCESS_READ:
             self.access_read.add(node_id)
-        elif collection == RECORDS_KEPT:
-            self.kept_records.add(node_id)
+        elif collection == ACCESS_PLACED:
+            self.access_placed.add(node_id)
+        elif collection == INHERITANCE_KEPT:
+            self.inheritance_kept.add(node_id)
         elif collection in self.by_collection:
             self.by_collection[collection].add(node_id)
 
@@ -120,6 +130,10 @@ class FullSyncSeen:
         if collection == PERMISSIONS_REWRITTEN:
             return node_id in self.permissions_rewritten
         return node_id in self.by_collection.get(collection, ())
+
+    def placed(self, record_id: str) -> bool:
+        """Whether what this record inherits where it is filed was confirmed by this sync, and not kept as stored."""
+        return record_id in self.access_placed and record_id not in self.inheritance_kept
 
     def count(self) -> int:
         return (

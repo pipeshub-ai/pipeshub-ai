@@ -129,10 +129,33 @@ class ActionItem(BaseModel):
     params: dict[str, str] | None = None
 
 
-def access_limit_kept_item() -> dict[str, object]:
+def access_limit_kept_item(held_by: str | None = None) -> dict[str, object]:
     """The item of a connector that stays limited (``AccessLimit``) after a full sync that could not account for all it
     holds (part of the source was not read, or nothing was listed), in the stored shape. Composed when the
-    connector is listed, from ``accessLimitKept``."""
+    connector is listed, from ``accessLimitKept``. ``held_by`` (``accessLimitHeldBy``): how many nodes of each
+    collection kept access the sync could not confirm, as JSON; the item then says so."""
+    try:
+        held = json.loads(held_by) if held_by else {}
+    except ValueError:
+        held = {}
+    if isinstance(held, dict) and held:
+        params = {
+            "groups": str(held.get(CollectionNames.GROUPS.value, 0) + held.get(CollectionNames.ROLES.value, 0)),
+            "places": str(held.get(CollectionNames.RECORD_GROUPS.value, 0)),
+            "items": str(held.get(CollectionNames.RECORDS.value, 0)),
+        }
+        return ActionItem(
+            code="access_limit_held",
+            title="Access could not be brought back",
+            message=(
+                "Access to this connector's content stays limited. Some people may not be able to open content here that "
+                "they can open in the source. The last full sync could not confirm who has access to some of it. Groups "
+                f"and roles: {params['groups']}. Folders, channels and spaces: {params['places']}. Files and other items: "
+                f"{params['items']}. Check that the connector's account can read them and their members, then run a full "
+                "sync again."
+            ),
+            params=params,
+        ).model_dump(by_alias=True)
     return ActionItem(
         code="access_limit_kept",
         title="Access could not be brought back",

@@ -1575,13 +1575,12 @@ class TestOnlyAccountsReadThroughTheConnector:
         assert connector.kept_unread_access is False
 
     @pytest.mark.asyncio
-    async def test_unreadable_product_readers_keep_the_stored_grants_and_the_limit(self) -> None:
+    async def test_unreadable_product_readers_keep_the_stored_grants(self) -> None:
         connector = _make_connector()
         eligibility = MagicMock()
         eligibility.product_reader_ids = AsyncMock(return_value=None)
         await connector._sync_product_readers(eligibility, [{"Id": "005S", "Email": "s@example.com", "UserType": "Standard"}])
         connector.data_entities_processor.on_new_record_groups.assert_not_called()
-        assert connector.kept_unread_access is True, "a licence gate's limit must not lift after this run"
 
 
 # ===========================================================================
@@ -4139,6 +4138,7 @@ class TestSyncPermissionsEdgesPartialReads:
         await connector._sync_permissions_edges(api_version="59.0")
         self._assert_bob_keeps_his_stored_edge(tx)
         assert connector.kept_unread_access is True, "a licence gate's limit must not lift after this run"
+        connector.data_entities_processor.note_records_access_read.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_partial_read_flagged_by_the_collector_keeps_stored_edges(self) -> None:
@@ -4161,6 +4161,7 @@ class TestSyncPermissionsEdgesPartialReads:
         await connector._sync_permissions_edges(api_version="59.0")
         tx.delete_edges_to.assert_awaited()
         assert getattr(connector, "kept_unread_access", False) is False
+        connector.data_entities_processor.note_records_access_read.assert_called_once_with(connector.connector_id, ["deal-1"])
 
     @pytest.mark.asyncio
     async def test_a_5xx_on_a_composite_batch_marks_the_user_incomplete(self) -> None:

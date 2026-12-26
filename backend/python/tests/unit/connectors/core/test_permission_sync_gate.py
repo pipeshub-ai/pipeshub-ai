@@ -785,6 +785,8 @@ def _runner_graph(app: dict) -> AsyncMock:
     gp.get_document = AsyncMock(return_value=app)
     gp.unlink_nodes_missed_by_full_sync = AsyncMock(return_value=(0, True))
     gp.update_node = AsyncMock(return_value=True)
+    gp.keys_with_edges = AsyncMock(return_value=set())      # nothing seen gives anyone access
+    gp.edge_neighbors = AsyncMock(return_value={})
     return gp
 
 
@@ -910,7 +912,7 @@ async def test_a_licensed_full_sync_that_cannot_lift_the_limit_is_noted_apart_fr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("limit", "said"), [(None, {"accessLimitKept": None}), (AccessLimit.CREATOR.value, {})])
+@pytest.mark.parametrize(("limit", "said"), [(None, {"accessLimitKept": None, "accessLimitHeldBy": None}), (AccessLimit.CREATOR.value, {})])
 async def test_only_lifting_the_limit_takes_the_note_away(limit: str | None, said: dict) -> None:
     from app.connectors.core.base.data_store.graph_data_store import (
         GraphTransactionStore,
@@ -924,6 +926,10 @@ async def test_only_lifting_the_limit_takes_the_note_away(limit: str | None, sai
 
 @pytest.mark.parametrize(("fields", "codes"), [
     ({"accessLimit": "CREATOR", "accessLimitKept": True}, ["folder_filter_unmatched", "access_limit_kept"]),
+    ({"accessLimit": "CREATOR", "accessLimitKept": True, "accessLimitHeldBy": '{"groups": 2}'},
+     ["folder_filter_unmatched", "access_limit_held"]),
+    ({"accessLimit": "CREATOR", "accessLimitKept": True, "accessLimitHeldBy": "not json"},
+     ["folder_filter_unmatched", "access_limit_kept"]),
     ({"accessLimit": "CREATOR"}, ["folder_filter_unmatched"]),
     ({"accessLimit": None, "accessLimitKept": True}, ["folder_filter_unmatched"]),
 ])
@@ -932,6 +938,25 @@ def test_the_card_shows_why_the_limit_stays_beside_the_stored_items(fields: dict
 
     stored = json.dumps([{"code": "folder_filter_unmatched", "title": "T", "message": "M"}])
     assert [i["code"] for i in _shown_action_items({"actionItems": stored, **fields})] == codes
+
+
+def test_the_card_says_how_many_of_each_kind_keep_the_limit_on() -> None:
+    from app.connectors.core.base.connector.connector_service import (
+        access_limit_kept_item,
+    )
+
+    item = access_limit_kept_item(json.dumps({"groups": 2, "roles": 1, "recordGroups": 4, "records": 30}))
+    assert item["params"] == {"groups": "3", "places": "4", "items": "30"}
+    assert "Groups and roles: 3. Folders, channels and spaces: 4. Files and other items: 30." in item["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", [{"records": 2}, None])
+async def test_what_kept_the_limit_on_is_stored_for_the_card(held: dict | None) -> None:
+    gp = AsyncMock(update_node=AsyncMock(return_value=True))
+    await sync_runner._note_access_limit_kept(gp, CONNECTOR, _LOG, held)
+    assert gp.update_node.await_args.args[2] == {
+        "accessLimitKept": True, "accessLimitHeldBy": json.dumps(held) if held else None}
 
 
 @pytest.mark.asyncio

@@ -1039,8 +1039,23 @@ async def test_a_group_member_check_that_errors_leaves_the_item_undecided_not_ch
 
     assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Dana's answer failed: not taken as either"
     ws.http.clear_faults()
-    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB)
+    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB), "everyone was asked"
     assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "asked again, Dana cannot open it"
+
+
+@pytest.mark.parametrize("gap", [None, "holder", "group"])
+async def test_the_stored_grants_count_as_settled_only_when_everyone_could_be_asked(ws: Workspace, gap: str | None) -> None:
+    """A holder outside the synced people, or a group whose members are not known, keeps a grant nobody confirmed."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    if gap == "holder":
+        ws.connector.synced_users = [u for u in ws.connector.synced_users if u.email != CAROL]
+    if gap == "group":
+        ws.connector._synced_group_members = AsyncMock(return_value=None)
+
+    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB) is (gap is None)
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc") and (ENG, "GROUP", "READ") in ws.grants("doc"), "all stay"
 
 
 async def test_one_group_member_who_opens_the_item_decides_for_the_group_though_another_errors(ws: Workspace) -> None:

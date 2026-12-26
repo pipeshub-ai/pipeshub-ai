@@ -1372,7 +1372,6 @@ class TestUnfinishedUserRead:
         await run_full_sync(connector, site_db)
 
         assert self._access(site_db) == before, "devs, Developers, the lead and the project keep what they had"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
@@ -1401,7 +1400,6 @@ class TestUnfinishedUserRead:
         await run_full_sync(connector, site_db)
 
         assert acl(site_db) == before, "the stored grants survive the unlink"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_full_sync_with_a_short_read_still_unlinks_what_is_gone(self, api, site_db, checkpoints, search) -> None:
         self._stub_bo_everywhere(api)
@@ -1971,7 +1969,6 @@ class TestUnreadApplicationRoles:
 
         assert acl(site_db) == before, "the role's group stays"
         assert connector.full_sync_coverage().complete is True, "the unlink still runs for what is really gone"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_full_sync_still_unlinks_what_it_did_not_see(self, api, site_db, checkpoints, search) -> None:
         self._stub_application_role(api)
@@ -1998,7 +1995,6 @@ class TestUnreadApplicationRoles:
         await run_full_sync(connector, site_db)
 
         assert acl(site_db) == before, "the stored grants survive the unlink"
-        assert connector.kept_unread_access is True, "what was kept was not read, so an access limit stays"
 
     async def test_a_complete_application_role_list_rewrites_the_project_access(self, api, site_db, checkpoints, search) -> None:
         self._stub_application_role(api)

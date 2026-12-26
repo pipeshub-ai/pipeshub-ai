@@ -23931,7 +23931,9 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
-            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it, or
+            access_limit_held when it could not because it kept access it could not confirm; its params then count the
+            groups, places and items.
           items:
             type: object
             required: [code, severity, title, message]

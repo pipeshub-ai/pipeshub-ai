@@ -5175,6 +5175,10 @@
             "title": "Access could not be brought back",
             "message": "Access to this connector's content stays limited. Some people may not be able to open content here that they can open in the source. The last full sync could not confirm all content and access with the source. Run a full sync again. If this message comes back, check that the connector's account can read everything it syncs, including groups and roles."
           },
+          "access_limit_held": {
+            "title": "Access could not be brought back",
+            "message": "Access to this connector's content stays limited. Some people may not be able to open content here that they can open in the source. The last full sync could not confirm who has access to some of it. Groups and roles: {{groups}}. Folders, channels and spaces: {{places}}. Files and other items: {{items}}. Check that the connector's account can read them and their members, then run a full sync again."
+          },
           "folder_filter_unmatched": {
             "title": "Folder pattern matched nothing",
             "message": "No folder this connector syncs matches {{values}}, so nothing is synced for it. Check the spelling in the Folders filter.",
