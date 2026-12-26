@@ -1082,8 +1082,11 @@ const withCitationProvenance = <C extends CitationEntry | null>(
   };
 };
 
-/** The longest a provenance pass after the reader check may take when the read set no deadline. */
-const PROVENANCE_PASS_TIMEOUT_MS = 5000;
+/**
+ * The longest a provenance pass after the reader check may take, from its own start, however much of the read's
+ * deadline is left: the rows are already decided and wait only for display data.
+ */
+const PROVENANCE_PASS_TIMEOUT_MS = 1500;
 
 /** The record a shown citation names, for its provenance: none for a page, a live file or a bare id. */
 const citedRecordId = (c: CitationEntry | null): string | undefined => {
@@ -1107,8 +1110,9 @@ const citedRecordId = (c: CitationEntry | null): string | undefined => {
  * Rows the reader check has already decided, with display provenance on the citations they show. A label decides
  * some answers without the per-record view, so their citations get it here. The query service answers provenance only
  * for records it finds readable for this viewer, in the same call that checks them, so nothing new is read. It runs
- * after every verdict, on its own copy of what was settled, and within the read's deadline: a slow or failed pass
- * leaves the rows as they are and never hides an answer. A viewer whose connection limit is unknown gets none.
+ * after every verdict, on its own copy of what was settled, within the read's deadline and for at most
+ * `PROVENANCE_PASS_TIMEOUT_MS`: a slow or failed pass leaves the rows without provenance and never hides an answer.
+ * A viewer whose connection limit is unknown gets none.
  */
 export const withShownProvenance = async <M extends object>(
   appConfig: AppConfig,

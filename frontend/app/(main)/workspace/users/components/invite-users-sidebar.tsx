@@ -394,7 +394,7 @@ export function InviteUsersSidebar({
               refused.length > 0 &&
                 (notRestored.length > 0
                   ? t('workspace.users.invite.noSeatsForDescription', { emails: refused.join(', ') })
-                  : t('workspace.users.invite.noSeatsDescription')),
+                  : (result.refusedReason ?? t('workspace.users.invite.noSeatsDescription'))),
               notRestored.length > 0 &&
                 t('workspace.users.invite.notRestoredDescription', { emails: notRestored.join(', ') }),
             ]

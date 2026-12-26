@@ -76,5 +76,7 @@ export function adminInviter(rsAvailable: boolean, role: 'admin' | 'member' = 'a
       'Inviter',
       { registeredName: 'Race Org' },
       role,
+      'inviter',
+      () => Promise.resolve(true), // an admin invites, whatever role the person gets
     );
 }
