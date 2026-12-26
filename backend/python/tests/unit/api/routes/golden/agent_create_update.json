@@ -9709,24 +9709,6 @@
      "txn-1"
     ],
     {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentKnowledge/<uuid-1>",
-     "agentHasKnowledge"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentKnowledge"
-    ],
-    {}
    ]
   ],
   "committed": 0,
@@ -10074,14 +10056,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasKnowledge"
     ],
     {}
    ]
@@ -11242,42 +11216,6 @@
      "txn-1"
     ],
     {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentMcpServers/<uuid-1>",
-     "agentHasMcpServer"
-    ],
-    {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentMcpServers/<uuid-1>",
-     "mcpServerHasTool"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-2>"
-     ],
-     "agentTools"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentMcpServers"
-    ],
-    {}
    ]
   ],
   "committed": 0,
@@ -11300,7 +11238,6 @@
      "_to": "agentToolsets/ts-old"
     }
    ],
-   "mcpServerHasTool": [],
    "permission": [
     {
      "_from": "users/k-alice",
@@ -11564,14 +11501,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasMcpServer"
     ],
     {}
    ]
@@ -16909,42 +16838,6 @@
      "txn-1"
     ],
     {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentToolsets/<uuid-1>",
-     "agentHasToolset"
-    ],
-    {}
-   ],
-   [
-    "delete_all_edges_for_node",
-    [
-     "agentToolsets/<uuid-1>",
-     "toolsetHasTool"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-2>"
-     ],
-     "agentTools"
-    ],
-    {}
-   ],
-   [
-    "delete_nodes",
-    [
-     [
-      "<uuid-1>"
-     ],
-     "agentToolsets"
-    ],
-    {}
    ]
   ],
   "committed": 0,
@@ -17238,14 +17131,6 @@
     "rollback_transaction",
     [
      "txn-1"
-    ],
-    {}
-   ],
-   [
-    "get_edges_from_node",
-    [
-     "agentInstances/private",
-     "agentHasToolset"
     ],
     {}
    ]
