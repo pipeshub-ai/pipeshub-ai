@@ -1682,7 +1682,7 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
   const handed = (...from: string[]) =>
     sinon.stub(handOvers, 'handedOverChats').resolves(new Map([[SESSION, { ownerId: OWNER, handedOver: from.map((by, i) => ({ from: by, seq: 2 * (i + 1) })) }]]))
   const steps = (text: string) => [
-    { type: 'tool_call', toolCallId: 'c1', toolName: 'search', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
+    { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval__search_internal_knowledge', status: 'completed', resultPreview: SECRET, resultSummary: SECRET },
     { type: 'text', content: text, isFinal: true },
   ]
   const at = (seq: number) => ({ _id: String(seq).repeat(24), sessionId: SESSION, orgId: ORG, seq })
