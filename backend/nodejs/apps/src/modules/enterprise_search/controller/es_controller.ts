@@ -5492,9 +5492,13 @@ export const search =
             chunkIndex: result.chunkIndex ?? 0, // fallback to 0 if not present
             citationType: result.citationType,
             // Provenance is worked out per viewer when read; a saved search never stores it.
-            metadata: withoutProvenance(
-              result.metadata as unknown as Record<string, unknown>,
-            ),
+            metadata: {
+              ...withoutProvenance(
+                result.metadata as unknown as Record<string, unknown>,
+              ),
+              // The organization, as an answer's citations have it.
+              orgId: String(orgId),
+            },
           }))
         : undefined;
 
