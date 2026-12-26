@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 from app import plugins
+from app.core import envelope
+from app.core.org_context import OrgContext
 from app.exceptions.non_retryable import NonRetryableError
 from app.services.messaging import dead_letters
 from app.services.messaging.config import StreamMessage
@@ -97,11 +100,11 @@ async def test_nothing_is_kept_without_an_organisation_or_a_plugin(store) -> Non
     assert not store.letters
 
 
+@pytest.mark.parametrize("event_type", ["deleteRecord", "newRecord", "updateRecord", "reindexRecord"])
 @pytest.mark.parametrize("broker_name", ["redis", "kafka"])
-async def test_an_indexing_consumer_keeps_an_event_it_refuses_for_its_age(store, monkeypatch, broker_name) -> None:
-    from app.core.envelope import EnvelopeRejected
-    from app.services.messaging.kafka.consumer import indexing_consumer as kafka_module
-    from app.services.messaging.redis_streams import indexing_consumer as redis_module
+async def test_an_indexing_consumer_keeps_an_event_it_refuses_for_its_age_and_never_a_forged_one(
+    store, monkeypatch, broker_name, event_type
+) -> None:
     from tests.unit.services.messaging import (
         test_kafka_indexing_poison_offset as on_kafka,
     )
@@ -109,22 +112,33 @@ async def test_an_indexing_consumer_keeps_an_event_it_refuses_for_its_age(store,
         test_redis_read_phase_parse_failure as on_redis,
     )
 
-    async def too_old(*_args, **_kwargs) -> None:
-        raise EnvelopeRejected("stale")
+    key = b"k" * 32
 
-    event = {"eventType": "deleteRecord", "payload": {"orgId": "org-1", "recordId": "r"}}
+    async def keys() -> list[bytes]:
+        return [key]
 
-    async def parse() -> StreamMessage | None:
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    monkeypatch.setattr(envelope, "_keys", keys)
+    payload = {"orgId": "org-1", "recordId": "r", "signedUrl": "https://files/r"}
+    ctx = OrgContext("org-1", None, "service", "test", "req-1")
+
+    def signed(with_key: bytes) -> dict:
+        return envelope.sign(with_key, "record-events", payload, ctx, event_type=event_type, issued_at=int(time.time()) - 1000)
+
+    async def parse(event: dict) -> StreamMessage | None:
         if broker_name == "kafka":
             return await on_kafka._parse(on_kafka._consumer(fair=True), on_kafka._record(event))
-        return await on_redis._consumer()._parse_message("1-0", {"value": json.dumps(event)}, on_redis.LANES[0])
+        return await on_redis._consumer()._parse_message("1-0", {"value": json.dumps(event)}, "record-events")
 
-    monkeypatch.setattr(kafka_module if broker_name == "kafka" else redis_module, "open_stream_message", too_old)
+    assert await parse(signed(b"x" * 32)) is None
+    assert not store.letters  # its organisation and record are only a claim
     store.failures = 1
     with pytest.raises(ConnectionError):  # so the entry is read again, not settled
-        await parse()
-    assert await parse() is None
-    assert [(letter.event_type, letter.reason) for letter in store.letters.values()] == [("deleteRecord", "envelope_rejected")]
+        await parse(signed(key))
+    assert await parse(signed(key)) is None
+    [letter] = store.letters.values()
+    assert (letter.org_id, letter.event_type, letter.reason) == ("org-1", event_type, "envelope_rejected")
+    assert letter.payload == {"orgId": "org-1", "recordId": "r"}
 
 
 async def test_without_a_plugin_redis_acknowledges_a_dropped_message_as_before(provider) -> None:  # noqa: F811

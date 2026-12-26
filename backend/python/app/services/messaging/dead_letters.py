@@ -49,14 +49,19 @@ class DeadLetterStore(Protocol):
 async def keep_message(
     topic: str, group: str, message_id: str, message: StreamMessage | None, *, reason: str, attempts: int
 ) -> None:
+    """Keep a parsed message, unless it indexes a record: that record ends as failed, and retrying it is the way back."""
+    if message is not None and message.eventType not in WAIT_TOLERANT_EVENT_TYPES:
+        await _keep(topic, group, message_id, message, reason=reason, attempts=attempts)
+
+
+async def _keep(topic: str, group: str, message_id: str, message: StreamMessage, *, reason: str, attempts: int) -> None:
     """Keep a message under its organisation: the signed one, or, where unsigned messages are accepted
     (``ENVELOPE_CTX_REQUIRED`` off), the one its payload names. One that names none cannot be shown to anybody and is not kept."""
     store: DeadLetterStore | None = get_capability(DEAD_LETTERS)  # type: ignore[assignment]
-    if store is None or message is None:
+    if store is None:
         return
     ctx = ctx_of(message)
-    # An event that indexes a record is not kept: the record itself ends as failed, and retrying it is the way back.
-    if ctx is None or not ctx.org_id or message.eventType in WAIT_TOLERANT_EVENT_TYPES:
+    if ctx is None or not ctx.org_id:
         return
     await store.keep(DeadLetter(
         id=hashlib.sha256(f"{topic}|{group}|{message_id}".encode()).hexdigest()[:24],
@@ -67,7 +72,10 @@ async def keep_message(
 
 
 async def keep_value(topic: str, group: str, message_id: str, value: object, *, reason: str, attempts: int) -> None:
-    """As :func:`keep_message`, from the bytes on the broker. What the consumer would refuse as invalid or forged is not kept."""
+    """As :func:`keep_message`, from the bytes on the broker. What the consumer would refuse as invalid or forged is not kept.
+
+    An event that indexes a record is kept too: refused before a handler ran, it left its record waiting, not failed.
+    """
     if get_capability(DEAD_LETTERS) is None:
         return
     from app.services.messaging.config import StreamMessage
@@ -79,4 +87,6 @@ async def keep_value(topic: str, group: str, message_id: str, value: object, *, 
         message = StreamMessage(**opened.message, org_ctx=opened.ctx)
     except (EnvelopeRejected, ValueError, TypeError, AttributeError, json.JSONDecodeError):
         return
-    await keep_message(topic, group, message_id, message, reason=reason, attempts=attempts)
+    # It serves the file as it was then: without it the handler reads what the source holds when this is sent again.
+    message.payload.pop("signedUrl", None)
+    await _keep(topic, group, message_id, message, reason=reason, attempts=attempts)
