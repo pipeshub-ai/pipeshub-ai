@@ -87,6 +87,21 @@ async def test_states_are_written_once_each_with_the_change_marker_and_only_on_t
     assert (await provider.get_document(archived, RECORDS))["contentState"] == "current"
 
 
+async def test_a_resynced_record_keeps_its_state(graph) -> None:
+    """The page sync upserts an edited page without its state; the upsert merges, so the state the reconcile wrote stays."""
+    provider, org = graph
+    connector = f"cf-{org}"
+    key = await _seed(provider, org, connector)
+    processor = DataSourceEntitiesProcessor(logger, SimpleNamespace(graph_provider=provider), MagicMock())
+    assert await processor.set_content_states(connector, {key: ContentState.ARCHIVED}) == 1
+
+    again = _ticket(org, key)
+    again.connector_id = connector
+    await provider.batch_upsert_records([again])
+
+    assert (await provider.get_document(key, RECORDS))["contentState"] == "archived"
+
+
 # ---------------------------------------------------------------- engine
 
 
@@ -115,7 +130,7 @@ async def test_archived_records_are_left_out_and_counted_over_readable_ones_only
     assert result.total == 2  # t4 (current) and t5 (no stated state)
     assert {r["record_id"] for r in result.rows} == {g.rid("t4"), g.rid("t5")}
     assert result.archived_not_counted == 2
-    assert "2 archived records are not counted; name content_state to include them." in result.notes
+    assert '2 archived records are not counted; add describe: ["content_state"] to include them.' in result.notes
 
     named = await run_record_query(g.graph, _context(g), RecordQuery.model_validate({
         "where": [{"field": "content_state", "in": ["archived"]}], "limit": 50,

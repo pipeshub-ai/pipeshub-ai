@@ -10,8 +10,16 @@ import pytest
 
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.entity_permissions import EntityAccessContext
-from app.modules.retrieval.record_query import engine
-from app.modules.retrieval.record_query.model import RecordQuery, day_start_ms
+from app.modules.retrieval.record_query import engine, recall
+from app.modules.retrieval.record_query.model import (
+    RecordQuery,
+    RecordQueryResult,
+    day_start_ms,
+)
+from app.services.graph_db.common.record_query_rows import (
+    CandidateKey,
+    RecordCandidates,
+)
 from tests.unit.modules.retrieval.test_record_query_engine import FakeProvider
 
 MAR_1 = day_start_ms("2026-03-01")
@@ -62,7 +70,7 @@ async def test_archived_pages_are_left_out_of_the_count_and_the_line_says_how_ma
     assert result.total == 3
     assert {r["record_id"] for r in result.rows} == {"p000", "p001", "p002"}
     assert result.archived_not_counted == 2
-    assert "2 archived pages are not counted; name content_state to include them." in result.notes
+    assert '2 archived pages are not counted; add describe: ["content_state"] to include them.' in result.notes
 
 
 async def test_a_grouping_leaves_them_out_too(readable: set[str]) -> None:
@@ -109,7 +117,7 @@ async def test_a_record_with_no_stored_state_is_counted(readable: set[str]) -> N
     result = await run(rows, q(where=[{"field": "source", "in": ["CONFLUENCE"]}]))
 
     assert result.total == 2
-    assert "1 archived page is not counted; name content_state to include them." in result.notes
+    assert '1 archived page is not counted; add describe: ["content_state"] to include them.' in result.notes
 
 
 async def test_only_archived_records_the_query_matches_are_counted_in_the_line(readable: set[str]) -> None:
@@ -119,7 +127,7 @@ async def test_only_archived_records_the_query_matches_are_counted_in_the_line(r
     result = await run(rows, q(where=[{"field": "record_type", "in": ["CONFLUENCE_BLOGPOST"]}]))
 
     assert result.total == 0
-    assert "1 archived blog post is not counted; name content_state to include them." in result.notes
+    assert '1 archived blog post is not counted; add describe: ["content_state"] to include them.' in result.notes
 
 
 async def test_twin_the_line_counts_only_archived_pages_the_asker_can_open(readable: set[str]) -> None:
@@ -155,5 +163,86 @@ async def test_a_capped_count_gives_the_line_with_no_number(readable: set[str]) 
 
     assert result.approximate
     line = next(n for n in result.notes if "rchived" in n)
-    assert line == "Archived pages are not counted; name content_state to include them."
+    assert line == 'Archived pages are not counted; add describe: ["content_state"] to include them.'
     assert not re.search(r"\d", line)
+
+
+class _RecallGraph:
+    """The recall scan and read over ``rows``, narrowed to the hit ids as a provider narrows them."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = {r["_key"]: r for r in rows}
+
+    async def get_record_query_candidates(self, org_id: str, **kw: Any) -> RecordCandidates:  # noqa: ANN401
+        return RecordCandidates([CandidateKey(k, 1) for k in kw["pushdown"]["records"][0] if k in self.rows])
+
+    async def get_record_query_rows(self, org_id: str, *, admitted: Any, **kw: Any) -> list[dict[str, Any]]:  # noqa: ANN401
+        return [dict(self.rows[i]) for i in admitted.ids]
+
+
+async def test_recall_offers_no_archived_page_the_count_left_out(readable: set[str]) -> None:
+    rows = _space(2, 1)
+    readable.update(r["_key"] for r in rows)
+    result = await run(rows, q(where=[{"field": "source", "in": ["CONFLUENCE"]}]))
+    assert result.archived_not_counted == 1
+
+    check = await recall.reconcile(_RecallGraph(rows), CONTEXT, result, ["p100", "p000"])
+
+    assert check.possible == [], "a page the answer says it left out is not offered as a possible match"
+
+
+async def test_recall_leaves_out_an_archived_page_the_graph_cannot_decide(readable: set[str]) -> None:
+    rows = [page(1, "current"), page(2, "archived")]
+    readable.update(r["_key"] for r in rows)
+    query = q(where=[{"mentions": {"name": "roadmap"}}])
+    result = RecordQueryResult(total=0, connector_ids=["cf"], resolved_query=query)
+
+    check = await recall.reconcile(_RecallGraph(rows), CONTEXT, result, ["p001", "p002"])
+
+    assert [r["_key"] for r in check.possible] == ["p001"]
+
+
+async def test_recall_offers_archived_pages_when_the_query_names_content_state(readable: set[str]) -> None:
+    rows = [page(1, "current"), page(2, "archived")]
+    readable.update(r["_key"] for r in rows)
+    query = q(where=[{"mentions": {"name": "roadmap"}}], describe=["content_state"])
+    result = RecordQueryResult(total=0, connector_ids=["cf"], resolved_query=query)
+
+    check = await recall.reconcile(_RecallGraph(rows), CONTEXT, result, ["p001", "p002"])
+
+    assert sorted(r["_key"] for r in check.possible) == ["p001", "p002"]
+
+
+async def test_a_record_with_no_stored_state_is_unknown_under_a_content_state_condition(readable: set[str]) -> None:
+    """Most sources store no state: a page not yet stated, or a ticket, is neither archived nor not, so no exact zero."""
+    rows = [page(1, None), {**page(2, None, record_type="TICKET"), "connectorName": "JIRA"}, page(3, "archived")]
+    readable.update(r["_key"] for r in rows)
+
+    result = await run(rows, q(where=[{"field": "content_state", "in": ["archived"]}]))
+
+    assert result.total == 1
+    assert result.unknown.get("content_state") == 2
+    assert not result.lacking.get("content_state")
+
+
+async def test_missing_content_state_stays_a_fact(readable: set[str]) -> None:
+    rows = [page(1, None), page(2, "current")]
+    readable.update(r["_key"] for r in rows)
+
+    result = await run(rows, q(where=[{"field": "content_state", "missing": True}]))
+
+    assert result.total == 1 and not result.unknown
+
+
+async def test_the_line_names_a_form_that_keeps_records_with_no_stored_state(readable: set[str]) -> None:
+    rows = [*_space(3, 2), *(page(200 + i, None) for i in range(4))]
+    readable.update(r["_key"] for r in rows)
+    asked = {"where": [{"field": "source", "in": ["CONFLUENCE"]}]}
+
+    first = await run(rows, q(**asked))
+    line = next(n for n in first.notes if "rchived" in n)
+    assert first.total == 7
+    assert 'describe: ["content_state"]' in line, line
+
+    followed = await run(rows, q(**asked, describe=["content_state"]))
+    assert followed.total == 9, "every record, the ones with no stored state too"

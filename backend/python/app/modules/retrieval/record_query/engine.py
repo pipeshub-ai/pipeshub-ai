@@ -48,6 +48,7 @@ from app.modules.retrieval.record_fields import field as field_spec
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import policy
 from app.modules.retrieval.record_query.evaluate import (
+    CONTENT_STATE,
     NOT_CLASSIFIED,
     ROLE_CARRIERS,
     ROLE_OF_EDGE,
@@ -126,8 +127,6 @@ if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 logger = logging.getLogger(__name__)
-
-CONTENT_STATE = "content_state"
 
 # Admitted records one query counts before its total is reported as approximate.
 SCAN_CAP = 20_000
@@ -350,7 +349,7 @@ async def run_record_query(
     # that found nothing: "approximate" would say such records exist.
     seen_any = bool(admitted_rows) or (walk is not None and bool(walk.members))
     # Split only now, over admitted rows, so the count in the archived line tells of no record the user cannot read.
-    admitted_rows, archived = _split_archived(query, admitted_rows)
+    admitted_rows, archived = split_archived(query, admitted_rows)
     result = _result(query, admitted_rows, approximate=stopped is not None and seen_any, app_names=context.app_names,
                      binding=attributes, group_key_cap=group_key_cap, stop=stop, resume=resume)
     if query.limit and not result.page_stopped and (not timed or not result.next_cursor) and (
@@ -411,8 +410,9 @@ def is_archived(row: Row) -> bool:
     return str(row.get(field_spec(CONTENT_STATE).row_name) or "").lower() == ContentState.ARCHIVED.value
 
 
-def _split_archived(query: RecordQuery, rows: list[Row]) -> tuple[list[Row], list[Row]]:
-    """``rows`` without the archived ones, and those, when the query leaves archived records out."""
+def split_archived(query: RecordQuery, rows: list[Row]) -> tuple[list[Row], list[Row]]:
+    """``rows`` without the archived ones, and those, when the query leaves archived records out. Every path that
+    answers with records applies it: the count here, the recall check on the hits it reads."""
     if not leaves_out_archived(query):
         return rows, []
     kept, archived = [], []
@@ -1137,6 +1137,6 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
 
 __all__ = [
     "DEADLINE_SECONDS", "MAX_TO_CLASSIFY", "NO_PERSON_ID", "SCAN_CAP", "SELF_ID", "TOO_BROAD_MENTION_MSG", "WINDOW",
-    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "resolve_extensions", "resolve_mentions", "resolve_people",
+    "HierarchyWalk", "ParentAdmission", "QueryNotRunnable", "is_archived", "leaves_out_archived", "prune_walk", "split_archived", "resolve_extensions", "resolve_mentions", "resolve_people",
     "row_view", "run_record_query",
 ]

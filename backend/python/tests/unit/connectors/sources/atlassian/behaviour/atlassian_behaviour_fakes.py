@@ -230,6 +230,15 @@ class FakeRecordsDb:
         stored = self.records.get(external_record_id)
         return None if stored is None else as_base_record(stored)
 
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """One read for many: it fails as a whole when any lookup it holds fails."""
+        if self.fail_lookup_for & set(external_record_ids):
+            raise RuntimeError("database unavailable")
+        return {
+            i: as_base_record(self.records[i]) for i in external_record_ids
+            if i in self.records and self.records[i].connector_id == connector_id
+        }
+
     async def get_records_by_parent(
         self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None,
         *, visibility: RecordVisibility = RecordVisibility.LIVE,

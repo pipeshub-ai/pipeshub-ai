@@ -111,7 +111,9 @@ FIELDS: dict[str, RecordField] = {f.name: f for f in (
                 tuple(c.value for c in ContentState),
                 description="whether a page or document is live at its source: "
                             + ", ".join(c.value for c in ContentState)
-                            + ". Archived records are left out unless a condition names this field"),
+                            + ". Archived records are left out unless the query names this field. To count every record,"
+                            " add it to describe; a condition on it leaves out records with no stored state, as most"
+                            " sources store none"),
     # No fixed values: a connector may store its own type name, which a query must still reach.
     RecordField("item_type", FieldKind.VALUE, Store.TICKET, "type", TICKET_TYPES,
                 description="the item type the source stores: EPIC, FEATURE, STORY, BUG, TASK, ..."),

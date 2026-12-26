@@ -209,7 +209,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -3257,10 +3257,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not read the stored records of space {space.short_name}; nothing removed: {e}")
             return False
 
-        settled = await self._store_content_states(space, stored, existing)
+        recovered: set[str] = set()
+        settled = True
         if not listing.full:
-            settled = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing) and settled
-        else:
+            settled, recovered = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
+        # After the recovery, so a page brought back in this sync is stated in it too.
+        settled = await self._store_content_states(space, stored, existing, recovered) and settled
+        if listing.full:
             # The content search leaves archived pages out; Confluence still shows them to those
             # allowed, so a full sync keeps them as stored rather than unlinking them.
             archived = [r.id for r in stored if existing.get(r.external_record_id) == "archived"]
@@ -3329,21 +3332,32 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             ) and settled
         return settled
 
-    async def _store_content_states(self, space: RecordGroup, stored: list[Record], existing: dict[str, str]) -> bool:
+    async def _store_content_states(
+        self, space: RecordGroup, stored: list[Record], existing: dict[str, str], recovered: set[str],
+    ) -> bool:
         """Store whether each stored page or blog post is current or archived, from the listing just read to the end.
 
         The content search never returns an archived page, so the page sync cannot say so; the listing reads every
-        stored item at no extra source call. One batched write per space and type, of only the states that changed.
+        stored item at no extra source call. ``recovered``: external ids this sync stored after ``stored`` was read,
+        looked up in the store. Batched writes per space and type, of only the states that changed.
         False when it failed, so the caller holds the checkpoint and the next sync writes them.
         """
-        states = {
-            r.id: state for r in stored
-            if (state := content_state_of(existing.get(r.external_record_id))) is not None
-        }
         try:
+            if recovered - {r.external_record_id for r in stored}:
+                found = await self.data_entities_processor.get_records_by_external_ids(
+                    self.connector_id, sorted(recovered),
+                )
+                stored = [*stored, *found.values()]
+            states = {
+                r.id: state for r in stored
+                if (state := content_state_of(existing.get(r.external_record_id))) is not None
+            }
             await self.data_entities_processor.set_content_states(self.connector_id, states)
         except Exception as e:
-            log_skipped_part(self.logger, e, f"Could not store the content states of space {space.short_name}")
+            log_skipped_failure(
+                self.logger, "content_state.write_failed", e, include_error_text=False,
+                connector_id=self.connector_id, record_group_id=space.id,
+            )
             return False
         return True
 
@@ -3412,14 +3426,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing: dict[str, str],
         stored: list[Record],
         listing: ContentListing,
-    ) -> bool:
+    ) -> tuple[bool, set[str]]:
         """Sync current items the space lists that are not stored, whatever their last modified time.
 
         An item removed because the account lost sight of it comes back here once
         the account can see it again: regaining access does not change its last
         modified time, so the incremental search would never return it. The sync
         filters still apply, so an item they leave out stays out. Returns False
-        when a read failed, so the caller holds the checkpoint.
+        when a read failed, so the caller holds the checkpoint, with the external ids it stored.
 
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
@@ -3441,15 +3455,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         not_returned = set(json.loads(before.get("ids") or "[]")) & unstored if recent else set()
         unseen = sorted(unstored - not_returned)
         if not unseen:
-            return True
+            return True, set()
         self.logger.debug(
             f"Syncing {len(unseen)} {record_type.value} items space {space.short_name} lists but PipesHub does not hold"
         )
         complete = True
+        synced: set[str] = set()
         for start in range(0, len(unseen), ID_SEARCH_CHUNK):
             chunk = unseen[start:start + ID_SEARCH_CHUNK]
             result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, within_ids=chunk)
             complete = complete and result.complete
+            synced |= set(result.seen) & set(chunk)
             if result.complete:
                 not_returned |= set(chunk) - set(result.seen)
         await self.pages_sync_point.update_sync_point(key, {
@@ -3457,7 +3473,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             "at": before.get("at") if recent else time.time(),
             "ids": json.dumps(sorted(not_returned)),
         })
-        return complete
+        return complete, synced
 
     async def _list_space_content(
         self, space_id: str, record_type: RecordType, parents: dict[str, str] | None = None

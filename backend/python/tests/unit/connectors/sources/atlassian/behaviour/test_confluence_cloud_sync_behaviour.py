@@ -3914,6 +3914,25 @@ class TestContentState:
 
         assert self._state(db, "11") == "current"
 
+    async def test_a_page_brought_back_after_access_returns_is_stated_in_the_same_sync(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records
+
+        search.indexed = {"10": v1_page("10"), "11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        db.content_state_writes.clear()
+        api.requests.clear()
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records
+        assert self._state(db, "11") == "current", "the page synced back is stated by the same sync"
+        assert db.content_state_writes == [{db.records["11"].id: "current"}], "still one write for the space's pages"
+        assert sum(r.url.path.endswith("/spaces/77/pages") for r in api.requests) == 1, "the listing is read once"
+
     async def test_a_listing_read_short_writes_nothing_and_holds_the_checkpoint(
         self, api, db, checkpoints, search
     ) -> None:

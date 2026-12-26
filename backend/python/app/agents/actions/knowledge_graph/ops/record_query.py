@@ -70,6 +70,7 @@ from app.modules.retrieval.record_query.engine import (
     QueryNotRunnable,
     row_view,
     run_record_query,
+    split_archived,
     without_people,
 )
 from app.modules.retrieval.record_query.evaluate import (
@@ -103,6 +104,7 @@ from app.modules.retrieval.record_query.policy import (
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
+    archived_not_listed,
 )
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -639,8 +641,11 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     records = await _records_by_id(state, context, outcome.ranked)
     # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
     people = knowledge_graph_policy_in(state).people_and_companies
-    rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
-            for i in outcome.ranked if i in records]
+    # Left out as the counted route leaves them out, after ranking so the order is search's.
+    listed, archived = split_archived(query, [records[i] for i in outcome.ranked if i in records])
+    if archived:
+        result.notes.append(archived_not_listed([str(r.get("recordType") or "") for r in archived]))
+    rows = [row_view(r if people else without_people(r), context.app_names) for r in listed]
     _keep_outcome(result, outcome, rows)
     if rows:
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
@@ -1168,7 +1173,7 @@ def render_text_only(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "",
 ) -> str:
     lines = [scope_note] if scope_note else []
-    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener))
+    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener) + result.notes)
 
 
 def _recall_lines(

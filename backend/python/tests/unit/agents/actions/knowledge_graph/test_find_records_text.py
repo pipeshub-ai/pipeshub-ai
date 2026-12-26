@@ -349,6 +349,26 @@ async def test_text_alone_lists_only_admitted_records_when_their_rows_cannot_be_
     assert ok and remember.call_args.args[1] == ["r9"]
 
 
+async def test_text_alone_leaves_archived_records_out_after_ranking_with_no_number(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world["outcome"] = TextOutcome(ranked=["r9", "r8", "r7"], ranked_within=RankedWithin.SCOPE)
+    state = _state_with_search()
+    state["graph_provider"].get_record_query_rows = AsyncMock(return_value=[
+        {"_key": "r9", "recordName": "Old roadmap", "recordType": "CONFLUENCE_PAGE", "contentState": "archived"},
+        {"_key": "r8", "recordName": "Roadmap", "recordType": "CONFLUENCE_PAGE", "contentState": "current"},
+        {"_key": "r7", "recordName": "Roadmap notes", "recordType": "FILE"},
+    ])
+    _admit_only(monkeypatch, {"r9", "r8", "r7"})
+
+    ok, text = await op.execute_find_records(state, text={"about": "roadmap"})
+
+    assert ok and "Old roadmap" not in text
+    assert text.index('"Roadmap"') < text.index("Roadmap notes"), "the ranking keeps search's order"
+    assert ('Archived pages are not listed; name a condition (such as source) and add describe: ["content_state"] '
+            "to include them.") in text
+
+
 # --- one reader for the whole question ----------------------------------------------------------------------------
 
 
