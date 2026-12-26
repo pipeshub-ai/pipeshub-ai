@@ -24,7 +24,6 @@ from connectors.github_teams.github_expected import (
     CODE_SKIP,
     GROUP_SKIP,
     RECORD_SKIP,
-    TICKET_SKIP,
     GitHubExpected,
 )
 from connectors.github_teams.sim_instances import acme
@@ -75,7 +74,7 @@ class TestGithubSimRecords:
             expected = GitHubExpected.ticket_record(
                 issue, connector_id=w.connector_id, repo_id=rid, emails=w.emails(),
                 parent_external_record_id=f"{rid}/issues/1" if issue["title"] == "Task" else None)
-            stored = await self._assert_stored(w, expected, "ticket_record", TICKET_SKIP)
+            stored = await self._assert_stored(w, expected, "ticket_record", RECORD_SKIP)
             status[stored.record_name] = getattr(stored.status, "value", stored.status)
         assert status == {"Epic": "OPEN", "Task": "OPEN", "Done": "DONE", "Dropped": "CANCELLED"}
         for edge, people in (("ASSIGNED_TO", 2), ("REPORTED_BY", 1)):

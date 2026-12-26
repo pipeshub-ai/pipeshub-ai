@@ -110,7 +110,6 @@ from connectors.github_teams.github_expected import (  # noqa: E402
     CODE_SKIP,
     GROUP_SKIP,
     RECORD_SKIP,
-    TICKET_SKIP,
     GitHubExpected,
     epoch_ms,
     expected_repo_grant_emails,
@@ -542,7 +541,7 @@ class TestGitHubTeamsIssues:
         await assert_graph_entity_with_edges(
             expected, actual, entity="ticket_record",
             connector_id=connector_id, graph_provider=graph_provider,
-            skip_compare=TICKET_SKIP,
+            skip_compare=RECORD_SKIP,
         )
 
         if not issue.get("issue_field_values"):
@@ -638,9 +637,7 @@ class TestGitHubTeamsIssues:
                 f"{record.assignee!r} — a joined string matches no user and produces "
                 "zero ASSIGNED_TO edges"
             )
-            # assignee_source_id is written but never hydrated back (see
-            # TICKET_SKIP), so the observable consequence is asserted instead:
-            # one ASSIGNED_TO edge per assignee. The record's people links resolve
+            # One ASSIGNED_TO edge per assignee. The record's people links resolve
             # each id to a member, or to a person node for someone who is not one.
             expected_email = emails.get(str(assignees[0]["id"]))
             assert record.assignee_email == expected_email, (

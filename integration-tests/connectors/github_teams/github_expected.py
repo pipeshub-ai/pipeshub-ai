@@ -64,11 +64,6 @@ GROUP_SKIP = PROCESSOR_ASSIGNED_FIELDS | frozenset({"inherit_permissions"})
 # (already in the validator's default skip set) would.
 RECORD_SKIP = PROCESSOR_ASSIGNED_FIELDS | frozenset({"extraction_status", "md5_hash"})
 
-# TicketRecord.to_arango_record WRITES the last three, but from_arango_record never reads
-# them back, so a record loaded from the graph always reports the model default. The tests
-# assert the ASSIGNED_TO and REPORTED_BY edges they exist to make possible instead.
-TICKET_SKIP = RECORD_SKIP | frozenset({"assignee_source_id", "reporter_source_id", "is_email_hidden"})
-
 # Code-file source timestamps are filled by the background backfill that outlives the
 # sync, so a comparison races it. The timestamp tests poll for them instead.
 CODE_SKIP = RECORD_SKIP | frozenset({"source_created_at", "source_updated_at"})
