@@ -20,6 +20,7 @@ from harness_core.journal.types import JournalEvent, JournalUnavailable
 from harness_core.logs import HarnessLog
 from harness_core.memories.packet import (
     PACKET_SLOT,
+    GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketCandidate,
@@ -248,9 +249,11 @@ def test_np5_only_a_person_s_own_top_level_run_under_a_node_that_serves_it_gets_
 
 def test_np6_the_run_s_notes_route_passages_to_the_packet_and_the_rest_to_the_standing_note() -> None:
     packet = run_packet(_run(), _claim(), _search)
-    assert isinstance(run_notes(None, packet, LOG), MemoryPacketResolver)
+    alone = run_notes(None, packet, LOG)
+    assert isinstance(alone, GivenPassages) and isinstance(alone._inner, MemoryPacketResolver)
     memory = SimpleNamespace(source=object(), zone=None, recalled=True)
-    assert isinstance(run_notes(memory, packet, LOG), RoutedNoteResolver)  # type: ignore[arg-type]
+    routed = run_notes(memory, packet, LOG)  # type: ignore[arg-type]
+    assert isinstance(routed, GivenPassages) and isinstance(routed._inner, RoutedNoteResolver)
     assert run_notes(None, None, LOG) is None
 
 

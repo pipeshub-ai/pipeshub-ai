@@ -351,14 +351,11 @@ class MemoryPacketStep:
 class MemoryPacketResolver:
     """``NoteResolver`` of the packet notes: each passage's text while the gate still allows it, and the header's. A
     reference the gate no longer allows is left out, so the kernel renders a marker. Raises ``PacketUnavailable`` when
-    the host cannot answer: the request then reads the note as unavailable, never as withdrawn. ``given``: filled with
-    the reference of each passage it resolved, so ``recall_memories`` does not serve one the model was given again; a
-    passage that could not be resolved is never added."""
+    the host cannot answer: the request then reads the note as unavailable, never as withdrawn."""
 
-    def __init__(self, host: PacketHost, *, zone: tzinfo | None = None, given: set[str] | None = None) -> None:
+    def __init__(self, host: PacketHost, *, zone: tzinfo | None = None) -> None:
         self._host = host
         self._zone = zone
-        self._given = given
 
     @staticmethod
     def handles(ref: str) -> bool:
@@ -377,13 +374,12 @@ class MemoryPacketResolver:
                 served = ()
             for passage in served:
                 texts[passage.candidate.ref] = render_passage(passage, self._zone)
-                if self._given is not None:
-                    self._given.add(passage.candidate.ref)
         return texts
 
 
 __all__ = [
     "DEADLINE_S",
+    "GivenPassages",
     "NONE_NOTE",
     "PACKET_HEADER",
     "PACKET_HEADER_REF",
@@ -488,6 +484,21 @@ class PacketContextHost:
 
     def __getattr__(self, name: str) -> object:
         return cast("object", getattr(self._inner, name))
+
+
+class GivenPassages:
+    """A run's ``NoteResolver``, noting into ``given`` each passage a request's notes were resolved with, so
+    ``recall_memories`` does not serve it again. Only once the whole request's resolution succeeded: when any resolver
+    fails, the kernel renders every note of the request unavailable, and nothing is noted."""
+
+    def __init__(self, inner: NoteResolver, given: set[str]) -> None:
+        self._inner = inner
+        self._given = given
+
+    async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]:
+        texts = await self._inner.resolve(refs)
+        self._given.update(ref for ref in texts if ref.startswith(PASSAGE_PREFIX))
+        return texts
 
 
 class RoutedNoteResolver:

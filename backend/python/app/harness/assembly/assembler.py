@@ -226,6 +226,7 @@ from harness_core.memories import (
     UnavailableMemorySource,
 )
 from harness_core.memories.packet import (
+    GivenPassages,
     MemoryPacketResolver,
     MemoryPacketStep,
     PacketContextHost,
@@ -2012,9 +2013,8 @@ def packet_steps(packet: _RunPacket | None, run: RunContext, log: HarnessLog) ->
 def with_packet_shaper(shaper: Any, packet: _RunPacket | None, log: HarnessLog) -> Any:  # noqa: ANN401 - the run's turn shaper
     if packet is None:
         return shaper
-    return PacketContextShaper(
-        shaper, MemoryPacketResolver(packet.host, zone=packet.zone, given=packet.given), log=log,
-    )
+    resolver = GivenPassages(MemoryPacketResolver(packet.host, zone=packet.zone), packet.given)
+    return PacketContextShaper(shaper, resolver, log=log)
 
 
 def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: HarnessLog) -> NoteResolver | None:
@@ -2022,10 +2022,10 @@ def run_notes(memory: _RunMemory | None, packet: _RunPacket | None, log: Harness
     standing = memory_notes(memory, log)
     if packet is None:
         return standing
-    passages = MemoryPacketResolver(packet.host, zone=packet.zone, given=packet.given)
+    passages = MemoryPacketResolver(packet.host, zone=packet.zone)
     if standing is None:
-        return passages
-    return RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)])
+        return GivenPassages(passages, packet.given)
+    return GivenPassages(RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)]), packet.given)
 
 
 def _viewed(shaper: Any, workspace: RunCodeWorkspace | None) -> Any:  # noqa: ANN401 - the run's turn shaper

@@ -435,16 +435,34 @@ async def test_b2_the_last_representable_day_leaves_the_end_open() -> None:
     assert out.success and index.asked[0][2] == (T0, None)
 
 
-async def test_b2_only_passages_a_packet_note_resolved_count_as_given() -> None:
-    from harness_core.memories.packet import MemoryPacketResolver
+async def test_b2_only_passages_a_request_s_notes_were_resolved_with_count_as_given() -> None:
+    from harness_core.memories.packet import (
+        GivenPassages,
+        MemoryPacketResolver,
+        RoutedNoteResolver,
+    )
+
+    class Standing:
+        down = False
+
+        async def resolve(self, refs: Sequence[str]) -> dict[str, str]:
+            if self.down:
+                raise RuntimeError("standing memory down")
+            return dict.fromkeys(refs, "note")
 
     given: set[str] = set()
     gate = Gate([VENUE, BUDGET], allowed={VENUE.candidate.content_key})
-    resolver = MemoryPacketResolver(gate, given=given)
+    passages, standing = MemoryPacketResolver(gate), Standing()
+    notes = GivenPassages(RoutedNoteResolver([(passages.handles, passages), (lambda _ref: True, standing)]), given)
+    refs = ["packet:header", VENUE.candidate.ref, BUDGET.candidate.ref, "memory:m1"]
     gate.down = True
     with pytest.raises(PacketUnavailable):
-        await resolver.resolve(["packet:header", VENUE.candidate.ref, BUDGET.candidate.ref])
+        await notes.resolve(refs)
     assert given == set(), "a note that could not be resolved gave the model nothing"
-    gate.down = False
-    texts = await resolver.resolve(["packet:header", VENUE.candidate.ref, BUDGET.candidate.ref])
+    gate.down, standing.down = False, True
+    with pytest.raises(RuntimeError):
+        await notes.resolve(refs)
+    assert given == set(), "the packet resolved but the request's notes did not: the kernel shows none of them"
+    standing.down = False
+    texts = await notes.resolve(refs)
     assert given == {VENUE.candidate.ref} and BUDGET.candidate.ref not in texts, "a withdrawn passage was not given"
