@@ -292,6 +292,7 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       h.setSenderHistory(async () => Promise.reject(new Error('conversation store down')));
       h.setNow(START + ADMISSION_CHECK_HOLDS_MS + 5_000);
       expect(await conflictCode(h.claim(run, 'worker-a', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+      expect(await get(run)).to.not.have.property('putOffSince');
       h.setNow(START + INTERACTIVE_CLAIM_DEADLINE_MS - 1);
       await h.service.sweep(10);
       expect((await get(run)).status).to.equal('queued');
