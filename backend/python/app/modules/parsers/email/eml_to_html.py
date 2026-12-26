@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING
 
 from app.modules.parsers.email.msg_to_html import (
+    _DROPPED_TAGS,
     MSG_MAX_BYTES,
     attachment_item,
     body_html,
@@ -98,14 +99,27 @@ def _parts(root: Message, *, one_version: bool = True) -> Iterator[Message]:
 
 
 def _best_version(versions: list[Message]) -> list[Message]:
+    """The version to read, HTML first, with the attached files among the others: those are listed whatever is read."""
     for wanted in ("text/html", "text/plain"):
         for version in reversed(versions):
             if any(
-                p.get_content_type() == wanted and not _attached(p) and _text(p).strip()
+                p.get_content_type() == wanted and not _attached(p) and _shows_text(p)
                 for p in _parts(version, one_version=False)
             ):
-                return [version]
+                return [v for v in versions if v is version or _attached(v)]
     return versions
+
+
+def _shows_text(part: Message) -> bool:
+    text = _text(part)
+    if part.get_content_type() == "text/html":
+        from selectolax.lexbor import LexborHTMLParser
+
+        tree = LexborHTMLParser(text)
+        for tag in tree.css(", ".join(_DROPPED_TAGS)):
+            tag.decompose()
+        text = tree.root.text() if tree.root is not None else ""
+    return bool(text.strip())
 
 
 def _text(part: Message) -> str:
@@ -157,16 +171,27 @@ def _is_mail(source: bytes) -> bool:
     return not _MAIL_HEADERS.isdisjoint(name.lower() for name in headers)
 
 
-def _source(content: bytes) -> bytes | None:
-    """The mail in *content*, from its first header on, or None when it is no mail."""
+def _source(content: bytes) -> tuple[bytes, bool]:
+    """The mail in *content*, from its first header on, and whether it was turned into UTF-8 to be read."""
     # A byte-order mark or a blank line ahead of the headers would end them before they start.
     source = bytes(content).removeprefix(b"\xef\xbb\xbf").lstrip()
     if _is_mail(source):
-        return source
+        return source, False
     # A mail saved in another encoding (UTF-16), read as the text fallback would read it.
-    # shortcut: unencoded accents under a declared charset other than UTF-8 read wrong, until a real export shows up with them.
-    source = (decode_whole_text(bytes(content)) or "").lstrip().encode("utf-8", "replace")
-    return source if _is_mail(source) else None
+    text = (decode_whole_text(bytes(content)) or "").lstrip()
+    source = text.encode("utf-8", "replace")
+    if _is_mail(source):
+        return source, True
+    # Part headers without a mail's own (a line of junk came first): still a mail's source, encoded attachments included.
+    raise (NeverTextFileError if _PART_HEADER.search(text) else UnreadableFileError)("eml", damaged_file_reason("eml"))
+
+
+def _declare_utf8(message: Message) -> None:
+    """Correct the charset of the parts whose bytes were turned into UTF-8 with the file: those sent unencoded."""
+    for part in message.walk():
+        encoding = str(part.get("content-transfer-encoding", "")).strip().lower()
+        if part.get_content_maintype() == "text" and encoding not in ("base64", "quoted-printable"):
+            part.set_param("charset", "utf-8")
 
 
 def eml_to_html(content: bytes) -> str:
@@ -174,14 +199,15 @@ def eml_to_html(content: bytes) -> str:
     ``NeverTextFileError`` for a mail: only a file that is no mail may be indexed as the text it is."""
     if len(content) > MSG_MAX_BYTES:
         raise NeverTextFileError("eml", too_large_reason("eml"))
-    source = _source(content)
-    if source is None:
-        raise UnreadableFileError("eml", damaged_file_reason("eml"))
+    source, transcoded = _source(content)
     failure: Exception | None = None
     # The older policy reads the malformed headers the current one trips on (an IndexError for `filename*0*`).
     for rules in (policy.default, policy.compat32):
         try:
-            return _page(email.message_from_bytes(source, policy=rules))
+            message = email.message_from_bytes(source, policy=rules)
+            if transcoded:
+                _declare_utf8(message)
+            return _page(message)
         except MemoryError:
             raise
         except Exception as exc:  # any other error means this reading failed

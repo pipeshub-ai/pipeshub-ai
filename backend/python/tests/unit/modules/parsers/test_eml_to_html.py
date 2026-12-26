@@ -57,6 +57,7 @@ def test_a_plain_text_mail_reads_with_its_body_escaped() -> None:
 
 @pytest.mark.parametrize("html", [
     _part("text/html", b""), _part("text/html", b"  \r\n"), _part("text/html", b"IA==", "Content-Transfer-Encoding: base64"),
+    _part("text/html", b"<head><title>t</title><style>p{}</style></head><body><p>&nbsp;</p><img src='https://a.test/x.gif'></body>"),
 ])
 def test_an_empty_html_version_leaves_the_plain_one(html: bytes) -> None:
     page = eml_to_html(_HEADERS + _multipart("alternative", _part("text/plain", b"plain kept"), html))
@@ -140,6 +141,7 @@ def test_the_unnamed_version_is_the_body_when_the_other_is_a_named_file() -> Non
     page = eml_to_html(_HEADERS + _multipart(
         "alternative", _part("text/plain", b"the body"), _part('text/html; name="page.html"', b"<p>ATTACHED PAGE</p>")))
     assert "the body" in page and "ATTACHED PAGE" not in page
+    assert "<li>page.html (text/html" in page
 
 
 @pytest.mark.parametrize("codec", ["utf-16", "utf-16-le"])
@@ -150,6 +152,22 @@ def test_a_mail_saved_as_utf_16_is_read_as_the_mail_it_is(codec: str) -> None:
     )
     page = eml_to_html(mail.decode().encode(codec))
     assert "the body" in page and "a.txt" in page and "U0VDUkVU" not in page
+
+
+def test_accents_in_a_transcoded_mail_are_read_whatever_charset_it_declares() -> None:
+    mail = (_HEADERS + _multipart(
+        "mixed", _part("text/plain; charset=windows-1252", b"caf\xe9 \x96 raw"),
+        _part("text/plain; charset=windows-1252", b"Y2Fm6SBlbmNvZGVk", "Content-Transfer-Encoding: base64"),
+    )).decode("windows-1252")
+    page = eml_to_html(mail.encode("utf-16"))
+    assert "café – raw" in page and "café encoded" in page
+
+
+@pytest.mark.parametrize("codec", ["utf-8", "utf-16"])
+def test_a_mail_behind_a_line_of_junk_is_refused_and_never_read_as_text(codec: str) -> None:
+    mail = _HEADERS + _part("text/plain", b"U0VDUkVU", "Content-Transfer-Encoding: base64", 'Content-Disposition: attachment; filename="a"')
+    with pytest.raises(NeverTextFileError):
+        eml_to_html(("Exported by a tool\r\n" + mail.decode()).encode(codec))
 
 
 def test_an_attachment_without_a_name_is_still_listed() -> None:

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.exceptions.indexing_exceptions import PasswordProtectedError
+from app.modules.parsers.email.msg_parser import EmlParser
 from app.modules.parsers.json.json_parser import JSONParser
 from app.modules.parsers.text.plain_text_parser import PlainTextParser
 from app.services.parsing.interface import (
@@ -104,6 +105,15 @@ def test_an_oversized_mail_is_never_turned_into_text() -> None:
     response = _post(_registry(eml=eml), "big.eml", b"From: a@x.test\n\nbody\n", "eml")
     assert response.status_code == 422  # type: ignore[attr-defined]
     assert response.json()["error"]["message"] == "too large"  # type: ignore[attr-defined]
+
+
+def test_a_mail_whose_page_the_html_reader_refuses_is_never_read_from_its_source() -> None:
+    eml = EmlParser(_Raises(RuntimeError("selector blew up")))  # type: ignore[arg-type]
+    with patch("app.modules.parsers.parse_pool.run_blocking", side_effect=lambda fn, *a, **_k: fn(*a)):
+        read = _post(_registry(eml=eml), "a.eml", b"From: a@x.test\n\nU0VDUkVU\n", "eml")
+        prose = _post(_registry(eml=eml), "b.eml", b"only prose, no headers\n", "eml")
+    assert read.status_code >= 400 and "U0VDUkVU" not in read.text  # type: ignore[attr-defined]
+    assert prose.status_code == 200 and "only prose" in _text_of(prose)  # type: ignore[attr-defined]
 
 
 def test_a_password_verdict_is_never_turned_into_text() -> None:
