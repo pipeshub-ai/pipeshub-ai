@@ -96,7 +96,8 @@ def lean_read_header(record: dict[str, Any]) -> dict[str, Any]:
         except Exception:  # a header we cannot match is left as it is
             lines = []
         # A header keeps each value on one line; one stored before that may still hold the breaks.
-        for line in dict.fromkeys(form for line in lines for form in (line, " ".join(line.splitlines()))):
+        forms = [form for text in lines for form in (text, " ".join(text.splitlines()))]
+        for line in dict.fromkeys(forms):
             if line.startswith(_MODEL_WRITTEN_PREFIXES):
                 # Whole lines only: the same text inside a longer line (a record
                 # name with a line break and "Summary: …" in it) stays.
