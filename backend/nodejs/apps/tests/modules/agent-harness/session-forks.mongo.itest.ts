@@ -212,6 +212,7 @@ function mongoForkBackend(): MongoForkBackend {
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
           ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
+          ...(Array.isArray(message['parts']) && message['parts'].length > 0 && { parts: message['parts'] as unknown[] }),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),
             data: link.citationId === null ? null : (link.citationId as unknown as ForkCitationData),
