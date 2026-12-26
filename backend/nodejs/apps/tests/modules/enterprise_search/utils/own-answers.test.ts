@@ -572,16 +572,6 @@ describe("the harness's checks of a person's own answers", () => {
       expect(await history({ agentKey: 'agent-1' })).to.equal(null)
     })
 
-    it('a record the agent read that was removed everywhere leaves nothing out for the answer it emptied, only for one that kept its words', async () => {
-      agentOpens = []
-      removed = ['rec-agent']
-      const read = { sourcesRead: { recordIds: ['rec-agent'], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } }
-      rows = [ask(1, 'budget?'), answer(2, '', { sourceRemoved: true, ...read })]
-      expect(await history({ agentKey: 'agent-1' })).to.equal(null)
-      rows = [ask(1, 'budget?'), answer(2, FACT, read)]
-      expect(contents(await history({ agentKey: 'agent-1' }))).to.deep.equal(['budget?', ''])
-    })
-
     it('says so when what the agent can open gets no answer, though the check for the sender does', async () => {
       const read = { recordIds: ['rec-agent'], complete: true, asAgent: true }
       rows = [ask(1, 'budget?'), answer(2, FACT, { sourcesRead: read, sourcesGiven: { recordIds: [], complete: true } })]

@@ -653,6 +653,29 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     })
   })
 
+  it('a record deleted and removed everywhere counts as closed to the agent: the other answers go to the model as their text', async () => {
+    setConversationRepository({ listRedactedRecordIds: async () => [AGENT_READ] } as never)
+    const emptied = answer({ content: '', sourceRemoved: true, provenance: undefined, sourcesRead: { recordIds: [AGENT_READ], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } })
+    const other = answer({
+      _id: 'a4',
+      seq: 4,
+      provenance: undefined,
+      citations: citing(NAMED),
+      sourcesRead: { recordIds: [NAMED], complete: true },
+      sourcesGiven: { recordIds: [], complete: true },
+      parts: [{ type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: 'The launch moved to May.' }],
+    })
+    const rows = [question({ appliedFilters: undefined }), emptied, question({ _id: 'q3', seq: 3, appliedFilters: undefined }), other]
+    const told = async (agentOpens: string[]) => {
+      const known = knownFor([NAMED])
+      known.asAgents = new Map([[SVC, agentOpening(agentOpens)]])
+      const out = (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[3]
+      return { content: out?.content, result: (out?.parts?.[0] as { resultPreview?: string } | undefined)?.resultPreview }
+    }
+    expect(await told([])).to.deep.equal({ content: answer().content, result: undefined })
+    expect(await told([AGENT_READ])).to.deep.equal({ content: answer().content, result: 'The launch moved to May.' })
+  })
+
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
     const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor())
 

@@ -3389,7 +3389,7 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
         )
       : [],
   );
-  const [{ closed, removed }, shutToAgents] = await Promise.all([
+  const [{ closed, removed }, toAgents] = await Promise.all([
     unreadable(
       [...new Set([...read, ...readBefore].flat())],
       viewer.orgId,
@@ -3407,50 +3407,30 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
     ),
     Promise.all(
       [...idsByAgent(byAgent.flat())].map(
-        async ([key, all]): Promise<
-          [string, Awaited<ReturnType<typeof unreadable>>]
-        > => [
-          key,
-          await unreadable([...all], viewer.orgId, async (ids) => {
-            const answers = await readableAsAgents(
-              appConfig,
-              viewer,
-              new Map([[key, new Set(ids)]]),
-              opts.known,
-              opts.timeoutMs,
-            );
-            return answers.get(key)?.ids ?? new Set();
-          }),
-        ],
+        async ([key, all]) =>
+          [
+            key,
+            await unreadable([...all], viewer.orgId, async (ids) => {
+              const answers = await readableAsAgents(
+                appConfig,
+                viewer,
+                new Map([[key, new Set(ids)]]),
+                opts.known,
+                opts.timeoutMs,
+              );
+              return answers.get(key)?.ids ?? new Set();
+            }),
+          ] as const,
       ),
-    ).then((entries) => new Map(entries)),
+    ),
   ]);
-  const closedToAgents = new Map(
-    [...shutToAgents].map(([key, shut]) => [key, shut.closed] as const),
-  );
-  /** What is lost to the answer of `row`: a record removed everywhere is no loss to the answer it emptied; one that keeps its text may state it still. */
-  const lossOf = (
-    row: M,
-    shut: ReadonlySet<string>,
-    gone: ReadonlySet<string>,
-  ): ReadonlySet<string> => {
-    const isEmptied =
-      (row as { sourceRemoved?: unknown }).sourceRemoved === true &&
-      (row.content ?? '') === '';
-    return isEmptied ? new Set([...shut].filter((id) => !gone.has(id))) : shut;
-  };
+  const closedToAgents = new Map(toAgents.map(([key, of]) => [key, of.closed]));
   /** What each row's run read as an agent, or was given so, that none of the agents it may have been can open. */
-  const agentLost = byAgent.map((reads, i) =>
+  const agentLost = byAgent.map((reads) =>
     reads.flatMap((r) =>
       r.ids.filter(
         (id) =>
-          r.agents.every((key) => {
-            const shut = shutToAgents.get(key);
-            return (
-              shut === undefined ||
-              lossOf(rows[i] as M, shut.closed, shut.removed).has(id)
-            );
-          }) &&
+          r.agents.every((key) => closedToAgents.get(key)?.has(id) !== false) &&
           // What someone else in the chat brought, the person may open as well as the agent.
           !(broughtByAny.has(id) && opts.known.ids.has(id)),
       ),
@@ -3462,11 +3442,15 @@ export const leftOutOfHistory = async <M extends ViewerMessage>(
   /** What is closed to the person for the answer at `i`, as where the chat shows it (`isAskedBy`). */
   const shutFor = (i: number): ReadonlySet<string> => {
     const row = rows[i] as M;
-    return lossOf(
-      row,
-      own[i] === true && isAskedBy(row, viewer.userId) ? unpublished : closed,
-      removed,
-    );
+    const shut =
+      own[i] === true && isAskedBy(row, viewer.userId) ? unpublished : closed;
+    // A record removed everywhere is no loss to the answer it emptied; one that keeps its text may state it still.
+    const isEmptied =
+      (row as { sourceRemoved?: unknown }).sourceRemoved === true &&
+      (row.content ?? '') === '';
+    return isEmptied
+      ? new Set([...shut].filter((id) => !removed.has(id)))
+      : shut;
   };
   const lost = new Set([
     ...rows.flatMap((_row, i) =>
