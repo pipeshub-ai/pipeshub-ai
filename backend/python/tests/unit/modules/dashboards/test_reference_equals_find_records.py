@@ -18,10 +18,11 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from tests.unit.modules.dashboards import find_records
+from tests.unit.modules.dashboards import find_records, worlds
 from tests.unit.modules.dashboards.find_records import ask
 from tests.unit.modules.dashboards.stand_in import groups_shown, untold
 from tests.unit.modules.retrieval.record_query_reference import tiles as t
+from tests.unit.modules.retrieval.record_query_reference import world as w
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -38,8 +39,8 @@ SAVED = (365, 406, 410, 690, 70_010_516)
 
 
 def known_difference(case: t.Case, request: t.Request) -> tuple[frozenset[str], bool]:
-    """What find_records is known to answer otherwise (``test_find_records_known_differences.py``): the records it does
-    not count, each a named parent below another named one, and whether it words a zero otherwise, as it does when a
+    """What find_records is known to answer otherwise (``test_find_records_known_differences.py``): the records it leaves
+    out, each a named parent below another named one, and whether it words a zero otherwise, as it does when a
     named parent is of an app the request leaves out or when all it would have found is such a record."""
     named: set[str] = set()
     for cond in case.tile.where:
@@ -61,14 +62,13 @@ def _in_the_world_of(seed: int) -> Iterator[None]:
         raise AssertionError(f"DASHBOARD_SEED={seed} DASHBOARD_WORLDS=1: {type(exc).__name__}: {exc}") from exc
 
 
-async def _compare(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    case = t.generate_case(seed)
+async def _compare(case: t.Case, monkeypatch: pytest.MonkeyPatch) -> None:
     for request in case.requests:
         text, result = await ask(monkeypatch, case.records, case.tile, request)
         where = f"as {request}: {case.tile}"
         found = t.count(case.records, case.tile, request)
         uncounted, worded_otherwise = known_difference(case, request)
-        matched = tuple(r for r in found.matched if r.id not in uncounted)
+        matched, undecided = (tuple(r for r in some if r.id not in uncounted) for some in (found.matched, found.undecided))
         assert result.matched_ids == {r.id for r in matched}, where
         assert result.total == len(matched), where
 
@@ -87,9 +87,9 @@ async def _compare(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
 
         # find_records says for each condition how many records it could not judge, and one record may be under several.
         unjudged = result.unknown.values()
-        assert max(unjudged, default=0) <= len(found.undecided) <= sum(unjudged), where
+        assert max(unjudged, default=0) <= len(undecided) <= sum(unjudged), where
         # Of a ticket only the state category can be unsaid, when its status maps to none.
-        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in found.undecided), f"{where}\n{text}"
+        assert ("No state category: " in text) == any(r.kind == "TICKET" for r in undecided), f"{where}\n{text}"
         assert f"Total: {result.total} matching records you can open (" in text, f"{where}\n{text}"
         if not worded_otherwise:
             assert ("(not a confirmed zero" in text) == (not found.settled), f"{where}\n{text}"
@@ -105,13 +105,23 @@ async def test_total_and_groups_are_what_find_records_gives(
 ) -> None:
     for seed in range(first, end):
         with _in_the_world_of(seed):
-            await _compare(seed, monkeypatch)
+            await _compare(t.generate_case(seed), monkeypatch)
 
 
 @pytest.mark.parametrize("seed", SAVED)
 async def test_a_world_that_once_differed_does_not_differ_again(seed: int, monkeypatch: pytest.MonkeyPatch) -> None:
     with _in_the_world_of(seed):
-        await _compare(seed, monkeypatch)
+        await _compare(t.generate_case(seed), monkeypatch)
+
+
+async def test_a_named_parent_below_another_is_exempt_when_it_cannot_be_judged_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    epic, story, task = worlds.tickets("item", 3)
+    story.parent, task.parent = epic.id, story.id
+    story.status, story.category = w.UNMAPPED_STATUS, None
+    tile = t.Tile(t.NUMBER, ({"field": "parent", "in": [epic.id, story.id]}, {"field": "state_category", "in": ["open"]}))
+    case, request = t.Case(0, [epic, story, task], tile, (t.Request(w.ADMIN),)), t.Request(w.ADMIN)
+    assert t.count(case.records, tile, request).undecided == (story,)
+    await _compare(case, monkeypatch)
 
 
 def _raises(*_: Any, **__: Any) -> None:  # noqa: ANN401

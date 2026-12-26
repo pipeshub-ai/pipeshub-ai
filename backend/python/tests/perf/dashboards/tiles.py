@@ -140,8 +140,10 @@ async def run(graph: IGraphDBProvider, org: str, user: str, args: dict[str, Any]
 
 
 async def check_source(source: Source, size: int) -> None:
-    """Nothing is measured unless the reader finds what they should. One scan reads no more than its cap: a larger source
-    is known by its id alone (``Source.new``)."""
+    """Nothing is measured unless the store holds every ticket and the reader finds what they should. One scan reads no more
+    than its cap, so of a larger source only the count in the store tells that its seeding was cut short."""
+    if (held := await source.how_many()) != size:
+        raise SystemExit(f"{source.org} holds {held} tickets, not {size}: not written to the end, or changed since")
     for args, held in ((COUNT_ALL, size), ({"where": [MINE], "limit": 0}, ASSIGNED)):
         _, result = await run(source.graph, source.org, source.person(READER), args, 120)
         if result.total != min(held, SCAN_CAP) or (held < SCAN_CAP and not result.checked_all):
@@ -230,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if min(args.sizes) < 1_000:
         parser.error("--sizes: the page needs a source of at least 1000 tickets")
+    if args.runs < 1:
+        parser.error("--runs: at least 1")
     if args.reuse and len(args.sizes) > 1:
         parser.error("--reuse measures one organization: give one of --sizes")
     require_store(args.store)

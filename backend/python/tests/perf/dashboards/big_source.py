@@ -111,6 +111,10 @@ class Source:
     def container(self, name: str) -> str:
         return f"{self.org}-g-{name}"
 
+    async def how_many(self) -> int:
+        """The tickets the store holds of this organization, counted there: a scan would stop at its cap."""
+        return await self.graph.count_nodes_by_filters(C.RECORDS.value, {"orgId": self.org})
+
     async def add_people(self, *names: str) -> None:
         await self.graph.batch_upsert_nodes([
             {"id": self.app, "orgId": self.org, "name": "Tracker", "type": JIRA.value, "appGroup": JIRA.value,

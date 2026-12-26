@@ -997,7 +997,7 @@ jobs:
           echo "DASHBOARD_SEED=$DASHBOARD_SEED DASHBOARD_WORLDS=$DASHBOARD_WORLDS"
           pytest -p no:cacheprovider tests/unit/modules/dashboards/test_reference_equals_find_records.py \
             -n logical --dist load --timeout=60 --junitxml=junit-dashboard-worlds.xml
-          python3 ../../scripts/assert_no_skips.py junit-dashboard-worlds.xml --min-tests 61
+          python3 ../../scripts/assert_no_skips.py junit-dashboard-worlds.xml --min-tests 62
 
   python-unit-tests:
     needs: [changes, python-unit, python-ocr-tools, python-coverage, python-agent-evals, python-integration-offline, python-spend-redis]

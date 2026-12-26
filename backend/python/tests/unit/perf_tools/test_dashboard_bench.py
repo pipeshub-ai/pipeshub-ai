@@ -69,11 +69,6 @@ def test_every_measured_query_is_one_the_engine_takes() -> None:
 
 # --- the bench over the world's own provider ------------------------------------------------------------------------------
 
-@contextlib.asynccontextmanager
-async def _a_store(_: str) -> AsyncIterator[AsyncMock]:
-    yield AsyncMock()
-
-
 # The same store, but it refuses a read made outside the organization it names, as every graph store does.
 _OrgChecked = type("_OrgChecked", (GrantsProvider,), {n: read for n, read in vars(GrantsProvider).items() if inspect.iscoroutinefunction(read)})
 org_context.instrument_org_methods(_OrgChecked)
@@ -93,6 +88,9 @@ class _Written:
 
     async def batch_upsert_records(self, tickets: list[TicketRecord]) -> None:
         self.tickets += tickets
+
+    async def count_nodes_by_filters(self, collection: str, filters: dict[str, Any]) -> int:
+        return sum(filters == {"orgId": t.org_id} for t in self.tickets) if collection == C.RECORDS.value else 0
 
     async def batch_create_entity_relations(self, edges: list[dict[str, Any]]) -> None:
         self.held |= {e["_from"].split("/")[1]: e["_to"].split("/")[1] for e in edges}
@@ -219,10 +217,15 @@ def _page_run(held: int, *, wrong: dict[str, Any] | None = None, whole: bool = T
 
 @pytest.fixture
 def page_bench(monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: ANN401
-    """Runs the page bench over a store that holds ``held`` tickets, whatever size it is told."""
-    def bench(*argv: str, held: int, **how: Any) -> int:  # noqa: ANN401
-        run = _page_run(held, **how)
-        for name, value in {"run": run, "open_store": _a_store, "require_store": lambda _: None, "write_source": AsyncMock()}.items():
+    """Runs the page bench over a store that holds ``held`` tickets, of which the reader finds ``found`` (None: all), whatever
+    size it is told."""
+    def bench(*argv: str, held: int, found: int | None = None, **how: Any) -> int:  # noqa: ANN401
+        @contextlib.asynccontextmanager
+        async def a_store(_: str) -> AsyncIterator[AsyncMock]:
+            yield AsyncMock(**{"count_nodes_by_filters.return_value": held})
+
+        run = _page_run(held if found is None else found, **how)
+        for name, value in {"run": run, "open_store": a_store, "require_store": lambda _: None, "write_source": AsyncMock()}.items():
             monkeypatch.setattr(tiles, name, value)
         return tiles.main(["--store", "neo4j", "--runs", "2", *argv])
     return bench
@@ -240,10 +243,29 @@ def test_a_source_written_with_another_size_is_not_measured(page_bench: Any, reu
         page_bench("--sizes", "100000", "--reuse", reuse, held=100_000)
 
 
-@pytest.mark.parametrize(("size", "held"), [(1_000, 999), (1_000, 1_001), (10_000, 1_000), (100_000, 1_000)])
+# The last two: a scan stops at its cap in both, so only a count of the store tells that the seeding was cut short.
+@pytest.mark.parametrize(("size", "held"), [
+    (1_000, 999), (1_000, 1_001), (10_000, 1_000), (100_000, 1_000), (100_000, 50_000), (100_000, 99_500)])
 def test_a_page_source_that_holds_another_number_of_tickets_is_not_measured(page_bench: Any, size: int, held: int) -> None:  # noqa: ANN401
+    with pytest.raises(SystemExit, match=f"holds {held} tickets, not {size}"):
+        page_bench("--sizes", str(size), "--reuse", f"org-bench-{size}-0a1b2c3d4e", held=held)
+
+
+@pytest.mark.parametrize(("size", "found"), [(1_000, 999), (100_000, 19_999)])
+def test_a_page_source_the_reader_cannot_read_whole_is_not_measured(page_bench: Any, size: int, found: int) -> None:  # noqa: ANN401
     with pytest.raises(SystemExit, match=f"reader should find {size} tickets"):
-        page_bench("--sizes", str(size), held=held)
+        page_bench("--sizes", str(size), held=size, found=found)
+
+
+@pytest.mark.parametrize("runs", ["0", "-1"])
+def test_a_number_of_runs_below_1_is_refused_before_the_store_is_opened(
+    page_bench: Any, runs: str, capsys: pytest.CaptureFixture[str],  # noqa: ANN401
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        page_bench("--runs", runs, held=1_000)
+    assert stopped.value.code == 2
+    assert "--runs" in capsys.readouterr().err
+    tiles.write_source.assert_not_awaited()
 
 
 NOTHING = tiles.Counted(0)
