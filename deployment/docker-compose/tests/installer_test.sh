@@ -1079,6 +1079,8 @@ printf '#!/bin/sh\n[ "$1" = volume ] && exit 1\nexit 0\n' >"$PREREQ_BIN/docker";
   if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     (cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.external-redis.yml config -q 2>&1) \
       && pass "the external Redis project renders" || fail "the external Redis project renders"
+    check_exact "nothing waits for a sandbox broker" "$(cd "$work" && docker compose --env-file .env -f docker-compose.yml -f docker-compose.external-redis.yml config --format json 2>/dev/null \
+      | python3 -c 'import json, sys; print(repr(json.load(sys.stdin)["services"]["pipeshub-ai"]["environment"].get("SANDBOX_BROKER_BACKEND")))')" "''"
   else
     pass "the external Redis project renders (skipped: no docker compose here)"
   fi
