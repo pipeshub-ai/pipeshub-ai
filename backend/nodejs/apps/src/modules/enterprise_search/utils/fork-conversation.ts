@@ -1183,12 +1183,10 @@ const copyOf = (
     saidBy,
   );
   // A row that does not say whose it is reads as the chat owner's unless it is marked as a copy (`registrationOf`).
-  return (
-    PART_MESSAGE_TYPES.includes(copy.messageType) &&
-    copy.metadata?.partAuthorId == null
-      ? { ...copy, copied: true }
-      : copy
-  ) as unknown as NewMessage;
+  return (PART_MESSAGE_TYPES.includes(copy.messageType) &&
+  copy.metadata?.partAuthorId == null
+    ? { ...copy, copied: true }
+    : copy) as unknown as NewMessage;
 };
 
 /** Whose a row of the caller's chat is, as its Compare branch copies it and a question is asked again. */

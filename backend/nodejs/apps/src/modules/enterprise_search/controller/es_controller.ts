@@ -3780,7 +3780,7 @@ async function regenerateAnswersInternal(
 
     const writeAnswered = async (): Promise<void> => {
       let outcome: TurnOutcome = 'failed';
-      let saved = false;
+      let saved = false as boolean; // set in the transaction below
       let lastFrame = (): Promise<void> => Promise.resolve();
       try {
         await Promise.all(pendingWrites);
