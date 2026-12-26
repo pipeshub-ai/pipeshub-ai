@@ -157,6 +157,19 @@ async def test_the_fence_proof_looks_past_forty_skipped_keys_for_a_readable_one(
     assert record.state == "ok" and record.fp == fingerprint_of_secret(A)
 
 
+async def test_a_refused_fence_proof_names_the_keys_that_do_not_decrypt(caplog: pytest.LogCaptureFixture) -> None:
+    inner = InMemoryKeyValueStore(log)
+    assert await _service(inner, A).create_config_if_absent("/services/smtp", SMTP)
+    assert await _service(inner, B).create_config_if_absent("/services/zz", SMTP)
+    with caplog.at_level(logging.ERROR, logger="fence-proof-test"):
+        record = await ensure_key_fence(_store(inner, B), "connectors", logging.getLogger("fence-proof-test"))
+    assert record.state == "absent"
+    [message] = [r.getMessage() for r in caplog.records if r.name == "fence-proof-test"]
+    assert message.startswith("Key fence not established: 1 stored secret(s) do not decrypt with this SECRET_KEY")
+    assert "/services/smtp" in message and "/services/zz" not in message  # the lost one, not the one that reads
+    assert "smtp.example" not in message  # a key path, never a stored value
+
+
 async def test_a_template_default_key_never_establishes_the_fence() -> None:
     assert (await ensure_key_fence(_store(InMemoryKeyValueStore(log), "my-secret"), "connectors", log)).state == "absent"
 

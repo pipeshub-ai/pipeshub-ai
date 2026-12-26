@@ -15,6 +15,7 @@ from tenacity import (  # type: ignore
 
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.error.stream_errors import (
+    SOURCE_OUTAGE_HEADER,
     SOURCE_PAUSED_SCOPE_CONNECTOR,
     SOURCE_PAUSED_SCOPE_HEADER,
     SOURCE_REFUSAL_HEADER,
@@ -170,6 +171,8 @@ class ApiCallError(Exception):
     (``SOURCE_REFUSAL_HEADER``): its detail, written for people.
     ``connector_paused`` is set when the answer said the wait holds for the
     whole connector (``SOURCE_PAUSED_SCOPE_HEADER``), not this item alone.
+    ``source_outage`` is set when the answer said the source itself failed or
+    did not answer (``SOURCE_OUTAGE_HEADER``), not one of PipesHub's services.
     """
 
     def __init__(
@@ -180,12 +183,14 @@ class ApiCallError(Exception):
         source_reason: str | None = None,
         *,
         connector_paused: bool = False,
+        source_outage: bool = False,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
         self.source_reason = source_reason
         self.connector_paused = connector_paused
+        self.source_outage = source_outage
 
 
 class ApiCallTimedOut(ApiCallError):
@@ -211,6 +216,10 @@ def _source_reason(headers: object, body: str) -> str | None:
 
 def _connector_paused(headers: object) -> bool:
     return hasattr(headers, "get") and headers.get(SOURCE_PAUSED_SCOPE_HEADER) == SOURCE_PAUSED_SCOPE_CONNECTOR
+
+
+def _source_outage(headers: object) -> bool:
+    return hasattr(headers, "get") and headers.get(SOURCE_OUTAGE_HEADER) == "1"
 
 
 def _should_retry(exc: BaseException) -> bool:
@@ -318,6 +327,7 @@ async def _call_once(
                             retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                             source_reason=_source_reason(response.headers, error_text),
                             connector_paused=_connector_paused(response.headers),
+                            source_outage=_source_outage(response.headers),
                         )
 
                     content_type = response.headers.get("Content-Type", "").lower()
@@ -421,6 +431,7 @@ async def relay_stored_file(
                 retry_after_seconds=parse_retry_after(response.headers.get("Retry-After")),
                 source_reason=_source_reason(response.headers, error_text),
                 connector_paused=_connector_paused(response.headers),
+                source_outage=_source_outage(response.headers),
             )
         declared = _decoded_length(response.headers)
         if max_bytes is not None and declared is not None and declared > max_bytes:

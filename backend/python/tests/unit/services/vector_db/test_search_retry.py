@@ -101,6 +101,8 @@ async def test_failing_both_attempts_raises_the_failure_kind() -> None:
 
     assert raised.value.kind is SearchFailureKind.UNAVAILABLE
     assert raised.value.collection_name == "records"
+    assert raised.value.started is True
+    assert raised.value.budget_seconds == search_retry.SEARCH_RETRY_BUDGET_SECONDS
     assert service.query_nearest_points.await_count == 2
     assert _retries("p-fail", "failed") == 1
 
@@ -322,6 +324,9 @@ def test_under_a_request_deadline_the_budget_is_cut_to_fit_it(on_the_loop_clock:
         # Not the 60 s budget: what the deadline left after the reserve.
         assert loop.time() - started == pytest.approx(1.5)
         assert raised.value.kind is SearchFailureKind.TIMEOUT
+        # The error says how little the deadline left it, so a search starved of time does not read as a slow store.
+        assert raised.value.started is True
+        assert raised.value.budget_seconds == pytest.approx(1.5)
         assert service.query_nearest_points.await_count == 1
 
     run_on_virtual_time(main)
@@ -337,6 +342,8 @@ async def test_with_too_little_left_it_fails_at_once_without_asking_the_store(ca
             await query_nearest_points_with_retry(service, "records", ["req"], logger=_LOGGER)
 
     assert raised.value.kind is SearchFailureKind.TIMEOUT
+    assert raised.value.started is False
+    assert 0.0 <= raised.value.budget_seconds < search_retry.MIN_DEADLINE_BUDGET_SECONDS
     service.query_nearest_points.assert_not_awaited()
     assert "before the request's deadline" in caplog.text
 
