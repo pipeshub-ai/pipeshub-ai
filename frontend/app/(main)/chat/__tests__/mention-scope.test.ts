@@ -34,7 +34,7 @@ vi.mock('@/lib/api', () => ({
 
 const { useChatStore } = await import('../store');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
-const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
+const { filtersToRestore, restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 const { queueSend, queueOf } = await import('../utils/queued-send');
 const { sendNextQueued } = await import('../utils/send-when-free');
 const { retryTurnMessage } = await import('../components/message-area/message-pairs');
@@ -112,7 +112,7 @@ describe('a source both picked for the chat and named with @', () => {
     const asked = buildStreamChatRequestForSlot(slotId, 'q', question(['a1', 'r1']));
     expect(asked?.appliedFilters?.apps).toEqual([expect.objectContaining({ id: 'a1', mentioned: true, picked: true })]);
     // Only named: for that question alone.
-    expect(asked?.appliedFilters?.records?.[0]).not.toHaveProperty('picked');
+    expect(asked?.appliedFilters?.records?.[0]).toMatchObject({ mentioned: true, picked: false });
     const next = reopenAfter(asked?.appliedFilters);
     expect(next?.filters.apps).toEqual(['a1']);
     expect(next?.filters.records ?? []).toEqual([]);
@@ -134,7 +134,7 @@ describe('a source both picked for the chat and named with @', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { threadAgentId: 'ops-quokka' });
     const asked = buildStreamChatRequestForSlot(slotId, 'q', question(['a1']));
-    expect(asked?.appliedFilters?.apps[0]).not.toHaveProperty('picked');
+    expect(asked?.appliedFilters?.apps[0]).toMatchObject({ mentioned: true, picked: false });
     useChatStore.getState().setAgentKnowledgeScope({ apps: ['a1'], kb: [] });
     const narrowed = buildStreamChatRequestForSlot(slotId, 'q', question(['a1']));
     expect(narrowed?.appliedFilters?.apps[0]).toMatchObject({ mentioned: true, picked: true });
@@ -247,6 +247,59 @@ describe("a plain chat whose picked source the person can't open any more", () =
     const slotId = useChatStore.getState().createSlot(null);
     expect(buildStreamChatRequestForSlot(slotId, 'Q')).not.toBeNull();
     expect(buildStreamChatRequestForSlot(slotId, 'Q', undefined, undefined, { agentMode: true })).toBeNull();
+  });
+
+  describe('and a question that goes all the same leaves the chat limited, in the chat reopened too', () => {
+    const settings = (patch: object) => useChatStore.setState({ settings: { ...useChatStore.getState().settings, ...patch } });
+    const agentOff = () =>
+      settings({ queryMode: 'agent', agentCapabilities: { ...useChatStore.getState().settings.agentCapabilities, internalSearch: false } });
+    const before: AppliedFilters = { apps: [{ id: 'a1', name: 'A1', nodeType: 'app', connector: 'KB' }], kb: [] };
+
+    it.each([
+      ['agent mode with internal search off', agentOff, undefined],
+      ['web search', () => settings({ queryMode: 'web-search' }), undefined],
+      ['a source named with @', () => undefined, ['r1']],
+    ] as const)('%s', (_way, choose, mentions) => {
+      const mode = useChatStore.getState().settings;
+      lose('a1');
+      const slotId = useChatStore.getState().createSlot(null);
+      choose();
+      const asked = buildStreamChatRequestForSlot(slotId, 'Q', mentions ? question([...mentions]) : undefined);
+      expect(asked?.appliedFilters?.narrowed).toBe(true);
+      expect(JSON.stringify(asked)).not.toContain('a1');
+
+      const next = (questions: (AppliedFilters | undefined)[]) => {
+        useChatStore.setState({ settings: { ...mode, filters: { apps: [], kb: [] } } });
+        restoreAppliedFilters(filtersToRestore(questions, false), false);
+        return buildStreamChatRequestForSlot(slotId, 'and then?');
+      };
+      expect(next([before, asked?.appliedFilters])).toBeNull();
+      expect(useChatStore.getState().settings.filters.apps).toEqual(['a1']);
+      // The question before it is not loaded, or says nothing.
+      expect(next([asked?.appliedFilters])).toBeNull();
+      expect(next([undefined, asked?.appliedFilters])).toBeNull();
+      // The picks were taken off since.
+      expect(next([before, asked?.appliedFilters, undefined])?.filters).toEqual({ apps: [], kb: [] });
+      // Once the source can be opened again, it is asked in that one.
+      useChatStore.setState((s) => ({ collectionMetaCache: { ...s.collectionMetaCache, a1: { ...s.collectionMetaCache.a1!, unavailable: false } } }));
+      expect(next([before, asked?.appliedFilters])?.filters.apps).toEqual(['a1']);
+    });
+
+    it('asked again, it goes in what is picked now, and not at all when that is closed too', () => {
+      const stored: AppliedFilters = { apps: [], kb: [], narrowed: true };
+      const slotId = useChatStore.getState().createSlot(null);
+      const again = () => buildStreamChatRequestForSlot(slotId, 'Q', undefined, undefined, { resend: stored });
+      expect(again()?.filters.apps).toEqual(['a1']);
+      lose('a1');
+      expect(again()).toBeNull();
+    });
+
+    it('a project chat with every source off that has left the project stays on none', () => {
+      const allOff: AppliedFilters = { apps: [], kb: [], narrowed: true };
+      pick([]);
+      restoreAppliedFilters(filtersToRestore([{ ...before, narrowed: true }, allOff], false), false);
+      expect(buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q')).toBeNull();
+    });
   });
 
   it('Try again sends what is left of the question’s own scope', () => {

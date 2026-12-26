@@ -95,7 +95,7 @@ async def test_at_run_time_every_filter_pins_the_org_and_the_partition_key() -> 
 
 
 # Outside the memory module, only collection-level code may name the memory collection, each for a stated reason; none of it
-# reads or writes a memory point by item (QA-V13-7 residual).
+# reads or writes a memory point by item.
 APP = Path(index_module.__file__).parents[2]
 COLLECTION_LEVEL = {
     "services/vector_db/collections.py": "defines the type",

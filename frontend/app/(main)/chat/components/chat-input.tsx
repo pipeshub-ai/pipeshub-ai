@@ -18,7 +18,7 @@ import { bareToolFullName } from '@/chat/tool-groups';
 import { UniversalAgentResourcesPanel } from '@/chat/components/chat-panel/expansion-panels/universal-agent-resources-panel';
 import { MessageActionIndicator, QuotedExcerptChip } from '@/chat/components/chat-panel/expansion-panels/message-actions';
 import { formatQuotedSelection, parseQuotedSelection } from '@/chat/utils/quoted-selection';
-import { resendScope } from '@/chat/utils/restore-applied-filters';
+import { lostPicks, resendScope } from '@/chat/utils/restore-applied-filters';
 import {
   ModelSelectorPanel,
   getAppliedReasoningEffortLabel,
@@ -68,7 +68,7 @@ import {
   getModelDefaultReasoningEffort,
   projectCapabilitiesKey,
 } from '@/chat/store';
-import { chatModelOptions, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
+import { chatModelOptions, requestExtras, SelectedFiltersRow, useAuthStore, useHasExtraFilterChips } from '@/config';
 import { pillStripVisible } from '@/chat/hooks/use-extra-filter-chips';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { useLingeringValue } from '@/lib/hooks/use-lingering-value';
@@ -112,7 +112,7 @@ import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
 import { chatHarnessField, conversationHarness, harnessSwitchLock, harnessSwitchOn } from '@/chat/assistant-harness';
-import { agentGateLocks, useRunGatesStore } from '@/chat/run-gates';
+import { agentGateLocks, turnGatesField, useRunGatesStore } from '@/chat/run-gates';
 import { RunGateChips, useRunGateChipsShown } from './chat-panel/run-gate-chips';
 import {
   selectAgentHarnessEnabled,
@@ -238,7 +238,12 @@ const sameFiles = (a: AttachmentRef[], b: AttachmentRef[]): boolean =>
 const appliedFiltersToApi = (af: AppliedFilters | undefined, forAgent: boolean) =>
   af
     ? {
-        ...buildAssistantApiFilters(resendScope(af, forAgent)),
+        // One of a plain chat that could not list its picks is asked in what the composer has picked.
+        ...buildAssistantApiFilters(
+          lostPicks(af) && !hasAnyFilter(af) && isPlainChat(useChatStore.getState())
+            ? useChatStore.getState().settings.filters
+            : resendScope(af, forAgent)
+        ),
         ...turnComposerScope(af)?.filters,
       }
     : undefined;
@@ -1793,6 +1798,7 @@ export function ChatInput({
     action: NonNullable<ActiveMessageAction>;
     words: string;
     files: AttachmentRef[];
+    mentionIds: string[];
     open: boolean;
     left: boolean;
   } | null>(null);
@@ -1826,6 +1832,7 @@ export function ChatInput({
     const words = stripMentionPads(message, retainedMentions(message, mentions)).trim();
     return quotedExcerpt ? formatQuotedSelection(quotedExcerpt, words) : words;
   }, [message, mentions, quotedExcerpt]);
+  const editMentionIds = useCallback(() => retainedMentions(message, mentions).map((node) => node.id), [message, mentions]);
   const executeMessageAction = useCallback((sourcesAsked = false) => {
     if (!activeMessageAction || askingSourcesRef.current?.action === activeMessageAction) return;
 
@@ -1852,7 +1859,10 @@ export function ChatInput({
       const asked = originalFilters ?? state.settings.filters;
       if (isPlainChat(state, regenSlotId) && !looksInNoSource(state.settings) && nothingOpenIn(asked, state.collectionMetaCache)) {
         // Access can be given back: asked once more while the edit is still open, and refused only if it still can't.
-        const asking = { action: activeMessageAction, words: nextQuery, files: editedFiles, open: true, left: false };
+        const asking = { action: activeMessageAction, words: nextQuery, files: editedFiles, mentionIds: editMentionIds(), open: true, left: false };
+        // As chosen in the chat it was written in, whatever is open once the check ends.
+        const extras = requestExtras();
+        const { gates } = turnGatesField(useRunGatesStore.getState().turn, agentGates);
         askingSourcesRef.current = asking;
         void askedAgainHere(asked, regenSlotId).then((here) => {
           if (askingSourcesRef.current === asking) askingSourcesRef.current = null;
@@ -1865,7 +1875,17 @@ export function ChatInput({
           // The switch closed the edit: it waits in the chat it was written in, its words in the box, or above it with
           // its files, since the box takes back words only.
           if (asking.files.length > 0) {
-            giveBackWithFiles(activeSlotId, { query: asking.words, attachments: asking.files }, t('chat.notSentChatChanged'));
+            giveBackWithFiles(
+              activeSlotId,
+              {
+                query: asking.words,
+                attachments: asking.files,
+                mentionIds: asking.mentionIds,
+                requestExtras: extras,
+                ...(gates ? { turn: { gates } } : {}),
+              },
+              t('chat.notSentChatChanged')
+            );
           } else useChatStore.getState().updateSlot(activeSlotId, { composerRestore: asking.words });
         });
         return;
@@ -1903,11 +1923,11 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, editWords, uploadedFiles, leaveEditFiles, isAgentChat, t]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, editWords, editMentionIds, uploadedFiles, leaveEditFiles, isAgentChat, agentGates, t]);
   useEffect(() => {
     const asking = askingSourcesRef.current;
     if (asking) asking.open = asking.action === activeMessageAction;
-    if (asking?.open) Object.assign(asking, { words: editWords(), files: uploadedRefs(uploadedFiles) });
+    if (asking?.open) Object.assign(asking, { words: editWords(), files: uploadedRefs(uploadedFiles), mentionIds: editMentionIds() });
     runActionRef.current = (asked) => {
       // A file added meanwhile is still on its way: the edit stays open, as when it is submitted.
       if (activeMessageAction === asked && !waitForUploads()) executeMessageAction(true);

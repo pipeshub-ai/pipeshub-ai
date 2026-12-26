@@ -356,7 +356,7 @@ async def test_navigate_maps_author_roles_and_refuses_others() -> None:
 
 @pytest.mark.asyncio
 async def test_navigate_me_is_the_token_user_not_the_agent_identity() -> None:
-    """R1-4: in an on-behalf run, navigate's "me" is the token user's graph node (and their email's nodes), as in the
+    """In an on-behalf run, navigate's "me" is the token user's graph node (and their email's nodes), as in the
     search; never the agent identity the knowledge is read as."""
     get_nodes = _get_nodes_mock()
     state = _navigate_state()
@@ -377,7 +377,7 @@ async def test_navigate_me_is_the_token_user_not_the_agent_identity() -> None:
 
 @pytest.mark.asyncio
 async def test_navigate_never_sends_an_empty_or_blank_author() -> None:
-    """R1-8: a "me" with no graph user, or a person whose only id is blank, is refused; the listing (which reads an
+    """A "me" with no graph user, or a person whose only id is blank, is refused; the listing (which reads an
     empty or blank author list as no author filter) is never called with one."""
     get_nodes = _get_nodes_mock()
     no_user = _navigate_state()
@@ -396,7 +396,7 @@ async def test_navigate_never_sends_an_empty_or_blank_author() -> None:
 
 @pytest.mark.asyncio
 async def test_navigate_people_with_cursor_is_refused() -> None:
-    """R1-7: a cursor carries its own filters, so people with a cursor is refused instead of dropped."""
+    """A cursor carries its own filters, so people with a cursor is refused instead of dropped."""
     get_nodes = _get_nodes_mock()
     with patch(_GET_NODES, new=get_nodes):
         text = _refused(await KnowledgeGraph(_navigate_state()).navigate(cursor="c-1", people=_ME_AUTHOR))

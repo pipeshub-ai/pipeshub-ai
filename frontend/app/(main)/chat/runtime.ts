@@ -401,6 +401,9 @@ export function buildStreamChatRequestForSlot(
     sayNothingOpen('picked');
     return null;
   }
+  // Not refused, as it looks in no source or names its own: it says that the chat was limited, and lists none of the
+  // closed ones, since an answer is shown only to who can open what its question lists.
+  const picksClosed = plain && !resent && !allClosed && nothingOpenIn(currentState.settings.filters, metaCache);
   const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
   // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
   const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
@@ -423,7 +426,7 @@ export function buildStreamChatRequestForSlot(
     Boolean(projectScope || projectPick) &&
     !isWebSearch &&
     mentionIds.size === 0 &&
-    (resent ? !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
+    (resent ? resent.narrowed !== false && !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
   const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
     (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)
@@ -437,8 +440,8 @@ export function buildStreamChatRequestForSlot(
           ...(meta?.extension ? { extension: meta.extension } : {}),
           ...(meta?.mimeType ? { mimeType: meta.mimeType } : {}),
           mentioned: mentionIds.has(id),
-          // Picked for the chat as well: a reopened chat goes on with it.
-          ...(mentionIds.has(id) && ownPicks[key]?.includes(id) ? { picked: true } : {}),
+          // Picked for the chat as well: a reopened chat goes on with it. Said either way, as older rows did not.
+          ...(mentionIds.has(id) ? { picked: ownPicks[key]?.includes(id) ?? false } : {}),
         };
       });
 
@@ -457,7 +460,7 @@ export function buildStreamChatRequestForSlot(
           ? { recordsExact: buildAppliedFilterNodes('recordsExact') }
           : {}),
       }
-    : isAgent || hasComposerFilters || noSources
+    : isAgent || hasComposerFilters || noSources || picksClosed
       ? { apps: [], kb: [] }
       : undefined;
   // A resent question carries the people it was first sent with; otherwise the composer's go with it.
@@ -469,6 +472,7 @@ export function buildStreamChatRequestForSlot(
             ...placeApplied,
             // Named sources scope one question, so the lists alone can't tell a reopened chat what it goes on with.
             ...(!isAgent && (projectScope || projectPick) && !isWebSearch ? { narrowed: !unnarrowed } : {}),
+            ...(picksClosed ? { narrowed: true } : {}),
             ...composerApplied,
           }
         : undefined;

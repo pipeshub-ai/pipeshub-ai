@@ -40,7 +40,7 @@ describe('agent turns: a scope that is not given runs on the agent\'s own source
       it('takes filters: null as not given', () => {
         const body = parsedBody(route, { query: 'q', chatMode: 'quick', filters: null })
         expect(body.filters).to.equal(undefined)
-        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true, measurementFrames: false }).payload.filters).to.deep.equal({})
+        expect(buildAiChatRequest({ kind: 'agent', agentKey: 'agent-1' }, body, { conversationId: 'c', previousConversations: [], isNewConversation: true, inProject: false, measurementFrames: false }).payload.filters).to.deep.equal({})
         expect(storedScopeOf(body)).to.equal(undefined)
       })
 
@@ -82,9 +82,66 @@ describe('storedScopeOf: the scope a question is stored with', () => {
     expect(storedScopeOf({ filters: { apps: [], kb: [] } })).to.deep.equal({ apps: [], kb: [] })
   })
 
+  it('a question in a project also says whether its sources were narrowed', () => {
+    const filters = { apps: [], kb: [] }
+    expect(storedScopeOf({ filters }, true)).to.deep.equal({ ...filters, narrowed: false })
+    expect(storedScopeOf({ filters: { kb: [KB_1] } }, true)).to.deep.equal({ kb: [{ id: KB_1 }], narrowed: true })
+    for (const body of [{ noSources: true }, { filters, noSources: true }, { appliedFilters: filters, noSources: true }]) {
+      expect(storedScopeOf(body, true)).to.deep.equal({ ...filters, narrowed: true })
+    }
+    expect(storedScopeOf({ noSources: true }), 'outside a project').to.equal(undefined)
+    expect(storedScopeOf({}, true)).to.equal(undefined)
+    expect(storedScopeOf({ filters: {} }, true)).to.equal(undefined)
+    // Limited by something else alone: still the whole project, not every source off.
+    expect(storedScopeOf({ createdAfter: '2026-01-01' }, true)).to.deep.equal({ ...filters, narrowed: false, createdAfter: '2026-01-01' })
+    expect(storedScopeOf({ filters: { entityFilters: { name: 'Acme' } } }, true)).to.deep.equal({ ...filters, narrowed: false, limitedFurther: true })
+    // What the page sends says it itself; its lists alone are kept as sent.
+    for (const appliedFilters of [filters, { ...filters, narrowed: false }]) {
+      expect(storedScopeOf({ appliedFilters }, true)).to.equal(appliedFilters)
+    }
+  })
+
   it('stores what the chat UI sent as sent', () => {
     const applied = { apps: [], kb: [{ id: KB_1, name: 'Hosts', nodeType: 'app', connector: 'KB' }] }
     expect(storedScopeOf({ appliedFilters: applied, filters: { kb: [KB_2] } })).to.equal(applied)
+  })
+
+  it('stores `recordIds` among the records the turn was limited to, on both routes', () => {
+    const [R1, R2] = [KB_1, KB_2]
+    for (const [body, stored] of [
+      [{ recordIds: [R1] }, { records: [{ id: R1 }] }],
+      [{ recordIds: [R1, R2], filters: { kb: [], records: [R1] } }, { kb: [], records: [{ id: R1 }, { id: R2 }] }],
+      [{ recordIds: [R2], appliedFilters: { apps: [], kb: [] } }, { apps: [], kb: [], records: [{ id: R2 }] }],
+    ] as const) {
+      expect(storedScopeOf(body as never)).to.deep.equal(stored)
+      expect(appliedScopeOf(body as never)).to.deep.equal({ appliedFilters: stored })
+    }
+    const sent = { apps: [], kb: [], records: [{ id: R1, name: 'Plan' }] }
+    expect(storedScopeOf({ recordIds: [R1], appliedFilters: sent }), 'listed already').to.equal(sent)
+    expect(storedScopeOf({ recordIds: [R1] }, true)).to.deep.equal({ records: [{ id: R1 }], narrowed: true })
+    // The project's lists are only what was shown there: the turn ran with the record alone.
+    const shownLists = { apps: [], kb: [{ id: R2, name: 'Hosts' }], narrowed: false }
+    expect(storedScopeOf({ recordIds: [R1], filters: { apps: [], kb: [] }, appliedFilters: shownLists }, true))
+      .to.deep.equal({ apps: [], kb: [], records: [{ id: R1 }], narrowed: true })
+    const named = { apps: [], kb: [], records: [{ id: R1, name: 'Plan', mentioned: true }] }
+    expect(storedScopeOf({ recordIds: [R1], appliedFilters: named }), 'named with @ and picked')
+      .to.deep.equal({ apps: [], kb: [], records: [{ id: R1, name: 'Plan', mentioned: true, picked: true }] })
+    expect(storedScopeOf({ recordIds: [] })).to.equal(undefined)
+  })
+
+  it('says that a question was limited by people or entity filters it does not store', () => {
+    const people = [{ roles: ['author'], ids: ['p-1'] }]
+    for (const filters of [{ people }, { entityFilters: { name: 'Acme' } }]) {
+      expect(storedScopeOf({ filters })).to.deep.equal({ limitedFurther: true })
+      expect(appliedScopeOf({ filters: { ...filters, kb: [KB_1] } })).to.deep.equal({ appliedFilters: { kb: [{ id: KB_1 }], limitedFurther: true } })
+      expect(storedScopeOf({ filters, appliedFilters: { apps: [], kb: [] } })).to.deep.equal({ apps: [], kb: [], limitedFurther: true })
+    }
+    const shown = { apps: [], kb: [], people: [{ ...people[0]!, labels: ['A name'] }] }
+    expect(storedScopeOf({ filters: { people }, appliedFilters: shown }), 'stored as the page shows them').to.equal(shown)
+    for (const more of [{ roles: ['author'], self: true }, { roles: ['author'], ids: ['p-2'] }, { ...people[0]!, emails: ['a@example.com'] }]) {
+      expect(storedScopeOf({ filters: { people: [...people, more] }, appliedFilters: shown }), JSON.stringify(more))
+        .to.deep.equal({ ...shown, limitedFurther: true })
+    }
   })
 })
 

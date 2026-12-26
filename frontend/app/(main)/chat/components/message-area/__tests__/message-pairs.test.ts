@@ -261,6 +261,10 @@ describe('allProjectSourcesOff', () => {
   it('is a project question stored with no place, which only every source off leaves', () => {
     expect(allProjectSourcesOff(project, { apps: [], kb: [] })).toBe(true);
   });
+  it('is not a question that says nobody narrowed the project', () => {
+    expect(allProjectSourcesOff(project, { apps: [], kb: [], narrowed: false, createdAfter: '2026-01-01' })).toBe(false);
+    expect(allProjectSourcesOff(project, { apps: [], kb: [], narrowed: true })).toBe(true);
+  });
   it('is not a question with a place, one stored with no scope, one outside a project or one with an agent', () => {
     expect(allProjectSourcesOff(project, { apps: [{ id: 'a', name: 'A', nodeType: 'app', connector: '' }], kb: [] })).toBe(false);
     expect(allProjectSourcesOff(project, undefined)).toBe(false);

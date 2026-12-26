@@ -363,7 +363,7 @@ class TestTheServiceOnEveryStore:
 
     async def test_an_author_filter_searches_records_even_when_asked_to_browse(self, provider: type) -> None:
         """An Author filter lists the records of the whole subtree, whatever ``flattened`` says: a one-level browse decides
-        its rows under scan bounds before the access check (review R1-1)."""
+        its rows under scan bounds before the access check."""
         graph = self._graph(provider)
 
         at_root = await _service(graph).get_nodes("user-1", "org-1", author_ids=[PRIYA], flattened=False)

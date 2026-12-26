@@ -147,7 +147,7 @@ async def test_a_deleted_node_is_gone() -> None:
 
 
 async def test_a_stored_record_of_another_shape_is_unreachable_not_changed() -> None:
-    # QA-CIT3-4: a head-only read, or a format this version cannot parse, is not an empty record.
+    # a head-only read, or a format this version cannot parse, is not an empty record.
     for shape in ({"record": {"id": "x"}}, {"block_containers": None}, {"block_containers": {"blocks": None}}):
         source = GraphRecordSource(FakeGraph({"rec-1": node(externalRevisionId="etag-2")}), FakeReader({"vr-1": shape}), "org-a")
         [result] = await verify_citations([CITATION], source)
@@ -155,7 +155,7 @@ async def test_a_stored_record_of_another_shape_is_unreachable_not_changed() -> 
 
 
 async def test_a_sentence_edited_away_is_never_verified_on_the_blocks_of_the_new_run() -> None:
-    """QA-CIT3-r2-1 S1/S2: the record is COMPLETED with the new blocks while its reconciliation metadata may still be
+    """The record is COMPLETED with the new blocks while its reconciliation metadata may still be
     the previous run's (the indexer saves it after COMPLETED, and a failed save is never redone). The verifier reads
     the stored blocks, never that metadata, so the old block's hash cannot verify the deleted sentence."""
     old = BlocksContainer(blocks=[
