@@ -279,6 +279,8 @@ class _Probe:
     exhausted: bool = False
     capped: bool = False
     walked: int = 0
+    # The name whose records `named_by` holds; empty for the one the records decide on.
+    found_as: str = ""
     named_by: tuple[str, ...] = ()
 
 
@@ -1413,7 +1415,7 @@ async def _names_from_permitted_records(
             raise EntityAccessError("Entity name lookup failed") from exc
         named_spellings.update(spellings_on(mentions))
         for probe in named:
-            name = named_spellings.get(probe.entity_id)
+            name = probe.found_as or named_spellings.get(probe.entity_id)
             probe.named_by = tuple(dict.fromkeys(
                 str(row["recordId"]) for row in mentions or []
                 if row.get("entityId") == probe.entity_id and row.get("recordId")
@@ -1485,8 +1487,9 @@ async def _names_from_permitted_records(
         stored = _stored_name(probe)
         # Equal only after folding case is not enough: the stored casing may be an unreadable record's.
         name = shown[(probe.entity_type, probe.entity_id)] = stored if stored in own else own[0]
+        spelled = probe.found_as or name
         probe.named_by = tuple(
-            row["_key"] for row in probe.permitted if name in spellings.get((probe.entity_id, row.get("_key")), ())
+            row["_key"] for row in probe.permitted if spelled in spellings.get((probe.entity_id, row.get("_key")), ())
         )
     for probe in named:
         if probe.entity_id in named_spellings:
@@ -1592,16 +1595,13 @@ async def with_more_records(
         records = list({r["_key"]: r for r in (*page.records, *hit.records) if r.get("_key")}.values())
         probe = _Probe(
             hit={"name": hit.graph_filter_name}, entity_id=hit.entity_id, entity_type=hit.entity_type, connector_ids=[],
-            permitted=records, exhausted=True,
+            # More records can make another spelling the name; the one that was found is the one shown.
+            permitted=records, exhausted=True, found_as=hit.name,
         )
-        names, _ = await _names_from_permitted_records(
+        await _names_from_permitted_records(
             graph_provider, context, [probe], time.monotonic() + NAME_LOOKUP_MIN_SECONDS,
         )
-        # More records can make another spelling the name: that one was not found, and these don't spell the one that was.
-        same = names.get((hit.entity_type, hit.entity_id)) == hit.name
-        return replace(
-            hit, records=records, named_by=tuple(dict.fromkeys((*hit.named_by, *(probe.named_by if same else ())))),
-        )
+        return replace(hit, records=records, named_by=tuple(dict.fromkeys((*hit.named_by, *probe.named_by))))
 
     try:
         return await asyncio.wait_for(_read(), timeout=WIDER_SECONDS)

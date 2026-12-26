@@ -80,6 +80,19 @@ async def test_a_topic_s_files_follow_the_choice_and_nothing_is_counted(choose: 
     count.assert_not_awaited()
 
 
+async def test_a_page_left_with_no_file_offers_the_next_one_and_nothing_to_read(choose: Callable[..., None], patched: Any) -> None:  # noqa: ANN401
+    _, pages, _ = patched
+    pages.return_value = EntityRecordPage(records=[topic._row("r1")], next_cursor="3")
+    _, plain = await execute_find_records_by_entity(topic._state(), "t1", entity_type="topic", limit=3)
+    assert "Next: " in plain
+    choose("r1")
+    ok, text = await execute_find_records_by_entity(topic._state(), "t1", entity_type="topic", limit=3)
+    assert ok
+    assert "0 shown" in text
+    assert "Next: " not in text
+    assert 'cursor="3"' in text
+
+
 async def test_a_person_s_files_follow_the_choice(choose: Callable[..., None], listing: AsyncMock) -> None:
     listing.pages["u-d"] = EntityRecordPage(records=[person._row("r1"), person._row("r2")], next_cursor=None)
     _, plain = await execute_find_records_by_person(person._state([person.DARSHAN]), "darshan@x.io")

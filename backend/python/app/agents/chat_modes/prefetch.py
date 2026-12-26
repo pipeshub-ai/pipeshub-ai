@@ -282,6 +282,7 @@ async def prefetch_retrieval(
             is_empty=True,
             # Nothing found in the part that answered is no finding at all.
             failure_notice=incomplete_notice,
+            chosen_note=choice_note(choice),
         )
 
     # TARGETED_RETRIEVAL: the first-turn context is held to what one search

@@ -584,6 +584,8 @@ def apply_prefetch(
     elif prefetch_result is not None and prefetch_result.failure_notice:
         goal.constraints.append(search_failure_constraint(prefetch_result.failure_notice, can_search=True))
     if prefetch_result is None or prefetch_result.is_empty:
+        if prefetch_result is not None and prefetch_result.chosen_note:
+            goal.constraints.append(prefetch_result.chosen_note.strip())
         return
     context.tool_state["final_results"] = [
         *context.tool_state.get("final_results", []), *prefetch_result.final_results,

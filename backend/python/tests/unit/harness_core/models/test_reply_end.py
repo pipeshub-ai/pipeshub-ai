@@ -159,6 +159,11 @@ async def test_a_stream_that_closed_halfway_is_not_a_whole_reply(wire: Callable[
     assert (raised.value.code, raised.value.partial_output, raised.value.retryable) == ("answer_cut_off", True, False)
 
 
+async def test_how_one_route_of_a_server_ends_its_replies_says_nothing_of_another() -> None:
+    await _streamed(_responses(whole=True), [])
+    assert (await _streamed(_chat(whole=False), [])).response.message.text == "".join(_WORDS)
+
+
 async def test_a_chat_server_that_sent_the_usage_finished_its_reply() -> None:
     from harness_core.models.transports.openai import OpenAITransport
 

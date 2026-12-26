@@ -16,6 +16,7 @@ import pytest
 
 from app.models.entities import TicketRecord
 from app.utils.chat_helpers import (
+    LIVE_ISSUE_IDS_KEY,
     describe_search_records,
     enrich_records_with_address_links,
     enrich_virtual_record_id_to_result_with_fk_children,
@@ -328,9 +329,9 @@ class TestLiveJiraFieldsUnderThePeople:
     _REFERENCES = {"PROJ-1": "Parent", "PROJ-2": "Epic Link", "PROJ-9": "Linked Issues", "PROJ-4": "Sub-tasks"}
 
     @classmethod
-    async def _fetch(cls, admit) -> str:
+    async def _fetch(cls, admit, admit_links=None, limit: dict | None = None) -> dict[str, Any]:
         async def live_fields(**kwargs: Any) -> str:  # noqa: ANN401
-            shown = await kwargs["readable_issue_ids"]("jira-app", set(cls._REFERENCES))
+            shown = await kwargs["readable_issue_ids"]("jira-app", set(cls._REFERENCES), {"PROJ-9"})
             lines = [f"* {label}: {ext}" for ext, label in cls._REFERENCES.items() if ext in shown]
             return "\n".join(["Record ID: t", "Ticket Information:", "* Status: Open", *lines])
 
@@ -344,15 +345,15 @@ class TestLiveJiraFieldsUnderThePeople:
                 patch("app.utils.fetch_full_record.accessible_node_ids_for_enrichment", every_key):
             await _apply_live_ticket_context_metadata(
                 record, config_service=MagicMock(), graph_provider=graph, frontend_url=None,
-                org_id="o", user_id="u", admit_ids=admit,
+                org_id="o", user_id="u", admit_ids=admit, admit_links=admit_links, connection_sources=limit,
             )
-        return record["context_metadata"]
+        return record
 
     @pytest.mark.asyncio
     async def test_an_issue_outside_the_people_is_not_named(self) -> None:
         admit = AsyncMock(side_effect=lambda ids: set(ids) & {"k-PROJ-4"})
 
-        text = await self._fetch(admit)
+        text = (await self._fetch(admit))["context_metadata"]
 
         assert "* Sub-tasks: PROJ-4" in text and "* Status: Open" in text
         for gone in ("PROJ-1", "PROJ-2", "PROJ-9"):
@@ -362,18 +363,34 @@ class TestLiveJiraFieldsUnderThePeople:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("admit", [None, AsyncMock(return_value=None)])
     async def test_without_a_people_scope_every_readable_issue_is_named(self, admit) -> None:
-        text = await self._fetch(admit)
+        text = (await self._fetch(admit))["context_metadata"]
 
         for ext in self._REFERENCES:
             assert ext in text
 
     @pytest.mark.asyncio
     async def test_a_people_scope_that_fails_names_no_issue(self) -> None:
-        text = await self._fetch(AsyncMock(side_effect=RuntimeError("scope down")))
+        text = (await self._fetch(AsyncMock(side_effect=RuntimeError("scope down"))))["context_metadata"]
 
         assert "* Status: Open" in text
         for ext in self._REFERENCES:
             assert ext not in text
+
+    @pytest.mark.asyncio
+    async def test_an_issue_it_only_links_to_keeps_to_what_may_be_named_as_a_link(self) -> None:
+        links = AsyncMock(return_value=set())
+
+        record = await self._fetch(None, links)
+
+        links.assert_awaited_once_with({"k-PROJ-9"})
+        assert "PROJ-9" not in record["context_metadata"]
+        for ext in ("PROJ-1", "PROJ-2", "PROJ-4"):
+            assert ext in record["context_metadata"]
+        assert record[LIVE_ISSUE_IDS_KEY] == ["k-PROJ-1", "k-PROJ-2", "k-PROJ-4"]
+
+    @pytest.mark.asyncio
+    async def test_lines_taken_out_again_name_no_issue(self) -> None:
+        assert (await self._fetch(None, limit=FILE_LIMIT))[LIVE_ISSUE_IDS_KEY] == []
 
 
 class TestRecordTextUnderThePeople:

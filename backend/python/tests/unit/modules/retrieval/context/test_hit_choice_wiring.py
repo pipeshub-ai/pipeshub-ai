@@ -24,10 +24,12 @@ from app.modules.agents.privacy.ledger import bind_ledger
 from app.modules.retrieval.context.builder import KnowledgeContext
 from app.modules.retrieval.context.evidence import evidence_tokens_of
 from app.utils.chat_helpers import (
+    LIVE_ISSUE_IDS_KEY,
     CitationRefMapper,
     headers_shown,
     record_to_message_content,
 )
+from app.utils.render_budget import RenderBudget
 from tests.support.hit_choice import NOTE, LeavesOut, Notes
 from tests.unit.modules.retrieval.context.test_context_renderer import (
     _record,
@@ -103,6 +105,20 @@ class TestTheNamesInAHeader:
         assert "memo of a" in "".join(part["text"] for part in content if part["type"] == "text")
         assert {"memo-a", "ticket-a"} <= notes.records
 
+    def test_a_header_cut_to_size_names_only_what_is_left_of_it(self) -> None:
+        line = "Location: Drive (App ID: app-1) -> Team (Record Group ID: group-1)"
+        record = {**_linked("a"), "context_metadata": f"Record ID: id-a\n{line}\nSummary: {'long ' * 800}"}
+        with bind_ledger(notes := Notes()):
+            content, _ = record_to_message_content(record, ref_mapper=CitationRefMapper(), budget=RenderBudget(max_chars=2_500))
+        assert "memo of a" not in "".join(part["text"] for part in content if part["type"] == "text")
+        assert (notes.records, notes.nodes) == (set(), {"group-1"})
+
+    def test_so_are_the_issues_a_ticket_s_live_lines_name_by_their_key(self) -> None:
+        record = {**_record("a", "A"), "context_metadata": "Record ID: id-a\n* Parent: SEC-1 — Plans", LIVE_ISSUE_IDS_KEY: ["issue-1"]}
+        with bind_ledger(notes := Notes()):
+            record_to_message_content(record, ref_mapper=CitationRefMapper())
+        assert notes.records == {"issue-1"}
+
     def test_so_are_those_beside_passages_rendered_before_they_were_shown(self) -> None:
         unit = {**_unit("a", 0, "alpha", 0.9), "parent_node_relation": {"record_id": "parent-a", "record_name": "Parent of a"}}
         with bind_ledger(notes := Notes()):
@@ -136,6 +152,36 @@ async def test_what_a_record_read_by_its_id_names_follows_the_choice(choice: Lea
             assert await build.call_args.kwargs["admit_links"]({"r1", "r2"}) == {"r1"}
 
 
+async def test_a_record_read_by_its_id_names_no_folder_the_choice_does_not(choice: LeavesOut) -> None:
+    where = "Record ID: {}\nLocation: Drive (App ID: app-1) -> {} (Record Group ID: {})"
+    read = {**_record("a", "A"), "context_metadata": where.format("id-a", "Team", "g1")}
+    kept, closed = where.format("r3", "Team", "g1"), where.format("r4", "Layoffs", "r2")
+    waiting = {rid: {"status": "QUEUED", "name": rid, "context": text} for rid, text in (("r3", kept), ("r4", closed))}
+    found = {
+        "ok": True, "records": [read, {**_record("b", "B"), "context_metadata": where.format("id-b", "Layoffs", "r2")}],
+        "not_available_ids": list(waiting), "unavailable_reasons": dict.fromkeys(waiting, "not_indexed_yet"),
+        "not_indexed_records": waiting,
+    }
+    context = SimpleNamespace(
+        model_name="m", org_id="o1", user_id="u1", graph_provider=AsyncMock(), full_records_fetched=set(), tool_state={},
+        is_multimodal_llm=False, context_length=128_000, query="", retrieval_service=None,
+    )
+    with (
+        bind_ledger(notes := Notes()),
+        patch("app.utils.fetch_full_record.create_fetch_full_record_tool", return_value=MagicMock(coroutine=AsyncMock(return_value=found))),
+        patch("app.agents.actions.knowledge_graph.ops.fetch.ids_by_turn_filters", AsyncMock(return_value=None)),
+        patch("app.utils.chat_helpers.get_record_id_shortener_if_enabled", return_value=None),
+    ):
+        output, _ = await execute_fetch_record(
+            context=context, virtual_records={}, citation_ref_mapper=CitationRefMapper(), record_ids=["id-a", "id-b", "r3", "r4"],
+        )
+    assert "Record ID: id-b" in output.data
+    assert "Record ID: r4" in output.data
+    assert output.data.count("Team (Record Group ID: g1)") == 2
+    assert "Layoffs" not in output.data
+    assert notes.nodes == {"g1"}
+
+
 class TestTheSearchBeforeTheFirstModelCall:
     async def test_it_shows_what_the_choice_shows_and_says_so(self, choice: LeavesOut) -> None:
         hits = [{"metadata": {"virtualRecordId": f"v{n}"}} for n in (1, 2)]
@@ -149,8 +195,8 @@ class TestTheSearchBeforeTheFirstModelCall:
             built.append((self._choice, results))
             return KnowledgeContext([_unit("v1", 0, "alpha", 0.9)], {"v1": _record("v1", "One")})
 
-        async def run(**extra: Any) -> Any:  # noqa: ANN401
-            with patch("app.agents.chat_modes.prefetch.KnowledgeContextBuilder.build", build):
+        async def run(built_by: Any = build, **extra: Any) -> Any:  # noqa: ANN401
+            with patch("app.agents.chat_modes.prefetch.KnowledgeContextBuilder.build", built_by):
                 return await prefetch_retrieval(
                     query="q", org_id="o1", user_id="u1", retrieval_service=retrieval, graph_provider=object(), blob_store=object(),
                     filters={}, limit=10, is_multimodal_llm=False, previous_conversations=None, logger=logging.getLogger("t"), **extra,
@@ -158,6 +204,11 @@ class TestTheSearchBeforeTheFirstModelCall:
         assert (await run()).chosen_note == ""
         assert (await run(choice=choice)).chosen_note == NOTE
         assert built == [(None, hits), (choice, hits[:1])]
+
+        nothing = AsyncMock(return_value=KnowledgeContext([], {}))
+        empty = await run(nothing, choice=choice)
+        assert (empty.is_empty, empty.chosen_note) == (True, NOTE)
+        assert (await run(nothing)).chosen_note == ""
 
     async def test_a_turn_hands_it_the_edition_s_choice(self, choice: LeavesOut) -> None:
         setup = ChatSetup(chat_state={}, query_info={"query": "q"}, attachments=MagicMock(), ref_mapper=MagicMock(), blob_store=object())
@@ -185,6 +236,17 @@ class TestTheSearchBeforeTheFirstModelCall:
                 patch(f"{mod}.nameable_source_ids", return_value=None), patch(f"{mod}.ensure_fetch_full_record_available"):
             apply_prefetch(context, goal, result, registry=MagicMock(), log=logging.getLogger("t"))
         assert goal.constraints[-1].endswith("Alpha." + note)
+
+    @pytest.mark.parametrize("note", ["", NOTE])
+    def test_and_when_nothing_is_left_to_show(self, note: str) -> None:
+        goal = SimpleNamespace(constraints=[])
+        result = PrefetchResult(
+            formatted_context="", final_results=[], virtual_record_id_to_result={}, tool_records=[],
+            citation_ref_mapper=CitationRefMapper(), is_empty=True, chosen_note=note,
+        )
+        with patch("app.agents.chat_modes.setup.turn_profile", return_value=SimpleNamespace(private=False)):
+            apply_prefetch(SimpleNamespace(tool_state={}), goal, result, registry=MagicMock(), log=logging.getLogger("t"))
+        assert goal.constraints == ([NOTE.strip()] if note else [])
 
     async def test_the_label_gets_what_the_model_gets_and_not_what_was_found(self) -> None:
         found = KnowledgeContext([_unit("a", 0, "alpha", 0.9)], {"a": _linked("a")})

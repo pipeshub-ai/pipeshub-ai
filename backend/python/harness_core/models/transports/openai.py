@@ -1051,7 +1051,7 @@ class OpenAITransport(LLMTransport):
         check_reply_end(
             "OpenAI API error (stream)",
             AssistantMessage(content="".join(streamed), tool_calls=message.tool_calls),  # pyright: ignore[reportArgumentType]
-            model=self._responses_model_id(), address=getattr(self._client, "base_url", ""),
+            model=self._responses_model_id(), address=f'{getattr(self._client, "base_url", "")}responses',
             ended=final_response is not None, tool_choice=tool_choice,
         )
         if stop_reason == StopReason.MAX_TOKENS:
@@ -1446,7 +1446,8 @@ class OpenAITransport(LLMTransport):
         if finish_reason or not (usage.input_tokens or usage.output_tokens):
             check_reply_end(
                 "OpenAI API error (stream)", message, model=resolved_model,
-                address=getattr(self._client, "base_url", ""), ended=bool(finish_reason), tool_choice=tool_choice,
+                address=f'{getattr(self._client, "base_url", "")}chat/completions', ended=bool(finish_reason),
+                tool_choice=tool_choice,
             )
         stop_reason = self._chat_stop_reason(finish_reason, bool(final_tool_calls))
         if stop_reason == StopReason.MAX_TOKENS:

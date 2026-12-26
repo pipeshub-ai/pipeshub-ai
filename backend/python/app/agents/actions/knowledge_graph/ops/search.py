@@ -1394,6 +1394,7 @@ async def _execute_search(
         loaded_grep_hits = grep_hits_on_loaded_records(raw_pattern_records, virtual_record_id_to_result)
 
         pm_record_entries: list[dict[str, Any]] = []
+        matched_by_content = set(virtual_record_id_to_result)
         if raw_pattern_records:
             try:
                 pm_record_entries = await merge_pattern_match_results(
@@ -1450,6 +1451,10 @@ async def _execute_search(
                 logger_instance.warning(
                     "Pattern match merge failed, continuing with semantic results only: %s", error_text(exc),
                 )
+                # What the merge added may not have passed the choice or the limits after it.
+                pm_record_entries = []
+                for vrid in virtual_record_id_to_result.keys() - matched_by_content:
+                    del virtual_record_id_to_result[vrid]
 
         # Grep hits can all be dropped by the merge (permissions, time range);
         # that is still an empty search and must answer like one.

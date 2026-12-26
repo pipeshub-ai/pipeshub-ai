@@ -2715,6 +2715,8 @@ async def live_record_ids(
     }
 
 
+#: Of a ticket whose text was made with its source's live fields: the record ids of the issues that text names.
+LIVE_ISSUE_IDS_KEY = "live_issue_ids"
 _EXTERNAL_PARENT_LINE = "External Parent ID: "
 _LINKED_RECORD_LINE = "* Linked Record ID: "
 _SOURCE_PATH_LINE = "Path: "
@@ -5555,7 +5557,6 @@ def record_to_message_content(
     try:
         content = []
         context_metadata = record_header_metadata(record, hints)
-        named_records_shown(record)
         fk_text = _fk_lines_text(record)
         trailer_reserve = record_trailer_reserve(
             record, selection=include_blocks is not None, hints=hints,
@@ -5575,6 +5576,7 @@ def record_to_message_content(
                 min(available - fixed, max(kept_metadata, available - fixed - body_room - len(fk_text))),
                 _METADATA_TRUNCATED,
             )
+        named_records_shown(record, header=context_metadata)
         record_header = _record_header(context_metadata)
         render_budget.charge_framing(record_header)
         content.append({"type": "text", "text": record_header})
@@ -6780,9 +6782,12 @@ def linked_tables_shown(result: dict[str, Any]) -> None:
         note_shown(records=ids)
 
 
-def named_records_shown(record: dict[str, Any], result: dict[str, Any] | None = None) -> None:
+def named_records_shown(
+    record: dict[str, Any], result: dict[str, Any] | None = None, *, header: str | None = None,
+) -> None:
     """The records a record's header names beside it (its parent, children and attachments, those linked with it or named
-    in its fields, and the folders it is in) are given to the model with it, so the answer's label names them as shown."""
+    in its fields, and the folders it is in) are given to the model with it, so the answer's label names them as shown.
+    ``header``: the header as it was given, for one that may have been cut: only what is left in it counts."""
     named = [
         (result or {}).get("parent_node_relation"), *(record.get("node_relations") or []),
         *(row for rows in (record.get("address_links") or {}).values() for row in rows or []),
@@ -6791,6 +6796,10 @@ def named_records_shown(record: dict[str, Any], result: dict[str, Any] | None = 
     ids = {str(rel["record_id"]) for rel in named if isinstance(rel, dict) and rel.get("record_id")}
     ids |= _named_record_ids(text) if isinstance(text, str) else set()
     folders = folders_named(text)
+    if header is not None:
+        ids, folders = {i for i in ids if i in header}, {i for i in folders if i in header}
+    # A ticket's live lines name issues by the source's key, so these ids are in no text.
+    ids.update(record.get(LIVE_ISSUE_IDS_KEY) or ())
     if ids or folders:
         note_shown(records=ids, nodes=folders)
 

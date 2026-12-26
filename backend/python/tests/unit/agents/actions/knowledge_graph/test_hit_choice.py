@@ -43,7 +43,7 @@ from tests.support.hit_choice import NOTE, LeavesOut, Notes, choosing
 from .policy_fakes import full_mode
 from .test_listing_row_scope import _graph, _ids
 from .test_listing_row_scope import _state as _listing_state
-from .test_search_title_hits import _found, _match, _search
+from .test_search_title_hits import CONTENT_TEXT, _found, _match, _search
 from .test_timeline import _Corpus, _run
 from .test_timeline import _state as _timeline_state
 
@@ -90,6 +90,19 @@ async def test_a_keyword_match_follows_the_same_choice(choose: Callable[..., Non
     assert "Closed report" not in result
     assert "g2" not in notes.records
     assert "g1" in notes.records
+
+
+async def test_keyword_matches_that_could_not_be_chosen_from_are_not_shown(choose: Callable[..., None]) -> None:
+    choose()
+    records = {"vg1": {"id": "g1", "recordName": "Open report"}}
+    beside = AsyncMock(side_effect=lambda ids: {}["down"] if "g1" in ids else None)
+    with (
+        bind_ledger(notes := Notes()), _grep([{"virtual_record_id": "vg1"}], records), patch.object(LeavesOut, "beside", beside),
+    ):
+        result, state, _ = await _search(_found(), None)
+    assert CONTENT_TEXT in result
+    assert "Open report" not in result
+    assert "g1" not in notes.records | set(state["known_record_ids"])
 
 
 def _grep(raw: list[dict[str, Any]], records: dict[str, dict[str, Any]]) -> Any:  # noqa: ANN401
@@ -456,6 +469,9 @@ async def test_a_file_s_folder_is_named_only_when_the_choice_shows_it() -> None:
     last = {"context_metadata": f"Record ID: r1\n{line.format('g2', 'f1').strip()}"}
     await keep_shown_locations(LeavesOut("g2"), [last])
     assert last == {"context_metadata": "Record ID: r1"}
+    waiting = {"context": f"Record ID: r1\n{line.format('g2', 'f1').strip()}"}
+    await keep_shown_locations(LeavesOut("g2"), [waiting], text="context")
+    assert waiting == {"context": "Record ID: r1"}
 
 
 async def test_the_builder_holds_the_choice_for_what_a_header_names() -> None:

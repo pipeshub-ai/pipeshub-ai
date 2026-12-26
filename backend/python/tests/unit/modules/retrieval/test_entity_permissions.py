@@ -1922,13 +1922,28 @@ class TestMoreRecordsOfAHit:
     @pytest.mark.asyncio
     async def test_another_spelling_found_on_the_way_is_not_the_one_shown(self) -> None:
         mentions = AsyncMock(side_effect=lambda _org, ids, records: [
-            {"entityId": "e1", "recordId": r, "extractedNames": ["Ann" if r in ("r0", "r2", "r4", "r6") else "Annette"]} for r in records
+            {"entityId": "e1", "recordId": r, "extractedNames": ["Ann" if r in ("r0", "r2", "r4", "r6", "r20") else "Annette"]} for r in records
         ])
         graph = self._of("named_entity", 90, get_named_entity_mentions_in_records=mentions)
         hit = await self._hit_of(graph, "named_entity")
+        assert hit.named_by == ("r0", "r2", "r4", "r6")
         wide = await with_more_records(graph, _context(), hit)
-        assert (wide.name, wide.named_by) == ("Ann", hit.named_by)
+        # r20 spells it as shown too, though most of the others make "Annette" the name.
+        assert (wide.name, wide.named_by) == ("Ann", ("r0", "r2", "r4", "r6", "r20"))
         assert len(wide.records) == 20
+
+    @pytest.mark.asyncio
+    async def test_the_same_for_a_topic(self) -> None:
+        links = AsyncMock(side_effect=lambda records: [
+            {"recordId": r, "collection": "topics", "entityId": "e1", "name": "Ann", "canonical": True,
+             "extractedName": "Ann" if r == "r6" else "Annette", "migrated": False} for r in records
+        ])
+        graph = self._of("topic", 90, get_record_taxonomy_links=links)
+        hit = ep.EntityHit(
+            "e1", "topic", "Ann", 0.9, [_row("r0", "conf-1")], more_records=True, filter_name="Annette", named_by=("r0",),
+        )
+        wide = await with_more_records(graph, _context(), hit)
+        assert (wide.name, wide.named_by) == ("Ann", ("r0", "r6"))
 
     @pytest.mark.asyncio
     async def test_a_hit_with_all_its_records_or_a_record_itself_asks_nothing(self) -> None:

@@ -101,19 +101,19 @@ async def shown_records(choice: HitChoice | None, records: list[dict[str, Any]])
     return records if kept is None else [r for r in records if record_id_of(r) in kept]
 
 
-async def keep_shown_locations(choice: HitChoice | None, records: Iterable[Any]) -> None:
-    """Takes the ``Location`` line out of each record's text that names a folder ``choice`` does not name: a file can
+async def keep_shown_locations(
+    choice: HitChoice | None, records: Iterable[Any], *, text: str = "context_metadata",
+) -> None:
+    """Takes the ``Location`` line out of each record's ``text`` that names a folder ``choice`` does not name: a file can
     be open to someone its folder is not."""
     if choice is None:
         return
-    located = [r for r in records if isinstance(r, dict) and folders_named(r.get("context_metadata"))]
-    shown = await choice.around({i for r in located for i in folders_named(r["context_metadata"])}) if located else None
+    located = [r for r in records if isinstance(r, dict) and folders_named(r.get(text))]
+    shown = await choice.around({i for r in located for i in folders_named(r[text])}) if located else None
     if shown is None:
         return
     for record in located:
-        record["context_metadata"] = "\n".join(
-            line for line in record["context_metadata"].split("\n") if folders_named(line) <= shown
-        )
+        record[text] = "\n".join(line for line in record[text].split("\n") if folders_named(line) <= shown)
 
 
 __all__ = [

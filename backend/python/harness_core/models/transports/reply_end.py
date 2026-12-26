@@ -22,7 +22,8 @@ ANSWER_CUT_OFF = "answer_cut_off"
 
 
 class ReplyEnds:
-    """The endpoints, by model and address, that say why a text reply stopped."""
+    """The endpoints, by model and address (with the API route, where a server has more than one), that say why a text
+    reply stopped."""
 
     def __init__(self) -> None:
         super().__init__()

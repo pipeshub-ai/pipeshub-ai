@@ -43,6 +43,8 @@ from app.services.graph_db.common.record_visibility import (
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.chat_helpers import (
+    LIVE_ISSUE_IDS_KEY,
+    _not_admitted,
     accessible_node_ids,
     accessible_node_ids_for_enrichment,
     attach_connector_instance_names,
@@ -62,7 +64,7 @@ from harness_core.knowledge.errors import PublicationAnswerOnly
 from harness_core.knowledge.publications import ReadGrant
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Collection, Iterable, Mapping
 
     from app.modules.pipeline.parse_now import ParseNow
     from app.utils.chat_helpers import AdmitIds
@@ -107,13 +109,15 @@ async def _apply_live_ticket_context_metadata(
     org_id: str = "",
     user_id: str = "",
     admit_ids: AdmitIds | None = None,
+    admit_links: AdmitIds | None = None,
 ) -> None:
     """Upgrade ticket context_metadata with live Jira fields (fetch_full_record only).
 
     For a connected app whose limit does not cover the ticket's whole app, a
     live line that names another issue or the project is left out. An issue the
     turn's people scope (``admit_ids``) does not admit is not named either; if the
-    scope cannot answer, none is."""
+    scope cannot answer, none is. ``admit_links``: the same for an issue the ticket
+    only links to (neither its parent, epic nor sub-task)."""
     if not config_service:
         return
 
@@ -145,7 +149,11 @@ async def _apply_live_ticket_context_metadata(
     if not isinstance(record_instance, TicketRecord):
         return
 
-    async def readable_issue_ids(connector_id: str, issue_ids: set[str]) -> set[str]:
+    named: set[str] = set()
+
+    async def readable_issue_ids(
+        connector_id: str, issue_ids: set[str], only_linked: Collection[str] = (),
+    ) -> set[str]:
         """External ids of the issues this user may read; none if that cannot be checked."""
         if not graph_provider or not issue_ids:
             return set()
@@ -159,15 +167,17 @@ async def _apply_live_ticket_context_metadata(
 
         keys = await asyncio.gather(*(key_of(i) for i in issue_ids))
         key_to_ext = {k: i for i, k in zip(issue_ids, keys, strict=True) if k}
-        ok = await accessible_node_ids_for_enrichment(graph_provider, set(key_to_ext), user_id, org_id)
-        if admit_ids is not None and ok:
-            from app.utils.chat_helpers import _not_admitted
-
+        ok = set(await accessible_node_ids_for_enrichment(graph_provider, set(key_to_ext), user_id, org_id))
+        links = {k for k in ok if key_to_ext[k] in only_linked} if admit_links is not None else set()
+        for admit, keys in ((admit_ids, ok - links), (admit_links, links)):
+            if admit is None:
+                continue
             try:
-                ok = set(ok) - await _not_admitted(admit_ids, set(ok))
+                ok -= await _not_admitted(admit, keys)
             except Exception:
                 logger.warning("Could not check the people for the issues related to %s", record_key, exc_info=True)
                 return set()
+        named.update(ok)
         return {key_to_ext[k] for k in ok}
 
     live = await record_instance.to_llm_context_with_live_fields(
@@ -183,7 +193,9 @@ async def _apply_live_ticket_context_metadata(
         live = "\n".join(
             line for line in live.split("\n") if not line.lstrip().startswith(_LIVE_LINES_NAMING_OTHERS)
         )
+        named.clear()
     record["context_metadata"] = live
+    record[LIVE_ISSUE_IDS_KEY] = sorted(named)
 
 
 async def _enrich_sql_table_with_fk_relations(
@@ -251,8 +263,6 @@ async def _enrich_sql_table_with_fk_relations(
             logger.warning("Could not check the limit for the tables related to %s", record_id, exc_info=True)
             allowed = set()
     if admit_ids is not None and allowed:
-        from app.utils.chat_helpers import _not_admitted
-
         try:
             allowed -= await _not_admitted(admit_ids, allowed)
         except Exception:
@@ -338,10 +348,12 @@ class _RecordResolver:
         connection_sources: Mapping[str, Iterable[str]] | None = None,
         parse_now: ParseNow | None = None,
         admit_ids: AdmitIds | None = None,
+        admit_links: AdmitIds | None = None,
     ) -> None:
         self._map = virtual_record_id_to_result
         self._connection_sources = connection_sources
         self._admit_ids = admit_ids
+        self._admit_links = admit_links
         self._gate = gate
         self._known_own = known_own or set()
         self._graph_provider = graph_provider
@@ -702,6 +714,7 @@ class _RecordResolver:
             org_id=self._org_id or "",
             user_id=self._user_id or "",
             admit_ids=self._admit_ids,
+            admit_links=self._admit_links,
         )
         record_type = record.get("record_type") or record.get("recordType")
         if record_type == "SQL_TABLE" and self._graph_provider:
@@ -804,6 +817,7 @@ async def _fetch_multiple_records_impl(
         connection_sources=connection_sources,
         parse_now=parse_now,
         admit_ids=admit_ids,
+        admit_links=admit_links,
     )
     await resolver.decide(list(dict.fromkeys(record_ids)))
 

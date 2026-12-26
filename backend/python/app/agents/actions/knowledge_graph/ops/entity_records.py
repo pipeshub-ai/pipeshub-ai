@@ -409,11 +409,11 @@ def _render_page(
         lines.append(_CAPPED_NOTE)
     if note := dates_note(context):
         lines.append(note)
-    record_ids = [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]
-    lines.append(
-        f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
-        "to see where a record sits."
-    )
+    if record_ids := [r["_key"] for r in records[:_MAX_READ_HINT_IDS]]:
+        lines.append(
+            f"Next: {_read_hint(record_ids, shortener)}, or knowledgegraph__navigate(node_id=...) "
+            "to see where a record sits."
+        )
     return "\n".join(lines)
 
 

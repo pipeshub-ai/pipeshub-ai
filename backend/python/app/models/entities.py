@@ -1976,12 +1976,12 @@ class TicketRecord(Record):
         self,
         frontend_url: str | None = None,
         config_service: Any = None,
-        readable_issue_ids: Callable[[str, set[str]], Awaitable[set[str]]] | None = None,
+        readable_issue_ids: Callable[[str, set[str], set[str]], Awaitable[set[str]]] | None = None,
         public_only_for: Callable[[str], Awaitable[bool]] | None = None,
     ) -> str:
         """Return ticket LLM context with live Jira fields when connector is Jira Cloud/DC.
 
-        ``readable_issue_ids(connector_id, issue_ids)`` gives the issues the viewer may read.
+        ``readable_issue_ids(connector_id, issue_ids, only_linked)`` gives the issues the viewer may read.
         """
         base = self.to_llm_context(frontend_url=frontend_url)
         if not config_service:

@@ -604,7 +604,10 @@ async def _execute_fetch_record(
     from app.modules.agents.chat_extension import get_chat_extension
     from app.modules.agents.qna.chat_state import remember_record_ids
     from app.modules.pipeline.parse_now import ParseNow, optional_redis
-    from app.modules.retrieval.context.hit_choice import within_choice
+    from app.modules.retrieval.context.hit_choice import (
+        keep_shown_locations,
+        within_choice,
+    )
     from app.modules.retrieval.context.targeted import (
         focused_read_chars,
         targeted_retrieval_enabled,
@@ -614,6 +617,7 @@ async def _execute_fetch_record(
         ImageBudget,
         _renderable_block_indices,
         image_dict_to_part,
+        named_records_shown,
         record_image_uris,
         record_to_message_content,
     )
@@ -760,6 +764,9 @@ async def _execute_fetch_record(
             await structured_tool.coroutine(record_ids=readable, reason=reason)
             if readable else {"ok": False, "not_available_ids": []}
         )
+        if isinstance(result, dict):
+            await keep_shown_locations(choice, result.get("records") or [])
+            await keep_shown_locations(choice, (result.get("not_indexed_records") or {}).values(), text="context")
         # A ref this turn did not show reads like an id that does not exist.
         outside = [*outside, *refused_refs]
         if outside and isinstance(result, dict):
@@ -794,6 +801,9 @@ async def _execute_fetch_record(
             context.tool_state, pending,
             names={str(rid): str(entry.get("name") or "") for rid, entry in pending.items() if isinstance(entry, dict)},
         )
+        for entry in pending.values():
+            if isinstance(entry, dict):
+                named_records_shown({"context_metadata": entry.get("context")})
 
     if isinstance(result, dict) and result.get("ok") and result.get("records"):
         parts: list[str] = []
