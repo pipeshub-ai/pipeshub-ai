@@ -68,7 +68,7 @@ FIELDS: dict[str, str] = {
     "email_domain": "domain part of the person's email address, or unknown",
     "entities_by_kind": "entities written, by kind",
     "error_class": "class of the failure, from the closed set of app.utils.error_class; None when it succeeded",
-    "error_code": "class name of the error",
+    "error_code": "class name of the error, or a code from a closed set named in the event's summary",
     "event_type": "event type of the broker message",
     "external_references": "references to names no file in the repo defines",
     "files_without_facts": "files whose stored facts could not be read",
@@ -1751,11 +1751,12 @@ _event(
 )
 _event(
     "tool.call.completed",
-    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent. Never an argument or an output",
+    "One call of an agent's tool ended: success, failure or skipped (denied, or waiting for approval). tool: the registered tool's name, or unregistered for a name the model made up; kind: builtin, mcp, openapi or sub_agent; error_code: why a failed result failed (unavailable, timeout, rate_limited, auth, not_found, invalid_call, or failed when the tool named no reason), None for any other end, a blocked result and a call that raised. Never an argument, an output or an error's text",
     "tool",
     "kind",
     "org_id",
     "outcome",
+    "error_code",
     "duration_seconds",
 )
 _event(

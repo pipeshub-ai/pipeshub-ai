@@ -52,12 +52,15 @@ class SpawnBatchScheduler(Protocol):
 
 class ToolCallObserver(Protocol):
     """Hears that a tool call ended: the registered tool's name (``unregistered`` for a name the model made up), its
-    kind, how the call ended and how long it took. Never its arguments or its output. ``wanted`` is asked once per
-    call before it starts; while it says no, the executor reads no clock for it."""
+    kind, how the call ended, a failed result's ``ToolErrorCode`` (``None`` without one) and how long it took. Never its
+    arguments, its output or an error's text. ``wanted`` is asked once per call before it starts; while it says no, the
+    executor reads no clock for it."""
 
     def wanted(self) -> bool: ...
 
-    def ended(self, *, tool: str, kind: str | None, outcome: str, duration_seconds: float) -> None: ...
+    def ended(
+        self, *, tool: str, kind: str | None, outcome: str, error_code: str | None, duration_seconds: float,
+    ) -> None: ...
 
 
 # Returns the recovery function, or raises when it is unavailable; the

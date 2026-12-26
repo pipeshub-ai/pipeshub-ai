@@ -11,6 +11,7 @@ from app.agents.toolset_store import (
     AddressNotAllowedError,
     assert_public_addresses,
     find_personal_instance,
+    is_personal,
 )
 from app.api.middlewares.auth import confirmed_role
 from app.api.middlewares.caller_role import fetch_caller_role
@@ -70,7 +71,9 @@ async def get_oauth_credentials_for_toolset(
 
     if not oauth_config_id and instance_id:
         if logger:
-            logger.warning(
+            # A personal sign-in never stores one (the OAuth callback); an org sign-in should have it.
+            log = logger.info if is_personal(toolset_config) else logger.warning
+            log(
                 "No oauthConfigId in the user's toolset config: reading the instance's (an admin may have changed it)",
                 extra={"toolset_id": instance_id},
             )

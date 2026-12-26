@@ -32152,8 +32152,10 @@ components:
           type: object
           description: |
             State of each service. A service is `healthy` when its own `/health` endpoint answers
-            `200` with `status: healthy` within 3 seconds. `unknown` is reported for every service
-            when the check itself fails.
+            `200` with `status: healthy` within 3 seconds. The connector service is also `healthy`
+            when it answers `200` with `status: degraded`: an optional part is down or syncs are
+            resuming, and it still serves. `unknown` is reported for every service when the check
+            itself fails.
           additionalProperties: false
           required:
             - query

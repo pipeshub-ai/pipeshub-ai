@@ -393,7 +393,8 @@ async def execute_tool_call(
     if (content := malformed_call_error(call.name, call.arguments)) is not None:
         tr = ToolResult(tool_call_id=call.id, name=call.name, content=content, is_error=True, error_code="invalid_call")
         log_tool_call_end(
-            outcome="failure", reason="malformed_args", error_class="bad_request", tool=call.name, tool_call_id=call.id,
+            outcome="failure", reason="malformed_args", error_class="bad_request", error_code="invalid_call",
+            tool=call.name, tool_call_id=call.id,
         )
         if not _silent:
             await agent.emit(EventType.TOOL_RESULT, _failure_payload(call, tr, runtime))
