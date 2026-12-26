@@ -591,6 +591,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         # refreshed by __refresh_queue_age and read, without blocking, by queue_age().
         # Tasks spawned and not yet admitted at the index gate: (stream, id) -> when the event first queued (ms).
         self._dispatched: dict[tuple[str, str], float] = {}
+        # Of those, the ones sleeping out a retry delay in their task: (stream, id) -> when it ends (epoch seconds).
+        self._dispatched_not_before: dict[tuple[str, str], float] = {}
         self._queue_age_bad_env_warned = False
         self._queue_age_by_lane: dict[str, float] = {}
         self._queue_age_read_at = 0.0
@@ -3547,6 +3549,17 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise first_error
         return combined
 
+    def __log_backpressure(self, waiting: str, *, saturated: bool, buffer_full: bool = False) -> None:
+        """Say what stopped the reads, as the Kafka consumer does. With every index permit out nobody has to be waiting,
+        so the waiter counts alone would read as an idle queue."""
+        if saturated:
+            reason = "both index pools saturated (no permit free to start another record)"
+        elif buffer_full:
+            reason = "fair-scheduling buffer full"
+        else:
+            reason = "too many tasks waiting for indexing admission"
+        self.logger.warning("Backpressure engaged: %s; tasks waiting for indexing admission %s", reason, waiting)
+
     async def __read_phase(self) -> None:
         """Read a batch and enqueue each entry into the DRR scheduler."""
         budget = self._dispatch_budget()
@@ -3568,14 +3581,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if budget.blocked or saturated or scheduler_full:
             self._backpressure_active = True
             if self._backpressure_episode.engaged():
-                self.logger.warning(
-                    "Backpressure engaged: tasks waiting for indexing "
-                    "admission %s (index gates saturated: %s, scheduler "
-                    "buffer full: %s)",
-                    budget.describe(),
-                    saturated,
-                    scheduler_full,
-                )
+                self.__log_backpressure(budget.describe(), saturated=saturated, buffer_full=scheduler_full)
             await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
             return
         self._backpressure_active = False
@@ -3927,7 +3933,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         Not started means published and either unread by the group, held in this process's buffer, queued at
         the index gate, or waiting for its record; an event that is running is not counted, and one handed back keeps the time it first
         queued. A lane with none is absent. Over ``INDEXING_QUEUE_AGE_WARN_SECONDS`` (300) it logs one WARNING
-        (``indexing.queue_age_high``) a minute. Never raises.
+        (``indexing.queue_age_high``) a minute; ``oldest_in_retry_delay=yes`` says that event waits for its own next
+        attempt, not for room. Never raises.
         """
         now = time.monotonic()
         if self.redis is None or now - self._queue_age_read_at < _QUEUE_AGE_REFRESH_SECONDS:
@@ -3936,21 +3943,33 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             wall_ms = time.time() * 1000.0
             ages: dict[str, float] = {}
+            retrying: set[str] = set()  # lanes whose oldest event waits out a retry delay of its own
 
-            def note(lane: str, enqueued_ms: float) -> None:
-                ages[lane] = max(ages.get(lane, 0.0), max(0.0, (wall_ms - enqueued_ms) / 1000.0))
+            def note(lane: str, enqueued_ms: float, not_before: object = None) -> None:
+                age = max(0.0, (wall_ms - enqueued_ms) / 1000.0)
+                if lane in ages and age <= ages[lane]:
+                    return
+                ages[lane] = age
+                if _number(not_before, 0.0) * 1000.0 > wall_ms:
+                    retrying.add(lane)
+                else:
+                    retrying.discard(lane)
 
             scheduler = self._scheduler
             if scheduler is not None and scheduler.pending_count:
                 def look(item: tuple[str, str, dict[str, str], StreamMessage, float]) -> bool:
-                    note(item[0], self._enqueued_ms(item[1], item[3].payload))
+                    note(item[0], self._enqueued_ms(item[1], item[3].payload), item[3].payload.get("_retry_not_before"))
                     return False
 
                 scheduler.purge(look)  # removes nothing: it only visits each buffered entry
             for (stream, message_id), carried in tuple(self._dispatched.items()):
-                note(stream, carried if carried else self._enqueued_ms(message_id, {}))
+                note(
+                    stream, carried if carried else self._enqueued_ms(message_id, {}),
+                    self._dispatched_not_before.get((stream, message_id)),
+                )
             for parked in tuple(self._deferred_entries):  # delivered, not started: parked for want of room in its lane
-                note(parked[0], self._enqueued_ms(parked[1], parked[3].payload if parked[3] is not None else {}))
+                payload = parked[3].payload if parked[3] is not None else {}
+                note(parked[0], self._enqueued_ms(parked[1], payload), payload.get("_retry_not_before"))
             with self._in_flight_lock:  # delivered, not started: waiting for its record (its dispatch tracking ended with the refusal)
                 record_waits = [(stream, wait.enqueued_ms) for (stream, _id), wait in self._record_waits.items() if not wait.running]
             for stream, enqueued_ms in record_waits:
@@ -3964,7 +3983,8 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     continue
                 last = _text(info.get("last-delivered-id", info.get(b"last-delivered-id")) or "0-0")
                 for entry_id, fields in await self.redis.xrange(stream, min=f"({last}", max="+", count=_QUEUE_AGE_UNREAD_SCAN):
-                    note(stream, self._enqueued_ms(_text(entry_id), _payload_of(fields)))
+                    payload = _payload_of(fields)
+                    note(stream, self._enqueued_ms(_text(entry_id), payload), payload.get("_retry_not_before"))
             self._queue_age_by_lane = ages
         except asyncio.CancelledError:
             raise
@@ -3978,8 +3998,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         if oldest >= threshold and now - self._queue_age_warned_at >= _QUEUE_AGE_WARN_EVERY_SECONDS:
             self._queue_age_warned_at = now
             self.logger.warning(
-                "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d",
-                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages),
+                "indexing.queue_age_high | lane=%s oldest_not_started_s=%.0f threshold_s=%.0f heavy_waiters=%d lanes_waiting=%d "
+                "oldest_in_retry_delay=%s",
+                lane, oldest, threshold, self._heavy_gate_waiters(), len(ages), "yes" if lane in retrying else "no",
             )
 
     def queue_age(self) -> dict[str, Any]:
@@ -4269,12 +4290,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     if not self.__fifo_admission_open(budget=budget, saturated=saturated):
                         self._backpressure_active = True
                         if self._backpressure_episode.engaged():
-                            self.logger.warning(
-                                "Backpressure engaged: tasks waiting for "
-                                "indexing admission %s (index gates saturated: %s)",
-                                budget.describe(),
-                                saturated,
-                            )
+                            self.__log_backpressure(budget.describe(), saturated=saturated)
                         await self.__wait_for_finish(_BACKPRESSURE_WAIT_SECONDS)
                         continue
                     self._backpressure_active = False
@@ -4451,6 +4467,9 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
             self._heavy_free_dirty = True  # a task queued at the gate: one permit fewer to offer
             self._dispatched[(stream_name, message_id)] = self._enqueued_ms(message_id, parsed_message.payload if parsed_message else {})
+            not_before = self.__retry_not_before(parsed_message) if parsed_message is not None else None
+            if not_before is not None:
+                self._dispatched_not_before[(stream_name, message_id)] = not_before
             processing_coro = self._process_message_wrapper(
                 stream_name,
                 message_id,
@@ -4464,6 +4483,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
         except BaseException:
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             if processing_coro is not None:
                 processing_coro.close()
             self._unmark_in_flight(message_id, stream_name)
@@ -4478,6 +4498,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         def on_future_done(f: Future[bool]) -> None:
             self._heavy_free_dirty = True  # a permit is back
             self._dispatched.pop((stream_name, message_id), None)
+            self._dispatched_not_before.pop((stream_name, message_id), None)
             self._unmark_in_flight(message_id, stream_name)
             if slot_share is not None:
                 slot_share.finished((stream_name, message_id))
@@ -4985,6 +5006,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 waiter_token.admit()
             self._heavy_free_dirty = True  # the permit is taken
             self._dispatched.pop((stream_name, message_id), None)  # running now, no longer waiting to start
+            self._dispatched_not_before.pop((stream_name, message_id), None)
 
             if self.concurrency_manager is not None:
                 # Taken only once the local permit is held: stale-record

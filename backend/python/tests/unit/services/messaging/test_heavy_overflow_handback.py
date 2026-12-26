@@ -17,7 +17,8 @@ import contextlib
 import json
 import logging
 import time
-from unittest.mock import AsyncMock
+from concurrent.futures import Future
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -314,6 +315,43 @@ async def test_queue_age_reaches_the_governor_waiting_block_and_warns(caplog: py
     waiting = consumer.governor.stats()["waiting"]
     assert 590 <= waiting["oldest_not_started_s"] <= 620
     logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", "lane=record-events")
+
+
+@pytest.mark.parametrize(("not_before_in_s", "said"), [(120, "yes"), (-5, "no"), (None, "no")])
+async def test_the_queue_age_warning_tells_a_retry_delay_from_a_backlog(
+    not_before_in_s: int | None, said: str, caplog: pytest.LogCaptureFixture,
+) -> None:
+    consumer = _consumer()
+    now_ms = int(time.time() * 1000)
+    oldest = {"recordId": "a", **({} if not_before_in_s is None else {"_retry_not_before": time.time() + not_before_in_s})}
+    # The younger entry waits out a delay too: only the oldest one decides.
+    younger = {"recordId": "b", "_retry_not_before": time.time() + 120}
+    _undelivered(consumer, [(f"{now_ms - 600_000}-0", oldest), (f"{now_ms - 5_000}-0", younger)])
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", f"oldest_in_retry_delay={said}")
+
+
+async def test_an_event_that_sleeps_out_its_retry_delay_in_its_task_is_said_to_wait_for_it(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In broker order (fair scheduling off) a handed-back event is spawned at once and waits inside its task."""
+    consumer = _consumer()
+    _undelivered(consumer, [])
+    consumer.worker_loop = MagicMock()
+    consumer._process_message_wrapper = MagicMock()  # type: ignore[method-assign]
+    future: Future[bool] = Future()
+    monkeypatch.setattr(module.asyncio, "run_coroutine_threadsafe", lambda *_a: future)
+    payload = {"recordId": "a", "_retry_not_before": time.time() + 120}
+    await consumer._start_processing_task(
+        "record-events", f"{int(time.time() * 1000) - 600_000}-0", {"value": json.dumps({"eventType": "newRecord", "payload": payload})},
+    )
+    with caplog.at_level(logging.WARNING, logger="test.heavy_overflow"):
+        await consumer._IndexingRedisStreamsConsumer__refresh_queue_age()
+    logged_line(caplog.records, logging.WARNING, "indexing.queue_age_high", "oldest_in_retry_delay=yes")
+
+    future.set_result(True)
+    assert (consumer._dispatched, consumer._dispatched_not_before) == ({}, {})
 
 
 async def test_a_running_event_is_not_counted_as_not_started() -> None:
