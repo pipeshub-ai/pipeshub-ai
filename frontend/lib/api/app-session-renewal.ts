@@ -96,7 +96,7 @@ async function renewAndRepeat(request: InternalAxiosRequestConfig, sentWith: str
 }
 
 /** A stream that ends with nothing said: the streams treat it as one that was stopped. */
-const quietStop = (): Error => Object.assign(new Error('The session changed.'), { name: 'AbortError' });
+export const quietStop = (): Error => Object.assign(new Error('The session changed.'), { name: 'AbortError' });
 
 /**
  * What the person reads for a stream refused like this, or null to treat the refusal like any other.

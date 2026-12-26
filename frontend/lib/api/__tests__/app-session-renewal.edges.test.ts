@@ -78,6 +78,35 @@ describe('what follows a renewal', () => {
     expect(errorToasts()).toHaveLength(0);
   });
 
+  // None of these is sent again, so axios never gets to look at the signal.
+  it.each([
+    ['an upload, once the session is renewed', PATH, refusal, 'post', () => jsonResponse(200, { accessToken: token({ tokenClass: 'session' }) })],
+    ['an upload, when the renewal gets no answer', PATH, refusal, 'post', () => jsonResponse(503, {})],
+    ['a write answered 401, once the session is renewed', PATH, { status: 401, data: {} }, 'post', () => jsonResponse(200, { accessToken: token() })],
+    ['a write answered 401, when the renewal gets no answer', PATH, { status: 401, data: {} }, 'post', () => jsonResponse(503, {})],
+  ] as const)('a stopped request is cancelled quietly: %s', async (_n, path, reply, method, renewal) => {
+    const api = fakeApi({ [`POST ${path}`]: reply });
+    const stop = new AbortController();
+    fetchMock.mockImplementation(async () => { stop.abort(); return renewal(); });
+    await expect(apiClient[method](path, new FormData(), { signal: stop.signal, headers: { 'Content-Type': 'multipart/form-data' } }))
+      .rejects.toMatchObject({ type: 'REQUEST_CANCELLED' });
+    expect(api.sent).toHaveLength(1);
+    expect(errorToasts()).toHaveLength(0);
+    // The renewal is everybody's: stopping one request does not stop it.
+    expect(fetchMock).toHaveBeenCalled();
+    expect(useAuthStore.getState().accessToken).not.toBeNull();
+  });
+
+  it('a request stopped while an expired session is renewed is cancelled, not told the session cannot be checked', async () => {
+    const api = fakeApi({ [`POST ${PATH}`]: { status: 200, data: {} } });
+    useAuthStore.setState({ accessToken: jwtExpiringIn(-60, account), isAuthenticated: true });
+    const stop = new AbortController();
+    fetchMock.mockImplementation(async () => { stop.abort(); return jsonResponse(503, {}); });
+    await expect(apiClient.post(PATH, {}, { signal: stop.signal })).rejects.toMatchObject({ type: 'REQUEST_CANCELLED' });
+    expect(api.sent).toHaveLength(0);
+    expect(errorToasts()).toHaveLength(0);
+  });
+
   it('another refusal of the repeat is shown once, in the server\'s words', async () => {
     fakeApi({ [`POST ${PATH}`]: [refusal, { status: 400, data: { error: { code: 'HTTP_BAD_REQUEST', message: 'Name is taken' } } }] });
     await expect(apiClient.post(PATH, {})).rejects.toMatchObject({ statusCode: 400, message: 'Name is taken' });
@@ -223,9 +252,12 @@ describe('a sign-out right after a failure arrived', () => {
       throw new AxiosError('refused', 'ERR_BAD_REQUEST', config, null, response);
     };
     const toasts = toastsAfterSignOut();
-    apiClient.post(PATH, {}).catch(() => {});
+    const failed = vi.fn();
+    apiClient.post(PATH, {}).catch(failed);
     await new Promise((r) => setTimeout(r, 10));
     toasts.stop();
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0][0]).toMatchObject({ statusCode: status });
     expect(useAuthStore.getState().accessToken).toBeNull();
     expect(toasts.late).toEqual([]);
   });

@@ -44,7 +44,7 @@ import {
   accountChanged,
   sessionOver,
 } from './token-refresh';
-import { renewForRefusedStream } from './app-session-renewal';
+import { quietStop, renewForRefusedStream } from './app-session-renewal';
 import { captureSession } from './session-cache';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { streamingFetch, isElectron } from '@/lib/electron';
@@ -184,19 +184,22 @@ async function ensureFreshToken(): Promise<
 }
 
 /**
- * Throws for a stream refused as not from the app's own session (`app-session-renewal.ts` renews it
- * for the next one); returns for any other refusal. The words are shown as they are (`serverText`),
- * without the refusal's code, which screens word as "sign in again".
+ * Throws what `renewForRefusedStream` said about a refused stream; returns for any other refusal. Not
+ * async, and called in the step the renewal ends in, so a sign-out cannot come between the check of
+ * `live` and the caller hearing it. The words are shown as they are (`serverText`), without the
+ * refusal's code, which screens word as "sign in again".
  */
-async function throwIfRenewed(
-  response: Response,
-  token: string | null,
+function throwIfRenewed(
+  message: string | null,
   live: () => boolean,
-  asError = (message: string): Error => new StreamError(message, response.status, undefined, { serverText: true }),
-): Promise<void> {
-  const message = await renewForRefusedStream(response, token, live);
-  if (message) throw asError(message);
+  asError: (message: string) => Error,
+): void {
+  if (!message) return;
+  throw live() ? asError(message) : quietStop();
 }
+
+const renewedStreamError = (status: number) => (message: string): Error =>
+  new StreamError(message, status, undefined, { serverText: true });
 
 export interface StreamingOptions {
   onChunk: (chunk: string) => void;
@@ -245,7 +248,8 @@ export async function streamRequest(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
-      await throwIfRenewed(response, token, () => current() && !signal?.aborted);
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
       await watchSetupResponse(response);
       throw await streamHttpError(response);
     }
@@ -451,7 +455,8 @@ export async function streamSSERequest<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
-      await throwIfRenewed(response, token, () => current() && !signal?.aborted);
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
       // A regenerate or an answer to a card can be refused for missing setup too.
       await watchSetupResponse(response);
       throw await streamHttpError(response, CHAT_STREAM_ERROR_MESSAGES);
@@ -626,7 +631,8 @@ export async function streamSSEUpload<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
-      await throwIfRenewed(response, token, () => current() && !signal?.aborted,
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live,
         (message) => new UploadHttpError({ status: response.status, message }));
       // Rate limit / payload-too-large / 5xx arrive as a normal JSON response
       // (the rate limiter short-circuits before the SSE handler). Surface the
@@ -741,7 +747,8 @@ export async function streamSSEGet<T = unknown>(
       : await fetch(`${API_BASE_URL}${url}`, requestInit);
 
     if (!response.ok) {
-      await throwIfRenewed(response, token, () => current() && !signal?.aborted);
+      const live = () => current() && !signal?.aborted;
+      throwIfRenewed(await renewForRefusedStream(response, token, live), live, renewedStreamError(response.status));
       await watchSetupResponse(response);
       throw await streamHttpError(response);
     }

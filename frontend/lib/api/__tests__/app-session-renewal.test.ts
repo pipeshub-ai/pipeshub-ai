@@ -371,6 +371,24 @@ describe.each(STREAMS)('%s refused like that', (_name, stream) => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('stops quietly when the person signs out in the step after the renewal ends', async () => {
+    streamServer(issue(sessionToken()), guardedStream);
+    const t = i18n.t.bind(i18n);
+    // The words are looked up last: a sign-out queued then runs before anything that waits once more.
+    const spy = vi.spyOn(i18n, 't').mockImplementation(((key: string, options?: never) => {
+      if (key === 'apiError.appSessionRenewed') queueMicrotask(() => useAuthStore.getState().logout());
+      return t(key, options);
+    }) as typeof i18n.t);
+    let signedInWhenTold: boolean | undefined;
+    const onError = vi.fn(() => { signedInWhenTold = useAuthStore.getState().accessToken !== null; });
+
+    await stream(onError);
+    spy.mockRestore();
+
+    expect(useAuthStore.getState().accessToken).toBeNull();
+    expect(signedInWhenTold).not.toBe(false);
+  });
+
   it('asks for no refresh when the person signed out before the refusal arrived', async () => {
     streamServer(issue(sessionToken()), () => {
       useAuthStore.getState().logout();

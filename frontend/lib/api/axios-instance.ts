@@ -58,11 +58,18 @@ const sessionUnavailable = (error?: AxiosError): ProcessedError => ({
   originalError: error,
 });
 
-/** What a request made as one account gets instead of being sent as another: a quiet cancel (no toast). */
-const cancelledForAccount = (): Promise<never> => {
+/**
+ * A quiet cancel (no toast): what a request made as one account gets instead of being sent as another,
+ * and one its caller stopped while the session was renewed.
+ */
+const cancelledQuietly = (): Promise<never> => {
   const cancelled: ProcessedError = { type: ErrorType.REQUEST_CANCELLED, message: i18n.t('apiError.cancelled') };
   return Promise.reject(cancelled);
 };
+
+/** Axios looks at the signal only when it sends: a request that is not sent again has to be asked here. */
+const stoppedByCaller = (config: Pick<InternalAxiosRequestConfig, 'signal'> | undefined): boolean =>
+  config?.signal?.aborted === true;
 
 /** Safe methods (RFC 9110 9.2.1): sending one again cannot repeat a change. */
 const REPLAYABLE_METHODS = new Set(['get', 'head', 'options']);
@@ -181,11 +188,11 @@ apiClient.interceptors.request.use(
       // handlers may write into the reset stores.
       const outcome = await refreshOrSignOut(accessToken);
       if (sessionOver(outcome)) return dropped();
-      if (outcome === 'account-changed') return cancelledForAccount();
+      if (outcome === 'account-changed' || stoppedByCaller(config)) return cancelledQuietly();
       if (outcome === 'refreshed') {
         // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
         const refreshed = useAuthStore.getState().accessToken;
-        if (accountChanged(accessToken, refreshed)) return cancelledForAccount();
+        if (accountChanged(accessToken, refreshed)) return cancelledQuietly();
         accessToken = refreshed;
       }
       // No answer: send with the token we have and let the server decide, unless it has run out.
@@ -245,8 +252,9 @@ apiClient.interceptors.response.use(
       const sentAuth = originalRequest.headers?.Authorization;
       const sentWith = typeof sentAuth === 'string' && sentAuth.startsWith('Bearer ') ? sentAuth.substring(7) : null;
       const outcome = await refreshOrSignOut(sentWith);
+      if (!sessionOver(outcome) && stoppedByCaller(originalRequest)) return cancelledQuietly();
       if (outcome === 'unreachable') return Promise.reject(sessionUnavailable(error));
-      if (outcome === 'account-changed') return cancelledForAccount();
+      if (outcome === 'account-changed') return cancelledQuietly();
       if (outcome !== 'refreshed') return dropped();
       // A write is never sent twice: the server may have acted on it before it answered 401.
       if (!REPLAYABLE_METHODS.has(originalRequest.method ?? 'get')) {
@@ -254,7 +262,7 @@ apiClient.interceptors.response.use(
       }
       const newToken = useAuthStore.getState().accessToken;
       // Read and checked in one step: the store may have changed since refreshOrSignOut checked it.
-      if (accountChanged(sentWith, newToken)) return cancelledForAccount();
+      if (accountChanged(sentWith, newToken)) return cancelledQuietly();
       if (newToken) {
         originalRequest.headers.Authorization = `Bearer ${newToken}`;
       }
@@ -265,9 +273,10 @@ apiClient.interceptors.response.use(
     const renewing = renewForAppSession(error);
     const renewal = renewing && (await renewing);
     if (renewal?.step === 'drop') return dropped();
-    if (renewal?.step === 'cancel') return cancelledForAccount();
-    // The session can have ended while that was waited for.
+    if (renewal?.step === 'cancel') return cancelledQuietly();
+    // The session can have ended, or the caller stopped the request, while that was waited for.
     if (sessionEnded(error.config)) return dropped();
+    if (renewing && stoppedByCaller(originalRequest)) return cancelledQuietly();
     if (renewal) {
       if (renewal.step === 'unavailable') return Promise.reject(sessionUnavailable(error));
       if (renewal.step === 'repeat') return apiClient(renewal.request);
