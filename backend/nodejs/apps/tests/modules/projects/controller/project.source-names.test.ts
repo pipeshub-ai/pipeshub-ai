@@ -545,6 +545,23 @@ describe('a save by someone who cannot open every source', () => {
     expect(patch).to.not.have.property('removeSources')
   })
 
+  it('removes the only source by its stand-in while access cannot be checked, but adds none then', async () => {
+    const only = () =>
+      makeProject({ knowledgeScope: { kb: ['kb-board'] }, appliedFilters: { kb: [node('kb-board')] } })
+    const removeSources = [standIn('kb-board')]
+    fakeServices({ access: 'fails' })
+    const emptied = { knowledgeScope: { kb: [] }, appliedFilters: { kb: [] }, removeSources }
+    const { patch, error } = await save(CHEN, emptied, {}, only())
+    expect(error).to.equal(undefined)
+    expect(patch.knowledgeScope).to.deep.equal({ kb: [] })
+    expect(patch.appliedFilters).to.deep.equal({ kb: [] })
+    sinon.restore()
+    fakeServices({ access: 'fails' })
+    const added = await save(CHEN, { knowledgeScope: { kb: ['kb-notes'] }, removeSources }, {}, only())
+    expect(added.error).to.have.property('statusCode', 503)
+    expect(added.patch).to.equal(undefined)
+  })
+
   it('a token limited to some sources removes none, and loses none it does not reach', async () => {
     fakeServices()
     const limited = { user: { userId: BEN, orgId: ORG, knowledgeLimit: { apps: [], recordGroups: [], records: ['rec-org'] } } }

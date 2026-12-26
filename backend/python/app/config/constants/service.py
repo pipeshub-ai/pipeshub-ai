@@ -53,6 +53,10 @@ class config_node_constants(Enum):
     # Non-service paths
     # LOG_LEVEL = "/logLevel"
 
+# On a ``record:content`` token: what the user let the connected app behind the run see (its knowledge limit).
+READER_LIMIT_CLAIM = "readerLimit"
+
+
 class TokenScopes(Enum):
     """Constants for internal scoped token scopes"""
 
@@ -109,6 +113,8 @@ class TokenScopes(Enum):
     MEMORY_GRAPH = "memory:graph"
     # connectors' abandoned-upload sweep -> Node: which chat attachments a message carries. Never accepted here.
     CONVERSATION_ATTACHMENT_REFS = "conversation:attachment-refs"
+    # The access check -> Node: which files of shared chats a person may open now. Never accepted here.
+    CONVERSATION_FILE_READERS = "conversation:file-readers"
     # connectors' janitor -> Node: mark or look up the org's conversations for their lifecycle. Never accepted here.
     CONVERSATION_PURGE = "conversation:purge"
     # The project purge -> Node: remove the token's org's projects deleted longer ago than the grace window.

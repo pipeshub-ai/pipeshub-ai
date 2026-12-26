@@ -38,6 +38,7 @@ from app.connectors.core.base.connector.connector_service import (
     note_sync_started,
     publish_connector_declaration,
 )
+from app.connectors.core.base.data_processor import link_catchup
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
@@ -330,6 +331,7 @@ async def write_app_status(
     run_started: bool = False,
     raise_on_error: bool = False,
     at_ms: int | None = None,
+    start_fields: dict[str, Any] | None = None,
 ) -> bool:
     """Status write; a failure is logged and returned as False, or raised with ``raise_on_error``.
 
@@ -343,7 +345,8 @@ async def write_app_status(
     for is now running. A separate write to the app doc at the same moment
     fails one of the two in ArangoDB (write-write conflict, or a lock timeout).
     ``run_started`` stamps lastSyncStartedAtTimestamp, for the write that starts a run. ``at_ms`` is the time written
-    (default: now).
+    (default: now). ``start_fields`` go into that start write: the link-keys stamp bound to this start
+    (``link_catchup.run_start_fields``).
     """
     payload: dict[str, Any] = {
         "id": connector_id,
@@ -360,6 +363,7 @@ async def write_app_status(
         payload[ConnectorStateKeys.LAST_SYNC_STARTED_AT] = payload["updatedAtTimestamp"]
         payload.update(start_clock_fields(connector_id, payload["updatedAtTimestamp"]))
         payload[SYNC_RUN_POD] = this_pod()
+        payload.update(start_fields or {})
     elif status in _RUNNING_STATUSES:
         payload.update(heartbeat_fields())
     try:
@@ -1591,11 +1595,16 @@ async def run_sync_task(
         # newer access overwritten by that reindex, so a run whose start is not recorded does not read the source.
         # The claim store's clock (or this pod's, with no store): "started after this boot" is read on one clock.
         run_started_at = run_start_stamp(connector_id)
+        # Read before the start replaces the previous one: a previous start a build without link writes made owes its
+        # records a link catch-up (``link_catchup``).
+        run_org_id = getattr(getattr(connector, "data_entities_processor", None), "org_id", None)
+        link_start = await link_catchup.run_start_fields(graph_provider, run_org_id, connector_id, run_started_at, logger)
         for attempt in range(_START_STATUS_TRIES):
             try:
                 await write_app_status(
                     graph_provider, logger, connector_id, start_status,
                     full_sync_started=full_sync, run_started=True, raise_on_error=True, at_ms=run_started_at,
+                    start_fields=link_start.fields,
                 )
                 break
             except Exception as e:
@@ -1616,6 +1625,8 @@ async def run_sync_task(
             connector.last_sync_summary = {"stopReason": "start_not_recorded"}
             start_failed = True
             raise not_recorded
+        if link_start.owes:
+            await link_catchup.flag_org_after_start(graph_provider, run_org_id, logger)
         heartbeat = spawn_in_request(
             _touch_while_running(
                 graph_provider, connector_id, run_started_at, start_status, heartbeat_done, stop_superseded_run, logger,

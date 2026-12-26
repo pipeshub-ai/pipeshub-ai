@@ -272,7 +272,8 @@ class TestAListingDiscoversABoundedNumberOfServers:
             )
 
         assert sum(bool(entry["tools"]) for entry in listed["instances"]) == 1
-        assert sum(entry["toolsTimedOut"] for entry in listed["instances"]) == 2
+        late = [entry["toolsError"] for entry in listed["instances"] if entry["toolsTimedOut"]]
+        assert len(late) == 2 and all("limited to 0.2 seconds" in error for error in late)
 
     async def test_a_caller_that_waits_one_second_gets_the_servers_that_answer_at_once(self) -> None:
         from app.agents.mcp.models import MCPToolInfo
