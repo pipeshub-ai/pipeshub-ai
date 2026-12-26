@@ -3907,6 +3907,8 @@ class TestUpdateAgentToolsetDeletion:
         services["graph_provider"].begin_transaction = AsyncMock(return_value="txn-1")
         services["graph_provider"].get_edges_from_node = AsyncMock(side_effect=RuntimeError("db error"))
         services["graph_provider"].rollback_transaction = AsyncMock()
+        services["graph_provider"].opens_explicit_transaction = MagicMock(return_value=True)
+        services["graph_provider"].is_write_conflict = MagicMock(return_value=False)
 
         request = MagicMock()
         request.body = AsyncMock(return_value=b'{"toolsets":[]}')

@@ -147,6 +147,8 @@ class AgentWriteHooks:
 class _HeldAgent:
     """The transaction that holds the agent while it is saved, or None."""
     transaction: str | None = None
+    # The agent as the first try of the save read it: a later try does not take what changed since for its own start.
+    first_read: dict[str, Any] | None = None
     # Whether the rollback of that transaction undoes every write of the save, so that nothing is left to remove.
     undone_whole: bool = False
     # Set by a save that confirms the agent's tools: run once the save is committed, and says whether it did.
@@ -703,8 +705,9 @@ class AgentService:
         agent_id: str,
         patch: AgentPatch,
     ) -> dict[str, Any]:
+        first_read = None
         for attempt in range(1, _SAVE_TRIES + 1):
-            held = _HeldAgent()
+            held = _HeldAgent(first_read=first_read)
             try:
                 return await self._update_once(actor, agent_id, patch, held)
             except _StartAgainError:
@@ -718,6 +721,7 @@ class AgentService:
                 if attempt == _SAVE_TRIES:
                     raise AgentChangedError from error
                 await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
+            first_read = held.first_read
         raise AgentChangedError
 
     async def _update_once(self, actor: AgentActor, agent_id: str, patch: AgentPatch, held: _HeldAgent) -> dict[str, Any]:
@@ -785,6 +789,7 @@ class AgentService:
         agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
+        first_read = held.first_read = held.first_read or agent
 
         agent.update(perm)
         body.update(await self._document_fields(org_key, agent_id, agent))
@@ -990,12 +995,12 @@ class AgentService:
             current = await graph_provider.get_agent(
                 agent_id, org_key, transaction=held.transaction, raise_on_error=True,
             )
-            if (
-                not current
-                or bool(current.get("isServiceAccount")) != bool(agent.get("isServiceAccount"))
-                or _account(current) != _account(agent)
-                or (final_service_account and _stored_sources(current) != _stored_sources(agent))
-                or ((converting or names_tools) and _stored_tools(current) != _stored_tools(agent))
+            if not current or any(
+                bool(current.get("isServiceAccount")) != bool(read.get("isServiceAccount"))
+                or _account(current) != _account(read)
+                or (final_service_account and _stored_sources(current) != _stored_sources(read))
+                or ((converting or names_tools) and _stored_tools(current) != _stored_tools(read))
+                for read in (agent, first_read)
             ):
                 raise AgentChangedError
             # What may be attached to the agent, and which link is written, depend on whether it is shared.

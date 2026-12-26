@@ -349,6 +349,8 @@ class TestChangingAServiceAgentsTools:
         commit: AsyncMock | None = None,
     ) -> tuple[AgentService, Any]:
         graph = AsyncMock()
+        graph.opens_explicit_transaction = MagicMock(return_value=True)
+        graph.is_write_conflict = MagicMock(return_value=False)
         if commit is not None:
             graph.commit_transaction = commit
         service = AgentService(

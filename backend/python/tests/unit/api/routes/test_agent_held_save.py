@@ -54,9 +54,9 @@ def _graph(*, shared: bool = False, **how: bool) -> InMemoryGraph:
     return graph
 
 
-async def _save(graph: InMemoryGraph, body: dict[str, Any]) -> None:
+async def _save(graph: InMemoryGraph, body: dict[str, Any]) -> dict[str, Any]:
     service = AgentService(graph, MagicMock(), logging.getLogger("test.held"), admin_check=AsyncMock())
-    await service.update(AgentActor(user_key=user_key("alice"), user_id="u-alice", org_id="org-1"), KEY, AgentPatch.model_validate(body))
+    return await service.update(AgentActor(user_key=user_key("alice"), user_id="u-alice", org_id="org-1"), KEY, AgentPatch.model_validate(body))
 
 
 def _state(graph: InMemoryGraph) -> tuple[Any, Any]:
@@ -148,6 +148,65 @@ async def test_a_save_that_meets_another_write_does_not_start_again_where_a_roll
     with pytest.raises(GraphConflict):
         await _save(graph, {"knowledge": [], "shareWithOrg": True})
     assert len(graph.explicit_requests) == 1
+
+
+async def test_a_save_whose_commit_meets_another_write_starts_again_and_confirms_the_tools_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _graph(shared=True)
+    graph.nodes[AGENTS][KEY]["isServiceAccount"] = True
+    confirm = AsyncMock()
+    monkeypatch.setattr(agent_service, "confirm_agent_tools", confirm)
+    monkeypatch.setattr(agent_service, "agent_credentials_admin_only", lambda: True)
+    commit, left = graph.commit_transaction, [GraphConflict("met another write")]
+
+    async def refused_once(transaction: str) -> None:
+        if left:
+            assert not confirm.await_count
+            raise left.pop()
+        await commit(transaction)
+    graph.commit_transaction = refused_once  # type: ignore[method-assign]
+    answer = await _save(graph, {"toolsets": []})
+    assert answer["toolsConfirmed"] is True and confirm.await_count == 1
+    assert _links(graph, "toolsets") == set() and (len(graph.rolled_back), len(graph.committed)) == (1, 1)
+
+
+def _limit_the_source(graph: InMemoryGraph) -> None:
+    graph.nodes["agentKnowledge"]["a"]["filters"] = '{"records": ["r"]}'
+
+
+CHANGES: dict[str, Callable[[InMemoryGraph], None]] = {
+    "source": _limit_the_source,
+    "account": lambda graph: graph.nodes[AGENTS][KEY].update(serviceAccountUserId="other"),
+    "tools": lambda graph: graph.edges["agentHasToolset"].pop(),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
+async def test_what_another_save_stored_while_this_one_waited_to_start_again_is_not_overwritten(
+    monkeypatch: pytest.MonkeyPatch, change: Callable[[InMemoryGraph], None],
+) -> None:
+    graph, stored = _graph(shared=True), []
+    graph.nodes[AGENTS][KEY]["isServiceAccount"] = True
+    _raise_in(graph, "delete_nodes", "agentKnowledge", GraphConflict("met another write"), times=1)
+
+    async def another_save(_seconds: float) -> None:
+        change(graph)
+        stored.append(_state(graph))
+    monkeypatch.setattr(agent_service.asyncio, "sleep", another_save)
+    with pytest.raises(AgentChangedError):
+        await _save(graph, {"knowledge": [], "toolsets": []})
+    assert [_state(graph)] == stored and not graph.committed
+
+
+async def test_an_agent_turned_into_a_service_agent_while_a_save_waited_to_start_again_is_not_overwritten(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _graph()
+    _raise_in(graph, "delete_nodes", "agentKnowledge", GraphConflict("met another write"), times=1)
+
+    async def another_save(_seconds: float) -> None:
+        graph.nodes[AGENTS][KEY]["isServiceAccount"] = True
+    monkeypatch.setattr(agent_service.asyncio, "sleep", another_save)
+    with pytest.raises(AgentChangedError):
+        await _save(graph, {"knowledge": []})
+    assert _links(graph, "knowledge") == {"a", "b"} and not graph.committed
 
 
 @pytest.mark.parametrize("part", PARTS)
