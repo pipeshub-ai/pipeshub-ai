@@ -880,7 +880,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
         const orgId = await newOrg();
         const [owner, u] = [String(new mongoose.Types.ObjectId()), String(new mongoose.Types.ObjectId())];
         const project = await getProjectRepository().create(orgId, owner, { name: 'Shared', tools: [] });
-        await getProjectRepository().upsertMembers(project._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner);
+        await asRequestUser({ orgId }, () => getProjectRepository().upsertMembers(project._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner));
         const failed = await new MongoUnitOfWork(rsAvailable)
           .run(async (tx) => {
             expect(await getProjectRepository().removeUserFromAll(orgId, u, undefined, tx)).to.deep.equal([project._id]);
