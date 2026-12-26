@@ -328,6 +328,7 @@ describe('user and group audit lines (HTTP)', function () {
     container.bind('Logger').toConstantValue(logger);
     container.bind('AppConfig').toConstantValue(config);
     container.bind('AuthMiddleware').toConstantValue(authMiddleware);
+    container.bind('RedisService').toConstantValue({ increment: async () => 1 });
     container.bind('MailService').toConstantValue(mailService);
     container.bind('AuthService').toConstantValue(authService);
     container.bind('EntitiesEventProducer').toConstantValue(events);

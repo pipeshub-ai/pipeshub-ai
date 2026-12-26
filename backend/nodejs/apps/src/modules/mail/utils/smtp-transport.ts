@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import nodemailer from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import { SmtpConfig } from '../middlewares/types';
@@ -16,8 +17,12 @@ export function smtpTransportOptions(
   smtpConfig: SmtpConfig,
 ): SMTPTransport.Options {
   const port = smtpConfig.port || 587;
+  const host = smtpHostForConnecting(smtpConfig.host, port);
+  const { connectAddress } = smtpConfig;
   return {
-    host: smtpHostForConnecting(smtpConfig.host, port),
+    host: connectAddress ?? host,
+    // Connected by address, the certificate still has to name the host.
+    ...(connectAddress && isIP(host) === 0 && { tls: { servername: host } }),
     port,
     // 465 is TLS from the first byte; the others upgrade with STARTTLS when offered.
     secure: port === 465,

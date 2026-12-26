@@ -17,7 +17,11 @@ export interface ICacheService {
     value: unknown,
     options?: CacheOptions,
   ): Promise<boolean>;
-  increment(key: string, options?: CacheOptions): Promise<number>;
+  /** Adds `by` (1 when left out) and returns the new count. */
+  increment(
+    key: string,
+    options?: CacheOptions & { by?: number },
+  ): Promise<number>;
   disconnect(): Promise<void>;
   isConnected(): boolean;
 }

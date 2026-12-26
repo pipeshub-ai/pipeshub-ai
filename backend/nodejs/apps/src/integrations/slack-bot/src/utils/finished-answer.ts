@@ -15,7 +15,7 @@ import {
 } from './citations';
 import { cutShortBlocks, withOutcomeClosing } from './cut-short';
 import { parseArtifactMarkers } from './parse-artifact-markers';
-import { safeLinkLabel, slackLink } from './slack-escape';
+import { safeLinkLabel, slackFileLink } from './slack-escape';
 
 /** A saved answer as the conversation carries it (the newest `bot_response`). */
 export interface FinishedBotResponse {
@@ -137,7 +137,7 @@ export async function finishedAnswer(
     files.push({
       key,
       link,
-      text: `*Artifact:* ${slackLink(link, artifact.fileName)}`,
+      text: `*Artifact:* ${slackFileLink(link, artifact.fileName)}`,
     });
   }
   return {

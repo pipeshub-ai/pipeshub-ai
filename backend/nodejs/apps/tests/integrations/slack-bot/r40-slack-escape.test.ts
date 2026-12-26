@@ -4,6 +4,7 @@ import { markdownToSlackMrkdwn, markdownToText } from '../../../src/integrations
 import {
   escapeSlackText,
   safeLinkLabel,
+  slackFileLink,
   slackLink,
 } from '../../../src/integrations/slack-bot/src/utils/slack-escape';
 import { formatAskUserQuestionMrkdwn } from '../../../src/integrations/slack-bot/src/utils/ask-user-format';
@@ -136,6 +137,20 @@ describe('R40-SLACK SEC-B-03: no Slack control syntax from untrusted text', () =
       expect(out).to.match(/^<https:\/\/x\.example\/a%7C/);
       expect(markdownToSlackMrkdwn('[a](https://x.example/?a=1&b=2)')).to.equal('<https://x.example/?a=1&amp;b=2|a>');
       expect(slackLink('https://x.example/', 'a > b <!here>')).to.equal('<https://x.example/|a &gt; b &lt;!here&gt;>');
+    });
+
+    it('a file link shows the file name, and a name spelled as an address still shows the target', () => {
+      const page = 'https://app.example/record/r1';
+      for (const name of ['report.pdf', 'chart.png', 'budget.xlsx', 'plan (v2).md']) {
+        expect(slackFileLink(page, name)).to.equal(`<${page}|${name}>`);
+      }
+      for (const name of ['https://bank.example/login', 'bank.example/login', 'bank.example:443', 'bank.example?x=1']) {
+        expect(slackFileLink(page, name), name).to.equal(`<${page}|app.example/record/r1>`);
+      }
+      expect(slackFileLink(page, 'a.b><!channel>')).to.equal(`<${page}|a.b&gt;&lt;!channel&gt;>`);
+      expect(slackFileLink('javascript:alert(1)', 'report.pdf')).to.equal('report.pdf (javascript:alert(1))');
+      // a link the model or a document wrote keeps the check
+      expect(slackLink(page, 'bank.example')).to.equal(`<${page}|app.example/record/r1>`);
     });
 
     it('a target that is not a web or mail address is never clickable', () => {
