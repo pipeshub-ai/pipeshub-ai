@@ -6,6 +6,8 @@ checked on real databases (``tests/integration/graph_permissions/test_connector_
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -26,6 +28,7 @@ from app.connectors.core.base.user_access import (
     UserConnection,
     connection_path,
     get_connection,
+    sign_in_path,
 )
 from app.connectors.core.registry.connector_registry import Connector, ConnectorRegistry
 from tests.support.in_memory_config import InMemoryConfigService
@@ -298,6 +301,64 @@ async def test_a_member_whose_removal_stopped_part_way_can_finish_it_and_nothing
     assert others == dict.fromkeys(others, 404)
     assert (await _by_id("disconnect", graph, "byAnn", "u-bob", config=config))[0] == 200
     assert config.withdraw.await_count == 2, "the grants went this time"
+
+
+async def _complete(graph: _LimitGraph, route: str, user: str, *, admin: bool = False) -> tuple[bool, AsyncMock]:
+    """Finish ``user``'s sign-in to ``byAnn`` through the signed-in route or a connect link, with the right state and, for
+    the link, the key of the browser that started it. Returns whether it connected, and the code exchange."""
+    routes = user_access_router
+    config = InMemoryConfigService()
+    config.values = {
+        "/services/connectors/byAnn/config": _PER_USER,
+        sign_in_path("byAnn", user): {"oauth": {"state": "st"}, "startedAt": 1, "browser": routes._browser_mark("key"),
+                                      "linkState": "st" if route == "link" else ""},
+    }
+    request = MagicMock()
+    request.state.user = {"userId": user, "orgId": ORG, "role": "admin" if admin else "member"}
+    request.app.state.connector_registry.belongs_to_org = AsyncMock(return_value=True)
+    provider = MagicMock()
+    provider.get_document = AsyncMock(side_effect=lambda k, *a, **kw: next((dict(x) for x in graph.apps if x["_key"] == k), None))
+    provider.get_user_connector_instances = graph.get_user_connector_instances
+    exchange = AsyncMock(return_value=MagicMock(access_token="at", refresh_token="rt"))
+    oauth, connect = MagicMock(handle_callback=exchange, close=AsyncMock()), AsyncMock()
+    with patch.object(routes, "current_org_id", return_value=ORG), \
+            patch.object(routes, "_SUPPORTED_TYPES", frozenset({"Notion"})), \
+            patch.object(routes, "get_user_or_503",
+                         new=AsyncMock(return_value={"id": "n1", "userId": user, "email": "x@acme.test", "orgId": ORG})), \
+            patch.object(routes, "_config_service", return_value=config), \
+            patch.object(routes, "user_oauth_config", new=AsyncMock()), \
+            patch.object(routes, "OAuthProvider", return_value=oauth), \
+            patch.object(routes, "_connect", new=connect):
+        if route == "signed_in":
+            done = await routes.complete_user_sign_in(
+                request, provider, connector_id="byAnn", state="st", code="code", base_url="https://app", settings_url="/s")
+        else:
+            state = {"connector_id": "byAnn", "state": "st", routes._SIGN_IN_STATE_KEY: True,
+                     routes._LINK_USER_STATE_KEY: user, routes._LINK_ORG_STATE_KEY: ORG}
+            done = await routes.connect_link_complete(
+                request, code="code", state=base64.urlsafe_b64encode(json.dumps(state).encode()).decode(), browser_key="key",
+                graph_provider=provider)
+    assert connect.await_count == int(done["success"])
+    return done["success"], exchange
+
+
+@pytest.mark.parametrize("route", ["signed_in", "link"])
+async def test_a_member_the_limit_keeps_out_cannot_complete_a_sign_in(graph: _LimitGraph, route: str) -> None:
+    """The limit can be set while the member is at the source's sign-in page."""
+    connected, exchange = await _complete(graph, route, "u-bob")
+    assert not connected
+    exchange.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("route", "user", "admin"), [
+    ("signed_in", "u-admin", True), ("signed_in", "u-ann", False), ("link", "u-ann", False),
+])
+async def test_an_admin_and_those_the_limit_admits_complete_a_sign_in(
+    graph: _LimitGraph, route: str, user: str, admin: bool,
+) -> None:
+    connected, exchange = await _complete(graph, route, user, admin=admin)
+    assert connected
+    exchange.assert_awaited_once()
 
 
 @pytest.mark.parametrize(("user", "admin", "allowed"), [
