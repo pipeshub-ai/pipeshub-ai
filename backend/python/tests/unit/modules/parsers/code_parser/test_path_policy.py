@@ -166,3 +166,10 @@ def test_a_branch_change_alone_is_no_full_resync() -> None:
     assert not sync_filters_changed_beyond_branch({"values": dict(repos)}, old)
     other = {"values": {"repo_ids": {"operator": "in", "value": ["acme/gadgets"]}, **branch("release")}}
     assert sync_filters_changed_beyond_branch(old, other)
+
+
+def test_an_include_entry_change_alone_is_no_scope_change() -> None:
+    repos = {"repo_ids": {"operator": "in", "value": ["acme/widgets"]}}
+    inc = lambda *e: {"values": {**repos, "include_paths": {"operator": "in", "type": "list", "value": list(e)}}}  # noqa: E731
+    assert not sync_filters_changed_beyond_branch(inc("acme/widgets#1:src/"), inc("acme/widgets#1:src/", "acme/widgets#1:docs/"))
+    assert not sync_filters_changed_beyond_branch(inc("acme/widgets#1:src/"), {"values": dict(repos)})

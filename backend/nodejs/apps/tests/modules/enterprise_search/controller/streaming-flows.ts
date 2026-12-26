@@ -54,7 +54,7 @@ export const seedConversation = (store: InMemoryChatStore, agent: boolean): { se
 export const flows: Flow[] = [
   {
     name: 'streamChat',
-    handler: (c) => c.streamChat(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.streamChat(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: () => ({ params: {}, body: { query: 'What changed in the release?' } }),
     aiPath: '/api/v1/chat/stream',
     agent: false,
@@ -62,7 +62,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStream',
-    handler: (c) => behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'send', c.addMessageStream(appConfig, turnDeps({ appConfig })) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, false)
       return { params: { conversationId: String(session._id) }, body: { query: 'And the one before?' }, existing: session }
@@ -73,7 +73,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAnswers',
-    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps()) as StreamHandler) as StreamHandler,
+    handler: (c) => behindGuard(realGuards(), 'regenerate', c.regenerateAnswers(appConfig, turnDeps({ appConfig })) as StreamHandler) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, false)
       return { params: { conversationId: String(session._id), messageId: botId }, body: {}, existing: session, replacedMessageId: botId }
@@ -84,7 +84,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'streamAgentConversation',
-    handler: (c) => c.streamAgentConversation(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.streamAgentConversation(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: () => ({ params: { agentKey: AGENT_KEY }, body: { query: 'Summarise the roadmap' } }),
     aiPath: `/api/v1/agent/${AGENT_KEY}/chat/stream`,
     agent: true,
@@ -92,7 +92,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'addMessageStreamToAgentConversation',
-    handler: (c) => c.addMessageStreamToAgentConversation(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.addMessageStreamToAgentConversation(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: (store) => {
       const { session } = seedConversation(store, true)
       return { params: { conversationId: String(session._id), agentKey: AGENT_KEY }, body: { query: 'More detail please' }, existing: session }
@@ -103,7 +103,7 @@ export const flows: Flow[] = [
   },
   {
     name: 'regenerateAgentAnswers',
-    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps()) as StreamHandler,
+    handler: (c) => c.regenerateAgentAnswers(appConfig, turnDeps({ appConfig })) as StreamHandler,
     prepare: (store) => {
       const { session, botId } = seedConversation(store, true)
       return {

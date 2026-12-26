@@ -331,10 +331,10 @@ class TestProcessDocument:
         ext.extract_metadata = AsyncMock(return_value=fake_result)
 
         blocks = [_make_text_block("content")]
-        result = await ext.process_document(blocks, "org-1", allow_remote_image_uri=True)
+        result = await ext.process_document(blocks, "org-1", allow_remote_image_uri=True, shard_key="rec-1")
 
         ext.extract_metadata.assert_awaited_once_with(
-            blocks, "org-1", record_name="", record_type="", allow_remote_image_uri=True
+            blocks, "org-1", record_name="", record_type="", allow_remote_image_uri=True, shard_key="rec-1"
         )
         assert result is fake_result
 

@@ -19,47 +19,75 @@ const logger = Logger.getInstance({ service: 'Temporary Chat Cleanup' });
 // The query service's erase route refuses a whole page for a longer id. A message may name one, but no upload has it.
 const MAX_UPLOAD_ID_LENGTH = 128;
 
+/** The uploads of one chat that a cleanup is finished with: erased, or kept and marked as sent. */
+export interface CleanupProgress {
+  readonly removed: Set<string>;
+  readonly sent: Set<string>;
+}
+export const newCleanupProgress = (): CleanupProgress => ({
+  removed: new Set(),
+  sent: new Set(),
+});
+
 /**
  * Erases the uploads this temporary chat's messages carry, the way a deleted chat's erasure does: as the chat's org and
  * owner, leaving what another live chat carries. The person's own delete of an upload cannot serve here: it refuses
  * one a stored message carries, and the messages must outlive the files so that a retry still finds them. Throws when
- * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure.
+ * the files could not be erased. A file the query service refuses (not this owner's upload) stays and is no failure. An
+ * aborted `signal` ends it before the next page, also with a throw; what is left is found again. `done` collects
+ * the uploads finished with, and those are not asked for again: an interrupted caller passes it once more.
  */
 export async function deleteTemporaryChatAttachments(
   appConfig: AppConfig,
   conversationId: string,
   owner: { orgId: string; userId: string },
+  signal?: AbortSignal,
+  done = newCleanupProgress(),
 ): Promise<void> {
   const repo = getConversationRepository();
   const refs = (
     await repo.listSessionAttachmentRefs(owner.orgId, conversationId)
-  ).filter(({ recordId }) => recordId.length <= MAX_UPLOAD_ID_LENGTH);
+  ).filter(
+    ({ recordId }) =>
+      recordId.length <= MAX_UPLOAD_ID_LENGTH && !done.removed.has(recordId),
+  );
   if (refs.length === 0) return;
   const eraser = new HarnessArtifactEraser(() => appConfig);
-  let kept: string[] = [];
+  const kept: string[] = [];
   try {
     const erased = await eraseConversationAttachments(
       eraser,
       owner.orgId,
       refs.map(({ recordId }) => ({ recordId, ownerId: owner.userId })),
-      (ids) => repo.markAttachmentsRemoved(owner.orgId, conversationId, ids),
       async (ids) => {
-        kept = await repo.listCarriedAttachments(
+        const count = await repo.markAttachmentsRemoved(
+          owner.orgId,
+          conversationId,
+          ids,
+        );
+        // Only now: until the other messages say so too, a retry has to be told of these again.
+        ids.forEach((id) => done.removed.add(id));
+        return count;
+      },
+      async (ids) => {
+        const carried = await repo.listCarriedAttachments(
           owner.orgId,
           ids,
           conversationId,
           { liveOnly: true },
         );
-        return kept;
+        kept.push(...carried);
+        return carried;
       },
+      signal,
     );
     // An upload still marked as waiting for a message would go with the conversation's unsent uploads.
-    for (let at = 0; at < kept.length; at += ATTACHMENT_ERASE_PAGE) {
-      await eraser.markSent(
-        owner.orgId,
-        conversationId,
-        kept.slice(at, at + ATTACHMENT_ERASE_PAGE),
-      );
+    const unmarked = kept.filter((id) => !done.sent.has(id));
+    for (let at = 0; at < unmarked.length; at += ATTACHMENT_ERASE_PAGE) {
+      signal?.throwIfAborted();
+      const page = unmarked.slice(at, at + ATTACHMENT_ERASE_PAGE);
+      await eraser.markSent(owner.orgId, conversationId, page);
+      page.forEach((id) => done.sent.add(id));
     }
     if (erased.attachmentsRefused !== undefined) {
       logger.warn(

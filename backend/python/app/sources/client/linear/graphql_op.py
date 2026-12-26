@@ -84,6 +84,7 @@ class LinearGraphQLOperations:
                 team {
                     ...TeamFields
                 }
+                labelIds
                 labels(first: 50) {
                     nodes {
                         id
@@ -193,6 +194,7 @@ class LinearGraphQLOperations:
                     key
                     name
                 }
+                labelIds
                 labels(first: 20) {
                     nodes {
                         id
@@ -930,6 +932,45 @@ class LinearGraphQLOperations:
             """,
             "fragments": ["CommentFields", "UserFields"],
             "description": "Further pages of an issue's comments"
+        },
+
+        "issueLabels": {
+            "query": """
+                query issueLabels($first: Int, $after: String, $filter: IssueLabelFilter, $includeArchived: Boolean, $orderBy: PaginationOrderBy) {
+                    issueLabels(first: $first, after: $after, filter: $filter, includeArchived: $includeArchived, orderBy: $orderBy) {
+                        nodes {
+                            id name isGroup createdAt archivedAt parent { id } team { id }
+                        }
+                        pageInfo {
+                            hasNextPage
+                            endCursor
+                        }
+                    }
+                }
+            """,
+            "fragments": [],
+            "description": "The workspace's and its teams' issue labels, label groups included"
+        },
+
+        "labelsOfIssue": {
+            "query": """
+                query labelsOfIssue($id: String!, $first: Int, $after: String) {
+                    issue(id: $id) {
+                        id
+                        labels(first: $first, after: $after) {
+                            nodes {
+                                id name
+                            }
+                            pageInfo {
+                                hasNextPage
+                                endCursor
+                            }
+                        }
+                    }
+                }
+            """,
+            "fragments": [],
+            "description": "All of one issue's labels"
         },
 
         "issueAttachments": {

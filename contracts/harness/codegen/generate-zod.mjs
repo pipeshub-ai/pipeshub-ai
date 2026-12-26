@@ -4,7 +4,7 @@
 // allOf[InlineEnvelope] is merged with the event's own narrower `type`/`writer`/`data` properties.
 // Usage: node generate-zod.mjs <spec.json>   (cwd must be backend/nodejs/apps for module resolution)
 // A root's `imports` are another root's schema directories generated into this one as well.
-// spec: {root: "harness" | "control-plane", out, zodImport, types: "infer" | "emit", events, extra: {group: {file: text}}};
+// spec: {root: "harness" | "control-plane" | "dashboards", out, zodImport, types: "infer" | "emit", events, extra: {group: {file: text}}};
 // `extra` holds generate.py's constant modules, written beside the schemas and re-exported by the barrel.
 // `overlays` ([{dir, as, base}]) are an edition's schema directories for this root, generated under `as` with a barrel
 // each; their refs may name any root's schemas. Their event types join the event catalog of the `base` barrel, the
@@ -48,6 +48,11 @@ const ROOTS = {
     // The generic policy engine's types, which the control plane names but may not import from agent-harness
     // (03-interfaces §1): generated again here from the same schemas, under `policy/`.
     imports: [{ dir: join(CONTRACTS_ROOT, 'harness', 'core', 'policy'), as: 'policy' }],
+  },
+  dashboards: {
+    dir: join(CONTRACTS_ROOT, 'dashboards'),
+    sources: ['.'],
+    group: () => '.',
   },
 };
 

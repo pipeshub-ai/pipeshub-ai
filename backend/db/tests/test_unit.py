@@ -1221,6 +1221,16 @@ def test_a_lost_deadlock_rolls_the_attempt_back_and_is_retried_like_a_lock_timeo
     assert len(calls) == 1 and "deadlock, retrying (1;" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("error", [_sql_deadlock, lambda: psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")],
+                         ids=["deadlock", "lock timeout"])
+def test_the_lock_time_harness_counts_the_runners_own_retry_line(monkeypatch, capsys, error):
+    """tests/upgrade_locks.py gates on these lines: a change to their wording must not turn the rule into a silent pass."""
+    from db.tests.upgrade_locks import retry_lines
+    cfg = _fake_clock_run(monkeypatch, [_raises(error), lambda c: None], wait_s=30.0)
+    migrate._upgrade_with_retries(cfg, "heads")
+    assert len(retry_lines(capsys.readouterr().out)) == 1
+
+
 def test_a_deadlock_lost_until_the_deadline_ends_the_run_with_the_lock_exit_code(monkeypatch):
     """Every attempt lost a deadlock: the run stops at PG_MIGRATE_DDL_WAIT_S like a lock that stayed held, and the commit check has no
     session to wait for (the last attempt rolled back)."""
@@ -1272,6 +1282,55 @@ def test_no_shipped_table_uses_the_lineage_class():
     found = [str(p.relative_to(versions)) for p in sorted(versions.rglob("*"))
              if p.suffix in (".sql", ".py") and use.search(p.read_text(encoding="utf-8"))]
     assert found == [], f"these revisions register the lineage class: {found}"
+
+
+_ALTER = re.compile(rf"ALTER TABLE (?:(?:IF EXISTS|ONLY) )*({lint._N}) (.*)", re.I)
+_CONSTRAINT = re.compile(r"(ADD|DROP|VALIDATE) CONSTRAINT (?:IF EXISTS )?(\"[^\"]+\"|[^\s,;]+)", re.I)
+
+
+def _never_validated(revisions: list[str], schemas: set[str]) -> set[str]:
+    """The constraints (schema.table.name) of these schemas that a branch's revisions, given as SQL in their order, add NOT VALID and leave so."""
+    left: set[str] = set()
+    for sql in revisions:
+        for raw in lint.statements(sql):
+            for stmt in lint._do_statements(raw) or [raw]:
+                m = _ALTER.match(re.sub(r"\s+", " ", lint._strip_literals(stmt)).strip())
+                if not m or lint._key(m.group(1)).split(".")[0] not in schemas:
+                    continue
+                for clause in re.split(r",\s*" + lint._KEYWORD, m.group(2), flags=re.I):
+                    unvalidated = re.search(r"\bNOT VALID\b", clause, re.I)
+                    c = _CONSTRAINT.match(clause)
+                    assert c or not unvalidated, f"name the constraint, so that a later revision can validate it: {stmt[:120]}"
+                    if c:
+                        key = f"{lint._key(m.group(1))}.{lint._key(c.group(2))}"
+                        (left.add if unvalidated else left.discard)(key)
+    return left
+
+
+@pytest.mark.parametrize(("sql", "left"), [
+    (["ALTER TABLE content.d ADD CONSTRAINT k CHECK (x IN ('a', 'b')) NOT VALID"], {"content.d.k"}),
+    (["ALTER TABLE content.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID", "ALTER TABLE content.d VALIDATE CONSTRAINT k"], set()),
+    (["ALTER TABLE content.d VALIDATE CONSTRAINT k", "ALTER TABLE content.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID"], {"content.d.k"}),
+    (["ALTER TABLE content.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID", "ALTER TABLE content.e VALIDATE CONSTRAINT k"], {"content.d.k"}),
+    (["ALTER TABLE ONLY content.d\n  ADD COLUMN y int, ADD CONSTRAINT \"k\" CHECK (x > 0) NOT VALID, ADD CONSTRAINT n CHECK (y > 0)"], {"content.d.k"}),
+    (["DO $$ BEGIN ALTER TABLE content.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID; END $$"], {"content.d.k"}),
+    (["ALTER TABLE content.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID", "ALTER TABLE content.d DROP CONSTRAINT k"], set()),
+    (["ALTER TABLE graph.d ADD CONSTRAINT k CHECK (x > 0) NOT VALID"], set()),
+])
+def test_the_scan_for_constraints_left_not_valid(sql, left):
+    assert _never_validated(sql, {"content"}) == left
+
+
+def test_every_constraint_added_not_valid_is_validated_later():
+    """The move from MongoDB to PostgreSQL stops at post_load on a constraint nobody validated, in the schemas that postLoad looks at."""
+    post_load = (locations.BACKEND_DIR / "nodejs/apps/src/scripts/docstore-migrate/schema.ts").read_text(encoding="utf-8")
+    schemas = set(re.findall(r"'(\w+)'", re.search(r"NOT c\.convalidated AND n\.nspname IN \(([^)]*)\)", post_load).group(1)))
+    assert "content" in schemas
+    left = set()
+    for branch in sorted(p for p in (Path(lint.__file__).parent / "versions").iterdir() if p.is_dir()):
+        files = sorted(p for p in branch.glob("[0-9]*") if p.suffix in (".py", ".sql"))
+        left |= _never_validated([lint.revision_sql(p) for p in files], schemas)
+    assert left == set(), f"add a revision that runs VALIDATE CONSTRAINT for: {sorted(left)}"
 
 
 def test_each_advisory_lock_class_is_registered_under_one_name():

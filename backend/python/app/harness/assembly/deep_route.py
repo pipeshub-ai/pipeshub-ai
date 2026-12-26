@@ -45,6 +45,7 @@ from harness_core.contracts.generated.enums import CUT_SHORT_REASONS
 from harness_core.engines.outcome.briefing import BRIEFING, ChildReport
 from harness_core.journal.types import NewEvent
 from harness_core.kernel.core.messages import AssistantMessage, TextPart, ToolCall
+from harness_core.kernel.core.turn_limit import wrap_window
 from harness_core.kernel.durable.director import is_synthetic
 from harness_core.kernel.durable.ports import TurnPlan
 from harness_core.kernel.durable.slots import PRE_RUN_SLOT_PREFIX
@@ -461,7 +462,8 @@ class DeepRouteDirector:
         if last is None or not last.tool_calls:
             # The model answered (or a review asked it to go on): it is not gathering any more.
             return TurnPlan()
-        if self._max_turns - model_turns < 2:
+        # No hand-off inside the wrap-up window: what is left is for finishing.
+        if self._max_turns - model_turns <= wrap_window(self._max_turns):
             return TurnPlan()
         measured = measure(state, window_tokens=self._window, max_tokens=self._max_tokens)
         reason = escalation(measured, self._thresholds)

@@ -29,8 +29,8 @@ export type MemoryItemStatus = (typeof MEMORY_ITEM_STATUSES)[number];
 export const MEMORY_SCOPE_KINDS = Object.freeze(["person", "conversation", "agent", "project", "team", "product", "org"] as const);
 export type MemoryScopeKind = (typeof MEMORY_SCOPE_KINDS)[number];
 
-/** How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export). */
-export const MEMORY_SERVE_PATHS = Object.freeze(["hook", "tool", "export"] as const);
+/** How an item would leave memory: pushed into a run (hook), pushed into a run as a passage of an earlier conversation found by a search for its request (packet), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export). */
+export const MEMORY_SERVE_PATHS = Object.freeze(["hook", "packet", "tool", "export"] as const);
 export type MemoryServePath = (typeof MEMORY_SERVE_PATHS)[number];
 
 /** A stored account: a user's own key, or an org's cloud account. */
