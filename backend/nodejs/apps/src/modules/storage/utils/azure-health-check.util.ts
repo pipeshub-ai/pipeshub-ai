@@ -10,6 +10,8 @@ import {
   isAzureCredentialUnavailable,
   isAzureIdentityEndpoint,
   isTemporaryIdentityFailure,
+  SignInNotes,
+  signInNotes,
 } from './azure-identity.util';
 
 const logger = Logger.getInstance({ service: 'AzureBlobHealthCheck' });
@@ -25,6 +27,9 @@ export const AZURE_IDENTITY_CHECK_FAILED_MESSAGE =
   "Azure Blob Storage refused this server's identity. Check the account name and container, that the storage account is in the identity's Microsoft Entra tenant, and that the identity has the Storage Blob Data Contributor role on the storage account (role changes can take a few minutes).";
 export const AZURE_IDENTITY_UNAVAILABLE_MESSAGE =
   'This server has no Azure identity to sign in with. Set up a managed identity or workload identity for it, or use an account key.';
+
+export const AZURE_SIGN_IN_BLOCKED_MESSAGE =
+  'This server cannot reach Microsoft sign-in: a certificate was not trusted, or the proxy asked for a password. Check the proxy and certificate authority (CA) settings.';
 
 export type AzureBlobCheckSettings =
   | {
@@ -45,10 +50,11 @@ export type AzureBlobCheckSettings =
 
 /**
  * `accepted`: Azure answered for these settings. `refused`: it answered no. `noIdentity`: this server could not get a
- * token at all. `unavailable`: no answer came.
+ * token at all. `signInBlocked`: a certificate or the proxy kept it from Microsoft sign-in. `unavailable`: no answer
+ * came.
  */
 export type AzureBlobCheckOutcome =
-  'accepted' | 'refused' | 'noIdentity' | 'unavailable';
+  'accepted' | 'refused' | 'noIdentity' | 'signInBlocked' | 'unavailable';
 
 const vendorStatus = (error: unknown): number | undefined => {
   const status = (error as { statusCode?: unknown } | null)?.statusCode;
@@ -102,8 +108,17 @@ async function probeWrite(
  * With the server's identity it also writes and deletes one blob and asks for a delegation key: the role decides what
  * that identity may do, while an account key may do everything.
  */
-export async function checkAzureBlobAccess(
+export function checkAzureBlobAccess(
   settings: AzureBlobCheckSettings,
+): Promise<AzureBlobCheckOutcome> {
+  // Whether sign-in was blocked is this check's own, not what an earlier request of the process met.
+  const notes: SignInNotes = { blocked: false };
+  return signInNotes.run(notes, () => checkWith(settings, notes));
+}
+
+async function checkWith(
+  settings: AzureBlobCheckSettings,
+  notes: SignInNotes,
 ): Promise<AzureBlobCheckOutcome> {
   let service: BlobServiceClient;
   const usesIdentity = 'authMethod' in settings;
@@ -155,14 +170,15 @@ export async function checkAzureBlobAccess(
     }
     return 'accepted';
   } catch (error) {
+    const noToken = usesIdentity && isAzureCredentialUnavailable(error);
     const outcome: AzureBlobCheckOutcome =
-      usesIdentity &&
-      isAzureCredentialUnavailable(error) &&
-      !isTemporaryIdentityFailure(error)
-        ? 'noIdentity'
-        : isUnanswered(vendorStatus(error))
-          ? 'unavailable'
-          : 'refused';
+      noToken && notes.blocked
+        ? 'signInBlocked'
+        : noToken && !isTemporaryIdentityFailure(error)
+          ? 'noIdentity'
+          : isUnanswered(vendorStatus(error))
+            ? 'unavailable'
+            : 'refused';
     logger.warn('Azure Blob Storage settings check failed', {
       outcome,
       ...storageCause(error),
