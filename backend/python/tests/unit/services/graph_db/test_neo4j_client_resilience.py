@@ -1051,6 +1051,18 @@ class TestRepeatedFailedConnectsPause:
             up[0] = True
             assert await client.connect() is True, "one failure after a success does not pause"
 
+    async def test_a_client_connected_again_after_a_disconnect_does_not_wait_out_the_pause(self, ensure_db) -> None:
+        built: list = []
+        up = [False]
+        with self._dialling(built, up=up):
+            client = _client(connect_cooldown=60)
+            assert [await client.connect(), await client.connect()] == [False, False]
+            await client.disconnect()
+            up[0] = True
+            assert await client.connect() is True
+
+        assert len(built) == 3
+
     async def test_the_pause_is_the_failing_loops_own(self, ensure_db) -> None:
         built: list = []
         up = [False]

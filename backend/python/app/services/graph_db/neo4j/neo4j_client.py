@@ -645,6 +645,8 @@ class Neo4jClient:
                 self._forget_session(txn_id)
 
             with self._drivers_lock:
+                # A client that is connected again starts afresh. For every loop: one whose connects all failed has no driver here.
+                self._connect_down.clear()
                 owned = list(self._drivers.items())
             override = self._driver_override
             if override is not None:
