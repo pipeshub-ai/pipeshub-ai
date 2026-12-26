@@ -127,6 +127,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
     const tx = asMongoSession(txHandle);
     // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
     // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `requestedAt` is the latest deletion's, so the wait before the person's data is erased is that one's too.
     // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
     // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await AgentPrincipalErasureModel.updateOne(
@@ -137,13 +138,13 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           orgId: request.orgId,
           userId: request.userId,
           by: request.by,
-          requestedAt: request.requestedAt,
           auditRetentionDays: 0,
           auditRemoveAfter: null,
           journaled: 0,
           counts: {},
         },
         $set: {
+          requestedAt: request.requestedAt,
           step: USER_ERASURE_STEPS[0],
           cursor: null,
           failures: 0,
