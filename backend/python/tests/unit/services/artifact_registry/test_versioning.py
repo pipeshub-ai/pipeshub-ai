@@ -162,6 +162,20 @@ class TestAddVersion:
         record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
         assert record["version"] == 2
 
+    async def test_new_bytes_clear_the_old_checksum(self) -> None:
+        manager, graph, _ = _make_manager()
+        actor = Actor(org_id=ORG, user_id=USER)
+        created = await manager.create(
+            actor=actor, name="report.pdf", artifact_type=ArtifactType.OTHER,
+            mime_type="application/pdf", content=b"v1-bytes", conversation_id="conv-1",
+        )
+        record = graph.nodes[CollectionNames.RECORDS.value][created.artifact_id]
+        record["md5Checksum"] = "of-the-old-bytes"  # as indexing leaves it
+
+        await manager.add_version(actor=actor, artifact_id=created.artifact_id, content=b"v2-bytes-longer")
+
+        assert graph.nodes[CollectionNames.RECORDS.value][created.artifact_id].get("md5Checksum") is None
+
     async def test_identical_content_deduplicates_without_bumping_version(self) -> None:
         manager, graph, blob = _make_manager()
         actor = Actor(org_id=ORG, user_id=USER)

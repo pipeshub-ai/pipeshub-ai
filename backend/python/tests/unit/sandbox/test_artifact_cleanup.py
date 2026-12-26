@@ -863,6 +863,13 @@ class TestTheRepairCompletesTheBumpThatFailed:
         assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
         await self._assert_repaired_to(graph, blob, artifact_id, complete + 2)
 
+    async def test_a_completed_bump_does_not_keep_the_old_bytes_checksum(self, monkeypatch) -> None:
+        graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1, fail_on="records")
+        graph.nodes["records"][artifact_id]["md5Checksum"] = "of-the-old-bytes"
+
+        assert await reconcile_pending_artifacts(graph, blob, self.ORG) == 1
+        assert graph.nodes["records"][artifact_id].get("md5Checksum") is None
+
     async def test_a_repair_cut_short_after_the_artifact_write_is_completed_by_the_next_pass(self, monkeypatch) -> None:
         graph, blob, artifact_id = await self._bumps(monkeypatch, complete=1, fail_on="artifacts")
         with self._failing(graph, "records"):
