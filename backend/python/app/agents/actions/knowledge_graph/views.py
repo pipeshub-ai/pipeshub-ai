@@ -34,14 +34,24 @@ if TYPE_CHECKING:
     from app.utils.chat_helpers import RecordIdShortener
 
 _MAX_NAME_LEN = 80
-# Raised alongside navigate()'s default/max `limit` (see navigator.py's
-# _MAX_LIMIT) so a full page of 50-200 condensed rows renders without
-# hitting the hard-truncation fallback below.
+# A lookup is cut at this size. A navigate listing never drops a row: its next
+# call resumes after the whole page, so a row cut here would never be shown.
+# Rows are shortened to fit instead (`_fit_rows`), and a page that does not fit
+# even then runs past it, bounded by `limit`.
 _MAX_RESPONSE_BYTES = 25_000
 # Cap on ids named in one read hint. Matches `build_candidates`' max_candidates
 # so both paths offer the model the same number of records to read at once.
 _MAX_READ_HINT_IDS = 8
-_TRUNCATION_LINE = "... (output truncated — use page= to continue)"
+_TRUNCATION_LINE = "... (output truncated — look up fewer identifiers per call, or add connector_name=)"
+ROWS_SHORTENED_NOTE = "(Some rows are shortened so that all of this page fits; open a row to see all its details.)"
+_HEAD_CUT_LINE = "… (details shortened)"
+# A longer line of the opened record's metadata may be clipped; a shorter one never is.
+_MIN_LINE_BYTES = 120
+# A longer link is left out: a clipped one would not open.
+_MAX_URL_CHARS = 2_000
+_URL_TOO_LONG = "(too long to show)"
+# How `Record.to_llm_context()` starts the line with the record's link.
+_URL_LINE = "Web URL: "
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
 
 
@@ -60,10 +70,20 @@ CITE_NOTE = (
 )
 
 
+def _flat(text: str) -> str:
+    """`text` on one line, so a value cannot pass for a row or a heading of the listing."""
+    return " ".join(text.splitlines())
+
+
 def _trunc(name: str, n: int = _MAX_NAME_LEN) -> str:
+    name = _flat(name)
     if len(name) <= n:
         return name
     return name[: n - 1] + "…"
+
+
+def _link(url: str) -> str:
+    return _flat(url) if len(url) <= _MAX_URL_CHARS else _URL_TOO_LONG
 
 
 def _compact_date(epoch_ms: int | None) -> str | None:
@@ -97,6 +117,69 @@ def _read_hint(record_ids: list[str], shortener: "RecordIdShortener | None" = No
     return f"knowledgegraph__fetch_record(record_ids=[{ids}]) to read the content"
 
 
+# Which optional parts of a row are kept first when a page has to be shortened.
+# The URL goes first: the row's id and cite id already identify the record.
+_KEEP_DETAIL, _KEEP_CREATED, _KEEP_SUMMARY, _KEEP_MODIFIED, _KEEP_URL = range(1, 6)
+# A summary cut shorter than this says nothing.
+_MIN_SUMMARY_BYTES = 24
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def _clip(text: str, max_bytes: int) -> str:
+    """`text` within `max_bytes` bytes, marked where it was cut."""
+    if _size(text) <= max_bytes:
+        return text
+    kept = text.encode("utf-8")[: max(max_bytes - _size("…"), 0)]
+    return kept.decode("utf-8", errors="ignore") + "…"
+
+
+def _clip_line(line: str, max_bytes: int) -> str:
+    """A line of a record's metadata within `max_bytes`. A link is left out instead: a clipped one would not open."""
+    if line.startswith(_URL_LINE) and _size(line) > max_bytes:
+        return _URL_LINE + _URL_TOO_LONG
+    return _clip(line, max_bytes)
+
+
+def _row_parts(
+    row: NodeRow,
+    shortener: "RecordIdShortener | None",
+    cite: str | None,
+) -> list[tuple[int, str]]:
+    """A row's parts in print order, each with its keep priority (0: always printed)."""
+    id_label = row.display_id_label.lower().replace(" ", "_")  # record_id or node_id
+    parts = [
+        (0, f"[{row.node_type}/{_trunc(row.sub_type or '?')}]"),
+        (0, _trunc(row.name)),
+        (0, f"| {id_label}={_short(row.id, shortener)}"),
+    ]
+    if cite:
+        parts.append((0, f"| cite={cite}"))
+    if row.level > 1:
+        parts.append((0, f"| Level {row.level}"))
+    created_label = _compact_date(row.source_created_at)
+    if created_label:
+        parts.append((_KEEP_CREATED, f"| {'uploaded' if row.upload_dated else 'created'}: {created_label}"))
+    modified_label = _compact_date(row.source_modified_at)
+    if modified_label and modified_label != created_label and not row.upload_dated:
+        parts.append((_KEEP_MODIFIED, f"| modified: {modified_label}"))
+    if row.detail:
+        parts.append((_KEEP_DETAIL, f"| {_flat(row.detail)}"))
+    if row.web_url:
+        parts.append((_KEEP_URL, f"| url={_link(row.web_url)}"))
+    if row.context_summary:
+        parts.append((_KEEP_SUMMARY, f"| {_flat(row.context_summary)}"))
+    if row.has_children:
+        parts.append((0, "| has children"))
+    return parts
+
+
+def _join_row(parts: list[tuple[int, str]], indent: int = 0) -> str:
+    return "  " * indent + "- " + " ".join(text for _, text in parts)
+
+
 def _row_line(
     row: NodeRow,
     shortener: "RecordIdShortener | None" = None,
@@ -109,28 +192,80 @@ def _row_line(
     carries `row.level` > 1 for rows below the immediate parent — shown
     inline as `| Level N` since rows are no longer nested/indented.
     """
-    id_label = row.display_id_label.lower().replace(" ", "_")  # record_id or node_id
-    parts = [f"[{row.node_type}/{row.sub_type or '?'}]", _trunc(row.name)]
-    parts.append(f"| {id_label}={_short(row.id, shortener)}")
-    if cite:
-        parts.append(f"| cite={cite}")
-    if row.level > 1:
-        parts.append(f"| Level {row.level}")
-    created_label = _compact_date(row.source_created_at)
-    if created_label:
-        parts.append(f"| {'uploaded' if row.upload_dated else 'created'}: {created_label}")
-    modified_label = _compact_date(row.source_modified_at)
-    if modified_label and modified_label != created_label and not row.upload_dated:
-        parts.append(f"| modified: {modified_label}")
-    if row.detail:
-        parts.append(f"| {row.detail}")
-    if row.web_url:
-        parts.append(f"| url={row.web_url}")
-    if row.context_summary:
-        parts.append(f"| {row.context_summary}")
-    if row.has_children:
-        parts.append("| has children")
-    return "  " * indent + "- " + " ".join(parts)
+    return _join_row(_row_parts(row, shortener, cite), indent)
+
+
+def _shortened_parts(parts: list[tuple[int, str]], max_bytes: int) -> list[tuple[int, str]]:
+    """The row's parts within `max_bytes`, or just its always-printed ones when those alone are longer."""
+    kept = {i: text for i, (priority, text) in enumerate(parts) if not priority}
+    room = max_bytes - _size(_join_row([(0, text) for text in kept.values()]))
+    for priority, i, text in sorted((priority, i, text) for i, (priority, text) in enumerate(parts) if priority):
+        fits = _size(text) + 1 <= room
+        if not fits and (priority != _KEEP_SUMMARY or room - 1 < _MIN_SUMMARY_BYTES):
+            continue
+        kept[i] = text if fits else _clip(text, room - 1)
+        room -= _size(kept[i]) + 1
+    return [(parts[i][0], kept[i]) for i in sorted(kept)]
+
+
+def _as_printed(row: NodeRow, parts: list[tuple[int, str]]) -> NodeRow:
+    """`row` holding only the dates and summary that its printed `parts` state."""
+    printed = dict(parts)
+    summary = printed.get(_KEEP_SUMMARY)
+    return row.model_copy(update={
+        "source_created_at": row.source_created_at if _KEEP_CREATED in printed else None,
+        "source_modified_at": row.source_modified_at if _KEEP_MODIFIED in printed else None,
+        "context_summary": summary.removeprefix("| ") if summary else None,
+    })
+
+
+def _ceiling(floors: list[int], sizes: list[int], budget: int) -> int:
+    """The highest size no entry may exceed, its own floor apart, for them all to fit `budget`."""
+    low, high = 0, max(sizes, default=0)
+    while low < high:
+        ceiling = (low + high + 1) // 2
+        if sum(max(floor, min(size, ceiling)) for floor, size in zip(floors, sizes)) <= budget:
+            low = ceiling
+        else:
+            high = ceiling - 1
+    return low
+
+
+def _fit_rows(rows: list[list[tuple[int, str]]], budget: int) -> tuple[list[list[tuple[int, str]]], bool]:
+    """The parts each row's line prints, within `budget` bytes where that can be done without
+    dropping a row, and whether any row was shortened for it.
+
+    Every row gets the same ceiling, the highest that fits, so short rows stay
+    whole and only the long ones give something up.
+    """
+    full = [_join_row(parts) for parts in rows]
+    sizes = [_size(line) + 1 for line in full]
+    if sum(sizes) <= budget:
+        return rows, False
+    floors = [_size(_join_row([part for part in parts if not part[0]])) + 1 for parts in rows]
+    low = _ceiling(floors, sizes, budget)
+    printed = [parts if size <= low else _shortened_parts(parts, low - 1) for parts, size in zip(rows, sizes)]
+    return printed, printed != rows
+
+
+def _cut_block(block_lines: list[str], max_bytes: int) -> list[str]:
+    """The opened record's metadata within about `max_bytes`: long lines are
+    clipped and short ones kept, so a ticket's status or a mail's copy list
+    survives a long summary. A block of too many lines for that also loses lines
+    from the end, its `* Field:` lines last and its first two never."""
+    sizes = [_size(line) + 1 for line in block_lines]
+    if sum(sizes) <= max_bytes:
+        return block_lines
+    room = max_bytes - _size(_HEAD_CUT_LINE) - 1
+    floors = [min(size, _MIN_LINE_BYTES) for size in sizes]
+    limit = max(_ceiling(floors, sizes, room), _MIN_LINE_BYTES)
+    kept = [_clip_line(line, limit - 1) for line in block_lines]
+    over = sum(_size(line) + 1 for line in kept) - room
+    for fields in (False, True):
+        for index in range(len(kept) - 1, _name_line(block_lines), -1):
+            if over > 0 and kept[index].startswith("* ") is fields:
+                over -= _size(kept.pop(index)) + 1
+    return [*kept, _HEAD_CUT_LINE]
 
 
 # ---------------------------------------------------------------------------
@@ -144,16 +279,16 @@ def _name_line(block_lines: list[str]) -> int:
     return min(1, len(block_lines) - 1)
 
 
-def _cap(lines: list[str], owners: list[tuple[int, str]], *, strip: bool = False) -> tuple[str, list[str]]:
-    """Join `lines`, cut at `_MAX_RESPONSE_BYTES`, and list the ids whose own
+def _cap(lines: list[str], owners: list[tuple[int, str]]) -> tuple[str, list[str]]:
+    """Join and strip `lines`, cut at `_MAX_RESPONSE_BYTES`, and list the ids whose own
     line (`owners`: line index, id) was emitted whole, in emission order.
 
     Taken from the structure rather than parsed back out of the text, so a
     name or summary that spells out another node's id cannot count for it.
     """
     joined = "\n".join(lines)
-    text = joined.strip() if strip else joined
-    lead = len(joined.encode("utf-8")) - len(joined.lstrip().encode("utf-8")) if strip else 0
+    text = joined.strip()
+    lead = len(joined.encode("utf-8")) - len(joined.lstrip().encode("utf-8"))
     encoded = text.encode("utf-8")
     if len(encoded) <= _MAX_RESPONSE_BYTES:
         return text, list(dict.fromkeys(rid for _, rid in owners))
@@ -182,6 +317,7 @@ def render_navigation_view_with_ids(
     page: int,
     shortener: "RecordIdShortener | None" = None,
     cite_refs: Mapping[str, str] | None = None,
+    shortened_to: dict[str, NodeRow | str] | None = None,
 ) -> tuple[str, list[str]]:
     """Render a NavigationView to the flat-text format the agent sees, plus
     the ids of the nodes whose own line made it past the byte cap, in the
@@ -191,7 +327,9 @@ def render_navigation_view_with_ids(
     Record nodes print their full `Record.to_llm_context()` block and a
     `Next:` hint for reading their content, so a walk down a hierarchy ends
     somewhere the model can act on rather than at a bare id.
-    Response is byte-capped at _MAX_RESPONSE_BYTES.
+    Every row of the page is printed: `Children A-B` and the `Next:` call
+    count the whole page. Past `_MAX_RESPONSE_BYTES` the opened record's
+    metadata and the longer rows are shortened to fit.
 
     `shortener` (TEMPORARY token-savings experiment — see
     `RecordIdShortener`) replaces every id this function prints with a
@@ -200,10 +338,14 @@ def render_navigation_view_with_ids(
 
     `cite_refs` (Record ID -> Citation ID) marks the records an answer may
     cite for what this listing states about them.
+
+    `shortened_to` is filled with what was printed of each record that was
+    shortened: its row, or the opened record's metadata block.
     """
     cite_refs = cite_refs or {}
     lines: list[str] = []
-    owners: list[tuple[int, str]] = []
+    ids: list[str] = []
+    block_span: tuple[int, int] | None = None
     # A folder has no content of its own, so no read parses it whatever its status says.
     status = view.indexing_status
     if view.current and view.current.node_type == "folder" and is_not_indexed(status):
@@ -214,10 +356,10 @@ def render_navigation_view_with_ids(
         if view.breadcrumbs or view.current:
             crumb_parts = []
             for bc in view.breadcrumbs:
-                crumb_parts.append(f"{bc.name} ({bc.node_type}, id={_short(bc.id, shortener)})")
+                crumb_parts.append(f"{_trunc(bc.name)} ({bc.node_type}, id={_short(bc.id, shortener)})")
             if view.current:
                 crumb_parts.append(
-                    f"{view.current.name} ({view.current.node_type}, id={_short(view.current.id, shortener)})"
+                    f"{_trunc(view.current.name)} ({view.current.node_type}, id={_short(view.current.id, shortener)})"
                 )
             lines.append("Path: " + " > ".join(crumb_parts))
         else:
@@ -234,16 +376,17 @@ def render_navigation_view_with_ids(
                 if shortener is not None:
                     context_block = shortener.shorten_record_ids_in_text(context_block)
                 block_lines = context_block.split("\n")
-                owners.append((len(lines) + _name_line(block_lines), cur.id))
+                ids.append(cur.id)
+                block_span = (len(lines), len(lines) + len(block_lines))
                 lines.extend(block_lines)
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if is_not_indexed(status):
-                    lines.extend(not_indexed_note(status, name=cur.name, listing=True).split("\n"))
+                    lines.extend(not_indexed_note(status, name=_trunc(cur.name), listing=True).split("\n"))
             else:
                 lines.append(f"Node: {_trunc(cur.name)}")
                 type_str = f"{cur.node_type}/{cur.sub_type}" if cur.sub_type else cur.node_type
-                connector_str = f"Connector: {view.connector}" if view.connector else ""
+                connector_str = f"Connector: {_trunc(view.connector)}" if view.connector else ""
                 unindexed = is_not_indexed(view.indexing_status)
                 indexed_str = (
                     f"Indexed: {view.indexing_status}"
@@ -252,16 +395,16 @@ def render_navigation_view_with_ids(
                 meta = " | ".join(filter(None, [f"Type: {type_str}", connector_str, indexed_str]))
                 if meta:
                     lines.append(meta)
-                owners.append((len(lines), cur.id))
+                ids.append(cur.id)
                 lines.append(f"{cur.display_id_label}: {_short(cur.id, shortener)}")
                 if view.web_url:
-                    lines.append(f"URL: {view.web_url}")
+                    lines.append(f"URL: {_link(view.web_url)}")
                 if cur.id in cite_refs:
                     lines.append(f"Citation ID: {cite_refs[cur.id]}")
                 if unindexed:
                     # Same note as with a context block: it says whether the read
                     # hint below is offered.
-                    lines.extend(not_indexed_note(status, name=cur.name, listing=True).split("\n"))
+                    lines.extend(not_indexed_note(status, name=_trunc(cur.name), listing=True).split("\n"))
 
     # Children listing
     pag = view.pagination
@@ -279,9 +422,6 @@ def render_navigation_view_with_ids(
             lines.append(f"\nChildren {shown_start}-{shown_end}{total_label}:")
         else:
             lines.append("\nChildren:")
-        for row in view.rows:
-            owners.append((len(lines), row.id))
-            lines.append(_row_line(row, shortener, cite=cite_refs.get(row.id)))
     elif view.preparing:
         lines.append(f"\n({PREPARING})")
     elif view.rows_filtered and pag and pag.has_next:
@@ -291,12 +431,13 @@ def render_navigation_view_with_ids(
     else:
         lines.append("\n(no items at root — no connected apps or no access)")
 
+    # Rows are added last, once the space the rest takes is known.
+    rows_at = len(lines)
+
     # Related (page 1 only)
-    if page == 1 and view.related:
+    related = view.related if page == 1 else []
+    if related:
         lines.append("\nRelated:")
-        for row in view.related:
-            owners.append((len(lines), row.id))
-            lines.append(_row_line(row, shortener, cite=cite_refs.get(row.id)))
 
     # Next-step hints
     hints: list[str] = []
@@ -345,7 +486,39 @@ def render_navigation_view_with_ids(
     if hints:
         lines.append("\nNext: " + " | ".join(hints))
 
-    return _cap(lines, owners)
+    listed = [*view.rows, *related]
+    parts = [_row_parts(row, shortener, cite_refs.get(row.id)) for row in listed]
+    rest = _size("\n".join(lines)) + 1
+    over = rest + sum(_size(_join_row(p)) + 1 for p in parts) - _MAX_RESPONSE_BYTES
+    if over > 0 and block_span:
+        # A record's metadata gives way before the rows do, down to a third of the cap.
+        start, end = block_span
+        block = lines[start:end]
+        cut = _cut_block(block, max(_size("\n".join(block)) - over, _MAX_RESPONSE_BYTES // 3))
+        lines[start:end] = cut
+        if shortened_to is not None and cut != block:
+            shortened_to[view.current.id] = "\n".join(cut)
+        rows_at += len(cut) - len(block)
+        rest = _size("\n".join(lines)) + 1
+    budget = _MAX_RESPONSE_BYTES - rest
+    printed, shortened = _fit_rows(parts, budget)
+    if shortened:
+        printed, _ = _fit_rows(parts, budget - _size(ROWS_SHORTENED_NOTE) - 1)
+    if shortened_to is not None:
+        shortened_to.update(
+            (row.id, _as_printed(row, kept)) for row, whole, kept in zip(listed, parts, printed) if kept != whole
+        )
+    row_lines = [_join_row(row_parts) for row_parts in printed]
+    children = row_lines[: len(view.rows)]
+    if shortened:
+        children.append(ROWS_SHORTENED_NOTE)
+    # The related rows go under their heading, which is now as far past `rows_at` as before.
+    if related:
+        heading = lines.index("\nRelated:", rows_at) + 1
+        lines[heading:heading] = row_lines[len(view.rows):]
+    lines[rows_at:rows_at] = children
+
+    return "\n".join(lines), list(dict.fromkeys([*ids, *(row.id for row in listed)]))
 
 
 # ---------------------------------------------------------------------------
@@ -378,12 +551,12 @@ def _render_match(
         if m.external_id:
             lines.append(f"External ID: {m.external_id}")
         if m.web_url:
-            lines.append(f"URL: {m.web_url}")
+            lines.append(f"URL: {_link(m.web_url)}")
     if cite:
         lines.append(f"Citation ID: {cite}")
     next_hint = f'Next: navigate(node_id="{_short(m.id, shortener)}") to list children and linked records'
     if is_not_indexed(m.indexing_status):
-        lines.append(not_indexed_note(m.indexing_status, name=m.name, listing=True))
+        lines.append(not_indexed_note(m.indexing_status, name=_trunc(m.name), listing=True))
     if is_not_indexed(m.indexing_status) and not is_readable_on_request(m.indexing_status):
         # The record exists; only its content is missing. Pointing at a read
         # that cannot succeed sends the model to search instead, which cannot
@@ -468,7 +641,7 @@ def _cap_whole_matches(
     The ids returned as shown are the ones the answer's label names and the
     model may fetch, so the text must hold no other match's id or name.
     """
-    text, emitted = _cap(lines, owners, strip=True)
+    text, emitted = _cap(lines, owners)
     shown = set(emitted)
     cut = next((i for i, (_, rid) in enumerate(owners) if rid not in shown), None)
     if cut is None:
