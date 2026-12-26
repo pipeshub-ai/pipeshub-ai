@@ -65,6 +65,12 @@ async function etcdSetting(etcd: Etcd3, key: string): Promise<string | null> {
   return kv && String(kv.lease || 0) === '0' ? kv.value.toString() : null;
 }
 
+/** etcd stopped answering while it was being compared with Redis. */
+class EtcdLost extends Error {}
+const orEtcdLost = (error: unknown): never => {
+  throw new EtcdLost((error as Error).message);
+};
+
 /** How the settings in Redis differ from etcd's, by key name. */
 interface EtcdDifference {
   etcdSettings: number;
@@ -373,7 +379,7 @@ export class KVStoreMigrationService {
     }
   }
 
-  /** Reads both stores and writes neither. null when etcd cannot be reached. */
+  /** Reads both stores and writes neither. null when etcd cannot be reached, or stops answering before the end. */
   private async compareWithEtcd(
     held: readonly string[],
   ): Promise<EtcdDifference | null> {
@@ -390,8 +396,8 @@ export class KVStoreMigrationService {
         changed: [],
         extra: [],
       };
-      for (const key of await etcdKeys(etcd)) {
-        const value = await etcdSetting(etcd, key);
+      for (const key of await etcdKeys(etcd).catch(orEtcdLost)) {
+        const value = await etcdSetting(etcd, key).catch(orEtcdLost);
         if (value === null) continue;
         difference.etcdSettings += 1;
         if (!unmatched.delete(key)) difference.missing.push(key);
@@ -405,6 +411,12 @@ export class KVStoreMigrationService {
         (name) => !GENERATED_KEYS.includes(name),
       );
       return difference;
+    } catch (error) {
+      if (!(error instanceof EtcdLost)) throw error;
+      this.logger.warn('etcd stopped answering while it was compared', {
+        error,
+      });
+      return null;
     } finally {
       await this.disconnect();
     }
@@ -456,8 +468,9 @@ export class KVStoreMigrationService {
       const allKeys = await etcdKeys(etcd);
       this.logger.info(`Found ${allKeys.length} keys in etcd`);
 
-      // Read everything first, so that a conflict or an unreadable key leaves Redis as it was
-      const missing: [string, string][] = [];
+      // Read everything first, so that a conflict or an unreadable key leaves Redis as it was. Only names are kept: the
+      // values together may not fit in memory.
+      const missing: string[] = [];
       const conflicts: string[] = [];
       for (const key of allKeys) {
         try {
@@ -469,7 +482,7 @@ export class KVStoreMigrationService {
           }
           // the same key, with the value as it is (preserving encryption)
           const current = await redis.get(names.key(key));
-          if (current === null) missing.push([key, value]);
+          if (current === null) missing.push(key);
           else if (current === value) result.migratedKeys.push(key);
           else if (GENERATED_KEYS.includes(key)) result.skippedKeys.push(key);
           else conflicts.push(key);
@@ -480,8 +493,13 @@ export class KVStoreMigrationService {
       }
 
       if (conflicts.length === 0 && result.failedKeys.length === 0) {
-        for (const [key, value] of missing) {
+        for (const key of missing) {
           try {
+            const value = await etcdSetting(etcd, key);
+            if (value === null) {
+              result.skippedKeys.push(key);
+              continue;
+            }
             if (await copied()) return copiedByAnother();
             const fullKey = names.key(key);
             if (
@@ -515,7 +533,7 @@ export class KVStoreMigrationService {
         const settled = new Set([...result.migratedKeys, ...conflicts]);
         result.error = conflictMessage(
           conflicts,
-          missing.filter(([key]) => !settled.has(key)).length,
+          missing.filter((key) => !settled.has(key)).length,
           names.prefix,
         );
         return result;

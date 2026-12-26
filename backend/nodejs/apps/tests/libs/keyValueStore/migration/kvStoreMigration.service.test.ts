@@ -693,6 +693,47 @@ describe('libs/keyValueStore/migration/kvStoreMigration.service', () => {
       expect([...data.keys()].sort()).to.deep.equal([a, flag])
     })
 
+    it('keeps no values while it copies: each is read again just before it is written', async () => {
+      const data = new Map<string, string>()
+      const etcd: Record<string, string> = { '/a': '1', '/b': '2', '/c': '3' }
+      const result = await start(data, etcd, {
+        beforeSet: once(async () => {
+          etcd['/b'] = 'changed'
+          delete etcd['/c']
+        }),
+      }).migrate()
+      expect(result.success).to.equal(true)
+      expect(data.get(b)).to.equal('changed')
+      expect(result.skippedKeys).to.deep.equal(['/c'])
+    })
+
+    for (const [when, failing] of [['a value', 2], ['the first value', 1]] as const) {
+      it(`does not compare, rather than fail or call it equal, when etcd stops answering at ${when}`, async () => {
+        let reads = 0
+        const service = start(new Map([[a, '1'], [b, '2']]), { '/a': '1', '/b': '2' }, {
+          beforeRead: async () => {
+            if (++reads === failing) throw new Error('etcd went away')
+          },
+        })
+        sinon.stub(service as any, 'redisSettings').resolves(['/a', '/b'])
+        expect(await service.differencesFromEtcd()).to.equal(null)
+      })
+    }
+
+    it('does not hide a Redis that stops answering during the comparison', async () => {
+      const service = start(new Map(), { '/a': '1' })
+      sinon.stub(service as any, 'redisSettings').resolves(['/a'])
+      ;(service as any).connect.callsFake(async () => {
+        ;(service as any).etcdClient = fakeEtcd({ '/a': '1' })
+        ;(service as any).redisClient = {
+          get: async () => Promise.reject(new Error('Redis went away')),
+          quit: async () => 'OK',
+        }
+      })
+      const failed = await service.differencesFromEtcd().then(() => null, (error: Error) => error.message)
+      expect(failed).to.equal('Redis went away')
+    })
+
     it('writes nothing when a key cannot be read', async () => {
       const data = new Map<string, string>()
       let reads = 0
