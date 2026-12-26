@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email
+import re
 from email import policy
 from email.parser import BytesHeaderParser
 from email.utils import parsedate_to_datetime
@@ -42,6 +43,7 @@ _MAIL_HEADERS = frozenset({
 _MAX_HEADER_CHARS = 64 * 1024
 # Real mail nests a handful of multiparts; choosing a version in each level takes time quadratic in the depth.
 _MAX_DEPTH = 100
+_PART_HEADER = re.compile(r"^content-(?:type|transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _headers(message: Message) -> dict[str, str]:
@@ -71,6 +73,11 @@ def _date(value: str) -> str:
         return _decoded(value)
 
 
+def _attached(part: Message) -> bool:
+    """Whether a part of a mail is an attachment: it says so, or it has a file name (many programs send only the name)."""
+    return part.get_content_disposition() == "attachment" or bool(part.get_filename())
+
+
 def _parts(root: Message, *, one_version: bool = True) -> Iterator[Message]:
     """The parts of *root* that hold no others, or are attached, in order."""
     stack = [(root, 0)]
@@ -78,8 +85,8 @@ def _parts(root: Message, *, one_version: bool = True) -> Iterator[Message]:
         part, depth = stack.pop()
         kind = part.get_content_type()
         # An attached multipart is one attachment: what it holds is not the mail's own text. The mail itself is always opened.
-        attached = part.get_content_disposition() == "attachment" and not (one_version and part is root)
-        children = part.get_payload() if kind.startswith("multipart/") and not attached else None
+        opened = kind.startswith("multipart/") and ((one_version and part is root) or not _attached(part))
+        children = part.get_payload() if opened else None
         if not isinstance(children, list):
             yield part
             continue
@@ -94,7 +101,7 @@ def _best_version(versions: list[Message]) -> list[Message]:
     for wanted in ("text/html", "text/plain"):
         for version in reversed(versions):
             if any(
-                p.get_content_type() == wanted and _text(p).strip()
+                p.get_content_type() == wanted and not _attached(p) and _text(p).strip()
                 for p in _parts(version, one_version=False)
             ):
                 return [version]
@@ -127,10 +134,13 @@ def _page(message: Message) -> str:
     attachments: list[str] = []
     for part in _parts(message):
         kind = part.get_content_type()
-        # A multipart that holds no parts lost its boundary: what it has is its text.
-        plain = kind == "text/plain" or kind.startswith("multipart/")
-        if part.get_content_disposition() == "attachment" or not (plain or kind == "text/html"):
+        # A multipart that holds no parts lost its boundary: what it has is its text, unless its parts are still in there.
+        unsplit = kind.startswith("multipart/")
+        plain = unsplit or kind == "text/plain"
+        if (part is not message and _attached(part)) or not (plain or kind == "text/html"):
             attachments.append(_attachment(part))
+        elif unsplit and _PART_HEADER.search(_text(part)):
+            raise ValueError("a multipart whose parts cannot be told apart")
         else:
             body.append(text_html(_text(part)) if plain else body_html(_text(part)))
     return mail_page(

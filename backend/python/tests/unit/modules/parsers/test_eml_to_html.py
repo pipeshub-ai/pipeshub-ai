@@ -115,17 +115,31 @@ def test_an_attached_mail_is_listed_by_its_subject_and_not_read() -> None:
     assert "INNER BODY" not in page and "i@x.test" not in page
 
 
-def test_an_attached_multipart_is_one_attachment_and_not_read() -> None:
-    bundle = b'Content-Disposition: attachment; filename="bundle.mime"\r\n' + _multipart(
+@pytest.mark.parametrize("named", ['Content-Disposition: attachment; filename="bundle.mime"', 'Content-Disposition: inline; filename="bundle.mime"'])
+def test_an_attached_multipart_is_one_attachment_and_not_read(named: str) -> None:
+    bundle = named.encode() + b"\r\n" + _multipart(
         "mixed", _part("text/plain", b"INSIDE THE BUNDLE"), boundary="inner")
     page = eml_to_html(_HEADERS + _multipart("mixed", _part("text/plain", b"see attached"), bundle))
     assert "see attached" in page and "<li>bundle.mime (multipart/mixed)</li>" in page
     assert "INSIDE THE BUNDLE" not in page
 
 
-def test_a_mail_that_calls_itself_an_attachment_is_still_opened() -> None:
-    page = eml_to_html(_HEADERS + b"Content-Disposition: attachment\r\n" + _multipart("mixed", _part("text/plain", b"the body")))
-    assert "the body" in _body(page)
+@pytest.mark.parametrize("body", [_multipart("mixed", _part("text/plain", b"the body")), _part("text/plain", b"the body")])
+def test_a_mail_that_calls_itself_an_attachment_is_still_opened(body: bytes) -> None:
+    page = eml_to_html(_HEADERS + b'Content-Disposition: attachment; filename="mail.eml"\r\n' + body)
+    assert "the body" in _body(page) and "Attachments" not in page
+
+
+def test_a_text_part_with_only_a_name_is_an_attachment() -> None:
+    page = eml_to_html(_HEADERS + _multipart(
+        "mixed", _part("text/plain", b"see attached"), _part('text/plain; name="notes.txt"', b"ATTACHED TEXT")))
+    assert "see attached" in page and "notes.txt" in page and "ATTACHED TEXT" not in page
+
+
+def test_the_unnamed_version_is_the_body_when_the_other_is_a_named_file() -> None:
+    page = eml_to_html(_HEADERS + _multipart(
+        "alternative", _part("text/plain", b"the body"), _part('text/html; name="page.html"', b"<p>ATTACHED PAGE</p>")))
+    assert "the body" in page and "ATTACHED PAGE" not in page
 
 
 @pytest.mark.parametrize("codec", ["utf-16", "utf-16-le"])
@@ -145,6 +159,15 @@ def test_an_attachment_without_a_name_is_still_listed() -> None:
 
 def test_a_multipart_that_lost_its_boundary_is_read_as_its_text() -> None:
     assert "still here" in eml_to_html(_HEADERS + b"Content-Type: multipart/mixed\r\n\r\nstill here\r\n")
+
+
+@pytest.mark.parametrize("content_type", [b"multipart/mixed", b'multipart/mixed; boundary="another"'])
+def test_a_multipart_whose_parts_cannot_be_told_apart_is_never_read_as_text(content_type: bytes) -> None:
+    """Its text is raw mail source, encoded attachments included."""
+    parts = _multipart("mixed", _part("text/plain", b"hi"), _part("text/plain", b"U0VDUkVU", "Content-Transfer-Encoding: base64"))
+    with pytest.raises(NeverTextFileError) as caught:
+        eml_to_html(_HEADERS + b"Content-Type: " + content_type + b"\r\n\r\n" + parts.partition(b"\r\n\r\n")[2])
+    assert not is_content_rejection(caught.value)
 
 
 def test_a_date_that_is_not_one_is_shown_as_written_and_the_sender_stands_in_for_from() -> None:
