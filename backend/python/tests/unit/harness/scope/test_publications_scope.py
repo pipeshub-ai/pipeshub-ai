@@ -86,6 +86,7 @@ def _service(graph: Any) -> Any:  # noqa: ANN401
         vrid: (rid, MagicMock(id="pub-1", mode="full")) for vrid, rid in PUBLISHED.items()
     })
     hits = [sw.VRID[r] for r in (sw.REC_IN, sw.REC_OUT, sw.REC_B)]
+    pubs.admitting = AsyncMock(return_value=(MagicMock(id="pub-1"),))
     service._execute_parallel_searches = AsyncMock(return_value=[
         {"score": 0.9, "content": "c", "citationType": "vectordb|document", "metadata": {"virtualRecordId": v, "orgId": sw.ORG}}
         for v in hits
@@ -183,83 +184,166 @@ async def test_the_readers_own_access_keeps_its_containers_beside_a_publication(
     assert {vrid: rid for vrid, (rid, _) in published.items()} == PUBLISHED
 
 
-async def test_the_published_scope_is_those_records_alone() -> None:
-    only = {vrid: (rid, MagicMock(id="pub-1", mode="full")) for vrid, rid in PUBLISHED.items()}
-    graph, scope = await _scope(published_only=only)
+def _published_map() -> dict[str, Any]:
+    return {vrid: (rid, MagicMock(id="pub-1", mode="full")) for vrid, rid in PUBLISHED.items()}
+
+
+async def test_the_second_scope_is_the_own_answers_records_and_the_published_ones() -> None:
+    from app.modules.retrieval.retrieval_service import _BesideOwn
+
+    own = {sw.VRID[sw.REC_IN]: sw.REC_IN}
+    graph, scope = await _scope(beside_own=_BesideOwn(own, _published_map()))
     assert not scope.use_containers
-    assert scope.accessible == PUBLISHED and set(scope.published_via) == set(PUBLISHED)
+    assert scope.accessible == {**own, **PUBLISHED}
+    assert set(scope.published_via) == set(PUBLISHED), "the reader's own record is decided by their own access"
     graph.get_accessible_virtual_record_ids.assert_not_awaited()
     graph.get_accessible_containers.assert_not_awaited()
 
 
-async def test_each_search_filters_by_organization_and_its_own_scope() -> None:
+async def test_a_record_of_the_own_answer_that_is_published_too_stays_the_readers_own() -> None:
+    from app.modules.retrieval.retrieval_service import _BesideOwn
+
+    _, scope = await _scope(beside_own=_BesideOwn(dict(PUBLISHED), _published_map()))
+    assert scope.accessible == PUBLISHED and not scope.published_via
+
+
+async def _search_end_to_end(change: Any = None) -> tuple[Any, dict[str, Any]]:  # noqa: ANN401
+    """An unscoped search of a reader with one published record; ``change(service)`` alters the stand-ins first."""
     graph, _ = _graph()
-    graph.get_records_by_record_ids = AsyncMock(return_value=[])
+    graph.get_records_by_record_ids = AsyncMock(side_effect=lambda ids, *_a, **_k: [
+        {"_key": i, "id": i, "virtualRecordId": sw.VRID.get(i), "origin": "CONNECTOR", "recordName": i,
+         "mimeType": "text/plain", "connectorName": "X", "connectorId": sw.APP_A, "webUrl": "http://x/" + i} for i in ids
+    ])
     service = _service(graph)
-    await service.search_with_filters(queries=["q"], user_id=sw.USER, org_id=sw.ORG, filter_groups={})
-    own, published = [{**(c.kwargs.get("must") or {}), **(c.kwargs.get("should") or {})}
-                      for c in service.vector_db_service.filter_collection.await_args_list]
-    assert own["orgId"] == published["orgId"] == sw.ORG
-    assert published["virtualRecordId"] == list(PUBLISHED)
+    if change is not None:
+        change(service)
+    with patch("app.agents.actions.knowledge_graph.location.resolve_ancestor_locations", AsyncMock(return_value={})):
+        answer = await service.search_with_filters(queries=["q"], user_id=sw.USER, org_id=sw.ORG, filter_groups={})
+    return service, answer
+
+
+def _vrids(answer: dict[str, Any]) -> set[str]:
+    return {hit["metadata"]["virtualRecordId"] for hit in answer["searchResults"]}
+
+
+async def test_both_searches_filter_by_organization_and_the_second_by_its_records() -> None:
+    service, answer = await _search_end_to_end()
+    own, joint = [c.kwargs["must"] for c in service.vector_db_service.filter_collection.await_args_list]
+    assert own["orgId"] == joint["orgId"] == sw.ORG
     assert not set(PUBLISHED) & set(own.get("virtualRecordId") or [])
+    assert set(PUBLISHED) < set(joint["virtualRecordId"]) <= {*PUBLISHED, sw.VRID[sw.REC_IN], sw.VRID[sw.REC_OUT]}
+    assert set(PUBLISHED) < _vrids(answer), "the reader's own records and the published one"
 
 
-async def _searches(answers: list[dict[str, Any]], published: dict[str, Any], **kwargs: Any) -> tuple[dict[str, Any], list[Any]]:  # noqa: ANN401
+async def test_a_publication_withdrawn_between_the_two_searches_discloses_nothing() -> None:
+    def withdraw(service: Any) -> None:  # noqa: ANN401
+        service.publications.admitting = AsyncMock(return_value=())     # it was live when ``published_map`` was read
+
+    _, answer = await _search_end_to_end(withdraw)
+    assert answer["searchResults"] and not set(PUBLISHED) & _vrids(answer)
+    assert "searchIncomplete" not in answer
+
+
+async def test_when_it_cannot_be_told_whether_a_publication_is_live_the_own_answer_stands_alone() -> None:
+    def unreadable(service: Any) -> None:  # noqa: ANN401
+        service.publications.admitting = AsyncMock(side_effect=RuntimeError("graph down"))
+
+    _, answer = await _search_end_to_end(unreadable)
+    assert answer["searchResults"] and not set(PUBLISHED) & _vrids(answer)
+    assert answer["searchIncomplete"] and answer["searchDegraded"] is True
+
+
+async def _searches(own: dict[str, Any], joint: Any, *, published: bool = True, **kwargs: Any) -> tuple[dict[str, Any], list[Any]]:  # noqa: ANN401
+    """``search_with_filters`` over two canned answers (``joint``: an answer, or what the second search raises)."""
     service = _service(_graph()[0])
     calls: list[Any] = []
 
-    async def once(*_: Any, _published_apart: Any = None, _published_only: Any = None, **__: Any) -> dict[str, Any]:  # noqa: ANN401
-        calls.append(_published_only)
+    async def once(*_: Any, _published_apart: Any = None, _beside_own: Any = None, **__: Any) -> dict[str, Any]:  # noqa: ANN401
+        calls.append(_beside_own)
         if _published_apart is not None:
-            _published_apart.update(published)
-        return answers[len(calls) - 1]
+            _published_apart.update({"p": ("r-p", MagicMock())} if published else {})
+            return own
+        if isinstance(joint, Exception):
+            raise joint
+        return joint
 
     service._search_with_filters_once = once
     return await service.search_with_filters(["q"], sw.USER, sw.ORG, {}, **kwargs), calls
 
 
-def _answer(*hits: tuple[str, float], status: str = "success", via: str = "own") -> dict[str, Any]:
+def _answer(*vrids: str, status: str = "success", passages: int = 1) -> dict[str, Any]:
+    """Records in this order, each with ``passages`` passages (a matched table or thread brings back all of its own)."""
     return {
-        "status": status, "message": status, "records": [{"_key": f"r-{v}"} for v, _ in hits],
-        "searchResults": [{"score": s, "content": v, "via": via,
-                           "metadata": {"point_id": v, "virtualRecordId": v, "recordId": f"r-{v}"}} for v, s in hits],
-        "virtual_to_record_map": {v: {"via": via} for v, _ in hits},
+        "status": status, "message": status, "records": [{"_key": f"r-{v}"} for v in vrids],
+        "searchResults": [
+            {"score": 0.5, "content": f"{v}{n}", "metadata": {"point_id": f"{v}{n}", "virtualRecordId": v, "recordId": f"r-{v}"}}
+            for v in vrids for n in range(passages)
+        ],
+        "virtual_to_record_map": {v: {} for v in vrids},
     }
 
 
 async def test_nothing_published_makes_no_second_search() -> None:
-    answer, calls = await _searches([_answer(("a", 0.5))], {})
+    answer, calls = await _searches(_answer("a"), None, published=False)
     assert calls == [None]
-    assert answer == _answer(("a", 0.5))
+    assert answer == _answer("a")
 
 
-async def test_the_two_answers_are_joined_within_the_limit_each_passage_once() -> None:
-    published = {"b": ("r-b", MagicMock())}
-    answer, calls = await _searches(
-        [_answer(("a", 0.9), ("b", 0.5), ("c", 0.1)), _answer(("d", 0.7), ("b", 0.5), via="published")], published, limit=3,
-    )
-    assert calls == [None, published]
-    assert [(h["content"], h["via"]) for h in answer["searchResults"]] == [("a", "own"), ("d", "published"), ("b", "own")]
-    assert answer["virtual_to_record_map"]["b"] == {"via": "own"}
-    assert {r["_key"] for r in answer["records"]} == {"r-a", "r-b", "r-d"}
-    assert "searchIncomplete" not in answer
+@pytest.mark.parametrize("joint", [_answer(status="empty_response"), _answer("a")])
+async def test_an_expanded_own_answer_is_returned_whole_when_nothing_published_matches(joint: dict[str, Any]) -> None:
+    own = _answer("a", "b", passages=40)
+    answer, calls = await _searches(own, joint, limit=2)
+    assert calls[1].own == {"a": "r-a", "b": "r-b"} and set(calls[1].published) == {"p"}
+    assert answer["searchResults"] == own["searchResults"], "every passage, in the own answer's order"
+    assert answer["records"] == own["records"]
 
 
-@pytest.mark.parametrize("failed", ["own", "published"])
-@pytest.mark.parametrize("status", ["error", "permission_check_unavailable"])
-async def test_one_failed_search_leaves_the_other_marked_incomplete(failed: str, status: str) -> None:
-    found, broken = _answer(("a", 0.5)), _answer(status=status)
-    answer, calls = await _searches([broken, found] if failed == "own" else [found, broken], {"b": ("r-b", MagicMock())})
+async def test_one_ranking_orders_own_and_published_and_limits_by_matches_not_passages() -> None:
+    joint = _answer("a", "p", passages=40)
+    answer, _ = await _searches(_answer("a", "b", passages=40), joint, limit=2)
+    assert answer["searchResults"] == joint["searchResults"]
+
+
+async def test_an_irrelevant_published_collection_does_not_move_the_best_own_hit() -> None:
+    """The second search ranks both sets in one query, so a published record that is best only among its own kind stays
+    where that query puts it: here below the own records, or out of the page."""
+    answer, _ = await _searches(_answer("a", "b"), _answer("a", "b", "p"))
+    assert [h["content"] for h in answer["searchResults"]] == ["a0", "b0", "p0"]
+    answer, _ = await _searches(_answer("a", "b"), _answer("a", "b"))
+    assert [h["content"] for h in answer["searchResults"]] == ["a0", "b0"]
+
+
+@pytest.mark.parametrize("failed", ["own", "published", "raised"])
+async def test_one_failed_search_leaves_the_other_and_marks_the_answer_and_the_turn(failed: str) -> None:
+    from app.modules.retrieval import degraded_notice
+    from app.utils.encryption.encryption_service import SecretUnavailable
+
+    broken = _answer(status="error")
+    own, joint, left = {
+        "own": (broken, _answer("p"), ["p0"]),
+        "published": (_answer("a"), broken, ["a0"]),
+        "raised": (_answer("a"), SecretUnavailable("settings store down"), ["a0"]),
+    }[failed]
+    with degraded_notice.tracking():
+        answer, calls = await _searches(own, joint)
+        final = degraded_notice.flag({})
     assert len(calls) == 2, "never searched again more widely"
-    assert [h["content"] for h in answer["searchResults"]] == ["a"]
+    assert [h["content"] for h in answer["searchResults"]] == left
     assert answer["searchIncomplete"] and answer["searchDegraded"] is True
+    assert final["searchDegraded"] is True, "the chat's final answer carries the mark"
 
 
 @pytest.mark.parametrize("other", ["error", "empty_response", "accessible_records_not_found"])
 async def test_a_failure_is_the_answer_when_the_other_search_found_nothing(other: str) -> None:
-    answer, _ = await _searches([_answer(status="permission_check_unavailable"), _answer(status=other)], {"b": ("r-b", MagicMock())})
+    answer, _ = await _searches(_answer(status="permission_check_unavailable"), _answer(status=other))
     assert answer["status"] == "permission_check_unavailable"
     assert "searchIncomplete" not in answer
+
+
+async def test_a_notice_both_searches_carry_is_said_once() -> None:
+    notice = {"connector": "X", "state": "syncing"}
+    answer, _ = await _searches({**_answer("a"), "accessNotices": [notice]}, {**_answer("a", "p"), "accessNotices": [dict(notice)]})
+    assert answer["accessNotices"] == [notice]
 
 
 async def test_a_search_on_a_callers_behalf_stays_one_bounded_search() -> None:

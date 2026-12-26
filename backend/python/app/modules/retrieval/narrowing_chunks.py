@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.exceptions.fastapi_responses import Status
+from app.modules.retrieval import degraded_notice
 from app.modules.retrieval.degraded_notice import (
     STORAGE_INCOMPLETE_FLAG,
     STORAGE_INCOMPLETE_MESSAGE,
@@ -150,27 +151,39 @@ def join_flags(final: dict[str, Any], earlier: dict[str, Any]) -> dict[str, Any]
             out[flag] = earlier[flag]
     notices = [*(out.get("accessNotices") or []), *(earlier.get("accessNotices") or [])]
     if notices:
-        out["accessNotices"] = notices if not all(isinstance(n, str) for n in notices) else list(dict.fromkeys(notices))
+        out["accessNotices"] = [n for i, n in enumerate(notices) if n not in notices[:i]]
     if lost_to_storage(final) or lost_to_storage(earlier):
         return said_incomplete(out)
     return out
 
 
-#: What an answer says when one of its two searches (the reader's own access, what is published to them) failed.
+#: What an answer says when one of its two searches (the reader's own access, what is published beside it) failed.
 PUBLISHED_SEARCH_INCOMPLETE = "Some sources could not be searched, so these results may be incomplete."
 
 
-def join_published(own: dict[str, Any], published: dict[str, Any], limit: int) -> dict[str, Any]:
-    """The answer of the search over the reader's own access and that of the one over what is published to them: the best
-    ``limit`` passages, each once, one found by both as the reader's own. When one search failed, the other's passages
-    stand and the answer says it may be incomplete; with none, the failure is the answer."""
-    failed = [r for r in (own, published) if not (_is_success(r) or _is_nothing_found(r) or is_storage_outage(r))]
-    if failed:
-        other = published if failed[0] is own else own
-        if len(failed) > 1 or not _is_success(other):
-            return failed[0]
-        return {**other, "searchIncomplete": other.get("searchIncomplete") or PUBLISHED_SEARCH_INCOMPLETE, "searchDegraded": True}
-    joined = merge_chunk_responses([own, published], limit)
-    if _is_success(own) and _is_success(published):
-        joined["virtual_to_record_map"] = {**(published.get("virtual_to_record_map") or {}), **(own.get("virtual_to_record_map") or {})}
-    return joined
+def found_records(answer: dict[str, Any]) -> dict[str, str]:
+    """The records an answer's passages come from, virtual record id -> record id."""
+    metas = [hit.get("metadata") or {} for hit in answer.get("searchResults") or [] if isinstance(hit, dict)]
+    return {m["virtualRecordId"]: m["recordId"] for m in metas if m.get("virtualRecordId") and m.get("recordId")}
+
+
+def _beside_a_failed(answer: dict[str, Any], failed: dict[str, Any] | None) -> dict[str, Any]:
+    """``answer``, said to be incomplete: the other search (None: it raised) failed. Noted for the turn's final answer too."""
+    degraded_notice.note("published_search")
+    if is_storage_outage(failed):
+        return join_flags(answer, failed)
+    return {**answer, "searchIncomplete": answer.get("searchIncomplete") or PUBLISHED_SEARCH_INCOMPLETE, "searchDegraded": True}
+
+
+def join_published(own: dict[str, Any], joint: dict[str, Any] | None) -> dict[str, Any]:
+    """The answer to a reader's search from ``own``, over their own access, and ``joint``, over the records ``own`` found
+    and what is published to them (None: it raised). ``joint`` when it found something published, else ``own`` as it is.
+    When one of them failed, the other's passages stand and the answer says it may be incomplete; with none, the failure
+    is the answer."""
+    own_failed = not (_is_success(own) or _is_nothing_found(own))
+    if not (_is_success(joint) or _is_nothing_found(joint)):
+        return _beside_a_failed(own, joint) if joint is None or _is_success(own) else own if own_failed else joint
+    if not found_records(joint).keys() - found_records(own).keys():
+        # Its notices are those of a search that found nothing; its flags say what it could not search.
+        return own if own_failed else join_flags(own, {k: v for k, v in joint.items() if k != "accessNotices"})
+    return _beside_a_failed(joint, own) if own_failed else join_flags(joint, own)

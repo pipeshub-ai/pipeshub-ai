@@ -86,7 +86,8 @@ def vrid(record_id: str) -> str:
 
 
 class Publications:
-    """The publications store at the interface retrieval reads (``enabled``, ``principal``, ``published_map``):
+    """The publications store at the interface retrieval reads (``enabled``, ``principal``, ``published_map``,
+    ``admitting``):
     ``published[user token] = [record id]``, each disclosed with mode ``full``."""
 
     def __init__(self, store: Store, world: World, published: dict[str, list[str]] | None = None, *, on: bool = False) -> None:
@@ -109,6 +110,9 @@ class Publications:
             )
             out[self.world.records[rid].get("vrid") or vrid(rid)] = (rid, publication)
         return out
+
+    async def admitting(self, principal: Principal) -> tuple[Publication, ...]:
+        return tuple(publication for _, publication in (await self.published_map(principal)).values())
 
 
 class VectorIndex:
