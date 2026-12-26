@@ -621,12 +621,19 @@ _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
-# the bound org's.
-_LOCK_NODES_AQL = """
+# the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
+# another org: then it has no lock document. This picks a lock; who may write is the caller's check (``check_agent_permission``).
+_LOCK_NODES_AQL = f"""
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
-                              RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
+                              LET unnamed = !own_app AND t != null AND t.orgId IN [null, ""]
+                              LET maker = unnamed AND t.createdBy != null ? DOCUMENT(CONCAT("{CollectionNames.USERS.value}/", t.createdBy)).orgId : null
+                              LET elsewhere = maker NOT IN [null, "", @lock_org] OR LENGTH(
+                                  FOR id IN (unnamed ? [t._id] : []) FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == id
+                                    FILTER e.type == "ORG" AND PARSE_IDENTIFIER(e._from).key != @lock_org LIMIT 1 RETURN 1) > 0
+                              RETURN {{c: g.c, k: g.k, connectorId: own_app ? app : null,
+                                      orgId: own_app OR elsewhere ? null : (t == null OR unnamed ? @lock_org : t.orgId)}})"""
 # A grant is never added or changed unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``). A write
 # that only removes grants takes the locks that exist (``_grant_write``).
 _NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
