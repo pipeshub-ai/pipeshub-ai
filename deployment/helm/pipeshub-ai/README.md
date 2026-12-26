@@ -1688,6 +1688,7 @@ These values are empty by default, which leaves the variable unset. An `extraEnv
 | --- | --- |
 | `config.hideEmail` | `HIDE_EMAIL` |
 | `config.janitorOrgPurgeDryRun` | `JANITOR_ORG_PURGE_DRY_RUN` (`false` erases the data of deleted organizations; `true` only logs. Empty follows the setting stored in the app, so clearing the value does not by itself stop an erase) |
+| `config.janitorConversationRecordRedactionDryRun` | `JANITOR_CONVERSATION_RECORD_REDACTION_DRY_RUN` (`false` empties chat answers that cite a file deleted by an earlier version; `true` makes the whole clean-up of deleted files' text report only. Empty follows the switch stored in the app: if that one turns the removal on, an empty value does not turn it off. With no stored switch they are only counted) |
 | `config.queryMaxTurnsPerWorker` | `QUERY_MAX_TURNS_PER_WORKER` |
 | `config.searchContainerFilter` | `SEARCH_CONTAINER_FILTER` |
 | `config.reranker.url`, `.model`, `.wireFormat` | `RERANKER_URL`, `RERANKER_MODEL`, `RERANKER_WIRE_FORMAT` |

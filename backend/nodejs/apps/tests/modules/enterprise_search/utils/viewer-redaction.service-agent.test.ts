@@ -181,7 +181,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (citations: unknown[], opens: string[]) => {
           const known = knownFor(opens)
           const rows = [plain, read({ citations, sourcesRead: both })]
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC })).at(-1)?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER })).at(-1)?.content
         }
         for (const citations of [[], citing(NOT_LABELLED)]) {
           expect(await told(citations, [])).to.equal('')
@@ -324,11 +324,11 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       expect(await seen([plain, read({ sourcesRead: both, citations: [] })], deleted(NOT_LABELLED))).to.deep.equal(LOST)
     })
 
-    it('an access check that could not answer for the agent, or a chat that names none, leaves it unconfirmed, never lost', async () => {
+    it('an access check that could not answer for the agent leaves it unconfirmed, never lost; an agent nothing names is lost', async () => {
       // Asked in this read with no answer: it is not asked again.
       const failed: Readable = { ...newReadable(), unsettled: new Set([`i:${AGENT_READ}`]) }
       expect(await seen([plain, read()], failed)).to.deep.equal(UNCONFIRMED)
-      expect(await seen([plain, read()], agentOpening([]), { agentKey: undefined })).to.deep.equal(UNCONFIRMED)
+      expect(await seen([plain, read()], agentOpening([]), { agentKey: undefined })).to.deep.equal(LOST)
       expect(await seen([plain, read()], failed, { fresh: () => true })).to.equal(undefined)
     })
 
@@ -517,7 +517,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (agent: Readable) => {
           const known = knownFor()
           known.asAgents = new Map([[SVC, agent]])
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[1]?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER }))[1]?.content
         }
         expect(await seen(rows, agentOpening([]))).to.deep.equal(LOST)
         expect(await seen(rows, agentOpening([AGENT_READ]))).to.equal(undefined)
@@ -545,7 +545,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (agent: Readable) => {
           const known = knownFor()
           known.asAgents = new Map([[SVC, agent]])
-          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[1]?.content
+          return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER }))[1]?.content
         }
         expect(await told(agentOpening([]))).to.equal('')
         expect(await told(agentOpening([AGENT_READ]))).to.equal('The launch moved')
@@ -598,7 +598,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
         const told = async (agent: Readable, opens: string[] = []) => {
           const known = knownFor(opens)
           known.asAgents = new Map([[SVC, agent]])
-          return (await historyForModel(appConfig, viewerOf(OTHER, ORG), rows, known, { agentKey: SVC }))[2]?.content
+          return (await historyForModel(appConfig, viewerOf(OTHER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER }))[2]?.content
         }
         expect(await told(agentOpening([NAMED]))).to.equal(answer().content)
         expect(await told(agentOpening([]), [NAMED])).to.equal(answer().content)
@@ -647,7 +647,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
       const told = async (agent: Readable) => {
         const known = knownFor()
         known.asAgents = new Map([[SVC, agent]])
-        return (await historyForModel(appConfig, viewerOf(ASKER, ORG), chat, known, { agentKey: SVC })).filter((m) => m.messageType === 'bot_response').map((m) => m.content)
+        return (await historyForModel(appConfig, viewerOf(ASKER, ORG), chat, known, { agentKey: SVC, ownerId: ASKER })).filter((m) => m.messageType === 'bot_response').map((m) => m.content)
       }
       expect(await told(agentOpening([]))).to.deep.equal(['', ''])
       expect(await told(agentOpening([AGENT_READ]))).to.deep.equal([answer().content, 'Again.'])
@@ -670,7 +670,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
     const told = async (agentOpens: string[]) => {
       const known = knownFor([NAMED])
       known.asAgents = new Map([[SVC, agentOpening(agentOpens)]])
-      const out = (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC }))[3]
+      const out = (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC, ownerId: ASKER }))[3]
       return { content: out?.content, result: (out?.parts?.[0] as { resultPreview?: string } | undefined)?.resultPreview }
     }
     expect(await told([])).to.deep.equal({ content: answer().content, result: undefined })
@@ -678,7 +678,7 @@ describe("the per-record view of a service agent's answer, read by its asker", (
   })
 
   it('leaves the history sent to the model as it was: there the label decides (#7345)', async () => {
-    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor())
+    const out = await historyForModel(appConfig, viewerOf(ASKER, ORG), [question(), answer()], knownFor(), { agentKey: undefined, ownerId: ASKER })
 
     expect(hiddenOf(out[1])).to.deep.equal(LOST)
   })
@@ -724,6 +724,76 @@ describe("the history sent to a person's model, each answer by its own asker", (
               if (!nobodys && (noted === undefined || noted === ASKER)) expect(told, what).to.equal(page)
               else expect(told, what).to.equal(false)
             }
+  })
+
+  describe("in an agent's chat, whose rows that name nobody are the owner's", () => {
+    beforeEach(() => setConversationRepository({ listRedactedRecordIds: async () => [] } as never))
+    afterEach(() => setConversationRepository())
+
+    const unnamed = { authorUserId: undefined, requestedBy: undefined }
+    const theirQuestion = question({ ...unnamed, appliedFilters: undefined })
+    /** An older stopped answer of the owner's: only its steps say what its run read. */
+    const stopped = (id: string, over: Record<string, unknown> = {}) =>
+      answer({
+        ...unnamed,
+        provenance: undefined,
+        status: 'stopped',
+        content: 'The launch moved',
+        parts: [
+          { type: 'tool_call', toolCallId: 'c1', toolName: 'retrieval_search', status: 'completed', resultPreview: `Record ID: ${id}\nThe launch moved to May.` },
+          { type: 'text', content: 'The launch moved' },
+        ],
+        ...over,
+      })
+    const told = async (rows: ViewerMessage[], agentOpens: string[], over: Partial<Readable> = {}, owner = OTHER) => {
+      const known = { ...knownFor(), ...over }
+      known.asAgents = new Map([[SVC, agentOpening(agentOpens)]])
+      return (await historyForModel(appConfig, viewerOf(ASKER, ORG), rows, known, { agentKey: SVC, ownerId: owner })).map((m) => m.content)
+    }
+
+    it("leaves out the owner's answer whose steps name a record the agent lost, though it is published to this person", async () => {
+      const mine = question({ _id: 'q3', seq: 3, appliedFilters: undefined })
+      const published = { published: new Set([AGENT_READ]) }
+      for (const over of [{}, { sourcesGiven: { recordIds: [], complete: true } }, { citations: undefined }]) {
+        const rows = [theirQuestion, stopped(AGENT_READ, over), mine]
+        expect((await told(rows, [], published))[1], JSON.stringify(over)).to.equal('')
+        expect((await told(rows, [], published, ASKER))[1], 'their own, in a chat of theirs').to.equal('The launch moved')
+      }
+      expect((await told([theirQuestion, stopped(AGENT_READ), mine], [AGENT_READ]))[1]).to.equal('The launch moved')
+    })
+
+    for (const [whose, by] of Object.entries({ 'names nobody': {}, 'names the owner': { requestedBy: OTHER } }))
+      it(`leaves out such an answer that ${whose} for a file neither the agent nor this person can open, also where its label names it`, async () => {
+        const filed = question({ ...unnamed, appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+        const later = question({ ...unnamed, _id: 'q3', seq: 3, appliedFilters: undefined })
+        const labelled = { ...label(SERVICE), direct: { ...label(SERVICE).direct, records: [FILE] } }
+        for (const provenance of [undefined, labelled]) {
+          const rows = [filed, later, stopped(FILE, { _id: 'a4', seq: 4, provenance, ...by })]
+          expect((await told(rows, []))[2], JSON.stringify(provenance)).to.equal('')
+          expect((await told(rows, [FILE]))[2], JSON.stringify(provenance)).to.equal('The launch moved')
+        }
+      })
+
+    it("keeps this person's own answer for what the owner brought while the agent can open it", async () => {
+      const filed = question({ ...unnamed, appliedFilters: undefined, attachments: [{ recordId: FILE, recordName: 'notes.pdf' }] })
+      const mine = question({ _id: 'q3', seq: 3, appliedFilters: undefined })
+      for (const citations of [[], citing(FILE)]) {
+        const reply = answer({ _id: 'a4', seq: 4, provenance: undefined, citations, sourcesRead: { recordIds: [FILE], complete: true, asAgent: true }, sourcesGiven: { recordIds: [], complete: true } })
+        const rows = [filed, mine, reply]
+        expect((await told(rows, [FILE]))[2]).to.equal(answer().content)
+        expect((await told(rows, []))[2]).to.equal('')
+        expect((await told(rows, [FILE], {}, ASKER))[2], 'what they brought themself').to.equal('')
+        const given = await sourcesGivenBy(viewerOf(ASKER, ORG), rows, rows, { ownerId: OTHER, agentChat: true, agentKey: SVC })
+        expect(given.recordIds).to.deep.equal([])
+        expect(given.asAgents?.map((part) => part.agentKey)).to.deep.equal([SVC])
+      }
+    })
+  })
+
+  it('gives nothing of what an agent read where the chat names no agent: that can’t be told', async () => {
+    const [, out] = await historyForModel(appConfig, viewerOf(ASKER, ORG), [plain, answer({ provenance: undefined, sourcesRead: read })], knownFor(), { agentKey: undefined, ownerId: ASKER })
+    expect(out?.content).to.equal('')
+    expect(hiddenOf(out)).to.deep.equal({ redacted: true, reason: 'access_check_unavailable' })
   })
 
   it("keeps another person's answer whose every record this person can open", async () => {

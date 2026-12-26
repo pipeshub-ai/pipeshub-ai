@@ -17,7 +17,10 @@ from asyncpg.exceptions import InvalidPasswordError
 import app.modules.retrieval.retrieval_service as retrieval_mod
 from app.config.constants.arangodb import Connectors, OriginTypes
 from app.core.db.errors import ConnectionLost
-from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.exceptions.graph_db_exceptions import (
+    KnowledgeHubListingBusy,
+    PermissionVerificationUnavailableError,
+)
 from app.modules.retrieval.retrieval_service import RetrievalService
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -142,8 +145,6 @@ def _raised_from(outer: Exception, cause: Exception, *, explicit: bool = True) -
 
 
 def _recorded_busy() -> Exception:
-    from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
-
     return _raised_from(KnowledgeHubListingBusy(out_of_memory=True), _client_recorded(DriverError(SENTINEL)))
 
 
@@ -179,9 +180,10 @@ async def test_check_access_writes_its_line_only_for_a_failure_no_client_recorde
 @pytest.mark.parametrize("backend", BACKENDS, ids=_name)
 @pytest.mark.parametrize(("error", "level"), [
     (lambda: ConnectionLost("cannot connect", retry_safe=True), logging.WARNING),
+    (lambda: KnowledgeHubListingBusy(timed_out=True), logging.WARNING),
     (lambda: RuntimeError("our bug"), logging.ERROR),
     (lambda: InvalidPasswordError("password authentication failed"), logging.ERROR),
-], ids=["connect_refused_unavailable", "our_bug_internal", "login_refused_internal"])
+], ids=["connect_refused_unavailable", "ran_out_of_time_unavailable", "our_bug_internal", "login_refused_internal"])
 async def test_check_access_line_is_at_the_class_level(backend, error, level) -> None:
     provider = _provider(backend, rows_error=error())
     with pytest.raises(PermissionVerificationUnavailableError):

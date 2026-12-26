@@ -59,6 +59,11 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.registry.filters import FilterCollection, IndexingFilterKey
 from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.core.sync.sync_runner import run_sync_task
 from app.connectors.sources.microsoft.common.msgraph_client import MSGraphClient
 from app.connectors.sources.microsoft.onedrive import (
@@ -79,6 +84,7 @@ from app.connectors.sources.microsoft.sharepoint_online.container_tracker import
 from app.models.entities import FileRecord, RecordGroupType, RecordType, SourcePerson
 from app.models.permission import EntityType, PermissionType
 from tests.support.harness_edition import default_harness_edition  # noqa: F401 - the fixture, used by name
+from tests.support.log_capture import assert_event_absent, logged_line
 
 # The connector as it is with no source metadata reader: these tests count every request a sync makes.
 pytestmark = pytest.mark.usefixtures("default_harness_edition")
@@ -661,6 +667,135 @@ class TestDriveDeltaSync:
         assert sorted(db.records) == ["f-ben"]
         assert drive_checkpoint(checkpoints, "u-ana") is None
         assert drive_checkpoint(checkpoints, "u-ben")["deltaLink"] == delta_link("u-ben", "D1")
+
+    async def test_a_run_that_could_not_read_a_drive_does_not_tell_the_user_it_succeeded(self, cloud, tenant, db, checkpoints, caplog) -> None:
+        caplog.set_level(logging.INFO)
+        ana = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        ben = tenant.add_user("u-ben", "ben@acme.com", "Ben")
+        ana.by_token[None] = graph_error(500, "generalException")
+        ben.by_token[None] = page([drive_item("f-ben", "ben.pdf", drive="drive-ben")], delta_link=delta_link("u-ben", "D1"))
+        connector = await ready_connector(db, checkpoints)
+
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert unread_parts() == 1
+        titles = [n["title"] for n in await notes(connector)]
+        assert "OneDrive sync finished in part" in titles and "OneDrive sync complete" not in titles
+        logged_line(caplog.records, logging.INFO, "OneDrive connector sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "OneDrive connector sync completed successfully")
+        caplog.clear()
+
+        # The failed drive kept no link, so the next run reads all of it and is a success.
+        ana.by_token[None] = page([drive_item("f-ana", "ana.pdf")], delta_link=delta_link("u-ana", "D1"))
+        ben.by_token["D1"] = page([], delta_link=delta_link("u-ben", "D2"))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+
+        assert "f-ana" in db.records and unread_parts() == 0
+        assert "OneDrive sync complete" in [n["title"] for n in await notes(connector)]
+        logged_line(caplog.records, logging.INFO, "OneDrive connector sync completed successfully")
+
+    @pytest.mark.parametrize("change", ["deleted", "updated", "new"])
+    async def test_a_change_the_store_cannot_take_just_now_is_read_again(self, cloud, tenant, db, checkpoints, monkeypatch, change) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        item = {
+            "deleted": deleted_business_item("f1"),
+            "updated": drive_item("f1", "one.pdf", etag="v2", quick_xor="hash-2"),
+            "new": drive_item("f2", "two.pdf"),
+        }[change]
+        feed.by_token["D1"] = page([item], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+
+        target = {"deleted": "on_record_deleted", "updated": "on_record_metadata_update", "new": "get_record_by_external_id"}[change]
+        answer = getattr(connector.data_entities_processor, target)
+
+        async def store_busy(*args: object, **kwargs: object) -> object:
+            if change == "new" and "f2" not in (*args, *kwargs.values()):
+                return await answer(*args, **kwargs)
+            raise TimeoutError("the graph store did not answer")
+
+        with monkeypatch.context() as busy:
+            busy.setattr(connector.data_entities_processor, target, store_busy)
+            await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1"), "the change is not passed over"
+
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert {"deleted": "f1" not in db.records, "updated": db.records.get("f1") and db.records["f1"].external_revision_id == "v2",
+                "new": "f2" in db.records}[change]
+
+    async def test_a_change_the_store_never_takes_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([deleted_business_item("f1")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=TimeoutError("busy")))
+
+        for _ in range(4):
+            await connector.run_sync()
+            assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D1")
+        await connector.run_sync()
+
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_later_page_that_keeps_failing_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """Each run goes on at the page that failed: from the delta link, the pages before it would start its count again."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf"), drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f3", "three.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = page([deleted_business_item("f1")], next_link=delta_link("u-ana", "P3"))
+        feed.by_token["P3"] = page([drive_item("f4", "four.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=TimeoutError("busy")))
+
+        for _ in range(4):
+            await connector.run_sync()
+            assert "f4" not in db.records
+        assert feed.seen.count("D1") == 1
+        await connector.run_sync()
+
+        assert "f4" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert drive_checkpoint(checkpoints)["nextLink"] is None
+
+    async def test_a_saved_page_graph_no_longer_knows_is_read_again_from_the_delta_link(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = graph_error(503, "serviceNotAvailable")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["nextLink"] == delta_link("u-ana", "P2")
+
+        feed.by_token["P2"] = graph_error(410, "resyncRequired")
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        await connector.run_sync()
+
+        assert feed.seen[-2:] == ["P2", "D1"] and "f3" in db.records
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_changed_file_whose_reindex_could_not_be_asked_for_is_asked_for_again(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """The metadata write comes first; it must not store the new hash, or the page read again would see no new content."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "one.pdf", etag="v2", quick_xor="hash-2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        with monkeypatch.context() as busy:
+            busy.setattr(connector.data_entities_processor, "on_record_content_update", AsyncMock(side_effect=TimeoutError("busy")))
+            await connector.run_sync()
+        assert db.content_updates == [] and db.records["f1"].external_revision_id == "v2"
+
+        await connector.run_sync()
+
+        (changed,) = db.content_updates
+        assert changed.quick_xor_hash == "hash-2" and db.records["f1"].quick_xor_hash == "hash-2"
 
     async def test_users_without_onedrive_are_skipped_and_named_in_a_warning(self, cloud, tenant, db, checkpoints) -> None:
         tenant.add_user("u-ana", "ana@acme.com", "Ana").by_token[None] = page([], delta_link=delta_link("u-ana", "D1"))

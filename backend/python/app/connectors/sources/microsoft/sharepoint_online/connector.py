@@ -3391,6 +3391,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
             file_record.inherit_permissions = await self._inheritance_when_unreadable(
                 CollectionNames.RECORDS.value, existing_record.id
             )
+            file_record.adds_permissions = True
             permissions = []
         else:
             file_record.inherit_permissions, permissions = access
@@ -4100,6 +4101,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
                 page_record.inherit_permissions = await self._inheritance_when_unreadable(
                     CollectionNames.RECORDS.value, existing_record.id
                 )
+                page_record.adds_permissions = True
                 permissions = []
             else:
                 page_record.inherit_permissions, permissions = page_access

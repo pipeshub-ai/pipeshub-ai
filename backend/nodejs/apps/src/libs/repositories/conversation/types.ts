@@ -64,6 +64,8 @@ export interface SessionErrorDto {
   messageId?: string;
   stack?: string;
   metadata?: Map<string, unknown> | Record<string, unknown>;
+  /** Who asked the run that failed; absent on failures saved before it was recorded. */
+  requestedBy?: string;
 }
 
 /** A session row. `sessionType`, `nextSeq` and `activeRunId` are internal and never read through here except where noted. */
@@ -298,22 +300,31 @@ export interface ConversationListQuery extends ConversationListPart {
   editionSelect?: string;
 }
 
+/** How much a content search reads: sessions, answers in all, and the newest answers of one session. */
+export interface ContentSearchLimits {
+  sessions: number;
+  answers: number;
+  answersPerSession: number;
+}
+
+/** An answer whose stored text matches a search, by its place: its text is read for the reader check. */
+export interface MatchingAnswer {
+  _id: string;
+  sessionId: string;
+  seq: number;
+}
+
 /** Sessions of a list whose owner's own words match a search, and the answers the reader check decides on. */
 export interface ContentCandidates {
   /** Sessions where a question or note of the caller's matched, at most the limit. */
   sessionIds: string[];
   /** More sessions matched than the limit: older matches may be missing. */
   truncated: boolean;
-  /** The caller's newest matching answers (and failed answers) outside those sessions, for the reader check. */
-  answers: Array<{
-    _id: string;
-    sessionId: string;
-    messageType: string;
-    requestedBy?: string;
-    labelVer?: string;
-    content: string;
-    parts?: unknown[];
-  }>;
+  /**
+   * The caller's newest matching answers (and failed answers) outside those sessions, newest first and of each session
+   * its newest few (`answersPerSession`), for the reader check.
+   */
+  answers: MatchingAnswer[];
 }
 
 /** An access policy's own change to a session (an edition's archive for one member), in the document store's terms. */
@@ -408,9 +419,16 @@ export interface MessageLabelRow {
   labelVer?: string;
   provenance?: unknown;
   labelHistory?: unknown[];
+  /** What its run read (`IMessage.sourcesRead`). */
   sourcesRead?: unknown;
+  /** What the earlier answers its run was given used (`IMessage.sourcesGiven`). */
+  sourcesGiven?: unknown;
+  /** A copy of another chat's row (`IMessage.copied`). */
+  copied?: boolean;
   requestedBy?: string;
   authorUserId?: string;
+  /** Who sent a collaborator's turn the harness wrote. */
+  senderId?: string;
   runId?: string;
   respondingAgentKey?: string;
   sharedFrom?: unknown;
@@ -729,6 +747,13 @@ export interface VisibleSummaryRow {
   agentKey?: string;
   projectId?: string;
   isArchived?: boolean;
+}
+
+/** The messages of a session from one place (`seq`) to another, both included. */
+export interface SessionPlaces {
+  sessionId: string;
+  fromSeq: number;
+  toSeq: number;
 }
 
 export interface ContentMatches {
@@ -1237,7 +1262,7 @@ export interface ConversationRepository {
       parts: readonly ConversationListPart[];
     },
     escapedSearch: string,
-    limits: { sessions: number; answers: number },
+    limits: ContentSearchLimits,
   ): Promise<ContentCandidates>;
   /** The projection the conversation page needs, for what the user can see. */
   findVisibleSummary(q: SessionListQuery): Promise<SessionSummary | null>;
@@ -1340,11 +1365,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
@@ -1662,6 +1687,12 @@ export interface ConversationRepository {
     tx?: Tx,
   ): Promise<MessageDto | null>;
   /**
+   * Records on an answer that stays that a failed try to generate it again carried out an action
+   * (`metadata.ranAction`): for as long as the answer is there, unlike the chat's list of failures, which keeps only
+   * the newest. Not stamped: neither its text nor who can read it changes.
+   */
+  markAnswerActed(messageId: string, orgId: string, tx?: Tx): Promise<void>;
+  /**
    * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
    * reader check only. Ids that are not messages of the org are left out.
    */
@@ -1749,10 +1780,13 @@ export interface ConversationRepository {
     },
     tx?: Tx,
   ): Promise<MessageRow[]>;
-  /** One page of sessions' messages in a single read, grouped by session, oldest first. */
+  /**
+   * One page of sessions' messages in a single read, grouped by session, oldest first; with `places`, only the messages
+   * at them.
+   */
   listMessagesOfSessions(
     sessionIds: string[],
-    q: { orgId: string; withCitations?: boolean },
+    q: { orgId: string; withCitations?: boolean; places?: SessionPlaces[] },
   ): Promise<Map<string, MessageRow[]>>;
   /**
    * The text of the owner's own live messages up to `lastSeq` that carry an artifact marker (`::artifact[`), for a
@@ -2035,11 +2069,13 @@ export interface ConversationRepository {
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   * `among`: only those of these records.
    */
   listCitedRecordIds(
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /**
    * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
@@ -2092,10 +2128,14 @@ export interface ConversationRepository {
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
-  /** For each record id some message of the org attaches, one session whose message does. */
+  /**
+   * For each record id some message of the org carries, one session whose message does. With the file's owner in
+   * `ownerOf`, one that someone else is noted to have put it on carries it only as a copy (`rowsCarrying`).
+   */
   findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
   /**
    * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
@@ -2206,13 +2246,13 @@ export interface ConversationRepository {
   ): Promise<SessionAttachmentRef[]>;
   /**
    * Which of `recordIds` a message of the org carries, deleted sessions (unless `liveOnly`) and unmigrated legacy
-   * chats included, outside `exceptSessionId` when given.
+   * chats included, outside `exceptSessionId` when given. `ownerOf` as in `findAttachmentCarriers`.
    */
   listCarriedAttachments(
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts?: { liveOnly?: boolean },
+    opts?: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> },
   ): Promise<string[]>;
   /** Deleted sessions of every org that carry no `deletedAt`, by id after `after`. */
   listUndatedDeleted(

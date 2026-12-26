@@ -189,7 +189,6 @@ export const WRITERS_OUTSIDE_THE_SEAM: Readonly<Record<string, Writer>> = {
 export const READERS_OUTSIDE_THE_SEAM: Readonly<Record<string, string>> = {
   'libs/repositories/agent-harness/session-forks/mongo.ts': "reads a fork's source; writes the fork through the repository",
   'libs/repositories/agent-harness/conversation-retention/mongo.ts': 'reads idle conversations and erasure requests; expires one through the repository',
-  'libs/repositories/agent-harness/attachment-carriers/mongo.ts': 'finds the rows that carry an attachment',
   'libs/repositories/agent-harness/audit-names/mongo.ts': 'conversation titles for audit lines',
   'libs/repositories/agent-harness/conversation-backfill-source/mongo.ts': 'reads sessions and legacy copies for the erasure backfill',
   'libs/repositories/agent-harness/conversation-reader/mongo.ts': "reads a durable run's finished conversation",
@@ -300,6 +299,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${ROWS}::replaceRow`]: { emittedBy: [`${MONGO}::replaceMessage`] },
   [`${ROWS}::rewriteQuestion`]: { emittedBy: [`${MONGO}::updateUserQueryContent`] },
   [`${ROWS}::writeMessageFields`]: { emittedBy: [`${ROWS}::setMessageFields`, `${MONGO}::retireMessages`] },
+  [`${ROWS}::putActed`]: { none: 'that a failed try acted: not its text and not who can read it' },
   [`${ROWS}::putFeedback`]: { none: "a reader's feedback on an answer: not its text and not who can read it" },
   [`${R}durable-rows/mongo.ts::appendDurableRows`]: { emits: true },
   [`${SHARES_MONGO}::reserveChangeRev`]: COUNTERS,
@@ -345,6 +345,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::dropCitations`]: CITATIONS,
   [`${PG}::deleteMessages`]: { emits: true },
   [`${PG}::updateUserQueryContent`]: { emits: true },
+  [`${PG}::markAnswerActed`]: { none: 'that a failed try acted: not its text and not who can read it' },
   [`${PG}::appendFeedback`]: { none: "a reader's feedback on an answer: not its text and not who can read it" },
   [`${PG}::saveAnswerClosures`]: { none: "the reader check's stored closures of answers: derived, not a message's text" },
   [`${PG}::deleteCitations`]: CITATIONS,

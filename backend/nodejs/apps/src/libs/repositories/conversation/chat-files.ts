@@ -102,7 +102,7 @@ export function stripHandOvers<T extends object>(session: T): T {
 
 /**
  * Why runs failed, as a chat that was handed over keeps it for its owner: the errors of their own runs, and the reason
- * while the newest error is theirs. Any other error stays on its message.
+ * while the newest error is theirs and says the same. Any other error stays on its message.
  */
 export function ownersFailures<E extends object, R>(
   ownerId: unknown,
@@ -113,9 +113,13 @@ export function ownersFailures<E extends object, R>(
     const by = (entry as { requestedBy?: unknown } | undefined)?.requestedBy;
     return by != null && ownerId != null && idText(by) === idText(ownerId);
   };
+  const newest = errors.at(-1);
   return {
     errors: errors.filter(theirs),
-    failReason: theirs(errors.at(-1)) ? failReason : undefined,
+    failReason:
+      theirs(newest) && (newest as { message?: unknown }).message === failReason
+        ? failReason
+        : undefined,
   };
 }
 
@@ -219,6 +223,21 @@ export function asOfItsOwner<T extends object>(
       }),
   };
 }
+
+/** Each stretch of a chat's rows, after `after` up to `upTo` (the last has no end), with whose chat it was then. */
+export const ownerStretches = (
+  chat: HandedChat,
+): Array<{ ownerId: string; after: number; upTo?: number }> => {
+  const handOvers = handOversOf(chat.handedOver);
+  return [
+    ...handOvers.map((h, i) => ({
+      ownerId: h.from,
+      after: handOvers[i - 1]?.seq ?? -1,
+      upTo: h.seq,
+    })),
+    { ownerId: chat.ownerId, after: handOvers.at(-1)?.seq ?? -1 },
+  ];
+};
 
 /** Each stretch of a chat's rows, after `after` up to `upTo`, that was written while it was not its present owner's. */
 export const placesOfOthers = (
@@ -371,3 +390,63 @@ export function chatsHolding(
         ];
   });
 }
+
+/** A row that attaches a file, and its chat (none once it is gone), as read to tell whether the file is still needed. */
+export interface CarryingRow extends FileRow {
+  /** `author` was noted when this very file was put there (`filesPutBy`), neither assumed nor only the row's writer. */
+  noted?: boolean;
+  copied?: boolean | null;
+  chat?: { metadata?: unknown } | null;
+}
+
+/** `recordId` on a stored row that attaches it, with who put it there and whether that was noted. */
+export function carryingRow(
+  row: RowAuthorship & { seq: number; filesPutBy?: unknown },
+  sessionId: string,
+  recordId: string,
+  chat: CarryingRow['chat'],
+): CarryingRow {
+  const putBy = putByOf(row.filesPutBy).find((f) => f.recordId === recordId);
+  return {
+    sessionId,
+    recordId,
+    seq: row.seq,
+    author: putBy?.userId ?? writerOf(row),
+    noted: putBy !== undefined && putBy.assumed !== true,
+    copied: row.copied,
+    chat,
+  };
+}
+
+/** Whether the chat's row `seq` was copied into it from another chat. */
+function copiedWithChat(
+  metadata: Record<string, unknown>,
+  seq: number,
+): boolean {
+  const { forkedFromConversationId, forkedMessageCount, compareFromSeq } =
+    metadata;
+  if (typeof compareFromSeq === 'number') return seq < compareFromSeq;
+  if (forkedFromConversationId === undefined) return false;
+  return typeof forkedMessageCount !== 'number' || seq <= forkedMessageCount;
+}
+
+/**
+ * The rows that carry the file they attach. Every one does, unless a note made when the file was put there says it was
+ * someone other than the file's owner (`ownerOf`), and the row is no copy. The row's own writer decides nothing: an
+ * older row can name the wrong person or no one, after an edit, a question asked again or a chat that changed hands.
+ */
+export const rowsCarrying = (
+  rows: readonly CarryingRow[],
+  ownerOf: ReadonlyMap<string, string>,
+): CarryingRow[] =>
+  rows.filter(({ recordId, author, noted, copied, chat, seq }) => {
+    const ownerId = ownerOf.get(recordId);
+    return (
+      ownerId === undefined ||
+      noted !== true ||
+      author === ownerId ||
+      copied === true ||
+      !chat ||
+      copiedWithChat((chat.metadata ?? {}) as Record<string, unknown>, seq)
+    );
+  });

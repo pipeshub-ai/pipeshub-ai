@@ -12,6 +12,7 @@ import app.edition_config  # noqa: F401  (binds the edition seams before any rou
 from app.api.routes.chatbot import delete_chat_attachment
 from app.config.constants.arangodb import Connectors
 from app.services.chat_attachments.abandoned import CarriedLookupError
+from app.services.chat_attachments.uploads import UPLOADER_USER_FIELD
 
 ORG_A = "org-A"
 ORG_B = "org-B"
@@ -136,7 +137,8 @@ async def test_the_owner_removes_their_own_attachment() -> None:
     with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=AsyncMock(return_value=set())) as lookup:
         await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
 
-    assert lookup.return_value.await_args.args == (ORG_A, [RECORD_ID])
+    # The record names no uploader, so none is named to Node either.
+    assert lookup.return_value.await_args.args == (ORG_A, [RECORD_ID], {})
 
     provider.get_edge.assert_awaited_once()
     assert provider.get_edge.await_args.kwargs["from_id"] == "user-key-a"
@@ -166,6 +168,35 @@ async def test_an_attachment_a_sent_message_carries_is_kept() -> None:
 
     assert exc.value.status_code == 409
     _assert_untouched(provider)
+
+
+async def _a_message_by_somebody_else(_org: str, record_ids: list[str], uploaders: dict[str, str]) -> set[str]:
+    """Node's answer when the only message that shows the file is noted as somebody else's: it keeps the file unless
+    the file is known to be another person's (`rowsCarrying`)."""
+    return {rid for rid in record_ids if uploaders.get(rid) in (None, "user-b")}
+
+
+@pytest.mark.asyncio
+async def test_an_attachment_without_a_recorded_uploader_is_kept_while_somebody_elses_message_shows_it() -> None:
+    """The OWNER edge lets the caller ask; it does not say who uploaded the file."""
+    provider = _provider(ATTACHMENT, permission={"role": "OWNER"})
+
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=_a_message_by_somebody_else):
+        with pytest.raises(HTTPException) as exc:
+            await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert exc.value.status_code == 409
+    _assert_untouched(provider)
+
+
+@pytest.mark.asyncio
+async def test_a_recorded_upload_goes_although_somebody_elses_message_names_it() -> None:
+    provider = _provider({**ATTACHMENT, UPLOADER_USER_FIELD: "user-a"}, permission={"role": "OWNER"})
+
+    with patch("app.api.routes.chatbot.NodeCarriedLookup", return_value=_a_message_by_somebody_else):
+        await delete_chat_attachment(RECORD_ID, _request(), provider, MagicMock())
+
+    assert [c.args[1] for c in provider.delete_nodes_and_edges.await_args_list] == ["files", "records"]
 
 
 @pytest.mark.asyncio

@@ -384,10 +384,17 @@ export class FakeQuery<T> implements PromiseLike<T> {
     this.state.populate = true
     return this
   }
+  read(): this {
+    return this
+  }
   session(session: unknown): this {
     assertSessionUsable({ session })
     this.state.session = session
     return this
+  }
+  /** The rows one by one, as Mongoose's query cursor gives them. */
+  async *cursor(): AsyncGenerator {
+    yield* (await this.exec()) as unknown as unknown[]
   }
   exec(): Promise<T> {
     return Promise.resolve().then(() => this.run(this.state))

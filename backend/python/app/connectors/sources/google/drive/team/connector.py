@@ -312,6 +312,11 @@ class _SyncWithdrawals:
 _withdrawals: ContextVar[_SyncWithdrawals | None] = ContextVar("drive_sync_withdrawals", default=None)
 
 
+def _random_record_id() -> str:
+    """Where a full sync starts asking about the stored files: record ids are random UUIDs."""
+    return str(uuid.uuid4())
+
+
 def _record_withdrawal(file_id: str | None, outcome: "_Withdrawal | None", *, folder: bool = False) -> None:
     """Record what a deletion or removal of the item did, for the flush of this user's sync."""
     w = _withdrawals.get()
@@ -602,7 +607,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._refreshed_folders: set[str] = set()
         # My Drive records whose holders were asked this run whether they can still open them, and the sources asked.
         self._holders_checked: set[str] = set()
+        # Files whose sharing list someone read this run: their stored grants are that list, not to be settled by asking.
+        self._sharing_read: set[str] = set()
         self._holder_sources: dict[str, GoogleDriveDataSource] = {}
+        # Whose listings this run read to their end: a user's address for their My Drive, a shared drive's id.
+        self._listed_to_end: set[str] = set()
+        # Record id -> what asking its holders said this run (`_still_open_by_asking`).
+        self._asked_files: dict[str, bool | None] = {}
+        # A rate limit ended this run's asking about files no listing shows.
+        self._asking_ended = False
         # Shared drives whose unseen items were checked this run after a relist (`_check_unseen_after_relist`).
         self._relist_checked: set[str] = set()
         self._group_members_cache: dict[str, set[str] | None] = {}
@@ -836,6 +849,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         await self._run_report.finish(complete=complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
+        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     full_sync_deletes_unseen = True
 
@@ -924,7 +938,11 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._run_started_at = get_epoch_timestamp_in_ms()
         self._refreshed_folders = set()
         self._holders_checked = set()
+        self._sharing_read = set()
         self._holder_sources = {}
+        self._listed_to_end = set()
+        self._asked_files = {}
+        self._asking_ended = False
         self._relist_checked = set()
         self._group_members_cache = {}
         self._deployment_emails = None
@@ -1006,8 +1024,6 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         # source, or whose only shared files step 6 removed. Runs after step 7 so an
         # edge created moments ago is judged against the permissions this run wrote.
         await self._reap_external_app_users()
-
-        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""
@@ -2616,7 +2632,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         synced = await self._synced_user_emails()
         sources: dict[str, GoogleDriveDataSource] = {}
-        states: dict[str, str | None] = {}  # email -> "open" / "trashed" / "unable" / None (the read failed)
+        states: dict[str, str | None] = {}  # email -> "open" / "trashed" / "not_found" / "refused" / None (the read failed)
 
         async def state_of(email: str) -> str | None:
             if email not in states:
@@ -2665,7 +2681,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             found = [await state_of(e) for e in people]
             if "trashed" in found:
                 return False
-            verdicts.append(True if "open" in found else (False if all(f == "unable" for f in found) else None))
+            verdicts.append(True if "open" in found else (False if all(f in ("not_found", "refused") for f in found) else None))
         if any(v is True for v in verdicts):
             return True
         if all(v is False for v in verdicts):
@@ -3165,7 +3181,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         Each file on an undecided list counts as seen, so the stale-record cleanup never deletes one: only its recheck
         settles it. In a full sync the runner started, which then unlinks every record the run did not write, each
         file on an undecided list, and each stored record this run did not see that is granted to an audience group,
-        is noted kept, a batch at a time. That is decided here, by paging the stored records, whatever the cleanup
+        or that someone granted it still opens (`_only_asking_shows`), is noted kept, a batch at a time. That is decided here, by paging the stored records, whatever the cleanup
         then does (an incremental run, nothing listed, a failure): the removal check and the cleanup's audience check
         (`_unseen_records_an_audience_may_open`) remove one nobody can open. A failed read marks the run incomplete,
         so neither the cleanup nor the unlink removes anything."""
@@ -3208,17 +3224,18 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         )
 
     async def _keep_unseen_audience_records_linked(self) -> int:
-        """Note kept each stored record this run did not see that is granted to an audience group, paging the stored
-        records as the stale-record cleanup does. Returns how many. A failed or unreadable page raises."""
-        page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
-        kept, after_key = 0, None
-        while True:
-            page = await self.data_entities_processor.get_records_by_status(
-                self.connector_id, None, limit=page_size, is_placeholder=False, after_key=after_key
-            )
-            if not isinstance(page, list):
-                raise TypeError("the stored record listing was not readable")
+        """Note kept each stored record this run did not see that is granted to an audience group, or that only asking
+        its holders shows gone or not (`_only_asking_shows`) unless they say it is gone, paging the stored records as
+        the stale-record cleanup does. Returns how many. A failed or unreadable page raises.
+
+        While a licence access limit is on, the people each is granted to are asked too: no listing will ever read its
+        sharing again, so nothing else could confirm its grants and the limit would stay for good."""
+        processor = self.data_entities_processor
+        ask = await self._settles_stored_grants()
+        kept = 0
+        async for page in self._stored_pages_from_anywhere():
             batch: list[str] = []
+            read: list[str] = []
             for record in page:
                 if not record.id or record.external_record_id in self._sync_ledger.seen:
                     continue
@@ -3226,25 +3243,119 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     record.id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
                 if any(_is_audience_group(g.source_user_group_id) for g in groups):
-                    batch.append(record.id)
-            self.data_entities_processor.note_kept_records(self.connector_id, batch)
-            kept += len(batch)
-            if len(page) < page_size or not getattr(page[-1], "id", None):
-                return kept
-            after_key = page[-1].id
+                    (read if ask and await self._unseen_grants_confirmed(record) else batch).append(record.id)
+                elif await self._only_asking_shows(record):
+                    still_open = await self._still_open_by_asking(record)
+                    if still_open is not False:
+                        (read if ask and still_open else batch).append(record.id)
+            processor.note_kept_records(self.connector_id, batch)
+            processor.note_kept_records(self.connector_id, read, access_read=True)
+            processor.note_records_grants_read(self.connector_id, read)
+            kept += len(batch) + len(read)
+        return kept
+
+    async def _stored_pages_from_anywhere(self) -> AsyncGenerator[list[Record], None]:
+        """The stored records in id order, a page at a time, from a random id to the end and then from the start round
+        to it. A rate limit ends a run's asking (`_still_open_by_asking`): started at the same end every time, the
+        same files would be asked each run and the rest never."""
+        page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
+        first: str | None = None
+        for start in (_random_record_id(), None):
+            after_key, rounding = start, start is None
+            while True:
+                page = await self.data_entities_processor.get_records_by_status(
+                    self.connector_id, None, limit=page_size, is_placeholder=False, after_key=after_key
+                )
+                if not isinstance(page, list):
+                    raise TypeError("the stored record listing was not readable")
+                ids = [record.id for record in page]
+                if rounding and first in ids:
+                    yield page[:ids.index(first)]
+                    return
+                first = first or next(iter(ids), None)
+                yield page
+                if len(page) < page_size or not ids[-1]:
+                    break
+                after_key = ids[-1]
+
+    async def _unseen_grants_confirmed(self, record: Record) -> bool:
+        """Settle this unseen file's stored grants with Drive (`_settle_stored_grants`), and say whether that was done:
+        not when a check failed, nor for a file in a drive a synced user is in (they would have listed it, so a limited
+        folder may keep the drive's members out of it)."""
+        try:
+            drive_id = record.external_record_group_id
+            if drive_id in self._synced_drive_ids and await self._drive_has_synced_member(drive_id):
+                return False
+            return await self._still_open_by_asking(record) is not None
+        except Exception as e:
+            self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
+            return False
+
+    async def _only_asking_shows(self, record: Record) -> bool:
+        """Whether an unseen record with no audience group may still exist, so only asking the people granted it tells.
+        Settling a file an audience opened (`_settle_stored_grants`) leaves it such grants, and no listing names it.
+
+        No when a listing this run read to its end is the answer: its shared drive's, or its owner's own. No either in
+        a run with a part unread, which removes nothing, and for a file the sync filters leave out.
+
+        Without a licence key nobody is asked (`_still_open_by_asking`), so such a file is kept as stored: the
+        connector is then limited to its creator (`skips_permission_writes`).
+
+        shortcut: any member's listing answers for their shared drive, though a member who cannot see a limited folder
+        does not list what is in it: a file in one, settled or not, then counts as gone. Note who listed the drive, and ask
+        about what they cannot see, if such a file is ever missed."""
+        if not self._sync_ledger.unlink_safe or record.external_record_id in self._sync_ledger.failed_ids:
+            return False
+        if not self._record_passes_sync_filters(record):
+            return False
+        drive_id = record.external_record_group_id
+        if drive_id in self._listed_to_end:
+            return False
+        persons, groups = await self.data_entities_processor.get_roles_on_record(record.id)
+        if not (persons or groups):
+            return False
+        # A shared drive file's OWNER edges are its organizers, whose own listing leaves it out.
+        return drive_id in self._listed_shared_drive_ids or not any(
+            role == PermissionType.OWNER.value and email.lower() in self._listed_to_end for email, role in persons.items()
+        )
+
+    async def _still_open_by_asking(self, record: Record) -> bool | None:
+        """Settle an unseen file's stored grants with everyone they name or reach, and say whether someone opens it:
+        False only when all who could be asked said it is not there or in the trash. None when that is not known; the
+        grants then stay as stored. Asked once a run, for the unlink and the stale-record cleanup alike. A rate limit
+        ends the asking for the run: the files left are not known either, and a later full sync, which starts at
+        another file, asks about them. Nor is any known without a licence key: nobody is asked.
+
+        A full sync that keeps such a file takes the grants of those who no longer open it, as no listing would."""
+        if record.id not in self._asked_files:
+            if self._asking_ended or await self._copies_no_source_access():
+                return None
+            try:
+                self._asked_files[record.id] = await self._settle_stored_grants(record)
+            except Exception as e:
+                self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
+                self._asked_files[record.id] = None
+                self._asking_ended = isinstance(e, HttpError) and (
+                    e.resp.status == HttpStatusCode.TOO_MANY_REQUESTS.value or bool(drive_error_reasons(e) & QUOTA_403_REASONS)
+                )
+        return self._asked_files[record.id]
 
     async def _unseen_records_an_audience_may_open(self, unseen: list[Record]) -> set[str]:
         """The records a complete full sync did not see that may still exist: those granted to an audience group
         whose people are not shown unable to open them. A file in a shared drive no synced user is in, shared with an
         audience alone, is in no listing (My Drive's leaves out shared drive files, and "shared with me" only user and
         group grants), yet its audience opens it. Each is checked as for any removal: someone who can open it, or an
-        answer nobody gives, keeps it; a clean "nobody can" lets the cleanup remove it. Any other failure raises."""
+        answer nobody gives, keeps it; a clean "nobody can" lets the cleanup remove it. Any other failure raises.
+        One with no audience group that no listing answers for (`_only_asking_shows`) stays unless everyone asked says
+        it is gone."""
         kept: set[str] = set()
         for record in unseen:
             groups = await self.data_entities_processor.get_groups_with_permission_to_node(
                 record.id, CollectionNames.RECORDS.value, raise_on_error=True
             )
             if not any(_is_audience_group(g.source_user_group_id) for g in groups):
+                if await self._only_asking_shows(record) and await self._still_open_by_asking(record) is not False:
+                    kept.add(record.id)
                 continue
             try:
                 if not await self._another_synced_user_can_open(record, None, {}):
@@ -3766,7 +3877,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
     async def _file_state_for(
         self, record: Record, user: AppUser, sources: dict[str, GoogleDriveDataSource]
     ) -> str:
-        """"open", "trashed", or "unable" (not found, or a known permission refusal) for this user; any other failure
+        """"open", "trashed", "not_found", or "refused" (a known permission refusal) for this user; any other failure
         raises."""
         source = sources.get(user.email)
         if source is None:
@@ -3777,8 +3888,10 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 fileId=record.external_record_id, supportsAllDrives=True, fields="id, trashed"
             )
         except HttpError as e:
-            if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                return "unable"
+            if e.resp.status == HttpStatusCode.NOT_FOUND.value:
+                return "not_found"
+            if is_permission_denied_403(e):
+                return "refused"
             raise
         return "trashed" if metadata.get("trashed") else "open"
 
@@ -4997,6 +5110,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 tracked_folder_ids=tracked_folder_ids,
                 user_drives=user_drives
             )
+            # One that could not be read to its end raised, or marked the whole run incomplete.
+            self._listed_to_end |= {user.email.lower(), *synced_shared_drive_ids}
 
             # 9. Backfill placeholder ancestors that out-of-scope sync filters left
             # unreconciled, limited to the drives this user can actually read.

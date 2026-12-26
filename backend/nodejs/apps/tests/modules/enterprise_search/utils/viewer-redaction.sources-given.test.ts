@@ -95,7 +95,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     expect(await seen(DANA, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
     expect(await seen(DANA, settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, UNCONFIRMED])
     expect(await seen(CAROL, settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, UNNAMED])
-    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+    const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
     expect(await told(settled('rec-2'))).to.deep.equal(['q', '', 'q', ''])
     expect(await told(settled('rec-1', 'rec-2'))).to.deep.equal(['q', 'answer 2', 'q', 'answer 4'])
   })
@@ -145,7 +145,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       const seen = async (known: Readable) => (await view(DANA, known, ...rows)).map((m) => (m as { answerHidden?: unknown }).answerHidden)
       expect(await seen(settled('rec-2'))).to.deep.equal([undefined, LOST, undefined, LOST])
       expect(await seen(settled('rec-1', 'rec-2'))).to.deep.equal([undefined, undefined, undefined, undefined])
-      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'))).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
+      expect((await historyForModel(appConfig, viewerOf(DANA, ORG), rows, settled('rec-2'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)).to.deep.equal(['q', '', 'q', ''])
     })
 
     it('one that read nothing stays, and so does one whose list is incomplete while what it names is open', async () => {
@@ -185,7 +185,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
           expect(JSON.stringify(trashed)).to.not.include(content)
           expect((await seen(settled('kb-1', 'rec-1', 'rec-2'))).content).to.equal(content)
         }
-        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)).map((m) => m.content)
+        const told = async (known: Readable) => (await historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
         expect(await told(settled('kb-1', 'rec-2'))).to.deep.equal(['q', ''])
         expect(await told(settled('kb-1', 'rec-1', 'rec-2'))).to.deep.equal(['q', content])
         // Nothing stored was changed: only the read decides.
@@ -369,7 +369,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
 
     it('another person’s model is told nothing of it, its asker’s is told all', async () => {
       const rows = [ask(1), answer(2, { parts: [SEARCH, MCP], sourcesRead: FROM_1, sourcesGiven: NONE })]
-      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { ownerId: DANA })).map((m) => m.content)
+      const told = async (who: string) => (await historyForModel(appConfig, viewerOf(who, ORG), rows, settled('rec-1'), { agentKey: undefined, ownerId: DANA })).map((m) => m.content)
       expect((await told(CAROL))[1]).to.equal('')
       expect((await told(DANA))[1]).to.equal('answer 2')
     })
@@ -538,7 +538,7 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const search = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed', resultPreview: FOUND }
     const card = { type: 'tool_call', toolCallId: 't2', toolName: 'internaltools__ask_user_question', status: 'completed', resultPreview: 'EU' }
     const steps = [search, card, { type: 'text', content: 'It is so.' }]
-    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known)
+    const told = (known: Readable, ...rows: Row[]) => historyForModel(appConfig, viewerOf(DANA, ORG), rows, known, { agentKey: undefined, ownerId: DANA })
     const cut = { content: '', parts: [], referenceData: [], citations: [], answerHidden: LOST }
 
     it('an own answer that names no source: nothing of it once a record its run read is closed, all of it while open', async () => {
