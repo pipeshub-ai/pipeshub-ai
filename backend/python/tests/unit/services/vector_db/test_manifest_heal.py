@@ -744,16 +744,18 @@ class TestCommandEntry:
         assert await _main(argv) == 2
 
     @pytest.mark.parametrize(
-        ("attr", "expected"), [("model_name", M3), ("model", M3), ("model_id", M3), (None, "unknown")],
-        ids=["model_name", "model", "model_id (Bedrock)", "names none"],
+        ("attrs", "expected"),
+        [
+            ({"model_name": M3}, M3), ({"model": M3}, M3), ({"model_id": M3}, M3), ({}, "unknown"),
+            ({"model_name": M3, "model": LARGE}, M3), ({"model": M3, "model_id": LARGE}, M3),
+        ],
+        ids=["model_name", "model", "model_id (Bedrock)", "names none", "model_name before model", "model before model_id"],
     )
-    async def test_the_configured_model_is_named_as_the_index_write_path_names_it(self, attr, expected, monkeypatch) -> None:
+    async def test_the_configured_model_is_named_as_the_index_write_path_names_it(self, attrs, expected, monkeypatch) -> None:
         # vectorstore.py (_build_embedding_model): model_name, else model, else model_id, else "unknown".
         from app.services.vector_db import manifest_repair
 
-        client = type("Client", (), {})()
-        if attr:
-            setattr(client, attr, M3)
+        client = type("Client", (), attrs)()
         entry = {"provider": "openAICompatible", "isDefault": True, "isMultimodal": True, "configuration": {"model": M3}}
         config = MagicMock()
         config.get_config = AsyncMock(return_value={"embedding": [{"provider": "other", "configuration": {}}, entry]})
