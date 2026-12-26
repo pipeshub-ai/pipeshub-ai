@@ -22,6 +22,8 @@ import { PartIngestion } from '../../../src/modules/agent-harness/application/me
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
 import { contentHashOf, partitionKeyOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
+import { labelContentHash } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { configureVisibility, resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
 import { copySessionUpToMessage, createCompareBranch } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 
 export interface MemoryPartsFixture {
@@ -119,7 +121,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       as: (fn) => runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn),
     };
   };
-  const open = async (w: World, over: Partial<NewSession> = {}, turns: Array<[string, string]> = [['where do I live?', 'In Pune.']]) => {
+  const open = async (w: World, over: Partial<NewSession> = {}, turns: Array<[string, string]> = [['where do I live?', 'In Pune.']], answer = a) => {
     const first = turns[0]!;
     const s = await repo.openSession(
       {
@@ -135,7 +137,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       },
       q(first[0]),
     );
-    await repo.appendMessages(s._id, w.org, [a(first[1])]);
+    await repo.appendMessages(s._id, w.org, [answer(first[1])]);
     for (const [question, answer] of turns.slice(1)) await repo.appendMessages(s._id, w.org, [q(question), a(answer)]);
     return s._id;
   };
@@ -217,20 +219,47 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
     });
 
     describe('the author of a copied turn', () => {
-      /** A fork of `session` by `user`, through the route's own copy. */
-      const forkOf = async (w: World, session: string, user: string): Promise<string> => {
-        const source = (await repo.findHarnessSession(session, w.org))!.session;
-        const last = (await messagesOf(w, session)).at(-1)!;
+      beforeEach(() =>
+        configureVisibility({
+          labelRule: async () => true,
+          readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        }),
+      );
+      afterEach(() => resetVisibility());
+
+      /** An answer whose label lets whoever the chat was given to read it: a fork leaves out a former owner's that has none. */
+      const labelled = (content: string): NewMessage => {
+        const parts = [{ type: 'text', content }];
+        const ver = fx.newId();
+        const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] };
+        return {
+          ...a(content),
+          parts,
+          labelVer: ver,
+          provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        } as unknown as NewMessage;
+      };
+
+      /** `work` with this store as the one the chat code reads through, as a route has it. */
+      const onStore = async <T>(work: () => Promise<T>): Promise<T> => {
         setConversationRepository(repo);
         const priorStore = process.env.DOC_STORE;
         process.env.DOC_STORE = fx.docStore;
         try {
-          return String((await copySessionUpToMessage(source as never, last._id, user, w.org, { sessionType: 'chat' })).conversation._id);
+          return await work();
         } finally {
           setConversationRepository();
           if (priorStore === undefined) delete process.env.DOC_STORE;
           else process.env.DOC_STORE = priorStore;
         }
+      };
+      /** A fork of `session` by `user`, through the route's own copy. */
+      const forkOf = async (w: World, session: string, user: string): Promise<string> => {
+        const source = (await repo.findHarnessSession(session, w.org))!.session;
+        const last = (await messagesOf(w, session)).at(-1)!;
+        return onStore(async () =>
+          String((await copySessionUpToMessage(source as never, last._id, user, w.org, { sessionType: 'chat' })).conversation._id),
+        );
       };
       const authorsOf = async (w: World, session: string) =>
         (await registry.holdersOfSession(w.org, session)).map((h) => h.authorId);
@@ -239,7 +268,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         const w = world();
         const next = fx.newId();
         await w.as(async () => {
-          const s = await open(w);
+          const s = await open(w, {}, undefined, labelled);
           await sync(w, s);
           const keys = await keysOf(w, s);
           await repo.transferOwners(w.org, [s], w.user, next);
@@ -255,7 +284,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
 
       /** A chat `w.user` was given: the first turn is `former`'s, the second their own. */
       const takenOver = async (w: World, former: string) => {
-        const s = await open(w, { userId: former, initiator: former });
+        const s = await open(w, { userId: former, initiator: former }, undefined, labelled);
         await repo.transferOwners(w.org, [s], former, w.user);
         await repo.appendMessages(s, w.org, [
           { ...q('and I?'), authorUserId: w.user } as NewMessage,
@@ -281,7 +310,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await repo.appendMessages(s, w.org, [q('once more')]);
           const source = (await repo.findHarnessSession(s, w.org))!.session;
           const last = (await messagesOf(w, s)).at(-1)!;
-          const branch = await createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo);
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo));
           // A branch is not registered itself: what its rows say is what the chat gets when it is chosen.
           expect((await messagesOf(w, branch.conversation._id)).map((m) => m.metadata?.partAuthorId)).to.deep.equal([
             former,
@@ -325,17 +354,17 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await repo.appendMessages(s, w.org, [q('next')]);
           const source = (await repo.findHarnessSession(s, w.org))!.session;
           const last = (await messagesOf(w, s)).at(-1)!;
-          const branch = await createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo);
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo));
           const fork = await forkOf(w, s, w.user);
           await repo.transferOwners(w.org, [s], w.user, next);
           for (const [copy, known] of [[branch.conversation._id, 0], [fork, 3], [s, 3]] as const) {
             await sync(w, copy);
             expect(await authorsOf(w, copy)).to.deep.equal(Array.from({ length: known }, () => w.user));
             const unknown = (await messagesOf(w, copy)).filter((m) => m.content === 'whose is this?' || m.content === 'unknown');
-            expect(unknown.map((m) => [m.authorUserId, m.requestedBy, m.metadata?.partAuthorId])).to.deep.equal([
-              [undefined, undefined, undefined],
-              [undefined, undefined, undefined],
-            ]);
+            expect(unknown.map((m) => m.metadata?.partAuthorId)).to.deep.equal([undefined, undefined]);
+            // Reads of a chat that was handed over name whose chat it was then; that is no claim about whose words these are.
+            const reads = copy === s ? w.user : undefined;
+            expect(unknown.map((m) => [m.authorUserId, m.requestedBy])).to.deep.equal([[reads, reads], [undefined, reads]]);
           }
         });
       });
@@ -372,15 +401,32 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
             await sync(w, session);
             expect(await authorOf(session, row._id)).to.equal(before);
             // The same text saved again says nothing new about its author.
-            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, w.user);
+            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, { userId: w.user, saidBy: w.user });
             await sync(w, session);
             expect(await authorOf(session, row._id)).to.equal(before);
-            await repo.updateUserQueryContent(row._id, w.org, session, 'my own question', undefined, undefined, w.user);
+            await repo.updateUserQueryContent(row._id, w.org, session, 'my own question', undefined, undefined, { userId: w.user, saidBy: w.user });
             await sync(w, session, [row._id]);
             expect(await authorOf(session, row._id)).to.equal(w.user);
-            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, before ?? null);
+            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, { userId: before ?? w.user, saidBy: before ?? null });
             await sync(w, session, [row._id]);
             expect(await authorOf(session, row._id)).to.equal(before);
+          }
+        });
+      });
+
+      it("a former owner's question the next owner edits becomes theirs in the row and the registry; put back, it is the former's in both", async () => {
+        const w = world();
+        const former = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          const [question] = await messagesOf(w, s);
+          const { _id: id, content } = question!;
+          for (const [text, userId] of [['my own question', w.user], [content, former]] as const) {
+            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, { userId, saidBy: userId });
+            await sync(w, s, [id]);
+            const row = (await messagesOf(w, s)).find((m) => m._id === id)!;
+            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([userId, userId]);
+            expect((await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === id)?.authorId).to.equal(userId);
           }
         });
       });
@@ -401,7 +447,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
             ['my own question', w.user, w.user],
             ['where do I live?', null, asker],
           ] as const) {
-            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, saidBy);
+            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, { userId: author, saidBy });
             await sync(w, s, [id]);
             expect(await authorOf()).to.equal(author);
           }

@@ -300,7 +300,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     const [row] = await repo.listMessages(s._id, { orgId: org });
     await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!.dto._id) }, { $set: { metadata: null } });
     const edited = await inOrg(org, () =>
-      repo.updateUserQueryContent(row!.dto._id, org, s._id, 'edited', undefined, undefined, user),
+      repo.updateUserQueryContent(row!.dto._id, org, s._id, 'edited', undefined, undefined, { userId: user, saidBy: user }),
     );
     expect(edited).to.include({ content: 'edited' });
     expect(edited!.metadata?.partAuthorId).to.equal(user);
