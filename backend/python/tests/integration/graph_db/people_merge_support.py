@@ -324,14 +324,16 @@ async def check_no_self_loop(store: Store, monkeypatch: pytest.MonkeyPatch) -> N
     assert await store.self_loops(g, org) == 0
 
 
-async def each_account_once(store: Store, k: dict[str, str], expect: dict[str, set[tuple[str, str]]]) -> None:
-    """Every record names each account exactly once per role, a folded node counting as its survivor's account."""
+async def each_account_once(store: Store, k: dict[str, str], expect: dict[str, set[tuple[str, str]]], *, merged: bool) -> None:
+    """Every record names each account exactly once per role, a folded node counting as its survivor's account. While the
+    merge is under way (``merged`` False) the one record the seed names under both nodes may still hold both edges."""
     persons = await store.persons(store.graph, store.org)
     person_keys = {p: str(d.get("sourceKey")) for p, d in persons.items()}
     per_role: Counter[tuple[str, str, str]] = Counter()
     for r, t, p in await store.edges(store.graph, store.org):
         per_role[(r, t, "acc-11" if person_keys[p].startswith("~merged:") else _account(person_keys[p], k))] += 1
-    assert {key: n for key, n in per_role.items() if n != 1} == {}
+    seeded_twice = (k["r3"], "REPORTED_BY", "acc-11")
+    assert {key: n for key, n in per_role.items() if n != 1 and (merged or (key, n) != (seeded_twice, 2))} == {}
     assert set(per_role) == {(k[r], t, a) for r, pairs in expect.items() for t, a in pairs}
     assert await store.dangling(store.graph, store.org) == 0
 
@@ -356,8 +358,9 @@ async def check_crash_between_batches(store: Store, monkeypatch: pytest.MonkeyPa
     counting = Counting(store.graph)
     for _ in range(20):
         start = len(counting.calls)
-        run = await merge_namespace_people(counting, store.org, NS, should_stop=lambda s=start: len(counting.calls) - s > 3)
-        await each_account_once(store, k, expect)
+        # Four calls reach the folded nodes (the apps, a range for each connector, one for the nodes), the fifth moves.
+        run = await merge_namespace_people(counting, store.org, NS, should_stop=lambda s=start: len(counting.calls) - s > 4)
+        await each_account_once(store, k, expect, merged=run.complete)
         if run.complete:
             break
     assert set(await store.persons(store.graph, store.org)) == {k["pJ"]}
@@ -377,9 +380,10 @@ async def check_crash_inside_a_transaction(store: Store, monkeypatch: pytest.Mon
             run = await merge(store)
         finally:
             undo()
-        await each_account_once(store, k, expect)
+        finished = not run.failed and set(await store.persons(store.graph, store.org)) == {k["pJ"]}
+        await each_account_once(store, k, expect, merged=finished)
         failures += bool(run.failed)
-        if not run.failed and set(await store.persons(store.graph, store.org)) == {k["pJ"]}:
+        if finished:
             assert failures >= 3, failures
             return
     raise AssertionError("the merge never finished")

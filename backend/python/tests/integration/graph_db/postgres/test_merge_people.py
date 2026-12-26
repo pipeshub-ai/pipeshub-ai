@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames as C
 from app.core.db import uow
 from tests.integration.graph_db import people_merge_support as cases
 
@@ -102,8 +103,14 @@ async def test_edges_move_in_bounded_batches(store: cases.Store, monkeypatch: py
     await cases.check_moves_in_batches(store, monkeypatch)
 
 
-async def test_an_edge_without_an_edge_type_moves(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
-    await cases.check_null_edge_type(store, monkeypatch)
+async def test_an_edge_without_an_edge_type_is_not_stored(store: cases.Store) -> None:
+    """The other stores keep one, so there the merge moves it; here there is never one to move."""
+    k = await cases.seed_apps(store.graph, store.org)
+    await cases.add_people(store.graph, k, {"pC": (f"{k['conf']}:acc-4", 5, None)}, store.org)
+    edge = {"_from": f"{C.RECORDS.value}/{k['r1']}", "_to": f"{C.PEOPLE.value}/{k['pC']}", "createdAtTimestamp": 1,
+            "updatedAtTimestamp": 1}
+    await store.graph.batch_create_entity_relations([edge, {**edge, "edgeType": "ASSIGNED_TO"}])
+    assert await store.edges(store.graph, store.org) == [(k["r1"], "ASSIGNED_TO", k["pC"])]
 
 
 async def test_an_edge_between_the_two_nodes_is_dropped_not_looped(store: cases.Store, monkeypatch: pytest.MonkeyPatch) -> None:
