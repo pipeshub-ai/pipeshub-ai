@@ -132,7 +132,8 @@ async def keep_project_collections(
     """Before a restore: the project file collections that are the person's. Raises when it cannot be stored."""
     await config_service.update_config(
         handover_key(org_id, user_id),
-        lambda current: {**(current if isinstance(current, dict) else {}), _THEIRS: sorted(collections)},
+        lambda current: {**current, _THEIRS: sorted(collections)},
+        default={},
         keep_in_cache=False,
     )
 
@@ -410,14 +411,18 @@ async def _give_back_project_collections(
         await done.item(f"{_APPS}/{key}", lambda again, key=key: give(key, again=again))
 
 
-async def _keep_only(config_service: ConfigurationService, key: str, items: list[dict[str, Any]]) -> None:
-    """The record now names only ``items``. One that is gone meanwhile is not written again."""
+async def _keep_only(
+    config_service: ConfigurationService, key: str, items: list[dict[str, Any]], read: list[dict[str, Any]],
+) -> None:
+    """Of the items the record had when it was ``read``, it now names only ``items``; what another removal recorded
+    meanwhile stays. A record that is gone meanwhile is not written again."""
     ids = {(i["c"], i["id"]) for i in items}
 
     def only(current: Any) -> Any:  # noqa: ANN401
         if not isinstance(current, dict):
             return NO_CHANGE
-        return {**current, "items": [i for i in current.get("items") or [] if (i.get("c"), i.get("id")) in ids]}
+        kept = [i for i in current.get("items") or [] if (i.get("c"), i.get("id")) in ids or i not in read]
+        return {**current, "items": kept}
 
     await config_service.update_config(key, only, keep_in_cache=False)
 
@@ -478,11 +483,17 @@ async def give_back_handover(
         )
         raise next(iter(done.failed.values()))
     if waiting:
-        await _keep_only(config_service, handover_key(org_id, user_id), waiting)
+        await _keep_only(config_service, handover_key(org_id, user_id), waiting, record.get("items") or [])
     elif record and theirs is None:
         await forget_handover(config_service, org_id, user_id)
     elif record:
-        await config_service.update_config(
-            handover_key(org_id, user_id), lambda current: {_THEIRS: (current or record)[_THEIRS]}, keep_in_cache=False,
-        )
+        def left_over(current: Any) -> Any:  # noqa: ANN401
+            # A record that went meanwhile (the user was erased) stays gone.
+            if not isinstance(current, dict) or _THEIRS not in current:
+                return NO_CHANGE
+            # What another removal recorded meanwhile is for the next restore.
+            left = [i for i in current.get("items") or [] if i not in (record.get("items") or [])]
+            return {**current, "items": left} if left else {_THEIRS: current[_THEIRS]}
+
+        await config_service.update_config(handover_key(org_id, user_id), left_over, keep_in_cache=False)
     return len(done.given)

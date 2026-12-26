@@ -1,5 +1,7 @@
 """Azure AI and Azure OpenAI provider registrations."""
 
+from dataclasses import replace
+
 from app.config.ai_models.registry import AIModelProviderBuilder
 from app.config.ai_models.types import AIModelField, ModelCapability
 
@@ -90,6 +92,24 @@ _AZURE_OPENAI_ENDPOINT = AIModelField(
     placeholder="e.g., https://your-resource.openai.azure.com/",
 )
 
+_AZURE_OPENAI_AUTH_METHOD = AIModelField(
+    name="authMethod",
+    display_name="Sign in with",
+    field_type="SELECT",
+    required=True,
+    default_value="apiKey",
+    options=[
+        {"value": "apiKey", "label": "API key"},
+        {"value": "entraId", "label": "Microsoft Entra ID (this server's identity)"},
+    ],
+    description=(
+        "Microsoft Entra ID needs no key: give the server's managed identity or workload identity the "
+        "Cognitive Services OpenAI User role on the resource."
+    ),
+)
+
+_AZURE_OPENAI_API_KEY = replace(API_KEY, show_when={"field": "authMethod", "equals": "apiKey"})
+
 
 @AIModelProviderBuilder("Azure OpenAI", "azureOpenAI") \
     .with_description("Enterprise-grade OpenAI models") \
@@ -97,7 +117,8 @@ _AZURE_OPENAI_ENDPOINT = AIModelField(
     .with_icon("/icons/ai-models/azure-color.svg") \
     .with_color("#0078D4") \
     .add_field(_AZURE_OPENAI_ENDPOINT, ModelCapability.TEXT_GENERATION) \
-    .add_field(API_KEY, ModelCapability.TEXT_GENERATION) \
+    .add_field(_AZURE_OPENAI_AUTH_METHOD, ModelCapability.TEXT_GENERATION) \
+    .add_field(_AZURE_OPENAI_API_KEY, ModelCapability.TEXT_GENERATION) \
     .add_field(model_field("e.g. gpt-6-luna"), ModelCapability.TEXT_GENERATION) \
     .add_field(DEPLOYMENT_NAME, ModelCapability.TEXT_GENERATION) \
     .add_field(LLM_COMMON_TAIL[0], ModelCapability.TEXT_GENERATION) \
@@ -105,14 +126,16 @@ _AZURE_OPENAI_ENDPOINT = AIModelField(
     .add_field(LLM_COMMON_TAIL[2], ModelCapability.TEXT_GENERATION) \
     .add_field(LLM_COMMON_TAIL[3], ModelCapability.TEXT_GENERATION) \
     .add_field(_AZURE_OPENAI_ENDPOINT, ModelCapability.EMBEDDING) \
-    .add_field(API_KEY, ModelCapability.EMBEDDING) \
+    .add_field(_AZURE_OPENAI_AUTH_METHOD, ModelCapability.EMBEDDING) \
+    .add_field(_AZURE_OPENAI_API_KEY, ModelCapability.EMBEDDING) \
     .add_field(model_field("e.g., text-embedding-3-small"), ModelCapability.EMBEDDING) \
     .add_field(DEPLOYMENT_NAME, ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[0], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[1], ModelCapability.EMBEDDING) \
     .add_field(EMBEDDING_COMMON_TAIL[2], ModelCapability.EMBEDDING) \
     .add_field(_AZURE_OPENAI_ENDPOINT, ModelCapability.DECISION) \
-    .add_field(API_KEY, ModelCapability.DECISION) \
+    .add_field(_AZURE_OPENAI_AUTH_METHOD, ModelCapability.DECISION) \
+    .add_field(_AZURE_OPENAI_API_KEY, ModelCapability.DECISION) \
     .add_field(model_field("e.g., Microsoft-Decision-1"), ModelCapability.DECISION) \
     .add_field(DEPLOYMENT_NAME, ModelCapability.DECISION) \
     .add_field(FRIENDLY_NAME, ModelCapability.DECISION) \

@@ -408,6 +408,22 @@ async def test_a_record_that_is_gone_meanwhile_is_not_written_again() -> None:
     assert KEY not in kv.keys
 
 
+async def test_what_another_removal_records_meanwhile_stays_while_projects_are_to_follow() -> None:
+    g, kv = _world(), FakeKv({})
+    g.docs["apps"]["kb-1"].update(isHidden=True, name="project:p")
+    await _delete(g, kv)
+    update_node = g.update_node
+
+    async def removed_meanwhile(*a: object, **k: object) -> object:
+        g.update_node = update_node
+        kv.keys[KEY] = {**kv.keys[KEY], "items": [*kv.keys[KEY]["items"], {"c": "apps", "id": "later", "at": 9}]}  # type: ignore[index]
+        return await update_node(*a, **k)
+
+    g.update_node = removed_meanwhile
+    await give_back_handover(g, kv, ORG, "u1", "uk", projects_to_follow=True)
+    assert [i["id"] for i in kv.keys[KEY]["items"]] == ["kb-1", "later"]  # type: ignore[index]
+
+
 @pytest.mark.parametrize("before", [None, "READER"])
 async def test_a_project_that_follows_later_ends_as_one_that_came_at_once(before: str | None) -> None:
     ends = []
