@@ -1,4 +1,5 @@
 import type { AdmitRunCommand } from '../domain/admission';
+import { HistoryUncheckedError } from '../domain/errors';
 import type {
   NextRunReadmission,
   Readmission,
@@ -33,6 +34,8 @@ export class ActorReadmission implements NextRunReadmission {
         command: await this.admissions().readmit(command, actor.authorization),
       };
     } catch (error) {
+      // Its sender did nothing wrong: the message keeps its place, and the sweeper tries again.
+      if (error instanceof HistoryUncheckedError) throw error;
       return { refused: admissionRefusalReason(error) };
     }
   }
