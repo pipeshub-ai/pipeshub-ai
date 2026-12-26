@@ -128,6 +128,22 @@ const saysPlaces = (stored: IAppliedFilters): boolean =>
   nodesOf(stored).length === 0 ||
   nodesOf(stored).some(isPicked);
 
+/**
+ * Whether a question names every source an older one picked. Rows from before `picked` do not tell a source that is
+ * also picked from one that is only named, so the older pick still stands then.
+ */
+const namesPicksOf = (
+  latest: IAppliedFilters,
+  older: IAppliedFilters,
+): boolean => {
+  const named = new Set(nodesOf(latest).map((node) => node?.id));
+  const picked = nodesOf(older).filter(isPicked);
+  return (
+    picked.length > 0 &&
+    picked.every((node) => hasId(node) && named.has(node?.id))
+  );
+};
+
 /** `latest` with the sources of `older`. */
 const withPlacesOf = (
   latest: IAppliedFilters,
@@ -198,6 +214,14 @@ export async function keepChatScopeForMcp(
       if (deciding >= 0) places = own[deciding] ?? {};
       if (rows.length < QUESTIONS_PER_READ) break;
     }
+    // Outside a project a question that only names sources decides, unless the older pick may be among them.
+    if (
+      !inProject &&
+      latest &&
+      !saysPlaces(latest) &&
+      !namesPicksOf(latest, places ?? {})
+    )
+      places = latest;
     if (latest || inProject) {
       // Dates sent with this question win over the stored ones.
       req.body = {
