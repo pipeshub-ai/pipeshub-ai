@@ -26,7 +26,9 @@ from app.modules.attributes.definition import (
 from app.modules.retrieval import entity_permissions as access_module
 from app.modules.retrieval.record_query import attributes as attr
 from app.modules.retrieval.record_query import engine
+from app.modules.retrieval.record_query.judge import JudgeOutcome
 from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
+from app.modules.retrieval.record_query.recall import RecallCheck
 from app.utils.clock import use_clock
 from tests.unit.agents.actions.knowledge_graph.test_record_query_tool import _state
 from tests.unit.modules.retrieval.test_record_query_attributes import (
@@ -258,23 +260,51 @@ def test_rows_ranked_by_the_text_step_show_options_by_label() -> None:
     _no_stored_id(text)
 
 
-async def test_the_judge_reads_the_conditions_and_the_rows_with_options_by_label(monkeypatch: pytest.MonkeyPatch) -> None:
+async def _judged(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, asked: list[str]) -> tuple[str, dict[str, Any], str]:
+    """The conditions and the row the judge reads, and the answer, for a possible match as the recall check returns it:
+    the stored row, its claims not resolved."""
     seen: dict[str, Any] = {}
 
     async def judge(model: Any, conditions: str, candidates: list[Any], **kw: Any) -> Any:  # noqa: ANN401
-        seen.update(conditions=conditions, candidates=candidates)
-        return MagicMock(ran=False)
+        seen.update(conditions=conditions, known=candidates[0].known)
+        return JudgeOutcome(ran=False, error="no_model")
 
+    row = {**_row(1, {TYPE.key: BUG, AREAS.key: ["a1", GONE], TIER.key: BUG}, due=_day("2026-12-01")), "sortTs": 0}
+    monkeypatch.setattr(op, "_no_recall", lambda _query: False)
+    monkeypatch.setattr(op, "start_search", MagicMock(return_value=None))
+    monkeypatch.setattr(op, "finish_recall", AsyncMock(return_value=RecallCheck(searched=1, possible=[row])))
     monkeypatch.setattr(op.judge_module, "judge", judge)
-    query = RecordQuery.model_validate({"where": [{"field": TYPE.key, "in": ["bug"]}]})
-    row = {**_row(1, None, due=_day("2026-12-01")), attr.VALUES: {TYPE.key: BUG, AREAS.key: ["a1", GONE]}}
-    binding = dataclasses.replace(attr.bind(query, {TYPE.key: TYPE}), definitions={TYPE.key: TYPE, AREAS.key: AREAS})
+    text = await _find(world, where=[{"field": TYPE.key, "in": asked}, {"field": AREAS.key, "missing": False}], limit=0)
+    return seen["conditions"], seen["known"], text
 
-    await op._judge(_state(), query, {}, {}, [row], {}, "q1", {}, binding)
 
-    assert '"in":["Bug"]' in seen["conditions"]
-    assert seen["candidates"][0].known["attributes"] == {"Type": "Bug", "Area": ["Web", attr.UNKNOWN_OPTION]}
-    _no_stored_id(seen["conditions"] + json.dumps(seen["candidates"][0].known))
+async def test_the_judge_reads_the_options_of_a_stored_row_by_label(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conditions, known, text = await _judged(world, monkeypatch, ["Bug"])
+    assert '"in":["Bug"]' in conditions
+    assert known["attributes"] == {"Type": "Bug", "Area": [attr.UNKNOWN_OPTION, "Web"]}
+    assert '"Type":"Bug"' in text
+    _no_stored_id(conditions + json.dumps(known) + text)
+
+
+async def test_the_judge_is_told_the_name_of_an_asked_id_only_if_its_rows_hold_the_option(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conditions, _, text = await _judged(world, monkeypatch, [BUG, CHORE])
+    assert f'"in":["Bug","{CHORE}"]' in conditions and "Chore" not in conditions + text
+
+
+def test_the_judge_reads_both_meanings_of_a_word_that_is_an_id_and_a_label() -> None:
+    assert attr.judged_words(PADDED, ["bug"], {"bug"}) == ["Defect", "bug"]
+    assert attr.judged_words(PADDED, ["bug"], ()) == ["bug"]
+
+
+async def test_each_condition_keeps_its_own_words_though_both_name_one_option(world: dict[str, Any]) -> None:
+    text = await _find(world, where=[{"any_of": [{"field": TYPE.key, "in": [BUG]}, {"not": {"field": TYPE.key, "in": ["bug"]}}]},
+                                     {"field": TYPE.key, "in": ["BUG"]}], limit=0)
+    line = _applied_line(text)
+    assert line.index(f'["{BUG}"]') < line.index('["bug"]') < line.index('["BUG"]')
 
 
 #: A source that lists its options with outer spaces and in decomposed Unicode; the resolver stores each in NFC, trimmed.
@@ -316,3 +346,10 @@ async def test_the_retry_hint_says_an_unknown_option_cannot_be_asked_for(world: 
     text = await _find(world, where=[{"field": TYPE.key, "in": ["Chore"]}])
     line = next(ln for ln in text.splitlines() if ln.startswith("Values of Type"))
     assert "an unknown or removed option cannot be asked for" in line and f"{attr.UNKNOWN_OPTION} (1)" in line
+
+
+def test_labels_that_differ_only_in_outer_spaces_are_counted_as_the_rows_show_them() -> None:
+    d = _definition(f"{JIRA}/labelgroup_spaced", "Spaced", AttributeType.ENUM, cardinality=Cardinality.MANY,
+                    enum_values=(("a1", " Web "), ("a2", "Web")))
+    rows = [{attr.VALUES: {d.key: ["a1", "a2"]}}, {attr.VALUES: {d.key: "a2"}}]
+    assert attr.summarize(d.key, rows, definition=d).values == [("Web", 2), (" Web ", 1)]

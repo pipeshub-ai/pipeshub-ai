@@ -52,6 +52,7 @@ from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
 from app.modules.agents.privacy.ledger import note_shown, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
+from app.modules.attributes.definition import AttributeType
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval.entity_permissions import (
     NAME_LOOKUP_MIN_SECONDS,
@@ -148,7 +149,7 @@ from app.utils.record_access import knowledge_user_id_of
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Iterable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -456,7 +457,8 @@ async def execute_find_records(
         remember_record_ids(state, keys, names={r["record_id"]: r.get("title") or "" for r in result.rows})
         note_retrieved_by(state, "entity", graph_record_refs([{"_key": k} for k in keys]))
     ranked = await _run_text(state, context, query, result, qid)
-    shown = (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]
+    # The recall check reads rows of its own, as stored: only here do they get the attribute values the asker may see.
+    shown = [attr.resolve_row(r, binding) for r in (recall.possible if recall else [])[:MAX_POSSIBLE_SHOWN]]
     judged = None
     if shown and judge_module.JUDGE_ENABLED:
         try:
@@ -833,9 +835,14 @@ def _search(
 
 def _judge_conditions(
     query: RecordQuery, people: Mapping[str, str], names: Mapping[str, str], binding: attr.AttributeBinding | None,
+    rows: Iterable[Mapping[str, Any]] = (),
 ) -> str:
-    """The conditions with the names of the ids they hold."""
-    applied = _applied(query, binding, for_judge=True)
+    """The conditions with the names of the ids they hold, for the judge of ``rows``."""
+    held: dict[str, set[str]] = {}
+    for row in rows:
+        for key, value in (row.get(attr.VALUES) or {}).items():
+            held.setdefault(key, set()).update(map(str, value) if isinstance(value, list) else [str(value)])
+    applied = _applied(query, binding, judged_beside=held)
     named = [f"{i} is {n}" for i, n in names.items() if i and f'"{i}"' in applied]
     named += [f'person "{asked}" is {label}' for asked, label in people.items()]
     return applied + (" (" + "; ".join(named) + ")" if named else "")
@@ -869,7 +876,7 @@ async def _judge(
     except Exception:  # tracing never blocks the judge
         callbacks = []
     return await judge_module.judge(
-        model, _judge_conditions(query, people, names, binding), candidates, correlation_id=correlation_id,
+        model, _judge_conditions(query, people, names, binding, shown), candidates, correlation_id=correlation_id,
         on_llm_usage=llm_usage_reporter(state, judge_module.USAGE_SOURCE), callbacks=callbacks,
     )
 
@@ -975,11 +982,15 @@ async def resolve_person_names(
     return None, labels
 
 
-def _applied(query: RecordQuery, binding: attr.AttributeBinding | None, *, for_judge: bool = False) -> str:
-    """The conditions as the engine runs them. An enum option is in the asker's own words, never translated for them
-    (``asked_words``); the judge reads it by label, as in the rows it compares."""
+def _applied(
+    query: RecordQuery, binding: attr.AttributeBinding | None, *, judged_beside: Mapping[str, set[str]] | None = None,
+) -> str:
+    """The conditions as the engine runs them. An enum option stays in the asker's own words: naming the option of an id
+    they sent would tell them a name that no record they can read need hold, and a label two options share would not say
+    which was counted. ``judged_beside``: for the judge of rows holding those options (``attributes.judged_words``)."""
     where = query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"]
     definitions = binding.definitions if binding is not None else {}
+    asked = {key: iter(words) for key, words in binding.asked.items()} if binding is not None else {}
 
     def shown(node: Any) -> Any:  # noqa: ANN401 - a condition, a list of them, or a scalar
         if isinstance(node, list):
@@ -988,9 +999,9 @@ def _applied(query: RecordQuery, binding: attr.AttributeBinding | None, *, for_j
             return node
         out = {k: shown(v) for k, v in node.items()}
         d = definitions.get(str(node.get("field")))
-        if d is not None and isinstance(node.get("in"), list):
-            out["in"] = (attr.judged_words(d, node["in"]) if for_judge
-                         else attr.asked_words(binding, d.key, node["in"]))
+        if d is not None and d.type is AttributeType.ENUM and isinstance(node.get("in"), list):
+            words = next(asked.get(d.key, iter(())), node["in"])
+            out["in"] = list(words) if judged_beside is None else attr.judged_words(d, words, judged_beside.get(d.key, ()))
         return out
 
     return json.dumps(shown(where), ensure_ascii=False, separators=(",", ":"))
@@ -1176,7 +1187,7 @@ def render(
     elif result.next_cursor:
         lines.append(f'More records: call again with the same arguments and cursor="{result.next_cursor}".')
     if recall is not None:
-        lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged)
+        lines += _recall_lines(recall, possible or [], cite_refs, shortener, judged, attributes)
     elif query.cursor:
         lines.append(RECALL_ON_FIRST_PAGE)
     return "\n".join(lines)
@@ -1273,7 +1284,7 @@ def render_text_only(
 
 def _recall_lines(
     recall: RecallCheck, possible: list[dict[str, Any]], cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
-    judged: JudgeOutcome | None = None,
+    judged: JudgeOutcome | None = None, binding: attr.AttributeBinding | None = None,
 ) -> list[str]:
     if recall.failed:
         return [RECALL_DID_NOT_RUN]
@@ -1283,7 +1294,7 @@ def _recall_lines(
         return []
 
     def listed(row: dict[str, Any]) -> str:
-        shown = dict(row)
+        shown = _with_attributes(row, binding)
         verdict = judged.verdicts.get(str(row.get("record_id"))) if judged is not None and judged.ran else None
         if verdict is not None and verdict.quote:
             shown["judge_quote"] = verdict.quote

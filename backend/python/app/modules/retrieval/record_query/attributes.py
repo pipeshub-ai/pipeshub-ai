@@ -63,7 +63,7 @@ from app.modules.retrieval.record_query.model import (
 from app.modules.retrieval.record_query.relative_time import is_relative
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Container, Iterable, Mapping, Sequence
 
     from app.modules.retrieval.record_query.model import RecordQuery
 
@@ -122,12 +122,12 @@ def needs_coverage(d: AttributeDefinition) -> bool:
 @dataclass(frozen=True)
 class AttributeBinding:
     """The definitions of the keys a query names, as the asker may see them, and which connector keys are ``indexed``
-    (``needs_coverage``): every other one is unknown on every record of its connector. ``asked`` holds the words each
-    enum condition was asked in, by its key and the option ids they resolved to."""
+    (``needs_coverage``): every other one is unknown on every record of its connector. ``asked`` holds the words the
+    enum conditions of a key were asked in, one entry for each in the order ``walk_conditions`` meets them."""
 
     definitions: Mapping[str, AttributeDefinition]
     indexed: frozenset[str] = frozenset()
-    asked: Mapping[tuple[str, tuple[str, ...]], tuple[str, ...]] = field(default_factory=dict)
+    asked: Mapping[str, Sequence[tuple[str, ...]]] = field(default_factory=dict)
 
     @property
     def keys(self) -> list[str]:
@@ -174,13 +174,12 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
         if definition is None:
             raise UnknownAttribute(key)
         bound[key] = definition
-    asked: dict[tuple[str, tuple[str, ...]], tuple[str, ...]] = {}
+    asked: dict[str, list[tuple[str, ...]]] = {}
     for cond in walk_conditions(query.where):
         if isinstance(cond, FieldCondition) and cond.attribute:
-            words = tuple(cond.in_ or ())
+            if cond.in_ is not None and bound[cond.field].type is AttributeType.ENUM:
+                asked.setdefault(cond.field, []).append(tuple(cond.in_))
             _check_condition(cond, bound[cond.field])
-            if words and bound[cond.field].type is AttributeType.ENUM:
-                asked[cond.field, tuple(cond.in_ or ())] = words
     by = query.group_by
     if by is not None and is_attribute_key(by.field):
         d = bound[str(by.field)]
@@ -214,18 +213,18 @@ def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a 
     return REMOVED_OPTION if d.status is DefinitionStatus.DEPRECATED else UNKNOWN_OPTION
 
 
-def asked_words(binding: AttributeBinding, key: str, values: Iterable[str]) -> list[str]:
-    """An enum condition's values in the words they were asked in. Naming the option of an id the asker sent would tell
-    them a name that no record they can read need hold, and a label two options share would not say which was counted."""
-    held = tuple(values)
-    return list(binding.asked.get((key, held), held))
-
-
-def judged_words(d: AttributeDefinition, values: Iterable[str]) -> list[str]:
-    """A condition's values as the judge reads them: options by label, as its rows show them."""
-    if d.type is not AttributeType.ENUM:
-        return list(values)
-    return list(dict.fromkeys(d.enum_label(v) or v for v in values))
+def judged_words(d: AttributeDefinition, asked: Iterable[str], held: Container[str]) -> list[str]:
+    """An enum condition's words as the judge reads them beside rows that show options by label. An option id is named
+    only when one of those rows holds the option (``held``): no other option's name is the asker's to learn of."""
+    out: list[str] = []
+    for word in asked:
+        stored = canonical_keyword(word)
+        label = d.enum_label(word) if stored in held else None
+        if label is not None:
+            out.append(label)
+        if label is None or any(option != stored for option in d.enum_options_named(word)):
+            out.append(word)
+    return list(dict.fromkeys(out))
 
 
 def options_of(d: AttributeDefinition, asked: str) -> list[str]:
@@ -419,6 +418,10 @@ def summarize(
         if value is None:
             continue
         out.holders += 1
+        if definition is not None and definition.type is AttributeType.ENUM:
+            # Labels as a row and a group show them: two that differ only in outer spaces stay two.
+            counts.update(set(value) if isinstance(value, list) else [value])
+            continue
         # Shown in the form ``in`` compares (``true``, not ``True``), so a value copied from the summary matches.
         if isinstance(value, list):
             counts.update(keyword_set(value, Case.PRESERVE))
@@ -442,7 +445,7 @@ def relative_bounds(query: RecordQuery) -> bool:
 __all__ = [
     "CALENDAR", "is_bare_date", "is_calendar",
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
-    "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "asked_words", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
+    "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "judged_words", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
     "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_value", "with_shown_values",
 ]
