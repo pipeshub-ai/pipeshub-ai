@@ -13,6 +13,7 @@ import base64
 import gc
 import json
 import logging
+import math
 import sys
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -2254,7 +2255,7 @@ class TestOutlookPersonal:
         assert [r.status_code for r in responses] == [200] * 12
         assert max(mailbox.seen) == 4
 
-    async def test_an_open_attachment_holds_its_place_until_it_is_read_or_dropped(self, personal, personal_api) -> None:
+    async def test_an_open_attachment_holds_its_place_until_it_is_read_or_dropped(self, personal, personal_api, monkeypatch) -> None:
         serve_me_delta(personal_api, {None: page([message("m1", "Plan", attachments=True)], delta_link=me_delta_url("D1"))})
         personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1/attachments", page([file_attachment("a1")]))
         await personal.run_sync()
@@ -2262,9 +2263,18 @@ class TestOutlookPersonal:
         personal_api.on("GET", f"/v1.0/users/{OID}/messages/m1", message("m1", "Plan"))
         opened = [await personal.stream_record(self.db.records["a1"]) for _ in range(4)]
 
+        held_back, wait = asyncio.Event(), vendor_limits.VendorLimits.wait
+
+        def noted(limits: vendor_limits.VendorLimits, *args: float) -> float:
+            seconds = wait(limits, *args)
+            if seconds == math.inf:  # until an open call ends
+                held_back.set()
+            return seconds
+
+        monkeypatch.setattr(vendor_limits.VendorLimits, "wait", noted)
         waiting = asyncio.create_task(personal.stream_record(self.db.records["m1"]))
-        await asyncio.sleep(0.05)
-        assert not waiting.done(), "the mail is in the same mailbox as the four open attachments"
+        await asyncio.wait_for(held_back.wait(), 5)  # the mail is in the same mailbox as the four open attachments
+        assert not waiting.done()
         assert b"".join([chunk async for chunk in opened.pop().body_iterator]) == b"%PDF-1.7"
         assert (await asyncio.wait_for(waiting, 5)).status_code == 200
 
