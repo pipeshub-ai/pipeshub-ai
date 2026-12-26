@@ -8,6 +8,7 @@ defined, so its defines are the only ones.
 
 probe.kafka=true             the release has a Kafka StatefulSet
 probe.cluster=true           the render can read a cluster (a real `helm install`, not a plain `helm template`)
+probe.noList=true            the reader may get a Deployment but not list them
 probe.liveReplicas=N         the app Deployment has N replicas
 probe.hpa=true               the release owns an app HorizontalPodAutoscaler (probe.hpaRelease names another release)
 probe.autoscaler=true        this build ships an application autoscaler
@@ -35,7 +36,7 @@ PROBE = r"""
 {{- define "pipeshub-ai.live.kafkaStatefulSet" -}}
 {{- if (.Values.probe).kafka -}}{{- dict "metadata" (dict "name" "ci-pipeshub-ai-kafka") | toJson -}}{{- else -}}{}{{- end -}}
 {{- end -}}
-{{- define "pipeshub-ai.live.cluster" -}}{{- if (.Values.probe).cluster -}}true{{- end -}}{{- end -}}
+{{- define "pipeshub-ai.live.cluster" -}}{{- if (.Values.probe).noList -}}{{- fail "may not list Deployments" -}}{{- end -}}{{- if (.Values.probe).cluster -}}true{{- end -}}{{- end -}}
 {{- define "pipeshub-ai.live.appDeployment" -}}
 {{- if hasKey (.Values.probe | default dict) "liveReplicas" -}}{{- dict "spec" (dict "replicas" (.Values.probe.liveReplicas | int)) | toJson -}}{{- else -}}{}{{- end -}}
 {{- end -}}

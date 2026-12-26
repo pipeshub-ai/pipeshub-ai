@@ -76,6 +76,8 @@ class DindInTheAppPodIsAChoice(unittest.TestCase):
         self.assert_daemon_in_app_pod(True, *CLUSTER, upgrade=True)
         # `helm template --dry-run=server` of an installed release reads the cluster but does not say it is an upgrade.
         self.assert_daemon_in_app_pod(True, *CLUSTER, "--set", "probe.liveReplicas=2")
+        # Whoever renders it may be allowed to get that Deployment and not to list Deployments.
+        self.assert_daemon_in_app_pod(True, "--set", "probe.noList=true", "--set", "probe.liveReplicas=2")
 
     def test_a_render_without_the_cluster_is_left_alone(self) -> None:
         self.assert_daemon_in_app_pod(True)

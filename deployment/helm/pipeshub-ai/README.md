@@ -175,6 +175,7 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set image.capabilities=none \
   --set securityContext.readOnlyRootFilesystem=false \
   --set sandbox.dind.enabled=true \
+  --set config.sandboxMode=docker \
   --set global.storageClass="$BLOCK_CLASS" \
   --set persistence.storageClass="$RWX_CLASS" \
   --set ingress.className="$INGRESS_CLASS" \
@@ -193,8 +194,9 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set "mongodb.auth.databases[0]=pipeshub"
 ```
 
-`sandbox.dind.enabled=true` runs a Docker daemon for code execution in a **privileged** container. If your cluster does
-not allow that, use `--set config.sandboxMode=off` in its place to turn code execution off.
+`sandbox.dind.enabled=true` runs a Docker daemon for code execution in a **privileged** container. With
+`config.sandboxMode=docker`, which an image without the sandbox broker needs, it sits in the application pod. If your
+cluster does not allow that, use `--set config.sandboxMode=off` in place of both to turn code execution off.
 
 The `$(openssl ...)` values above are for the first install. Save the `secretKey` and the passwords. A later
 `helm upgrade` passes the same passwords; leave `secretKey` and `qdrant.apiKey` out to keep the ones the release holds.
@@ -923,6 +925,7 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set image.capabilities=none \
   --set securityContext.readOnlyRootFilesystem=false \
   --set sandbox.dind.enabled=true \
+  --set config.sandboxMode=docker \
   --set global.storageClass="$BLOCK_CLASS" \
   --set persistence.storageClass="$RWX_CLASS" \
   --set ingress.className="$INGRESS_CLASS" \
@@ -949,6 +952,7 @@ helm upgrade --install pipeshub-ai ./deployment/helm/pipeshub-ai \
   --set image.capabilities=none \
   --set securityContext.readOnlyRootFilesystem=false \
   --set sandbox.dind.enabled=true \
+  --set config.sandboxMode=docker \
   --set global.storageClass="$BLOCK_CLASS" \
   --set persistence.storageClass="$RWX_CLASS" \
   --set ingress.className="$INGRESS_CLASS" \
@@ -1168,7 +1172,8 @@ installs from its own default sources. `docker` needs a daemon, and the chart re
   `config.sandboxMode` is empty and resolves to `docker`: the privileged daemon
   would sit in the application pod without anyone having chosen it. Set
   `hardened=true` or `config.sandboxMode=broker` to run it in the sandbox-broker
-  pod, or `config.sandboxMode=docker` to accept it. The check reads the cluster,
+  pod (both need an image that has the broker, so not `image.capabilities=none`),
+  or `config.sandboxMode=docker` to accept it. The check reads the cluster,
   so it does not run under `helm template` or in Argo CD, and it never refuses an
   upgrade. In those renders set the mode explicitly yourself.
 - `config.dockerHost` points at a daemon you run. Put the same proxy in front

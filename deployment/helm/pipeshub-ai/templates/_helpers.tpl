@@ -800,7 +800,8 @@ reads the cluster but is not an upgrade (`helm template --dry-run=server`).
 {{- define "pipeshub-ai.dindInAppPodCheck" -}}
 {{- $unset := eq (.Values.config.sandboxMode | default "" | toString | trim) "" -}}
 {{- if and .Release.IsInstall .Values.sandbox.dind.enabled $unset (eq (include "pipeshub-ai.sandboxMode" .) "docker") -}}
-{{- if and (include "pipeshub-ai.live.cluster" .) (not (include "pipeshub-ai.live.appDeployment" . | fromJson)) -}}
+{{- /* The release's own Deployment first: whoever may get it but not list Deployments can still render a release that runs. */ -}}
+{{- if and (not (include "pipeshub-ai.live.appDeployment" . | fromJson)) (include "pipeshub-ai.live.cluster" .) -}}
 {{- fail "sandbox.dind.enabled=true with config.sandboxMode unset would run the PRIVILEGED Docker daemon inside the application pod, next to the app's secrets. A new install must choose: (a) --set hardened=true, the profile for new installs, which runs the daemon in the separate sandbox-broker pod; (b) --set config.sandboxMode=broker for that pod alone; or (c) --set config.sandboxMode=docker to accept the daemon in the application pod. (a) and (b) need an image whose image.capabilities lists sandbox-broker; for an older image use (c), or config.sandboxMode=off to turn code execution off. Nothing was installed." -}}
 {{- end -}}
 {{- end -}}
