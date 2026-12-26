@@ -441,6 +441,7 @@ async def read_thread(
     next_record: int | None = None
     next_block = 0
     oversized = ""
+    last = start_record
     for position in range(start_record, total):
         if position == loaded_to:
             next_record, next_block = position, 0
@@ -471,6 +472,7 @@ async def read_thread(
                 resume = clipped
             else:
                 oversized = _oversized_note(record.get("id"), clipped, max_chars)
+        last = position
         shown.append({
             "recordId": record.get("id"),
             "recordName": record.get("record_name"),
@@ -492,7 +494,7 @@ async def read_thread(
     text = "\n".join(parts) + oversized
     if next_record is not None and shown:
         text += _thread_note(
-            start_record, start_record + len(shown) - 1, total, next_record, next_block,
+            start_record, last, total, next_record, next_block,
         )
     elif start_record >= total:
         text = f"[No records at startRecord={start_record}: this thread has {total}.]\n"

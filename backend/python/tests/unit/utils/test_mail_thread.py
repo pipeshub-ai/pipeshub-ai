@@ -61,6 +61,20 @@ async def test_a_mail_stored_as_sent_and_as_received_is_listed_once_and_the_open
     assert await _thread(graph, "received") == ["root", "received"]
 
 
+async def test_the_copy_the_caller_may_show_is_the_one_listed() -> None:
+    """The sent copy comes first, but a caller limited to the Inbox may show only the received one."""
+    graph = MailGraph()
+    graph.add("root", 100)
+    graph.add("sent", 200, header="<note-to-self>")
+    graph.add("received", 201, header="<note-to-self>")
+
+    async def inbox(ids: list[str]) -> set[str]:
+        return set(ids) - {"sent"}
+
+    mails = await mail_thread(graph, "root", ORG, USER, within=inbox)  # type: ignore[arg-type]
+    assert [mail.id for mail in mails] == ["root", "received"]
+
+
 async def test_a_mail_without_a_source_date_is_placed_by_when_it_was_stored() -> None:
     graph = MailGraph()
     graph.add("undated", 0, sourceCreatedAtTimestamp=None, createdAtTimestamp=250)
@@ -83,6 +97,9 @@ async def test_a_thread_past_the_limit_is_not_listed(monkeypatch: pytest.MonkeyP
     for i in range(3):
         graph.add(f"m{i}", i)
     assert await _thread(graph, "m0") == ["m0", "m1", "m2"]
+    for i in range(3):
+        graph.add(f"copy{i}", i, connector="outlook-2")
+    assert await _thread(graph, "m0") == ["m0", "m1", "m2"], "another connector's copies do not count"
     graph.add("m3", 3)
     assert await _thread(graph, "m0") == []
 

@@ -397,6 +397,7 @@ class TestReadingAThread:
         assert re.findall(r"<m(\d)>", read["content"]) == ["0", "2"]
         assert (read["complete"], read["nextStartRecord"], read["nextStartBlock"]) == (False, 3, 0)
         assert read["threadRecordCount"] == 5
+        assert "showed records 1–3 of 5" in read["content"]
         assert "startRecord=3 and startBlock=0" in read["content"]
 
     async def test_the_cursor_stays_on_a_cut_record(self) -> None:

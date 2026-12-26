@@ -12,6 +12,8 @@ from app.config.constants.arangodb import CollectionNames
 from app.utils.chat_helpers import accessible_node_ids
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
 # Outlook can file every mail with the same subject in one conversation, so a daily report is a thread that never ends.
@@ -30,30 +32,39 @@ class ThreadMail(NamedTuple):
     indexing_status: str | None
 
 
-async def mail_thread(graph: IGraphDBProvider, record_id: str, org_id: str, user_id: str) -> list[ThreadMail]:
+async def mail_thread(
+    graph: IGraphDBProvider, record_id: str, org_id: str, user_id: str, *,
+    within: Callable[[list[str]], Awaitable[set[str]]] | None = None,
+) -> list[ThreadMail]:
     """The mails of ``record_id``'s thread that the user can open, oldest first, ``record_id`` among them.
 
     Only mails of the same connector: a second connector on the mailbox holds its own copy of each. Empty for a record
     that is not a mail, and for a thread of more than ``MAX_THREAD_MAILS``. A graph that cannot answer raises.
+
+    ``within``: of the ids, those the caller may show; asked before one of a mail's two copies is chosen.
     """
     mail = await graph.get_document(record_id, CollectionNames.MAILS.value, raise_on_error=True)
     thread_id = (mail or {}).get("threadId")
     if not thread_id:
         return []
+    most = 4 * MAX_THREAD_MAILS  # a mail does not name its connector, so other connectors' copies are read too
     found = await graph.get_documents_paginated(
-        CollectionNames.MAILS.value, limit=MAX_THREAD_MAILS + 1, filters={"threadId": thread_id},
+        CollectionNames.MAILS.value, limit=most + 1, filters={"threadId": thread_id},
         return_fields=["_key", "from", "conversationIndex", "messageIdHeader"], raise_on_error=True,
     )
-    if len(found) > MAX_THREAD_MAILS:
+    if len(found) > most:
         return []
     mails = {m["_key"]: m for m in found}
     records = {r["_key"]: r for r in await graph.get_records_by_record_ids(list(mails), org_id, raise_on_error=True)}
     connector_id = records.get(record_id, {}).get("connectorId")
-    readable = await accessible_node_ids(
-        graph, {key for key, r in records.items() if r.get("connectorId") == connector_id}, user_id, org_id,
-    )
+    own = {key for key, r in records.items() if r.get("connectorId") == connector_id}
+    if len(own) > MAX_THREAD_MAILS:
+        return []
+    readable = await accessible_node_ids(graph, own, user_id, org_id)
     if record_id not in readable:
         return []
+    if within is not None:
+        readable = {record_id} | (readable & await within(sorted(readable)))
 
     def sent_order(key: str) -> tuple[int, int, str]:
         # Two mails can share a second; a reply's conversation index is longer than that of the mail it answers.

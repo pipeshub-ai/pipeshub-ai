@@ -44,6 +44,8 @@ from .models import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from app.config.configuration_service import ConfigurationService
     from app.connectors.sources.localKB.api.knowledge_hub_models import (
         KnowledgeHubNodesResponse,
@@ -328,13 +330,14 @@ class GraphNavigator:
         self,
         node_id: str,
         dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None,
+        within: Callable[[list[str]], Awaitable[set[str]]] | None,
     ) -> list[NodeRow]:
         """The mails before and after an opened mail in its thread, oldest first, inside ``dates`` (the turn's).
 
         A thread that cannot be read leaves the mail's links, as before; an access check that cannot answer raises.
         """
         try:
-            mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id)
+            mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id, within=within)
         except PermissionVerificationUnavailableError:
             raise
         except Exception as e:
@@ -404,6 +407,7 @@ class GraphNavigator:
         everywhere: bool = False,
         cursor_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
         related_dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None = None,
+        thread_within: Callable[[list[str]], Awaitable[set[str]]] | None = None,
     ) -> NavigationView:
         """Build a NavigationView for the given node.
 
@@ -430,6 +434,9 @@ class GraphNavigator:
         `related_dates` (`created_at`, `updated_at`): bounds the opened
         record's linked records are read inside (the turn's dates), in the
         store's read before its cut. None: read as without dates.
+
+        `thread_within`: of an opened mail's thread, the ids the caller may
+        name (`mail_thread`'s `within`). None: all the user can open.
         """
         if author_ids is not None and (not author_ids or not all(isinstance(i, str) and i.strip() for i in author_ids)):
             raise ValueError("author_ids must name at least one author")
@@ -597,7 +604,7 @@ class GraphNavigator:
         # ── Linked records (page 1, record/folder nodes only) ──────────
         if first_page and node_id and parent_type in ("record", "folder"):
             if current and current.sub_type in _MAIL_TYPES:
-                related = await self._thread_rows(node_id, related_dates)
+                related = await self._thread_rows(node_id, related_dates, thread_within)
             try:
                 linked = await self._graph.get_linked_records(
                     record_id=node_id,

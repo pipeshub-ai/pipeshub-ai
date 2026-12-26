@@ -111,11 +111,14 @@ async def _fetch_mail_thread(
     `loaded_to`, and a mail outside it or that could not be loaded is None."""
     user_id = request.state.user.get("userId")
     org_id = current_org_id()
-    ids = [mail.id for mail in await mail_thread(graph_provider, record_id, org_id, user_id)]
+
+    async def inside_connection(ids: list[str]) -> set[str]:
+        return set(ids) - await ids_outside_connection(request, graph_provider, org_id, user_id, ids)
+
+    mails = await mail_thread(graph_provider, record_id, org_id, user_id, within=inside_connection)
+    ids = [mail.id for mail in mails]
     if not ids:
         return None
-    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, ids)
-    ids = [i for i in ids if i not in outside]
     page = ids[start_record:start_record + _MAIL_THREAD_PAGE]
     result = await _fetch_multiple_records_impl(
         record_ids=page,

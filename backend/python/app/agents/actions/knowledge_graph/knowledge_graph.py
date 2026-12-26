@@ -696,6 +696,11 @@ class KnowledgeGraph:
             return False, str(exc)
         cursor = cursor.strip() if cursor else None
 
+        async def nameable_mails(ids: list[str]) -> set[str]:
+            return (await navigation_nameable_ids(
+                state, graph_provider, user_key, org_id, ancestor_ids=[], row_ids=[], related_ids=ids,
+            ))[2]
+
         try:
             view = await navigator.navigate(
                 node_id=node_id,
@@ -713,6 +718,7 @@ class KnowledgeGraph:
                 **({"cursor_dates": cursor_dates} if cursor_dates else {}),
                 # The turn's dates hold the opened record's links too: a link outside them is never named or fetchable.
                 **({"related_dates": _bounds_only(created_at, updated_at)} if turn_dated else {}),
+                thread_within=nameable_mails,
             )
             if node_id and view.current is None:
                 return False, NODE_NOT_FOUND_MESSAGE

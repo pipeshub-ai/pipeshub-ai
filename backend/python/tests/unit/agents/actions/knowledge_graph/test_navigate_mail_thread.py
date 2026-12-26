@@ -108,6 +108,19 @@ async def test_a_mail_the_reader_cannot_open_is_not_named() -> None:
     assert "secret" not in text and "record_id=m01" in text
 
 
+async def test_the_copy_of_a_mail_the_turn_may_name_is_the_one_listed() -> None:
+    graph = _thread_of(1)
+    graph.add("sent", JAN_1 + DAY, header="<note-to-self>")
+    graph.add("received", JAN_1 + DAY + 1, header="<note-to-self>")
+
+    async def nameable(*_: object, related_ids: list[str], **__: object) -> tuple[None, set[str], set[str]]:
+        return None, set(), set(related_ids) - {"sent"}
+
+    with patch("app.agents.actions.knowledge_graph.knowledge_graph.navigation_nameable_ids", new=nameable):
+        _, text, _ = await _open(graph, "m00")
+    assert ["record_id=received" in r for r in _related(text)] == [True]
+
+
 async def test_a_turns_dates_hold_the_thread_too() -> None:
     turn = {"source_created_after_ms": JAN_1 + DAY, "source_created_before_ms": JAN_1 + 2 * DAY}
     _, text, _ = await _open(_thread_of(5), "m01", **{TURN_TIME_RANGE_STATE_KEY: turn})
@@ -116,9 +129,10 @@ async def test_a_turns_dates_hold_the_thread_too() -> None:
 
 async def test_a_record_that_is_not_a_mail_reads_no_thread() -> None:
     graph = _thread_of(2)
-    graph.get_document = AsyncMock(side_effect=AssertionError("not a mail"))  # type: ignore[method-assign]
+    graph.get_documents_paginated = AsyncMock(return_value=[])  # type: ignore[method-assign]
     ok, text, _ = await _open(graph, "m00", sub_type="TICKET")
     assert ok and "mail thread" not in text
+    graph.get_documents_paginated.assert_not_awaited()
 
 
 async def test_a_thread_that_cannot_be_read_leaves_the_mails_links() -> None:
