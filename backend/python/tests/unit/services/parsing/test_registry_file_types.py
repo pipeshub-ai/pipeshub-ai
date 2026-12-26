@@ -11,7 +11,7 @@ from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.ooxml.ooxml_package_parser import OoxmlPackageParser
 from app.modules.parsers.text.plain_text_parser import PlainTextParser
-from app.services.parsing.interface import ParserProvider
+from app.services.parsing.interface import ParseError, ParserProvider
 
 if TYPE_CHECKING:
     from app.services.parsing.registry import ParserRegistry
@@ -55,6 +55,12 @@ def test_each_mime_resolves_without_an_extension(registry, ext: str) -> None:  #
     cls, mime = _EXPECTED[ext]
     for form in (mime, mime.lower(), mime.upper(), f"{mime}; charset=utf-8"):
         assert isinstance(registry.resolve(form, "", None), cls), form
+
+
+@pytest.mark.parametrize("ext", ["mht", ".MHT", "mhtml", "nws"])
+def test_a_web_archive_labelled_as_a_mail_has_no_parser(registry, ext: str) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(ParseError):
+        registry.resolve("message/rfc822", ext, None)
 
 
 def test_the_libreoffice_parsers_convert_from_their_own_format(registry) -> None:  # type: ignore[no-untyped-def]

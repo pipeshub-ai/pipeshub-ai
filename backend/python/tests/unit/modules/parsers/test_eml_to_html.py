@@ -1,6 +1,7 @@
 """.eml files as HTML pages, and the guarantee that reading one never fetches its images."""
 from __future__ import annotations
 
+import base64
 import pickle
 import time
 from typing import TYPE_CHECKING
@@ -120,6 +121,22 @@ def test_an_attached_mail_is_listed_by_its_subject_and_not_read() -> None:
     ))
     assert "<li>Inner title (message/rfc822)</li>" in page and "<li>fwd.eml (message/rfc822)</li>" in page
     assert "INNER BODY" not in page and "i@x.test" not in page
+
+
+def test_a_mail_that_is_nothing_but_another_mail_shows_that_one() -> None:
+    deeper = b"Content-Type: message/rfc822\r\n\r\nSubject: Third\r\n\r\nDEEPER BODY"
+    inner = b"Subject: Inner title\r\nFrom: i@x.test\r\n" + _multipart(
+        "mixed", _part("text/plain", b"INNER BODY"), _part("application/pdf", b"%PDF", 'Content-Disposition: attachment; filename="a.pdf"'), deeper,
+    )
+    wrapper = b"Content-Type: message/rfc822\r\n\r\n"
+    for page in (eml_to_html(_HEADERS + wrapper + inner), eml_to_html(wrapper + inner)):
+        for shown in ("<h1>Inner title</h1>", "i@x.test", "INNER BODY", "a.pdf", "Third"):
+            assert shown in page, shown
+        assert "DEEPER BODY" not in page
+    # Sent encoded, the mail inside cannot be told from any other data: it is listed, and its source stays out.
+    encoded = base64.b64encode(b"Subject: s\r\n\r\nINNER BODY")
+    page = eml_to_html(_HEADERS + b"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: base64\r\n\r\n" + encoded)
+    assert "Attachments" in page and encoded.decode()[:12] not in page
 
 
 @pytest.mark.parametrize("named", ['Content-Disposition: attachment; filename="bundle.mime"', 'Content-Disposition: inline; filename="bundle.mime"'])

@@ -2,7 +2,8 @@
 
 Runs in a parse worker, like ``msg_to_html``, whose page, body cleaning and size limit it shares. The body is
 every text part shown in the mail, reading one version of each ``multipart/alternative`` (HTML, else plain).
-Attachments, attached mails among them, are listed by name, type and size; their contents are not read.
+Attachments, attached mails among them, are listed by name, type and size; their contents are not read. A mail that is
+nothing but another mail (its own type is ``message/rfc822``) shows that one, headers and all, as its body.
 """
 from __future__ import annotations
 
@@ -147,7 +148,13 @@ def _attachment(part: Message) -> str:
     return attachment_item(_decoded(name or "") or "attachment", kind, len(content) if content else None)
 
 
-def _page(message: Message) -> str:
+def _is_wrapped_mail(part: Message) -> bool:
+    """Whether *part* is a mail Python could open: one sent base64 encoded, which the standard forbids, has no headers."""
+    inner = part.get_payload(0) if part.get_content_type() == "message/rfc822" and part.is_multipart() else None
+    return inner is not None and not _MAIL_HEADERS.isdisjoint(_headers(inner))
+
+
+def _page(message: Message, *, wrapped: bool = False) -> str:
     headers = _headers(message)
     body: list[str] = []
     attachments: list[str] = []
@@ -156,7 +163,9 @@ def _page(message: Message) -> str:
         # A multipart that holds no parts lost its boundary: what it has is its text, unless its parts are still in there.
         unsplit = kind.startswith("multipart/")
         plain = unsplit or kind == "text/plain"
-        if (part is not message and _attached(part)) or not (plain or kind == "text/html"):
+        if part is message and not wrapped and _is_wrapped_mail(part):  # one level: a mail inside that one is listed
+            body.append(body_html(_page(part.get_payload(0), wrapped=True)))
+        elif (part is not message and _attached(part)) or not (plain or kind == "text/html"):
             attachments.append(_attachment(part))
         elif unsplit and _PART_HEADER.search(_text(part)):
             raise ValueError("a multipart whose parts cannot be told apart")

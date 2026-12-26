@@ -1151,7 +1151,7 @@ def parse_format(mime_type: str | None, extension: str | None) -> str | None:
     if ft is not None and ft.since == 1 and ext_format:
         return ext_format
     if isinstance(mime_type, str) and (fmt := _FORMAT_BY_MIME.get(normalize_mime(mime_type))):
-        return fmt
+        return None if fmt == "eml" and normalize_extension(extension) in _NOT_MAIL_EXTENSIONS else fmt
     return ext_format
 
 
