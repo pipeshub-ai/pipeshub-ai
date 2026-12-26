@@ -1,5 +1,5 @@
 """Scope fields are on by default; on a graph store with no permission stamp graph (PostgreSQL today) writers write the stale marker
-without trying and no sweep starts, so a PostgreSQL install logs no failure per write and no failing connector per pass."""
+without trying and no sweep, back-fill or rewrite starts, so a PostgreSQL install logs no failure per write and no failing connector per pass."""
 
 from __future__ import annotations
 
@@ -10,12 +10,17 @@ import pytest
 
 from app import platform_events
 from app.modules.indexing import scope_sweep_loop
+from app.modules.record_index import access
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.base import NotImplementedInPostgres
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from app.services.permissions.mode import graph_serves_scope_fields
+from app.services.permissions.scope_fields import ScopeFields
 from app.services.vector_db import membership
+from app.services.vector_db.membership import RecordMembership
+from app.services.vector_db.scope_backfill import ScopeBackfill, ScopeFieldsOff
+from app.services.vector_db.scope_rewrite import ScopeRewriteJob
 
 
 def _bare(cls: type) -> object:
@@ -60,3 +65,28 @@ def test_postgres_refuses_the_stamp_graph_loudly_never_with_an_empty_walk() -> N
         provider.permission_stamp_graph()
     assert not provider.serves("permission_stamp_graph")
     assert not graph_serves_scope_fields(provider)
+
+
+@pytest.mark.parametrize("job", [ScopeBackfill, ScopeRewriteJob])
+async def test_no_back_fill_or_rewrite_starts_on_postgres(job: type, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asked for by an operator (`app.scripts.scope_projection`), either would write stamps: it stops before the first read, lease or write."""
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
+    provider = _bare(PostgresGraphProvider)
+    provider._q = AsyncMock()
+    vectors = MagicMock()
+    asked = job(provider, vectors, MagicMock(), logger=logging.getLogger("t"))
+    vectors.reset_mock()
+    with pytest.raises(ScopeFieldsOff, match="graph store"):
+        await asked.run_connector("o1", "c1")
+    assert not provider._q.await_count and not vectors.method_calls
+
+
+async def test_the_record_index_gets_no_stamp_on_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = _bare(PostgresGraphProvider)
+    provider.get_edges_from_node = AsyncMock(return_value=[])
+    provider._q = AsyncMock()
+    monkeypatch.setattr(access, "record_membership", AsyncMock(return_value=RecordMembership("c1", ("g1",), "g1", True)))
+    out = await access.resolve_access(provider, "o1", [{"_key": "r1"}])
+    assert out.undecided == out.legacy == {"r1"}
+    assert ScopeFields.legacy().to_payload().items() <= out.payloads["r1"].items()
+    assert not provider._q.await_count
