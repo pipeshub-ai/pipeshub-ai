@@ -9,6 +9,7 @@ attempt. Each kind of cleanup gets its own directory.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -49,6 +50,16 @@ async def exists_in_any_org(graph_provider: IGraphDBProvider, connector_id: str)
 KEYS = "_keys"
 UNSCOPED_AT = "_unscopedAt"
 _SETTLED = "settled-"
+# Takes the place of an entry whose write was not answered, until that write can no longer be on its way. No reader takes
+# it for an intent.
+_WITHDRAWN = {"withdrawn": True}
+_WITHDRAWN_TTL_SECONDS = 60 * 60
+# A person waits for the answer, 90 s at most, and the first write can have taken half of it.
+_SETTLE_SECONDS = 20.0
+
+
+class IntentWriteUnanswered(Exception):
+    """The store answered neither the write of an intent nor the question whether it is there: it may be stored."""
 
 
 def _merged(entries: list[dict[str, Any]], keep_first: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -94,19 +105,36 @@ class ConnectorIntentStore:
         now_ms: int | None = None,
         **fields: Any,  # noqa: ANN401
     ) -> None:
-        """Raises ``error_type`` when the KV store refuses the write."""
+        """Raises ``error_type`` when the intent is not stored, and never will be. Also when the store does not answer and
+        nobody can say: then its cause is an ``IntentWriteUnanswered``."""
         intent = {
             "orgId": org_id,
             "connectorId": connector_id,
             **fields,
             "requestedAt": get_epoch_timestamp_in_ms() if now_ms is None else now_ms,
         }
+        key = self.prefix(org_id, connector_id) + uuid4().hex
+        failure: Exception | None = None
         try:
-            created = await config_service.create_config_if_absent(self.prefix(org_id, connector_id) + uuid4().hex, intent)
-        except ConnectionError as e:
-            raise self.error_type(f"could not record {self.what} for connector {connector_id}") from e
-        if not created:
-            raise self.error_type(f"could not record {self.what} for connector {connector_id}")
+            stored = await config_service.create_config_if_absent(key, intent)
+        except Exception as e:  # also one raised after the value was stored
+            stored, failure = False, e
+        try:
+            async with asyncio.timeout(_SETTLE_SECONDS):
+                stored = stored or await self._was_stored(config_service, key)
+        except (ConnectionError, TimeoutError) as e:
+            failure = IntentWriteUnanswered(str(e))
+        if not stored:
+            raise self.error_type(f"could not record {self.what} for connector {connector_id}") from failure
+
+    @staticmethod
+    async def _was_stored(config_service: ConfigurationService, key: str) -> bool:
+        """Whether a write of ``key`` that reported no success is stored all the same: its answer can be lost. Asked by
+        creating the key, so when that succeeds the first write not only did not arrive but no longer can."""
+        if await config_service.create_config_if_absent(key, _WITHDRAWN, ttl_seconds=_WITHDRAWN_TTL_SECONDS):
+            return False
+        found = await config_service.get_config(key, use_cache=False, keep_in_cache=False, raise_on_error=True)
+        return found is not None and found != _WITHDRAWN
 
     async def read(self, config_service: ConfigurationService, org_id: str, connector_id: str) -> dict[str, Any] | None:
         """The org's pending intent for the connector, as ``list`` gives it. Raises when the store cannot answer."""
@@ -157,6 +185,28 @@ class ConnectorIntentStore:
 
         await config_service.update_config(key, count_attempt)
         return wrote["done"]
+
+    async def set_state(
+        self, config_service: ConfigurationService, intent: dict[str, Any], state: str, *, expected: tuple[str | None, ...],
+        where: dict[str, Any] | None = None, **fields: Any,  # noqa: ANN401
+    ) -> bool:
+        """Move ``intent`` from one of the ``expected`` states (and while its fields are as in ``where``) to ``state``: one
+        compare-and-set on its newest entry, so of two callers that want different states exactly one wins. False, with nothing
+        written, when it is in another state or was cleared. Raises when the store does not answer."""
+        own = intent.get(KEYS) or []
+        moved = {"done": False}
+
+        def move(current: Any) -> Any:  # noqa: ANN401
+            moved["done"] = isinstance(current, dict) and current.get("state") in expected and all(
+                current.get(name) == value for name, value in (where or {}).items()
+            )
+            return {**current, **fields, "state": state} if moved["done"] else NO_CHANGE
+
+        if own:
+            await config_service.update_config(own[0], move, keep_in_cache=False)
+        if moved["done"]:
+            intent.update(fields, state=state)
+        return moved["done"]
 
     async def clear_for_org(self, config_service: ConfigurationService, org_id: str) -> int:
         """Drop every intent of one erased org: the org purge removes what they would clean up, and they would fail

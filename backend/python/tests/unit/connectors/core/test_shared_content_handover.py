@@ -27,7 +27,9 @@ from app.connectors.core.base.data_processor.storage_cleanup import (
     StorageCleanupHelper,
     StorageHandoverError,
 )
+from app.connectors.core.sync.task_manager import connector_delete_task_manager
 from app.connectors.services.event_service import EventService
+from app.services.graph_db.conditions import holds
 from tests.support.config_double import bridge_cas_class
 from tests.unit.connectors.services.coordinator_stub import installed_stub
 
@@ -233,6 +235,13 @@ class FakeGraph:
     async def update_node(self, *_a, **_kw):
         return True
 
+    async def update_nodes_if(self, collection, updates_by_key, conditions) -> list[str]:
+        assert collection == CollectionNames.APPS.value
+        keys = [k for k in updates_by_key if k in self.apps and all(holds(c, self.apps[k]) for c in conditions)]
+        for key in keys:
+            self.apps[key].update(updates_by_key[key])
+        return keys
+
     async def batch_upsert_nodes(self, nodes, collection, **_kw):
         # MERGE, as on Neo4j: upserting a missing app creates it.
         if collection == CollectionNames.APPS.value:
@@ -309,15 +318,16 @@ def _event_service(graph: FakeGraph, config: FakeConfig) -> tuple[EventService, 
     return EventService(MagicMock(), container, graph), container.messaging_producer.send_message
 
 
-async def _delete_connector(service: EventService, connector_id: str) -> bool:
+async def _delete_connector(service: EventService, connector_id: str) -> None:
+    """The delete of a connector its request marked, to the end of its run."""
+    service.graph_provider.apps[connector_id]["status"] = "DELETING"
     with patch("app.connectors.services.event_service.reindex_task_manager") as rtm, \
-         patch("app.connectors.services.event_service.free_lane_of_deleted_connector", new=AsyncMock()):
+         patch("app.connectors.services.event_service.free_lane_of_deleted_connector", new=AsyncMock()), \
+         patch("app.connectors.services.event_service._DELETE_TRY_WAITS_S", (0.0, 0.0)):
         rtm.cancel_by_prefix = AsyncMock()
-        result = await service._handle_delete("drive", {"orgId": ORG, "connectorId": connector_id})
-    from app.connectors.services import event_service
-    while event_service._storage_release_tasks:
-        await asyncio.gather(*list(event_service._storage_release_tasks))
-    return result
+        assert await service._handle_delete("drive", {"orgId": ORG, "connectorId": connector_id, "previousIsActive": True}) is True
+        while tasks := connector_delete_task_manager.tasks_with_prefix(""):
+            await asyncio.wait(tasks)
 
 
 def _reindexed(send_message: AsyncMock) -> list[dict]:
@@ -350,7 +360,7 @@ class TestConnectorDelete:
         config = FakeConfig(node.endpoint)
         service, send = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is True
+        await _delete_connector(service, "conn-a")
 
         for key in ("shared_record", "shared_meta"):
             doc = node.docs.get(docs[key])
@@ -368,7 +378,7 @@ class TestConnectorDelete:
         config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is True
+        await _delete_connector(service, "conn-a")
 
         assert CREDENTIALS not in config.kv
         assert not [k for k in config.kv if "storageRelease" in k]
@@ -384,7 +394,7 @@ class TestConnectorDelete:
         config.refuse_delete.add(CREDENTIALS)
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is True
+        await _delete_connector(service, "conn-a")
 
         assert docs["own"] not in node.docs, "the storage waits for nothing"
         (intent,) = await list_pending_storage_releases(config)
@@ -406,7 +416,7 @@ class TestConnectorDelete:
         service, send = _event_service(graph, config)
         node.fail_relocate.add("v-shared")
 
-        assert await _delete_connector(service, "conn-a") is True
+        await _delete_connector(service, "conn-a")
 
         assert docs["own"] in node.docs, "storage was deleted although a handover failed"
         assert node.tag(node.docs[docs["shared_record"]]) == "conn-a"
@@ -432,80 +442,26 @@ class TestConnectorDelete:
         config = FakeConfig(node.endpoint)
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is True
+        await _delete_connector(service, "conn-a")
 
         assert set(docs.values()) <= set(node.docs)
         assert [k for k in config.kv if "storageRelease" in k]
 
-    async def test_a_delete_that_was_put_back_is_done_and_owes_no_release(self, node) -> None:
-        from app.connectors.services.storage_release import (
-            list_pending_storage_releases,
-        )
-
+    async def test_a_connector_whose_graph_delete_failed_is_put_back_with_its_files_and_credentials(self, node):
         graph, docs = _world(node)
-        graph.apps["conn-a"]["status"] = "DELETING"
         graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
         config = FakeConfig(node.endpoint)
         config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
         service, _ = _event_service(graph, config)
 
-        assert await _delete_connector(service, "conn-a") is True, "a redelivery would delete the connector that was kept"
+        await _delete_connector(service, "conn-a")
 
-        assert graph.apps["conn-a"]["status"] is None
-        assert await list_pending_storage_releases(config) == []
-        assert set(docs.values()) <= set(node.docs) and CREDENTIALS in config.kv
-
-    async def test_a_partly_deleted_connector_is_not_put_back_by_a_later_attempt_that_fails_early(self, node, monkeypatch) -> None:
-        # Each attempt records an entry of its own (an entry is created, never replaced).
-        ids = iter(f"r{n}" for n in range(100))
-        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
-        graph, _ = _world(node)
-        graph.apps["conn-a"]["status"] = "DELETING"
-        service, _ = _event_service(graph, FakeConfig(node.endpoint))
-
-        with patch.object(graph, "delete_connector_instance", AsyncMock(return_value={"success": False, "partial": True, "error": "boom"})):
-            assert await _delete_connector(service, "conn-a") is False
-        with patch.object(graph, "get_nodes_by_filters", AsyncMock(side_effect=RuntimeError("timeout"))):
-            assert await _delete_connector(service, "conn-a") is False
-        assert graph.apps["conn-a"]["status"] == "DELETING", "a connector without its grants was shown as active"
-
-        assert await _delete_connector(service, "conn-a") is True
-        assert "conn-a" not in graph.apps
-
-    async def test_a_put_back_connector_whose_intent_was_not_cleared_has_it_dropped_by_the_reconciler(self, node):
-        from app.connectors.services.storage_release import (
-            PENDING_DIRECTORY,
-            STALE_MS,
-            list_pending_storage_releases,
-        )
-
-        graph, docs = _world(node)
-        graph.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "boom"})
-        config = FakeConfig(node.endpoint)
-        config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
-        config.refuse_delete.add(f"{PENDING_DIRECTORY}{ORG}/conn-a/r")
-        service, _ = _event_service(graph, config)
-
-        assert await _delete_connector(service, "conn-a") is True
-
-        config.refuse_delete.clear()
-        assert set(docs.values()) <= set(node.docs)
-        assert graph.apps["conn-a"]["status"] is None
-        (intent,) = await list_pending_storage_releases(config)
-        assert await self._reconcile(graph, config, int(intent["requestedAt"]) + STALE_MS + 1) == "dropped"
+        assert (graph.apps["conn-a"]["status"], graph.apps["conn-a"]["isActive"]) == (None, True)
         assert set(docs.values()) <= set(node.docs)
         assert CREDENTIALS in config.kv, "a live connector lost its credentials"
+        assert not [k for k in config.kv if "storageRelease" in k], "nothing may delete it later"
 
-    async def test_a_redelivered_delete_keeps_the_release_its_first_attempt_owes(self, node, monkeypatch):
-        from app.connectors.services.storage_release import (
-            GRACE_MS,
-            list_pending_storage_releases,
-        )
-
-        # Each delete request records an entry of its own (an entry is created, never replaced).
-        ids = iter(f"r{n}" for n in range(100))
-        monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex=next(ids)))
-
+    async def test_an_error_after_the_graph_delete_does_not_keep_the_storage(self, node):
         graph, docs = _world(node)
         config = FakeConfig(node.endpoint)
         config.kv[CREDENTIALS] = {"auth": {"token": "t"}}
@@ -514,19 +470,13 @@ class TestConnectorDelete:
             "app.connectors.services.event_service.build_connector_cleanup_events",
             side_effect=RuntimeError("after the graph delete"),
         ):
-            assert await _delete_connector(service, "conn-a") is True
-        assert "conn-a" not in graph.apps, "the rollback recreated the deleted connector"
+            await _delete_connector(service, "conn-a")
 
-        assert await _delete_connector(service, "conn-a") is True
-
-        assert "conn-a" not in graph.apps
-        (intent,) = await list_pending_storage_releases(config)
-        assert "attempts" not in intent
-        assert await self._reconcile(graph, config, int(intent["requestedAt"]) + GRACE_MS + 1) == "released"
+        assert "conn-a" not in graph.apps, "the deleted connector was recreated"
         assert node.path(docs["shared_record"]) == "records/conn-b/Drive/Report"
         assert docs["own"] not in node.docs
         assert CREDENTIALS not in config.kv
-        assert await list_pending_storage_releases(config) == []
+        assert not [k for k in config.kv if "storageRelease" in k]
 
     @staticmethod
     async def _reconcile(graph: FakeGraph, config: FakeConfig, now: int) -> str:

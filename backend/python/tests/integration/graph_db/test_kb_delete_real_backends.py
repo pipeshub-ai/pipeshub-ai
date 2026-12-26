@@ -14,7 +14,7 @@ PUSH_IT_SEEDS="a,b" (default 0) and PUSH_IT_RUNS_PER_SEED (default 3) scale the 
 - the finisher completes a delete the owner can no longer retry;
 - two deleters at once (the finisher and an owner retry, and two owner retries);
 - a delete the store could not confirm for a KB that is gone (a rival finished it first, the store's answer was lost),
-  and the same for an admin connector delete and the connector finisher: the vector cleanup still goes out;
+  and the same for a connector delete, whether its event or the storage-release loop started it: the vector cleanup still goes out;
 - KB rename while pushes are open.
 """
 from __future__ import annotations
@@ -39,12 +39,14 @@ from app.connectors.services.storage_release import GRACE_MS, StorageReleaseReco
 from app.connectors.sources.localKB.handlers import kb_service as kb_module
 from app.connectors.sources.localKB.push import contract as C
 from app.connectors.sources.localKB.push.contract import PushRefusal
+from app.core.org_context import for_org
 from tests.integration import real_graph as RG
 from tests.integration.graph_db import test_kb_push_real_backends as IT
 from tests.integration.graph_db.test_kb_push_concurrency_real_backends import (
     soft_delete_on,
     trash,
 )
+from tests.support.connector_delete_world import runs_end
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -870,40 +872,61 @@ async def test_an_arango_delete_whose_commit_reply_was_lost_succeeds(env, deleti
 
 # ---- an admin connector delete the store could not confirm ---------------------------------------------------
 
-async def _as_drive_connector(env_: IT.Env) -> None:
-    await _seed(env_)
-    await env_.graph.update_node(env_.kb_id, APPS, {"type": "Drive", "status": "DELETING"})
+class ConnectorDelete:
+    """The connector delete run on the env's KB, made a Drive connector: a recording broker, no storage service."""
+
+    def __init__(self, env_: IT.Env, deleting_: Deleting, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.env, self.config, self.sent = env_, deleting_.config, []
+        self.logger, self.container, self.freed = MagicMock(), MagicMock(), AsyncMock()
+        self.container.config_service.return_value = self.config
+
+        async def send_message(topic: str, message: dict, **_kw: object) -> bool:
+            self.sent.append(message)
+            return True
+
+        self.container.messaging_producer.send_message = send_message
+        monkeypatch.setattr(EventService, "_await_remote_sync_stop", AsyncMock(return_value=True))
+        monkeypatch.setattr(EventService, "_release_storage", AsyncMock())
+        monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", self.freed)
+
+    async def by_event(self) -> None:
+        with for_org(self.env.org_id, job="test"):
+            service = EventService(self.logger, self.container, self.env.graph)
+            assert await service._handle_delete("drive", {"orgId": self.env.org_id, "connectorId": self.env.kb_id}) is True
+        await runs_end()
+
+    async def by_the_loop(self, now_ms: int) -> None:
+        reconciler = StorageReleaseReconciler(
+            logger=MagicMock(), graph_provider=self.env.graph, config_service=self.config, lock=FakeLock(), now_ms=lambda: now_ms,
+            start_connector_delete=storage_release._connector_delete_starter(self.logger, self.container, self.env.graph),
+            lease_held=AsyncMock(return_value=False),
+        )
+        assert await reconciler.tick() == "started"
+        await runs_end()
 
 
-async def test_an_admin_connector_delete_whose_answer_was_lost_cleans_its_vectors(env, deleting, monkeypatch) -> None:
-    await _as_drive_connector(env)
-    sent: list[dict] = []
-    container = MagicMock()
-    container.config_service.return_value = deleting.config
+@pytest.fixture
+async def connector_delete(env, deleting, monkeypatch) -> ConnectorDelete:
+    await _seed(env)
+    await env.graph.update_node(env.kb_id, APPS, {"type": "Drive", "status": "DELETING"})
+    return ConnectorDelete(env, deleting, monkeypatch)
 
-    async def send_message(topic: str, message: dict, **_kw: object) -> bool:
-        sent.append(message)
-        return True
 
-    container.messaging_producer.send_message = send_message
-    logger = MagicMock()
-    service = EventService(logger, container, env.graph)
-    monkeypatch.setattr(service, "_await_remote_sync_stop", AsyncMock(return_value=True))
-    freed = AsyncMock()
-    monkeypatch.setattr(es_module, "free_lane_of_deleted_connector", freed)
+async def test_a_connector_delete_whose_answer_was_lost_cleans_its_vectors(env, connector_delete, monkeypatch) -> None:
     lose_commit_reply(env, monkeypatch)
 
-    handled = await service._handle_delete("drive", {"orgId": env.org_id, "connectorId": env.kb_id})
+    await connector_delete.by_event()
 
-    assert handled is True and await kb_doc(env) is None and await survivors(env) == []
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, "Drive")
-    freed.assert_awaited_once()
+    assert await kb_doc(env) is None and await survivors(env) == []
+    assert vector_cleanup(connector_delete.sent, env.kb_id) == gone_cleanup(env, "Drive")
+    connector_delete.freed.assert_awaited_once()
+    logger = connector_delete.logger
     # A tagged app: the real read returns the stored membership flags, so no untagged ERROR.
     assert not [c for c in logger.error.call_args_list if "membership arrays" in c.args[0]], logger.error.call_args_list
 
 
 def rival_delete_first(env_: IT.Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A redelivered delete event finishes the connector between the finisher's read and its own cascade."""
+    """A delete event an earlier version handles finishes the connector between the run's read and its own cascade."""
     real = env_.graph.delete_connector_instance
 
     async def rival_then_own(**kw: object) -> dict:
@@ -914,31 +937,16 @@ def rival_delete_first(env_: IT.Env, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize("fault", [lose_commit_reply, rival_delete_first], ids=["lost_reply", "rival_first"])
-async def test_the_connector_finisher_of_a_connector_that_is_gone_cleans_its_vectors(env, deleting, monkeypatch, fault) -> None:
-    await _as_drive_connector(env)
-    await storage_release.record_pending_storage_release(deleting.config, org_id=env.org_id, connector_id=env.kb_id)
-    (intent,) = await storage_release.list_pending_storage_releases(deleting.config)
-    sent: list[dict] = []
-
-    async def publish_event(_topic: str, event: dict) -> bool:
-        sent.append(event)
-        return True
-
-    freed = AsyncMock()
-    monkeypatch.setattr(storage_release, "free_lane_of_deleted_connector", freed)
-    reconciler = StorageReleaseReconciler(
-        logger=MagicMock(), graph_provider=env.graph, config_service=deleting.config, lock=FakeLock(),
-        now_ms=lambda: intent["requestedAt"] + GRACE_MS + 1,
-        finish_connector_delete=storage_release._connector_finisher(MagicMock(), env.graph, SimpleNamespace(publish_event=publish_event)),
-        lease_held=AsyncMock(return_value=False),
-    )
+async def test_a_connector_delete_the_loop_resumes_cleans_its_vectors_when_it_is_gone(env, connector_delete, monkeypatch, fault) -> None:
+    await storage_release.record_pending_storage_release(connector_delete.config, org_id=env.org_id, connector_id=env.kb_id)
+    (intent,) = await storage_release.list_pending_storage_releases(connector_delete.config)
     fault(env, monkeypatch)
 
-    assert await reconciler.tick() == "deleted"
+    await connector_delete.by_the_loop(now_ms=intent["requestedAt"] + GRACE_MS + 1)
 
     assert await kb_doc(env) is None and await survivors(env) == []
-    assert vector_cleanup(sent, env.kb_id) == gone_cleanup(env, None)
-    freed.assert_awaited_once()
+    assert vector_cleanup(connector_delete.sent, env.kb_id) == gone_cleanup(env, "Drive")
+    connector_delete.freed.assert_awaited_once()
 
 
 # ---- KB rename while pushes are open -------------------------------------------------------------------------

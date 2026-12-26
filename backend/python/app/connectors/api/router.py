@@ -11120,25 +11120,28 @@ async def delete_connector_instance(
         # 5-7. Mark it DELETING, stop its sync and publish the deletion event (consumed by the sync consumer). The
         # check in step 4 read an earlier status; the mark is conditional, so of concurrent requests one starts it.
         audience = await removal_audience(graph_provider, instance, connector_id, actor_id=user_id)
-        if not await request_connector_delete(
-            graph_provider, container.messaging_producer, org_id, connector_id, instance, actor=user_id, logger=logger,
-            recheck=refuse_if_uses_changed,
-        ):
+        under_way = await request_connector_delete(
+            graph_provider, container.messaging_producer, org_id, connector_id, instance,
+            config_service=container.config_service(), actor=user_id, logger=logger, recheck=refuse_if_uses_changed,
+        )
+        if under_way is False:
             raise HTTPException(
                 status_code=HttpStatusCode.CONFLICT.value,
                 detail="Connector deletion is already in progress"
             )
-        platform_events.emit(
-            "connector.removed",
-            org_id=org_id,
-            user_id=user_id,
-            email_domain=domain_from_email(request.state.user.get("email")),
-            connector=connector_type,
-            connector_id=connector_id,
-            request_id=current_request_id(),
-        )
+        # None: nobody can say yet whether it will be deleted. If it is, the delete run tells the same people.
+        if under_way:
+            platform_events.emit(
+                "connector.removed",
+                org_id=org_id,
+                user_id=user_id,
+                email_domain=domain_from_email(request.state.user.get("email")),
+                connector=connector_type,
+                connector_id=connector_id,
+                request_id=current_request_id(),
+            )
 
-        await tell_of_removal(container, instance, audience, org_id=org_id, connector_id=connector_id)
+            await tell_of_removal(container, instance, audience, org_id=org_id, connector_id=connector_id)
 
         return JSONResponse(
             status_code=202,
@@ -11187,7 +11190,7 @@ async def get_connector_deletion_status(
     if instance.get("status") == "DELETING":
         # A store that cannot answer is a 503: an unread intent is not "no retry".
         intent = await await_or_503(read_pending_storage_release(container.config_service(), org_id, connector_id)) or {}
-        # The intent is recorded when the delete starts running; until then the DELETING mark's time.
+        # The delete's request records the intent right after the DELETING mark; without one, the mark's time.
         body["startedAt"] = intent.get("requestedAt") or instance.get("updatedAtTimestamp")
         body["recordsLeft"] = await await_or_503(graph_provider.count_nodes_by_filters(
             CollectionNames.RECORDS.value, filters={"connectorId": connector_id, "orgId": org_id},

@@ -464,6 +464,19 @@ although some of it stayed; batch writes still run in a real transaction. Record
 the processor are not counted. A rename or move that the connector sends through `on_records_moved` rewrites the
 stored record in place and is not counted either, unless the old record is missing and the move falls back to a plain add.
 
+## Connector deletes (Python)
+
+A delete runs in the background (`EventService._run_delete`; [indexing-service.md](./indexing-service.md), "Deleting a
+connector"). Each line carries `org_id`, `connector_id` and the `log_failure` fields.
+
+| Event | Level | Meaning |
+| --- | --- | --- |
+| `connector_delete.request_unanswered` | WARNING | a store did not say whether the connector is marked `DELETING` or its delete recorded, so the request did not fail; if either is so, the delete goes on |
+| `connector_delete.event_not_sent` | WARNING | the delete event was not sent; the storage-release loop starts the delete |
+| `connector_delete.try_failed` | WARNING; ERROR for the last try | one try failed; `retry_in_s` is the wait before the next one, absent on the last |
+| `connector_delete.not_put_back` | the failure's level | the connector could not be put back: it stays `DELETING` and its delete goes on |
+| `connector_delete.cleanup_failed` | the failure's level | the graph rows are gone, a later step failed; the storage-release loop goes on with it |
+
 ## Crawling jobs (Node)
 
 The crawling manager (`backend/nodejs/apps/src/modules/crawling_manager`) schedules each connector's sync and starts it on each

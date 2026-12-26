@@ -1,9 +1,11 @@
 """Every delete request has an entry of its own, and settling an intent removes what was read and nothing else."""
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
 
+from app.connectors.services import connector_intents
 from app.connectors.services.connector_intents import (
     KEYS,
     ConnectorIntentStore,
@@ -69,6 +71,59 @@ async def test_a_clear_deletes_only_the_entries_that_were_read() -> None:
     assert await STORE.clear(config, intent)
 
     assert config.kv == newer and await pending(config) == [("org-a", 2), ("org-b", 3)]
+
+
+@pytest.mark.parametrize("repeated", [False, True], ids=["", "the client repeats a write itself"])
+async def test_an_intent_reported_as_not_recorded_does_not_arrive_later(repeated: bool) -> None:
+    """The store answers the write only after the caller was told that nothing is recorded."""
+    config, sent, kept_for = Config(), [], []
+    create = config.create_config_if_absent
+
+    async def slow(key: str, value: object, *, ttl_seconds: int | None = None, **_: object) -> bool:
+        if not sent:
+            sent.append((key, value))
+            raise ConnectionError("no answer")
+        kept_for.append(ttl_seconds)
+        return await create(key, value) and not repeated
+
+    config.create_config_if_absent = slow
+    with pytest.raises(RefusedError):
+        await record(config)
+
+    assert not await create(*sent[0]) and await pending(config) == []
+    assert kept_for == [3600], "what keeps it out goes by itself"
+
+
+@pytest.mark.parametrize("error", [ConnectionError("no answer"), ValueError("what was stored cannot be read back")])
+async def test_an_intent_that_is_stored_is_recorded_whatever_the_store_says_after(error: Exception) -> None:
+    config, errors = Config(), [error]
+    create = config.create_config_if_absent
+
+    async def stores_and_raises(key: str, value: object, **_: object) -> bool:
+        created = await create(key, value)
+        if errors:
+            raise errors.pop()
+        return created
+
+    config.create_config_if_absent = stores_and_raises
+    await record(config)
+    assert await pending(config) == [("org-a", 1)]
+
+
+async def test_a_store_that_never_answers_is_not_waited_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_intents, "_SETTLE_SECONDS", 0.01)
+    config, answers = Config(), [ConnectionError("no answer")]
+
+    async def silent(*_: object, **__: object) -> bool:
+        if answers:
+            raise answers.pop()
+        await asyncio.Event().wait()
+        return True
+
+    config.create_config_if_absent = silent
+    with pytest.raises(RefusedError) as refused:
+        await asyncio.wait_for(record(config), 5)
+    assert isinstance(refused.value.__cause__, connector_intents.IntentWriteUnanswered)
 
 
 async def test_a_delete_recorded_during_a_reschedule_is_not_replaced() -> None:

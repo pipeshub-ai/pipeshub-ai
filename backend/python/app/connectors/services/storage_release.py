@@ -8,14 +8,18 @@ because afterwards nothing else knows which connector's storage is owed, and
 cleared only once a release completed.
 ``StorageReleaseReconciler`` retries whatever is left, from the connectors
 service, under a Redis leader lease like the trash purge.
+
+A connector's intent is recorded by the delete request, and is also what makes
+sure that its delete ends: ``state`` says how far it got (below), and the loop
+starts every delete that nobody is running (``EventService._handle_delete``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from typing import TYPE_CHECKING, Any
-from uuid import uuid4
 
 from app.config.configuration_service import delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames, Connectors
@@ -33,35 +37,26 @@ from app.connectors.core.sync.sync_coordinator import leader_owner_identity
 from app.connectors.services.connector_intents import (
     ConnectorIntentStore,
     exists_in_any_org,
+    owner_of,
 )
-from app.connectors.services.conversation_redaction_intents import (
-    record_redaction_intent,
-    settle_after_delete,
-)
-from app.connectors.services.delete_notices import INTENT_FIELDS, DeleteNotices
-from app.connectors.services.paid_results_cleanup import connector_record_ids
-from app.connectors.services.vector_cleanup_events import (
-    build_connector_cleanup_events,
-    build_gone_connector_cleanup_events,
-    log_cleanup_publish_failure,
+from app.connectors.services.delete_notices import (
+    INTENT_FIELDS,
+    DeleteNotices,
+    intent_fields,
 )
 from app.connectors.sources.localKB.handlers.delete_lease import (
-    FINISHER_OWNER,
-    hold_delete_lease,
     lease_is_held,
+    lease_key,
 )
 from app.core.org_context import for_org, spawn_in_request
+from app.core.org_jobs import for_each_org
 from app.modules.indexing.vector_membership_backfill import (
     VectorMembershipBackfillLeaderLock,
 )
 from app.modules.record_metadata.schemas import delete_connector_schemas
-from app.services.cache.invalidation_hooks import (
-    notify_principals_changed,
-    retire_connector_epoch,
-)
+from app.services.cache.invalidation_hooks import retire_connector_epoch
 from app.services.graph_db.common.utils import held_by_another_org
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
-from app.services.messaging.lanes.lifecycle import free_lane_of_deleted_connector
 from app.services.messaging.utils import MessagingUtils
 from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -80,6 +75,9 @@ LEADER_KEY = "storage_release:leader"
 # An intent no attempt has touched yet is left this long to the delete that
 # recorded it, which may still be running.
 GRACE_MS = 15 * 60 * 1000
+# The same for an intent with a ``state``: whoever works on one holds the delete lease, so this only leaves the delete
+# event the time to arrive.
+STATE_GRACE_MS = 60 * 1000
 # Wait after a failed attempt, doubled per attempt up to the cap. Never given
 # up: a release blocked by an older storage service completes once it upgrades.
 RETRY_MS = 5 * 60 * 1000
@@ -93,7 +91,17 @@ LEASE_TTL_SECONDS = 30 * 60
 # The leader lock is renewed this often while a KB delete is finished, so a long delete never
 # lets a second replica start the same one.
 HEARTBEAT_SECONDS = 5 * 60.0
+# How often connectors marked DELETING without an intent are looked for (and at the loop's first tick).
+SEARCH_SECONDS = 15 * 60.0
 _MAX_BACKOFF_MULTIPLIER = 4
+
+# How far a connector's delete got (``state`` of its intent). An intent of a knowledge base, or one an earlier version
+# recorded, has none. Moved by compare-and-set only, so of a run that wants to delete and one that puts back, one wins.
+ASKED = "asked"  # confirmed; no run has begun to delete anything
+DELETE_BEGUN = "deleting"  # part of it may be gone: never put back
+PUT_BACK = "putBack"  # nothing was deleted and it is being put back: no run may start
+ROWS_GONE = "deleted"  # its graph rows are gone and the cleanup events sent; its stored files and credentials are owed
+UNFINISHED = frozenset({ASKED, DELETE_BEGUN, PUT_BACK})
 
 
 class StorageReleaseIntentError(Exception):
@@ -126,8 +134,29 @@ async def list_pending_storage_releases(config_service: ConfigurationService) ->
     return await _STORE.list(config_service)
 
 
+async def set_storage_release_state(
+    config_service: ConfigurationService, intent: dict[str, Any], state: str, *, expected: tuple[str | None, ...],
+    where: dict[str, Any] | None = None, **fields: Any,  # noqa: ANN401
+) -> bool:
+    return await _STORE.set_state(config_service, intent, state, expected=expected, where=where, **fields)
+
+
 def retry_delay_ms(attempts: int) -> int:
     return min(RETRY_MS * (2 ** attempts), RETRY_CAP_MS)
+
+
+async def postpone_storage_release(
+    logger: Logger, config_service: ConfigurationService, intent: dict[str, Any], *, now_ms: int,
+    notices: DeleteNotices | None = None,
+) -> None:
+    """Count a failed attempt and hold the intent back. Never raises: one that cannot be updated stays as it is, and is
+    tried again at the next tick."""
+    delay = retry_delay_ms(int(intent.get("attempts") or 0))
+    try:
+        if await _STORE.reschedule(config_service, intent, next_attempt_at=now_ms + delay) and notices is not None:
+            await notices.rescheduled(intent)
+    except Exception:
+        logger.warning("Storage release intent not updated | connector=%s", intent.get("connectorId"), exc_info=True)
 
 
 async def _revoke_vendor_grants(logger: Logger, config_service: ConfigurationService, connector_id: str) -> None:
@@ -155,6 +184,8 @@ async def delete_connector_credentials(
         # What a connector stored for itself between syncs (Slack's pending threads, metadata
         # schemas) belongs to no other connector and would outlive this one.
         for leftover in await config_service.list_keys_in_directory(directory):
+            if leftover.endswith(lease_key(connector_id)):
+                continue  # held by the delete this release is part of; it goes with its holder, or expires
             gone = await delete_config_confirmed(config_service, leftover) and gone
         # The ids of its records waiting for a version-time read go too (they would expire with their TTL).
         await drop_version_time_demand([connector_id])
@@ -244,8 +275,8 @@ async def release_connector_storage(
 
 
 class StorageReleaseReconciler:
-    """Each tick settles at most one due intent left by a delete that did not
-    finish its storage release."""
+    """Each tick starts every due connector delete nobody is running, and settles
+    at most one due intent whose storage release a delete did not finish."""
 
     def __init__(
         self,
@@ -257,7 +288,7 @@ class StorageReleaseReconciler:
         now_ms: Callable[[], int] = get_epoch_timestamp_in_ms,
         config_service_for: Callable[[str], Awaitable[ConfigurationService]] | None = None,
         finish_kb_delete: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
-        finish_connector_delete: Callable[[str, str], Awaitable[dict[str, Any]]] | None = None,
+        start_connector_delete: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
         lease_held: Callable[[str], Awaitable[bool]] | None = None,
         heartbeat_seconds: float = HEARTBEAT_SECONDS,
         notices: DeleteNotices | None = None,
@@ -265,7 +296,7 @@ class StorageReleaseReconciler:
         self.logger = logger
         self.notices = notices
         self.finish_kb_delete = finish_kb_delete
-        self.finish_connector_delete = finish_connector_delete
+        self.start_connector_delete = start_connector_delete
         self.lease_held = lease_held
         self.heartbeat_seconds = heartbeat_seconds
         self.graph = graph_provider
@@ -274,19 +305,28 @@ class StorageReleaseReconciler:
         self.now_ms = now_ms
         self.config_service_for = config_service_for
 
-    async def tick(self) -> str:
-        """``not_leader``, ``idle``, ``released``, ``retrying``, ``dropped`` or ``deleted``."""
+    async def tick(self, *, search: bool = False) -> str:
+        """``not_leader``, ``idle``, ``started``, ``released``, ``retrying``, ``dropped`` or ``deleted``. One that fails or
+        is only started does not end the tick, so it never keeps the later ones waiting. ``search``: look first for
+        connectors marked DELETING that have no intent."""
         if not await self.lock.try_acquire():
             return "not_leader"
         now = self.now_ms()
+        if search:
+            await self._record_marks_without_an_intent(now)
+        outcome = "idle"
         unread: Exception | None = None
         read_any = False
-        for intent in await list_pending_storage_releases(self.config_service):
+        # Connector deletes first: they are only started here, while finishing a knowledge base or releasing files can take hours.
+        for intent in sorted(await list_pending_storage_releases(self.config_service), key=lambda i: i.get("state") not in UNFINISHED):
             requested = int(intent.get("requestedAt") or 0)
-            if not intent.get("attempts") and requested > now - GRACE_MS:
+            grace = STATE_GRACE_MS if intent.get("state") else GRACE_MS
+            if not intent.get("attempts") and requested > now - grace:
                 continue
             if int(intent.get("nextAttemptAt") or 0) > now:
                 continue
+            if outcome == "retrying" and not await self.lock.try_acquire():
+                return outcome  # the one that failed can have taken minutes; another replica leads now
             org_id, connector_id = str(intent.get("orgId") or ""), str(intent["connectorId"])
             if not org_id:
                 self.logger.warning("Storage release intent has no org; skipped | connector=%s", connector_id)
@@ -320,15 +360,25 @@ class StorageReleaseReconciler:
                 if await clear_pending_storage_release(self.config_service, intent):
                     return "dropped"
                 continue
+            deleting = app is not None and app.get("status") == APP_STATUS_DELETING
+            is_kb = app is not None and app.get("type") == Connectors.KNOWLEDGE_BASE.value
+            if intent.get("state") in UNFINISHED or (deleting and not is_kb):
+                # The run itself decides what is left to do, under the delete lease.
+                if self.start_connector_delete is not None and await self.start_connector_delete(intent):
+                    outcome = "started"
+                continue
+            if await self._lease_is_held(org_id, connector_id):
+                self.logger.info("Interrupted delete not resumed yet: its lease is held | org=%s connector=%s", org_id, connector_id)
+                continue
             if app is not None:
-                if app.get("status") == APP_STATUS_DELETING:
-                    finisher = self.finish_kb_delete if app.get("type") == Connectors.KNOWLEDGE_BASE.value else self.finish_connector_delete
-                    if finisher is None:
+                if deleting:
+                    if self.finish_kb_delete is None:
                         continue
-                    outcome = await self._finish_kb_delete(finisher, intent, org_id, connector_id)
-                    if outcome is None:
+                    finished = await self._finish_kb_delete(self.finish_kb_delete, intent, org_id, connector_id)
+                    if finished == "retrying":
+                        outcome = finished
                         continue
-                    return outcome
+                    return finished
                 if requested > now - STALE_MS:
                     continue
                 if not await clear_pending_storage_release(self.config_service, intent):
@@ -356,7 +406,8 @@ class StorageReleaseReconciler:
                     org_id, connector_id, exc_info=True,
                 )
                 await self._reschedule(intent, now)
-                return "retrying"
+                outcome = "retrying"
+                continue
             helper = StorageCleanupHelper(self.logger, self.graph, self.config_service)
             try:
                 with for_org(org_id, job="storage_release"):
@@ -367,23 +418,62 @@ class StorageReleaseReconciler:
                     )
             finally:
                 await helper.close()
-            return "released" if done else "retrying"
+            if done:
+                return "released"
+            outcome = "retrying"
         if unread is not None and not read_any:
             # The store, not one connector: the loop backs off.
             raise unread
-        return "idle"
+        return outcome
 
+    async def _record_marks_without_an_intent(self, now: int) -> None:
+        """Record an intent for every connector and KB that has been DELETING for ``GRACE_MS`` without one: the request
+        died right after the mark, or an earlier version lost the delete event. ``state`` without ``previousIsActive``: what
+        an earlier version already deleted is not known, so it is never put back. Never raises; the next search looks again."""
+        async def one_org(org_id: str) -> None:
+            marked = await self.graph.get_nodes_by_field_in(
+                CollectionNames.APPS.value, "status", [APP_STATUS_DELETING], raise_on_error=True,
+            )
+            # A legacy app names no org: only the org that links to it may delete it.
+            linked = {
+                _key(a) for a in await self.graph.get_org_apps(org_id, active_only=False, raise_on_error=True)
+            } if any(not owner_of(a) for a in marked) else set()
+            for app in marked:
+                connector_id, since = _key(app), int(app.get("updatedAtTimestamp") or 0) or now - GRACE_MS
+                mine = owner_of(app) == org_id or (not owner_of(app) and connector_id in linked)
+                if not mine or (org_id, connector_id) in known or since > now - GRACE_MS:
+                    continue
+                fields = {} if app.get("type") == Connectors.KNOWLEDGE_BASE.value else {
+                    # Its request died before it told anybody, or could not say that it had marked it. An older mark was
+                    # left by an earlier version: its people need no notice now.
+                    "untold": since > now - STALE_MS,
+                    "state": ASKED, **intent_fields(app, None), "deleteStartedAt": since,
+                }
+                await record_pending_storage_release(
+                    self.config_service, org_id=org_id, connector_id=connector_id, now_ms=since, **fields,
+                )
+                self.logger.warning(
+                    "Interrupted delete found without an intent; it is resumed | org=%s connector=%s", org_id, connector_id,
+                )
 
-    async def _finish_kb_delete(self, finisher: Callable[[str, str], Awaitable[dict[str, Any]]], intent: dict[str, Any], org_id: str, kb_id: str) -> str | None:
-        """Complete the delete of a KB or connector stuck DELETING, after the grace period. None: a delete is under way."""
-        # A hint only: correctness never depends on it (the cascade is idempotent). Read in the intent's org, as the delete
-        # wrote it: a store that keys settings by org refuses the read without one, and a failed read counts as held.
-        if self.lease_held is not None:
-            with for_org(org_id, job="storage_release"):
-                held = await self.lease_held(kb_id)
-            if held:
-                self.logger.info("Interrupted delete not resumed yet: its lease is held | org=%s connector=%s", org_id, kb_id)
-                return None
+        try:
+            known = {
+                (str(owner_of(i)), str(i["connectorId"])) for i in await list_pending_storage_releases(self.config_service)
+            }
+            await for_each_org(self.graph, "storage_release", one_org, self.logger, raise_on_error=True)
+        except Exception as e:
+            self.logger.warning("Interrupted deletes without an intent not looked for | error=%s", type(e).__name__)
+
+    async def _lease_is_held(self, org_id: str, connector_id: str) -> bool:
+        """A hint only: correctness never depends on it (the cascade is idempotent). Read in the intent's org, as the delete
+        wrote it: a store that keys settings by org refuses the read without one, and a failed read counts as held."""
+        if self.lease_held is None:
+            return False
+        with for_org(org_id, job="storage_release"):
+            return await self.lease_held(connector_id)
+
+    async def _finish_kb_delete(self, finisher: Callable[[str, str], Awaitable[dict[str, Any]]], intent: dict[str, Any], org_id: str, kb_id: str) -> str:
+        """Complete the delete of a KB stuck DELETING, after the grace period."""
         attempts = int(intent.get("attempts") or 0)
         self.logger.info("Interrupted delete resumed | org=%s connector=%s attempts=%d", org_id, kb_id, attempts)
 
@@ -418,14 +508,11 @@ class StorageReleaseReconciler:
         return "retrying"
 
     async def _reschedule(self, intent: dict[str, Any], now: int) -> None:
-        """An intent that cannot be updated stays as it is, and is tried again at the next tick."""
-        try:
-            if await _STORE.reschedule(
-                self.config_service, intent, next_attempt_at=now + retry_delay_ms(int(intent.get("attempts") or 0)),
-            ) and self.notices is not None:
-                await self.notices.rescheduled(intent)
-        except Exception:
-            self.logger.warning("Storage release intent not updated | connector=%s", intent.get("connectorId"), exc_info=True)
+        await postpone_storage_release(self.logger, self.config_service, intent, now_ms=now, notices=self.notices)
+
+
+def _key(app: dict[str, Any]) -> str:
+    return str(app.get("id") or app.get("_key") or "")
 
 
 def _kb_finisher(
@@ -440,101 +527,33 @@ def _kb_finisher(
     return KnowledgeBaseService(logger, graph_provider, kafka_service, config_service=config_service).finish_delete
 
 
-async def _pushed_files_removed(
-    config_service: ConfigurationService, logger: Logger, org_id: str, app: dict[str, Any], connector_id: str,
-) -> bool:
-    """A local repository's pushed files go before its graph rows, as in the delete event: nothing could say whose they were."""
-    # Imported when used: the local repository loads its connector, which this module does not otherwise need.
-    from app.connectors.sources.local_repo.cleanup import remove_mirror
-    from app.connectors.sources.local_repo.store import LOCAL_REPO_CONNECTOR_NAME
+def _connector_delete_starter(
+    logger: Logger, app_container: Any, graph_provider: IGraphDBProvider,  # noqa: ANN401
+) -> Callable[[dict[str, Any]], Awaitable[bool]]:
+    """Starts the delete an intent owes, as its event does. False when this process runs it already."""
+    # Deferred: the event service imports this module.
+    from app.connectors.core.base.content_cache.tombstone import (
+        Tombstones,
+        default_cache_root,
+    )
+    from app.connectors.services.event_service import delete_runs_here
+    from app.edition_services import EventService
 
-    if app.get("type") != LOCAL_REPO_CONNECTOR_NAME:
-        return True
-    return await remove_mirror(config_service, logger, org_id, app.get("createdBy"), connector_id)
+    service = EventService(
+        logger=logger, graph_provider=graph_provider, app_container=app_container,
+        cache_marks=Tombstones(default_cache_root()),
+    )
 
+    async def start(intent: dict[str, Any]) -> bool:
+        org_id, connector_id = str(owner_of(intent)), str(intent["connectorId"])
+        if delete_runs_here(org_id, connector_id):
+            return False
+        # The name only labels log lines: the run reads the stored type.
+        name = str(intent.get("connectorType") or "connector").replace(" ", "").replace(".", "").lower()
+        with for_org(org_id, job="storage_release"):
+            return await service.process_event(f"{name}.delete", {"orgId": org_id, "connectorId": connector_id})
 
-def _connector_finisher(
-    logger: Logger,
-    graph_provider: IGraphDBProvider,
-    kafka_service: KafkaService,
-    on_deleted: Callable[[str, str], Awaitable[None]] | None = None,
-    config_service: ConfigurationService | None = None,
-) -> Callable[[str, str], Awaitable[dict[str, Any]]]:
-    """The rest of a connector delete whose event could not finish it: the graph delete (it picks up where it stopped), then the vector-cleanup events
-    and ``on_deleted(org_id, connector_id)``. The storage release is the next pass's. Never raises."""
-    async def finish(org_id: str, connector_id: str) -> dict[str, Any]:
-        # Taken only when nobody holds it, and held to the end: a delete event that fails puts the connector back, which must
-        # not happen while the rows go here.
-        async with hold_delete_lease(
-            config_service, connector_id, f"{FINISHER_OWNER}{uuid4().hex}", logger, exclusive=True,
-        ) as ours:
-            if not ours:
-                logger.info("Interrupted delete not resumed yet: another delete holds its lease | org=%s connector=%s", org_id, connector_id)
-                return {"success": False}
-            return await finish_held(org_id, connector_id)
-
-    async def finish_held(org_id: str, connector_id: str) -> dict[str, Any]:
-        try:
-            # As the delete event does, before the graph rows go: nothing can list the records after.
-            record_ids = (
-                await connector_record_ids(graph_provider, config_service, logger, org_id, connector_id, raise_on_error=True)
-                if config_service is not None else []
-            )
-            # Read under the lease, right before the rows go: a delete event that failed before it has put the connector back.
-            app = await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)
-            if app is not None and app.get("status") != APP_STATUS_DELETING:
-                logger.warning("Interrupted delete left alone; the connector was put back | org=%s connector=%s", org_id, connector_id)
-                return {"success": False}
-            if app is not None and config_service is not None and not await _pushed_files_removed(
-                config_service, logger, org_id, app, connector_id,
-            ):
-                return {"success": False}
-            # Before the graph rows go: nothing can list the records after. Raises, which leaves the delete unfinished.
-            redaction_keys = (
-                await record_redaction_intent(config_service, org_id=org_id, connector_id=connector_id, record_ids=record_ids)
-                if config_service is not None else []
-            )
-            try:
-                result = await graph_provider.delete_connector_instance(connector_id=connector_id, org_id=org_id)
-            finally:
-                await notify_principals_changed(org_id)
-            if config_service is not None:
-                # Whatever the outcome: only records the graph no longer holds are redacted and purged.
-                await settle_after_delete(config_service, graph_provider, logger, redaction_keys)
-            if result.get("success"):
-                events = build_connector_cleanup_events(
-                    org_id=org_id, connector_id=connector_id,
-                    vector_membership_backfilled=result.get("vector_membership_backfilled", False),
-                    vector_membership_backfill_exhausted=result.get("vector_membership_backfill_exhausted", False),
-                    connector_name=result.get("connector_name"), record_group_ids=result.get("record_group_ids"),
-                    virtual_record_ids=result.get("virtual_record_ids", []),
-                )
-            elif await graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True) is None:
-                # Gone already (its answer was lost, or a redelivery finished it). No app doc to name it by: the name only picks
-                # a collection, and the purge spans them all.
-                events = build_gone_connector_cleanup_events(org_id=org_id, connector_id=connector_id, connector_name=None)
-            else:
-                return {"success": False}
-            for event in events:
-                try:
-                    if await kafka_service.publish_event("record-events", event) is False:
-                        raise RuntimeError("the message broker did not accept the event")
-                except Exception as e:
-                    log_cleanup_publish_failure(logger, event, f"connector {connector_id}", e)
-            await free_lane_of_deleted_connector(logger, connector_id)
-            if on_deleted is not None:
-                # Still a success: a failed finish runs the whole graph delete again, and what the hook
-                # cleans is healed by the next connector delete of the org.
-                try:
-                    await on_deleted(org_id, connector_id)
-                except Exception:
-                    logger.warning("connector_deleted_hook failed | org=%s connector=%s", org_id, connector_id, exc_info=True)
-            return {"success": True}
-        except Exception:
-            logger.exception("Connector delete could not be finished | org=%s connector=%s", org_id, connector_id)
-            return {"success": False}
-
-    return finish
+    return start
 
 
 async def run_storage_release_loop(
@@ -542,7 +561,6 @@ async def run_storage_release_loop(
     graph_provider: IGraphDBProvider,
     *,
     config_service_for: Callable[[str], Awaitable[ConfigurationService]] | None = None,
-    on_connector_deleted: Callable[[str, str], Awaitable[None]] | None = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
 ) -> None:
     logger = app_container.logger()
@@ -550,6 +568,7 @@ async def run_storage_release_loop(
     owner = f"storage-release:{leader_owner_identity()}"
     lock: VectorMembershipBackfillLeaderLock | None = None
     waiting = False  # logged once per wait, not every tick
+    search_at = time.monotonic()
     backoff = 1
     try:
         while True:
@@ -569,14 +588,14 @@ async def run_storage_release_loop(
                     finish_kb_delete=_kb_finisher(
                         logger, graph_provider, app_container.kafka_service(), app_container.config_service(),
                     ),
-                    finish_connector_delete=_connector_finisher(
-                        logger, graph_provider, app_container.kafka_service(), on_connector_deleted,
-                        app_container.config_service(),
-                    ),
+                    start_connector_delete=_connector_delete_starter(logger, app_container, graph_provider),
                     lease_held=lambda kb_id: lease_is_held(app_container.config_service(), kb_id),
                     notices=DeleteNotices(app_container.kafka_service(), logger),
                 )
-                outcome = await reconciler.tick()
+                search = time.monotonic() >= search_at
+                outcome = await reconciler.tick(search=search)
+                if search and outcome != "not_leader":
+                    search_at = time.monotonic() + SEARCH_SECONDS
                 if outcome == "not_leader" and not waiting:
                     logger.info(
                         "Storage release waits for its leader lease (another holder, or the store is down) | ttl_s=%d",
