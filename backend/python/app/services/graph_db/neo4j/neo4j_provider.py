@@ -216,6 +216,7 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
     cypher_file_name,
@@ -257,7 +258,6 @@ from app.services.graph_db.common.record_query_rows import (
     walk_levels,
     with_walked_records,
 )
-from app.services.graph_db.common.delete_roles import may_delete
 from app.services.graph_db.common.record_visibility import (
     HAS_INDEXED_COPY,
     RecordVisibility,
