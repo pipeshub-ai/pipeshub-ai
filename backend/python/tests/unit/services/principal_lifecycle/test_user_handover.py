@@ -58,7 +58,7 @@ async def test_restore_gives_back_everything_the_heir_left_alone() -> None:
     assert g.docs["agentSkills"]["org-1_mine"]["createdBy"] == "uk"
     assert g.docs["agentSkills"]["org-1_mine"]["updatedAtTimestamp"] > held  # and so is giving it back
     assert g.edge("permission", "users", "uk", "agentSkills", "org-1_mine")["role"] == "OWNER"
-    assert KEY not in kv.keys
+    assert kv.keys[KEY] == {}
 
 
 async def test_the_heir_keeps_only_the_access_they_had_before() -> None:
