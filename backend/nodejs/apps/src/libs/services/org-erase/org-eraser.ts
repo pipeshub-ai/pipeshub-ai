@@ -12,6 +12,10 @@ import type {
 } from '../../repositories/org-erase/types';
 import { parseStored } from '../janitor/state';
 import { SESSION_ENDED_PREFIX } from '../../utils/session-ended-marker';
+import {
+  CITATION_BACKFILL_DONE_PREFIX,
+  CITATION_PARKED_PREFIX,
+} from '../../utils/citation-parked-keys';
 import type { OrgEraseHooks, OrgEraseMode } from './hooks';
 
 const HOUR_MS = 3_600_000;
@@ -325,11 +329,16 @@ export class OrgEraser {
     let failure: unknown;
     for (let attempt = 0; attempt < SWEEP_ATTEMPTS; attempt++) {
       try {
-        for (const key of await this.deps.kv.listKeysInDirectory(
-          `${SESSION_ENDED_PREFIX}${orgId}/`,
-        )) {
-          await this.deps.kv.delete(key);
+        // And the citation checks' parked records of the org (record ids, times): nothing of it is checked again.
+        for (const prefix of [SESSION_ENDED_PREFIX, CITATION_PARKED_PREFIX]) {
+          for (const key of await this.deps.kv.listKeysInDirectory(
+            `${prefix}${orgId}/`,
+          )) {
+            await this.deps.kv.delete(key);
+          }
         }
+        // And the citation backfill's mark that the org is done (a time).
+        await this.deps.kv.delete(`${CITATION_BACKFILL_DONE_PREFIX}${orgId}`);
         return true;
       } catch (error) {
         failure = error;

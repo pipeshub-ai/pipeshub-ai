@@ -62,6 +62,7 @@ _CLAIM = ("/* pipeshub:pgvector.space_check_claim */ INSERT INTO retrieval.space
 class Stored:
     recall: float | None
     due: bool           # a check should run now: none finished yet, or the last one is older than check_recheck_s, and no back-off holds
+    checked_at: datetime | None = None     # when the stored verdict's check began
 
 
 def samples_for(t: Tuning, rows: int) -> int:
@@ -77,7 +78,7 @@ async def load(db: KernelDB, t: Tuning, org: str, space_id: int) -> Stored:
             return Stored(None, True)
         stale = r["checked_at"] is None or (r["now"] - r["checked_at"]).total_seconds() > t.check_recheck_s
         held = r["next_try_at"] is not None and r["next_try_at"] > r["now"]
-        return Stored(r["recall"], stale and not held)
+        return Stored(r["recall"], stale and not held, r["checked_at"])
 
     return await db.run(read, custom_plan=True)
 

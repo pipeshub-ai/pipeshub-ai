@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 import app.edition_config  # noqa: F401  (binds the edition seams before the router loads)
 from app.connectors.api import router as router_mod
 from tests.support.openapi_spec import openapi_spec
@@ -79,8 +81,9 @@ def test_the_defaulted_fields_are_the_spec_s_required_nullable_ones() -> None:
     assert required_nullable == set(router_mod.RECORD_FIELDS_ANSWERED_AS_NULL)
 
 
-def test_a_ticket_read_through_a_publication_answers_every_required_field() -> None:
-    record = router_mod._published_record_details(RECORD_ID, {"_key": RECORD_ID, **TICKET})["record"]
+@pytest.mark.asyncio
+async def test_a_ticket_read_through_a_publication_answers_every_required_field() -> None:
+    record = (await router_mod._published_record_details(RECORD_ID, {"_key": RECORD_ID, **TICKET}))["record"]
     missing = sorted(set(_record_schema()["required"]) - set(record))
     assert missing == [], "GetRecordByIdResponseSchema requires these: " + ", ".join(missing)
     assert record["sizeInBytes"] is None

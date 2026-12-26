@@ -59,6 +59,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('api/routes/parsing.py', 'dict', 'AI_SETTINGS_UNAVAILABLE_REASON'): 1,  # a key of a 424 answer's details, not a record's reason
     ('api/routes/parsing.py', 'dict', "'parse_pool'"): 1,  # the 429's error detail; the indexing side shows the capacity wait
     ('api/routes/parsing.py', 'dict', "'pod_memory'"): 1,  # the 429's error detail (the pod has no memory for it now); retried like the pool's
+    ('api/routes/parsing.py', 'dict', "'paid_calls_unavailable'"): 1,  # a 424 answer's detail the indexing side retries on; never a record's reason
+    ('api/routes/parsing.py', 'dict', 'reason'): 1,  # the detail of a 422 refusal of a paid call, named by the paid-call error contract
     ('api/routes/search.py', 'dict', "'ai_mode_unavailable'"): 1,  # a log field: the rewrite skipped for an unreadable mode
     ('api/routes/skills.py', 'dict', 'r'): 2,  # why an imported package leaves a file out: the import preview's answer, never a record's
     ('api/routes/toolsets.py', 'keyword', "'auth_failed'"): 1,
@@ -142,6 +144,9 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('migrations/gitlab_system_notes_requeue.py', 'keyword', "'switched_off'"): 1,
     ('models/entities.py', 'dict', 'self.reason'): 1,
     ('models/entities.py', 'keyword', "arango_base_record.get('reason')"): 2,
+    ('modules/citation_verifier/indexed_events.py', 'dict', "'not_sent'"): 1,  # a log field (a recordIndexed event that was not published), never a record's; not shown
+    ('modules/citation_verifier/indexed_events.py', 'dict', "'timeout'"): 1,
+    ('modules/citation_verifier/verifier.py', 'dict', 'reason'): 2,  # a log field (why a citation is malformed), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'dict', 'type(exc).__name__'): 1,  # a log field (the exception class of a build that is waiting for memory or disk), never a record's; not shown
     ('modules/code_graph/edge_build_runner.py', 'keyword', 'str(exc)'): 1,
     ('modules/indexing/connector_off_events.py', 'dict', 'CONNECTOR_OFF'): 1,
@@ -182,6 +187,19 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "'too few valid words'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', "f'raster failed: {e!r}'"): 1,
     ('modules/parsers/pdf/opencv_layout_analyzer.py', 'dict', 'hard_reject_reason'): 1,
+    # the table-structure shadow's job records and measurement lines (a table's route), never a record's field
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', "failure or 'none'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'dict', 'reason'): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', "'collect_error'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'keyword', 'why'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'budget'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'cap_hit'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'malformed'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'page_too_large'"): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', "'spool_full'"): 2,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'plan.reason'): 1,
+    ('modules/parsers/pdf/table_hybrid_flow.py', 'subscript', 'reason'): 1,
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'ai_mode'"): 1,  # a log field: page OCR skipped for the AI mode
     ('modules/parsers/pdf/page_ocr.py', 'dict', "'model_returned_no_text'"): 1,  # a log line's field, never a record's
     ('modules/parsers/pptx/chat_presentation.py', 'attribute', 'reason'): 1,
@@ -222,6 +240,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/artifact_registry/versioning.py', 'dict', 'PENDING_RECONCILE_REASON'): 3,
     ('services/artifact_registry/versioning.py', 'dict', "record.get('reason')"): 1,
     ('services/docling/client.py', 'attribute', 'reason'): 1,
+    ('services/docling/table_structure.py', 'attribute', 'reason'): 1,  # why the structure model's child could not start
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Agent not found or no permission'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Cannot reindex deleted record'"): 1,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', "'Folder not found'"): 1,
@@ -265,6 +284,8 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'reason'): 2,
     ('services/graph_db/arango/arango_http_provider.py', 'dict', 'str(e)'): 10,
     ('services/graph_db/arango/arango_http_provider.py', 'subscript', 'reason'): 2,
+    ('services/graph_db/arango/arango_http_provider.py', 'text', 'COLLECT recordType2 = recordType, indexingStatus2 = indexing'): 1,  # the stats read the stored reason to group byReason; writes nothing
+    ('services/graph_db/common/utils.py', 'dict', 'reason'): 1,  # byReason's key in the stats reply, read from records; writes nothing
     ('services/graph_db/common/utils.py', 'dict', "'Not found, already deleted, or outside this connector'"): 1,
     ('services/graph_db/common/utils.py', 'dict', "f'Record not found: {record_id}'"): 1,
     ('services/graph_db/interface/graph_db_provider.py', 'dict', "'not supported by this backend'"): 1,
@@ -388,6 +409,7 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large'"): 2,
     ('services/messaging/kafka/handlers/record.py', 'keyword', "'too_large' if decision.refusal == 'too_large' else 'unsupported_type'"): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_OFF'): 2,
+    ('services/messaging/kafka/handlers/record.py', 'keyword', 'CONNECTOR_REMOVED'): 1,  # the FAILED parse-now marker of a removed connector, never a queued reason
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FIELDS_ONLY_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'FOLDER_NOTHING_TO_INDEX'): 1,
     ('services/messaging/kafka/handlers/record.py', 'keyword', 'RETRIES_EXHAUSTED'): 3,
@@ -403,6 +425,10 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/messaging/kafka/handlers/record.py', 'subscript', 'retry_reason(last_exception)'): 1,
     ('services/messaging/lease.py', 'attribute', 'reason'): 1,
     ('services/messaging/postgres/consumer.py', 'dict', "'claim_lost'"): 1,
+    ('services/paid_calls/caps.py', 'dict', 'self.ocr.reason'): 1,  # a field of the plan's wire form, the OCR route's name for its choice; never a record's
+    ('services/paid_calls/grant.py', 'attribute', 'reason'): 1,  # why a parse grant was rejected, in the error answer; never a record's
+    ('services/paid_calls/interface.py', 'attribute', 'reason'): 1,  # why the endpoint refused a call, in the error answer; never a record's
+    ('services/paid_calls/paths.py', 'dict', 'type(exc).__name__'): 1,  # the counter key of a record's path in the health answer; never a record's
     ('services/parsing/wait_reason.py', 'dict', 'None'): 3,
     ('services/parsing/wait_reason.py', 'dict', 'WAITING_FOR_PARSING_CAPACITY'): 2,
     ('services/permissions/errors.py', 'attribute', 'reason'): 1,
@@ -412,12 +438,17 @@ WRITERS: dict[tuple[str, str, str], int] = {
     ('services/principal_lifecycle/org_purge.py', 'dict', "'indexingSettle'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'noOrgNode'"): 1,
     ('services/principal_lifecycle/org_purge.py', 'dict', "'orgActive'"): 1,
+    ('services/principal_lifecycle/org_purge.py', 'dict', "'projector'"): 1,  # the org erase's busy answer while the record-index projector quiesces; never a record's
     ('services/principal_lifecycle/org_purge.py', 'dict', "'residual'"): 1,
     ('services/resource_governor/explain.py', 'dict', 'reason.value'): 1,
     ('services/resource_governor/controller.py', 'dict', "reasons.get(pool, 'static' if tick is None or not tick.active else 'start')"): 1,  # the capacity stats' reason for a pool's limit; never a record's
     ('services/resource_governor/explain.py', 'dict', 'brake_reason(reason).value if isinstance(reason, str) else None'): 1,  # the same explanation, for the index pools
     ('services/resource_governor/explain.py', 'dict', "widest['reason']"): 1,  # the same explanation, for the widest wait
     ('services/sandbox_alerts/event.py', 'dict', 'reason'): 1,
+    ('services/vector_db/errors.py', 'attribute', 'reason'): 1,  # ExactSearchRefused: which exact-ranking refusal (too many, busy, unsupported); never a record's
+    ('services/vector_db/opensearch/record_index.py', 'dict', "'mapping'"): 1,  # a log field: why the record index writer refused to start; never a record's
+    ('services/vector_db/pgvector/pgvector.py', 'dict', "'not_connected'"): 1,  # a log field: why the store has no record index writer yet
+    ('services/vector_db/pgvector/record_index.py', 'dict', "'schema_not_migrated'"): 1,  # a log field: why the record index writer refused to start
     ('services/vector_db/redis/redis_vector.py', 'dict', 'reason'): 1,  # a log field: why a search leg's reply was cut short (timeout, partial); never a record's
     ('sources/external/databricks/databricks.py', 'subscript', 'reason'): 1,
     ('sources/external/lumos/lumos.py', 'subscript', 'reason'): 1,

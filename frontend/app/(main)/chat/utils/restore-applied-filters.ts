@@ -1,4 +1,5 @@
 import { useChatStore } from '@/chat/store';
+import { isHiddenSource } from '@/chat/project-types';
 import type { AppliedFilterNode, AppliedFilters, ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
 import { BELOW_APP_KEYS, bucketFor, SELECTION_KEYS } from '@/chat/utils/tree-selection';
 import { useComposerFiltersStore } from '@/chat/stores/composer-filters-store';
@@ -12,18 +13,24 @@ const LEGACY_COLLECTIONS_APP_PREFIX = 'knowledgeBase_';
 
 // Someone a chat was shared with gets a node they cannot read as
 // `{ redacted, reason, name }`, with no id: there is nothing to select again.
-// Nor is there in a source that was deleted since.
-const selectable = (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
-  typeof node?.id === 'string' && node.id !== '' && node.deleted !== true;
+// Nor is there in a source that was deleted since, for an agent's or a project's chat. A plain chat keeps it as one
+// that can't be opened (`keepDeleted`): without it a chat limited to that source alone would ask in everything.
+const selectable =
+  (keepDeleted: boolean) =>
+  (node: AppliedFilterNode | null | undefined): node is AppliedFilterNode =>
+    typeof node?.id === 'string' && node.id !== '' && (keepDeleted || node.deleted !== true);
 
-// A source the question named with @ scoped that question only: it was never part of the chat's selection.
-const selected = (nodes: AppliedFilterNode[]): AppliedFilterNode[] => nodes.filter((node) => node.mentioned !== true);
+// A source the question only named with @ scoped that question alone. One the chat had selected too (`picked`) stays.
+const isSelected = (node: AppliedFilterNode | null | undefined): boolean => node?.mentioned !== true || node.picked === true;
 
-function restorable(applied: AppliedFilters): AppliedFilters {
+function restorable(applied: AppliedFilters, keepDeleted: boolean): AppliedFilters {
   const kept = { ...applied };
   for (const bucket of BUCKETS) {
     const nodes = applied[bucket];
-    if (nodes) kept[bucket] = selected(nodes.filter(selectable));
+    // Nor is there anything to select in the stand-in of a source the person can't open.
+    if (nodes) {
+      kept[bucket] = nodes.filter(selectable(keepDeleted)).filter((node) => isSelected(node) && !isHiddenSource(node.id));
+    }
   }
   return {
     ...kept,
@@ -92,16 +99,27 @@ export function scopeOf(
   };
 }
 
-/** A stored question's scope as it is sent again (Ask again, Regenerate, Try again). */
+/**
+ * A stored question's scope as it is sent again (Ask again, Regenerate, Try again). A source shown without its id
+ * can't be named; the server reads it back from the question.
+ */
 export const resendScope = (applied: Partial<AppliedFilters>, forAgent: boolean): ChatKnowledgeFilters =>
-  scopeOf(applied, (bucket) => (applied[bucket] ?? []).map((node) => node.id), forAgent);
+  scopeOf(applied, (bucket) => (applied[bucket] ?? []).flatMap((node) => node?.id || []), forAgent);
+
+/** The stored scope as it is stored with the question sent again: the sources `resendScope` names, and no other. */
+export const resendApplied = (applied: AppliedFilters): AppliedFilters => ({
+  ...applied,
+  ...Object.fromEntries(
+    BUCKETS.flatMap((bucket) => (applied[bucket] ? [[bucket, applied[bucket].filter((node) => node?.id)]] : []))
+  ),
+});
 
 /**
- * The selection a stored message carried, as chat filters. Collections that an
+ * The selection a stored message carried, as a plain chat's filters. Collections that an
  * older message stored under `kb` come back under `apps`, where they are sent now.
  */
 export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledgeFilters {
-  const kept = restorable(applied);
+  const kept = restorable(applied, true);
   const ids = (bucket: (typeof BUCKETS)[number]) => (kept[bucket] ?? []).map((node) => node.id);
   return {
     apps: [...new Set([...ids('apps'), ...ids('kb')])],
@@ -110,6 +128,27 @@ export function filtersFromAppliedFilters(applied: AppliedFilters): ChatKnowledg
     records: ids('records'),
     ...(ids('recordsExact').length ? { recordsExact: ids('recordsExact') } : {}),
   };
+}
+
+/** The question holds only sources named with @, which scoped that question and say nothing about the chat's own. */
+const namesOnly = (applied: AppliedFilters): boolean => {
+  const nodes = BUCKETS.flatMap((bucket) => applied[bucket] ?? []);
+  return nodes.length > 0 && !nodes.some(isSelected);
+};
+
+/**
+ * The stored filters a reopened chat goes on with, from those of its questions, oldest first: the latest question's.
+ * In a project chat an older one that only names sources does not say what the chat was on, so the latest question
+ * before it that does decides, also when that one had every source off.
+ */
+export function filtersToRestore(
+  asked: ReadonlyArray<AppliedFilters | null | undefined>,
+  inProject: boolean
+): AppliedFilters | null | undefined {
+  const latest = asked.at(-1);
+  const unclear = (applied: AppliedFilters) => applied.narrowed === undefined && namesOnly(applied);
+  if (!inProject || !latest || !unclear(latest)) return latest;
+  return [...asked].reverse().find((applied) => applied != null && !unclear(applied)) ?? latest;
 }
 
 /**
@@ -128,24 +167,30 @@ export function restoreAppliedFilters(
     if (forAgentChat) store.setAgentKnowledgeScope(null);
     return;
   }
-  const kept = restorable(applied);
+  const kept = restorable(applied, !forAgentChat && !projectId);
   // A node the viewer cannot read (no id) still counts: the chat was narrowed, only not to anything they can see.
-  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some((node) => node?.mentioned !== true));
+  const narrowed = BUCKETS.some((bucket) => (applied[bucket] ?? []).some(isSelected));
   // Every list empty, on a row stored before a missing list was kept absent: those rows hold the lists below app
   // level too, which the web app never sends empty. Questions sent through the API without filters were stored
   // this way, so an agent chat reopens on the agent's own sources. The cost: an older chat in which someone
   // switched every source off reopens with them on again. A newer row's empty lists stay a choice of none.
   const legacyRow = applied.apps != null && applied.kb != null && BELOW_APP_KEYS.some((key) => applied[key] != null);
   // Only sources named with @ in that question: the chat itself was not narrowed.
-  const namedOnly = BUCKETS.some((bucket) => (applied[bucket] ?? []).length > 0);
+  const namedOnly = namesOnly(applied);
   if (forAgentChat && !narrowed && (legacyRow || namedOnly)) {
     store.setAgentKnowledgeScope(null);
+    return;
+  }
+  // The question says whether its project chat was narrowed. An older one that only names sources does not, and no
+  // question before it did either (`filtersToRestore`): the project's own.
+  if (!forAgentChat && projectId && (applied.narrowed === false || (applied.narrowed === undefined && namedOnly))) {
+    store.setProjectKnowledgeScope(null);
     return;
   }
   if (forAgentChat || projectId) {
     const scope = scopeOf(applied, (bucket) => (kept[bucket] ?? []).map((node) => node.id), forAgentChat);
     if (forAgentChat) store.setAgentKnowledgeScope(scope);
-    else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope);
+    else if (projectId) store.restoreProjectKnowledgeScope(projectId, scope, undefined, applied.narrowed === true);
   } else {
     store.setFilters(filtersFromAppliedFilters(kept));
   }
@@ -153,6 +198,18 @@ export function restoreAppliedFilters(
   const meta: Record<string, CollectionMeta> = {};
   for (const bucket of BUCKETS) {
     for (const node of kept[bucket] ?? []) {
+      if (node.deleted) {
+        // Shown and left out like any source the person can't open, with no name.
+        meta[node.id] = {
+          name: '',
+          nodeType: node.nodeType,
+          connector: node.connector,
+          ancestorIds: store.collectionMetaCache[node.id]?.ancestorIds ?? [],
+          unavailable: true,
+          refusedAt: Date.now(),
+        };
+        continue;
+      }
       // A scope an API caller sent is stored by id alone; the pill then looks its name up.
       if (!node.name) continue;
       names[node.id] = node.name;

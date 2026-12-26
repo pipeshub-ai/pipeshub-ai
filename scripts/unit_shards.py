@@ -207,13 +207,12 @@ def _contains(parent: str, child: str) -> bool:
 
 def nearest_owner(path: str, owners: dict[str, str], *, strict: bool = False) -> str | None:
     """The deepest owned path containing `path` (excluding `path` itself when strict)."""
-    best = None
-    for owned in owners:
-        if strict and owned == path:
-            continue
-        if _contains(owned, path) and (best is None or len(owned) > len(best)):
-            best = owned
-    return best
+    candidate = path.rpartition("/")[0] if strict else path
+    while candidate:
+        if candidate in owners:
+            return candidate
+        candidate = candidate.rpartition("/")[0]
+    return None
 
 
 def _is_collectable(path: Path) -> bool:

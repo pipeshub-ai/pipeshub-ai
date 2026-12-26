@@ -12,6 +12,7 @@ import pytest
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
+from app.migrations.bucket_group_link_migration import run_bucket_group_link_migration
 from app.modules.retrieval.selection_scope import readable_named_nodes
 
 from .fixture_graph import (
@@ -36,6 +37,7 @@ pytestmark = pytest.mark.integration
 APP = "hw-app"
 HIDDEN_LINK = "https://console.example.com/bucket/hidden.pdf"
 SHOWN_LINK = "https://drive.example.com/shown.pdf"
+BUCKET_LINK = "https://console.example.com/bucket"
 # Records of the S3 app, named as its connector writes them (the link rule checks the name against the app).
 FILE = {"record_type": "FILE", "connector_id": APP, "connectorName": "S3", "mimeType": "application/pdf"}
 
@@ -49,13 +51,17 @@ def _graph() -> tuple[list, list]:
     nodes = [
         *principal_nodes,
         app(APP, "Bucket", connector="S3", app_group="Amazon"),
-        rg("hw-bucket", "Bucket", group_type="BUCKET", connector="S3", connectorId=APP),
+        rg("hw-bucket", "Bucket", group_type="BUCKET", connector="S3", connectorId=APP,
+           webUrl=BUCKET_LINK, hideWeburl=True),
+        # Written before bucket groups hid their link: the start-up migration sets the flag.
+        rg("hw-old-bucket", "Old bucket", group_type="BUCKET", connector="S3", connectorId=APP, webUrl=BUCKET_LINK + "-old"),
         *files,
     ]
     edges = [
         *principal_edges,
         user_app(USER_U, APP), user_app(USER_V, APP),
         nr(APP, "hw-bucket"), ip("hw-bucket", APP), perm(GROUP_G, "hw-bucket", grant_type="GROUP"),
+        nr(APP, "hw-old-bucket"), ip("hw-old-bucket", APP), perm(GROUP_G, "hw-old-bucket", grant_type="GROUP"),
         *[e for f in files for e in (nr("hw-bucket", f["id"]), ip(f["id"], "hw-bucket"), bt(f["id"], "hw-bucket"))],
         nr("hw-shown", "hw-hidden", "RELATED"),
     ]
@@ -128,3 +134,30 @@ async def test_arango_refuses_to_store_a_setting_that_is_not_a_boolean(links_gra
         await arango_provider.http_client.execute_aql(
             "FOR r IN records FILTER r._key == 'hw-shown' UPDATE r WITH {hideWeburl: 'yes'} IN records", {},
         )
+
+
+async def test_a_bucket_group_leaves_out_its_hidden_link_when_listed_and_opened(links_graph, provider: object) -> None:
+    access = await provider.get_knowledge_hub_access_v3(user_key=USER_U, org_id=ORG)
+    page = await provider.get_knowledge_hub_connector_page_v3(
+        app_id=APP, org_id=ORG, grantee_ids=access["grantee_ids"], gated_app_ids=access["gated_app_ids"],
+        grants_by_connector=access["by_connector"], limit=100, flatten=False, sort_field="name", sort_dir="ASC",
+        include_total=True, start_id=APP, start_type="app",
+    )
+    opened = await provider.get_knowledge_hub_node_access("hw-bucket", USER_U, ORG, [])
+    rows = {row["id"]: row for row in page["rows"]}
+    assert "hw-bucket" in rows and rows["hw-bucket"]["webUrl"] is None
+    assert opened is not None and opened["webUrl"] is None
+
+
+async def test_the_start_up_migration_hides_the_link_of_a_bucket_group_written_before(
+    links_graph, provider: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = await provider.get_knowledge_hub_node_access("hw-old-bucket", USER_U, ORG, [])
+    assert before is not None and before["webUrl"] == BUCKET_LINK + "-old"
+    monkeypatch.setattr(provider, "get_all_orgs", AsyncMock(return_value=[{"_key": ORG}]))
+
+    result = await run_bucket_group_link_migration(provider, logging.getLogger("bucket-link"))
+
+    after = await provider.get_knowledge_hub_node_access("hw-old-bucket", USER_U, ORG, [])
+    assert result["success"] is True and result["updated"] >= 1
+    assert after is not None and after["webUrl"] is None
