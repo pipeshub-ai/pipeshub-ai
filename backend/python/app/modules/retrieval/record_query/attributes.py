@@ -46,6 +46,7 @@ from app.modules.attributes.definition import (
     AttributeDefinition,
     AttributeType,
     ClaimMethod,
+    DefinitionStatus,
 )
 from app.modules.attributes.resolver import (
     ResolvedState,
@@ -186,6 +187,55 @@ def bind(query: RecordQuery, definitions: Mapping[str, AttributeDefinition]) -> 
     return AttributeBinding(bound)
 
 
+#: How an enum value whose option the definition does not list is shown: never its stored id, which names nothing the
+#: asker can read. A deprecated definition's missing options were removed at the source.
+UNKNOWN_OPTION = "(unknown option)"
+REMOVED_OPTION = "(removed option)"
+
+
+def shown_value(d: AttributeDefinition, value: Any) -> Any:  # noqa: ANN401 - a stored value, or a list of them
+    """A stored value as an answer shows it: an enum option by its label (``AttributeDefinition.enum_label``), an
+    option the definition does not list as ``UNKNOWN_OPTION``; any other type as stored. Only the values passed in are
+    looked up, so an answer reads the options of the values it shows and no others."""
+    if d.type is not AttributeType.ENUM or value is None:
+        return value
+    if isinstance(value, (list, tuple, frozenset, set)):
+        return list(dict.fromkeys(shown_value(d, v) for v in value))
+    stored = canonical_keyword(value) or str(value)
+    label = d.enum_label(stored)
+    if label is not None:
+        return label
+    return REMOVED_OPTION if d.status is DefinitionStatus.DEPRECATED else UNKNOWN_OPTION
+
+
+def shown_asked(d: AttributeDefinition, value: str) -> str:
+    """A condition value as the conditions-as-applied line shows it: an option by its label, anything else as asked."""
+    return (d.enum_label(value) or value) if d.type is AttributeType.ENUM else value
+
+
+def options_of(d: AttributeDefinition, asked: str) -> list[str]:
+    """The option ids an enum condition value names: an id, or a label in any case (every option holding it, so a
+    label shown once for two options matches both). Anything else is kept as asked, to match nothing."""
+    text = canonical_keyword(asked) or asked
+    if d.enum_label(text) is not None:
+        return [text]
+    folded = text.casefold()
+    return [option for option, label in d.enum_values if label.casefold() == folded] or [text]
+
+
+def with_shown_values(rows: Iterable[Mapping[str, Any]], key: str, d: AttributeDefinition) -> list[dict[str, Any]]:
+    """``rows`` with ``key``'s value as ``shown_value`` gives it, for counting by what is shown: two stored values shown
+    alike (two unlisted options, two options sharing a label) count a record once."""
+    out = []
+    for row in rows:
+        values = row.get(VALUES) or {}
+        if key not in values:
+            out.append(dict(row))
+            continue
+        out.append({**row, VALUES: {**values, key: shown_value(d, values[key])}})
+    return out
+
+
 def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
     if not d.effective_capabilities.filterable:
         raise AttributeQueryError(f"{d.label} ({d.type.value}) is not a filter; pass its words in text.about")
@@ -196,9 +246,8 @@ def _check_condition(cond: FieldCondition, d: AttributeDefinition) -> None:
             raise AttributeQueryError(f'{d.label} is a {d.type.value}: filter it with "from" and/or "to"'
                                       if d.type in _RANGE_TYPES else f"{d.label} ({d.type.value}) takes no \"in\"")
         if d.type is AttributeType.ENUM:
-            # An option is matched by its id or its label; the stored value is the id.
-            by_label = {label.casefold(): option for option, label in d.enum_values}
-            cond.in_ = [v if d.enum_label(v) is not None else by_label.get(v.casefold(), v) for v in cond.in_]
+            # The stored value is the option id; the model names an option as it was shown (``shown_value``).
+            cond.in_ = [o for v in cond.in_ for o in options_of(d, v)]
         return
     if d.type is AttributeType.NUMBER:
         for name in ("from_", "to"):
@@ -340,7 +389,13 @@ class AttributeSummary:
     high: float | None = None
 
 
-def summarize(key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES) -> AttributeSummary:
+def summarize(
+    key: str, rows: Iterable[Mapping[str, Any]], *, top: int = MAX_ATTRIBUTE_VALUES,
+    definition: AttributeDefinition | None = None,
+) -> AttributeSummary:
+    """``definition``: the key's, so its values are counted as shown (``shown_value``)."""
+    if definition is not None and definition.type is AttributeType.ENUM:
+        rows = with_shown_values(rows, key, definition)
     out = AttributeSummary(key)
     counts: Counter[str] = Counter()
     numbers: list[float] = []
@@ -377,4 +432,5 @@ __all__ = [
     "ABSENT", "EXTRACTED", "MAX_ATTRIBUTE_VALUES", "NAMED", "UNKNOWN", "VALUES", "AttributeBinding", "AttributeQueryError",
     "AttributeSummary", "Route", "RouteReason", "UnknownAttribute", "applies", "bind", "is_unknown", "relative_bounds",
     "needs_coverage", "resolve_row", "route", "summarize", "value_of", "visible",
+    "REMOVED_OPTION", "UNKNOWN_OPTION", "options_of", "shown_asked", "shown_value", "with_shown_values",
 ]

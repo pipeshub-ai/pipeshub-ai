@@ -26,7 +26,11 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from app.modules.attributes.definition import ANY_SOURCE
+from app.modules.attributes.definition import (
+    ANY_SOURCE,
+    AttributeDefinition,
+    AttributeType,
+)
 from app.modules.retrieval.entity_filters import (
     TOO_BROAD_MESSAGE,
     EntityFilterHit,
@@ -964,7 +968,8 @@ def _result(
     unstated = sum(1 for r in unsearchable if r.get("indexingStatus") is None)
     no_state_category = Counter(found.no_state_category)
     grouped_by_state_category = query.group_by is not None and query.group_by.field == STATE_CATEGORY
-    shown_groups, groups_capped = bounded_groups(query, matched, key_cap=group_key_cap, app_names=app_names)
+    grouped = _grouped_rows(query, matched, binding)
+    shown_groups, groups_capped = bounded_groups(query, grouped, key_cap=group_key_cap, app_names=app_names)
     if STATE_CATEGORY in query.describe and not grouped_by_state_category:
         # A grouping by state category lists these as its unassigned groups already.
         no_state_category.update(raw_status(r) for r in matched if is_work_item(r) and state_category(r) is None)
@@ -972,8 +977,8 @@ def _result(
         total=len(matched), approximate=approximate, value=value, value_missing=missing,
         extension_value=added.compute(query, matched, grouped=False) if added is not None else None,
         groups=shown_groups, groups_capped=groups_capped,
-        other=other_group(query, matched, shown_groups) if _reconciles(query) else None,
-        unassigned=unassigned(query, matched),
+        other=other_group(query, grouped, shown_groups) if _reconciles(query) else None,
+        unassigned=unassigned(query, grouped),
         unknown=dict(found.unknown), lacking=dict(found.lacking),
         included_without_value=dict(found.included), described=_described(query, matched), no_state_category=dict(no_state_category.most_common()),
         no_state_category_unjudged=sum(found.no_state_category.values()),
@@ -982,12 +987,27 @@ def _result(
         matched_rows=list(matched) if query.text is not None else [],
         matched_ids=frozenset(str(r["_key"]) for r in matched),
         matched_virtual_ids=frozenset(str(r["virtualRecordId"]) for r in matched if r.get("virtualRecordId")),
-        attribute_summaries={k: attr.summarize(k, matched) for k in query.describe if is_attribute_key(k)},
+        attribute_summaries={k: attr.summarize(k, matched, definition=_definition(binding, k))
+                             for k in query.describe if is_attribute_key(k)},
         named=dict(Counter(k for r in admitted for k in r.get(attr.NAMED) or ())),
         includes_extracted=_counts_extracted(query, binding, matched),
         text_pending=len(unsearchable) - never - unstated, text_never=never, text_unstated=unstated,
         no_searchable_text=len(unsearchable),
     )
+
+
+def _definition(binding: attr.AttributeBinding | None, key: str) -> AttributeDefinition | None:
+    return binding.definitions.get(key) if binding is not None else None
+
+
+def _grouped_rows(query: RecordQuery, matched: list[Row], binding: attr.AttributeBinding | None) -> list[Row]:
+    """The rows a grouping counts: by an enum key, its values as shown, so a group is an option's label, never its
+    stored id, and two values shown alike are one group that counts a record once."""
+    by = query.group_by
+    d = _definition(binding, str(by.field)) if by is not None and is_attribute_key(by.field) else None
+    if d is None or d.type is not AttributeType.ENUM:
+        return matched
+    return attr.with_shown_values(matched, d.key, d)
 
 
 def _reconciles(query: RecordQuery) -> bool:
@@ -1082,7 +1102,7 @@ def row_view(row: Row, app_names: Mapping[str, str] | None = None) -> dict[str, 
         "target_date": _day(stored("target_date")), "completed": _day(stored("completed")),
         "amount": stored("amount"),
         "outcome": field_value(row, "deal_outcome"), "close_date": stored("close_date"),
-        # Bound attribute keys' resolved values; the tool shows them by label.
+        # Bound attribute keys' stored values (an enum's option id); the tool shows keys and options by label.
         "attributes": dict(row.get(attr.VALUES) or {}) or None,
         "people": {k: sorted(set(v)) for k, v in people.items()} or None,
         "organizations": sorted({o.get("name") or o["id"] for o in row.get("organizations") or []}) or None,

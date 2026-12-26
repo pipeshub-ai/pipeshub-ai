@@ -902,8 +902,23 @@ async def resolve_person_names(
     return None, labels
 
 
-def _applied(query: RecordQuery) -> str:
-    return json.dumps(query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"], separators=(",", ":"))
+def _applied(query: RecordQuery, binding: attr.AttributeBinding | None) -> str:
+    """The conditions as the engine runs them, an enum option named as the rows show it, not by its stored id."""
+    where = query.model_dump(mode="json", by_alias=True, exclude_none=True)["where"]
+    definitions = binding.definitions if binding is not None else {}
+
+    def shown(node: Any) -> Any:  # noqa: ANN401 - a condition, a list of them, or a scalar
+        if isinstance(node, list):
+            return [shown(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: shown(v) for k, v in node.items()}
+        d = definitions.get(str(node.get("field")))
+        if d is not None and isinstance(node.get("in"), list):
+            out["in"] = [attr.shown_asked(d, v) for v in node["in"]]
+        return out
+
+    return json.dumps(shown(where), ensure_ascii=False, separators=(",", ":"))
 
 
 def _number(value: float) -> str:
@@ -967,7 +982,7 @@ def render(
         # Every figure below counts only the sources the conversation is limited to.
         lines.append(scope_note)
     if query.where:
-        lines.append(f"Conditions as applied: {_applied(query)}")
+        lines.append(f"Conditions as applied: {_applied(query, attributes)}")
     if attributes is not None:
         lines += [f"Attribute {key} is {d.label} ({d.type.value})" for key, d in attributes.definitions.items()
                   if key not in query.describe]
@@ -1060,7 +1075,7 @@ def render(
             ", ".join(f"{g.key} ({g.count})" for g in values) or "none"))
     lines += attribute_lines or []
     if query.text is not None:
-        lines += _text_lines(query, result, cite_refs, shortener)
+        lines += _text_lines(query, result, cite_refs, shortener, attributes)
     if result.rows:
         start = result.offset
         order = "" if query.sort == NEWEST else f", {query.sort}"
@@ -1074,9 +1089,7 @@ def render(
         if cited:
             lines.append(CITE_NOTE.format(ref=cited[0]))
         for row in result.rows[:_TOP_ROWS_SHOWN_AS_IDS]:
-            shown = dict(row)
-            if shown.get("attributes"):
-                shown["attributes"] = _attribute_view(shown["attributes"], attributes)
+            shown = _with_attributes(row, attributes)
             if shown.get("record_id") in cite_refs:
                 shown["cite"] = cite_refs[shown["record_id"]]
             if shortener is not None and shown.get("record_id"):
@@ -1094,9 +1107,16 @@ def render(
     return "\n".join(lines)
 
 
+def _with_attributes(row: dict[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
+    shown = dict(row)
+    if shown.get("attributes"):
+        shown["attributes"] = _attribute_view(shown["attributes"], binding)
+    return shown
+
+
 def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | None) -> dict[str, Any]:
-    """A row's attribute values by label, dates as days. Labels are not unique: two keys that share one are each
-    shown with their key, so neither value replaces the other."""
+    """A row's attribute values by label, enum options by label (``attributes.shown_value``), dates as days. Labels
+    are not unique: two keys that share one are each shown with their key, so neither value replaces the other."""
     bound = [(key, value, binding.definitions[key]) for key, value in values.items()
              if binding is not None and key in binding.definitions]
     labels = Counter(d.label for _, _, d in bound)
@@ -1104,12 +1124,16 @@ def _attribute_view(values: Mapping[str, Any], binding: attr.AttributeBinding | 
     for key, value, d in bound:
         is_day = d.type.value == "date" and isinstance(value, (int, float))
         name = d.label if labels[d.label] == 1 else f"{d.label} ({key})"
-        out[name] = dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day else value
+        out[name] = (dt.datetime.fromtimestamp(value / 1000, tz=dt.UTC).date().isoformat() if is_day
+                     else attr.shown_value(d, value))
     return out
 
 
-def _listed(row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any) -> str:  # noqa: ANN401
-    shown = dict(row)
+def _listed(
+    row: dict[str, Any], cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
+    binding: attr.AttributeBinding | None = None,
+) -> str:
+    shown = _with_attributes(row, binding)
     if shown.get("record_id") in cite_refs:
         shown["cite"] = cite_refs[shown["record_id"]]
     if shortener is not None and shown.get("record_id"):
@@ -1128,6 +1152,7 @@ def _not_searchable_why(result: RecordQueryResult) -> str:
 
 def _text_lines(
     query: RecordQuery, result: RecordQueryResult, cite_refs: Mapping[str, str], shortener: Any,  # noqa: ANN401
+    binding: attr.AttributeBinding | None = None,
 ) -> list[str]:
     """The text step's lines, each with its fixed label: a ranking is an order and never a count; a phrase count is a text test."""
     text = query.text
@@ -1152,7 +1177,7 @@ def _text_lines(
         header = {RankedWithin.FILTER.value: RANKED_IN_FILTER, RankedWithin.TOP_PASSAGES.value: RANKED_IN_TOP_PASSAGES,
                   RankedWithin.SCOPE.value: RANKED_IN_SCOPE}.get(result.ranked_within or "", RANKED_IN_FILTER)
         lines.append(header.format(about=about) + ("" if result.ranked else " none."))
-        lines += [_listed(row, cite_refs, shortener) for row in result.ranked]
+        lines += [_listed(row, cite_refs, shortener, binding) for row in result.ranked]
     scope = ("records you can open" if not query.where
              else f"among the {searchable} matches searchable by text" if unsearchable else "matches")
     for found in result.contains:

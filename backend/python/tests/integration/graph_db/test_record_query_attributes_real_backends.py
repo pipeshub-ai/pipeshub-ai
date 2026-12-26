@@ -14,6 +14,7 @@ who reads some of them. PostgreSQL refuses the record query as a whole (``NotImp
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import json
 import logging
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from app.agents.actions.knowledge_graph.ops import record_attributes as ra
+from app.agents.actions.knowledge_graph.ops import record_query as find_records
 from app.config.constants.arangodb import (
     CollectionNames,
     Connectors,
@@ -520,6 +522,37 @@ async def test_a_key_still_being_read_is_found_on_the_one_readable_record_that_n
     read = _counting_candidates(g, monkeypatch)
     await _require_held(g, _probe_catalog(g, ESC), ESC)
     assert sum(read) == 1, read
+
+
+#: An enum the way a label group is stored: each record holds an option id, the definition maps ids to labels.
+KIND = "labelgroup_kind"
+
+
+async def test_enum_options_are_counted_and_shown_by_label_never_by_stored_id(seeded: Graph) -> None:
+    g = seeded
+    d = AttributeDefinition(key=g.key(KIND), label="Kind", type=AttributeType.ENUM, connector_name="JIRA",
+                            connector_id=g.apps["jira"], enum_values=(("opt-bug", "Bug"), ("opt-feat", "Feature")))
+    # e is unreadable; opt-gone is an option the definition no longer lists.
+    for name, option in (("a", "opt-bug"), ("b", "opt-bug"), ("c", "opt-feat"), ("g", "opt-gone"), ("e", "opt-feat")):
+        spec = SPECS[name]
+        await _set_claims(g, g.rid(name), g.stored(dataclasses.replace(spec, values={**(spec.values or {}), KIND: option})))
+    binding = attr.AttributeBinding({d.key: d}, frozenset({d.key}))
+    query = RecordQuery.model_validate({"where": [{"field": d.key, "missing": False}], "group_by": {"field": d.key},
+                                        "describe": [d.key], "limit": 50})
+    attr.bind(query, binding.definitions)
+    result = await run_record_query(g.graph, _context(g), query, attributes=binding, anchor=TimeAnchor(NOW), window=3,
+                                    people_and_companies=True)
+    shown = [("Bug", 2), (attr.UNKNOWN_OPTION, 1), ("Feature", 1)]
+    assert [(grp.label, grp.count) for grp in result.groups] == shown
+    assert result.attribute_summaries[d.key].values == shown
+    text = find_records.render(query, result, attributes=binding)
+    assert '"Kind":"Bug"' in text and '"Kind":"Feature"' in text and f'"Kind":"{attr.UNKNOWN_OPTION}"' in text
+    assert "opt-" not in text
+    by_label = RecordQuery.model_validate({"where": [{"field": d.key, "in": ["bug"]}], "limit": 50})
+    attr.bind(by_label, binding.definitions)
+    matched = await run_record_query(g.graph, _context(g), by_label, attributes=binding, anchor=TimeAnchor(NOW),
+                                     window=3, people_and_companies=True)
+    assert {r["record_id"] for r in matched.rows} == {g.rid(n) for n in "ab"}
 
 
 async def test_postgres_refuses_the_record_query_as_a_whole() -> None:
