@@ -1022,8 +1022,11 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     assert not await sync.can_read(sync.bob, "m1"), "the licensed sync took bob's grant away first"
 
 
-async def _readers(sync: _Sync, name: str) -> dict[str, set[str]]:
-    """Who gets the record from the access check, from the search access list and from the knowledge hub's list."""
+async def _readers(sync: _Sync, name: str, settle: Callable[[], Awaitable[None]] | None = None) -> dict[str, set[str]]:
+    """Who gets the record from the access check, from the search access list and from the knowledge hub's list. ``settle``: brings
+    what the list is served from up to date first, where a store keeps it apart (PostgreSQL)."""
+    if settle:
+        await settle()
     record, found = await sync.record_id(name), {"check": set(), "search": set(), "list": set()}
     for who, user in (("alice", sync.alice), ("bob", sync.bob)):
         if await sync.can_read(user, name):
@@ -1038,7 +1041,9 @@ async def _readers(sync: _Sync, name: str) -> dict[str, set[str]]:
     return found
 
 
-async def check_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync) -> None:
+async def check_a_record_kept_while_unlicensed_is_its_creators_alone(
+    sync: _Sync, settle: Callable[[], Awaitable[None]] | None = None,
+) -> None:
     """Gone at the source, and kept as stored because without a licence nobody was asked whether it still opens there
     (Google Drive, a file no listing shows): its grants stay, and only the connector's creator reads it."""
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"createdBy": sync.alice})
@@ -1047,7 +1052,7 @@ async def check_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync
     await sync.processor.on_new_records([(record, grants)])
     # As indexing leaves it: search finds a record by this id.
     await sync.graph.update_node(await sync.record_id("kept"), RECORDS, {"virtualRecordId": str(uuid.uuid4())})
-    assert await _readers(sync, "kept") == dict.fromkeys(("check", "search", "list"), {"alice", "bob"})
+    assert await _readers(sync, "kept", settle) == dict.fromkeys(("check", "search", "list"), {"alice", "bob"})
 
     async def source_without_it(s: _Sync) -> None:
         await s.processor.on_new_record_groups([s.channel(readers=())])
@@ -1059,7 +1064,7 @@ async def check_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync
         await asyncio.wait_for(task, timeout=60)
         assert (await _app_doc(sync)).get("accessLimit") == "CREATOR"
         assert (await sync.links(RECORDS, await sync.record_id("kept")))["grants"] == 2, "kept as stored"
-        assert await _readers(sync, "kept") == dict.fromkeys(("check", "search", "list"), {"alice"})
+        assert await _readers(sync, "kept", settle) == dict.fromkeys(("check", "search", "list"), {"alice"})
 
 
 async def test_a_record_kept_while_unlicensed_is_its_creators_alone(sync: _Sync) -> None:
