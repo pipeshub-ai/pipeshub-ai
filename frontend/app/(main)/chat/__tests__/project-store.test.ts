@@ -53,6 +53,7 @@ function resetStore() {
     projectsError: null,
     projectsVersion: 0,
     activeProjectId: null,
+    addressProjectId: null,
     conversations: [],
     agentConversations: [],
     pendingConversations: {},
@@ -160,6 +161,39 @@ describe('moveConversationToProject', () => {
     });
     useChatStore.getState().moveConversationToProject('c1', null);
     expect(useChatStore.getState().conversations[0].projectId).toBeUndefined();
+  });
+
+  it('an open chat asks in the project it was moved to, or in none, though the page still holds the one it left', () => {
+    const offIn2 = { internalSearch: true, webSearch: false, actions: false };
+    const { settings } = useChatStore.getState();
+    useChatStore.setState({
+      settings: { ...settings, queryMode: 'agent' },
+      scopedAgentCapabilities: { 'project:p1': { internalSearch: false, webSearch: true }, 'project:p2': offIn2 },
+      activeProjectId: 'p1',
+      addressProjectId: 'p1',
+    });
+    const slotId = useChatStore.getState().createSlot('c1');
+    useChatStore.getState().confirmChatProject('c1', 'p1', 1);
+    useChatStore.getState().setProjectScope(makeScope({ toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] }));
+    useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: ['kb-1'] });
+    useChatStore.getState().setProjectStreamTools(['i1:slack.read']);
+    const ask = () => buildStreamChatRequestForSlot(slotId, 'hello')!;
+    const slot = () => useChatStore.getState().slots[slotId];
+    expect(ask()).toMatchObject({
+      filters: { apps: [], kb: ['kb-1'] },
+      agentStreamTools: ['slack.read'],
+      agentCapabilities: { internalSearch: false, webSearch: true },
+    });
+
+    useChatStore.getState().moveConversationToProject('c1', 'p2');
+    expect(slot()).toMatchObject({ projectId: 'p2', conversationProjectId: 'p2' });
+    expect(ask()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: offIn2 });
+    expect(ask()).not.toHaveProperty('agentStreamTools');
+
+    useChatStore.getState().moveConversationToProject('c1', null);
+    expect(slot()).toMatchObject({ projectId: null, conversationProjectId: null });
+    expect(ask()).toMatchObject({ filters: { apps: [], kb: [] }, agentCapabilities: settings.agentCapabilities });
+    expect(ask()).not.toHaveProperty('agentStreamTools');
   });
 
   it('leaves non-matching rows untouched', () => {
@@ -303,6 +337,14 @@ describe('setProjectScope', () => {
     expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
   });
 
+  it("keeps a reopened conversation's scope of records picked alone, with nothing under them", () => {
+    const restored = { apps: [], kb: [], recordsExact: ['folder-1'] };
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', restored);
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectScope(makeScope());
+    expect(useChatStore.getState().projectKnowledgeScope).toEqual(restored);
+  });
+
   it('treats a reopened scope equal to the whole project as no narrowing', () => {
     useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: ['kb-1'] });
     useChatStore.getState().setProjectScope(makeScope());
@@ -428,6 +470,31 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
       const slotId = useChatStore.getState().createSlot(null);
       useChatStore.getState().updateSlot(slotId, { threadAgentId: 'a1', projectId: 'p1' });
       expect(buildStreamChatRequestForSlot(slotId, 'hello')?.filters).toEqual({ apps: [], kb: [] });
+    });
+
+    it('keeps the switches saved for the project, and leaves the general ones to other chats', () => {
+      const off = { internalSearch: false, webSearch: false, actions: false };
+      window.localStorage.setItem('pipeshub-agent-capabilities:project:p1', JSON.stringify(off));
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({ settings: { ...settings, queryMode: 'agent' }, scopedAgentCapabilities: {} });
+      expect(ask().agentCapabilities).toEqual(off);
+      expect(ask('p2').agentCapabilities).toEqual({ internalSearch: true, webSearch: true });
+      window.localStorage.removeItem('pipeshub-agent-capabilities:project:p1');
+    });
+
+    it("asks with the project's switches, though not in its sources, when only the address says where the chat is", () => {
+      const off = { internalSearch: false, webSearch: false, actions: false };
+      const { settings } = useChatStore.getState();
+      useChatStore.setState({
+        settings: { ...settings, queryMode: 'agent' },
+        scopedAgentCapabilities: { 'project:p1': off },
+        addressProjectId: 'p1',
+      });
+      const slotId = useChatStore.getState().createSlot('conv-unread');
+      expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentCapabilities).toEqual(off);
+      // Read, and in no project: the address counts for nothing.
+      useChatStore.getState().confirmChatProject('conv-unread', null, 1);
+      expect(buildStreamChatRequestForSlot(slotId, 'hello')?.agentCapabilities).toEqual(settings.agentCapabilities);
     });
 
     it('an action off stays off, also while the list of actions is still out', () => {
@@ -665,17 +732,25 @@ describe("a project with a source the person can't open", () => {
         expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
       });
 
-      it('an old chat asked of the whole project stays on the whole project', () => {
-        open(hidden);
-        // As a question stored without word of whether it was narrowed.
-        const { apps, kb } = ask().appliedFilters!;
-        useChatStore.getState().setProjectScope(null);
-        restoreAppliedFilters({ apps, kb }, false, 'p1');
-        open(hidden);
-        expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
-      });
     });
   }
+
+  it('an old chat asked of the whole project stays on the whole project', () => {
+    open([]);
+    const asked = ask().appliedFilters;
+    useChatStore.getState().setProjectScope(null);
+    restoreAppliedFilters(asked, false, 'p1');
+    open([]);
+    expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+  });
+
+  it('an old chat asked of the sources that can be opened stays on them, also once the other one opens', () => {
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] });
+    open([HIDDEN], { apps: ['app-1'], kb: [] });
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
 
   it('taking off only the one that cannot be opened asks the others', () => {
     open([HIDDEN]);
@@ -708,6 +783,21 @@ describe("a project with a source the person can't open", () => {
     open([HIDDEN]);
     expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
     expect(useChatStore.getState().projectKnowledgeScope?.records).toEqual([HIDDEN]);
+  });
+
+  it('what was left on stays on when the project is read again while its access cannot be checked', () => {
+    open([]);
+    takeOff('kb-1');
+    for (let read = 0; read < 3; read += 1) open(['hidden-aaaa', 'hidden-bbbb'], { apps: [], kb: [] });
+    open([]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+  });
+
+  it('a source the project dropped leaves the selection, also beside one that cannot be opened', () => {
+    open([HIDDEN], { apps: ['app-1', 'app-2'], kb: ['kb-1'] });
+    takeOff('kb-1');
+    open([HIDDEN]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
   });
 
   it('a folder taken off stays off when a source opens, instead of the whole project coming back', () => {

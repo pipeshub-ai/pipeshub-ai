@@ -12,8 +12,10 @@ import {
   ForkKey,
   ForkOutcome,
   ForkResult,
+  answerOfChecked,
   answersToOthers,
   foreignAnswers,
+  foreignEarlier,
   forkTranscript,
   indexesOf,
   SESSION_FORK_ARTIFACT_PAGE,
@@ -36,6 +38,7 @@ import {
   artifactVersionKey,
   MarkerArtifactRef,
   markerArtifactRefs,
+  NEUTRAL_FILE_NAME,
   rewriteArtifactMarkers,
 } from '../projection/artifact-access';
 import { checkedSources } from '../projection/citation-source';
@@ -202,14 +205,16 @@ export class SessionForkService<Tx> {
         ? new Set<string>()
         : await this.options.citations.passingAnswers(
             forker,
-            foreignAnswers(
-              source.messages,
-              request.actorId,
-              source.participants.ownerId,
+            [foreignAnswers, foreignEarlier].flatMap((turnsOf) =>
+              turnsOf(
+                source.messages,
+                request.actorId,
+                source.participants.ownerId,
+              ),
             ),
           );
     const passing = new Set(
-      [...labelled].filter((index) => shown?.has(index) ?? true),
+      [...labelled].filter((id) => shown?.has(answerOfChecked(id)) ?? true),
     );
     const transcript = forkTranscript(
       source.messages,
@@ -268,6 +273,12 @@ export class SessionForkService<Tx> {
       return {
         ...message,
         content: rewriteArtifactMarkers(message.content, copies),
+        ...(message.earlier !== undefined && {
+          earlier: message.earlier.map((part) => ({
+            ...part,
+            content: rewriteArtifactMarkers(part.content, copies),
+          })),
+        }),
         citations: kept,
       };
     });
@@ -393,12 +404,17 @@ export class SessionForkService<Tx> {
     const copies = new Map<string, ArtifactCopyRef>();
     if (refs.length === 0) return copies;
     let wanted = refs;
+    const unnamed = new Set<string>();
     if (viewer !== null) {
       const access = await this.options.artifacts.decide(
         viewer,
         refs.map((ref) => ref.artifactId),
       );
-      wanted = refs.filter((ref) => access.shows(ref.artifactId));
+      wanted = refs.filter((ref) => access.shows(ref.artifactId, ref.version));
+      // Named with its first version, as the copy's own record is.
+      for (const { artifactId } of wanted) {
+        if (!access.shows(artifactId, 1)) unnamed.add(artifactId);
+      }
     }
     if (wanted.length === 0) return copies;
     const copier = this.options.copier;
@@ -419,7 +435,10 @@ export class SessionForkService<Tx> {
       });
       for (const outcome of outcomes) {
         if (outcome.copy !== null) {
-          copies.set(artifactVersionKey(outcome), outcome.copy);
+          copies.set(artifactVersionKey(outcome), {
+            ...outcome.copy,
+            ...(unnamed.has(outcome.artifactId) && { name: NEUTRAL_FILE_NAME }),
+          });
         }
       }
     }
@@ -528,4 +547,10 @@ const dedupe = (refs: readonly MarkerArtifactRef[]): MarkerArtifactRef[] => [
 ];
 
 const refsOf = (messages: readonly ForkedMessage[]): MarkerArtifactRef[] =>
-  dedupe(messages.flatMap((message) => markerArtifactRefs(message.content)));
+  dedupe(
+    messages.flatMap((message) =>
+      [message, ...(message.earlier ?? [])].flatMap(({ content }) =>
+        markerArtifactRefs(content),
+      ),
+    ),
+  );

@@ -894,7 +894,7 @@ describe('the share check', () => {
       // Written again since by another run, with Bob's tools: the reading run was given the version run-a wrote.
       const again = answer('Wrote it: R2.', DANA, { runId: 'run-a', direct: { records: [R2] } })
       const later = answer("Now with Bob's tools.", DANA, { direct: { personal: [BOB] } })
-      again.labelHistory = [{ ver: again.labelVer, runId: 'run-a', provenance: again.provenance }]
+      again.labelHistory = [{ ver: again.labelVer, runId: 'run-a', provenance: again.provenance, steps: [{ type: 'text' }] }]
       Object.assign(again, { runId: 'run-a2', labelVer: later.labelVer, provenance: later.provenance, content: later.content, parts: later.parts })
       const onAgain = answer('Edited.', DANA, { parents: [file('run-a')] })
       const onLater = answer('Edited.', DANA, { parents: [file('run-a2')] })

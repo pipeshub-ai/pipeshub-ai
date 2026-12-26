@@ -147,6 +147,7 @@
       "quarantined": "Questa esecuzione continuava a non riuscire ed è stata interrotta. Invia di nuovo il messaggio per riprovare.",
       "capabilityLost": "Uno strumento o una connessione necessari a questo agente non sono più disponibili. Riprova; se continua a succedere, chiedi al tuo amministratore.",
       "modelNoLongerConfigured": "Il modello AI usato da questa conversazione non è più configurato. Invia di nuovo il messaggio per continuare con un modello attuale o chiedi al tuo amministratore di controllare Modelli AI.",
+      "historyChanged": "Una risposta precedente di questa chat non è più disponibile per te, quindi questa attività si è fermata. Invia di nuovo il messaggio per eseguirla senza quella risposta.",
       "engineUnavailable": "Il motore di coding di questo agente non può essere eseguito su questa installazione al momento. Non è stato fatto nulla. Chiedi al tuo amministratore.",
       "mcpUnavailable": "I server MCP non sono raggiungibili al momento. Riprova tra un minuto; se continua a succedere, chiedi al tuo amministratore.",
       "mcpToolWithdrawn_one": "{{servers}} non offre più uno strumento usato da questa attività, quindi l'attività si è interrotta. Invia di nuovo il messaggio per continuare senza, o chiedi al tuo amministratore di rivedere gli strumenti dell'app.",
@@ -1240,6 +1241,7 @@
     "regenerate": "Rigenera",
     "answerHidden": {
       "lost": "Questa risposta è nascosta perché ha usato una fonte a cui non hai più accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve, oppure chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
+      "sourceDeleted": "Questa risposta è nascosta perché l'assistente ha letto per darla una fonte che nel frattempo è stata eliminata. Chiedi di nuovo per ottenere una risposta da ciò che puoi aprire ora.",
       "lostReader": "Questa risposta è nascosta perché ha usato una fonte a cui non hai accesso, ad esempio un connettore o un file la cui condivisione è cambiata. Chiedi al tuo amministratore se ti serve.",
       "notTheirs": {
         "personal": "Questa risposta è nascosta perché è stata generata con l'accesso della persona che ha chiesto, che tu non hai.",
@@ -1953,6 +1955,7 @@
       "failed": "Impossibile aggiungerlo all'attività in corso. Invialo di nuovo quando l'attività termina.",
       "send": "Aggiungi all'attività in corso",
       "you": "Hai aggiunto",
+      "asker": "Aggiunto da chi ha fatto la domanda",
       "notTaken": "L'attività è terminata prima di poter usare questo messaggio."
     },
     "continuePrivately": {
@@ -2085,7 +2088,7 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
-    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata o è iniziata un'altra risposta. Falla di nuovo nella chat a cui appartiene.",
     "nothingOpen": {
       "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
       "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
@@ -2698,6 +2701,8 @@
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "noSeatsTitle": "Non tutti sono stati invitati",
         "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "noSeatsForDescription": "Non c'erano postazioni libere per questi indirizzi: {{emails}}. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
+        "notRestoredDescription": "Al momento non è stato possibile ripristinare queste persone: {{emails}}. Invia di nuovo tra poco.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -6495,7 +6500,8 @@
         "turnedOff": "Email disattivata",
         "turnedOn": "Email attivata",
         "deleted": "Impostazioni SMTP eliminate",
-        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova."
+        "actionFailed": "Impossibile aggiornare le impostazioni SMTP. Riprova.",
+        "needsOtherSignIn": "Prima aggiungi un altro modo per accedere"
       },
       "fields": {
         "host": "Host SMTP *",
@@ -12340,6 +12346,8 @@
     "unsupportedMediaType": "Questo tipo di file o contenuto non è supportato.",
     "notImplemented": "Il server non lo supporta ancora.",
     "uploadFailed": "Il caricamento non è andato a buon fine. Riprova e, se continua a non riuscire, contatta l'amministratore.",
+    "appSessionRenewed": "La sessione è stata rinnovata, quindi non è stato inviato nulla. Riprova.",
+    "appSessionSignInAgain": "Non è stato possibile farlo con la sessione attuale. Esci, accedi di nuovo e riprova.",
     "stream": {
       "sessionExpired": "La sessione è scaduta. Accedi di nuovo per continuare.",
       "forbidden": "Non hai accesso a questo contenuto. Se ti serve, chiedi a un amministratore dell'area di lavoro.",

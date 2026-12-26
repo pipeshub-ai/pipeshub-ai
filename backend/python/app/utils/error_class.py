@@ -6,7 +6,7 @@ answers "retry?" and ``agents/agent_loop/error_classification`` gives user-facin
 where the latter is also imported, call this module qualified:
 ``from app.utils import error_class`` then ``error_class.classify_error(exc)``.
 
-SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg) are looked
+SDK and driver exception types (openai, anthropic, starlette, httpx, aiohttp, neo4j, redis, aiokafka, asyncpg, grpc) are looked
 up in ``sys.modules`` rather than imported: an SDK that was never loaded cannot have raised.
 """
 
@@ -118,6 +118,28 @@ def key_refusal_level(exc: BaseException, error_class: str | None = None) -> int
     return None
 
 
+# A gRPC status (Qdrant's default transport), as the HTTP status it stands for: read by the same table, so one store's
+# outage is classed the same whichever wire it came over. CANCELLED is a cancellation, classed before this.
+_GRPC_HTTP_STATUS = {
+    "INVALID_ARGUMENT": 400, "FAILED_PRECONDITION": 400, "OUT_OF_RANGE": 400, "UNAUTHENTICATED": 401,
+    "PERMISSION_DENIED": 403, "NOT_FOUND": 404, "ALREADY_EXISTS": 409, "ABORTED": 409, "RESOURCE_EXHAUSTED": 429,
+    "INTERNAL": 500, "DATA_LOSS": 500, "UNAVAILABLE": 503, "DEADLINE_EXCEEDED": 504,
+}
+
+
+def _grpc_status_name(link: BaseException) -> str | None:
+    """The status name of a gRPC error (``UNAVAILABLE``), or None for anything else."""
+    if not isinstance(link, _types("grpc", "RpcError")):
+        return None
+    code = getattr(link, "code", None)
+    try:
+        status = code() if callable(code) else None
+    except Exception:  # noqa: BLE001 - a bare RpcError has no status to read
+        return None
+    name = getattr(status, "name", None)
+    return name if isinstance(name, str) else None
+
+
 def _status_class(status: int) -> str:
     if isinstance(status, bool) or status < 400:
         return "internal"
@@ -215,7 +237,8 @@ def _classify_link(link: BaseException) -> str | None:
     stamped = getattr(link, "log_error_class", None)  # set by mark_error, or declared by an exception type
     if stamped in ERROR_CLASSES:
         return stamped
-    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)):
+    grpc_status = _grpc_status_name(link)
+    if isinstance(link, (asyncio.CancelledError, concurrent.futures.CancelledError, RunCancelled)) or grpc_status == "CANCELLED":
         return "cancelled"
     # The model gateway's budget refusal (HTTP 402 by default): a limit being reached, not a malformed request and not
     # an upstream fault, whatever status this SDK reports it with.
@@ -247,6 +270,8 @@ def _classify_link(link: BaseException) -> str | None:
         return "timeout"
     if isinstance(link, (*OUR_BUGS, *_types("pydantic", "ValidationError"))):
         return "internal"
+    if grpc_status in _GRPC_HTTP_STATUS:
+        return _status_class(_GRPC_HTTP_STATUS[grpc_status])
     # Our own HTTPException 5xx wraps our own failure: keep walking, it is not an upstream answer.
     if (
         isinstance(status, int) and not isinstance(status, bool)

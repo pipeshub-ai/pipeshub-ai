@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
+from harness_core.contracts.generated import common
 from . import citation_source
 
 
@@ -17,6 +18,9 @@ class PipeshubArtifactDecision(BaseModel):
     )
     artifact_id: Annotated[StrictStr, Field(alias='artifactId', min_length=1)]
     status: Literal['readable', 'denied', 'unresolved']
+    open_versions: Annotated[list[common.PosInt] | None, Field(alias='openVersions')] = (
+        None
+    )
 
 
 class PipeshubSourceDecision(BaseModel):
