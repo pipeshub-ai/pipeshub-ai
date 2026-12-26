@@ -8,6 +8,8 @@ import { conversationExtensions } from '../../../../src/modules/enterprise_searc
 import { DETACHED_RUN_MAX_MS } from '../../../../src/modules/enterprise_search/utils/stream-lifecycle'
 import * as askedAgain from '../../../../src/modules/enterprise_search/utils/question-asked-again'
 import * as handOvers from '../../../../src/libs/repositories/conversation/hand-overs/mongo'
+import * as turnRun from '../../../../src/modules/enterprise_search/services/conversation/turn/turn-run'
+import { LeaseLostError } from '../../../../src/modules/enterprise_search/services/conversation/turn/run-lease'
 import { behindGuard, realGuards } from '../helpers/guarded-chat'
 import { turnDeps } from '../helpers/turn-deps'
 import { settle } from './chat-test-harness'
@@ -1149,6 +1151,38 @@ describe('es_controller editing the last question', () => {
 
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
       })
+    })
+
+    for (const [how, error] of [['cannot be saved', new Error('database is down')], ['lost the chat to another run', new LeaseLostError('run-1')]] as const) {
+      it(`puts the question back when its new answer ${how}, unless it was written again since`, async () => {
+        for (const later of [undefined, 'A later edit']) {
+          sinon.restore()
+          const save = sinon.stub(searchUtils, 'handleRegenerationSuccess')
+          const run = await start({ edit: 'What changed in v2?', storedFiles: [FILE_A], files: [FILE_B] })
+          const row = () => run.messages().filter((m) => m.messageType === 'user_query').at(-1)!
+          save.callsFake(async () => {
+            expect(row().content).to.equal('What changed in v2?')
+            if (later) await searchUtils.updateUserQueryContent(String(row()._id), later, String(row().sessionId), ORG)
+            throw error
+          })
+          run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+          await end(run)
+
+          expect([lastQuestion(run), lastQuestionFiles(run)]).to.deep.equal(later ? [later, ['rec-b']] : [FIRST_QUESTION, ['rec-a']])
+        }
+      })
+    }
+
+    it('saves no question for a run that no longer holds the chat', async () => {
+      const write = sinon.spy(searchUtils, 'updateUserQueryContent')
+      sinon.stub(turnRun, 'turnWrite').rejects(new LeaseLostError('run-1'))
+      const run = await start({ edit: 'What changed in v2?' })
+      run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
+      await end(run)
+
+      expect(write.called).to.equal(false)
+      expect(lastQuestion(run)).to.equal(FIRST_QUESTION)
+      expect(run.answer()?.content).to.equal('An older answer.')
     })
 
     it('puts the question back and keeps the card rows when the new answer of a card turn cannot be saved', async () => {

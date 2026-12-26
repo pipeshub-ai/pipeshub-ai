@@ -98,6 +98,8 @@ export interface SessionBinding {
   shared: boolean;
   /** It was somebody else's first (`SessionContext.takenOver`). */
   takenOver?: true;
+  /** It has had one owner only: a read of its rows need not look for earlier ones. */
+  neverHandedOver?: true;
   /**
    * Read by people besides its owner as the turn starts: shared now, or open to its project (`readByOthers`). Its
    * run's model is then given the earlier turns' questions and answers' text only.

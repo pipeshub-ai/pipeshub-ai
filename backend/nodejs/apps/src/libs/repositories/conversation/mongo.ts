@@ -3065,6 +3065,7 @@ export class MongoConversationRepository implements ConversationRepository {
       order?: 'asc' | 'desc';
       withLabels?: boolean;
       withSenders?: boolean;
+      neverHandedOver?: boolean;
       afterSeq?: number;
       maxSeq?: number;
       messageTypes?: readonly string[];
@@ -3080,6 +3081,7 @@ export class MongoConversationRepository implements ConversationRepository {
       order = 'asc',
       withLabels = false,
       withSenders = false,
+      neverHandedOver = false,
       afterSeq,
       maxSeq,
       rowFilter = {},
@@ -3117,8 +3119,10 @@ export class MongoConversationRepository implements ConversationRepository {
     const session = sessionOf(tx);
     if (session) query = query.session(session);
     const rows = await query.lean().exec();
+    const messages = rows.map(msgOf);
+    if (neverHandedOver) return messages.map(toRow);
     return (
-      await withTheirOwners(rows.map(msgOf), orgId, {
+      await withTheirOwners(messages, orgId, {
         session,
         withSender: withSenders,
       })

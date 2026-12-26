@@ -567,6 +567,8 @@ export interface QuestionFiles {
 /** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
 export interface QuestionWriter {
   userId: string;
+  /** Write only while the question still has this change stamp: put back an edit, never what came after it. */
+  atChangeRev?: number;
   appliedFilters?: NewMessage['appliedFilters'];
   referenceData?: NewMessage['referenceData'];
 }
@@ -1610,7 +1612,8 @@ export interface ConversationRepository {
    * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
    * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
    * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
-   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
+   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is. Null too when
+   * the question was written since `writer.atChangeRev`.
    */
   updateUserQueryContent(
     messageId: string,
@@ -1710,6 +1713,8 @@ export interface ConversationRepository {
        * history is read so.
        */
       withSenders?: boolean;
+      /** The caller read in this unit that the chat had one owner only: on MongoDB it is not looked up again. */
+      neverHandedOver?: boolean;
       /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
       afterSeq?: number;
       maxSeq?: number;

@@ -3369,6 +3369,7 @@ export class PgConversationRepository
       // Read and held first, so the revision the write leaves says whether this write changed the text.
       const held = await k.query<{
         content_rev: number | null;
+        change_rev: number | null;
         seq: number;
         attachments: unknown;
         files_put_by: unknown;
@@ -3379,7 +3380,7 @@ export class PgConversationRepository
         owner_id: string;
         handed_over: unknown;
       }>(
-        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
+        SQL(`/* pipeshub:conversation.update_user_query_read */ SELECT m.content_rev, m.change_rev, m.seq, m.attachments, m.harness->'filesPutBy' AS files_put_by,
             m.sender_id, m.author_user_id, m.requested_by, COALESCE(m.harness->>'copied' = 'true', false) AS copied,
             s.user_id AS owner_id, s.metadata->'@{HANDED}' AS handed_over
           FROM conversation.chat_messages m JOIN conversation.chat_sessions s ON s.org_id = m.org_id AND s.id = m.session_id
@@ -3388,6 +3389,11 @@ export class PgConversationRepository
       );
       const before = held.rows[0];
       if (!before) return null;
+      if (
+        writer?.atChangeRev !== undefined &&
+        before.change_rev !== writer.atChangeRev
+      )
+        return null;
       const { becomes, filesPutBy } = questionAfterEdit(
         {
           seq: before.seq,
