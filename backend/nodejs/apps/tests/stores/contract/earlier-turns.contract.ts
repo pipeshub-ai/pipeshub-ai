@@ -104,7 +104,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     return { chatId: chat._id, lastAnswer: rows[1]!._id };
   };
 
-  /** A chat of `ann`'s, shared with `bob`, who asked in it too; its last turn is hers. */
+  /**
+   * A chat of `ann`'s, shared with `bob`, who asked in it too; its last turn is hers. Only the durable harness takes a
+   * question of his: these turns are from while it was on, and she asks on after it was turned off.
+   */
   const writtenByTwo = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
     const [first, ...rest] = await turn(org, 'plover', OWN, true);
     const chat = await repo.openSession(
