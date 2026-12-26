@@ -1341,7 +1341,12 @@ architecture is replicaset, and Helm would delete it on upgrade. lookup is
 empty under helm template, so this only fires against a live release. */ -}}
 {{- if and .Values.mongodb.enabled (eq (.Values.mongodb.architecture | default "standalone") "replicaset") -}}
   {{- range $standaloneClaim := (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names -}}
-    {{- if include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $standaloneClaim) | fromJson -}}
+    {{- $claim := include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $standaloneClaim) | fromJson -}}
+    {{- if $claim -}}
+      {{- /* One this release did not create (mongodb.persistence.existingClaim) is not Helm's to delete. */ -}}
+      {{- if ne (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name -}}
+        {{- fail (printf "PVC %s holds data from a standalone MongoDB, and a replica set would start on new, empty claims without it. Keep standalone with --set mongodb.architecture=standalone, or copy the data to the replica set yourself." $standaloneClaim) -}}
+      {{- end -}}
       {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
     {{- end -}}
   {{- end -}}

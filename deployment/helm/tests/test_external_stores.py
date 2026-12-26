@@ -207,7 +207,7 @@ class ExternalStoreTest(unittest.TestCase):
 
 # `helm template` cannot look anything up: answer the chart's live reads from values instead.
 LIVE = {
-    "pipeshub-ai.live.objects": ('{{- $kind := .kind -}}{{- $items := list -}}{{- range .root.Values.probeWorkloads | default list -}}'
+    "pipeshub-ai.live.objects": ('{{- if .root.Values.probeForbidList -}}{{- fail "cannot list workloads" -}}{{- end -}}{{- $kind := .kind -}}{{- $items := list -}}{{- range .root.Values.probeWorkloads | default list -}}'
                                  '{{- if eq .kind $kind -}}{{- $items = append $items . -}}{{- end -}}{{- end -}}'
                                  '{{- dict "items" $items | toJson -}}'),
     "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
@@ -530,7 +530,7 @@ class RefusalConditionsTest(SwitchingBase):
         def entries(*env: dict) -> str:
             return "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [
                 {"env": [{"name": "MESSAGE_BROKER", **e} for e in env]}]}}}})
-        # Kubernetes takes the last entry of a name: an earlier one (the chart's, under an extraEnv entry) is not read.
+        # Kubernetes takes the last entry of a name: an earlier one is not read.
         stale = self.upgrade(*KAFKA, "--set-json", entries({"value": "redis"}, {"value": "kafka"}))
         self.assertEqual(stale.returncode, 0, stale.stderr)
         for last in ({"value": "redis"}, {"valueFrom": {"configMapKeyRef": {"name": "c", "key": "k"}}}):
@@ -670,7 +670,7 @@ class RefusalConditionsTest(SwitchingBase):
 
         for uri, encrypted in (("mongodb://u:hunter2@db:27017/", False), ("mongodb+srv://u:hunter2@db/?tls=false", False),
                                ("mongodb+srv://u:hunter2@db/", True), ("mongodb://u:hunter2@db/?replicaSet=r&TLS=true", True),
-                               ("mongodb://u:hunter2@db/?ssl=true", True)):
+                               ("mongodb://u:hunter2@db/?ssl=true", True), ("mongodb://u:hunter2@db/?tls=true\n", True)):
             with self.subTest(uri=uri):
                 text = mongo(uri)
                 self.assertEqual(f"External MongoDB: its password {warned}" in text, not encrypted)
@@ -709,6 +709,46 @@ class RefusalConditionsTest(SwitchingBase):
         switch = self.upgrade("--set", "mongodb.architecture=replicaset", "--set", "mongodb.nameOverride=docs",
                               "--set", "probeClaim.metadata.name=ci-docs")
         self.assertIn("PVC ci-docs holds data from a standalone MongoDB", switch.stderr)
+
+    def test_a_first_install_lists_no_workloads(self) -> None:
+        for args in ([], MONGO, [*NEO4J], [*QDRANT], KAFKA, REDIS):
+            with self.subTest(args=args[-1:] or "defaults"):
+                done = helm(*args, "--set", "probeForbidList=true", chart=self.chart)
+                self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_a_claim_the_release_does_not_own_is_not_said_to_be_deleted(self) -> None:
+        switch = ["--set", "mongodb.architecture=replicaset", "--set", "probeClaim.metadata.name=ci-mongodb"]
+        owned = self.upgrade(*switch, "--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci")
+        self.assertIn("would make Helm delete it", owned.stderr)
+        mine = [{"kind": "Deployment", "metadata": {"name": "ci-mongodb", "labels": {
+            "app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb"}},
+            "spec": {"template": {"spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "mine"}}]}}}}]
+        kept = self.upgrade("--set", "mongodb.architecture=replicaset", "--set", "mongodb.persistence.existingClaim=mine",
+                            "--set-json", "probeWorkloads=" + json.dumps(mine), "--set", "probeClaim.metadata.name=mine")
+        self.assertIn("PVC mine holds data from a standalone MongoDB", kept.stderr)
+        self.assertNotIn("delete", kept.stderr)
+
+    def test_another_releases_mongodb_is_not_this_ones(self) -> None:
+        theirs = [{"kind": "Deployment", "metadata": {"name": "other-mongodb", "labels": {
+            "app.kubernetes.io/instance": "other", "app.kubernetes.io/component": "mongodb"}},
+            "spec": {"template": {"spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "other-mongodb"}}]}}}}]
+        done = self.upgrade("--set", "mongodb.architecture=replicaset", "--set-json", "probeWorkloads=" + json.dumps(theirs),
+                            "--set", "probeClaim.metadata.name=other-mongodb")
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_the_broker_note_counts_only_sources_that_can_hold_the_names(self) -> None:
+        broker = ["--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true"]
+        one = 'extraEnvFrom=[{"secretRef":{"name":"a"}},{"prefix":"LLM_","secretRef":{"name":"b"}}]'
+        self.assertNotIn("set REDIS_DB and REDIS_KV_PREFIX", self.notes(*broker, "--set-json", one))
+        two = 'extraEnvFrom=[{"secretRef":{"name":"a"}},{"prefix":"REDIS_","secretRef":{"name":"b"}}]'
+        self.assertIn("set REDIS_DB and REDIS_KV_PREFIX", self.notes(*broker, "--set-json", two))
+
+    def test_notes_say_when_kafka_sends_a_password_in_the_clear(self) -> None:
+        said = "External Kafka: its password crosses the network unencrypted"
+        plain = ["--set", "kafka.external.saslMechanism=plain"]
+        self.assertIn(said, self.notes(*KAFKA, *plain, "--set", "kafka.external.ssl=false"))
+        for args in (plain, ["--set", "kafka.external.ssl=false"]):  # TLS on; or SCRAM, which sends no password
+            self.assertNotIn(said, self.notes(*KAFKA, *args))
 
     def test_no_new_right_is_needed_to_read_secrets(self) -> None:
         templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())

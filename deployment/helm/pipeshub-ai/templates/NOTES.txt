@@ -542,7 +542,7 @@ WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=f
 {{- /* The URI is in the operator's Secret; it is read only to look at its TLS setting and never printed. */ -}}
 {{- $m := .Values.mongodb.external }}
 {{- $data := (include "pipeshub-ai.live.secret" (dict "root" . "name" $m.existingSecret) | fromJson).data | default dict }}
-{{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec }}
+{{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec | trim }}
 {{- if not $uri }}
 
 External MongoDB: the chart cannot read its URI here. Unless it starts with mongodb+srv:// or sets tls=true, its
@@ -552,12 +552,22 @@ password {{ $clear }}.
 WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
 {{- end }}
 {{- end }}
-{{- if and (eq (include "pipeshub-ai.sandboxMode" .) "broker") (gt (len (.Values.extraEnvFrom | default list)) 1) }}
+{{- if eq (include "pipeshub-ai.sandboxMode" .) "broker" }}
 {{- $said := list }}
 {{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{ $said = append $said (toString .name) }}{{ end }}
-{{- if not (and (has "REDIS_DB" $said) (has "REDIS_KV_PREFIX" $said)) }}
-
-Sandbox broker: with several extraEnvFrom sources it takes REDIS_DB and REDIS_KV_PREFIX from none of them. If a source
-holds either, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
+{{- $unsaid := list }}
+{{- range $name := list "REDIS_DB" "REDIS_KV_PREFIX" }}
+{{- if and (not (has $name $said)) (gt (len (include "pipeshub-ai.brokerRedisSources" (dict "root" $ "name" $name) | fromJson).sources) 1) }}
+{{- $unsaid = append $unsaid $name }}
 {{- end }}
+{{- end }}
+{{- if $unsaid }}
+
+Sandbox broker: several extraEnvFrom sources could hold {{ join " and " $unsaid }}, and it takes them from none. If one
+does, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
+{{- end }}
+{{- end }}
+{{- if and (include "pipeshub-ai.external.kafka" .) (eq (toString .Values.kafka.external.ssl) "false") (eq (toString .Values.kafka.external.saslMechanism) "plain") }}
+
+WARNING: External Kafka: its password crosses the network unencrypted (kafka.external.ssl=false with SASL plain).
 {{- end }}

@@ -37,7 +37,10 @@ the second a workload that is gone.
 */}}
 {{- define "pipeshub-ai.standaloneMongoClaims" -}}
 {{- $names := list -}}
-{{- range (include "pipeshub-ai.live.workloads" . | fromJson).items -}}
+{{- /* A first install runs nothing yet, and needs no right to list workloads. */ -}}
+{{- $running := list -}}
+{{- if .Release.IsUpgrade -}}{{- $running = (include "pipeshub-ai.live.workloads" . | fromJson).items -}}{{- end -}}
+{{- range $running -}}
   {{- $labels := .metadata.labels | default dict -}}
   {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") -}}
     {{- range dig "template" "spec" "volumes" list .spec -}}
@@ -68,6 +71,21 @@ the second a workload that is gone.
 {{- lookup "v1" "ConfigMap" .root.Release.Namespace .name | toJson -}}
 {{- end -}}
 
+{{/* The extraEnvFrom sources that could give the app .name, as {"sources": [...]}: a prefix must leave a key to ask for. */}}
+{{- define "pipeshub-ai.brokerRedisSources" -}}
+{{- $sources := list -}}
+{{- $name := .name -}}
+{{- range .root.Values.extraEnvFrom -}}
+  {{- $prefix := .prefix | default "" -}}
+  {{- if and (hasPrefix $prefix $name) (ne $prefix $name) -}}
+    {{- $key := trimPrefix $prefix $name -}}
+    {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "ConfigMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
+    {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "Secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- dict "sources" $sources | toJson -}}
+{{- end -}}
+
 {{/*
 Where the app keeps its configuration in Redis, for the sandbox broker: REDIS_DB and REDIS_KV_PREFIX as the app gets
 them from extraEnv or extraEnvFrom. Single keys only: the broker must not receive whatever else those sources hold.
@@ -87,16 +105,7 @@ several, none is chosen: the render is refused only if the cluster shows that on
     {{- fail (printf "extraEnv sets %s with a $(...) reference, which the sandbox broker cannot resolve: write the value out." $name) -}}
   {{- end -}}
   {{- if not $entry -}}
-    {{- $sources := list -}}
-    {{- range $root.Values.extraEnvFrom -}}
-      {{- $prefix := .prefix | default "" -}}
-      {{- /* A prefix that is the whole name leaves no key to ask for. */ -}}
-      {{- if and (hasPrefix $prefix $name) (ne $prefix $name) -}}
-        {{- $key := trimPrefix $prefix $name -}}
-        {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "ConfigMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
-        {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "Secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
-      {{- end -}}
-    {{- end -}}
+    {{- $sources := (include "pipeshub-ai.brokerRedisSources" (dict "root" $root "name" $name) | fromJson).sources -}}
     {{- if eq (len $sources) 1 -}}
       {{- $chosen := first $sources -}}
       {{- $entry = dict "name" $name "valueFrom" (dict $chosen.from (dict "name" $chosen.name "key" $chosen.key "optional" true)) -}}
@@ -400,7 +409,7 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
   {{- if .Release.IsUpgrade -}}
     {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
     {{- range dig "spec" "template" "spec" "containers" list $app -}}
-      {{- /* Kubernetes takes the last entry of a name: extraEnv puts its own after the chart's. */ -}}
+      {{- /* Kubernetes takes the last entry of a name, so only that one is read. */ -}}
       {{- $broker := dict -}}
       {{- range .env | default list -}}
         {{- if eq .name "MESSAGE_BROKER" -}}{{- $broker = . -}}{{- end -}}

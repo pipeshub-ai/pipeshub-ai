@@ -882,7 +882,8 @@ With External Secrets, an `existingSecret` that names the Secret this release cr
 `remoteRefs` or `extraRemoteRefs`.
 
 The sandbox broker gets `REDIS_DB` and `REDIS_KV_PREFIX` as the app does, from `extraEnv` or one `extraEnvFrom` source.
-With several `extraEnvFrom` sources the broker takes them from none: if a source holds either, set the two in `extraEnv`
+With several `extraEnvFrom` sources that could hold them (a source under another prefix does not count) the broker takes
+them from none: if one does, set the two in `extraEnv`
 (defaults `0` and `pipeshub:kv:`). The render is refused where the cluster shows that a source holds one; without
 cluster access, or for a source that does not exist yet, nothing checks it. In broker mode an `extraEnv` value of
 either that refers to another variable with `$(...)` is refused too.
