@@ -1,6 +1,7 @@
 """Unit tests for app.services.vector_db.collection_registry.CollectionRegistry."""
 
 import asyncio
+import logging
 from dataclasses import asdict
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -30,6 +31,7 @@ from app.services.vector_db.strategy import (
     RecordContext,
 )
 from tests.support.config_double import bridge_cas
+from tests.support.log_capture import failure_line
 
 
 def _make_config_service(*, down: bool = False):
@@ -1402,3 +1404,37 @@ class TestAKeptEntryRebuildLeavesTheRestAlone:
 
         assert await config.get_config(MANIFEST_ENTRY_PREFIX + "archive_records") == stored
         assert registry._manifest_store.kept()["archive_records"].collection_type == ""
+
+
+class TestAKeptEntryRebuildFailureAndRetry:
+    MODEL = "BAAI/bge-m3"
+
+    @pytest.mark.asyncio
+    async def test_a_failed_rebuild_is_one_text_free_failure_line_and_the_listing_goes_on(self, caplog) -> None:
+        config = _make_config_service()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        vdb = _make_vdb(exists=True, dimension=1024)
+        vdb.get_collection_info.side_effect = ConnectionError("vector store at 10.0.0.9 refused SENTINEL-7")
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+        registry._logger = logging.getLogger("test.registry.kept_rebuild")
+
+        with caplog.at_level(logging.DEBUG, logger="test.registry.kept_rebuild"):
+            await registry.list_managed_collections(fresh=True)
+
+        failure_line(
+            caplog.records, "vector.manifest.entry_rebuild_failed", "unavailable", logging.WARNING, "SENTINEL-7", "10.0.0.9"
+        )
+
+    @pytest.mark.asyncio
+    async def test_after_a_rebuild_a_new_damaged_value_is_rebuilt_without_waiting(self) -> None:
+        config = _make_config_service()
+        key = MANIFEST_ENTRY_PREFIX + "records"
+        await config.set_config(key, {"name": "records", "embedding_model": self.MODEL})
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+        await registry.list_managed_collections(fresh=True)
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024
+
+        await config.set_config(key, {"name": "records", "embedding_model": self.MODEL, "damaged": True})
+        await registry.list_managed_collections(fresh=True)  # within the retry period, but nothing failed before
+
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_dimension == 1024

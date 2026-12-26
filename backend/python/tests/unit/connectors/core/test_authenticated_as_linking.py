@@ -5,6 +5,7 @@ listed-authenticators marker; it reads no other evidence (a user-app edge can be
 wrote itself).
 """
 
+import logging
 from functools import partial
 from unittest.mock import AsyncMock, MagicMock
 
@@ -182,6 +183,13 @@ class TestLinkAuthenticatorToSourceUser:
         tx.batch_upsert_app_users.assert_not_called()
         tx.remove_authenticated_as.assert_not_called()
         assert result.outcome is AuthenticatorLink.LINKED
+
+    async def test_the_log_names_the_accounts_by_id(self, caplog: pytest.LogCaptureFixture) -> None:
+        processor = _processor(_tx_store(source_user=SOURCE))
+        processor.logger = logging.getLogger("t.linking")
+        with caplog.at_level(logging.DEBUG, "t.linking"):
+            await _link(processor)
+        assert "linked to source user src-key" in caplog.text and "@" not in caplog.text
 
     async def test_missing_source_user_is_created_as_an_inactive_stub_first(self) -> None:
         tx = _tx_store()

@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.messaging.kafka.handlers import entity
-from app.services.principal_lifecycle.user_transfer import TransferResult
+from app.services.principal_lifecycle.user_transfer import (
+    HeirNotActiveError,
+    HeirNotFoundError,
+    TransferResult,
+)
 
 
 @pytest.fixture
@@ -164,6 +168,30 @@ async def test_delete_without_heir_erases_skills(steps: dict[str, AsyncMock]) ->
 async def test_failed_transfer_raises_for_redelivery(steps: dict[str, AsyncMock]) -> None:
     steps["transfer_user_ownership"].side_effect = RuntimeError("graph down")
     with pytest.raises(RuntimeError):
+        await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
+
+
+@pytest.mark.parametrize(("kind", "deletes", "gets"), [("service", 1, "everything"), ("human", 0, "project files")])
+async def test_an_heir_removed_or_switched_off_leaves_a_persons_hand_over_to_the_purge(
+    steps: dict[str, AsyncMock], kind: str, deletes: int, gets: str,
+) -> None:
+    """All but the files of the projects the heir has by now. A service account keeps nothing: its name, and with it its
+    graph user, may be used again before the purge."""
+    steps["transfer_user_ownership"].side_effect = [HeirNotActiveError("off"), TransferResult(heir_key="hk", kbs=1)]
+    svc = _service()
+    svc.graph_provider.get_document = AsyncMock(return_value={"_key": "uk", "kind": kind})
+    # Handled, so it is not delivered again: another delivery would find the same heir.
+    assert await svc._handle_user_deleted(_event(reason="delete", heirUserId="admin1")) is True
+    assert [c.kwargs.get("also_to_inactive") for c in steps["transfer_user_ownership"].await_args_list] == [None, gets]
+    assert steps["transfer_skill_author"].await_count == deletes
+    steps["erase_skill_author"].assert_not_called()
+    shares = [c for c in svc.graph_provider.delete_edges_from.await_args_list if c.args[:3] == ("uk", "users", "permission")]
+    assert len(shares) == deletes
+
+
+async def test_an_heir_the_graph_does_not_have_yet_raises_for_redelivery(steps: dict[str, AsyncMock]) -> None:
+    steps["transfer_user_ownership"].side_effect = HeirNotFoundError("no graph user")
+    with pytest.raises(HeirNotFoundError):
         await _service()._handle_user_deleted(_event(reason="delete", heirUserId="admin1"))
 
 

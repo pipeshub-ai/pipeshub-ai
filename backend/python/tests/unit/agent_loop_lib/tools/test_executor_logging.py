@@ -189,6 +189,16 @@ class TestOutcomes:
         record, fields = _one_end(caplog)
         assert record.levelno == logging.WARNING
         assert fields["reason"] == "tool_error" and "error_class" not in fields
+        assert fields["error_code"] == "failed"
+
+    async def test_a_failed_outputs_code_is_on_the_line_and_its_text_is_not(self, caplog: pytest.LogCaptureFixture) -> None:
+        caplog.set_level(logging.DEBUG)
+        output = ToolOutput(success=False, error=_SENTINEL, error_code="not_found")
+        result = await _executor(_Tool(_returns(output))).call_tool(_call())
+
+        record, fields = _one_end(caplog)
+        assert (record.levelno, fields["reason"], fields["error_code"]) == (logging.WARNING, "tool_error", "not_found")
+        assert result.error_code == "not_found" and _SENTINEL not in str(fields)
 
     async def test_only_the_known_end_fields_are_logged(self, caplog: pytest.LogCaptureFixture) -> None:
         caplog.set_level(logging.DEBUG)

@@ -1,5 +1,6 @@
 """Unit tests for app.modules.parsers.image_parser.image_parser.ImageParser."""
 
+import asyncio
 import base64
 import io
 import socket
@@ -403,7 +404,7 @@ class TestUrlsToBase64:
         """Mix of successful and failed URL fetches."""
         call_count = [0]
 
-        async def mock_fetch(fetcher, url, logger=None, *, allow_remote_fetch):
+        async def mock_fetch(fetcher, url, logger=None, **_kwargs):
             call_count[0] += 1
             if "fail" in url:
                 return None
@@ -415,6 +416,61 @@ class TestUrlsToBase64:
         assert result[0] == "data:image/png;base64,abc"
         assert result[1] is None
         assert result[2] == "data:image/png;base64,abc"
+
+    @pytest.mark.asyncio
+    async def test_one_document_makes_a_limited_number_of_fetches(self, parser, monkeypatch) -> None:
+        """Failed fetches count, a URL is fetched once, and inline images are not fetches."""
+        monkeypatch.setattr(image_parser_module, "_MAX_REMOTE_IMAGES", 3)
+        inline = "data:image/png;base64,abc"
+        fetch = AsyncMock(side_effect=lambda _f, url, **_k: url if url.startswith("data:") else None)
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            urls = [f"https://slow.example/{i}.png" for i in range(10)]
+            result = await parser.urls_to_base64([*urls, urls[0], inline, inline], allow_remote_fetch=True)
+        assert [c.args[1] for c in fetch.await_args_list] == [*urls[:3], inline]
+        assert result == [None] * 11 + [result[-1]] * 2 and result[-1]
+
+    @pytest.mark.asyncio
+    async def test_a_slow_server_holds_a_fetch_only_for_so_long(self, parser, monkeypatch) -> None:
+        monkeypatch.setattr(image_parser_module, "_IMAGE_FETCH_DEADLINE_S", 0.01)
+        monkeypatch.setattr(image_parser_module, "_REMOTE_IMAGES_DEADLINE_S", 0.05)
+        monkeypatch.setattr(image_parser_module, "_MAX_PARALLEL_IMAGE_FETCHES", 1)
+
+        async def drip(*_a: object) -> None:
+            await asyncio.sleep(30)
+
+        get = AsyncMock(side_effect=drip)
+        with patch.object(image_parser_module.PublicUrlFetcher, "get", get):
+            urls = [f"https://slow.example/{i}.png" for i in range(50)]
+            assert await asyncio.wait_for(parser.urls_to_base64(urls, allow_remote_fetch=True), 5) == [None] * 50
+        assert get.await_count < 10
+
+    @pytest.mark.asyncio
+    async def test_a_fetch_gets_only_the_time_left_for_all_of_them(self, parser, monkeypatch) -> None:
+        monkeypatch.setattr(image_parser_module, "_REMOTE_IMAGES_DEADLINE_S", 5.0)
+        fetch = AsyncMock(return_value=None)
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            await parser.urls_to_base64(["https://slow.example/a.png"], allow_remote_fetch=True)
+        assert 0 < fetch.await_args.kwargs["deadline_s"] <= 5.0
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_image_is_counted_each_time_it_appears(self, parser, monkeypatch) -> None:
+        image = "data:image/png;base64,abc"
+        monkeypatch.setattr(image_parser_module, "INDEX_RECORD_IMAGE_BYTES", 2 * len(image))
+        fetch = AsyncMock(return_value=image)
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            result = await parser.urls_to_base64(["https://x.example/a.png"] * 5, allow_remote_fetch=True)
+        assert fetch.await_count == 1
+        assert result == [image, image, None, None, None]
+
+    @pytest.mark.asyncio
+    async def test_a_later_repeat_does_not_take_the_room_of_an_earlier_image(self, parser, monkeypatch) -> None:
+        big, small = "data:image/png;base64," + "a" * 80, "data:image/png;base64,b"
+        monkeypatch.setattr(image_parser_module, "INDEX_RECORD_IMAGE_BYTES", 2 * len(big))
+        monkeypatch.setattr(image_parser_module, "_MAX_PARALLEL_IMAGE_FETCHES", 1)
+        fetch = AsyncMock(side_effect=lambda _f, url, **_k: big if url.endswith("a.png") else small)
+        a, b = "https://x.example/a.png", "https://x.example/b.png"
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            assert await parser.urls_to_base64([a, b, a, a], allow_remote_fetch=True) == [big, small, big, None]
 
     @pytest.mark.asyncio
     async def test_empty_urls(self, parser):

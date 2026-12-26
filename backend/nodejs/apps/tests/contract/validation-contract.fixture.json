@@ -328,7 +328,7 @@
 ]},
 {"key":"createConfigurationManagerRouter POST /authConfig/microsoft #0","cases":[
 {"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 valid","payload":{"body":{"clientId":"test","tenantId":"test","enableJit":true}},"expected":{"ok":"0905ccdaab0b7397"}},
-{"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 minimal","payload":{"body":{"clientId":"test"}},"expected":{"ok":"430a5923a795dbf3"}},
+{"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 minimal","payload":{"body":{"clientId":"test"}},"expected":{"ok":"ed19215a1703e06b"}},
 {"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
 {"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
 {"id":"createConfigurationManagerRouter POST /authConfig/microsoft #0 obj-empty@body","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Client id is required.","errors":[["INVALID_TYPE","body.clientId","Client id is required."]]}},
@@ -343,7 +343,7 @@
 ]},
 {"key":"createConfigurationManagerRouter POST /authConfig/google #0","cases":[
 {"id":"createConfigurationManagerRouter POST /authConfig/google #0 valid","payload":{"body":{"clientId":"test","enableJit":true}},"expected":{"ok":"1b272ef12976c8c7"}},
-{"id":"createConfigurationManagerRouter POST /authConfig/google #0 minimal","payload":{"body":{"clientId":"test"}},"expected":{"ok":"1b272ef12976c8c7"}},
+{"id":"createConfigurationManagerRouter POST /authConfig/google #0 minimal","payload":{"body":{"clientId":"test"}},"expected":{"ok":"144c84b68cf1864c"}},
 {"id":"createConfigurationManagerRouter POST /authConfig/google #0 empty-all","payload":{},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request is required.","errors":[["INVALID_TYPE","body","The request is required."]]}},
 {"id":"createConfigurationManagerRouter POST /authConfig/google #0 body=[]","payload":{"body":[]},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"The request must be a group of fields.","errors":[["INVALID_TYPE","body","The request must be a group of fields."]]}},
 {"id":"createConfigurationManagerRouter POST /authConfig/google #0 obj-empty@body","payload":{"body":{}},"expected":{"status":400,"code":"VALIDATION_ERROR","message":"Client id is required.","errors":[["INVALID_TYPE","body.clientId","Client id is required."]]}},

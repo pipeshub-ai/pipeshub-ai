@@ -13,6 +13,7 @@ from app.connectors.api.artifacts_router import (
     get_graph_provider,
     get_sharing_service,
 )
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry import gallery
 from app.services.artifact_registry.access import (
@@ -20,6 +21,7 @@ from app.services.artifact_registry.access import (
     ArtifactNotFoundError,
 )
 from app.services.artifact_registry.sharing import InvalidShareTargetError
+from tests.unit.services.artifact_registry.fakes import stored_provenance
 
 SHARE_URL = "/api/v1/artifacts/art-1/permissions"
 
@@ -60,11 +62,15 @@ def test_the_gallery_reports_the_count_of_every_tab(
 ) -> None:
     # Files a person was given count here; what the build installs may leave them out.
     monkeypatch.setattr(gallery, "get_chat_content_access", NoChatContentAccess)
-    graph.list_accessible_artifacts = AsyncMock(return_value=([
+    rows = [
         {"id": f"a-{i}", "version": 1, "artifactDoc": {"artifactType": "IMAGE"}, "permission": {"role": role}}
         for i, role in enumerate(["OWNER"] * 2 + ["READER"] * 3)
-    ], {"mine": 2, "shared": 3}))
+    ]
+    graph.list_accessible_artifacts = AsyncMock(return_value=(rows, {"mine": 2, "shared": 3}))
     graph.get_edges_to_node = AsyncMock(return_value=[])
+    graph.get_nodes_by_field_in = AsyncMock(
+        return_value=[{"id": row["id"], "provenance": stored_provenance([])} for row in rows],
+    )
     response = client.get("/api/v1/artifacts", params={"ownership": "shared"})
     assert response.status_code == 200
     assert response.json()["counts"] == {"all": 5, "mine": 2, "shared": 3}
@@ -124,6 +130,15 @@ def test_member_errors_map_to_status_codes(
 ) -> None:
     sharing.list_members.side_effect = error
     assert client.get(SHARE_URL).status_code == status
+
+
+@pytest.mark.parametrize(("method", "call"), [("GET", "list_members"), ("POST", "share"), ("DELETE", "unshare")])
+def test_an_access_check_that_could_not_be_made_says_to_try_again(
+    client: TestClient, sharing: AsyncMock, method: str, call: str,
+) -> None:
+    getattr(sharing, call).side_effect = PermissionVerificationUnavailableError()
+    response = client.request(method, SHARE_URL, json=None if method == "GET" else {"userIds": ["u1"]})
+    assert (response.status_code, response.headers["Retry-After"]) == (503, "5")
 
 
 def test_a_graph_failure_while_sharing_is_a_server_error(client: TestClient, sharing: AsyncMock) -> None:
