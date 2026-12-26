@@ -1625,9 +1625,15 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         except Exception as e:
             # Not an answer that it is absent. The delete looks it up again, and retries or reports its own failure.
             self.logger.debug(f"Could not look up {external_group_id} before deleting it: {type(e).__name__}")
-        if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
-            return True
-        self.logger.warning(f"Could not delete {external_group_id}; it is tried again on the next sync")
+        reason = ""
+        try:
+            if await self.data_entities_processor.on_record_group_deleted(external_group_id, self.connector_id):
+                return True
+        except Exception as e:
+            # The delete runs in its own transactions, so what it lets through (a conflict, a busy database) ended only
+            # those. Raised on, it would skip the caller's clean-up and every container after this one.
+            reason = f" ({type(e).__name__})"
+        self.logger.warning(f"Could not delete {external_group_id}{reason}; it is tried again on the next sync")
         return False
 
     async def _remove_filtered_out(

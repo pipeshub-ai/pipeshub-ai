@@ -550,13 +550,14 @@ class TestTokenFailure:
         connector.notify.assert_awaited_once()
 
 
-def _group_store(*, stored: object, deleted: bool) -> SimpleNamespace:
-    """A processor whose record group lookup answers ``stored`` (an exception is raised) and whose delete answers
-    ``deleted``."""
+def _group_store(*, stored: object, deleted: bool | Exception) -> SimpleNamespace:
+    """A processor whose record group lookup answers ``stored`` and whose delete answers ``deleted`` (an exception is
+    raised by either)."""
     return SimpleNamespace(
         get_record_group_by_external_id=AsyncMock(side_effect=[stored] if isinstance(stored, Exception) else None,
                                                   return_value=stored),
-        on_record_group_deleted=AsyncMock(return_value=deleted),
+        on_record_group_deleted=AsyncMock(side_effect=[deleted] if isinstance(deleted, Exception) else None,
+                                          return_value=deleted),
         full_sync_running=MagicMock(return_value=False),
     )
 
@@ -610,6 +611,26 @@ class TestRemovedContainers:
         processor.on_record_group_deleted.return_value = True
         assert await self._remove(connector, how) is False
         assert processor.on_record_group_deleted.await_count == 2
+
+    @pytest.mark.parametrize("how", ["filtered out", "deleted library", "deleted site"])
+    async def test_one_whose_delete_raised_is_deleted_by_the_next_run(self, how: str) -> None:
+        """A write conflict or a busy database is let through by the delete: a failed removal, not the end of the sync."""
+        processor = _group_store(stored=object(), deleted=RuntimeError("write conflict"))
+
+        assert await self._remove(self._connector(processor), how) is True
+
+        processor.on_record_group_deleted.assert_awaited_once_with("x", "c1")
+
+    async def test_a_delete_that_raised_still_drops_the_delta_tokens_and_leaves_the_others_to_be_removed(self) -> None:
+        processor = _group_store(stored=object(), deleted=True)
+        processor.on_record_group_deleted.side_effect = [RuntimeError("write conflict"), True]
+        connector = self._connector(processor)
+        tracker, forget = ContainerTracker(connector.drive_delta_sync_point, "k"), AsyncMock()
+
+        await connector._remove_filtered_out(tracker, {"x", "y"}, forget)
+
+        assert [c.args for c in forget.await_args_list] == [("x",), ("y",)]
+        assert await tracker.known() == {"y"}
 
     async def test_a_failed_lookup_is_not_taken_for_an_absent_one(self) -> None:
         processor = _group_store(stored=RuntimeError("database unavailable"), deleted=False)
