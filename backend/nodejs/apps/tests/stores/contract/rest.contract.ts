@@ -23,6 +23,7 @@ import { ProjectKnowledgeBaseService } from '../../../src/modules/projects/servi
 import * as connectorUtils from '../../../src/modules/tokens_manager/utils/connector.utils';
 import { getIdentityPort } from '../../../src/libs/repositories/identity';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
+import { runWithRequestContext } from '../../../src/libs/context/request-context';
 
 /** What the organisation, metrics and lookup suites need. */
 export interface OrgFixture {
@@ -742,7 +743,10 @@ export function describeRemainingContract(
             () => save(p._id, u, owner),
             () => projects.claimLinkedKb(p._id, null, 'kb-overlap', seen),
           );
-          await ProjectKnowledgeBaseService.syncMemberPermissions({ connectorBackend: 'http://connectors' } as never, {}, saved!);
+          // As in a request: only a signed-in user gives access to a project's files.
+          await runWithOrgContext(makeOrgContext({ orgId: org, userId: owner, kind: 'user', source: 'jwt' }), () =>
+            runWithRequestContext({ rootId: 'overlap', orgId: org, userId: owner }, () =>
+              ProjectKnowledgeBaseService.syncMemberPermissions({ connectorBackend: 'http://connectors', jwtSecret: 'overlap-secret', scopedJwtSecret: 'overlap-secret' } as never, {}, saved!)));
         } finally {
           setProjectRepository();
           connector.restore();
