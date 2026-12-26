@@ -94,8 +94,9 @@ async def _hidden(p: Any, org: str, app: str, grp: str, template: str, ids: list
     rule = "RESTRICTED" if shape == "inherit_restricted" else None
     big = 10_000
     if hasattr(p, "client") and hasattr(p.client, "execute_query"):
-        for i in range(0, len(ids), big):
-            await p.client.execute_query(_NEO4J_CLONE, parameters={"template": template, "ids": ids[i:i + big], "inherit": inherit,
+        small = 2_000      # 10,000 copies with their edges reach the server's limit of one transaction's memory
+        for i in range(0, len(ids), small):
+            await p.client.execute_query(_NEO4J_CLONE, parameters={"template": template, "ids": ids[i:i + small], "inherit": inherit,
                                                                    "hierarchy": hierarchy, "rule": rule})
         return
     if hasattr(p, "http_client"):

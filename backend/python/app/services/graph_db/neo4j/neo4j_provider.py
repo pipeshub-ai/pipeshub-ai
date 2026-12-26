@@ -7865,6 +7865,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[Record]:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -8064,6 +8066,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return typed_records
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group")
             return []
@@ -12998,7 +13002,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record IDs to virtualRecordIds. Used to fetch blob for child records by id.
@@ -13026,6 +13032,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             )
             return {row["record_id"]: row["virtualRecordId"] for row in (results or [])}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
             return {}
@@ -26150,9 +26158,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 )
 
             if transaction is None and timeout is None:
-                # The checks of one tool call or turn that run at the same time share the read while it runs; the next
-                # check reads again. Never across requests, whose check must see a revocation made before it. Per tool-call
-                # deadline: the read ends at its starter's, which must not end a check that has time left.
+                # The checks of one tool call that run at the same time share the read while it runs; the next check reads
+                # again, and one outside a tool call always reads for itself: it must see a revocation made before it. Per
+                # tool-call deadline: the read ends at its starter's, which must not end a check that has time left.
                 access = await while_running(("access", id(self), deadline_at(), user_key, org_id), grants)
             else:
                 access = await grants()
@@ -32768,6 +32776,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -32892,6 +32901,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return converted_results if converted_results else [], total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             return [], 0
 
