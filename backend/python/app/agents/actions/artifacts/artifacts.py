@@ -760,10 +760,15 @@ class ArtifactManager:
         )
 
         # The link and the file name both come from this record; a file of a chat says what it was made from.
+        described = {"file_name": record.record_name, "mime_type": record.mime_type}
         if _is_artifact(record):
             note_shown(records=[record_id])
+            # The record has the newest version's name and type: the answer has those of the version this person opens.
+            described = {}
             try:
-                self._note_named(await self._registry().resolve(actor=self._record_actor(), ref=record_id))
+                file = await self._registry().resolve(actor=self._record_actor(), ref=record_id)
+                described = {"file_name": file.name, "mime_type": file.mime_type}
+                self._note_named(file)
             except Exception as exc:
                 log_failure(logger, "artifact.download_url.sources_unknown", exc, record_id=record_id, include_error_text=False)
                 note_unnamed(self.chat_state)
@@ -805,13 +810,12 @@ class ArtifactManager:
             return _refused_with_source(
                 "Failed to generate a download URL.", "unavailable", "page_url_failed", classify_error(exc), source_url,
             )
-        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=record.record_name)
+        remember_download_link(self.chat_state, page_url, record_id=record_id, file_name=described.get("file_name", "this file"))
         return _answered({
             "success": True,
             "record_id": record_id,
             "download_url": page_url,
-            "file_name": record.record_name,
-            "mime_type": record.mime_type,
+            **described,
             "url_type": "record_page",
             **({"source_url": source_url} if source_url else {}),
             "note": (

@@ -262,6 +262,7 @@ from app.services.graph_db.common.record_visibility import (
     RecordVisibility,
     cypher_holds_vrid,
     cypher_live_record,
+    cypher_live_value,
     cypher_placeholder_filter,
     cypher_queryable_record,
     cypher_record_visibility,
@@ -1335,20 +1336,55 @@ _RECORD_ID_SEEK_HINT = "USING INDEX SEEK rec:Record(id)"
 # The record-filter copies read: without it the planner seeks by orgId, which in one org is every record, once per vrid.
 # The children ``r`` of ``p`` the walk below a seed (or the App) goes on to: those check_access can also take the hop up from, i.e. with a
 # hierarchy edge beside the inheritance edge, live, and with a rule that lets inheritance through (``_kh_v3_granted_hop`` without its grant,
-# which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. Both edges are needed,
-# so the walk expands from the side with fewer edges (degrees the store keeps): children with only one of the two edges cost nothing, and the
-# walk's cost follows what the user can read.
+# which makes a node a seed of its own). A child the check refuses on every path is neither a result nor walked below. The rule is tested
+# before any other property of the child, so a refused child costs its two property reads.
 _WALK_RULE = "NOT coalesce(r.isDeleted, false) AND coalesce(r.accessRule, 'OPEN') IN ['STRICT', 'OPEN']"
 _WALK_HIERARCHY = "kh_wh.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']"
+# All the children of each parent ``p``, by the plan its two degrees (read once, before the arms: reads are read-committed) make cheapest.
+# A parent with many children on both sides collects its hierarchy children and keeps the inheritance children among them (a set lookup, no
+# expand per child); any other expands the side with fewer edges and checks the other edge per child, so children with only one of the two
+# edges cost nothing. ``isDeleted``, ``virtualRecordId`` and ``id`` are read once, for the rule, the filters and the result (``kh_del``,
+# ``kh_v``, ``kh_i``). No DISTINCT: a child joined to ``p`` by two inheritance edges comes twice (and by two qualifying hierarchy edges, in
+# the arm that expands the hierarchy side); the walk takes an inner node once, and the caller keeps one result.
+_WALK_BY_SET = "kh_di >= $joinMin AND kh_dh * 2 <= kh_di * 3 AND kh_di < kh_dh * 4"
 _CYPHER_WALK_CHILDREN = (
-    "CALL (p) { WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
-    "CALL (p, kh_up) { "
-    f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE elementId(r) > $after AND {_WALK_RULE}"
-    f" AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} RETURN r "
-    "UNION "
-    f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE}"
-    " AND EXISTS { (r)-[:INHERIT_PERMISSIONS]->(p) } RETURN r } RETURN r } "
+    "WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } AS kh_di, COUNT { (p)-[:NODE_RELATION]->() } AS kh_dh "
+    "CALL (p, kh_di, kh_dh) { "
+    f"WITH p, kh_di, kh_dh WHERE {_WALK_BY_SET} "
+    f"MATCH (p)-[kh_wh:NODE_RELATION]->(kh_h) WHERE {_WALK_HIERARCHY} WITH p, collect(kh_h) AS kh_hier "
+    f"MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE {_WALK_RULE} AND r IN kh_hier RETURN r, r.isDeleted AS kh_del "
+    "UNION ALL "
+    f"WITH p, kh_di, kh_dh WHERE NOT ({_WALK_BY_SET}) AND kh_di <= kh_dh "
+    f"MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE {_WALK_RULE} AND EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} "
+    "RETURN r, r.isDeleted AS kh_del "
+    "UNION ALL "
+    f"WITH p, kh_di, kh_dh WHERE NOT ({_WALK_BY_SET}) AND kh_di > kh_dh "
+    f"MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} AND {_WALK_RULE} AND EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} "
+    "RETURN r, r.isDeleted AS kh_del } "
+    "WITH r, kh_del, r.virtualRecordId AS kh_v, r.id AS kh_i "
+    "WITH r, kh_del, kh_v, kh_i, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d "
 )
+# A page of the children of one parent ``p`` with more than a page of them: the candidates are the children on the side with fewer edges
+# that pass the rule, in ascending node id after ``$after``, at most ``$page``; only on that page is the other edge checked. ``kh_count`` and
+# ``kh_last`` are the candidates', so a page whose candidates all lack the other edge still moves the cursor, and a side that flips between
+# pages (a concurrent writer) still returns every child with an id in (after, last]. Children on the smaller side that pass the rule but
+# lack the other edge are paged over: a page costs what its candidates cost, not what the user can read.
+_CYPHER_WALK_CHILD_PAGE = (
+    "WITH p, COUNT { (p)<-[:INHERIT_PERMISSIONS]-() } <= COUNT { (p)-[:NODE_RELATION]->() } AS kh_up "
+    "CALL (p, kh_up) { "
+    f"WITH p, kh_up WHERE kh_up MATCH (p)<-[:INHERIT_PERMISSIONS]-(r) WHERE elementId(r) > $after AND {_WALK_RULE} RETURN r "
+    "UNION ALL "
+    f"WITH p, kh_up WHERE NOT kh_up MATCH (p)-[kh_wh:NODE_RELATION]->(r) WHERE elementId(r) > $after AND {_WALK_HIERARCHY} AND {_WALK_RULE} "
+    "RETURN r } "
+    "WITH p, kh_up, r ORDER BY elementId(r) LIMIT $page "
+    "WITH p, kh_up, collect(r) AS kh_cs, count(r) AS kh_count, max(elementId(r)) AS kh_last "
+    "WITH kh_count, kh_last, [r IN kh_cs WHERE CASE WHEN kh_up "
+    f"THEN EXISTS {{ (p)-[kh_wh:NODE_RELATION]->(r) WHERE {_WALK_HIERARCHY} }} ELSE EXISTS {{ (r)-[:INHERIT_PERMISSIONS]->(p) }} END] AS kh_rs "
+    "UNWIND CASE WHEN kh_rs = [] THEN [null] ELSE kh_rs END AS r "
+    "WITH r, kh_count, kh_last, CASE WHEN r IS NULL THEN -1 ELSE COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } END AS d "
+)
+# What a page of ``_CYPHER_WALK_CHILD_PAGE`` says of its candidates, before its results.
+_WALK_PAGE_COUNTED = "min(kh_count) AS count, min(kh_last) AS last, "
 # One such hop read from the child up, for a read pinned to given records: it must keep exactly the records the walk down reaches, so a
 # child the walk does not go on to (no hierarchy edge beside the inheritance edge, deleted, or a rule that stops inheritance) ends the climb.
 _CYPHER_WALK_UP_HOP = (
@@ -10986,18 +11022,32 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
     # The declared bound of every statement of the connector enumeration (the frontier chunk and the page of children). The page
     # left at its default is derived from the server's per-transaction memory cap, so a statement fits the cap it runs under.
     _enumeration_bounds: ClassVar[WalkBounds] = DEFAULT_BOUNDS
-    _ENUMERATION_ROW_BYTES: ClassVar[int] = 440  # a child of a statement's result holds about 380 bytes in the transaction (measured); a statement the store still refuses is read in smaller ones
+    # A parent with at least this many inheritance children (and about as many hierarchy children) is walked by the set of its hierarchy
+    # children (``_WALK_BY_SET``); a test sets it to 0 so small worlds take that plan.
+    _walk_join_min: ClassVar[int] = 1000
+    # What a child holds in the transaction, by statement, measured (PROFILE) on rows as connectors write them (UUID ids, the source
+    # dates), with a margin; a statement the store still refuses is read in smaller ones. The children read of a group of parents: 248 B
+    # (360 for the read before the set plan); with the dates it carries, 488 B. A page of a paged parent's candidates (``_CYPHER_WALK_CHILD_PAGE``):
+    # 433 B, 476 B with the dates.
+    _ENUMERATION_ROW_BYTES: ClassVar[int] = 440
+    _ENUMERATION_DATED_ROW_BYTES: ClassVar[int] = 560
+    _ENUMERATION_PAGE_BYTES: ClassVar[int] = 540
 
     async def _transaction_cap(self) -> int:
         """The server's per-transaction memory cap in bytes (0: none, or not readable right now): one reader, ``transaction_memory_cap``."""
         return await self.transaction_memory_cap()
 
-    async def _walk_bounds(self) -> WalkBounds:
+    async def _walk_bounds(self, row_bytes: int | None = None, page_bytes: int | None = None) -> WalkBounds:
+        """The declared bounds, or those the cap gives children of ``row_bytes`` (default ``_ENUMERATION_ROW_BYTES``) and, with
+        ``page_bytes``, the page of a paged parent."""
         bounds = self._enumeration_bounds
         if bounds is not DEFAULT_BOUNDS:
             return bounds
         cap = await self._transaction_cap()
-        return WalkBounds(bounds.frontier_chunk, max(1000, cap // self._ENUMERATION_ROW_BYTES) if cap else bounds.child_page)
+        if not cap:
+            return WalkBounds(bounds.frontier_chunk, bounds.child_page)
+        return WalkBounds(bounds.frontier_chunk, max(1000, cap // (row_bytes or self._ENUMERATION_ROW_BYTES)),
+                          max(1000, cap // page_bytes) if page_bytes else None)
 
     # What one key of the list of callers that do not count costs a statement (the parameter's strings on the heap, which the
     # transaction cap does not track): measured about 100 bytes, 512 leaves room.
@@ -11220,21 +11270,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """
             parameters.update(metadata_parameters)
 
-            # A record the walk returns: a live, searchable record of this connector that has both ids, and passes the filters.
-            matches = (
-                f"r:Record AND r.connectorId = $connectorId AND {cypher_searchable_record('r')} AND {cypher_live_record('r')}"
-                f" AND r.virtualRecordId IS NOT NULL AND r.id IS NOT NULL {metadata_filter_clause}{time_range_filter_clause}"
-            )
+            # A record the walk returns: a live, searchable record of this connector that has both ids, and passes the filters. Over the
+            # names a statement read ``isDeleted``, ``virtualRecordId`` and ``id`` into, where it read them once.
+            def matches_of(deleted: str, vrid: str, rid: str) -> str:
+                return (f"r:Record AND r.connectorId = $connectorId AND {cypher_searchable_record('r')} AND {cypher_live_value(deleted)}"
+                        f" AND {vrid} IS NOT NULL AND {rid} IS NOT NULL {metadata_filter_clause}{time_range_filter_clause}")
+
             # What a result carries; a node with no children is then a result or nothing, and one with children is also carried
             # to the next level with its id and its number of children (a count the store keeps).
-            carried = "r.virtualRecordId, r.id" + (
-                ", r.sourceCreatedAtTimestamp, r.sourceLastModifiedTimestamp, r." + SOURCE_TIMESTAMP_ORIGIN_FIELD if with_dates else ""
-            )
-            sorted_out = (
-                "WITH r, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d "
-                f"RETURN collect(CASE WHEN d = 0 AND ({matches}) THEN [{carried}] END) AS leaves, "
-                f"collect(CASE WHEN d > 0 THEN [elementId(r), ({matches}), d, {carried}] END) AS inner"
-            )
+            def carried_of(vrid: str, rid: str) -> str:
+                return f"{vrid}, {rid}" + (
+                    ", r.sourceCreatedAtTimestamp, r.sourceLastModifiedTimestamp, r." + SOURCE_TIMESTAMP_ORIGIN_FIELD if with_dates else ""
+                )
+
+            # The result of a read of nodes ``r`` with their number of children ``d``, after what ``counted`` returns.
+            def sorted_out_of(deleted: str, vrid: str, rid: str, counted: str = "") -> str:
+                m, c = matches_of(deleted, vrid, rid), carried_of(vrid, rid)
+                return (f"RETURN {counted}collect(CASE WHEN d = 0 AND ({m}) THEN [{c}] END) AS leaves, "
+                        f"collect(CASE WHEN d > 0 THEN [elementId(r), ({m}), d, {c}] END) AS inner")
+
+            matches = matches_of("r.isDeleted", "r.virtualRecordId", "r.id")
+            carried = carried_of("r.virtualRecordId", "r.id")
+            sorted_out = "WITH r, COUNT { (r)<-[:INHERIT_PERMISSIONS]-() } AS d " + sorted_out_of("r.isDeleted", "r.virtualRecordId", "r.id")
 
             async def read(query: str, bound: dict[str, object]) -> Read:
                 try:
@@ -11261,13 +11318,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 # One pass over the children, or, for a parent with more than a page of them, a page of them in node id order.
                 if page is None:
                     return await read(
-                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}{sorted_out}",
-                        {"ids": list(ids), "after": ""},
+                        f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}"
+                        + sorted_out_of("kh_del", "kh_v", "kh_i"),
+                        {"ids": list(ids), "joinMin": self._walk_join_min},
                     )
                 return await read(
-                    f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILDREN}"
-                    "WITH r ORDER BY elementId(r) LIMIT $page "
-                    + sorted_out.replace("RETURN ", "RETURN count(r) AS count, max(elementId(r)) AS last, ", 1),
+                    f"UNWIND $ids AS pid MATCH (p) WHERE elementId(p) = pid {_CYPHER_WALK_CHILD_PAGE}"
+                    + sorted_out_of("r.isDeleted", "r.virtualRecordId", "r.id", _WALK_PAGE_COUNTED),
                     {"ids": list(ids), "after": after, "page": page},
                 )
 
@@ -11454,7 +11511,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             else:
                 found = await walk_inheritance(
                     seeds, read_nodes, read_children, depth=ACCESS_WALK_MAX_DEPTH,
-                    bounds=await self._walk_bounds() if seeds else self._enumeration_bounds,
+                    bounds=await self._walk_bounds(self._ENUMERATION_DATED_ROW_BYTES if with_dates else None, self._ENUMERATION_PAGE_BYTES)
+                    if seeds else self._enumeration_bounds,
                 )
                 if declared_scope:
                     found = [*found, *await self._declared_members(declared_scope, matches, carried, parameters, limit if with_dates else None)]
