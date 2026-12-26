@@ -137,6 +137,8 @@ export interface SlackFile {
   size?: number;
   url_private_download?: string;
   url_private?: string;
+  is_external?: boolean;
+  mode?: string;
 }
 
 export interface AttachmentRef {
@@ -372,6 +374,27 @@ export function isSlackOversizedAttachment(file: SlackFile): boolean {
   return typeof file.size === "number" && file.size > MAX_ATTACHMENT_BYTES;
 }
 
+// Slack's file hosts, commercial and government. Compared whole, never as a prefix or suffix.
+const SLACK_FILE_HOSTS = new Set(["files.slack.com", "files.slack-gov.com"]);
+
+/**
+ * The address to download a file from with the bot token, or null when Slack does not store the
+ * file: for a remote file, `url_private` is the address the adding app registered.
+ */
+export function slackHostedFileUrl(file: SlackFile): string | null {
+  if (file.is_external || file.mode === "external") return null;
+  const url = file.url_private_download || file.url_private;
+  if (!url) return null;
+  try {
+    const { protocol, host, username, password } = new URL(url);
+    // `host` keeps a port other than 443, so such an address is refused too.
+    const hosted = protocol === "https:" && !username && !password && SLACK_FILE_HOSTS.has(host);
+    return hosted ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export function classifySlackFiles(files: unknown[] | undefined): SlackFileClassification {
   if (!files || !Array.isArray(files)) return { supported: [], unsupported: [], oversized: [] };
   const supported: SlackFile[] = [];
@@ -380,7 +403,7 @@ export function classifySlackFiles(files: unknown[] | undefined): SlackFileClass
   for (const f of files) {
     if (typeof f !== "object" || f === null) continue;
     const file = f as SlackFile;
-    const downloadable = Boolean(file.url_private_download || file.url_private);
+    const downloadable = slackHostedFileUrl(file) !== null;
     if (isSlackOversizedAttachment(file)) {
       oversized.push(file);
     } else if (isSlackSupportedAttachment(file) && downloadable) {
@@ -468,7 +491,7 @@ export async function downloadSlackFile(
   file: SlackFile,
   botToken: string,
 ): Promise<Buffer> {
-  const url = file.url_private_download || file.url_private;
+  const url = slackHostedFileUrl(file);
   if (!url) throw new Error(`No download URL for file ${file.id}`);
   try {
     const response = await axios.get(url, {
