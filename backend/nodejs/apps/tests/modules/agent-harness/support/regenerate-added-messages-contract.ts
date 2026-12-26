@@ -34,6 +34,8 @@ import {
 } from './execution-store-contract';
 import { agentDefinition, grantingAccess } from './agent-definition';
 import { ORG, OTHER_USER, startChatTurnHarness, USER } from './chat-turn-harness';
+import { askedAgainFor } from '../../../../src/modules/enterprise_search/utils/question-asked-again';
+import { asRequestUser } from '../../../helpers/request-org-context';
 import type { CollaboratorBackend } from './collaborator-turns-contract';
 import { workerEvent } from './journal-fixtures';
 import { testModelAccess } from './model-access';
@@ -216,6 +218,9 @@ export function describeRegenerateInSharedChat(
         modelAccess: testModelAccess(),
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => true },
+        // As the app wires it: another person's question is asked again only as it is made ready for whoever asks now.
+        askedAgain: (asker, answer, filters) =>
+          asRequestUser({ orgId: asker.orgId, userId: asker.userId }, () => askedAgainFor(asker, answer, filters)),
       });
       const container = new Container();
       container.bind('AuthMiddleware').toConstantValue({
