@@ -3993,11 +3993,14 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         - each walk writes again at the top what it placed anew under a stored folder whose grants a re-read or a sweep
           of this run could not vouch for (``BoxWalk.unplace_under``);
         - a moved record left to a platform full run's unlink (``_reread_owned_records``) is written where it is now
-          when the run ends without one: an error, or a read the unlink will not trust (``full_sync_coverage``).
+          when the run ends without one: an error, a refused sign-in, or a read the unlink will not trust (``full_sync_coverage``).
         A failed write is logged; the next run reads them again. A full walk places its arrivals before it settles
         (``_unplace_under_unvouched``), so here only the walks of a run that ended before that are left."""
         if failed := await self._unplace_under_unvouched():
             await self._owe_arrivals(failed, self._walk_checkpoint, save=True)
+        # A run Box refused the app's sign-in in fails (``run_sync``), so no unlink follows it, whatever its coverage says: a
+        # re-read keeps its own gaps out of the run's.
+        ended = ended and not self._sign_in_refused
         # ``_unplaced`` holds what a platform run's re-read set aside when the run ended before ``_write_unplaced``.
         moved, self._moved_left_to_unlink, self._unplaced = [*self._moved_left_to_unlink, *self._unplaced], [], []
         try:
