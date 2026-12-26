@@ -219,8 +219,9 @@ async function onDisk(root: string, names: string[]): Promise<string[]> {
     )));
     out.push(...part.filter((_, n) => !gone[n]));
   }
-  // The folder itself went away (an unplugged disk): its files were not deleted one by one.
-  if (out.length < names.length && !insideGitRepo(root)) throw new LocalRepoApiError(409, `${root} is no longer there; nothing was changed. Try again.`);
+  // The folder itself went away (an unplugged disk, a removed subfolder): its files were not deleted one by one.
+  const there = out.length === names.length || (await fs.promises.stat(root).then((s) => s.isDirectory(), () => false));
+  if (!there || !insideGitRepo(root)) throw new LocalRepoApiError(409, `${root} is no longer there; nothing was changed. Try again.`);
   return out;
 }
 
@@ -248,18 +249,39 @@ class ReadFailed extends LocalRepoApiError {
   }
 }
 
+/** macOS: open() fails when any folder on the path is a link. Node has no name for the flag. */
+const O_NOFOLLOW_ANY = 0x20000000;
+
+/**
+ * Opens a file by its resolved path, or returns null when what was opened lies outside the folder: somebody who can change
+ * the folder may swap one above the file for a link after the path was resolved, so the check is made by or after the open.
+ */
+export async function openInside(realRoot: string, file: string): Promise<fs.promises.FileHandle | null> {
+  const flags = fs.constants.O_RDONLY | (process.platform === 'darwin' ? O_NOFOLLOW_ANY : (fs.constants.O_NOFOLLOW ?? 0));
+  const handle = await fs.promises.open(file, flags);
+  if (process.platform === 'linux') {
+    const opened = await fs.promises.readlink(`/proc/self/fd/${handle.fd}`).catch(() => '');
+    if (!opened.startsWith(realRoot + path.sep)) {
+      await handle.close();
+      return null;
+    }
+  }
+  return handle;
+}
+
 /** A text file within the size limit: a regular file inside the folder, not binary (NUL in the first 4 KiB), valid UTF-8. Null = not indexable. */
 async function loadFile(root: string, realRoot: string, rel: string, maxBytes: number): Promise<LoadedFile | null> {
   const normalised = rel.normalize('NFC').split(path.sep).join('/');
   if (Buffer.byteLength(normalised) > 1024) return null;
   const abs = path.resolve(root, rel);
   if (!abs.startsWith(root + path.sep)) return null;
-  let handle: fs.promises.FileHandle;
+  let handle: fs.promises.FileHandle | null;
   try {
     // A folder above the file may be a symlink out of the folder; the file itself is opened without following one.
     const parent = await fs.promises.realpath(path.dirname(abs));
     if (parent !== realRoot && !parent.startsWith(realRoot + path.sep)) return null;
-    handle = await fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    handle = await openInside(realRoot, path.join(parent, path.basename(abs)));
+    if (!handle) return null;
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ELOOP') return null; // a symlink: not indexed
     throw new ReadFailed(normalised, e);

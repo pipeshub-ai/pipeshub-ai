@@ -6,7 +6,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
-import { indexRepository, LocalRepoApiError, LocalRepoClient } from '../local-repos/client';
+import { indexRepository, LocalRepoApiError, LocalRepoClient, openInside } from '../local-repos/client';
 import { LocalRepoStore } from '../local-repos/store';
 
 /** In-memory server speaking the documented /api/v1/local-repos contract (handoffs/L9-C-api.md). */
@@ -240,6 +240,38 @@ test('tracked files deleted from the folder but not from git yet do not stop the
   const key = 'd'.repeat(16);
   await indexRepository(new LocalRepoClient(srv.base, () => 'tok'), root, key, 'deleted');
   assert.deepEqual([...srv.repos.get(key)!.files.keys()], ['kept.ts']);
+});
+
+test('a chosen subfolder that goes away while git lists it stops the sync: the server deletes nothing', async (t) => {
+  const srv = await fakeServer();
+  const root = fs.realpathSync(tmp());
+  const git = path.join(tmp(), 'git');
+  t.after(() => { srv.close(); for (const dir of [root, path.dirname(git)]) fs.rmSync(dir, { recursive: true, force: true }); });
+  execFileSync('git', ['init', '-q'], { cwd: root });
+  const chosen = path.join(root, 'chosen');
+  fs.mkdirSync(chosen);
+  fs.writeFileSync(path.join(chosen, 'a.ts'), 'a');
+  execFileSync('git', ['add', '.'], { cwd: root });
+  fs.writeFileSync(git, `#!/bin/sh\ngit "$@"\nrm -rf '${chosen}'\n`, { mode: 0o755 });
+  await assert.rejects(() => indexRepository(new LocalRepoClient(srv.base, () => 'tok'), chosen, 'g'.repeat(16), 'x', { git }), /no longer there/);
+  assert.equal(srv.calls.filter((c) => c.includes('/manifest')).length, 0);
+});
+
+test('a folder swapped for a link after the path was checked: the file behind it is not read', { skip: process.platform === 'win32' }, async (t) => {
+  const root = fs.realpathSync(tmp());
+  const outside = fs.realpathSync(tmp());
+  t.after(() => { for (const dir of [root, outside]) fs.rmSync(dir, { recursive: true, force: true }); });
+  const file = path.join(root, 'sub', 'a.txt');
+  fs.writeFileSync(path.join(outside, 'a.txt'), 'private');
+  fs.mkdirSync(path.dirname(file));
+  fs.writeFileSync(file, 'mine');
+  const mine = await openInside(root, file);
+  assert.equal(await mine?.readFile('utf8'), 'mine');
+  await mine?.close();
+  fs.rmSync(path.dirname(file), { recursive: true });
+  fs.symlinkSync(outside, path.dirname(file));
+  const opened = await openInside(root, file).catch((e: NodeJS.ErrnoException) => e.code);
+  assert.ok(opened === null || opened === 'ELOOP', String(opened));
 });
 
 test('a .gitignore that cannot be read stops the sync: nothing it names is sent', async (t) => {

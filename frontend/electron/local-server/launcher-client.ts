@@ -342,7 +342,8 @@ export class LauncherClient extends EventEmitter {
         }
         if (!ready && reportedError?.code === 'already_running') {
           // Another instance owns the data dir, maybe still starting: wait for it and use it.
-          void this.adoptWhenHealthy().then((adopted) => {
+          void this.adoptWhenHealthy(() => givingUp).then((adopted) => {
+            if (givingUp) return;
             if (!adopted && this.stopRequested) return finish({ state: 'idle' });
             finish(adopted ?? this.fail('crashed', 'Another PipesHub on this computer is using the same data folder and did not become healthy.'));
           });
@@ -356,22 +357,22 @@ export class LauncherClient extends EventEmitter {
     });
   }
 
-  private async adoptWhenHealthy(): Promise<LocalServerStatus | null> {
+  private async adoptWhenHealthy(gaveUp: () => boolean): Promise<LocalServerStatus | null> {
     const deadline = Date.now() + this.opts.startTimeoutMs;
-    while (Date.now() < deadline && !this.stopRequested) {
-      const adopted = await this.adopt();
+    while (Date.now() < deadline && !this.stopRequested && !gaveUp()) {
+      const adopted = await this.adopt(gaveUp);
       if (adopted) return adopted;
       await delay(Math.max(this.opts.healthIntervalMs, 500));
     }
     return null;
   }
 
-  private async adopt(): Promise<LocalServerStatus | null> {
+  private async adopt(gaveUp: () => boolean = () => false): Promise<LocalServerStatus | null> {
     const result = await this.runSubcommand('status', 5000).catch(() => null);
     const parsed = result?.code === 0 ? lastJson(result.out) : null;
     if (!parsed || parsed.running !== true || !isLoopbackHttpUrl(parsed.url)) return null;
     const url = (parsed.url as string).replace(/\/+$/, '');
-    if (!(await this.healthOnce(url)) || this.stopRequested) return null;
+    if (!(await this.healthOnce(url)) || this.stopRequested || gaveUp()) return null;
     this.set({ state: 'running', url });
     this.watchAdopted(url);
     return this.current;

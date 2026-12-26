@@ -129,3 +129,31 @@ test('a repository the server does not have can be removed; another refusal keep
   assert.equal((await s.call('local-repo/remove', { repoKey: entry.repoKey })).ok, true);
   assert.equal(fs.readFileSync(path.join(s.userData, 'local-repos.json'), 'utf8'), '[]');
 });
+
+test('a folder removed while it is being added is not registered again, and its entry is gone', async (t) => {
+  const onServer = new Set<string>();
+  let atRegister: () => void = () => {};
+  const registering = new Promise<void>((resolve) => { atRegister = resolve; });
+  let answerRegister: () => void = () => {};
+  const held = new Promise<void>((resolve) => { answerRegister = resolve; });
+  const s = await signedIn(t, async ({ method, url }) => {
+    if (method === 'DELETE') return { status: onServer.delete(url) ? 202 : 404, body: { detail: 'unknown repo' } };
+    if (method === 'PUT' && !url.endsWith('/files')) {
+      atRegister();
+      await held;
+      onServer.add(url);
+    }
+    return { body: { upload: [], deleted: [], unchanged: 1, rejected: [], state: 'syncing' } };
+  });
+  s.signIn('alice');
+  const adding = s.call('local-repo/add', { rootPath: s.folder });
+  await registering;
+  const [entry] = JSON.parse(fs.readFileSync(path.join(s.userData, 'local-repos.json'), 'utf8'));
+  const removing = s.call('local-repo/remove', { repoKey: entry.repoKey });
+  setTimeout(answerRegister, 200);
+  assert.equal((await removing).ok, true);
+  assert.equal((await adding).ok, false);
+  assert.deepEqual([...onServer], []);
+  assert.deepEqual(await s.call('local-repo/list'), []);
+  assert.equal(s.calls.some((c) => c.url.endsWith('/manifest')), false);
+});

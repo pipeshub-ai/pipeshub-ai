@@ -35,10 +35,10 @@ function matches<T>(pattern: Item<T>[], values: ArrayLike<T>): boolean {
   return p === pattern.length;
 }
 
-const POSIX_CLASSES: Record<string, RegExp> = {
-  alnum: /[A-Za-z0-9]/, alpha: /[A-Za-z]/, blank: /[ \t]/, cntrl: /[\x00-\x1f\x7f]/, digit: /[0-9]/, graph: /[\x21-\x7e]/, // eslint-disable-line no-control-regex
+const POSIX_CLASSES = new Map(Object.entries({
+  alnum: /[A-Za-z0-9]/, alpha: /[A-Za-z]/, blank: /[ \t]/, cntrl: /[\x00-\x1f\x7f]/, digit: /[0-9]/, graph: /[\x21-\x7e]/,
   lower: /[a-z]/, print: /[\x20-\x7e]/, punct: /[!-/:-@[-`{-~]/, space: /\s/, upper: /[A-Z]/, xdigit: /[0-9A-Fa-f]/,
-};
+}));
 
 /** A `[…]` starting at `i`: its test and the index after it, or null when it never closes (git then matches nothing). */
 function characterClass(chars: string[], i: number): { test: (c: string) => boolean; next: number } | null {
@@ -50,7 +50,7 @@ function characterClass(chars: string[], i: number): { test: (c: string) => bool
     if (at >= chars.length) return null;
     if (chars[at] === '[' && chars[at + 1] === ':') {
       const end = chars.indexOf(']', at + 2);
-      const known = end > 0 && chars[end - 1] === ':' ? POSIX_CLASSES[chars.slice(at + 2, end - 1).join('')] : undefined;
+      const known = end > 0 && chars[end - 1] === ':' ? POSIX_CLASSES.get(chars.slice(at + 2, end - 1).join('')) : undefined;
       if (!known) return null;
       tests.push((c) => known.test(c));
       at = end + 1;

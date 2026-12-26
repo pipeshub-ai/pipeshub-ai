@@ -299,6 +299,18 @@ test('a start that was given up keeps its reason after its launcher has ended', 
   }
 });
 
+test('a start given up while it waited for another instance never reports that instance as running', async () => {
+  let stopping = false;
+  const t = scripted((sub) => {
+    if (sub === 'start') return { code: 1, out: { event: 'error', code: 'already_running', message: 'in use' } };
+    if (sub === 'stop') { stopping = true; return { delayMs: 2500 }; }
+    return stopping ? RUNNING : { code: 3 };
+  }, { startTimeoutMs: 1200 });
+  assert.equal((await t.client.start()).error?.code, 'timeout');
+  assert.equal(t.states.includes('running'), false);
+  fs.rmSync(t.dataDir, { recursive: true, force: true });
+});
+
 test('an adopted server that ends is reported, and the next start starts a new one', async () => {
   const first = setup();
   await first.client.start();

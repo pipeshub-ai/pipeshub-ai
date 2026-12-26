@@ -51,6 +51,8 @@ export class LocalMode {
   private readonly launcher: LauncherClient | null;
   private readonly dataDir: string;
   private readonly repos: LocalRepoStore;
+  /** Adds under way, by repository key. */
+  private readonly adding = new Map<string, { removed: boolean; ended: Promise<unknown> }>();
   private tray: TrayType | null = null;
   /** True once this process started (or adopted) a server, so only then does quitting stop one. */
   private engaged = false;
@@ -163,7 +165,7 @@ export class LocalMode {
   }
 
   /** The local server and the account signed in to it now; the client stops once either has changed. */
-  private localRepoContext(): { client: LocalRepoClient; owner: string } {
+  private localRepoContext(removed: () => boolean = () => false): { client: LocalRepoClient; owner: string } {
     const status = this.launcher?.status;
     const creds = this.deps.getCredentials();
     const origin = (u: string | null | undefined): string | null => {
@@ -180,6 +182,7 @@ export class LocalMode {
     }
     const session = creds.session;
     const token = (): string | null => {
+      if (removed()) throw new LocalRepoApiError(409, 'The repository was removed before it was sent completely.');
       if (creds.session !== session) throw new LocalRepoApiError(409, 'The sign-in this was started with has ended, so it was stopped.');
       return creds.getAccessToken();
     };
@@ -218,9 +221,14 @@ export class LocalMode {
         const rootPath = payload?.rootPath;
         if (typeof rootPath !== 'string' || !path.isAbsolute(rootPath)) return { ok: false, error: 'An absolute folder path is required.' };
         if (!this.deps.wasPicked(rootPath)) return { ok: false, error: 'Choose the folder in the folder dialog first.' };
-        const { client, owner } = this.localRepoContext();
+        const adding = { removed: false, ended: Promise.resolve<unknown>(undefined) };
+        const { client, owner } = this.localRepoContext(() => adding.removed);
         const entry = this.repos.ensure(owner, rootPath);
-        const result = await indexRepository(client, entry.rootPath, entry.repoKey, entry.name);
+        if (this.adding.has(entry.repoKey)) return { ok: false, error: 'This folder is being added already.' };
+        const indexing = indexRepository(client, entry.rootPath, entry.repoKey, entry.name);
+        adding.ended = indexing.catch(() => undefined);
+        this.adding.set(entry.repoKey, adding);
+        const result = await indexing.finally(() => this.adding.delete(entry.repoKey));
         return { ok: true, repo: { ...entry, state: result.status.state }, uploaded: result.uploaded, skipped: result.skipped, rejected: result.rejected };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -246,6 +254,12 @@ export class LocalMode {
         const key = payload?.repoKey;
         const { client, owner } = this.localRepoContext();
         if (!key || !this.repos.findByKey(owner, key)) return { ok: false, error: 'Unknown repository.' };
+        // An unfinished add would register the repository again after the delete, with no entry here left to remove it by.
+        const adding = this.adding.get(key);
+        if (adding) {
+          adding.removed = true;
+          await adding.ended;
+        }
         await client.remove(key).catch((error: unknown) => {
           // Not on the server (its first registration was refused, say): only the entry here is left to remove.
           if (!(error instanceof LocalRepoApiError) || error.status !== 404) throw error;

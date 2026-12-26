@@ -9,7 +9,7 @@ import { ignoreRule } from '../local-repos/gitignore';
 const PATTERNS = [
   '[Ss]ecret.txt', 'cache/**/private.txt', '**/deep.txt', 'logs/**', 'a/**/b/**/c.txt', '*.log', '/only-here.txt', 'src/*.key', 'build/',
   '[!a-c]x', '[^a-c]y', '[]]z', '[a-]q', '[[:digit:]]*.dat', 'file?.txt', '\\#hash', '\\!bang', 'sp\\ ', 'trail   ', 'a**b', '*/one', 'x\\*y',
-  '[unclosed', '**', '/**/k.txt', 'dir/**/', '*.t[xm][tl]', '[\\]]w', 'src', 'd*r/f*.c', '日*.txt',
+  '[unclosed', '**', '/**/k.txt', 'dir/**/', '*.t[xm][tl]', '[\\]]w', 'src', 'd*r/f*.c', '日*.txt', '[[:constructor:]]*', '[[:__proto__:]]*',
 ];
 const PATHS = [
   'Secret.txt', 'secret.txt', 'sub/Secret.txt', 'cache/private.txt', 'cache/a/private.txt', 'cache/a/b/private.txt', 'deep.txt', 'q/w/deep.txt',
