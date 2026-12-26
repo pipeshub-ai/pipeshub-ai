@@ -7,6 +7,7 @@ from typing import Any
 import anyio
 import pytest
 
+from app.connectors.services import connector_delete_request
 from app.connectors.services.connector_delete_request import request_connector_delete
 from app.services.graph_db.conditions import Cond, holds
 
@@ -124,6 +125,25 @@ async def test_a_refused_recheck_clears_the_mark_and_sends_nothing() -> None:
     assert seen == ["DELETING"]
     assert graph.node is not None and graph.node["status"] is None
     assert producer.sent == []
+
+
+async def test_the_mark_is_cleared_once_a_store_that_was_away_answers_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(connector_delete_request, "_CLEAR_RETRY_SECONDS", (0, 0))
+    graph, producer, clear, failures = _Graph("IDLE"), _Producer(), _Graph.update_node_fields_if_match, [1, 2]
+
+    async def away_at_first(*args: object) -> bool:
+        if failures:
+            failures.pop()
+            raise ConnectionError("the store is away")
+        return await clear(graph, *args)
+
+    async def recheck() -> None:
+        raise ConnectionError("the store is away")
+    monkeypatch.setattr(graph, "update_node_fields_if_match", away_at_first)
+    with pytest.raises(ConnectionError):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node["status"] is None
+    assert not failures and producer.sent == []
 
 
 async def test_a_refused_recheck_leaves_the_mark_of_a_newer_delete() -> None:

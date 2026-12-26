@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 # Reads of a status a running sync keeps moving (IDLE, SYNCING, ...) before the request gives up.
 _MARK_ATTEMPTS = 5
+# Seconds before each new try to clear the mark: a store that failed the request may be back a moment later.
+_CLEAR_RETRY_SECONDS = (0.5, 1.0, 2.0)
 
 
 async def request_connector_delete(
@@ -123,15 +125,20 @@ async def _clear_mark(
 ) -> None:
     """Nothing will delete the connector, so it must not stay DELETING; only the mark this request set is cleared, not a
     newer delete's."""
-    try:
-        await graph_provider.update_node_fields_if_match(
-            connector_id,
-            CollectionNames.APPS.value,
-            {"status": None, "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
-            {"status": "DELETING", "updatedAtTimestamp": deleting_at},
-        )
-    except Exception:
-        logger.exception(f"Could not clear DELETING for connector {connector_id}")
+    for delay in (*_CLEAR_RETRY_SECONDS, None):
+        try:
+            await graph_provider.update_node_fields_if_match(
+                connector_id,
+                CollectionNames.APPS.value,
+                {"status": None, "updatedAtTimestamp": get_epoch_timestamp_in_ms()},
+                {"status": "DELETING", "updatedAtTimestamp": deleting_at},
+            )
+            return
+        except Exception:
+            if delay is None:
+                logger.exception(f"Could not clear DELETING for connector {connector_id}")
+                return
+            await asyncio.sleep(delay)
 
 
 async def _mark_deleting(
