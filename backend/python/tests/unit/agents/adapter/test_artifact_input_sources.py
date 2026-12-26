@@ -36,7 +36,10 @@ from app.config.constants.arangodb import CollectionNames
 from app.harness.citations import CitationJournal
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.sources_read import sources_read_of_state
-from app.services.artifact_registry.access import ArtifactNotFoundError
+from app.services.artifact_registry.access import (
+    ARTIFACT_SHARE_GRANT,
+    ArtifactNotFoundError,
+)
 from app.services.artifact_registry.models import Actor, ArtifactProvenance
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.types import MAX_PROVENANCE_SOURCES
@@ -444,7 +447,7 @@ async def test_an_ordinary_report_after_a_code_answer_opens_to_whoever_can_open_
         for person in ("reader", "stranger"):
             await world.graph.batch_create_edges([{
                 "from_id": person, "from_collection": "users", "to_id": artifact_id, "to_collection": "records",
-                "role": "READER", "type": "USER",
+                "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
             }], "permission")
             world.graph.access.grant(artifact_id, user=person)
         assert await world.registry.get_content(actor=reader, artifact_id=artifact_id)
@@ -542,7 +545,7 @@ async def test_a_later_turn_s_file_opens_only_to_who_can_open_what_an_earlier_tu
         world.graph.access.user(person, ORG)
         await world.graph.batch_create_edges([{
             "from_id": person, "from_collection": "users", "to_id": report, "to_collection": "records",
-            "role": "READER", "type": "USER",
+            "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
         }], "permission")
         for record in (report, *records):
             world.graph.access.grant(record, user=person)

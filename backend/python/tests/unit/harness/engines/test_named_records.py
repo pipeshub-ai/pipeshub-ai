@@ -54,7 +54,10 @@ from app.harness.presentation import PipesHubPresenter
 from app.harness.web_reachability import PageReview, SitesOnRecord, mark_org_only_reads
 from app.models.entities import ArtifactType
 from app.modules.agents.privacy.ledger import remember_named
-from app.services.artifact_registry.access import ArtifactNotFoundError
+from app.services.artifact_registry.access import (
+    ARTIFACT_SHARE_GRANT,
+    ArtifactNotFoundError,
+)
 from app.services.artifact_registry.models import Actor, ArtifactVersionPin
 from app.services.artifact_registry.registry import ArtifactRegistryService
 from harness_core.artifacts.errors import ArtifactNotWritable
@@ -448,7 +451,7 @@ async def test_a_file_written_after_one_was_read_back_opens_with_that_one_s_sour
     assert (entry.version, entry.source_record_ids) == (2, ["rec-file"])
     await graph.batch_create_edges([{
         "from_id": person, "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
-        "role": "READER", "type": "USER",
+        "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
     } for person in ("reader", "stranger")], CollectionNames.PERMISSION.value)
     for person in ("reader", "stranger"):
         graph.access.grant(made, user=person)
@@ -575,7 +578,7 @@ async def test_the_second_child_s_file_is_its_maker_s_and_closes_with_what_the_f
     )
     await graph.batch_create_edges([{
         "from_id": "reader", "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
-        "role": "READER", "type": "USER",
+        "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
     }], CollectionNames.PERMISSION.value)
     graph.access.grant(made, user="reader")
     with pytest.raises(ArtifactNotFoundError):
@@ -641,7 +644,7 @@ async def test_a_file_made_with_a_memory_is_its_maker_s(
     )
     await graph.batch_create_edges([{
         "from_id": "reader", "from_collection": "users", "to_id": made, "to_collection": CollectionNames.RECORDS.value,
-        "role": "READER", "type": "USER",
+        "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
     }], CollectionNames.PERMISSION.value)
     graph.access.grant(made, user="reader")
     # A memory is one person's: whoever else may read all it was learned from does not open the file, its maker does.
@@ -896,7 +899,7 @@ async def test_a_file_made_after_several_sub_agents_opens_for_whoever_can_open_e
         graph.access.grant(made.artifact_id, user=person)
     await graph.batch_create_edges([{
         "from_id": person, "from_collection": "users", "to_id": made.artifact_id, "to_collection": CollectionNames.RECORDS.value,
-        "role": "READER", "type": "USER",
+        "role": "READER", "type": "USER", "grantedVia": ARTIFACT_SHARE_GRANT,
     } for person in ("all", "lacks-first", "lacks-last")], CollectionNames.PERMISSION.value)
     for record in sources:
         graph.add_record(record, org_id=ORG, readers=(

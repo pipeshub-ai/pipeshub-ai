@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.config.constants.arangodb import CollectionNames, RecordTypes
 from app.core.org_context import org_of
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.models.entities import (
     ArtifactRecord,
     ArtifactType,
@@ -20,7 +21,11 @@ from app.models.entities import (
     LifecycleStatus,
     deserialize_artifact_versions,
 )
-from app.modules.authz.chat_content_access import ChatContentAccess, get_chat_content_access
+from app.modules.authz.chat_content_access import (
+    ChatContentAccess,
+    get_chat_content_access,
+)
+from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.source_access import newest_open, withheld_versions
@@ -195,7 +200,7 @@ class ArtifactGalleryService:
                 ownership="all",
                 with_counts=False,
             )
-            for item in await self._opened(actor, rows or []):
+            for item in await self._opened(user_key, actor, rows or []):
                 # A file made while the batches are read moves the rest along: one is met twice at most.
                 _ = opened.setdefault(item.artifact_id, item)
             read += len(rows or [])
@@ -216,8 +221,9 @@ class ArtifactGalleryService:
             counts={tab: len(items) for tab, items in tabs.items()},
         )
 
-    async def _opened(self, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
+    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
         """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
+        rows = await self._still_open(user_key, actor, rows)
         withheld = await withheld_versions(
             self._graph, actor, [str(row.get("id") or "") for row in rows], owned=_owned(rows),
         )
@@ -233,6 +239,7 @@ class ArtifactGalleryService:
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
+        row = next(iter(await self._still_open(user_key, actor, [row] if row else [], opening=True)), None)
         readable: list[int] | None
         if row:
             readable = await self._readable_versions(actor, row)
@@ -259,6 +266,17 @@ class ArtifactGalleryService:
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)
         return detail.versions
+
+    async def _still_open(self, user_key: str, actor: Actor, rows: list[dict], *, opening: bool = False) -> list[dict]:
+        """`rows` without the files of chats the reader can no longer open. A file whose chats could not all be checked
+        is left out of a list, and is an error for the caller `opening` it."""
+        others = [str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") != "OWNER"]
+        if not others or not self._access().graph_grants_chat_content:
+            return rows
+        closed, undecided = await closed_chat_files(self._graph, user_key, actor.org_id, others)
+        if opening and undecided:
+            raise PermissionVerificationUnavailableError()
+        return [row for row in rows if str(row.get("id") or "") not in closed]
 
     def _access(self) -> ChatContentAccess:
         return self._chat_access or get_chat_content_access()
