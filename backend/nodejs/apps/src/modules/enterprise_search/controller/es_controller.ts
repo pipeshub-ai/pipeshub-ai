@@ -257,6 +257,7 @@ import {
 import { buildFilterLogMetadata } from '../utils/ai-request-log';
 import { ownerProjectOptions } from '../utils/follow-up-turn';
 import {
+  ANSWER_SAVED,
   CHAT_ERROR_MESSAGES,
   userFacingChatError,
 } from '../utils/chat-error-messages';
@@ -3141,7 +3142,6 @@ async function regenerateAnswersInternal(
         );
         // The conversation an error event carries is hidden for its reader as in a fetch; its error row is this
         // run's own, as an answer frame's new answer is.
-        // Without that check it is not sent.
         if (reloaded) {
           plainConversation = await conversationForViewer(
             appConfig,
@@ -3934,7 +3934,13 @@ async function regenerateAnswersInternal(
           );
           await dropReplacedTurn();
           lastFrame = () =>
-            sendErrorFrame(CHAT_ERROR_MESSAGES.savedNotShown, undefined, true);
+            sendErrorFrame(
+              CHAT_ERROR_MESSAGES.savedNotShown,
+              undefined,
+              true,
+              false,
+              ANSWER_SAVED,
+            );
         } else if (dbError instanceof LeaseLostError) {
           streamRun.end(stoppedEnding());
           outcome = 'stopped';

@@ -1190,7 +1190,8 @@ describe('es_controller editing the last question', () => {
         expect(run.conversation().status).to.not.equal('Failed')
         const [error] = run.res.eventsOf('RUN_ERROR')
         expect(error?.data.message).to.match(/^The answer was saved/)
-        expect(JSON.stringify(error?.data), 'nothing unchecked is sent').to.not.include('Two things.')
+        expect(error?.data.code).to.equal('answer_saved')
+        expect(error?.data, 'the frame has no conversation').to.not.have.property('conversation')
       })
 
     it('saves no question for a run that no longer holds the chat', async () => {
