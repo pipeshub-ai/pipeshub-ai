@@ -47,10 +47,10 @@ def test_a_lock_document_is_replaced_by_itself_never_updated_with_nothing() -> N
         assert f'REPLACE d WITH UNSET(d, "_id", "_key", "_rev") IN {coll} OPTIONS {{ skipDocumentValidation: true }}' in head
 
 
-def test_every_node_a_grant_goes_into_is_locked_and_one_with_no_document_locks_the_bound_org() -> None:
+def test_every_node_a_grant_goes_into_is_locked_and_one_that_names_no_org_locks_the_bound_org() -> None:
     _, binds = ArangoHTTPProvider._app_lock_aql([("organizations", "o", "records", "r"), ("users", "u", "apps", "kb"), ("users", "u", "agentInstances", "a")])
     assert binds["lock_targets"] == [{"c": "agentInstances", "k": "a"}, {"c": "apps", "k": "kb"}, {"c": "records", "k": "r"}]
-    assert "(t == null ? @lock_org : t.orgId)" in module._LOCK_NODES_AQL
+    assert "(t == null OR unnamed ? @lock_org : t.orgId)" in module._LOCK_NODES_AQL
     assert '(g.c == "apps" ? t._key : t.connectorId)' in module._LOCK_NODES_AQL
     # a connector with no app document locks its org's instead, and a node with no lock document at all fails the statement
     assert 'DOCUMENT(CONCAT("apps/", app)) != null' in module._LOCK_NODES_AQL

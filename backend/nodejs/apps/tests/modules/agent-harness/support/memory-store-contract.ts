@@ -396,6 +396,18 @@ export function describeMemoryStoreContract(
       ).to.deep.equal([here.memoryId]);
     });
 
+    it('a list can leave out memories learned from a source, or not known to be learned from none', async () => {
+      const mine = (over: Partial<MemoryEntry>) => memoryFixture({ ownerId: 'fred', ...over });
+      const none = mine({ createdAt: 1 });
+      const sourced = mine({ createdAt: 9, label: { complete: true, sources: [{ kind: 'record', recordId: 'rec-1' }] } as MemoryEntry['label'] });
+      const partial = mine({ createdAt: 8, label: { complete: false, sources: [] } });
+      const unnamed = mine({ createdAt: 7, unnamedReads: true });
+      const unsaid = mine({ createdAt: 6, unnamedReads: undefined });
+      for (const entry of [none, sourced, partial, unnamed, unsaid]) await store.propose(entry);
+      const found = await store.list(MEMORY_ORG, { ownerId: 'fred', fromNothing: true, limit: 1 });
+      expect(found.map((m) => m.memoryId)).to.deep.equal([none.memoryId]);
+    });
+
     it('MS-4: byIds answers the org\'s named memories only', async () => {
       const a = memoryFixture();
       const b = memoryFixture({ orgId: MEMORY_OTHER_ORG });

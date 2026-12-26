@@ -81,7 +81,7 @@ describe('the answers a copy of a chat may take', () => {
     }));
     shownTo = async (actorId, orgId = ORG) => {
       reader = actorId;
-      const shown = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
+      const { shown } = await answersShownTo(() => appConfig)({ orgId, sessionId: CHAT, actorId });
       return rows.filter((r) => shown.has(r._id)).map((r) => r.seq);
     };
   });
@@ -244,6 +244,21 @@ describe("the runs whose answer another person's model may be given", () => {
 
   it('leaves out one with no answer to ask: none stored, another run\'s, or one removed', async () => {
     rows = [row(2, 'bot_response', { runId: 'run-9', parts: [text] }), row(4, 'bot_response', { runId: 'run-1', removedAt: new Date(5), parts: [] })];
+    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
+  });
+
+  it('leaves out one made before an earlier answer was removed, and keeps one asked after that', async () => {
+    const whole = { parts: [step('knowledgegraph__search'), text], sourcesRead: read('rec-open') };
+    const gone = (at: number) => row(2, 'bot_response', { runId: 'run-1', removedAt: new Date(at), parts: [] });
+    const next = [row(3, 'user_query', { runId: 'run-2' }), row(4, 'bot_response', { runId: 'run-2', ...whole })];
+    rows = [gone(9), ...next];
+    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
+    // Removed while the run went: it may have been given it.
+    rows = [gone(3), ...next];
+    expect(await counted('run-1', 'run-2')).to.deep.equal([]);
+    rows = [gone(2), ...next];
+    expect(await counted('run-1', 'run-2')).to.deep.equal(['run-2']);
+    rows = [gone(2), { ...next[1]!, createdAt: undefined }];
     expect(await counted('run-1', 'run-2')).to.deep.equal([]);
   });
 });

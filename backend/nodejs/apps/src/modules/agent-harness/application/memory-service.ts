@@ -348,12 +348,17 @@ export class MemoryService {
     return this.actors !== undefined;
   }
 
-  /** What `subject`'s run may be given or find, before the label check: the actor's own, and the agent's. */
+  /**
+   * What `subject`'s run may find, before the label check: the actor's own, and the agent's. `unasked`: only what it
+   * may be given without asking, so memories learned from a source never use up the limit.
+   */
   private async eligible(
     orgId: string,
     subject: RecallSubject,
     policy: MemoryPolicy,
+    unasked = false,
   ): Promise<MemoryEntry[]> {
+    const fromNothing = unasked && { fromNothing: true as const };
     // Replaced memories and other conversations' ones are never served, so they never use up the limit.
     const own = await this.store.list(orgId, {
       ownerId: subject.actorId,
@@ -361,6 +366,7 @@ export class MemoryService {
       statuses: ['accepted'],
       current: true,
       sessionOf: subject.sessionId,
+      ...fromNothing,
       limit: MAX_MEMORY_LIST,
     });
     const agent =
@@ -370,6 +376,7 @@ export class MemoryService {
             scopes: AGENT_SCOPES,
             statuses: ['accepted'],
             current: true,
+            ...fromNothing,
             limit: MAX_MEMORY_LIST,
           })
         : [];
@@ -447,7 +454,7 @@ export class MemoryService {
     let candidates: MemoryEntry[];
     try {
       candidates = recallCandidates(
-        await this.eligible(request.orgId, subject, policy),
+        await this.eligible(request.orgId, subject, policy, true),
         subject,
         policy,
         request.query ?? '',

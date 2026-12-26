@@ -1,3 +1,4 @@
+import { writerOf } from '../../conversation/chat-files';
 import {
   getConversationRepository,
   type HarnessSessionRow,
@@ -29,6 +30,7 @@ import type {
   ConversationStatus,
   ConversationWriter,
   RunTranscript,
+  RetractedQuestion,
   UserTurn,
 } from '../../../../modules/agent-harness/ports/conversation-writer';
 import { isAnswerRow } from './answer-rows';
@@ -119,13 +121,18 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
     ref: ConversationRef,
     answerId: string,
     tx: Tx,
-  ): Promise<UserTurn | null> {
+  ): Promise<RetractedQuestion | null> {
     if (!hasValidIds(answerId)) return null;
     const repo = getConversationRepository();
     const tail = (
       await repo.listMessages(
         ref.sessionId,
-        { orgId: ref.orgId, limit: REGENERATE_TAIL_MESSAGES, order: 'desc' },
+        {
+          orgId: ref.orgId,
+          limit: REGENERATE_TAIL_MESSAGES,
+          order: 'desc',
+          withSenders: true,
+        },
         tx,
       )
     ).map((row) => row.dto);
@@ -151,7 +158,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       tx,
       ref.sessionId,
     );
+    const askedBy = writerOf(question);
     return {
+      questionId: question._id,
+      ...(askedBy !== null ? { askedBy } : {}),
       query: question.content,
       ...(question.appliedFilters !== undefined
         ? {

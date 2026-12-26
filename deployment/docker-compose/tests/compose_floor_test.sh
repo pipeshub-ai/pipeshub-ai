@@ -70,7 +70,7 @@ render() { # render <label> <profiles> <file...>
       "$BIN" "${args[@]}" --project-directory "$COMPOSE_DIR" --env-file "$TMP/env" -p compose-floor config -q 2>&1)"; then
     echo "ok   $label"
   else
-    echo "FAIL $label"; printf '%s\n' "$out" | head -5 | sed 's/^/     /'; fail=1
+    echo "FAIL $label"; printf '%s\n' "$out" | sed -n '1,5s/^/     /p'; fail=1
   fi
 }
 

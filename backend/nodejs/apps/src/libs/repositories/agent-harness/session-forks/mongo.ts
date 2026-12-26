@@ -4,7 +4,9 @@ import {
   type NewCitation,
   type NewMessage,
 } from '../../conversation';
+import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
+import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
 import {
@@ -12,7 +14,10 @@ import {
   ONLY_AGENT,
 } from '../../../../modules/enterprise_search/constants/constants';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
-import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
+import {
+  ChatSessionMessage,
+  NOT_REMOVED,
+} from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
 import {
   sessionParticipantsOf,
   ParticipantFields,
@@ -220,7 +225,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -235,6 +240,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
     const messages = await ChatSessionMessage.find({
       sessionId: new Types.ObjectId(scope.sessionId),
       orgId: new Types.ObjectId(scope.orgId),
+      ...NOT_REMOVED,
     })
       .select('+label')
       .sort({ seq: 1 })
@@ -247,12 +253,15 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       .lean<Json[]>();
     return {
       participants: sessionParticipantsOf(session),
+      ...(takenOver(session) ? { takenOver: true as const } : {}),
       sessionType: isAgent ? 'agent' : 'chat',
       agentKey: isAgent ? (session.agentKey ?? null) : null,
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: messages.map(sourceMessage),
+      messages: (await withTheirOwners(messages, scope.orgId)).map(
+        sourceMessage,
+      ),
     };
   }
 

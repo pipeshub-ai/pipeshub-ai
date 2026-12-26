@@ -5,6 +5,7 @@ import {
   correctionPreconditionOf,
   definedOf,
   isCurrent,
+  learnedFromNothing,
   MemoryCitation,
   MemoryEntry,
   meetsHeld,
@@ -168,6 +169,7 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
           (filter.statuses === undefined ||
             filter.statuses.includes(entry.status)) &&
           (filter.current !== true || isCurrent(entry)) &&
+          (filter.fromNothing !== true || learnedFromNothing(entry)) &&
           (filter.sessionOf === undefined ||
             entry.scope !== 'session' ||
             (filter.sessionOf !== null &&

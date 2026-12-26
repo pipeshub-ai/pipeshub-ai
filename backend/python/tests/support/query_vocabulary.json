@@ -782,6 +782,7 @@
   "get_record_query_rows": [
    "', '.join(named)",
    "entities",
+   "parents",
    "row"
   ],
   "get_record_taxonomy_links": [
@@ -863,9 +864,6 @@
   ],
   "list_accessible_artifacts": [
    "match + extra"
-  ],
-  "list_user_knowledge_bases": [
-   "sort_direction"
   ],
   "lock_external_app_memberships": [
    "holder",

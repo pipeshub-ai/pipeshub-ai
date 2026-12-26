@@ -1274,6 +1274,21 @@ describe('P7.3 memory service (SV)', () => {
       ).to.deep.equal([kept.memoryId]);
     });
 
+    it('a memory learned from no source, older than 200 learned from one, is still given to a run', async () => {
+      const kept = await seed({
+        ownerId: 'alice',
+        createdAt: 1_000,
+        content: 'Prefers short answers.',
+      });
+      await crowd((i) => ({
+        label: {
+          complete: true,
+          sources: [{ kind: 'record', recordId: `rec-${String(i)}` }],
+        } as MemoryEntry['label'],
+      }));
+      expect(await recalled('ses-here')).to.deep.equal([kept.memoryId]);
+    });
+
     it("a memory older than 200 of another conversation's own memories is still recalled and searched here", async () => {
       const kept = await seed({
         ownerId: 'alice',

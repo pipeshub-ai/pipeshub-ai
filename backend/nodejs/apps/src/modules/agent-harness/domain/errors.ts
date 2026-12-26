@@ -103,6 +103,9 @@ export class HistoryUncheckedError extends HarnessUnavailableError {
   }
 }
 
+/** An answer was written after the chat's earlier answers were checked: they are checked again before the run starts. */
+export class HistoryMovedError extends HistoryUncheckedError {}
+
 /**
  * The org's memory policy or the person's memory switch could not be read. Memory is unavailable for that run:
  * nothing is served and nothing settles until it can be read. Never read as "off" or as "always review".
