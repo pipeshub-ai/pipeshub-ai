@@ -1089,7 +1089,7 @@ components:
     LicenseStatus:
       type: object
       additionalProperties: false
-      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit]
+      required: [status, license, upcoming, permissionSync, ignored, hadDevelopmentKey, hadPurchasedKey, upgradeGrace, seatLimit, installId]
       properties:
         status:
           type: string
@@ -1110,6 +1110,10 @@ components:
             allowed: { type: boolean }
             until: { type: string, format: date-time, nullable: true }
             status: { type: string }
+        installId:
+          type: string
+          nullable: true
+          description: The ID of this installation, which a purchased key names. Null until it has registered with the billing service.
         ignored:
           type: integer
           description: Installed files that do not count here (signature, trusted key, installation or web address).

@@ -91,6 +91,7 @@ describe('locked sign-in methods on the Authentication page', () => {
     expect(within(saml).getByText(en.licenseNotices.seatsRefusing)).toBeTruthy();
     expect(within(saml).getByRole('link', { name: en.licenseNotices.openLicensePage }).getAttribute('href')).toContain('/workspace/license');
     expect(within(saml).queryByRole('link', { name: en.workspace.enterprise.seePlans })).toBeNull();
+    expect(within(saml).queryByText(en.common.enterprise.labelBusiness)).toBeNull();
   });
 
   it('with a key that turns SAML on: only OpenID Connect stays locked', async () => {

@@ -7405,7 +7405,7 @@
         "badSignature": "La firma de esta clave no coincide. Es posible que el archivo se modificara después de emitirse o que no lo emitiera PipesHub. Pega el archivo exactamente como lo recibiste.",
         "addressRequired": "Esta clave no indica la dirección web para la que es. Pide a PipesHub una clave emitida para la dirección que abren tus usuarios.",
         "wrongAddress": "Esta clave es para otra dirección web. Una clave solo funciona en la dirección que abren tus usuarios, definida como FRONTEND_PUBLIC_URL. Solicita una clave emitida para la dirección de esta instalación.",
-        "wrongInstall": "Esta clave se emitió para otra instalación. Si reinstaló PipesHub o lo trasladó a otro servidor, envíe el ID de la instalación que aparece en esta página a {{email}} y volveremos a emitir la clave.",
+        "wrongInstall": "Esta clave se emitió para otra instalación. Si reinstaló PipesHub o lo trasladó a otro servidor, envíe el ID de la instalación que aparece en esta página a {{email}} y volveremos a emitir la clave. Si no aparece ningún ID, este servidor no pudo conectar con el servicio de facturación: vuelva a probar la clave más tarde.",
         "expired": "Esta clave ya ha terminado. Consigue una clave nueva e instálala.",
         "malformed": "Esto no es un archivo de clave de licencia. Pega el archivo completo, incluidas las llaves de apertura y cierre.",
         "generic": "No se pudo instalar la clave de licencia. Inténtalo de nuevo.",

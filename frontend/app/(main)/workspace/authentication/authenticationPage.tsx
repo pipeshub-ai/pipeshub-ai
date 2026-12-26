@@ -411,9 +411,9 @@ export default function AuthenticationPage() {
               {/* SAML only while this installation's key doesn't turn it on: once it does, its row is above. */}
               {unavailableMethods.includes('samlSso') && (
                 <EnterpriseFeatureNotice
-                  availableIn={planOf('samlSso')}
-                  title={t('workspace.authentication.lockedSaml.title')}
                   // Over their seats, they have the plan already: say what turned it off, not which plan to buy.
+                  availableIn={overSeats ? null : planOf('samlSso')}
+                  title={t('workspace.authentication.lockedSaml.title')}
                   description={t(overSeats ? 'licenseNotices.seatsRefusing' : 'workspace.authentication.lockedSaml.description')}
                   action={
                     overSeats ? (

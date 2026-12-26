@@ -7517,7 +7517,7 @@
         "badSignature": "Podpis tohoto klíče nesouhlasí. Soubor mohl být po vydání změněn, nebo ho nevydal PipesHub. Vložte soubor přesně tak, jak jste ho obdrželi.",
         "addressRequired": "Tento klíč neuvádí webovou adresu, pro kterou platí. Požádejte PipesHub o klíč vydaný pro adresu, kterou otevírají vaši uživatelé.",
         "wrongAddress": "Tento klíč je pro jinou webovou adresu. Klíč funguje jen na adrese, kterou otevírají vaši uživatelé (nastavené jako FRONTEND_PUBLIC_URL). Požádejte o klíč vydaný pro adresu této instalace.",
-        "wrongInstall": "Tento klíč byl vydán pro jinou instalaci. Pokud jste PipesHub přeinstalovali nebo přesunuli na nový server, pošlete ID instalace uvedené na této stránce na {{email}} a klíč vám vydáme znovu.",
+        "wrongInstall": "Tento klíč byl vydán pro jinou instalaci. Pokud jste PipesHub přeinstalovali nebo přesunuli na nový server, pošlete ID instalace uvedené na této stránce na {{email}} a klíč vám vydáme znovu. Pokud se žádné ID nezobrazuje, server se nespojil s fakturační službou: zkuste klíč zadat později.",
         "expired": "Platnost tohoto klíče už skončila. Získejte nový klíč a nainstalujte ho.",
         "malformed": "Toto není soubor s licenčním klíčem. Vložte celý soubor včetně úvodní a koncové složené závorky.",
         "generic": "Licenční klíč se nepodařilo nainstalovat. Zkuste to znovu.",
