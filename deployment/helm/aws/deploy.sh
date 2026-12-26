@@ -1644,6 +1644,9 @@ else
 fi
 fi
 
+# Read from the cluster: a values file (PIPESHUB_EXTRA_VALUES) can choose another image than this script's default.
+DEPLOYED_IMAGE="$(kubectl get deployment "$(app_name)" -n "$NAMESPACE" \
+  -o 'jsonpath={.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
 REMOVE_FLAGS=""
 if $EXISTING_CLUSTER; then REMOVE_FLAGS=" --existing-cluster"; fi
 printf '\n%sPipesHub is deployed.%s\n' "$C_GREEN" "$C_RESET"
@@ -1651,7 +1654,7 @@ cat <<EOF
 
   S3 bucket  ${BUCKET}
   Region     ${REGION}
-  Image      $(if $USE_PRIVATE_IMAGE; then printf '%s:%s (private)' "$IMAGE_REPOSITORY" "$IMAGE_TAG"; elif $USE_CUSTOM_IMAGE; then printf '%s:%s' "$IMAGE_REPOSITORY" "$IMAGE_TAG"; else printf '%s:%s' "$DEFAULT_APP_REPOSITORY" "$DEFAULT_APP_TAG"; fi)
+  Image      ${DEPLOYED_IMAGE:-could not be read from the cluster}$(if $USE_PRIVATE_IMAGE; then printf ' (private)'; fi)
 
   During onboarding, on the Storage step, choose S3 and enter this bucket and region.
   Leave the access key and secret key empty. The app uses its Pod Identity role.
