@@ -787,7 +787,8 @@ class TestZoomFullSyncUnlinksOnlyWhatIsGone:
         first_day = _recent("m-first-day", 2, days_ago=180)
         world = _world([_recent("m-recent", 1), first_day])
         world.store.access_limit = "CREATOR"
-        world.zoom.failing_participants = {"m-first-day"}
+        # Not a rate limit, which would stop the older meetings' pass before it came to this one.
+        world.zoom.participants_refused = {"m-first-day": (500, 0)}
 
         await _full_sync(world)
 
