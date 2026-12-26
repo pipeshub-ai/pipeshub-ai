@@ -47,6 +47,7 @@ const DocumentVersionSchema = new Schema<DocumentVersion>(
     userAssignedVersionLabel: { type: String },
     s3: { type: RemoteStorageInfoSchema },
     azureBlob: { type: RemoteStorageInfoSchema },
+    gcs: { type: RemoteStorageInfoSchema },
     local: { type: LocalStorageInfoSchema },
     note: { type: String },
     extension: { type: String },
@@ -153,6 +154,9 @@ const DocumentSchema = new Schema(
       type: RemoteStorageInfoSchema,
     },
     azureBlob: {
+      type: RemoteStorageInfoSchema,
+    },
+    gcs: {
       type: RemoteStorageInfoSchema,
     },
     local: {
