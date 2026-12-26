@@ -1784,7 +1784,8 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
   describe("the owner's answer to the earlier owner's question goes by what its own run read", () => {
     const PICK = { appliedFilters: { apps: [], kb: [{ id: 'kb-no', name: SECRET, nodeType: 'collection' }, { id: 'kb-ok', name: 'Open', nodeType: 'collection' }] } }
     const REFERS = { referenceData: [{ name: SECRET, id: 'rec-no', recordId: 'rec-no' }] }
-    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true } }
+    const GIVEN = { sourcesGiven: { recordIds: [], complete: true } }
+    const READ = { sourcesRead: { recordIds: ['rec-ok'], complete: true }, ...GIVEN }
     /** The earlier owner's question, asked again by `by`, whose answer stands in the turn. */
     const redone = (question: Record<string, unknown>, over: Record<string, unknown> = READ, by = OWNER) => [
       { ...at(1), messageType: 'user_query', content: 'asked before', authorUserId: EARLIER, ...question },
@@ -1813,9 +1814,16 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
     })
 
     it('hidden when it read or cites a source that is closed to them', async () => {
-      for (const over of [{ sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
+      for (const over of [{ ...GIVEN, sourcesRead: { recordIds: ['rec-no', 'rec-ok'], complete: true } }, { ...READ, ...cites }])
         expect((await answerFor(redone(PICK, over))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
       expect((await answerFor(redone(PICK), ['kb-ok'])).answerHidden?.redacted, 'what it read closed since').to.equal(true)
+    })
+
+    it('hidden when the row keeps no whole list of what its run was given', async () => {
+      const { sourcesGiven: _given, ...unlisted } = READ
+      const given = [{}, { sourcesGiven: null }, { sourcesGiven: { recordIds: [], complete: false } }, { sourcesGiven: { recordIds: [], readCut: true, complete: true } }]
+      for (const over of given)
+        expect((await answerFor(redone(PICK, { ...unlisted, ...over }))).answerHidden?.redacted, JSON.stringify(over)).to.equal(true)
     })
 
     it('hidden when the question holds a file that is closed to them', async () => {
@@ -1827,11 +1835,11 @@ describe("in a chat that was handed over, a turn that names no one is its owner'
       // Named with @: it counts whoever a run read as.
       const NAMED = { appliedFilters: { apps: [], kb: PICK.appliedFilters.kb.map((pick) => ({ ...pick, mentioned: true })) } }
       const unsaid: Record<string, unknown>[] = [
-        {},
-        { sourcesRead: null },
-        { sourcesRead: { recordIds: ['rec-ok'], complete: false } },
-        { sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
-        { sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
+        GIVEN,
+        { ...GIVEN, sourcesRead: null },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: false } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok', 'live:1'], complete: true } },
+        { ...GIVEN, sourcesRead: { recordIds: ['rec-ok'], complete: true, asAgent: true } },
         { ...READ, inReplyTo: undefined },
         { ...READ, inReplyTo: String(9).repeat(24) },
         { ...READ, copied: true },
