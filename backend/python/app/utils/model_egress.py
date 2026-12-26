@@ -261,13 +261,15 @@ def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
     return any((getattr(ip, "ipv4_mapped", None) or ip).is_loopback for ip in addresses)
 
 
-# The host this request's check looked at: should the transport dial it from here, only this server will do.
+# Request extension: the check found the name pointing to this server.
+_THIS_SERVER = "pipeshub_this_server"
+# The host this request's check found pointing to this server: dialled from here, only this server will do.
 _this_server_only: ContextVar[str | None] = ContextVar("model_egress_this_server_only", default=None)
 
 
 def _require_this_server(host: str, addresses: list[IPAddress]) -> list[IPAddress]:
-    """*addresses* for a direct dial of *host*, narrowed to this server's when the request's check saw it
-    as proxied or as this server: the name can move between that check and the dial."""
+    """*addresses* for a direct dial of *host*, narrowed to this server's when the request's check found it
+    pointing here: the name can move between that check and the dial."""
     if _this_server_only.get() != host:
         return addresses
     local = [ip for ip in addresses if (getattr(ip, "ipv4_mapped", None) or ip).is_loopback]
@@ -329,21 +331,62 @@ def _refuse(request: httpx.Request, reason: str | None) -> None:
         raise httpx.ConnectError(reason, request=request) from EndpointRefused(reason)
 
 
+class _ProxyOrThisServer(httpx.BaseTransport):
+    """A client's proxy transport, or the client's own for a request whose check found its name pointing here.
+    The request carries the choice, so another request on the same client cannot change it."""
+
+    def __init__(self, proxy: httpx.BaseTransport, client: httpx.Client) -> None:
+        self.proxy, self._client = proxy, client
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        transport = self._client._transport if request.extensions.get(_THIS_SERVER) else self.proxy
+        return transport.handle_request(request)
+
+    def close(self) -> None:
+        self.proxy.close()
+
+
+class _AsyncProxyOrThisServer(httpx.AsyncBaseTransport):
+    """``_ProxyOrThisServer`` for an async client."""
+
+    def __init__(self, proxy: httpx.AsyncBaseTransport, client: httpx.AsyncClient) -> None:
+        self.proxy, self._client = proxy, client
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        transport = self._client._transport if request.extensions.get(_THIS_SERVER) else self.proxy
+        return await transport.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self.proxy.aclose()
+
+
+def _route_per_request(client: httpx.Client | httpx.AsyncClient) -> None:
+    router = _AsyncProxyOrThisServer if isinstance(client, httpx.AsyncClient) else _ProxyOrThisServer
+    # A copied client carries the original's routers, which would dial through the original.
+    client._mounts = {
+        pattern: None if transport is None else router(getattr(transport, "proxy", transport), client)
+        for pattern, transport in client._mounts.items()
+    }
+
+
 def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:
     """A proxied request never reaches the guarded backend, so its host is checked before it leaves."""
     allow_private = private_allowed_for(endpoint)
     typed = bool(endpoint)
 
+    _route_per_request(client)
+
     def proxied(request: httpx.Request) -> bool:
         _this_server_only.set(None)
-        with _routes_lock:
-            # A name taken off the proxy for pointing here is looked up again on every request.
-            goes = (_mount_pattern(request.url) in getattr(client, "_egress_self_mounts", ())
-                    or client._transport_for_url(request.url) is not client._transport)
-        if goes:
-            # Another request can change the route before httpx picks this one's transport.
+        # A request sent again (an auth retry) is routed afresh.
+        request.extensions.pop(_THIS_SERVER, None)
+        return client._transport_for_url(request.url) is not client._transport
+
+    def route(request: httpx.Request, *, this_server: bool) -> None:
+        if this_server:
+            request.extensions[_THIS_SERVER] = True
+            # The name can move before the dial.
             _this_server_only.set(request.url.raw_host.decode("ascii"))
-        return goes
 
     if isinstance(client, httpx.AsyncClient):
         async def check(request: httpx.Request) -> None:
@@ -356,8 +399,7 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
                     infos = await anyio.getaddrinfo(host, None, type=socket.SOCK_STREAM)
                 _charge_lookup(request, started)
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
-            # httpx picks the transport after this hook, so the route set here is this request's.
-            _route_this_server(client, request.url, direct=_is_this_server(host, infos))
+            route(request, this_server=_is_this_server(host, infos))
     else:
         def check(request: httpx.Request) -> None:
             if not proxied(request):
@@ -368,7 +410,7 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
                 infos = _lookup_within(host, budget)
                 _charge_lookup(request, started)
             _refuse(request, _refusal_behind_proxy(host, infos, allow_private=allow_private, typed=typed))
-            _route_this_server(client, request.url, direct=_is_this_server(host, infos))
+            route(request, this_server=_is_this_server(host, infos))
 
     check._egress_check = True  # type: ignore[attr-defined]
     hooks = client.event_hooks
@@ -394,24 +436,6 @@ def _mount_direct(client: httpx.Client | httpx.AsyncClient, url: httpx.URL) -> N
     mounted = getattr(client, "_egress_direct_mounts", ())
     if pattern not in mounted:
         client._egress_direct_mounts = (*mounted, pattern)
-
-
-# Routes are read and replaced by every thread that shares a client.
-_routes_lock = threading.Lock()
-
-
-def _route_this_server(client: httpx.Client | httpx.AsyncClient, url: httpx.URL, *, direct: bool) -> None:
-    """Dial *url*'s host here while its name points to this server, and hand it back to the proxy once it does not."""
-    pattern = _mount_pattern(url)
-    with _routes_lock:
-        taken = getattr(client, "_egress_self_mounts", frozenset())
-        if direct:
-            _mount_direct(client, url)
-            client._egress_self_mounts = taken | {pattern}
-        elif pattern in taken:
-            client._mounts = {key: value for key, value in client._mounts.items() if key != pattern}
-            client._egress_direct_mounts = tuple(p for p in client._egress_direct_mounts if p != pattern)
-            client._egress_self_mounts = taken - {pattern}
 
 
 def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:

@@ -1,7 +1,7 @@
 // start / stop / status / health. The launcher owns every other process: PostgreSQL, the Python services process_monitor.sh
 // starts (each its own process, with its own database login), the placement, fold and upkeep workers, and the Node API. Each runs in its
 // own process group, so a stop reaches its worker pools.
-import { type ChildProcess, execFile, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync,
   statSync, writeFileSync,
@@ -200,16 +200,17 @@ class StartError extends Error {
   constructor(code: string, message: string) { super(message); this.code = code; }
 }
 
-/** Run a command to completion in its own process group, output to logs/<name>.log; on failure throw with the tail of the log, secrets masked. */
-function runStep(c: Ctx, steps: Steps, name: string, cmd: string, args: string[], env: Record<string, string>, cwd: string): Promise<void> {
-  if (steps.cancelled) return Promise.reject(new Cancelled());
-  const log = join(c.layout.logs, `${name}.log`), fd = openSync(log, "a", 0o600);
+/**
+ * Records `p` as the step running now, so that a stop (or, after a crash, the next start) can end it, and waits for it.
+ * `ended` is the event that says it is over; `failure` says what an end that no stop asked for means.
+ */
+function awaitStep(
+  steps: Steps, name: string, p: ChildProcess, ended: "exit" | "close", failure: (code: number | null, sig: NodeJS.Signals | null) => Error | undefined,
+): Promise<void> {
   return new Promise((res, rej) => {
-    const p = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", fd, fd] });
     steps.current = p;
     let recordErr: Error | undefined;
     const done = (err?: Error) => {
-      closeSync(fd);
       err ??= recordErr;
       if (steps.current === p) {
         steps.current = undefined;
@@ -219,14 +220,44 @@ function runStep(c: Ctx, steps: Steps, name: string, cmd: string, args: string[]
       err ? rej(err) : res();
     };
     p.once("error", (e) => done(e));
-    p.once("exit", (code, sig) => {
-      if (steps.cancelled) return done(new Cancelled());
-      done(code === 0 ? undefined : new Error(redact(`${name} failed (${code ?? sig}); see ${log}\n${tail(log)}`, c.secrets)));
-    });
+    p.once(ended, (code: number | null, sig: NodeJS.Signals | null) => done(steps.cancelled ? new Cancelled() : failure(code, sig)));
     // Recorded once the handlers are in place: if the record fails, the step is still awaited (a pg_ctl start's server must be
     // up and in postmaster.pid before the shutdown looks for it) and its failure comes after.
     try { steps.onSpawn?.(name, p.pid); } catch (e) { recordErr = e as Error; }
   });
+}
+
+/** Run a command to completion in its own process group, output to logs/<name>.log; on failure throw with the tail of the log, secrets masked. */
+function runStep(c: Ctx, steps: Steps, name: string, cmd: string, args: string[], env: Record<string, string>, cwd: string): Promise<void> {
+  if (steps.cancelled) return Promise.reject(new Cancelled());
+  const log = join(c.layout.logs, `${name}.log`), fd = openSync(log, "a", 0o600);
+  const p = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", fd, fd] });
+  return awaitStep(steps, name, p, "exit", (code, sig) =>
+    code === 0 ? undefined : new Error(redact(`${name} failed (${code ?? sig}); see ${log}\n${tail(log)}`, c.secrets)),
+  ).finally(() => closeSync(fd));
+}
+
+/**
+ * A step whose output is read, not logged (it can hold a proxy password). Killed after `timeoutMs`; a failure carries the
+ * last line it wrote to stderr.
+ */
+async function readStep(
+  steps: Steps, name: string, cmd: string, args: string[], env: Record<string, string>, cwd: string, timeoutMs = 30_000,
+): Promise<{ stdout: string; stderr: string }> {
+  if (steps.cancelled) throw new Cancelled();
+  const p = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "", stderr = "", timedOut = false;
+  p.stdout!.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+  p.stderr!.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+  const timer = setTimeout(() => { timedOut = true; if (p.pid) group(p.pid, "SIGKILL"); }, timeoutMs);
+  try {
+    await awaitStep(steps, name, p, "close", (code, sig) => {
+      if (code === 0) return undefined;
+      const last = stderr.trim().split("\n").pop()?.replace(/^[\w.]*(Error|Exception): /, "");
+      return new Error(timedOut ? "timed out" : last || `exit ${code ?? sig}`);
+    });
+  } finally { clearTimeout(timer); }
+  return { stdout, stderr };
 }
 
 // Also gives every login that already exists its password from secrets.json: bootstrap_roles sets one only when it creates the
@@ -334,7 +365,7 @@ export async function waitHealthy(url: string, timeoutS: number, stillUp: () => 
  * The proxy and private CA settings of every process, worked out by the same helper process_monitor.sh runs. An unusable value
  * throws with the helper's message, which names the variable and never its value.
  */
-async function outboundEnv(lay: Layout, h: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
+async function outboundEnv(lay: Layout, steps: Steps, h: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
   const input = outboundInput(h, process.cwd());
   if (!input) {
     const unused = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"].filter((k) => h[k]);
@@ -347,13 +378,10 @@ async function outboundEnv(lay: Layout, h: NodeJS.ProcessEnv = process.env): Pro
     PATH: h.PATH ?? "/usr/bin:/bin", HOME: lay.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1",
     ...(h.TMPDIR ? { TMPDIR: h.TMPDIR } : {}), ...input,
   };
-  const stdout = await new Promise<string>((done, fail) => {
-    execFile(lay.python, ["-m", "app.utils.outbound_proxy"], { cwd: lay.pythonDir, env, timeout: 30_000 }, (error, out, err) => {
-      if (!error) return done(out);
-      const last = err.trim().split("\n").pop()?.replace(/^[\w.]*(Error|Exception): /, "");
-      fail(new Error(`the proxy or CA settings cannot be applied: ${last || (error.killed ? "timed out" : `exit ${error.code}`)}`));
-    });
-  });
+  const { stdout, stderr } = await readStep(steps, "outbound_proxy", lay.python, ["-m", "app.utils.outbound_proxy"], env, lay.pythonDir)
+    .catch((e: Error) => { throw e instanceof Cancelled ? e : new Error(`the proxy or CA settings cannot be applied: ${e.message}`); });
+  // Its warnings (a variable it ignores) are said once, here: the processes get the cleared value.
+  process.stderr.write(stderr);
   return { ...input, ...outboundOutput(stdout) };
 }
 
@@ -445,7 +473,7 @@ export async function start(o: Options, emit: Emit): Promise<number> {
     delete state.leftover; save();
     if (stopping) throw new Cancelled();
     // Before anything is created: a bad value stops the start here.
-    const outbound = await outboundEnv(lay);
+    const outbound = await outboundEnv(lay, steps);
     if (stopping) throw new Cancelled();
     const raw = readJson<unknown>(join(dataDir, "ports.json"));
     const saved = raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Partial<Ports>) : undefined;

@@ -181,30 +181,61 @@ describe('outbound calls behind a forward proxy', () => {
   it('refuses a managed proxy on a Node without agent proxy support', () => {
     const env = { NODE_USE_ENV_PROXY: '1', PIPESHUB_HTTPS_PROXY: 'http://u:secret@proxy:3128' };
     for (const version of ['22.0.0', '22.20.0', '23.11.0', '24.4.1']) {
-      expect(() => assertNativeProxySupport(env, version), version).to.throw(
+      expect(() => assertNativeProxySupport(env, version, '1'), version).to.throw(
         version,
       );
-      expect(() => assertNativeProxySupport(env, version), version).not.to.throw(
+      expect(() => assertNativeProxySupport(env, version, '1'), version).not.to.throw(
         /secret/,
       );
     }
     for (const version of ['22.21.0', '22.24.0', '24.5.0', '25.0.0', '26.13.0']) {
-      expect(() => assertNativeProxySupport(env, version), version).not.to.throw();
+      expect(() => assertNativeProxySupport(env, version, '1'), version).not.to.throw();
     }
     // Without a PIPESHUB_* proxy nothing depends on the support.
     expect(() =>
-      assertNativeProxySupport({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy:3128' }, '22.0.0'),
+      assertNativeProxySupport({ NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: 'http://proxy:3128' }, '22.0.0', '1'),
     ).not.to.throw();
   });
 
   it('refuses a managed proxy that Node was not told to use', () => {
-    for (const NODE_USE_ENV_PROXY of [undefined, '', '0']) {
-      const env = { NODE_USE_ENV_PROXY, PIPESHUB_HTTPS_PROXY: 'http://u:secret@proxy:3128' };
-      expect(() => assertNativeProxySupport(env, '24.14.0')).to.throw('NODE_USE_ENV_PROXY=1');
-      expect(() => assertNativeProxySupport(env, '24.14.0')).not.to.throw(/secret/);
+    const env = { NODE_USE_ENV_PROXY: '1', PIPESHUB_HTTPS_PROXY: 'http://u:secret@proxy:3128' };
+    for (const atStart of ['', '0']) {
+      const check = () => assertNativeProxySupport(env, '24.14.0', atStart);
+      expect(check).to.throw('NODE_USE_ENV_PROXY=1');
+      expect(check).not.to.throw(/secret/);
     }
-    expect(() => assertNativeProxySupport({ HTTPS_PROXY: 'http://proxy:3128' }, '24.14.0')).not.to.throw();
+    expect(() => assertNativeProxySupport({ HTTPS_PROXY: 'http://proxy:3128' }, '24.14.0', '')).not.to.throw();
   });
+
+  it('counts a PIPESHUB_* proxy of only spaces as unset, as the Python settings do', () => {
+    const env = { PIPESHUB_HTTP_PROXY: '  ', PIPESHUB_HTTPS_PROXY: '\t', HTTPS_PROXY: 'http://proxy:3128' };
+    expect(envProxyAgentOptions({ ...env, NODE_USE_ENV_PROXY: '1' })).to.deep.equal({});
+    expect(() => assertNativeProxySupport(env, '22.0.0', '')).not.to.throw();
+  });
+
+  for (const entry of ['src/index', 'src/integrations/slack-bot/src/index']) {
+    it(`stops ${entry} when only .env sets NODE_USE_ENV_PROXY`, async function () {
+      this.timeout(120000);
+      const stderr = await child(
+        `
+          const fs = require('fs');
+          const path = require('path');
+          const root = process.cwd();
+          const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'env-late-'));
+          fs.writeFileSync(path.join(dir, '.env'), 'NODE_USE_ENV_PROXY=1\\n');
+          process.chdir(dir);
+          process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
+          require(path.join(root, '${entry}'));
+          setTimeout(() => process.exit(0), 2000);
+        `,
+        { NODE_USE_ENV_PROXY: undefined },
+      ).then(
+        () => '',
+        (error: { stderr: string }) => error.stderr,
+      );
+      expect(stderr).to.contain('need NODE_USE_ENV_PROXY=1');
+    });
+  }
 
   it('stops the API at start on such a Node', async function () {
     this.timeout(120000);

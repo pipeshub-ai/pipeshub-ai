@@ -2292,6 +2292,7 @@ done
 
 echo "== In-tree installer: custom CA certificates (real functions + guards) =="
 eval "$(extract_fn collect_ca_certs "$INNER_INSTALLER")"
+eval "$(extract_fn parsing_in_file "$INNER_INSTALLER")"
 eval "$(extract_fn stack_has_parsing "$INNER_INSTALLER")"
 eval "$(extract_fn write_ca_compose_file "$INNER_INSTALLER")"
 eval "$(extract_fn build_ca_bundle "$INNER_INSTALLER")"
@@ -2347,6 +2348,12 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   BASE_COMPOSE_FILES=(-f "$d/net.yml")
   stack_has_parsing && fail "a network named parsing is not the parsing service" \
     || pass "a network named parsing is not the parsing service"
+  for yaml in 'services: &all\n  parsing:\n    image: x\n' '"services":\n  parsing :\n    image: x\n' \
+    'services :\n  parsing:\n    image: x\n' '\357\273\277services:\n  parsing:\n    image: x\n'; do
+    printf "$yaml" >"$d/spelling.yml"
+    BASE_COMPOSE_FILES=(-f "$d/spelling.yml")
+    stack_has_parsing && pass "a parsing service is found in: ${yaml%%\\n*}" || fail "a parsing service is found in: ${yaml%%\\n*}"
+  done
   # The files this run hands Compose decide, a saved COMPOSE_FILE list included.
   # shellcheck disable=SC2034  # read by stack_has_parsing
   COMPOSE_FILES=(-f "$d/wide.yml")
@@ -2360,6 +2367,9 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   check "parsing named only in COMPOSE_FILE is pointed out" "$(warn_if_parsing_only_in_compose_file)" "PIPESHUB_COMPOSE_OVERRIDES"
   BASE_COMPOSE_FILES=(-f "$d/wide.yml")
   check_exact "parsing the installer runs needs no warning" "$(warn_if_parsing_only_in_compose_file)" ""
+  printf 'services: {parsing: {image: x}}\n' >"$d/flow.yml"
+  BASE_COMPOSE_FILES=(-f "$d/flow.yml") SAVED_COMPOSE_FILE=""
+  check "a file that cannot be judged is pointed out" "$(warn_if_parsing_only_in_compose_file)" "Cannot tell whether ${d}/flow.yml"
   unset BASE_COMPOSE_FILES COMPOSE_FILES SAVED_COMPOSE_FILE
   BASE_COMPOSE_FILES=(-f "$COMPOSE_DIR/docker-compose.yml" -f "$COMPOSE_DIR/docker-compose.parsing.yml")
   write_ca_compose_file "$d/compose.ca.yml"
@@ -2471,6 +2481,7 @@ check "bundle is built after the signature check, before the prebuilt start" "$i
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'
 check "the mounted certificates go once the app is back without them" "$inner" $'fi\nif $FLAG_REMOVE_CA_CERTS; then\n  remove_ca_files\nfi\nrecord_qdrant_storage_version\n\n# ==============================================================================\n# 16. HEALTH WAIT'
+check "--print-env-only says the bundle command comes before up" "$inner" 'Run the CA bundle command before'
 check "--print-env-only builds the bundle only from an image on this host" "$inner" $'if docker image inspect "$_ca_image" >/dev/null 2>&1; then\n      ensure_ca_bundle "$_ca_image"'
 check "--print-env-only prints the bundle step when the image is absent" "$inner" 'printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"'
 # Every compose call must carry the CA override, or the app starts without the CA.

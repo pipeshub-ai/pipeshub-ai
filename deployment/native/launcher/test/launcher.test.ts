@@ -10,6 +10,9 @@ import { after, describe, test } from "node:test";
 import { PY_SERVICES, layout, loadSecrets } from "../src/config.ts";
 import { alive as aliveFn, health, procIdentity, startDetached, startPostgres, stopPostgres } from "../src/launcher.ts";
 
+// The runner's own proxy and CA settings must not reach the launchers these tests start.
+for (const k of Object.keys(process.env)) if (/^(PIPESHUB_.*|(HTTPS?|ALL|NO)_PROXY)$/i.test(k) || /CA_(CERTS?|BUNDLE)|SSL_CERT|SSL_ROOTS/.test(k)) delete process.env[k];
+
 const root = mkdtempSync(join(tmpdir(), "psh-fake-"));
 const main = join(import.meta.dirname, "..", "src", "main.ts"), fakeApi = join(import.meta.dirname, "fake-api.mjs");
 const sh = (path: string, body: string) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
@@ -39,8 +42,11 @@ if [ "$a" = start ]; then grep -q "^listen_addresses = '127.0.0.1'" "$d/launcher
 name=$(echo "$*" | sed -n 's/.*-m \\([a-z_.]*\\).*/\\1/p'); name=\${name:-createdb}
 case "$*" in *app.*_main*) ${DRAIN};; esac
 env > "$HOME/env-$name"; echo "$name" >> "$HOME/order"
-# The proxy settings helper: fails as the real one does, or prints what the test left for it.
+# The proxy settings helper: fails as the real one does, or prints what the test left for it. With suspend-helper it stops
+# itself, as a suspended process would: SIGTERM does not reach it.
 if [ "$name" = app.utils.outbound_proxy ]; then
+  [ -f "${b}/suspend-helper" ] && { trap "" TERM; echo $$ > "${b}/helper-pid"; kill -STOP $$; }
+  [ -f "${b}/outbound-warning" ] && cat "${b}/outbound-warning" >&2
   [ -f "${b}/outbound-error" ] && { cat "${b}/outbound-error" >&2; exit 1; }
   cat "${b}/outbound-out"; exit 0
 fi
@@ -827,5 +833,33 @@ describe("proxy and private CA", () => {
     l.p.kill("SIGTERM"); await l.exited;
     assert.match(l.stderr(), /HTTPS_PROXY .*PIPESHUB_HTTPS_PROXY/);
     assert.ok(!l.stderr().includes("hunter2"));
+  });
+});
+
+describe("proxy settings helper", () => {
+  const settings = { PIPESHUB_HTTPS_PROXY: "http://proxy.test:3128" };
+
+  test("a stop ends a helper that does not answer SIGTERM", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "suspend-helper"), "");
+    const l = launchWith(settings, b, d);
+    await untilFile(join(b, "helper-pid"));
+    const helper = Number(readFileSync(join(b, "helper-pid"), "utf8"));
+    const asked = Date.now();
+    assert.equal((await cli(b, d, "stop")).code, 0);
+    assert.equal(await l.exited, 0);
+    assert.ok(Date.now() - asked < 25_000, "the stop waited for the helper's own time limit, or longer");
+    assert.ok(!alive(helper), "the helper is still there");
+  });
+
+  test("its warnings reach the launcher's stderr", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "outbound-out"), "NODE_USE_ENV_PROXY=1\n");
+    writeFileSync(join(b, "outbound-warning"), "HTTP_PROXY is ignored: it is not a proxy URL every client can use.\n");
+    const l = launchWith(settings, b, d);
+    await l.until("ready");
+    l.p.kill("SIGTERM"); await l.exited;
+    assert.match(l.stderr(), /HTTP_PROXY is ignored/);
+    assert.ok(!readdirSync(join(d, "logs")).includes("outbound_proxy.log"), "its output holds the proxy password");
   });
 });

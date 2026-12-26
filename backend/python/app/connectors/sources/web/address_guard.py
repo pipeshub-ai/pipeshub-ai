@@ -296,7 +296,8 @@ async def _check_proxied_hop(
     host = (request.url.host or "").lower().removesuffix(".")
     if request.proxy is not None or host in env_proxy_hosts():
         try:
-            if operator_hosts and is_allowed_host(host):
+            # Only under a PIPESHUB_* proxy: standard variables alone keep the rule they had.
+            if operator_hosts and is_allowed_host(host) and managed(os.environ):
                 await asyncio.to_thread(_check_listed_hop, str(request.url), host)
             else:
                 await asyncio.to_thread(

@@ -3345,27 +3345,42 @@ collect_ca_certs() { # args: out_file cert_file...
   done
 }
 
+# Whether a compose file defines the parsing service: 0 yes, 1 no, 2 written in a way this cannot read.
+parsing_in_file() { # args: file
+  # A key of the services mapping, at whatever indentation the file uses; a network or volume may share the name.
+  LC_ALL=C awk '
+    NR == 1 { sub(/^\357\273\277/, "") }
+    { sub(/\r$/, "") }
+    /^[^ \t#]/ {
+      in_services = /^["\047]?services["\047]?[ \t]*:([ \t]+&[^ \t]+)?[ \t]*(#.*)?$/; depth = 0
+      if (!in_services && /^["\047]?services["\047]?[ \t]*:/) unread = 1
+      next }
+    !in_services || /^[ \t]*(#.*)?$/ { next }
+    { match($0, /^ */); if (!depth) depth = RLENGTH }
+    RLENGTH == depth && /^ *["\047]?parsing["\047]?[ \t]*:([ \t]|$)/ { found = 1 }
+    END { exit found ? 0 : unread ? 2 : 1 }' "$1"
+}
+
 # True when a compose file of this run defines the separate parsing service.
 stack_has_parsing() {
   local f files=(${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"})
   (( ${#files[@]} > 0 )) || files=(${BASE_COMPOSE_FILES[@]+"${BASE_COMPOSE_FILES[@]}"})
   for f in ${files[@]+"${files[@]}"}; do
-    # A key of the services mapping, at whatever indentation the file uses; a network or volume may share the name.
-    [[ "$f" != -f ]] && awk '
-      { sub(/\r$/, "") }
-      /^[^ \t#]/ { in_services = /^services:[ \t]*(#.*)?$/; depth = 0; next }
-      !in_services || /^[ \t]*(#.*)?$/ { next }
-      { match($0, /^ */); if (!depth) depth = RLENGTH }
-      RLENGTH == depth && /^ *["\047]?parsing["\047]?:([ \t]|$)/ { found = 1 }
-      END { exit !found }' "$f" && return 0
+    [[ "$f" != -f ]] && parsing_in_file "$f" && return 0
   done
   return 1
 }
 
 # The installer's own `up` does not read COMPOSE_FILE, so the CA override cannot name a parsing service found only there.
 warn_if_parsing_only_in_compose_file() {
-  local entry entries=()
-  [[ -n "${SAVED_COMPOSE_FILE:-}" ]] && ! stack_has_parsing || return 0
+  local entry entries=() status
+  ! stack_has_parsing || return 0
+  for entry in ${BASE_COMPOSE_FILES[@]+"${BASE_COMPOSE_FILES[@]}"}; do
+    [[ "$entry" != -f ]] || continue
+    status=0; parsing_in_file "$entry" || status=$?
+    (( status != 2 )) || warn "Cannot tell whether ${entry} defines a parsing service: if it does, give that service the custom CA settings of ${CA_COMPOSE_FILE:-docker-compose.ca.yml} by hand."
+  done
+  [[ -n "${SAVED_COMPOSE_FILE:-}" ]] || return 0
   IFS="${SAVED_COMPOSE_PATH_SEPARATOR:-:}" read -r -a entries <<< "$SAVED_COMPOSE_FILE"
   for entry in "${entries[@]}"; do
     [[ -f "$entry" ]] || continue
@@ -5809,6 +5824,7 @@ if $FLAG_PRINT_ENV_ONLY; then
   if [[ -n "$_ca_bundle_step" ]]; then
     warn "${_ca_image} is not on this host, so the CA bundle is not built yet. Once the image is pulled or loaded, build it first:"
     printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"
+    warn "Run the CA bundle command before the \"up\" command below: a container started first keeps the old bundle until install.sh runs again."
   fi
   _pf_mode="$(ai_mode_floor)"
   if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then

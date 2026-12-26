@@ -199,12 +199,18 @@ const OUTBOUND_OUTPUT = new Set([
   "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTPLIB2_CA_CERTS", "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ]);
 
+const CERT_PATHS = [
+  "PIPESHUB_CA_CERT_FILE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "HTTPLIB2_CA_CERTS",
+  "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
+];
+
 /** The helper's input, or nothing without a PIPESHUB_* proxy or CA: standard proxy variables alone change nothing. */
 export function outboundInput(h: NodeJS.ProcessEnv, cwd: string): Record<string, string> | undefined {
-  if (!h.PIPESHUB_HTTP_PROXY && !h.PIPESHUB_HTTPS_PROXY && !h.PIPESHUB_CA_CERT_FILE) return undefined;
+  // Trimmed, as the helper reads them.
+  if (![h.PIPESHUB_HTTP_PROXY, h.PIPESHUB_HTTPS_PROXY, h.PIPESHUB_CA_CERT_FILE].some((v) => v?.trim())) return undefined;
   const input = Object.fromEntries(OUTBOUND_INPUT.flatMap((k) => (h[k] ? [[k, h[k]!]] : [])));
   // The processes run in other folders than the one the path was written for.
-  if (input.PIPESHUB_CA_CERT_FILE) input.PIPESHUB_CA_CERT_FILE = resolve(cwd, input.PIPESHUB_CA_CERT_FILE.trim());
+  for (const k of CERT_PATHS) if (input[k]?.trim()) input[k] = resolve(cwd, input[k]!.trim());
   return input;
 }
 

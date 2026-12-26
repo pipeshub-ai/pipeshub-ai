@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import datetime
+import itertools
 import json
 import logging
 import os
@@ -286,6 +287,8 @@ def test_a_private_ca_is_trusted_only_when_configured(proxy: _Proxy, tmp_path: P
     origin = _Server(serve)
     proxy.tunnel_to = origin.port
     env = {"PIPESHUB_HTTPS_PROXY": proxy.url, **({"PIPESHUB_CA_CERT_FILE": str(ca)} if trusted else {})}
+    (tmp_path / "other").mkdir()
+    env["AWS_CA_BUNDLE"] = str(_certificates(tmp_path / "other")[0])  # botocore prefers it when left to choose
     answers = _get(env, [(c, "https://api.external.test/") for c in CLIENTS])
     listed = {**env, "PIPESHUB_PROXY_ALLOWED_HOSTS": "api.external.test"}  # only the proxy can look the name up
     answers.append(_run(_MINIO, listed, "https://api.external.test", "on"))
@@ -502,6 +505,14 @@ async def test_a_team_client_keeps_the_listed_hosts_behind_the_proxy(listed_host
 
 async def test_a_personal_client_ignores_the_listed_hosts(listed_hosts: None) -> None:
     assert (await _hop("minio-personal", "http://wiki.external.test/")).startswith("error")
+
+
+@pytest.mark.parametrize("client", ["azure", "minio"])
+async def test_standard_proxy_variables_alone_give_listed_hosts_no_exception(
+    listed_hosts: None, monkeypatch: pytest.MonkeyPatch, client: str,
+) -> None:
+    monkeypatch.delenv("PIPESHUB_HTTP_PROXY")
+    assert (await _hop(client, "http://wiki.external.test/")).startswith("error")
 
 
 @pytest.mark.parametrize("client", ["web", "azure", "minio"])
@@ -1065,31 +1076,43 @@ async def test_a_route_for_this_server_never_dials_another_address(
     assert behind_proxy.seen == []
 
 
-def test_hosts_routed_at_the_same_time_are_all_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = httpx.Client()
-    first, second = httpx.URL("http://a.test"), httpx.URL("http://b.test")
-    mount, inside, done = model_egress._mount_direct, threading.Event(), threading.Event()
+def test_a_requests_route_is_not_changed_by_another_request(
+    behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One thread's request sees the name point here; before httpx picks its transport, another
+    # thread's request sees it point away. Each keeps the route its own check chose.
+    here = _Server(lambda conn: (_head(conn), conn.sendall(_REPLY)))
+    lookup = socket.getaddrinfo
 
-    def pause_the_first(c: httpx.Client, url: httpx.URL) -> None:
-        mount(c, url)
-        if url == first:
-            inside.set()
-            done.wait(0.5)  # with a lock the other host waits for this one, so this times out
+    def moving(host, port, *args, **kwargs):  # noqa: ANN202
+        if (host.decode() if isinstance(host, bytes) else host) == "moving.test":
+            # Away only while the second request is made.
+            address = "93.184.216.34" if checked.is_set() and not other_done.is_set() else "127.0.0.1"
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port or 0))]
+        return lookup(host, port, *args, **kwargs)
 
-    monkeypatch.setattr(model_egress, "_mount_direct", pause_the_first)
-    one = threading.Thread(target=model_egress._route_this_server, args=(client, first), kwargs={"direct": True})
-    one.start()
-    assert inside.wait(5)
+    monkeypatch.setattr(socket, "getaddrinfo", moving)
+    url = f"http://moving.test:{here.port}/v1"
+    client = httpx.Client(timeout=5)
+    guard_httpx_client(client, url)
+    checked, other_done = threading.Event(), threading.Event()
 
-    def route_second() -> None:
-        model_egress._route_this_server(client, second, direct=True)
-        done.set()
+    def pause(request: httpx.Request) -> None:
+        if threading.current_thread().name == "first":
+            checked.set()
+            assert other_done.wait(5)
 
-    two = threading.Thread(target=route_second)
-    two.start()
-    one.join(5)
-    two.join(5)
-    assert client._egress_self_mounts == {model_egress._mount_pattern(first), model_egress._mount_pattern(second)}
+    client.event_hooks = {"request": [*client.event_hooks["request"], pause]}
+    got: list[str] = []
+    first = threading.Thread(target=lambda: got.append(client.get(url).text), name="first")
+    first.start()
+    assert checked.wait(5)
+    assert client.get(url).text == "ok"  # through the proxy
+    other_done.set()
+    first.join(10)
+    here.close()
+    assert got == ["ok"]
+    assert behind_proxy.seen == [_sent(url)], "only the request that saw another address used the proxy"
 
 
 def test_bedrock_does_not_hand_this_server_to_the_proxy(behind_proxy: _Proxy) -> None:
@@ -1566,6 +1589,54 @@ def test_an_unused_all_proxy_is_ignored_when_each_scheme_has_a_proxy() -> None:
     assert out["ALL_PROXY"] == ""
 
 
+@pytest.mark.parametrize("with_ca", [False, True])
+def test_applying_the_settings_to_their_own_result_changes_nothing(tmp_path: Path, with_ca: bool) -> None:
+    # The start script or launcher applies them, and every Python process applies them again.
+    url = "http://p.test:3128"
+    choices = {
+        "PIPESHUB_HTTP_PROXY": [None, url, "  "],
+        "PIPESHUB_HTTPS_PROXY": [None, url],
+        "HTTP_PROXY": [None, "", "other.test:3128", "none", "false"],
+        "https_proxy": [None, "http://s.test", "none"],
+        "ALL_PROXY": [None, "all.test:1", "none", "socks5://s.test:1"],
+        "NO_PROXY": [None, "a.corp.test, *.b.test, [::1], c.test:80, host.docker.internal, münchen.test, d.test."],
+    }
+    base = {"PG_CORE_URL": "postgresql://u:p@pg.db.internal./app", "QDRANT_HOST": "qdrant",
+            "MONGO_URI": "mongodb://DB.münchen.test:27017"}
+    if with_ca:
+        base["PIPESHUB_CA_CERT_FILE"] = str(_certificates(tmp_path)[0])
+    changed, applied = [], 0
+    for values in itertools.product(*choices.values()):
+        env = {**base, **{k: v for k, v in zip(choices, values, strict=True) if v is not None}}
+        try:
+            env.update(settings(env))
+        except ValueError:
+            continue  # the start stops
+        applied += 1
+        if again := settings(env):
+            changed.append((values, again))
+    assert applied > 200
+    assert not changed, f"{len(changed)} of {applied}: {changed[:2]}"
+
+
+@pytest.mark.parametrize("path", ["missing.pem", "."])
+def test_an_unreadable_ca_file_names_the_variable_not_the_path(tmp_path: Path, path: str) -> None:
+    value = str(tmp_path / "secret-folder" / path)
+    with pytest.raises(ValueError, match="PIPESHUB_CA_CERT_FILE") as error:
+        settings({"PIPESHUB_CA_CERT_FILE": value})
+    assert "secret-folder" not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.parametrize("word", ["none", "direct"])
+def test_a_cleared_scheme_is_served_the_same_in_every_process(word: str) -> None:
+    env = {"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": word, "ALL_PROXY": "other.test:3128"}
+    first = settings(env)
+    # Each Python process applies the settings again to what the first pass exported.
+    env.update(first)
+    env.update(settings(env))
+    assert first["HTTP_PROXY"] == env["HTTP_PROXY"] == "http://other.test:3128"
+
+
 @pytest.mark.parametrize("spelling", ["ALL_PROXY", "all_proxy"])
 def test_all_proxy_serves_the_scheme_nothing_else_covers(spelling: str) -> None:
     # Node and aiohttp do not read ALL_PROXY, so the schemes it serves are named for them.
@@ -1636,9 +1707,29 @@ def test_a_pasted_url_never_reaches_a_client(name: str, raw: str, caplog) -> Non
     out = settings({"PIPESHUB_HTTP_PROXY": _OURS, name: f"a.test,{raw},10.0.0.0/8,fd00::/8,b.test:80,::1"})
     entries = out["NO_PROXY"].split(",")
     assert {"a.test", "10.0.0.0/8", "b.test:80", "::1"} <= set(entries)
+    assert "fd00::/8" not in entries, "httpx cannot build a client with it"
     assert not any(_CANARY in e or "@" in e or "://" in e for e in entries)
     logged_line(caplog.records, logging.WARNING, f"{name}: entry 2")
     assert_not_logged(caplog.records, _CANARY)
+
+
+@pytest.mark.parametrize("entry", [
+    "fd00::/8", "::/0", "::1/128", "[::1]:8080", "[fd00::1]:443", "[::1]/128", "münchen.test", ".münchen.test",
+    "[::1]", "fd00::1", "10.0.0.0/8", "b.test:80", "*.corp.test", "fe80::1%eth0",
+])
+def test_httpx_can_build_a_client_from_every_exported_exclusion(entry: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = settings({"PIPESHUB_HTTP_PROXY": _OURS, "PIPESHUB_NO_PROXY": entry})
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("HTTP_PROXY", _OURS)
+    monkeypatch.setenv("NO_PROXY", out["NO_PROXY"])
+    httpx.Client().close()
+
+
+def test_a_non_ascii_exclusion_is_kept_in_the_form_clients_read() -> None:
+    entries = settings({"PIPESHUB_HTTP_PROXY": _OURS, "PIPESHUB_NO_PROXY": "münchen.test"})["NO_PROXY"].split(",")
+    assert {"xn--mnchen-3ya.test", ".xn--mnchen-3ya.test"} <= set(entries)
 
 
 @pytest.mark.parametrize("raw", [f"http://u:{_CANARY},x@h.test:1", f"u:{_CANARY},x@h.test:1"])

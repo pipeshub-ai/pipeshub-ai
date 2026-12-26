@@ -1,5 +1,7 @@
 import 'reflect-metadata';
 import { config } from 'dotenv';
+// Before anything that loads .env: it reads what Node started with.
+import { assertNativeProxySupport } from './libs/http/proxy-agent';
 import { applyStoreUmbrella } from './libs/config/storeUmbrella';
 import { enforceTlsFloor } from './libs/config/store-tls';
 import { checkStartup } from './edition';
@@ -16,7 +18,6 @@ import axios from 'axios';
 import axiosRetry from 'axios-retry';
 import { installUpstreamLogging } from './libs/http/upstream-call';
 import { RETRY_POLICY } from './libs/http/retry-policy';
-import { assertNativeProxySupport } from './libs/http/proxy-agent';
 
 // Loads environment variables
 config({ quiet: true });

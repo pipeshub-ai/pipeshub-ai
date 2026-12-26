@@ -1,5 +1,8 @@
 import type { AgentOptions } from 'https';
 
+// Node reads it only when it starts. Read here, before any .env is loaded: import this module first.
+const USE_ENV_PROXY_AT_START = process.env.NODE_USE_ENV_PROXY;
+
 const PROXY_VARIABLES = [
   'HTTP_PROXY',
   'HTTPS_PROXY',
@@ -19,7 +22,8 @@ export function envProxyAgentOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): AgentOptions & { proxyEnv?: NodeJS.ProcessEnv } {
   const managed = [env.PIPESHUB_HTTP_PROXY, env.PIPESHUB_HTTPS_PROXY].some(
-    (value) => (value ?? '') !== '',
+    // Trimmed, as the Python settings read it.
+    (value) => (value ?? '').trim() !== '',
   );
   if (!managed || env.NODE_USE_ENV_PROXY !== '1') return {};
   return {
@@ -39,12 +43,12 @@ export function envProxyAgentOptions(
 export function assertNativeProxySupport(
   env: NodeJS.ProcessEnv = process.env,
   version: string = process.versions.node,
+  atStart: string | undefined = USE_ENV_PROXY_AT_START,
 ): void {
   if (!envProxyAgentOptions({ ...env, NODE_USE_ENV_PROXY: '1' }).proxyEnv) {
     return;
   }
-  // Node reads it when it starts, so a value from .env comes too late.
-  if (env.NODE_USE_ENV_PROXY !== '1') {
+  if (atStart !== '1') {
     throw new Error(
       'PIPESHUB_HTTP_PROXY / PIPESHUB_HTTPS_PROXY need NODE_USE_ENV_PROXY=1 in the environment Node starts in.',
     );

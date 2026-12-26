@@ -92,7 +92,7 @@ def is_internal_name(host: str) -> bool:
         return "." not in host or host.endswith((".svc", ".cluster.local"))
 
 
-def _listed_hosts(env: MutableMapping[str, str]) -> list[str]:
+def _listed_hosts(env: MutableMapping[str, str], machine: frozenset[str]) -> list[str]:
     """The exclusions the operator listed, in the one form every client reads."""
     entries: list[str] = []
     for name in ("NO_PROXY", "no_proxy", "PIPESHUB_NO_PROXY"):
@@ -105,20 +105,54 @@ def _listed_hosts(env: MutableMapping[str, str]) -> list[str]:
             entry = entry.removeprefix("*") if entry.startswith("*.") else entry
             entry = entry.rstrip(".")
             # httpx refuses a bracketed IPv6 entry and then fails every request it builds.
-            if entry.startswith("[") and entry.endswith("]"):
+            while entry.startswith("[") and entry.endswith("]"):
                 entry = entry[1:-1]
             if not entry:
                 continue
             if _unparsable(entry):
                 logger.warning("%s: entry %d is left out: it is not a host name, address or range", name, position)
                 continue
+            entry = _as_ascii(entry)
+            if not _httpx_reads(entry):
+                logger.warning(
+                    "%s: entry %d is left out: not every client can be built with it. List an IPv6 address "
+                    "without brackets, port or range.", name, position,
+                )
+                continue
             _warn_if_not_understood(name, raw, position, entry)
             entries.append(entry)
-            # httplib2 treats a bare domain as that one host; the others include its subdomains.
+            # httplib2 treats a bare domain as that one host; the others include its subdomains. A host added
+            # for this deployment comes back in NO_PROXY the next time, and gets no subdomains then either.
             if "." in entry.strip(".") and not entry.startswith(".") and not set(entry) & set(":/*") \
-                    and not entry.replace(".", "").isdigit():
+                    and not entry.replace(".", "").isdigit() and (name == "PIPESHUB_NO_PROXY" or entry not in machine):
                 entries.append(f".{entry}")
     return entries
+
+
+def _as_ascii(entry: str) -> str:
+    """A non-ASCII domain in the form clients send and compare."""
+    if entry.isascii():
+        return entry
+    try:
+        return ".".join(label.encode("idna").decode() if label else "" for label in entry.split("."))
+    except UnicodeError:
+        return entry
+
+
+def _httpx_reads(entry: str) -> bool:
+    """Whether httpx can build a client with *entry* in NO_PROXY. If it cannot, every client it builds fails."""
+    from httpx import InvalidURL
+    from httpx._utils import URLPattern, is_ipv4_hostname, is_ipv6_hostname
+
+    if "://" in entry or entry == "localhost" or is_ipv4_hostname(entry):
+        pattern = entry if "://" in entry else f"all://{entry}"
+    else:
+        pattern = f"all://[{entry}]" if is_ipv6_hostname(entry) else f"all://*{entry}"
+    try:
+        URLPattern(pattern)
+    except (InvalidURL, ValueError):
+        return False
+    return True
 
 
 def _unparsable(entry: str) -> bool:
@@ -149,18 +183,27 @@ def _warn_if_not_understood(name: str, raw: str, position: int, entry: str) -> N
     logger.warning("%s: %s: %s", name, shown, problem)
 
 
+def _machine_hosts(env: MutableMapping[str, str]) -> frozenset[str]:
+    """This server, the metadata addresses, and the deployment's own services and stores."""
+    hosts = list(_LOCAL_HOSTS)
+    for name, value in env.items():
+        if name in _INTERNAL_VARS or _PG_URL.match(name):
+            hosts.extend(_hosts_in(value))
+        elif _SERVER_VAR.search(name):
+            hosts.extend(h for h in _hosts_in(value) if is_internal_name(h))
+    # In the forms an earlier result is read back in (without a trailing dot), so reading it adds nothing.
+    forms = (form for host in map(_as_ascii, hosts) for form in (host, host.rstrip(".")))
+    return frozenset(form for form in forms if form and _httpx_reads(form))
+
+
 def _no_proxy(env: MutableMapping[str, str]) -> str:
-    entries = _listed_hosts(env)
+    machine = _machine_hosts(env)
+    entries = _listed_hosts(env, machine)
     # "*" turns the proxy off only as the whole value: with anything beside it some clients ignore it.
     if "*" in entries:
         return "*"
-    entries.extend(_LOCAL_HOSTS)
-    for name, value in sorted(env.items()):
-        if name in _INTERNAL_VARS or _PG_URL.match(name):
-            entries.extend(_hosts_in(value))
-        elif _SERVER_VAR.search(name):
-            entries.extend(h for h in _hosts_in(value) if is_internal_name(h))
-    return ",".join(dict.fromkeys(e for e in entries if e))
+    # Sorted: applying the settings to their own result gives the same value.
+    return ",".join(sorted({*entries, *machine}))
 
 
 def _read(path: str) -> str:
@@ -287,17 +330,20 @@ def _managed_proxies(env: MutableMapping[str, str]) -> dict[str, str]:
                 "Write it as http://[user:password@]host:port.", source,
             )
         out[name] = out[name.lower()] = full or ""
-    # Node and aiohttp do not read ALL_PROXY: the schemes it serves are named for them.
+    # Node and aiohttp do not read ALL_PROXY: the schemes it serves are named for them. A scheme cleared
+    # above is one of them, as it would be when these settings are applied again.
     if fallback := out.get("ALL_PROXY"):
-        for name in uncovered:
+        for name in (n for n in _PROXY_NAMES if not out.get(n)):
             out[name] = out[name.lower()] = fallback
     return out
 
 
-def botocore_verify(verify: bool) -> bool | None:  # noqa: FBT001
-    """The ``verify`` to hand a botocore client. With a custom CA it is None, so botocore reads
-    ``REQUESTS_CA_BUNDLE``: True would mean certifi alone."""
-    return None if verify and (os.environ.get("PIPESHUB_CA_CERT_FILE") or "").strip() else verify
+def botocore_verify(verify: bool) -> bool | str:  # noqa: FBT001
+    """The ``verify`` to hand a botocore client. With a custom CA it is the merged bundle: True would mean
+    certifi alone, and None would let ``AWS_CA_BUNDLE`` or a profile's ``ca_bundle`` replace the bundle."""
+    if verify and (os.environ.get("PIPESHUB_CA_CERT_FILE") or "").strip():
+        return os.environ.get("SSL_CERT_FILE") or verify
+    return verify
 
 
 def _added_to(name: str, existing: str | None, custom: str, bundle: str) -> str:
@@ -316,7 +362,11 @@ def settings(env: MutableMapping[str, str]) -> dict[str, str]:
 
     ca_file = (env.get("PIPESHUB_CA_CERT_FILE") or "").strip()
     if ca_file:
-        custom = _read(ca_file)
+        try:
+            custom = _read(ca_file)
+        except OSError as e:
+            # Not the error's own message: it quotes the path.
+            raise ValueError(f"PIPESHUB_CA_CERT_FILE cannot be read ({e.strerror or type(e).__name__}).") from None
         # Refuses a file that is not a PEM certificate rather than starting without the CA.
         ssl.create_default_context(cadata=custom)
         bundle = out["SSL_CERT_FILE"] = _with_ca(env.get("SSL_CERT_FILE") or _public_roots_file(), custom)
