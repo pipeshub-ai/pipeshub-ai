@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING
 
-import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer, unused_port
 
@@ -15,6 +15,9 @@ from harness_core.sandbox.egress import wire
 from harness_core.sandbox.egress.client import RemoteEgressBindings
 from harness_core.sandbox.errors import BrokerUnavailable
 from harness_core.sandbox.remote.wire import error_body, status_for
+
+if TYPE_CHECKING:
+    import pytest
 
 EVENT = "broker.egress_resync_failed"
 

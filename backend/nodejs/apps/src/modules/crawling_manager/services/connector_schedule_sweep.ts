@@ -274,7 +274,12 @@ export class ConnectorScheduleSweepService {
         ),
       );
     } catch (error) {
-      const errorClass = classifyError(error);
+      // The listing carries a token this server minted: a refusal is our configuration, not somebody's expired sign-in.
+      const { status } = error as { status?: unknown };
+      const errorClass =
+        status === 401 || status === 403
+          ? 'misconfigured'
+          : classifyError(error);
       this.logger[levelFor(errorClass)](
         'Connector schedule sweep aborted; nothing changed',
         { error_class: errorClass, error },

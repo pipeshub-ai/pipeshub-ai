@@ -490,7 +490,8 @@ tick.
   `selected_strategy` and `interval_minutes` are metadata.
 - **A schedule sweep** that cannot read the schedules or the connector list changes nothing and writes one
   `Connector schedule sweep aborted; nothing changed` with `error_class` and the error, at `levelFor(error_class)`: an unreachable
-  connector service is WARNING, our bug ERROR with the stack. The next sweep tries again.
+  connector service is WARNING; our bug, or the service refusing this server's own token (401/403, `misconfigured`), ERROR with the
+  stack. The next sweep tries again.
 
 ## Messaging consumers
 

@@ -159,6 +159,17 @@ describe('ConnectorScheduleSweepService', () => {
       expect(lines[0]).to.include({ level: 'warning', error_class: 'unavailable' })
     })
 
+    for (const status of [401, 403]) {
+      it(`stays an error when the connector service refuses our own token (${status})`, async () => {
+        const lines = await abortedLines(
+          Object.assign(new Error(`Connector service returned non-2xx status ${status}`), { status }),
+        )
+
+        expect(lines).to.have.length(1)
+        expect(lines[0]).to.include({ level: 'error', error_class: 'misconfigured' })
+      })
+    }
+
     it('stays an error when our own code failed', async () => {
       const lines = await abortedLines(new TypeError('x is not a function'))
 
