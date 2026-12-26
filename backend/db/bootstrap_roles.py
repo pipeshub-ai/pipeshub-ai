@@ -140,26 +140,32 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
     present = {r[0] for r in conn.execute("SELECT extname FROM pg_extension")}
     if set(extensions) <= present and conn.execute("SELECT to_regnamespace('ext') IS NOT NULL").fetchone()[0]:
         return
-    held = "SELECT grantor::regrole::text, inherit_option, set_option FROM pg_auth_members" \
-           " WHERE roleid = 'pipeshub_owner'::regrole AND member = current_user::regrole"
+    held = "SELECT grantor, grantor::regrole::text, inherit_option, set_option FROM pg_auth_members" \
+           " WHERE roleid = 'pipeshub_owner'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
     with conn.transaction():
-        # Changes nothing (bootstrap() has just granted it), but locks the role's memberships until the commit: nobody can revoke
-        # one between the reading below and the restoring at the end.
-        conn.execute("GRANT pipeshub_owner TO pipeshub_migrate WITH INHERIT TRUE, SET TRUE")
+        # Changes nothing (no role is a member of itself), but locks the role's memberships until the commit: nobody can revoke
+        # one between the reading below and the restoring at the end. The server's warning about it is not for the operator.
+        conn.execute("SET LOCAL client_min_messages = error")
+        conn.execute("REVOKE pipeshub_owner FROM pipeshub_owner")
+        conn.execute("SET LOCAL client_min_messages TO DEFAULT")
         borrow = not conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET') AND pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
-        before = {grantor: options for grantor, *options in conn.execute(held)} if borrow else {}
+        if borrow and (owner := conn.execute("SELECT nspowner::regrole::text FROM pg_namespace WHERE nspname = 'ext'"
+                                             " AND nspowner <> 'pipeshub_owner'::regrole").fetchone()):
+            raise ValueError(f"schema ext belongs to {owner[0]}, and the migrations need it to belong to pipeshub_owner: "
+                             "run ALTER SCHEMA ext OWNER TO pipeshub_owner, or drop it, and start this again")
+        before = {oid: options for oid, _, *options in conn.execute(held)} if borrow else {}
         if borrow:     # the server picks the grantor: this login, or a role it inherits ADMIN from
             conn.execute("GRANT pipeshub_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
-        lent = {grantor: options for grantor, *options in conn.execute(held)} if borrow else {}
+        lent = conn.execute(held).fetchall() if borrow else []
         conn.execute("CREATE SCHEMA IF NOT EXISTS ext AUTHORIZATION pipeshub_owner")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
-        for grantor, options in lent.items():      # back to what it was, for the one membership that changed
-            if grantor not in before:
+        for oid, grantor, *options in lent:      # back to what it was, for the one membership that changed
+            if oid not in before:
                 revoke = ["REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY {}"]
             else:
                 revoke = [f"REVOKE {name} OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY {{}}"
-                          for name, now, was in zip(("INHERIT", "SET"), options, before[grantor], strict=True) if now and not was]
+                          for name, now, was in zip(("INHERIT", "SET"), options, before[oid], strict=True) if now and not was]
             for statement in revoke:
                 # fixed statements; the grantor is the catalog's own text of a role, already quoted as an identifier
                 # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query

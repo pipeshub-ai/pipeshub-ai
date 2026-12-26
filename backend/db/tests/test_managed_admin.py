@@ -426,6 +426,37 @@ def test_the_bootstrap_installs_extensions_with_an_inherited_admin_option(cluste
         assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 1
 
 
+@pytest.mark.parametrize("admin", ADVERSARIAL)
+def test_an_administrator_of_any_name_installs_extensions(cluster, admin):
+    # hstore: trusted, and not one that _managed installs, or there would be nothing left to do
+    with _managed(cluster, admin) as (_, name), \
+            psycopg.connect(host="127.0.0.1", port=cluster.port, user=admin, dbname=name, autocommit=True) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["hstore"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'hstore'").fetchone()[0] == 1
+        assert not c.execute("SELECT pg_has_role('pipeshub_owner', 'USAGE')").fetchone()[0]
+
+
+def test_the_extension_step_leaves_the_migrators_membership_as_it_finds_it(cluster, bare_admin):
+    """An operator may take it away after the grants of this run and before the extensions; the lock must not bring it back."""
+    class Interrupted(psycopg.Connection):
+        def transaction(self, *args, **kwargs):
+            with cluster.admin() as su:
+                su.execute(sql.SQL("REVOKE pipeshub_owner FROM pipeshub_migrate GRANTED BY {}").format(_ident(ADMIN)))
+            return super().transaction(*args, **kwargs)
+
+    with Interrupted.connect(**bare_admin) as c:
+        bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert not c.execute("SELECT pg_has_role('pipeshub_migrate', 'pipeshub_owner', 'MEMBER')").fetchone()[0]
+
+
+def test_extensions_do_not_go_into_a_schema_of_another_owner(cluster, bare_admin):
+    with psycopg.connect(**bare_admin) as c:
+        c.execute("CREATE SCHEMA ext")
+        with pytest.raises(ValueError, match="schema ext belongs to platform_admin.*ALTER SCHEMA ext OWNER TO pipeshub_owner"):
+            bootstrap_roles.bootstrap(c, VETTED, extensions=["pg_trgm"])
+        assert c.execute("SELECT count(*) FROM pg_extension WHERE extname = 'pg_trgm'").fetchone()[0] == 0
+
+
 def test_nobody_revokes_the_membership_while_the_bootstrap_borrows_it(cluster, bare_admin):
     """A revocation that landed between the reading and the grant would be undone by the restoring."""
     tried = []
