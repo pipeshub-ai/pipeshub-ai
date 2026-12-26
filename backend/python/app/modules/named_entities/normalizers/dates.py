@@ -106,13 +106,12 @@ class NormalizationContext:
 _YEAR_LAST = re.compile(r"(?<!\w)(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2}))\b")
 # What a text needs before its language decides. The detector is made for whole paragraphs: with "San Francisco" in it a
 # short English line is detected as Italian. So most of its words must each be likelier in that language than in English,
-# and it must use everyday words of such a language, more of them than of English, and two different ones when it is short.
+# and it must use everyday words of such a language, more of them than of English.
 # Left out of both lists are words the two sides share, and parts of many names: "il" (Illinois), "della", "de", "las".
 _WORD = re.compile(r"[^\W\d_]+")
 _LANGUAGE_LETTERS = 15  # "Due date" alone is detected as Italian
 _LEAD_OVER_ENGLISH = 10  # how many times likelier than English
 _WORDS_OF_LANGUAGE = 0.75
-_SHORT_LETTERS = 30
 _WORDS_READ = 80
 _DAY_FIRST_WORDS = frozenset("""
     una con non sono come anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
@@ -182,10 +181,7 @@ def writes_day_first(texts: Sequence[str]) -> bool:
         return False
     if language in _TOLD_BY_SCRIPT:
         return True
-    own = [word for word in words if word in _DAY_FIRST_WORDS]
-    if len(own) <= sum(word in _ENGLISH_WORDS for word in words):
-        return False
-    if len(set(own)) < 2 and sum(map(len, words)) < _SHORT_LETTERS:
+    if sum(word in _DAY_FIRST_WORDS for word in words) <= sum(word in _ENGLISH_WORDS for word in words):
         return False
     each = [language_confidences(word) for word in [w for w in dict.fromkeys(words) if len(w) > 2][:_WORDS_READ]]
     return sum(word.get(language, 0) > word.get("en", 0) for word in each) > _WORDS_OF_LANGUAGE * len(each)

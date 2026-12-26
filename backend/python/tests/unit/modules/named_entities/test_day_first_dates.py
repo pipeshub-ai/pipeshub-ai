@@ -50,15 +50,17 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     (["The pizza and pasta order is due 07/03/2026."], False),
     (["Peoria IL, Moline IL, Aurora IL branch hours 07/03/2026"], False),  # "il" is no Italian word here
     (["vincenzo della valle interview 07/03/2026"], False),
-    (["auf wiedersehen party 07/03/2026"], False),  # one word of another language is a name or a title
-    (["entre nous boutique opens 07/03/2026"], False),  # and so can two be
+    (["auf wiedersehen party 07/03/2026"], False),  # a title in another language
+    (["entre nous boutique opens 07/03/2026"], False),
     (["Please forward the fattura and the contratto to our Milan team before 07/03/2026."], False),
-    (["le sue ricevute 07/03/2026"], False),  # short, and with one word of the list at most
     (["san diego padres tickets 07/03/2026 costa mesa clinic visit santa barbara wine tour rio de janeiro flight"], False),
     (["계약 시작일은 07/03/2026 입니다. 양 당사자가 서명합니다."], False),  # a language the detector does not know
     (["Il contratto decorre dal 07/03/2026."], True),  # one short sentence is enough
     (["il pagamento della fattura scade il 07/03/2026"], True),
-    (["Le contrat commence le 07/03/2026 pour une durée de douze mois."], True),
+    (["Le contrat commence le 07/03/2026."], True),
+    (["La data di inizio è il 07/03/2026."], True),
+    (["Wir informieren Sie, dass der Dienst ab dem 07/03/2026 wegen Wartung unterbrochen wird."], True),
+    (["Het contract begint op 07/03/2026 en duurt twaalf maanden."], True),
     (["Estimado cliente, le recordamos que debe responder antes del 07/03/2026. Un saludo"], True),
     (["Geachte klant, wij herinneren u eraan om vóór 07/03/2026 te antwoorden. Met vriendelijke groet"], True),
     (["Caro cliente, la merce arriva il 07/03/2026 presso la nostra sede. Grazie."], True),
@@ -107,6 +109,9 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     ("los angeles office opens 07/03/2026", "2026-07-03"),
     ("Los Angeles office opens 07/03/2026 for visitors.", "2026-07-03"),
     ("The vendor sent contratto, fattura and pagamento on 07/03/2026.", "2026-07-03"),
+    ("Le contrat commence le 07/03/2026.", "2026-03-07"),
+    ("La data di inizio è il 07/03/2026.", "2026-03-07"),
+    ("Nous vous informons que le service sera interrompu à partir du 07/03/2026 pour maintenance.", "2026-03-07"),
     ("Estimado cliente, le recordamos que debe responder antes del 07/03/2026. Un saludo", "2026-03-07"),
     ("Bonjour, merci pour votre demande. Vous trouverez ci-joint notre devis. Nous restons à votre disposition pour toute"
      " question. Cordialement. Date d'envoi: 07/03/2026", "2026-03-07"),
