@@ -687,8 +687,8 @@ class TestRawResponsesStream:
             [e async for e in t.stream(messages=[UserMessage(content="hi")])]
 
     @pytest.mark.asyncio
-    async def test_events_orjson_refuses_still_decode(self) -> None:
-        """orjson rejects NaN tokens, which stdlib json (the old decoder) takes."""
+    async def test_events_with_nan_tokens_still_decode(self) -> None:
+        """A NaN token in an event (stdlib json takes it) does not stop the stream."""
         body = (
             b'data: {"type": "response.output_text.delta", "delta": "Hi", "logprob": NaN}\n\n'
             b"data: [DONE]\n\n"
@@ -696,6 +696,13 @@ class TestRawResponsesStream:
         t = _responses_transport([body])
         events = [e async for e in t.stream(messages=[UserMessage(content="hi")])]
         assert [e.delta for e in events if isinstance(e, TextDeltaEvent)] == ["Hi"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("delta", [b"\xed\xa0\x80", b"\xff"])
+    async def test_an_event_that_is_not_utf8_fails_the_stream(self, delta: bytes) -> None:
+        body = b'data: {"type": "response.output_text.delta", "delta": "' + delta + b'"}\n\ndata: [DONE]\n\n'
+        with pytest.raises(Exception, match="utf-8"):
+            [e async for e in _responses_transport([body]).stream(messages=[UserMessage(content="hi")])]
 
     @pytest.mark.asyncio
     async def test_done_sentinel_ends_the_stream(self) -> None:
@@ -717,8 +724,8 @@ class TestRawResponsesStream:
 
 
 class TestPreEncodedBody:
-    """Responses bodies are encoded with orjson instead of the SDK's transform
-    and stdlib json. Against a real SDK client, the request on the wire must be
+    """Responses bodies are encoded with stdlib json directly, skipping the SDK's
+    transform. Against a real SDK client, the request on the wire must be
     the one `responses.create` would have sent."""
 
     @staticmethod
@@ -794,11 +801,22 @@ class TestPreEncodedBody:
             [e async for e in t.stream(messages=[UserMessage(content="hi")])]
         assert (info.value.status_code, info.value.retryable) == (429, True)
 
-    def test_falls_back_when_orjson_refuses(self) -> None:
+    def test_falls_back_when_the_encoder_refuses(self) -> None:
         t = self._wired(lambda request: None)
         assert t._encoded_body({"input": [{"a": 1}]}) == b'{"input":[{"a":1}]}'
+        assert t._encoded_body({"input": "héllo ✓"}) == '{"input":"héllo ✓"}'.encode()
+        assert t._encoded_body({"n": 2**70}) == b'{"n":1180591620717411303424}'
         assert t._encoded_body({1: "non-str key"}) is None
-        assert t._encoded_body({"n": 2**70}) is None
+        assert t._encoded_body({"t": float("nan")}) is None
+        assert t._encoded_body({"input": "lone \ud800"}) is None
+        assert t._encoded_body({"input": object()}) is None
+        deep: list = []
+        for _ in range(100_000):
+            deep = [deep]
+        assert t._encoded_body({"input": deep}) is None, "too deep to encode: the SDK path takes it"
+        # Lists of escaped strings followed by wide numbers round-trip exactly.
+        mixed = {"input": ["\x01" * n for n in range(64)] + [-(2**63), 2**64 - 1, 1.7976931348623157e308] * 64}
+        assert json.loads(t._encoded_body(mixed)) == mixed
         t._client = MagicMock()
         assert t._encoded_body({"input": []}) is None, "stubbed client keeps the SDK path"
 

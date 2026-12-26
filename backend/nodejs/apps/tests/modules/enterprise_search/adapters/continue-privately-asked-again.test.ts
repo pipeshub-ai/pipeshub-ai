@@ -145,6 +145,8 @@ describe('a private copy and an answer to an earlier owner\'s question', () => {
 
   for (const [what, over] of [
     ['it read the closed file', { ...OPEN, sourcesRead: read('rec-closed', 'rec-open') }],
+    ['an earlier answer it was given used the closed file', { ...OPEN, sourcesGiven: read('rec-closed') }],
+    ['not all it was given is known', { ...OPEN, sourcesGiven: { recordIds: [], complete: false } }],
     ['nothing says what it read', {}],
     ['not all it read is known', { ...OPEN, sourcesRead: { recordIds: ['rec-open'], complete: false } }],
   ] as const)

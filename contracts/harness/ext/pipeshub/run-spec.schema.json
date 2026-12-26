@@ -330,7 +330,7 @@
           }
         }
       },
-      "description": "A child run's workspace fork (P6.4), pinned by Node at admission when the child is granted the /workspace mount; absent for every root run and for a child without a workspace."
+      "description": "A child run's workspace fork (P6.4), pinned by Node at admission when the child is granted the /workspace mount; or the workspace of a root run whose pinned history leaves out answers its actor can't open now (forkOf revision 0: it starts empty). Absent for every other root run and for a child without a workspace."
     },
     "engineCarry": {
       "type": "object",

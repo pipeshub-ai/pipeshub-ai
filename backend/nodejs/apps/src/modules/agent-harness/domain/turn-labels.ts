@@ -157,10 +157,21 @@ const ids = (values: unknown, field?: string): string[] =>
         .filter((id): id is string => typeof id === 'string' && id !== '')
     : [];
 
+/** What a memory the run looked up is named by among its `skillLabels`, before its id: no skill's name holds a ":". */
+const MEMORY_LABEL_PREFIX = 'memory:';
+
+/** The id of the memory a `skillLabels` entry is of: named by its skill, or by a key of its own, as before. */
+const foundMemory = (entry: unknown): unknown => {
+  const { skill, memory } = record(entry) ?? {};
+  return typeof skill === 'string' && skill.startsWith(MEMORY_LABEL_PREFIX)
+    ? skill.slice(MEMORY_LABEL_PREFIX.length)
+    : memory;
+};
+
 /**
  * The kept memories whose text could have reached the run's model, from its own journal (ADR-MEM-06 E4): those its
  * pinned spec names, those its worker says it rendered (`x.pipeshub.memory.recalled`), and those its recall tool handed
- * over (`skillLabels` entries naming a `memory`). Pinned ones count even when the worker left some out: a holder too many
+ * over (`foundMemory`). Pinned ones count even when the worker left some out: a holder too many
  * only hides an answer from readers, one too few would show it.
  */
 export function memoryHolders(
@@ -184,9 +195,13 @@ export function memoryHolders(
       case MEMORY_RECALLED_EVENT:
         for (const id of ids(data?.['entries'], 'memoryId')) found.add(id);
         break;
-      case CITATIONS_EVENT:
-        for (const id of ids(data?.['skillLabels'], 'memory')) found.add(id);
+      case CITATIONS_EVENT: {
+        const labels = data?.['skillLabels'];
+        if (Array.isArray(labels))
+          for (const id of ids((labels as unknown[]).map(foundMemory)))
+            found.add(id);
         break;
+      }
       default:
         break;
     }

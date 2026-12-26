@@ -11,7 +11,9 @@ from app.sources.external.jira.jira import JiraDataSource
 from app.utils.logger import create_logger
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+
+    from app.sources.client.http.http_response import HTTPResponse
 
 logger = create_logger("jira_issue_fetcher")
 
@@ -110,12 +112,13 @@ async def batch_fetch_issues(
     by_key: bool = False,
     site_field_ids: Sequence[str] = (),
     must_read: bool = False,
+    on_answer: Callable[[HTTPResponse], None] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Fetch issues by numeric id (or, with ``by_key``, by issue key) in chunked JQL searches.
 
     ``by_key`` is for resolving keys to ids: it asks for the summary only.
     With ``must_read`` a failed search raises (``IssuesNotRead`` for an error answer); an issue then missing from the result is
-    one Jira does not have, or does not show this account.
+    one Jira does not have, or does not show this account. ``on_answer`` is given each response, which may name the account.
     """
     if not issue_ids:
         return {}
@@ -150,6 +153,8 @@ async def batch_fetch_issues(
                 raise
             continue
 
+        if on_answer is not None:
+            on_answer(response)
         if response.status != HttpStatusCode.OK.value:
             logger.warning("Jira batch search HTTP %s", response.status)
             if must_read and not _says_no_such_id(response):

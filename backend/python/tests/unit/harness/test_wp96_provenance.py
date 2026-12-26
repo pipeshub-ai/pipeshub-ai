@@ -30,6 +30,7 @@ from app.harness.labels import (
     SessionSourceLedger,
     call_provenance,
     citation_provenance,
+    citation_sources,
     own_work_label,
 )
 from app.harness.repositories import TOOL_ID as REPOSITORY_ID
@@ -217,16 +218,28 @@ def test_the_links_a_page_gave_are_journaled_whole_or_left_out() -> None:
     assert "webLinks" not in _journaled(short)
 
 
-def test_a_call_whose_address_utf_8_cannot_hold_is_journaled_with_its_numbers() -> None:
+def test_a_call_whose_address_utf_8_cannot_hold_is_journaled_with_its_numbers_and_says_it_is_incomplete() -> None:
     page = "https://example.com/\ud800"
     block = {"type": "text", "content": "See https://onyx.app/docs"}
     delta = _journaled({"ok": True, "result_type": "url_content", "url": page, "blocks": [block]})
     refs = cast("list[dict[str, str]]", delta["refs"])
-    assert [r["url"].split("#")[0] for r in refs] == ["https://example.com/\ufffd"] and refs[0]["ref"]
-    assert delta["webLinks"] == [{"page": "", "links": ["https://onyx.app/docs"]}]
-    assert "toolRecords" not in delta
+    assert [r["url"].split("#")[0] for r in refs] == ["https://example.com/?"] and refs[0]["ref"]
     read = cast("list[dict[str, Any]]", delta["webRecords"])
-    assert read and all(record["url"] == "" for record in read), "never another address than the one it was read at"
+    assert read and all(record["trimmed"] and "url" not in record for record in read), "never another address"
+    assert citation_sources(delta).complete is False
+
+
+def test_an_address_left_out_for_its_length_leaves_what_was_read_named() -> None:
+    """Only the list of links a page offers leaves a long address out: the page and a record keep their entries."""
+    delta = _delta("fetch")
+    assert LONG_LINK not in json.dumps(delta["webLinks"])
+    assert any(LONG_LINK in r["url"] for r in cast("list[dict[str, Any]]", delta["webRecords"]))
+    state = {"virtual_record_id_to_result": {"vr-1": {"id": "rec-1", "record_name": "Plan", "weburl": LONG_LINK}}}
+    read = CitationJournal(SimpleNamespace(tool_state=state)).delta("c1") or {}
+    label = citation_sources(read)
+    assert label.complete and [s.record_id for s in label.sources] == ["rec-1"]
+    record = cast("dict[str, Any]", read["records"])["vr-1"]
+    assert (record["record_name"], record["weburl"]) == ("Plan", LONG_LINK)
 
 
 @pytest.mark.parametrize("served_by", ["port", "gateway"])

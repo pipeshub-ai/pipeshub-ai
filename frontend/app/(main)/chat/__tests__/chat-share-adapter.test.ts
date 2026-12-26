@@ -227,4 +227,11 @@ describe('chat share adapter', () => {
     expect(notice).toBeTruthy();
     expect(notice).not.toBe(createChatShareAdapter('conv-1', { agentId: 'agent-1' }).notice);
   });
+
+  it('tells the owner of either chat that an answer read from files only they can open stays hidden', () => {
+    for (const { notice } of [createChatShareAdapter('conv-1'), createChatShareAdapter('conv-1', { agentId: 'agent-1' })]) {
+      expect(notice).toMatch(/files only you can open/);
+      expect(notice).toMatch(/stays hidden from them/);
+    }
+  });
 });

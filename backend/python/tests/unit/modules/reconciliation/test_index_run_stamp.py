@@ -1,4 +1,4 @@
-"""QA-CIT3b-5: the one rule for trusting reconciliation metadata: its stamp equals the record and the mapping on all
+"""The one rule for trusting reconciliation metadata: its stamp equals the record and the mapping on all
 three fields, and a field missing or None on either side never matches."""
 
 from __future__ import annotations

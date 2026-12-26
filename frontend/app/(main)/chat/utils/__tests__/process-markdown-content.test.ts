@@ -28,6 +28,36 @@ describe('processMarkdownContent citation link text', () => {
   });
 });
 
+describe('processMarkdownContent figures as link text', () => {
+  it.each([
+    ['The team closed [527](ref1) tickets.', 'The team closed 527 [1] tickets.'],
+    ['Closed [1,250](https://ref1.xyz) tickets.', 'Closed 1,250 [1] tickets.'],
+    // Not a number of the ref: its id only starts with these digits.
+    ['Since [2024](ref2024abcd-0bf9) it runs.', 'Since 2024 [1] it runs.'],
+    // A number that follows another link's is still a figure.
+    ['See [99](ref2). Closed [100](ref1) tickets.', 'See [99]. Closed 100 [1] tickets.'],
+  ])('keeps the figure: %j', (text, shown) => {
+    expect(processMarkdownContent(text)).toBe(shown);
+  });
+
+  it.each([
+    ['See [42](ref1).', 'See [42].'],
+    ['See [124](ref124).', 'See [124].'],
+    ['See [124](ref125,ref124).', 'See [124].'],
+    ['See [[527]](ref1).', 'See [[527]].'],
+    ['See [100](https://app.test/record/ab/preview#blockIndex=0).', 'See [100].'],
+  ])('leaves a citation number as before: %j', (text, shown) => {
+    expect(processMarkdownContent(text)).toBe(shown);
+  });
+
+  it('keeps badge 100 a badge after 1 to 99', () => {
+    const badges = Array.from({ length: 100 }, (_, i) => i + 1);
+    expect(processMarkdownContent(badges.map((n) => `[${n}](ref${n + 500})`).join(' '))).toBe(
+      badges.map((n) => `[${n}]`).join(' '),
+    );
+  });
+});
+
 describe('citationLinkLabel', () => {
   it.each([
     ['NW-118', 'NW-118'],

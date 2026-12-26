@@ -316,17 +316,19 @@ def test_a_trimmed_delta_keeps_the_newest_entry_it_cannot_name() -> None:
 
 
 def test_a_trimmed_delta_with_text_utf_8_cannot_hold_names_every_source_or_says_it_cannot() -> None:
-    from app.harness.citations import _FIELD_MAX_ITEMS, bound_delta
+    from app.harness.citations import _FIELD_MAX_ITEMS
     from app.harness.labels import citation_sources
 
     live = [*(_live(i % 10, 10) for i in range(_FIELD_MAX_ITEMS + 5)), _live(10, 10)]  # the last is the only one of its item
+    before = citation_sources({"finalResults": live})
     live[0]["metadata"]["note"] = "half \ud800 pair"
-    data: dict[str, Any] = {"finalResults": live}
-    before = citation_sources(data)
-    bound_delta(data, log=MagicMock())
-    canonical_json(data)
-    assert data["finalResults"], "trimmed, not given up"
-    after = citation_sources(data)
+    context = _context([], {})
+    context.tool_state["final_results"] = live
+    delta = CitationJournal(context).delta("c1")
+    assert delta is not None
+    canonical_json(delta)
+    assert delta["finalResults"], "trimmed, not given up"
+    after = citation_sources(delta)
     assert before.complete and (not after.complete or after.sources == before.sources)
 
 

@@ -25,7 +25,10 @@ from harness_core.effects.types import ToolEffect
 from harness_core.journal.types import JournalEvent, NewEvent
 from harness_core.kernel.durable import ToolExecution
 from harness_core.logs import HarnessLog
-from harness_core.memories.recall_tool import RECALL_MEMORIES_TOOL
+from harness_core.memories.recall_tool import (
+    MEMORY_LABEL_PREFIX,
+    RECALL_MEMORIES_TOOL,
+)
 from tests.unit.harness_core.durable.support import RUN, World, reply, scripted
 
 if TYPE_CHECKING:
@@ -83,12 +86,13 @@ def test_an_empty_recall_or_a_skill_read_is_not_a_memory_serve() -> None:
     assert sensitivity_of(ledger.source_records("run-1")) == "public"
 
 
-def test_a_recall_tool_hit_is_a_serve_and_the_session_stays_private_for_its_later_runs() -> None:
+@pytest.mark.parametrize("named", [{"skill": f"{MEMORY_LABEL_PREFIX}m1"}, {"memory": "m1"}], ids=["as-journaled", "as-before"])
+def test_a_recall_tool_hit_is_a_serve_and_the_session_stays_private_for_its_later_runs(named: dict[str, JsonValue]) -> None:
     ledger = SessionSourceLedger()
     later = _event(5, "run.admitted", {"runKind": "interactive", "principalRef": "p_alice"}, run="run-2")
     ledger.apply([
         ADMITTED,
-        _event(2, CITATIONS_EVENT, {"skillLabels": [{"memory": "m1", "label": SOURCE_FREE}]}),
+        _event(2, CITATIONS_EVENT, {"skillLabels": [{**named, "label": SOURCE_FREE}]}),
         _event(3, "x.pipeshub.answer.finalized", {"label": SOURCE_FREE}),
         _event(4, "run.completed", {}),
         later,
@@ -115,7 +119,7 @@ def test_an_unknown_label_stays_unknown_not_private() -> None:
 
 
 async def _recall(args: Mapping[str, JsonValue], ctx: ToolContext) -> ToolExecution:
-    found = {"skillLabels": [{"memory": "m1", "label": SOURCE_FREE}]}
+    found = {"skillLabels": [{"skill": f"{MEMORY_LABEL_PREFIX}m1", "label": SOURCE_FREE}]}
     return ToolExecution(status="ok", content="You said your manager is Dana.", events=(NewEvent(CITATIONS_EVENT, found, critical=False),))
 
 
