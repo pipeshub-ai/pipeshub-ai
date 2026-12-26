@@ -79,8 +79,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
 
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
   const handedOver = async (org: string, bob: string, ann: string, theirs?: NewMessage[]): Promise<{ chatId: string; lastAnswer: string }> => {
-    // The first two name nobody, as the durable harness stores its owner's turns.
-    const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurns(bob)];
+    // The first three name nobody, as the durable harness stores its owner's turns.
+    const [first, ...rest] = theirs ?? [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...plainTurn('redwing', { sourcesRead: { recordIds: [READ], complete: true } }), ...plainTurns(bob)];
     const chat = await repo.openSession(
       { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
       first!,
@@ -220,6 +220,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       });
 
       for (const [name, used] of [
+        ['redwing', 'read a source and does not cite it, stored without a name'],
         ['lark', 'read a source and does not cite it'],
         ['martin', 'names no source'],
         ['oriole', 'does not say all it read'],
