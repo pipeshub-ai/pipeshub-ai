@@ -39,6 +39,9 @@ import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
+import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
 import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
 import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
 import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
@@ -248,6 +251,12 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: new MongoConversationRepository(),
     registry: new MongoPartRegistry(),
     docStore: 'mongo',
+    marking: {
+      registry: (marks) => new MongoPartRegistry(marks),
+      feed: new MongoMemoryIndexFeed(),
+      outbox: new MongoOutboxRepository(),
+      wakeUps: (partitionKey) => OutboxEvent.countDocuments({ topic: BrokerTopic.MEMORY_INDEX_EVENTS, key: partitionKey }),
+    },
     newId: () => new mongoose.Types.ObjectId().toHexString(),
     rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
       const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
@@ -279,6 +288,23 @@ describe('MongoConversationRepository against a real MongoDB', function () {
   };
   describeMemoryPartsContract(partsFixture);
   describePartRegistryContract(partsFixture);
+
+  it('an edit says who wrote the new text on a row whose stored metadata is null', async () => {
+    const repo = new MongoConversationRepository();
+    const org = new mongoose.Types.ObjectId().toHexString();
+    const user = new mongoose.Types.ObjectId().toHexString();
+    const s = await repo.openSession(
+      { orgId: org, userId: user, initiator: user, lastActivityAt: 1, status: 'Complete', sessionType: 'chat' },
+      { messageType: 'user_query', content: 'q' },
+    );
+    const [row] = await repo.listMessages(s._id, { orgId: org });
+    await ChatSessionMessage.collection.updateOne({ _id: new mongoose.Types.ObjectId(row!.dto._id) }, { $set: { metadata: null } });
+    const edited = await inOrg(org, () =>
+      repo.updateUserQueryContent(row!.dto._id, org, s._id, 'edited', undefined, undefined, { userId: user, saidBy: user }),
+    );
+    expect(edited).to.include({ content: 'edited' });
+    expect(edited!.metadata?.partAuthorId).to.equal(user);
+  });
 
   it('without transactions, a put that writes back a lost holder\'s content between the repair\'s check and its delete keeps the holder', async () => {
     const registry = new MongoPartRegistry();

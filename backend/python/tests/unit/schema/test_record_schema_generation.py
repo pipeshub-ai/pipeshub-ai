@@ -71,6 +71,11 @@ PINNED = {
     # b4a9df948af02c3e07e9d06ac46ba320090acfc9280f76793b3d9e536f703923), which collide with main's 20 and 21 above and are recorded
     # here only; 22 is above both.
     22: "aa3d6c91a2a2336164a9caa4d42542a77bcbab09f039180115c85f0f168729aa",  # 21 + the claim fields (extractedAttributes, valuesAsOf, sourceVersion, attrRev, changedAt) and the resolved values (rv_*, rvFence, rvHash)
+    # Builds of the link-keys change stamped 19 (18 + linkKeysDigest, linkRefsDigest, linksJoinPending:
+    # 1550aa824f9aa348d3ec902bac32512c66c80743b6a704629782150e1baf3385) and 22 (21 + the same fields:
+    # c2c20029add58880d23602f434ab2236460785b7ccefd526daf7d5d1c218e28e), which collide with main's 19 and 22 above and are
+    # recorded here only; 23 is above both.
+    23: "876d5d04fc9de6cd32872b66ea9f91d0b1cc4ce4e3aea88f427034f078e8b857",  # 22 + linkKeysDigest, linkRefsDigest, linksJoinPending (links between records of different connectors)
 }
 # Change record_group_schema's rule -> bump RECORD_GROUP_SCHEMA_GENERATION, then pin the new hash here.
 RECORD_GROUPS_PINNED = {
@@ -95,7 +100,7 @@ APPS_PINNED = {
     # Builds with the property sweep stamped 6 for their own rule (5 + propSweepEpoch, propSweep); 7 is above both.
     7: "f126a589f37741f194a8c265c4a163d255d2eb2107cda444064cda2276e94c7e",  # 6 + propSweepEpoch, propSweep
     8: "416aa83ffdeec758e5f44f469d735453043fc77e2632bfa8a2412c3c91042ae6",  # + bootResumeToken
-    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (round 14's rule: a database a round-14 build raised to 9 must be widened by 10)
+    9: "cb379a6acc9b408f8b25943d3617d7f19f9a81133f1ce4d18da2bb12c246741e",  # + syncStartClock, syncStartedAtStore (an earlier build's rule: a database that build raised to 9 must be widened by 10)
     10: "70bf61d6e62d196528d7a8dc2c66d00d72f96faea9b53b269e3d336617581b00",  # + syncStartedAtStoreFor, syncHeartbeatClock, syncHeartbeatSeen, syncHeartbeatSeenAt
     11: "eb8613495d79a9dae4c0cced61e444bb2eb12527d65373bccfb7686b75d4c771",  # + failedSyncsInARow
     12: "239de0ad84910230520c8d70c4db0238f1a7c9a297ee513923232ee8a8a1a16c",  # + syncRunPod, syncStopRequestedFor
@@ -116,6 +121,7 @@ APPS_PINNED = {
     # fd71353785f0d8d455bc176e7f6273aa5a3a2c2b2cf0f2c64884ca271f6af5d4. They collide with main's own; 16 is above them all.
     16: "6840a2a5b69ae2ad7b48b7369e52c42a5f22c440fcb3754a01c499e536471e5b",  # + syncProgress, syncRuns, lastSyncError, awaitingFirstSync, readyAtTimestamp
     17: "6a628f3866e0f6132c0ee794557d2ac9bb35a5977b81179774096584d49c13b5",  # + switchOffNoticePendingAt
+    18: "a18a7141db7c6413ebad6f7f821b32260c274ea56d8ad6da7937af9aebe35e18",  # + linkKeysRunFor, linkKeysRunVersion, linkCatchUpFrom
 }
 
 

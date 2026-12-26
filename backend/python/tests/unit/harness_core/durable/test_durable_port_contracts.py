@@ -33,6 +33,20 @@ from harness_core.kernel.durable.transcript import NoNoteResolver, PlainImported
 from harness_core.kernel.fold import RunState
 from harness_core.logs import HarnessLog
 from harness_core.memories.memory import InMemoryMemorySource
+from harness_core.memories.packet import (
+    PACKET_HEADER,
+    PACKET_HEADER_REF,
+    PACKET_SLOT,
+    MemoryPacketResolver,
+    MemoryPacketStep,
+    PacketCandidate,
+    PacketContextHost,
+    PacketContextShaper,
+    Passage,
+    RoutedNoteResolver,
+    SearchFound,
+    render_passage,
+)
 from harness_core.memories.recall import (
     HEADER_REF,
     MEMORY_SLOT,
@@ -245,6 +259,29 @@ class TestMemoryRecallStep(PreRunStepContract):
         return MemoryRecallStep(InMemoryMemorySource([PREFERENCE]), log=LOG)
 
 
+WORDS = "We picked the lakeside venue for the offsite."
+PASSAGE = Passage(PacketCandidate("a" * 64, 0, len(WORDS)), WORDS, "user", 1_767_225_600_000, "unknown")
+
+
+class OnePassage:
+    """A packet gate and search over one passage the gate allows (memory v2 B1)."""
+
+    async def probe(self) -> int:
+        return 3
+
+    async def serve(self, candidates: Sequence[PacketCandidate]) -> Sequence[Passage]:
+        return [PASSAGE] if PASSAGE.candidate in candidates else []
+
+    async def search(self, query: str, seq: int, limit: int) -> SearchFound:
+        return SearchFound("results", (PASSAGE.candidate,))
+
+
+class TestMemoryPacketStep(PreRunStepContract):
+    @pytest.fixture
+    def pre_run_step(self) -> MemoryPacketStep:
+        return MemoryPacketStep(OnePassage(), OnePassage(), run_id="run-1", log=LOG)
+
+
 class TestStaticPostRunStep(PostRunStepContract):
     @pytest.fixture
     def post_run_step(self) -> StaticPostRunStep:
@@ -323,6 +360,33 @@ class TestMemoryNoteResolver(NoteResolverContract):
         }
 
 
+
+class TestMemoryPacketResolver(NoteResolverContract):
+    """Memory v2 B1: the packet notes' resolver, through the run's packet gate."""
+
+    @pytest.fixture
+    def note_resolver(self) -> tuple[MemoryPacketResolver, dict[str, str]]:  # type: ignore[override]
+        return MemoryPacketResolver(OnePassage()), {
+            PACKET_HEADER_REF: PACKET_HEADER,
+            PASSAGE.candidate.ref: render_passage(PASSAGE),
+        }
+
+
+class TestRoutedNoteResolver(NoteResolverContract):
+    """Memory v2 B1: the standing note's and the packet's resolvers behind one."""
+
+    @pytest.fixture
+    def note_resolver(self) -> tuple[RoutedNoteResolver, dict[str, str]]:  # type: ignore[override]
+        pref = RecalledMemory("mem_pref", "user", "preference", "Prefers answers in German.", {})
+        packet = MemoryPacketResolver(OnePassage())
+        standing = MemoryNoteResolver(InMemoryMemorySource([pref]), log=HarnessLog.named("tests.memories"))
+        return RoutedNoteResolver([(packet.handles, packet), (lambda _ref: True, standing)]), {
+            HEADER_REF: HEADER,
+            memory_ref("mem_pref"): render_entry(pref),
+            PACKET_HEADER_REF: PACKET_HEADER,
+            PASSAGE.candidate.ref: render_passage(PASSAGE),
+        }
+
 # ---- DP10 TurnShaper, DP11 ResponseReview, DP15 ContextHost ----
 
 MEMORY_STATE = RunState(
@@ -360,6 +424,19 @@ class TestMemoryContextShaper(TurnShaperContract):
         return Fresh(lambda: MemoryContextShaper(PassThroughTurnShaper()))
 
 
+PACKET_STATE = RunState(
+    run_id="run-1",
+    slots={PACKET_SLOT: {"outcome": "results", "note": {
+        "key": "memory.packet.run-1", "refs": [PACKET_HEADER_REF, PASSAGE.candidate.ref], "hash": "sha256:" + "0" * 64}}},
+)
+
+
+class TestPacketContextShaper(TurnShaperContract):
+    @pytest.fixture
+    def shapers(self) -> Fresh[PacketContextShaper]:  # type: ignore[override]
+        return Fresh(lambda: PacketContextShaper(PassThroughTurnShaper(), MemoryPacketResolver(OnePassage())), PACKET_STATE)
+
+
 class TestAcceptingResponseReview(ResponseReviewContract):
     @pytest.fixture
     def reviews(self) -> Fresh[AcceptingResponseReview]:  # type: ignore[override]
@@ -376,6 +453,12 @@ class TestMemoryContextHost(ContextHostContract):
     @pytest.fixture
     def hosts(self) -> Fresh[MemoryContextHost]:  # type: ignore[override]
         return Fresh(lambda: MemoryContextHost(DefaultContextHost()))
+
+
+class TestPacketContextHost(ContextHostContract):
+    @pytest.fixture
+    def hosts(self) -> Fresh[PacketContextHost]:  # type: ignore[override]
+        return Fresh(lambda: PacketContextHost(DefaultContextHost()), PACKET_STATE)
 
 
 # ---- DP13 ChildResultShaper, DP14 LoopDirector ----

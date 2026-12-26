@@ -64,7 +64,7 @@ from app.utils.record_access import knowledge_user_id_of
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
-from .models import NavigationView
+from .models import NavigationView, NodeRow
 from .navigator import GraphNavigator, ListingFailedError
 from .ops import INVALID_CALL
 from .ops.entity_filters import remember_record_groups
@@ -105,11 +105,11 @@ from .views import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from app.agent_loop_lib.core.messages import Part
     from app.agent_loop_lib.core.types import ToolResult
     from app.agent_loop_lib.tools.base import Tool
-
-    from .models import NodeRow
 
 logger = logging.getLogger(__name__)
 
@@ -770,12 +770,28 @@ class KnowledgeGraph:
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
-        cite_refs = await cite_listed_records(state, graph_provider, org_id, _listed_facts(view, fetchable))
         # A cursor page is past the first: no header, breadcrumbs or related again.
         shown_page = 2 if cursor else page
-        text, emitted = render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs)
-        # Only the groups this reply shows: the opened node and rows past the byte cap or the
-        # access filters above are left out, and the path only on the first page.
+        facts = _listed_facts(view, fetchable)
+        renders: list[tuple[str, list[str]]] = []
+
+        def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
+            """Render the listing, and return its facts as it printed them."""
+            shortened: dict[str, NodeRow | str] = {}
+            renders.append(
+                render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs, shortened),
+            )
+            return {**facts, **{
+                rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
+                for rid, cut in shortened.items() if rid in facts
+            }}
+
+        cite_refs = await cite_listed_records(state, graph_provider, org_id, facts, shown=render)
+        if not renders:
+            render(cite_refs)
+        text, emitted = renders[-1]
+        # Only the groups this reply shows: rows the access filters above removed are not
+        # in it, and the path only on the first page.
         # search(entity_ids) re-checks every record anyway.
         path = view.breadcrumbs if shown_page == 1 else []
         shown = set(emitted) | {crumb.id for crumb in path}
@@ -1150,6 +1166,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base",
     )
+    @gate_once_per_call
     async def search(
         self,
         query: str | None = None,
@@ -1236,6 +1253,7 @@ class KnowledgeGraph:
         args_summary=lambda args: f'Summarized results for "{args.get("query", "")}"' if args.get("query") else None,
         display_name="Summarized results in isolation",
     )
+    @gate_once_per_call
     async def summarize(
         self,
         query: str,
@@ -1347,6 +1365,7 @@ class KnowledgeGraph:
         ),
         display_name="Searched knowledge graph entities",
     )
+    @gate_once_per_call
     async def search_entities(
         self,
         query: str | None = None,
@@ -1364,6 +1383,7 @@ class KnowledgeGraph:
             named_entity_kinds=named_entity_kinds,
         )
 
+    @gate_once_per_call
     async def _search_entities_with_queries(
         self,
         query: str | None = None,
@@ -1461,6 +1481,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records connected to entity",
     )
+    @gate_once_per_call
     async def find_records_by_entity(
         self,
         entity_id: str | None = None,
@@ -1496,8 +1517,11 @@ class KnowledgeGraph:
             "approximate when a limit stopped it). Use it instead of counting search results. Results lead "
             "with the total, then a page of matching records to cite.\n\n"
             "where: conditions that must all hold. Each is one of {\"field\": name, \"in\": [values]}, "
-            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive), "
+            "{\"field\": name, \"from\": ..., \"to\": ...} (dates as YYYY-MM-DD, inclusive, or relative: now, "
+            "today, today-7d, now-24h; past due is {\"field\": \"due\", \"to\": \"today-1d\"}), "
+            "{\"field\": name, \"missing\": true|false}, "
             "{\"person\": {\"role\": role, \"name\": full name, email or \"me\"}}, "
+            "{\"person\": {\"role\": role, \"missing\": true}} (nobody holds it: unassigned), "
             "{\"organization\": {\"ids\": [...]}}, "
             "{\"linked_to\": {\"ids\": [record ids]}}, {\"entity\": {\"type\": ..., \"id\": ...}}, "
             + _added_conditions_text()
@@ -1505,15 +1529,24 @@ class KnowledgeGraph:
             + "or {\"any_of\": [...]}, {\"all_of\": [...]}, {\"not\": {...}}.\n"
             f"Fields: {_record_field_guide()}.\n{_record_work_guide()}\nRoles: {_record_roles_guide()}.\n"
             "Values are not listed here: pass describe=[field] to get a field's values among the matches; "
-            "describe also takes the name of a field not listed (a custom field such as \"story points\"), "
-            "which finds the attributes of that name in the sources the user can open. "
+            "describe also takes the name of a field not listed (a custom field such as \"story points\"): "
+            "it finds the attributes of that name you can see, each with its key and values. Use the key as "
+            "a field in where, group_by or aggregate (its values match exactly, case included). "
             "A person name matching several people lists them to pick by email. "
             "Get organization and entity ids from search_entities.\n\n"
             "Examples: highest-priority tickets opened in March: where=[{\"field\": \"priority\", \"in\": "
             "[\"HIGHEST\"]}, {\"field\": \"created\", \"from\": \"2026-03-01\", \"to\": \"2026-03-31\"}]. "
             "Won deal value by month: where=[{\"field\": \"deal_outcome\", \"in\": [\"WON\"]}], "
             "aggregate={\"op\": \"sum\", \"field\": \"amount\"}, group_by={\"month\": \"close_date\"}.\n\n"
-            "A record that does not carry a field is reported as not counted, never as a non-match."
+            "A record that does not carry a field is reported as not counted, never as a non-match.\n\n"
+            "text: the words no field covers. A word goes in where only if it names a field and value, a person, an "
+            "organisation, a container, a date window on the field meant, or a record type; topics, symptoms and wording go "
+            "in text.about, and exact strings the user typed (quoted text, error codes, ids) in text.phrases. Never drop a "
+            "word or use a neighbouring field; never also call search for the same question. The filter alone decides the "
+            "total and groups: about ranks the matches, each phrase gets its own count. Both read only each record's own "
+            "body text, not titles, comments or linked records. Open P1 bugs about checkout latency: "
+            "where=[{\"field\": \"priority\", \"in\": [\"HIGHEST\"]}, {\"field\": \"item_type\", \"in\": [\"BUG\"]}], "
+            "text={\"about\": \"checkout latency\"}."
         ),
         parameters=[
             ToolParameter(
@@ -1561,11 +1594,20 @@ class KnowledgeGraph:
                 name="cursor", type=ParameterType.STRING, required=False,
                 description="Cursor from the previous page's output, copied exactly. Omit for the first page.",
             ),
+            ToolParameter(
+                name="text", type=ParameterType.OBJECT, required=False,
+                description='{"about": topic or wording to rank by, "phrases": [exact strings the user typed, up to 5]}.',
+                properties={
+                    "about": {"type": "string"},
+                    "phrases": {"type": "array", "items": {"type": "string"}},
+                },
+            ),
         ],
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         args_summary=lambda args: "Queried records",
         display_name="Queried records",
     )
+    @gate_once_per_call
     async def find_records(
         self,
         where: list[dict[str, Any]] | None = None,
@@ -1576,12 +1618,13 @@ class KnowledgeGraph:
         limit: int | None = None,
         sort: str | None = None,
         cursor: str | None = None,
+        text: dict[str, Any] | None = None,
     ) -> tuple[bool, str]:
         """Exact record query — calls ops/record_query.py."""
         from .ops.record_query import execute_find_records
         return await execute_find_records(
             self.state, where=where, aggregate=aggregate, group_by=group_by, describe=describe,
-            top=top, limit=limit, sort=sort, cursor=cursor,
+            top=top, limit=limit, sort=sort, cursor=cursor, text=text,
         )
 
     @tool(
@@ -1655,6 +1698,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found records by typed value",
     )
+    @gate_once_per_call
     async def find_records_by_value(
         self,
         kinds: list[str] | None = None,
@@ -1723,6 +1767,7 @@ class KnowledgeGraph:
         tags=[Tag(key="category", value="knowledge"), Tag(key="type", value="read"), Tag(key="effect", value="read")],
         display_name="Found entities mentioned together",
     )
+    @gate_once_per_call
     async def find_co_mentioned_entities(
         self, entity_ids: list[str], kinds: list[str] | None = None, limit: int = 20,
     ) -> tuple[bool, str]:
@@ -1796,6 +1841,7 @@ class KnowledgeGraph:
         ),
         display_name="Found records linked to a person",
     )
+    @gate_once_per_call
     async def find_records_by_person(
         self,
         person: str | None = None,
@@ -1879,6 +1925,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _search_by_entities_result_summary(args, result),
         display_name="Searched records mentioning named entities",
     )
+    @gate_once_per_call
     async def search_by_entities(
         self,
         mentions: list[dict[str, Any]] | None = None,
@@ -1897,14 +1944,17 @@ class KnowledgeGraph:
         from .entity_search_surface import retired_tools
         return retired_tools(self, tools, knowledge_graph_policy_in(self.state))
 
+    @gate_once_per_call
     async def _merged_find_records_by_entity(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_entity
         return await find_records_for_entity(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_person(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_person
         return await find_records_for_person(self.state, **args)
 
+    @gate_once_per_call
     async def _merged_find_records_by_value(self, **args: Any) -> tuple[bool, str]:  # noqa: ANN401
         from .ops.merged_listings import find_records_for_value
         return await find_records_for_value(self.state, **args)
@@ -2155,6 +2205,7 @@ class KnowledgeGraph:
         result_summary=lambda args, result: _timeline_result_summary(args, result),
         display_name="Searched the knowledge base over time",
     )
+    @gate_once_per_call
     async def search_timeline(
         self,
         query: str | None = None,

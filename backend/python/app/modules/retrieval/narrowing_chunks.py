@@ -4,7 +4,7 @@ Each chunk is an ordinary search under the same permission filter with one more 
 access check on its own. Here the answers are put together: the hits of all chunks ranked by score, the best ``limit`` kept, each record once, the flags
 joined. A chunk that failed (any status other than success or "nothing found") is returned as it is: a failure is never merged away. The one
 exception is a chunk storage could read none of the matches of (``storage_unavailable``): it is merged as a chunk with no passages that
-carries its incomplete flags, so the readable chunks still answer, and the merged answer is that outage only when every chunk was one.
+carries its incomplete flags, so the readable chunks still answer; when no chunk has a readable record, the merged answer is that outage.
 """
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def merge_chunk_responses(responses: Sequence[dict[str, Any]], limit: int, *, in
                 out[flag] = value
         if incomplete:
             out["narrowingIncomplete"] = True
-        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found" (SEC-184).
+        # No chunk has a readable record: with storage lost anywhere, that is an outage, not "nothing found".
         return storage_outage(out) if outage else out
     seen: set[Any] = set()
     hits: list[dict[str, Any]] = []

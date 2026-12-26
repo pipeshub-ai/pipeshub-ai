@@ -365,7 +365,19 @@
       "credentialsNewPairPartialError": "Introduce el ID de la clave de acceso y la clave de acceso secreta, o elige el rol de IAM arriba.",
       "credentialsKeptOnlyForSameBucket": "El par de claves guardado solo se conserva para el bucket y la región con los que se guardó. Vuelve a introducir las claves o elige el rol de IAM.",
       "regionPlaceholder": "p. ej., us-east-1",
-      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar."
+      "reloadFailed": "No se pudo leer la configuración guardada después de guardar. Recarga la página antes de volver a guardar.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Usar una clave de cuenta",
+      "azureUseIdentity": "Usar la identidad administrada o de carga de trabajo de este servidor (sin clave)",
+      "azureIdentityHint": "PipesHub inicia sesión con la identidad del servidor en el que se ejecuta. Asigne a esa identidad el rol Storage Blob Data Contributor en la cuenta de almacenamiento. Al guardar se elimina la clave guardada anteriormente.",
+      "azureUploadNote": "Las subidas a colecciones en Azure Blob Storage necesitan una versión de PipesHub que envíe el encabezado de tipo de blob de Azure. Sin ese cambio fallan.",
+      "gcsUseKey": "Usar una clave de cuenta de servicio",
+      "gcsUseIdentity": "Usar las credenciales predeterminadas de aplicación de este servidor (sin clave)",
+      "gcsIdentityHint": "PipesHub inicia sesión con la cuenta de servicio del servidor en el que se ejecuta. Asígnele el rol Storage Object Admin en el bucket y el rol Service Account Token Creator sobre sí misma para que pueda firmar enlaces de descarga. Al guardar se elimina la clave guardada anteriormente.",
+      "gcsKeyLabel": "Archivo de clave de cuenta de servicio (JSON)*",
+      "gcsKeyStored": "Hay una clave guardada. Elija un archivo solo para sustituirla.",
+      "gcsKeyUnreadable": "No se pudo leer ese archivo. Vuelve a seleccionarlo.",
+      "gcsKeyEmpty": "Ese archivo está vacío. Elige el archivo de clave de tu cuenta de servicio."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1243,6 +1255,8 @@
     "temporaryChatTooltip": "Inicia un chat temporal. No se guarda en tu historial ni en la búsqueda.",
     "temporaryChatClose": "Cerrar chat temporal",
     "temporaryChatDeleted": "Chat temporal eliminado",
+    "temporaryChatDeleteFailed": "No se pudo eliminar el chat temporal",
+    "temporaryChatDeleteFailedDescription": "Volveremos a intentarlo la próxima vez que abras la aplicación y después de 24 horas.",
     "temporaryChatNoticeSaved": "No aparecerá en tu historial ni en la búsqueda, y no se puede compartir, fijar ni bifurcar.",
     "temporaryChatNoticeDeleted": "Se elimina al cerrarlo y, en cualquier caso, a las 24 horas. Si actualizas la página, se mantiene.",
     "temporaryChatPlaceholder": "Pregunta lo que quieras. Este chat no se guardará",
@@ -1632,6 +1646,7 @@
         "visibilityPrivateOwner": "Privado para el propietario",
         "toolsStatusNone": "Ninguna activada",
         "toolsSubtitle": "Los chats de este proyecto solo pueden usar las herramientas que marques aquí.",
+        "toolUnavailable": "Una herramienta que no puedes usar",
         "toolKind": {
           "read": "Lee datos",
           "write": "Hace cambios",
@@ -2032,6 +2047,11 @@
     "mentionYourApps": "Sus aplicaciones",
     "mentionCollections": "Colecciones",
     "sourceUnavailable": "Una fuente que no puedes abrir",
+    "notSentChatChanged": "Tu pregunta no se ha enviado porque el chat ha cambiado mientras tanto. Vuelve a hacerla en el chat al que pertenece.",
+    "nothingOpen": {
+      "picked": "No puedes abrir ninguna de las fuentes a las que se limita este chat. Elige otras fuentes o quita estas para preguntar en todo lo que puedes abrir.",
+      "question": "No puedes abrir ninguna de las fuentes en las que se hizo esta pregunta. Elige otras fuentes y vuelve a preguntar."
+    },
     "sourceLoading": "Cargando…",
     "mentionBack": "Atrás",
     "mentionRemove": "Quitar {{name}}",
@@ -2509,6 +2529,7 @@
         "removeUserThisOrg": "esta organización",
         "removeUserErases": "Se borran sus chats privados, archivos subidos, espacios de trabajo, entornos aislados de código e inicios de sesión de motores. No se puede deshacer.",
         "removeUserSharedChats": "Los chats que compartió con otras personas no se borran. Pasan a un administrador, así quienes los recibieron los conservan.",
+        "removeUserTeams": "Si es la única persona propietaria activa de un equipo, un administrador pasa a ser su propietario.",
         "removeUserDeleteData": "Eliminar también sus datos",
         "removeUserDeleteDataHint": "Las bases de conocimiento, agentes, plantillas, habilidades y proyectos a los que solo esa persona tenía acceso se eliminan cuando se purga la cuenta, en lugar de pasar a ti. Lo que haya compartido con otros sigue pasando a un administrador.",
         "removeButton": "Eliminar",
@@ -2651,7 +2672,10 @@
         "invalidBlocksSend_other": "Hay {{count}} direcciones no válidas marcadas en rojo. Corrígelas o elimínalas para enviar invitaciones.",
         "warnMember": "{{email}} ya es miembro, así que no se enviará ninguna invitación a esta dirección.",
         "warnInvited": "{{email}} ya recibió una invitación. Si la envías de nuevo, se reenviará.",
-        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
+        "warnMany": "Algunas direcciones ya son miembros o ya tienen una invitación. Los miembros se omiten y las invitaciones pendientes se envían de nuevo.",
+        "warnRemoved": "{{email}} se eliminó de este espacio de trabajo. Si envías la invitación, se recuperarán su cuenta anterior y los datos que aún se conserven.",
+        "warnErasing": "{{email}} se está eliminando de forma permanente y ahora no se puede invitar. Quita esta dirección de la lista o inténtalo más tarde.",
+        "warnManyRemoved": "Algunas direcciones son de personas eliminadas. Las invitaciones recuperan sus cuentas anteriores y los datos que aún se conserven. Los miembros se omiten y las invitaciones pendientes se envían de nuevo."
       },
       "bulk": {
         "resendInvite": "Reenviar invitación",
@@ -3261,6 +3285,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Al guardar se elimina cualquier clave de API o archivo de clave guardado para este modelo.",
       "title": "Modelos de IA",
       "subtitle": "Configure y gestione modelos de IA de distintos proveedores",
       "searchPlaceholder": "Buscar...",
@@ -5378,7 +5403,8 @@
           "applies": "Este cambio llega a la búsqueda en un máximo de 30 segundos.",
           "blocker": {
             "serving_off": "La búsqueda más rápida está desactivada en esta implementación.",
-            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida."
+            "store_unsupported": "El almacén de vectores de esta implementación no admite la búsqueda más rápida.",
+            "switch_again": "La búsqueda más rápida no se volvió a activar. Cambie a la comprobación clásica y luego vuelva a la búsqueda más rápida."
           },
           "saveError": "No se pudo cambiar este ajuste. Inténtalo de nuevo."
         },
@@ -7477,7 +7503,9 @@
         "container": "Contenedor",
         "mountName": "Nombre del montaje",
         "baseUrl": "URL base",
-        "accessKeyPair": "Par de claves de acceso (guardado)"
+        "accessKeyPair": "Par de claves de acceso (guardado)",
+        "serverIdentity": "Identidad del servidor (sin clave)",
+        "serviceAccountKey": "Clave de cuenta de servicio"
       },
       "switchDialog": {
         "title": "¿Cambiar dónde se guardan los archivos?",
@@ -8248,6 +8276,9 @@
     "signUp": {
       "title": "Comenzar",
       "subtitle": "¡Bienvenido a Pipeshub, empecemos!",
+      "setupTokenLabel": "Token de configuración*",
+      "setupTokenPlaceholder": "Pega el token de configuración",
+      "setupTokenHint": "Demuestra que administras este servidor. El instalador lo muestra al terminar y, en Kubernetes, es la clave setup-token del Secret de la aplicación. Si has definido PIPESHUB_SETUP_TOKEN, es ese valor; si no, la aplicación lo escribe en su registro en cada arranque hasta que exista la primera cuenta (busca \"Setup token\").",
       "firstNameLabel": "Nombre*",
       "lastNameLabel": "Apellido*",
       "orgNameLabel": "Nombre de la organización*",
@@ -8281,6 +8312,8 @@
       "emailFailedToast": "Organización creada",
       "emailFailedDescription": "No pudimos enviar el correo de verificación. Por favor, contacta con el soporte.",
       "errors": {
+        "setupTokenRequired": "El token de configuración es obligatorio.",
+        "setupTokenInvalid": "Este token de configuración no es correcto.",
         "firstNameRequired": "El nombre es obligatorio.",
         "lastNameRequired": "El apellido es obligatorio.",
         "orgNameRequired": "El nombre de la organización es obligatorio.",
@@ -8620,7 +8653,7 @@
       "about": "Un recuerdo sobre ti",
       "here": "Un recuerdo de esta conversación",
       "unknown": "Uno de tus recuerdos",
-      "note": "No se volverá a usar ni a guardar por una mención, salvo que lo conserves."
+      "note": "Esto elimina el recuerdo. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     }
   },
   "codeTaskCard": {
@@ -9797,7 +9830,7 @@
     },
     "confirmDelete": {
       "title": "¿Eliminar este recuerdo?",
-      "message": "Se elimina ahora y ninguna ejecución posterior lo usa."
+      "message": "Se elimina ahora. Si vuelve a mencionarse en un chat, puede guardarse de nuevo."
     },
     "refusal": {
       "notFound": "Este recuerdo ya no existe.",
@@ -12608,7 +12641,9 @@
         "localNote": "En este servidor. Nada que configurar",
         "s3Note": "Un bucket en tu cuenta de AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Un contenedor en tu cuenta de Azure"
+        "azureBlobNote": "Un contenedor en tu cuenta de Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Un bucket en su proyecto de Google Cloud"
       },
       "app": {
         "question": "¿Qué app leo primero?",

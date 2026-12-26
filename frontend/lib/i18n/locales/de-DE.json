@@ -356,7 +356,19 @@
       "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
       "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
       "regionPlaceholder": "z. B. us-east-1",
-      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Kontoschlüssel verwenden",
+      "azureUseIdentity": "Verwaltete Identität oder Workload-Identität dieses Servers verwenden (ohne Schlüssel)",
+      "azureIdentityHint": "PipesHub meldet sich mit der Identität des Servers an, auf dem es läuft. Weisen Sie dieser Identität für das Speicherkonto die Rolle Storage Blob Data Contributor zu. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "azureUploadNote": "Uploads in Sammlungen auf Azure Blob Storage benötigen eine PipesHub-Version, die den Blob-Typ-Header von Azure sendet. Ohne diese Änderung schlagen sie fehl.",
+      "gcsUseKey": "Dienstkontoschlüssel verwenden",
+      "gcsUseIdentity": "Standardanmeldedaten dieses Servers verwenden (ohne Schlüssel)",
+      "gcsIdentityHint": "PipesHub meldet sich mit dem Dienstkonto des Servers an, auf dem es läuft. Weisen Sie ihm die Rolle Storage Object Admin für den Bucket und die Rolle Service Account Token Creator für sich selbst zu, damit es Download-Links signieren kann. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "gcsKeyLabel": "Schlüsseldatei des Dienstkontos (JSON)*",
+      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten.",
+      "gcsKeyUnreadable": "Diese Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus.",
+      "gcsKeyEmpty": "Diese Datei ist leer. Wählen Sie die Schlüsseldatei Ihres Dienstkontos aus."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1224,6 +1236,8 @@
     "temporaryChatTooltip": "Temporären Chat starten. Er wird nicht in Verlauf oder Suche gespeichert.",
     "temporaryChatClose": "Temporären Chat schließen",
     "temporaryChatDeleted": "Temporärer Chat gelöscht",
+    "temporaryChatDeleteFailed": "Temporärer Chat konnte nicht gelöscht werden",
+    "temporaryChatDeleteFailedDescription": "Wir versuchen es erneut, wenn Sie die App das nächste Mal öffnen, und nach 24 Stunden.",
     "temporaryChatNoticeSaved": "Er erscheint weder im Verlauf noch in der Suche und kann nicht geteilt, angeheftet oder abgezweigt werden.",
     "temporaryChatNoticeDeleted": "Er wird beim Schließen gelöscht, spätestens nach 24 Stunden. Beim Neuladen bleibt er erhalten.",
     "temporaryChatPlaceholder": "Frag etwas. Dieser Chat wird nicht gespeichert",
@@ -1605,6 +1619,7 @@
         "visibilityPrivateOwner": "Privat für den Eigentümer",
         "toolsStatusNone": "Keine aktiviert",
         "toolsSubtitle": "Chats in diesem Projekt können nur die hier angehakten Tools verwenden.",
+        "toolUnavailable": "Ein Tool, das du nicht verwenden kannst",
         "toolKind": {
           "read": "Liest Daten",
           "write": "Nimmt Änderungen vor",
@@ -2005,6 +2020,11 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "nothingOpen": {
+      "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
+      "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
+    },
     "sourceLoading": "Wird geladen…",
     "mentionBack": "Zurück",
     "mentionRemove": "{{name}} entfernen",
@@ -2460,6 +2480,7 @@
         "removeUserThisOrg": "dieser Organisation",
         "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
         "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserTeams": "Ist die Person die einzige aktive Eigentümerin eines Teams, wird ein Admin Eigentümer.",
         "removeUserDeleteData": "Auch ihre Daten löschen",
         "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
@@ -2598,7 +2619,10 @@
         "invalidBlocksSend_other": "{{count}} ungültige Adressen sind rot markiert. Korrigieren oder entfernen Sie sie, um Einladungen zu senden.",
         "warnMember": "{{email}} ist bereits Mitglied, daher wird an diese Adresse keine Einladung gesendet.",
         "warnInvited": "{{email}} wurde bereits eingeladen. Beim erneuten Senden wird die Einladung noch einmal verschickt.",
-        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
+        "warnMany": "Einige Adressen sind bereits Mitglieder oder wurden schon eingeladen. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet.",
+        "warnRemoved": "{{email}} wurde aus diesem Workspace entfernt. Eine Einladung stellt das alte Konto und alle dafür noch aufbewahrten Daten wieder her.",
+        "warnErasing": "{{email}} wird gerade endgültig gelöscht und kann im Moment nicht eingeladen werden. Entfernen Sie diese Adresse aus der Liste oder versuchen Sie es später erneut.",
+        "warnManyRemoved": "Einige Adressen gehören zu entfernten Personen. Einladungen stellen deren alte Konten und alle dafür noch aufbewahrten Daten wieder her. Mitglieder werden übersprungen, ausstehende Einladungen erneut gesendet."
       },
       "bulk": {
         "resendInvite": "Einladung erneut senden",
@@ -3199,6 +3223,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Beim Speichern werden für dieses Modell gespeicherte API-Schlüssel oder Schlüsseldateien entfernt.",
       "title": "KI-Modelle",
       "subtitle": "KI-Modelle verschiedener Anbieter konfigurieren und verwalten",
       "searchPlaceholder": "Suchen...",
@@ -5322,7 +5347,8 @@
           "applies": "Diese Änderung wirkt sich innerhalb von 30 Sekunden auf die Suche aus.",
           "blocker": {
             "serving_off": "Die schnellere Suche ist für diese Bereitstellung ausgeschaltet.",
-            "store_unsupported": "Der Vektorspeicher dieser Bereitstellung unterstützt die schnellere Suche nicht."
+            "store_unsupported": "Der Vektorspeicher dieser Bereitstellung unterstützt die schnellere Suche nicht.",
+            "switch_again": "Die schnellere Suche wurde nicht neu eingeschaltet. Wechseln Sie zur klassischen Prüfung und dann zurück zur schnelleren Suche."
           },
           "saveError": "Diese Einstellung konnte nicht geändert werden. Versuchen Sie es erneut."
         },
@@ -7387,7 +7413,9 @@
         "container": "Container",
         "mountName": "Mount-Name",
         "baseUrl": "Basis-URL",
-        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)",
+        "serverIdentity": "Serveridentität (ohne Schlüssel)",
+        "serviceAccountKey": "Dienstkontoschlüssel"
       },
       "switchDialog": {
         "title": "Speicherort für Dateien ändern?",
@@ -8156,6 +8184,9 @@
     "signUp": {
       "title": "Loslegen",
       "subtitle": "Willkommen bei Pipeshub – legen wir los!",
+      "setupTokenLabel": "Einrichtungstoken*",
+      "setupTokenPlaceholder": "Einrichtungstoken einfügen",
+      "setupTokenHint": "Weist nach, dass Sie diesen Server betreiben. Das Installationsprogramm zeigt es am Ende an; unter Kubernetes ist es der Schlüssel setup-token im Secret der App. Wenn Sie PIPESHUB_SETUP_TOKEN gesetzt haben, ist es dieser Wert; andernfalls schreibt die App es bei jedem Start in ihr Protokoll, bis das erste Konto existiert (suchen Sie nach \"Setup token\").",
       "firstNameLabel": "Vorname*",
       "lastNameLabel": "Nachname*",
       "orgNameLabel": "Organisationsname*",
@@ -8189,6 +8220,8 @@
       "emailFailedToast": "Organisation erstellt",
       "emailFailedDescription": "Wir konnten die Verifizierungs-E-Mail nicht senden. Bitte wenden Sie sich an den Support.",
       "errors": {
+        "setupTokenRequired": "Das Einrichtungstoken ist erforderlich.",
+        "setupTokenInvalid": "Dieses Einrichtungstoken ist nicht korrekt.",
         "firstNameRequired": "Vorname ist erforderlich.",
         "lastNameRequired": "Nachname ist erforderlich.",
         "orgNameRequired": "Organisationsname ist erforderlich.",
@@ -8538,7 +8571,7 @@
       "about": "Eine Erinnerung über dich",
       "here": "Eine Erinnerung aus dieser Unterhaltung",
       "unknown": "Eine deiner Erinnerungen",
-      "note": "Sie wird nicht mehr verwendet und auch nicht durch eine Erwähnung erneut gespeichert, es sei denn, du behältst sie."
+      "note": "Die Erinnerung wird dadurch gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     }
   },
   "codeTaskCard": {
@@ -9689,7 +9722,7 @@
     },
     "confirmDelete": {
       "title": "Diese Erinnerung löschen?",
-      "message": "Sie wird jetzt gelöscht und von keinem späteren Lauf mehr verwendet."
+      "message": "Sie wird jetzt gelöscht. Wenn das Thema in einem Chat wieder vorkommt, kann sie erneut gespeichert werden."
     },
     "refusal": {
       "notFound": "Diese Erinnerung existiert nicht mehr.",
@@ -12394,7 +12427,9 @@
         "localNote": "Auf diesem Server. Nichts einzurichten",
         "s3Note": "Ein Bucket in Ihrem AWS-Konto",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Ein Bucket in Ihrem Google-Cloud-Projekt"
       },
       "app": {
         "question": "Welche App soll ich zuerst lesen?",
