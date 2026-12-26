@@ -261,6 +261,19 @@ describe('an answer is judged by the sources of the answers it was given', () =>
       expect(await seen(DANA, settled(), { sourcesGiven: { ...CLOSED, recordIds: ['kb-1'] } })).to.deep.equal([LOST])
     })
 
+    it('one the run read once it opened counts as read, for this answer and the next', async () => {
+      const read = { ...NONE, recordIds: ['kb-1', 'rec-2'] }
+      const over = { sourcesGiven: CLOSED, sourcesRead: read, citations: [cite('rec-2')] }
+      expect(await seen(DANA, settled('rec-2'), over)).to.deep.equal([LOST])
+      expect(await seen(DANA, settled('rec-2', 'kb-1'), over)).to.deep.equal([undefined])
+      const rows = [asked, answer(2, over)]
+      const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
+      expect(given?.unopened ?? []).to.deep.equal([])
+      expect(JSON.stringify(given)).to.include('kb-1')
+      const next = [ask(3), answer(4, { sourcesRead: NONE, sourcesGiven: given })]
+      expect((await seen(DANA, settled('rec-2'), over, ...next))[1]).to.deep.equal(LOST)
+    })
+
     it('the next answer keeps it apart too, and shows', async () => {
       const rows = [asked, answer(2, { sourcesRead: NONE, sourcesGiven: CLOSED })]
       const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
