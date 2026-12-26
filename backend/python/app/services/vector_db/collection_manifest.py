@@ -114,7 +114,12 @@ def _kept_entry(name: str, payload: object) -> ManagedCollection | None:
         return None
     types = [t.value for t in CollectionType]
     stored = payload.get("collection_type")
-    collection_type = stored if stored in types else next((t for t in types if f"_{name}".endswith(f"_{t}")), "")
+    # Inferred from the name only when the entry names no type: a type it names that this release does not know stays
+    # unknown, so nothing rebuilds or recreates it as a type it is not.
+    if stored is None:
+        collection_type = next((t for t in types if f"_{name}".endswith(f"_{t}")), "")
+    else:
+        collection_type = stored if stored in types else ""
     strategy = payload.get("strategy_name")
     return ManagedCollection(name, collection_type, 0, strategy if isinstance(strategy, str) else "", model)
 
@@ -177,7 +182,7 @@ class CollectionManifestStore:
 
     async def record(
         self, entry: ManagedCollection, *, only_if_absent: bool = False, over_malformed: bool = False,
-        only_if_still: ManagedCollection | None = None,
+        only_if_still: ManagedCollection | None = None, repair: bool = True,
     ) -> bool:
         """Add or update one entry, never touching another collection's. Answers whether it wrote.
 
@@ -195,6 +200,9 @@ class CollectionManifestStore:
         compare-and-set on the collection's key, or its create-if-absent), so another process's write since the
         caller looked is never replaced: restoring a lost model must not overwrite a model a writer just recorded.
         It may be an unreadable entry as ``kept`` gives it.
+
+        ``repair=False`` writes this entry without first dropping other content the read could not use (``_repair``):
+        for a rebuild of a kept entry, so that content still makes a strict reader refuse rather than go unseen.
         """
         async with self._lock:
             for _ in range(_CREATE_ATTEMPTS):
@@ -215,7 +223,8 @@ class CollectionManifestStore:
                         f"'{stored.collection_type}' and cannot also be "
                         f"'{entry.collection_type}'."
                     )
-                await self._repair(seen)
+                if repair:
+                    await self._repair(seen)
                 key = MANIFEST_ENTRY_PREFIX + entry.name
                 if seen.own_raw.get(entry.name) is None:
                     # No key of its own at the read: only one process creates it, and one that loses reads again,

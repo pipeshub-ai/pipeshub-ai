@@ -465,6 +465,9 @@ class CollectionRegistry:
                         embedding_model=kept.embedding_model,
                     ),
                     only_if_still=kept,
+                    # Its own entry only: the repair a write runs would drop other unreadable content, which a strict
+                    # reader (an org erase) must still refuse on rather than never see.
+                    repair=False,
                 )
             except Exception as e:
                 if strict:

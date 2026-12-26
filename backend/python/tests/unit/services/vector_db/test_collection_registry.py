@@ -1370,3 +1370,35 @@ class TestAKeptEntryRebuildLeavesTheRestAlone:
         with pytest.raises(ValueError):
             await registry.list_managed_collections(fresh=True, strict=True)  # a strict caller always tries
         assert vdb.get_collection_info.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_periodic_rebuild_leaves_other_unreadable_content_for_strict_readers(self) -> None:
+        config = _make_config_service()
+        junk = {"name": "other_records", "junk": 1}  # unreadable and names no model
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", {"name": "records", "embedding_model": self.MODEL})
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "other_records", dict(junk))
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "entities", {
+            "name": "entities", "collection_type": "entities", "embedding_dimension": 1024, "strategy_name": "single",
+        })
+        registry = _make_registry(vector_db_service=_make_vdb(exists=True, dimension=1024), config_service=config)
+
+        await registry.list_managed_collections(fresh=True)  # the rebuild of "records" runs here
+
+        assert (await registry._manifest_store.get("records", fresh=True)).embedding_model == self.MODEL
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "other_records") == junk
+        with pytest.raises(ValueError):
+            await registry.list_managed_collections(fresh=True, strict=True)
+
+    @pytest.mark.asyncio
+    async def test_a_type_the_entry_names_but_this_release_does_not_know_is_not_rebuilt(self) -> None:
+        config = _make_config_service()
+        stored = {"name": "archive_records", "collection_type": "future_type", "embedding_model": self.MODEL}
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "archive_records", dict(stored))
+        registry = _make_registry(
+            vector_db_service=_make_vdb(exists=True, dimension=1024, name="archive_records"), config_service=config
+        )
+
+        await registry.list_managed_collections(fresh=True)
+
+        assert await config.get_config(MANIFEST_ENTRY_PREFIX + "archive_records") == stored
+        assert registry._manifest_store.kept()["archive_records"].collection_type == ""
