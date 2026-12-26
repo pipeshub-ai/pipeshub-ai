@@ -465,6 +465,19 @@ describe('License page: buying', () => {
     }
   });
 
+  it('says who to write to for a key not billed by card, and offers Buy only in its grace', async () => {
+    api.subscription.mockRejectedValue(refusal('license_not_found'));
+    for (const status of ['active', 'grace'] as const) {
+      api.getStatus.mockResolvedValue(view({ status, license: license({ type: 'pro' }) }));
+      renderPage();
+      expect(await screen.findByText(/isn't billed by card.*sales@pipeshub\.com/)).toBeTruthy();
+      expect(screen.queryByText(/try again later/)).toBeNull();
+      if (status === 'grace') expect(await screen.findByRole('button', { name: 'Buy' })).toBeTruthy();
+      else expect(screen.queryByRole('button', { name: 'Buy' })).toBeNull();
+      cleanup();
+    }
+  });
+
   it("keeps Buy hidden for a new key whose subscription can't be read, after the old key's subscription ended", async () => {
     const graceOf = (licenseId: string) => view({ status: 'grace', license: license({ type: 'pro', licenseId }) });
     api.getStatus.mockResolvedValue(graceOf('lic-1'));

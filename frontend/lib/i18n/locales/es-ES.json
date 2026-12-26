@@ -7470,6 +7470,7 @@
         "seatsRenewalShort": "Ahora {{used}} personas ocupan una plaza, pero desde el {{date}} solo se cubren {{seats}}. Elimina usuarios o elige un número mayor antes de esa fecha. De lo contrario, no podrás añadir usuarios nuevos y las funciones de pago dejarán de funcionar 14 días después.",
         "seatsTooMany": "Para más de {{max}} usuarios, escribe a {{email}}.",
         "manageSubscription": "Gestionar suscripción",
+        "subscriptionNotBilled": "Esta licencia no se cobra con tarjeta, así que aquí no hay ninguna suscripción que gestionar. Para añadir usuarios o renovarla, escribe a {{email}}.",
         "subscriptionLoadFailed": "No se pudo leer la suscripción. La clave de aquí sigue funcionando; inténtalo más tarde.",
         "errors": {
           "domain_used": "Tu empresa ya tuvo una prueba. Compra Business o contacta con PipesHub si necesitas más tiempo.",
@@ -12317,7 +12318,7 @@
     "openLicensePage": "Abrir la configuración de la licencia",
     "seatsFull": "Las {{seats}} plazas de tu licencia están ocupadas, contando los usuarios invitados y los desactivados. Para añadir a alguien más, añade plazas o elimina usuarios.",
     "seatsOver": "Tu instalación tiene {{used}} usuarios, contando los invitados y los desactivados; tu licencia cubre {{seats}}. No puedes añadir usuarios nuevos y las funciones de pago dejarán de funcionar el {{date}}.",
-    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o instales una clave con más usuarios.",
+    "seatsRefusing": "Tu instalación tiene más usuarios de los que cubre tu licencia. No puedes añadir usuarios nuevos y las funciones de pago están desactivadas hasta que elimines usuarios (desactivarlos no libera plazas) o amplíes la licencia a más usuarios.",
     "syncEndingKeyEnded": "Tu clave de licencia terminó el {{ended}}. Su periodo de gracia mantiene a los conectores de toda la empresa copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada.",
     "syncEndingKeyEnds": "Tu clave de licencia termina el {{ended}}. Con su periodo de gracia, los conectores de toda la empresa siguen copiando los accesos de sus orígenes hasta el {{date}}. Después, sin una clave nueva, quedarán limitados a las personas que los crearon. No se elimina nada."
   },

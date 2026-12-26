@@ -7402,6 +7402,7 @@
         "seatsRenewalShort": "{{used}} people hold a seat now, but only {{seats}} are covered from {{date}}. Remove users or choose a higher number before then. Otherwise no new users can be added, and paid features stop 14 days later.",
         "seatsTooMany": "For more than {{max}} users, email {{email}}.",
         "manageSubscription": "Manage subscription",
+        "subscriptionNotBilled": "This license isn't billed by card, so there is no subscription to manage here. To add users or renew it, write to {{email}}.",
         "subscriptionLoadFailed": "Couldn't read the subscription. The key here keeps working; try again later.",
         "errors": {
           "domain_used": "Your company has already had a trial. Buy Business, or contact PipesHub if you need more time.",
@@ -12104,7 +12105,7 @@
     "openLicensePage": "Open license settings",
     "seatsFull": "All {{seats}} seats on your license are in use, counting invited and deactivated users. To add anyone else, add seats or remove users.",
     "seatsOver": "Your install has {{used}} users, counting invited and deactivated ones; your license covers {{seats}}. No new users can be added, and paid features stop on {{date}}.",
-    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or install a key with more users.",
+    "seatsRefusing": "Your install is over its licensed users. New users can't be added and paid features are off until you remove users (deactivating them does not free a seat) or license more users.",
     "syncEndingKeyEnded": "Your license key ended on {{ended}}. Its grace keeps company-wide connectors copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted.",
     "syncEndingKeyEnds": "Your license key ends on {{ended}}. With its grace, company-wide connectors keep copying access from their sources until {{date}}. After that, without a new key, they'll be limited to the people who created them. Nothing is deleted."
   },

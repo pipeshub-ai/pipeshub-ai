@@ -519,13 +519,15 @@ export function SubscriptionPanel({
   seatsUsed?: number;
   onInstalled: Installed;
   onKeyUpdated: () => void;
-  /** Called once the subscription is read: true when it has ended (cancelled, revoked or none), so buying again is the way back. */
+  /** Called once the subscription is read: true when it has ended (cancelled, revoked) or there is none, so buying is the way on. */
   onEnded?: (ended: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const errorText = useErrorText();
   const [answer, setAnswer] = useState<SubscriptionAnswer | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  // A key signed for an order paid another way: billing has no subscription for it, now or later.
+  const [notBilled, setNotBilled] = useState(false);
   const [seats, setSeats] = useState('');
   const [busy, setBusy] = useState<'seats' | 'portal' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -541,8 +543,14 @@ export function SubscriptionPanel({
         if (read.subscription) setSeats(String(seatsComing(read.subscription)));
         if (read.keyUpdated) onKeyUpdated();
       })
-      .catch(() => {
-        if (live) setLoadFailed(true);
+      .catch((failure) => {
+        if (!live) return;
+        if (procurementReason(failure) === 'license_not_found') {
+          setNotBilled(true);
+          onEnded?.(true);
+        } else {
+          setLoadFailed(true);
+        }
       });
     return () => {
       live = false;
@@ -604,7 +612,11 @@ export function SubscriptionPanel({
   return (
     <SettingsSection
       title={t('workspace.license.procurement.subscriptionTitle')}
-      description={t('workspace.license.procurement.subscriptionDescription')}
+      description={
+        notBilled
+          ? t('workspace.license.procurement.subscriptionNotBilled', { email: SALES_EMAIL })
+          : t('workspace.license.procurement.subscriptionDescription')
+      }
     >
       <Flex direction="column" gap="3">
         {loadFailed && <ErrorCallout text={t('workspace.license.procurement.subscriptionLoadFailed')} />}

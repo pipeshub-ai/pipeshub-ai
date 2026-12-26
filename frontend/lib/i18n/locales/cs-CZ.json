@@ -7582,6 +7582,7 @@
         "seatsRenewalShort": "Obsazená místa: {{used}}, od {{date}} ale bude pokryto jen {{seats}}. Do té doby odeberte uživatele nebo zvolte vyšší počet. Jinak nepůjde přidávat nové uživatele a placené funkce po 14 dnech přestanou fungovat.",
         "seatsTooMany": "Pro více než {{max}} uživatelů napište na {{email}}.",
         "manageSubscription": "Správa předplatného",
+        "subscriptionNotBilled": "Tato licence se neplatí kartou, takže zde není žádné předplatné ke správě. Chcete-li přidat uživatele nebo licenci prodloužit, napište na {{email}}.",
         "subscriptionLoadFailed": "Předplatné se nepodařilo načíst. Klíč zde funguje dál; zkuste to později.",
         "errors": {
           "domain_used": "Vaše společnost už zkušební verzi měla. Kupte Business, nebo kontaktujte PipesHub, pokud potřebujete více času.",
@@ -12530,7 +12531,7 @@
     "openLicensePage": "Otevřít nastavení licence",
     "seatsFull": "Všechna místa ve vaší licenci ({{seats}}) jsou obsazená, včetně pozvaných a deaktivovaných uživatelů. Chcete-li přidat další, přikupte místa nebo odeberte uživatele.",
     "seatsOver": "Počet uživatelů ve vaší instalaci včetně pozvaných a deaktivovaných: {{used}}. Vaše licence jich pokrývá {{seats}}. Nové uživatele nelze přidat a placené funkce přestanou fungovat {{date}}.",
-    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat a placené funkce jsou vypnuté, dokud některé uživatele neodeberete (deaktivace místo neuvolní) nebo nenainstalujete klíč pro více uživatelů.",
+    "seatsRefusing": "Vaše instalace má více uživatelů, než pokrývá licence. Nové uživatele nelze přidat a placené funkce jsou vypnuté, dokud některé uživatele neodeberete (deaktivace místo neuvolní) nebo licenci nerozšíříte na více uživatelů.",
     "syncEndingKeyEnded": "Platnost vašeho licenčního klíče skončila {{ended}}. Jeho ochranná lhůta nechává celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže.",
     "syncEndingKeyEnds": "Platnost vašeho licenčního klíče končí {{ended}}. Díky jeho ochranné lhůtě budou celofiremní konektory přebírat přístupová práva ze zdrojů do {{date}}. Potom budou bez nového klíče omezené na osoby, které je vytvořily. Nic se nesmaže."
   },
