@@ -121,6 +121,7 @@ from app.harness.assembly.workspace_view import (
     WorkspaceViewStep,
     workspace_tools,
 )
+from app.harness.assembly.wrap_rules import requested_by, wrap_rules
 from app.harness.citations import CitationJournal
 from app.harness.classification import (
     ModelGuard,
@@ -480,7 +481,7 @@ def outcome_feed(fed: object, run_id: str, *, pinned: bool) -> object:
 
 
 def cut_short_settle(
-    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False
+    fed: object, run_id: str, deliverable: Deliverable, *, pinned: bool = False, requested: tuple[str, ...] = ()
 ) -> Callable[[RunEnding], LoopSettled | None]:
     """A loop run's settle step (WP-100): its cut-short answer's outcome, from what the session's provenance ledger
     ``fed`` saw it gather and the files it showed the person (R36COVER-FU-5, R50JFIX-1)."""
@@ -489,7 +490,7 @@ def cut_short_settle(
         feed = outcome_feed(fed, run_id, pinned=pinned)
         return loop_settled(
             ending, run_id, with_sources(_provenance_events(feed, run_id), run_id, feed), deliverable,
-            saved=presented_names(ending.events, run_id),
+            saved=presented_names(ending.events, run_id), requested=requested,
         )
 
     return settle
@@ -808,7 +809,10 @@ class PipesHubRuntimeAssembler:
                 built.presenter.use_outcome(
                     outcome,
                     # WP-100: a cut-short answer's outcome, worded by the chat that advertises it.
-                    settle=cut_short_settle(fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned)
+                    settle=cut_short_settle(
+                        fed, run.run_id, pinned_deliverable(claim.spec, run.query), pinned=pinned,
+                        requested=requested_by(claim.spec, run),
+                    )
                     if claim.journal_accepts(OUTCOME_WORDS)
                     else None,
                 )
@@ -962,6 +966,7 @@ class PipesHubRuntimeAssembler:
                 ),
                 auto_compact=auto_compact,
                 wrap_up=wrap_up,
+                wrap=None if command else wrap_rules(tools.registry, pricing_model=model_name(run)),
                 reconcile_hooks=build_reconcile_hooks(tools.registry, built.effects, log),
                 secrets=env.context,
                 live=lambda inner: _cited_live(inner, env.context, log),
