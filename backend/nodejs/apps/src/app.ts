@@ -130,6 +130,14 @@ import {
   checkStores,
   StoreRecordRefused,
 } from './libs/config/store-record';
+import {
+  emptyInstallRefusal,
+  emptyStartAccepted,
+  emptyStartCode,
+  holdsNoSettings,
+  isExistingInstall,
+} from './libs/config/empty-redis-guard';
+import { configPaths } from './modules/configuration_manager/paths/paths';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
 // Import shared symbols from `./config` rather than `./modules/*` directly.
@@ -226,6 +234,7 @@ import {
   unfinishedCopyMessage,
   unreadableOutsideNamespaceWarning,
   KVStoreMigrationService,
+  type MigrationConfig,
   type CopiedOutside,
 } from './libs/keyValueStore/migration/kvStoreMigration.service';
 import { StoreType } from './libs/keyValueStore/constants/KeyValueStoreType';
@@ -1858,22 +1867,57 @@ export class Application {
       },
     };
     const migration = new KVStoreMigrationService(migrationConfig);
-    await this.copyFromEtcd(migration, migrationConfig);
 
+    // An existing install whose Redis lacks its settings (libs/config/empty-redis-guard.ts) starts only after the copy
+    // below has brought them, or on a printed code. The move code already accepts Redis as it is.
+    const settings = (): KeyValueStoreService =>
+      KeyValueStoreService.getInstance(configurationManagerConfig);
+    const lost =
+      !declinesEtcd(process.env) &&
+      (await holdsNoSettings(settings())) &&
+      (emptyStartAccepted(process.env) ||
+        (await isExistingInstall(process.env)));
+
+    // The code asks for empty settings: nothing is copied, and no later start copies an etcd that comes back over what
+    // is saved from now on. Where the record says the settings are in etcd, its own code decides.
+    if (
+      lost &&
+      emptyStartAccepted(process.env) &&
+      etcdCopy(process.env) !== 'required'
+    ) {
+      await migration.markCompleted();
+      logger.warn(
+        'Starting with empty settings, as PIPESHUB_STORES_CHANGE accepts: enter connectors, AI models and mail settings again.',
+      );
+      return;
+    }
+    await this.copyFromEtcd(migration, migrationConfig, lost);
+
+    const stillLost = lost && (await holdsNoSettings(settings()));
+    const recorded = etcdCopy(process.env) === 'never';
     // Whichever way the step above ended, a part of a copy is not run on: etcd may have gone, or never been asked
     if (await migration.isCopyUnfinished())
       throw new StoreRecordRefused(
         unfinishedCopyMessage(
           migration,
-          etcdCopy(process.env) === 'never',
+          recorded,
           migrationConfig.redis.db,
+          stillLost ? emptyStartCode(process.env) : undefined,
         ),
       );
+    if (stillLost)
+      throw emptyInstallRefusal(process.env, {
+        recorded,
+        ...((await migration.isMigrationCompleted()) && {
+          doneFlag: migration.redisNames().key(MIGRATION_FLAG_KEY),
+        }),
+      });
   }
 
   private async copyFromEtcd(
     migration: KVStoreMigrationService,
     migrationConfig: MigrationConfig,
+    lost: boolean,
   ): Promise<void> {
     const logger = Logger.getInstance(loggerConfig);
     // only an install with a namespace can have had its copy made outside it
@@ -1940,7 +1984,9 @@ export class Application {
     // `required`: the settings are in etcd, so an empty answer is not a copy and the next start tries again
     const migrationResult = await checkAndMigrateIfNeeded(migrationConfig, {
       // nor is it where the copy went astray: an empty or wrong etcd must not end the chance to copy from the right one
-      markEmpty: copy !== 'required' && outside === false,
+      // nor where the install lacks its settings: an empty etcd must not end the chance to copy from the right one
+      markEmpty: copy !== 'required' && outside === false && !lost,
+      ...(lost && { requires: configPaths.secretKeys }),
     });
 
     if (migrationResult !== null) {

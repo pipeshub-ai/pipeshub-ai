@@ -19,6 +19,16 @@ import { normalizeUrl } from '../utils/utils';
 import { envFlag } from '../../../libs/utils/env-flags';
 import { parseKvObject } from '../../../libs/utils/kv-object.utils';
 
+import {
+  assertMayCreateSettings,
+  countEmptyStart,
+  holdsNoSettings,
+} from '../../../libs/config/empty-redis-guard';
+import {
+  KeyValueStoreType,
+  StoreType,
+} from '../../../libs/keyValueStore/constants/KeyValueStoreType';
+
 const logger = Logger.getInstance({ service: 'ConfigService' });
 
 // Define interfaces for all service configurations
@@ -710,6 +720,14 @@ export class ConfigService {
     field: 'jwtSecret' | 'scopedJwtSecret' | 'cookieSecret',
     envName: string,
   ): Promise<string> {
+    // Making the entry from nothing is guarded here, for every process that loads this configuration
+    const { storeType } = this.configManagerConfig as ReturnType<
+      typeof loadConfigurationManagerConfig
+    >;
+    const creating =
+      storeType === KeyValueStoreType.toString(StoreType.Redis) &&
+      (await holdsNoSettings(this.keyValueStoreService));
+    if (creating) await assertMayCreateSettings(process.env);
     let value = '';
     try {
       await updateConfig<Record<string, string>>(
@@ -738,6 +756,7 @@ export class ConfigService {
       }
       throw error;
     }
+    if (creating) countEmptyStart(process.env);
     return value;
   }
 

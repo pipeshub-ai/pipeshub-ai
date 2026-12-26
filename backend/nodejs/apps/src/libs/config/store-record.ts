@@ -18,7 +18,7 @@ import { applyStoreUmbrella } from './storeUmbrella';
 export const RECORD_FILE = 'stores.record';
 export const RECORD_FORMAT = 1;
 /** Counts the recorded moves, so that the code of one move does not work again. */
-const CHANGES = 'changes';
+export const CHANGES = 'changes';
 /** Set to the code the refusal prints to accept that one move. */
 export const CHANGE_ENV = 'PIPESHUB_STORES_CHANGE';
 export const DEFAULT_DATA_DIR = '/data/pipeshub';

@@ -20,6 +20,8 @@ import {
   DefaultStorageConfig,
 } from '../../../../src/modules/tokens_manager/services/cm.service'
 import { envGuard } from '../../../helpers/env-guard'
+import * as organisationsModule from '../../../../src/libs/config/organisations'
+import { emptyStartCode } from '../../../../src/libs/config/empty-redis-guard'
 import { DefaultMcpScopes } from '../../../../src/modules/oauth_provider/config/scopes.config'
 
 describe('tokens_manager/services/cm.service', () => {
@@ -620,6 +622,7 @@ describe('tokens_manager/services/cm.service', () => {
     beforeEach(() => {
       env.snapshot()
       mockKvStore = {
+        listKeysInDirectory: sinon.stub().resolves([]),
         get: sinon.stub(),
         set: sinon.stub().resolves(),
         compareAndSet: casViaSet(),
@@ -1139,6 +1142,49 @@ describe('tokens_manager/services/cm.service', () => {
         })
         const result = await configService.getStorageConfig()
         expect(result.storageType).to.equal('s3')
+      })
+    })
+
+    // the Slack bot and scripts/set-password-link.ts come this way too, without the API's start-up check
+    describe('making /services/secretKeys on Redis', () => {
+      let orgs: sinon.SinonStub
+
+      beforeEach(() => {
+        configService.configManagerConfig = { storeType: 'redis' }
+        process.env.PIPESHUB_DATA_DIR = '/nonexistent'
+        delete process.env.PIPESHUB_STORES_CHANGE
+        orgs = sinon.stub(organisationsModule, 'countLiveOrganisations').resolves(1)
+        mockKvStore.get.resolves(null)
+      })
+
+      it('refuses for an existing install, writing nothing', async () => {
+        const error = await configService.getScopedJwtSecret().then(() => undefined, (e: Error) => e)
+        expect(error?.message).to.contain('has an organisation')
+        expect(mockKvStore.compareAndSet.called).to.be.false
+      })
+
+      it('makes it again after recover regenerate set it aside', async () => {
+        mockKvStore.listKeysInDirectory.resolves(['/recovery/quarantine/2026-12-26T10-00-00.000000Z/services/secretKeys'])
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('makes it for a new install', async () => {
+        orgs.resolves(0)
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('makes it on the printed code', async () => {
+        process.env.PIPESHUB_STORES_CHANGE = emptyStartCode(process.env)
+        await configService.getJwtSecret()
+        expect(mockKvStore.compareAndSet.calledOnce).to.be.true
+      })
+
+      it('asks the document store nothing where the entry is there, readable or not', async () => {
+        mockKvStore.get.resolves('not a value this key opens')
+        await configService.getJwtSecret().catch(() => undefined)
+        expect(orgs.called).to.be.false
       })
     })
 

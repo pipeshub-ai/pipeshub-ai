@@ -92,7 +92,8 @@ record); run the command again with the Node API's login. In shadow mode (the de
    were not yet sent for indexing; they stay queued, so reindex queued uploads by hand afterwards.
 4. `set-strategy <name> --yes` sets the vector collection strategy when it cannot be read. It is refused unless the vector
    store's collections match that strategy (`single`: one shared `records` collection).
-5. Restart the services. Admins sign in again, and each settings page whose values cannot be read shows its banner and
+5. Restart the services. The app starts without `/services/secretKeys` here because the quarantine record says that
+   `regenerate` removed it; on a Redis that lacks both, an existing install does not start. Admins sign in again, and each settings page whose values cannot be read shows its banner and
    recovery action (option 2).
 
 If the old key turns up later: run `adopt-key --replacing <new key's 8 characters> --old-key-lost --yes` with the old
