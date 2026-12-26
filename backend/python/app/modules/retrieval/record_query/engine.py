@@ -408,10 +408,14 @@ def leaves_out_archived(query: RecordQuery) -> bool:
     for cond in _added(query):
         if cond.resolution is not None:
             conditions += walk_conditions(list(cond.resolution.conditions))
-    if any(isinstance(c, FieldCondition) and c.field == name for c in conditions):
-        return False
+    return not (_shows_state(query) or any(isinstance(c, FieldCondition) and c.field == name for c in conditions))
+
+
+def _shows_state(query: RecordQuery) -> bool:
+    """Whether the answer itself shows content_state: described, grouped by or aggregated."""
     by = query.group_by
-    return not (name in query.describe or query.aggregate.field == name or (by is not None and by.field == name))
+    return (CONTENT_STATE in query.describe or query.aggregate.field == CONTENT_STATE
+            or (by is not None and by.field == CONTENT_STATE))
 
 
 def is_archived(row: Row) -> bool:
@@ -790,27 +794,36 @@ async def _zero_guards(
 ) -> list[str]:
     """Pointer lines for a zero that the other relation explains: a record ``linked_to`` names with no links but with
     sub-items, and an ``inside`` root with no sub-items but with links. Every count is of records the user can open, of
-    the apps the request reads, so any other record changes no line, and none is said when that count is 0."""
+    the apps the request reads, archived ones only when the answer shows content_state: the number is the one the
+    question the line gives answers with, asked without the query's other conditions, so a condition on content_state
+    brings none in. Any other record changes no line, and none is said when that count is 0. Past the deadline no other
+    record is started, and a count that is not read yet is not said."""
     lines = []
+
+    def counted(rows: list[Row]) -> list[Row]:
+        return rows if _shows_state(query) else [row for row in rows if not is_archived(row)]
+
     ctx = _resolve_context(graph_provider, context, query_id=query_id,
                            timeout_seconds=max(0.0, deadline - clock.monotonic()), declarations=declarations, apps=apps)
     walking = _walking(query)
     note = walking.resolution.note if walking is not None else None
     link_ids = getattr(note, "link_ids", ())
     if walk is not None and not walk.levels and link_ids:
-        links_read = await ctx.read_rows(list(link_ids))
+        links_read = counted(await ctx.read_rows(list(link_ids)))
         if links_read:
             count = policy.count_text(len(links_read), complete=bool(getattr(note, "links_complete", True)))
             # The record the links are of, not the one the query names first: that one may not be read.
             lines.append(policy.INSIDE_ZERO_GUARD.format(record_id=note.link_root, n=count))
     linked = [i for c in query.where if isinstance(c, LinkCondition) for i in c.linked_to.ids]
     linked = list(dict.fromkeys(linked))[:policy.MAX_ZERO_GUARD_ROOTS]
-    if not linked:
+    if not linked or clock.monotonic() >= deadline:
         return lines
     # Imported here: the hierarchy module is an extension, loaded through the registry.
     from app.modules.retrieval.record_query.inside import resolve_hierarchy
 
     for root in await ctx.read_rows(linked):
+        if clock.monotonic() >= deadline:
+            break
         links = [str(link["id"]) for link in root.get("links") or []]
         if len(links) >= LINKED_PER_ROW or (links and (await admit(graph_provider, context, links)).ids):
             continue
@@ -822,9 +835,18 @@ async def _zero_guards(
             continue
         spec = replace(resolution.walk, max_nodes=min(resolution.walk.max_nodes, walk_node_cap))
         sub = await _count_walk(graph_provider, context, spec, connector_ids, window=window, deadline=deadline)
-        if sub is not None and sub.levels:
+        if sub is None:
+            continue
+        n, complete = len(sub.levels), not sub.approximate
+        if n and not _shows_state(query):
+            if clock.monotonic() >= deadline:
+                break
+            # One window of rows at most, for a line of advice: past it the count is "at least".
+            kept = counted(await ctx.read_rows(list(sub.levels)[:window]))
+            n, complete = len(kept), complete and n <= window
+        if n:
             lines.append(policy.LINKED_ZERO_GUARD.format(
-                record_id=root["_key"], n=policy.count_text(len(sub.levels), complete=not sub.approximate)))
+                record_id=root["_key"], n=policy.count_text(n, complete=complete)))
     logger.debug("record query id=%s zero guards: linked=%d lines=%d", query_id, len(linked), len(lines))
     return lines
 

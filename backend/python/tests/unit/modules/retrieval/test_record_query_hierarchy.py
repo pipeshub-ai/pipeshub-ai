@@ -36,6 +36,7 @@ from app.modules.retrieval.record_query.membership import (
 )
 from app.modules.retrieval.record_query.model import RecordQuery
 from app.modules.retrieval.record_types import MembershipKind
+from app.utils import clock
 from tests.support.log_capture import (
     assert_not_logged,
     assert_text_free,
@@ -610,6 +611,118 @@ async def test_a_failed_read_for_a_pointer_costs_the_pointer_and_not_the_answer(
         assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n != pointer]}), fail_at
         failure_line(caplog.records, "record_query.pointer_not_read", "timeout" if error is TimeoutError else "internal",
                      logging.WARNING, "zq-", handler="run_record_query")
+
+
+@pytest.mark.parametrize("described", [False, True], ids=["left out", "named content_state"])
+async def test_a_pointer_counts_archived_records_only_when_the_question_does(described: bool) -> None:
+    g = WorkGraph()
+    for name, state in (("page", None), ("live", "current"), ("old", "archived"), ("leaf", None)):
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE", content_state=state))
+    g.children.append(("page", "live"))
+    g.attachments.append(("page", "old"))
+    g.links += [("leaf", "live", "LINKED_TO"), ("leaf", "old", "LINKED_TO")]
+    extra = {"describe": ["content_state"]} if described else {}
+    n = "2" if described else "1"
+
+    async def notes(where: dict[str, Any]) -> list[str]:
+        query = RecordQuery.model_validate({"where": [where], "limit": 50, **extra})
+        return (await run_record_query(g, context("tracker"), query)).notes
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=n) in await notes({"linked_to": {"ids": ["page"]}})
+    assert policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n=n) in await notes({"inside": {"id": "leaf"}})
+    if not described:
+        # With nothing but archived records there, there is nothing to point to.
+        g.nodes["live"].content_state = "archived"
+        for where in ({"linked_to": {"ids": ["page"]}}, {"inside": {"id": "leaf"}}):
+            assert not [note for note in await notes(where) if "you can open: use" in note]
+
+
+@pytest.mark.parametrize(("extra", "n"), [
+    ({}, "2"), ({"describe": ["content_state"]}, "4"), ({"group_by": {"field": "content_state"}}, "4"),
+], ids=["a condition only", "described", "grouped"])
+async def test_a_condition_on_content_state_counts_no_archived_record_in_a_pointer(
+    extra: dict[str, Any], n: str,
+) -> None:
+    """A pointer's question is asked without the other conditions, so a condition on the state brings no archived
+    record into its number: only an answer that shows the state does."""
+    g = WorkGraph()
+    states = {"page": None, "leaf": None, "live": "current", "old1": "archived", "old2": "archived", "unstated": None}
+    for name, state in states.items():
+        g.add(Node(name, name, record_type="CONFLUENCE_PAGE", content_state=state))
+    for name in ("live", "old1", "old2", "unstated"):
+        g.children.append(("page", name))
+        g.links.append(("leaf", name, "LINKED_TO"))
+
+    async def answer(*where: dict[str, Any]) -> Any:  # noqa: ANN401
+        query = RecordQuery.model_validate({"where": where, "limit": 50, **extra})
+        return await run_record_query(g, context("tracker"), query)
+
+    current = {"field": "content_state", "in": ["current"]}
+    for asked, line, points_to in (
+        ({"linked_to": {"ids": ["page"]}}, policy.LINKED_ZERO_GUARD.format(record_id="page", n=n),
+         {"inside": {"id": "page", "depth": 1}}),
+        ({"inside": {"id": "leaf"}}, policy.INSIDE_ZERO_GUARD.format(record_id="leaf", n=n),
+         {"linked_to": {"ids": ["leaf"]}}),
+    ):
+        assert line in (await answer(asked, current)).notes
+        assert (await answer(points_to)).total == int(n)
+
+
+async def test_pointers_stop_at_the_deadline_and_the_answer_stands(caplog: pytest.LogCaptureFixture) -> None:
+    """Three named records with sub-items, and the time used up by each read of their pointers in turn: the next
+    record is not started, nor the read of what was found, and only a finished count is said."""
+    named = ["p1", "p2", "p3"]
+    lines = [policy.LINKED_ZERO_GUARD.format(record_id=name, n="1") for name in named]
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": named}}], "limit": 50})
+
+    async def answer(slow_at: int | None = None) -> tuple[Any, int, list[str]]:
+        g, now = WorkGraph(), [0.0]
+        for name in named:
+            g.add(Node(name, name, record_type="CONFLUENCE_PAGE"))
+            g.add(Node(f"{name}-sub", f"{name}-sub", record_type="CONFLUENCE_PAGE"), name)
+        with pytest.MonkeyPatch.context() as patch, clock.use_monotonic(lambda: now[0]):
+            reads, finished = _each_read_counted(g, patch)
+
+            def slowly(real: Any) -> Any:  # noqa: ANN401
+                async def read(*args: Any, **kw: Any) -> Any:  # noqa: ANN401
+                    at = len(reads)
+                    found = await real(*args, **kw)
+                    now[0] += 1_000 if at == slow_at else 0
+                    return found
+                return read
+
+            for name in ("check_access", "get_record_query_candidates", "get_record_query_rows"):
+                patch.setattr(g, name, slowly(getattr(g, name)))
+            result = await run_record_query(g, context("tracker"), query)
+        return result, finished[0], reads
+
+    whole, finished, reads = await answer()
+    assert whole.total == 0 and [note for note in whole.notes if note in lines] == lines
+    said = []
+    for slow_at in range(finished, len(reads)):
+        result, _, late = await answer(slow_at)
+        shown = [note for note in result.notes if note in lines]
+        assert result == whole.model_copy(update={"notes": [n for n in whole.notes if n not in lines or n in shown]})
+        assert shown == lines[:len(shown)], slow_at
+        # What had started (one read, or the check of one walk) ends; no other walk starts.
+        assert "get_record_query_candidates" not in late[slow_at + 1:] and len(late) - slow_at - 1 <= 2, (slow_at, late)
+        said.append(len(shown))
+    assert said == sorted(said) and (said[0], said[-1]) == (0, 3), said
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_pointer_over_more_sub_items_than_it_reads_says_at_least() -> None:
+    g = WorkGraph()
+    g.add(Node("page", "page", record_type="CONFLUENCE_PAGE"))
+    for i in range(7):
+        g.add(Node(f"c{i}", f"c{i}", record_type="CONFLUENCE_PAGE"), "page")
+    query = RecordQuery.model_validate({"where": [{"linked_to": {"ids": ["page"]}}], "limit": 50})
+
+    async def pointer(window: int) -> list[str]:
+        return (await run_record_query(g, context("tracker"), query, window=window)).notes
+
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=policy.count_text(7, complete=True)) in await pointer(7)
+    assert policy.LINKED_ZERO_GUARD.format(record_id="page", n=policy.count_text(6, complete=False)) in await pointer(6)
 
 
 async def test_zero_guards_count_only_what_the_asker_can_open() -> None:

@@ -809,7 +809,10 @@ work record (an epic, a project, a sprint) see Hierarchy below.
   could open on their own; such a file still answers any query that does not
   ask for `inside`. The filter by app decides which records count, not which
   ones the way passes through: a record of a left-out app on the way is
-  neither counted nor named, and what lies below it still counts. The
+  neither counted nor named, and what lies below it still counts. An
+  archived record on the way is left out of the total as well, and what it
+  holds still counts; the line of `inside` says how many records the walk
+  found, archived ones and those another condition drops included. The
   condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
   with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
@@ -886,7 +889,13 @@ with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
 only admitted records of the apps the request reads (from the depth-1 walk,
 under its cap, else "at least N"), and no line is said when it is 0, so a
-hidden record never changes the answer. A read that fails for a pointer costs
+hidden record never changes the answer. Archived records are in N only when
+the answer shows `content_state` (`describe`, the grouping or the aggregate).
+A condition on it brings none in: N is what the question the line gives answers
+with, asked without the query's other conditions. To leave them out the engine
+reads at most one window of rows, and past it the line says "at least". Past
+the deadline no other named record is started, and a count not read yet is not
+said. A read that fails for a pointer costs
 the pointer, never the finished answer (`record_query.pointer_not_read` in the
 log); a read that fails before the count is finished fails the query.
 
