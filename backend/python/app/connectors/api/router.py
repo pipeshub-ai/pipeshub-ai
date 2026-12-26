@@ -209,9 +209,11 @@ from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
     SYNC_STOP_REQUESTED_FOR,
+    record_stop,
     repair_stale_sync,
     run_looks_dead,
     stale_sync_after_ms,
+    stop_was_requested,
     write_app_status,
 )
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -6811,29 +6813,27 @@ async def stop_connector_sync(
     # Before any branch below: a request queued behind this run would otherwise
     # be re-issued the moment it ends, by the finalizer or a later sweep, and
     # the connector the user just stopped would start again.
-    try:
-        current = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
-        # Written only when set: main's strict Arango app schema has no such
-        # field, so writing it on every stop broke a rollback for every
-        # connector anyone had stopped. pendingFullSync is deliberately kept:
-        # a filter change sets it, and the sync that applies a connector's new
-        # scope is owed until one runs. The cost is that a stopped full-sync
-        # request runs as a full sync next time.
-        if (current or {}).get(ConnectorStateKeys.PENDING_RESYNC):
-            await graph_provider.update_node(
-                connector_id,
-                CollectionNames.APPS.value,
-                {ConnectorStateKeys.PENDING_RESYNC: False},
+    # pendingFullSync is deliberately kept: a filter change sets it, and the
+    # sync that applies a connector's new scope is owed until one runs. The cost
+    # is that a stopped full-sync request runs as a full sync next time.
+    async def record(*, keep_request: bool = False) -> None:
+        try:
+            await record_stop(graph_provider, connector_id, keep_request=keep_request)
+        except Exception as e:
+            logger.warning(
+                f"Could not clear pending resync flags for {connector_id} "
+                f"while stopping: {e}"
             )
-    except Exception as e:
-        logger.warning(
-            f"Could not clear pending resync flags for {connector_id} "
-            f"while stopping: {e}"
-        )
 
+    await record()
+
+    # Recorded again after every signal: the run may have written its start since the
+    # first time, and a start on the row before the signal carries no mark of the stop.
+    # Only marked: a flag set since may be a request made after the stop.
     coordinator = get_coordinator()
     if coordinator is not None and coordinator.is_running_here(connector_id):
         await coordinator.request_stop(connector_id)
+        await record(keep_request=True)
         return {
             "success": True,
             "stopped": True,
@@ -6847,6 +6847,7 @@ async def stop_connector_sync(
     # second, independent route to duplicate records.
     dispatcher = get_dispatcher()
     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+        await record(keep_request=True)
         return {
             "success": True,
             "stopped": True,
@@ -6877,6 +6878,7 @@ async def stop_connector_sync(
         # sync IDLE. Cancel it instead, as if it had been running all along.
         if coordinator is not None and coordinator.is_running_here(connector_id):
             await coordinator.request_stop(connector_id)
+            await record(keep_request=True)
             return {
                 "success": True,
                 "stopped": True,
@@ -6922,7 +6924,11 @@ async def stop_connector_sync(
                 # Record the stop on that very run, so the later repair of it (start-up sweep or periodic check) leaves it
                 # stopped instead of owing it a resync (repair_stale_sync). A run that started since is not touched.
                 started = app_doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
-                if started is not None and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                if (
+                    started is not None
+                    and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
+                    and not stop_was_requested(app_doc)  # already marked by record_stop
+                ):
                     try:
                         await graph_provider.update_node_fields_if_match(
                             connector_id, CollectionNames.APPS.value, {SYNC_STOP_REQUESTED_FOR: started},
@@ -6953,6 +6959,7 @@ async def stop_connector_sync(
                     # The stop above was not recorded, so nothing will halt this
                     # sync unless a retry records it.
                     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+                        await record(keep_request=True)
                         return {
                             "success": True,
                             "stopped": True,

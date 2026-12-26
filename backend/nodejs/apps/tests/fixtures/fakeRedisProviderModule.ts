@@ -16,6 +16,7 @@ import { RedisConnectionProviderFactory } from '../../src/libs/services/redis/co
 export const FIXTURE_MODE = 'fake-fixture';
 
 export class FixtureRedisProvider implements IRedisConnectionProvider {
+  private prepared = false;
   readonly isCluster = false;
   readonly mode = FIXTURE_MODE;
 
@@ -29,15 +30,24 @@ export class FixtureRedisProvider implements IRedisConnectionProvider {
     return {} as RedisClient;
   }
 
+  /** As a provider with rotating credentials: a client built before `prepare()` cannot read. */
   createClient(): RedisClient {
-    return {} as RedisClient;
+    return {
+      get: async () => {
+        if (!this.prepared) throw new Error('not prepared');
+        return null;
+      },
+      quit: async () => 'OK',
+    } as unknown as RedisClient;
   }
 
   createPubSubClient(): Redis {
     return {} as Redis;
   }
 
-  async prepare(): Promise<void> {}
+  async prepare(): Promise<void> {
+    this.prepared = true;
+  }
 
   release(): void {
     /* no-op */
