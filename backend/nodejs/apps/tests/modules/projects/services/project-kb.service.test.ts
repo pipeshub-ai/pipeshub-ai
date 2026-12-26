@@ -718,6 +718,19 @@ describe('ProjectKnowledgeBaseService', () => {
       expect(state().users).to.not.have.property('gone');
     });
 
+    it('one new member who cannot be found keeps nobody else from their access, and the caller is told', async () => {
+      const [gone, viewer, editor] = [userMember('viewer'), userMember('viewer'), userMember('editor')];
+      const team = teamMember('viewer');
+      stored = project({ members: [gone.member, viewer.member, editor.member, team.member] });
+      unknown.add(gone.id);
+
+      await expectRejection(sync(), ServiceUnavailableError, /no longer in the workspace/);
+
+      expect(state()).to.deep.equal({
+        users: { [OWNER_ID]: 'OWNER', [viewer.id]: 'READER', [editor.id]: 'WRITER' }, teams: [team.id],
+      });
+    });
+
     it('is done when the one who was gone is no longer listed at the next look', async () => {
       users.set('gone', 'READER').set('viewer', 'READER');
       unknown.add('gone');
@@ -1057,6 +1070,20 @@ describe('ProjectKnowledgeBaseService', () => {
         expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
       });
 
+      for (const [label, last, role] of [
+        ['an editor', { role: 'editor' }, 'WRITER'],
+        ['the owner', null, 'OWNER'],
+      ] as Array<[string, any, string]>)
+        it(`leaves the higher access to a person whom a save made ${label} just before the lower grant arrived`, async () => {
+          const person = userMember('viewer');
+          await failingSync([person.member], { members: [person.member] }, () => {
+            stored = project(last ? { members: [{ ...person.member, ...last }] } : { userId: person.id });
+          });
+          expect(users.get(person.id)).to.equal(role);
+          // Never taken off in between.
+          expect(bodiesSentTo(exec, permissionsUrl(KB), HttpMethod.DELETE).filter((b) => b.userIds.includes(person.id))).to.have.length(1);
+        });
+
       it('leaves the owner role to a person who became the owner of the project meanwhile', async () => {
         const person = userMember('viewer');
         await failingSync([person.member], { userId: person.id, members: [person.member] });
@@ -1382,6 +1409,23 @@ describe('ProjectKnowledgeBaseService', () => {
         await check();
         expect([...teams]).to.deep.equal([]);
         expect(mark).to.equal('');
+      });
+
+      it('lowers a role that a sync which could not finish left on somebody who may only view by now', async () => {
+        const person = userMember('editor');
+        stored = project({ members: [person.member] });
+        after = {
+          method: HttpMethod.POST,
+          run: () => {
+            stored = project({ members: [{ ...person.member, role: 'viewer' }] });
+            exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+          },
+        };
+        await expectRejection(sync(), ServiceUnavailableError);
+        expect(users.get(person.id)).to.equal('WRITER');
+        clock.tick(MINUTE);
+        await check();
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', [person.id]: 'READER' });
       });
 
       it('leaves a project alone that was noted a moment ago, as its save is still at work', async () => {

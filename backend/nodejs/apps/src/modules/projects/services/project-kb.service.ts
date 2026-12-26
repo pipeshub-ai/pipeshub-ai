@@ -595,8 +595,9 @@ export class ProjectKnowledgeBaseService {
           return;
         }
 
-        const grant = async (role: KbRole): Promise<void> => {
-          const ids = open.filter(([, r]) => r === role).map(([id]) => id);
+        const due = (role: KbRole): string[] =>
+          open.filter(([, r]) => r === role).map(([id]) => id);
+        const grant = async (ids: string[], role: KbRole): Promise<void> => {
           if (role !== 'OWNER') {
             for (const id of ids) {
               (has.users.has(id) ? added.raised : added.userIds).add(id);
@@ -614,7 +615,7 @@ export class ProjectKnowledgeBaseService {
         };
         // The owner first: a collection keeps one. Then less access before more.
         try {
-          await grant('OWNER');
+          await grant(due('OWNER'), 'OWNER');
         } catch (error) {
           if (!isRefusal(error)) throw error;
           // The connector service doesn't know them yet, as while an account is restored. They get it
@@ -707,8 +708,9 @@ export class ProjectKnowledgeBaseService {
         taken.lowered +=
           done(lower.map(([id]) => id)) +
           lowerTeams.filter((id) => has.teams.get(id) === 'WRITER').length;
-        await grant('READER');
-        await grant('WRITER');
+        // One the collection can't find holds up nobody else.
+        await each(due('READER'), (ids) => grant(ids, 'READER'));
+        await each(due('WRITER'), (ids) => grant(ids, 'WRITER'));
         for (const [id, level] of openTeams) {
           (has.teams.has(id) ? added.raisedTeams : added.teamIds).add(id);
           const exists = await this.grantTeam(
@@ -924,18 +926,21 @@ export class ProjectKnowledgeBaseService {
       if (given.size === 0) return;
       // Unread, it gives nothing: access that can't be compared is not left standing.
       const now = await namedNow().catch(() => new Map<string, KbRole>());
+      const rankNow = (id: string): number =>
+        KB_ROLE_RANK[now.get(id) ?? ''] ?? 0;
+      // Also those it gives more by now: their save's grant may have come before the one sent here.
       due = [...given]
-        .filter(
-          ([id, role]) =>
-            (KB_ROLE_RANK[now.get(id) ?? ''] ?? 0) < (KB_ROLE_RANK[role] ?? 0),
-        )
+        .filter(([id, role]) => rankNow(id) !== KB_ROLE_RANK[role])
         .map(([id]) => id);
+      const less = due.filter(
+        (id) => rankNow(id) < (KB_ROLE_RANK[given.get(id) ?? ''] ?? 0),
+      );
       await this.takeBack(
         appConfig,
         headers,
         projectId,
         kbId,
-        due.map((id) =>
+        less.map((id) =>
           isTeam(id)
             ? { userIds: [], teamIds: [id] }
             : { userIds: [id], teamIds: [] },
