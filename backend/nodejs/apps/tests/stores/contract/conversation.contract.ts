@@ -3535,13 +3535,17 @@ export function describeConversationContract(fx: ConversationFixture): void {
         const fail = (message: string, by: string) =>
           repo.patchTurnSession(chat._id, org, { lastActivityAt: 1, status: 'Failed', failReason: message, failedRunBy: by, appendError: { message, errorType: 't', requestedBy: by } });
         const detail = async () => (await repo.findDetail(CHAT, chat._id, org))!;
+        const summary = async (owner: string) => (await repo.findVisibleSummary(q(org, owner, { id: chat._id })))!;
         await fail('bobs reason', bob);
         expect((await detail()).failReason).to.equal('bobs reason');
+        expect((await summary(bob)).failReason).to.equal('bobs reason');
         await repo.transferOwners(org, [chat._id], bob, ann);
         expect(JSON.stringify(await detail())).to.not.include('bobs reason');
+        expect(JSON.stringify(await summary(ann))).to.not.include('bobs reason');
         expect((await repo.findById(chat._id))!.conversationErrors ?? []).to.deep.equal([]);
         await fail('anns reason', ann);
         expect((await detail()).failReason).to.equal('anns reason');
+        expect(await summary(ann)).to.include({ failReason: 'anns reason' }).and.not.have.property('conversationErrors');
         expect((await repo.findById(chat._id))!.conversationErrors!.map((e) => e.message)).to.deep.equal(['anns reason']);
         await repo.transferOwners(org, [chat._id], ann, bob);
         expect(JSON.stringify(await detail())).to.not.include('anns reason');

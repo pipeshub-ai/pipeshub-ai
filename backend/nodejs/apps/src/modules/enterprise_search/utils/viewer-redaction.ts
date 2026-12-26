@@ -846,6 +846,9 @@ const FILTER_LISTS = ['apps', 'kb', 'recordGroups', 'records', 'recordsExact'];
 
 const refMeta = (e: RefEntry): string | undefined =>
   e.metadata instanceof Map ? e.metadata.get('recordId') : e.metadata?.recordId;
+/** The PipesHub record a reference names; '' when it names none. */
+const refRecordId = (e: RefEntry | null): string =>
+  e?.recordId ?? (e && refMeta(e)) ?? '';
 const refId = (e: RefEntry): string | undefined =>
   e.recordId ?? refMeta(e) ?? e.id;
 /**
@@ -865,7 +868,7 @@ const refVisible = (
     if (id !== undefined && id !== '') return ok(id);
     return (e.name ?? '') === '' && (e.webUrl ?? '') === '';
   }
-  const recordId = e.recordId ?? refMeta(e) ?? '';
+  const recordId = refRecordId(e);
   if (recordId !== '') return ok(recordId);
   return (e.webUrl ?? '') !== '' && okUrl(e.webUrl);
 };
@@ -913,10 +916,11 @@ export const othersReferencesFor = (
   ok: (id?: string) => boolean,
 ): Array<object | null> =>
   references.map((e) => (refVisible(e, ok, () => false) ? e : restrictedRef()));
-/** The ids of the records references name. */
+/** The ids of the records references name, as `othersReferencesFor` reads them: never the id a source gave an item. */
 export const referenceIdsOf = (
   references: ReadonlyArray<object | null>,
-): string[] => references.flatMap((e) => refIds(e));
+): string[] =>
+  references.flatMap((e: RefEntry | null) => refRecordId(e) || []);
 /** A source a view already replaced because the reader can't open it: it names something unreadable, with no id left. */
 const isMarker = (e: RefEntry | null): boolean => e?.redacted === true;
 
