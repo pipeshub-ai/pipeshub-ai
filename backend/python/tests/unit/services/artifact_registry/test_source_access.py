@@ -37,7 +37,11 @@ from app.modules.authz.chat_content_access import (
     NoChatContentAccess,
     resolve_read_access,
 )
-from app.services.artifact_registry.access import AccessPolicy, ArtifactNotFoundError
+from app.services.artifact_registry.access import (
+    AccessDeniedError,
+    AccessPolicy,
+    ArtifactNotFoundError,
+)
 from app.services.artifact_registry.copies import ArtifactCopier, CopyRequest
 from app.services.artifact_registry.gallery import (
     ArtifactGalleryService,
@@ -62,6 +66,7 @@ from tests.support.knowledge_publications import (
     publications_over,
     publish,
 )
+from tests.support.shared_chats import SharedChats
 
 from .fakes import FakeBlobStore, FakeGraphProvider
 
@@ -141,7 +146,12 @@ class World:
         )
 
     async def give(self, artifact_id: str, user_id: str = "reader") -> None:
-        """A READER edge on the artifact, as a share writes it."""
+        """A READER edge on the artifact, as sharing its chat writes it. Its owner keeps the edge they have."""
+        if await self.graph.get_edge(
+            from_id=user_id, from_collection="users", to_id=artifact_id, to_collection=RECORDS, collection=PERMISSION,
+        ):
+            self.graph.access.grant(artifact_id, user=user_id)
+            return
         await self.graph.batch_create_edges([{
             "from_id": user_id, "from_collection": "users", "to_id": artifact_id, "to_collection": RECORDS,
             "role": "READER", "type": "USER",
@@ -165,6 +175,20 @@ class World:
         return True
 
 
+class _EveryChat(set[tuple[str, str, str]]):
+    """Every chat opens to whoever was given its files, so what decides is what a file was made from."""
+
+    def __contains__(self, _file: object) -> bool:
+        return True
+
+
+@pytest.fixture(autouse=True)
+def chats(monkeypatch: pytest.MonkeyPatch) -> SharedChats:
+    shared = SharedChats(monkeypatch)
+    shared.opens = _EveryChat()
+    return shared
+
+
 @pytest.fixture
 def world() -> Iterator[World]:
     w = World()
@@ -174,6 +198,25 @@ def world() -> Iterator[World]:
 
     with patch("app.agents.actions.util.blob_staging.fetch_blob_bytes", new=fetch):
         yield w
+
+
+async def test_a_chat_s_file_needs_the_chat_and_what_it_was_made_from(world: World, chats: SharedChats) -> None:
+    made = await world.make(["src"])
+    await world.give(made)
+
+    async def listed() -> int:
+        return (await world.gallery.list(READER, ArtifactListQuery())).total_count
+
+    assert (await world.opens(made, READER), await listed()) == (True, 1)
+
+    world.lose("src", "reader")
+    assert (await world.opens(made, READER), await listed()) == (False, 0)
+
+    world.restore("src", "reader")
+    chats.opens = set()
+    with pytest.raises(AccessDeniedError):
+        _ = await world.content(made, READER)
+    assert await listed() == 0
 
 
 # ---- the record routes ----

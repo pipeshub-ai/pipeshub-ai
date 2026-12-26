@@ -4,16 +4,21 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.chat_content_access import NoChatContentAccess
-from app.services.artifact_registry.access import ArtifactNotFoundError
+from app.services.artifact_registry.access import (
+    ArtifactNotFoundError,
+    reader_edge,
+)
 from app.services.artifact_registry.gallery import (
     _LIST_BATCH,
     ArtifactGalleryService,
     ArtifactListQuery,
 )
 from app.services.artifact_registry.models import Actor
+from tests.support.shared_chats import SharedChats
 
-from .fakes import stored_provenance
+from .fakes import FakeGraphProvider, stored_provenance
 
 
 def _service(graph=None) -> ArtifactGalleryService:
@@ -81,6 +86,7 @@ def graph():
     g = AsyncMock()
     g.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1", "id": "user-key-1"})
     g.get_nodes_by_field_in = AsyncMock(side_effect=_made_from_nothing)
+    g.get_edges_to_node = AsyncMock(return_value=[reader_edge("user-key-1", "art-1", direct=True, chat=False, now=1)])
     return g
 
 
@@ -151,6 +157,54 @@ class TestGalleryList:
         assert page.total_pages == 2
         assert page.counts == {"all": 54, "mine": 3, "shared": 51}
         assert page.items[0].role == "READER"
+
+    @pytest.mark.asyncio
+    async def test_a_file_of_a_chat_is_listed_and_shown_while_the_chat_opens(self, monkeypatch) -> None:
+        chats = SharedChats(monkeypatch)
+        graph = FakeGraphProvider()
+        for user_id, key in (("auth-user-1", "user-key-1"), ("auth-user-2", "user-key-2")):
+            graph.add_user(user_id, key=key)
+        graph.edges["permission"] = [
+            {"from_id": "user-key-2", "from_collection": "users", "to_id": "art-1", "role": "OWNER"},
+            reader_edge("user-key-1", "art-1", direct=False, chat=True, now=1),
+        ]
+        graph.nodes["artifacts"] = {aid: {"provenance": stored_provenance([])} for aid in ("art-1", "art-2")}
+        row = _row(permission={"role": "READER", "type": "USER"})
+        graph.list_accessible_artifacts = AsyncMock(side_effect=lambda **_: ([dict(row)], {"mine": 0, "shared": 1}))
+        graph.get_artifact_detail = AsyncMock(side_effect=lambda *_: dict(row))
+        service = _service(graph)
+
+        chats.opens = {("org-1", "auth-user-1", "art-1")}
+        assert [i.artifact_id for i in (await service.list(_actor(), ArtifactListQuery())).items] == ["art-1"]
+        assert (await service.get(_actor(), "art-1")).artifact_id == "art-1"
+
+        chats.opens = {("org-2", "auth-user-1", "art-1")}  # another organization's chat opens nothing here
+        # The store still matches its name, for the grant the chat left: no page and no total may tell of it.
+        for ownership in ("all", "mine", "shared"):
+            page = await service.list(_actor(), ArtifactListQuery(search="chart", ownership=ownership))
+            assert page.items == []
+            assert (page.total_count, page.total_pages, page.counts) == (0, 0, {"all": 0, "mine": 0, "shared": 0})
+        with pytest.raises(ArtifactNotFoundError):
+            await service.get(_actor(), "art-1")
+
+        # In more chats than are looked through: the list goes on without it, opening it is an error.
+        chats.opens, chats.undecided = {("org-1", "auth-user-1", "art-2")}, {"art-1"}
+        graph.edges["permission"] += [
+            {"from_id": "user-key-2", "from_collection": "users", "to_id": "art-2", "role": "OWNER"},
+            reader_edge("user-key-1", "art-2", direct=False, chat=True, now=1),
+        ]
+        graph.list_accessible_artifacts = AsyncMock(
+            side_effect=lambda **_: ([dict(row), {**row, "id": "art-2"}], {"mine": 0, "shared": 2}))
+        page = await service.list(_actor(), ArtifactListQuery())
+        assert ([i.artifact_id for i in page.items], page.total_count) == (["art-2"], 1)
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await service.get(_actor(), "art-1")
+
+        chats.failure = ConnectionError("refused")
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await service.list(_actor(), ArtifactListQuery())
+        with pytest.raises(PermissionVerificationUnavailableError):
+            await service.get(_actor(), "art-1")
 
     @pytest.mark.asyncio
     async def test_an_unknown_ownership_lists_everything(self, graph) -> None:

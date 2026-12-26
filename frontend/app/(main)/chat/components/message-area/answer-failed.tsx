@@ -9,10 +9,11 @@ interface AnswerFailedProps {
   onRetry?: () => void;
   /** An older answer: it is asked again as a new message, so the button says so. */
   askAgain?: boolean;
+  retryDisabled?: boolean;
 }
 
 /** An answer that never arrived: the server's reason, in the run-error card's error tone. */
-export function AnswerFailed({ message, onRetry, askAgain = false }: AnswerFailedProps) {
+export function AnswerFailed({ message, onRetry, askAgain = false, retryDisabled }: AnswerFailedProps) {
   const { t } = useTranslation();
   return (
     <RunErrorCard
@@ -23,6 +24,7 @@ export function AnswerFailed({ message, onRetry, askAgain = false }: AnswerFaile
       body={message}
       retryLabel={askAgain ? t('chat.answerFailedAskAgain') : t('chat.answerFailedRetry')}
       onRetry={onRetry}
+      retryDisabled={retryDisabled}
       testId="answer-failed"
       retryTestId="answer-failed-retry"
     />
