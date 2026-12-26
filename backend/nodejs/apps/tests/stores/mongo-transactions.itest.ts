@@ -973,6 +973,7 @@ describe('MongoDB code paths against a real MongoDB', function () {
         const real = new MongoUserRepository();
         const written = gate();
         const commit = gate();
+        let tries = 0;
         setUserRepository(new Proxy(real, {
           get: (t, k: keyof UserRepository) => (k === 'updateProfile'
             ? async (...args: Parameters<UserRepository['updateProfile']>) => {
@@ -981,7 +982,10 @@ describe('MongoDB code paths against a real MongoDB', function () {
               await commit.opened; // still inside the transaction
               return saved;
             }
-            : (t[k] as (...x: unknown[]) => unknown).bind(t)),
+            : (...args: unknown[]) => {
+              if (k === 'markDeleted') tries += 1;
+              return (t[k] as (...x: unknown[]) => unknown).apply(t, args);
+            }),
         }) as UserRepository);
         const del = race.start(orgId, a, u);
         await del.parked;
@@ -991,12 +995,9 @@ describe('MongoDB code paths against a real MongoDB', function () {
           await written.opened;
           del.release();
           void del.done.then(() => { settled = true; });
-          // The removal reached the server and is held there by the open transaction.
-          const admin = mongo.getConnection().getClient().db('admin');
-          await waitUntil('the removal is in flight', async () => (await admin.aggregate([
-            { $currentOp: { allUsers: true } },
-            { $match: { 'command.findAndModify': 'users', 'command.query._id': new mongoose.Types.ObjectId(u) } },
-          ]).toArray()).length > 0);
+          // The removal is a transaction of its own: the store turns it away while the other one is open, and it is tried
+          // again after a pause. A second try shows the first one reached the store.
+          await waitUntil('the removal is tried again', async () => tries > 1);
           expect(settled, 'the removal finished before the promotion committed').to.equal(false);
         } finally {
           commit.open();
