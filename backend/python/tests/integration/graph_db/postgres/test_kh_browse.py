@@ -190,6 +190,20 @@ async def test_a_wide_node_counts_its_children_exactly_when_kg_serves_the_connec
     assert [r["id"] for r in served["rows"]] == [r["id"] for r in walked["rows"]] == kids[:3]
 
 
+async def test_an_empty_page_of_a_wide_node_is_answered_when_its_count_takes_too_long(pg_db, monkeypatch) -> None:
+    p, org = prov(pg_db), new_org()
+    kids = [f"c{i:04d}" for i in range(12)]
+    await seed_folder(p, pg_db, org, 12, readable_kids=kids)
+    monkeypatch.setattr(kh_browse, "BROWSE_MEMORY_MAX", 5)
+
+    async def too_long(*_a, **_kw) -> None:
+        raise kh_listing.TooLong
+    monkeypatch.setattr(kh_browse.KhBrowseMixin, "_kh_browse_total", too_long)
+    last = (await browse(p, org, "fold", ["fold", *kids]))["rows"][-1]
+    page = await browse(p, org, "fold", ["fold", *kids], after={k: last[k] for k in ("nullRank", "sortKey", "id")})
+    assert (page["rows"], page["total"], page["totalCapped"]) == ([], 0, True)
+
+
 async def test_a_page_does_not_wait_for_the_check_of_more_undecided_children_than_a_sample_holds(pg_db, monkeypatch) -> None:
     """A bucket's folders that have no document of their own yet: the check of a thousand held the rows for over a second. Up to a sample's number (COUNT_SCAN) they are counted with the page, as ever;
     past it the page says at least, until it is asked for the exact total."""

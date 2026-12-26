@@ -91,6 +91,7 @@ async def test_a_sparse_listing_reads_its_admitted_windows_wide_and_lists_the_sa
     monkeypatch.setattr(kh_listing, "NAME_HITS_MAX", 0)      # the windows are read, not the few rows the viewer may open at once (``_kh_opened_rows``)
     monkeypatch.setattr(kh_listing, "WINDOW_MAX", 50)
     monkeypatch.setattr(kh_listing, "BUDGET_S", float("inf"))      # the counts are of window sizing: a slow host must not hand back a page early
+    monkeypatch.setattr(kh_listing, "COUNT_QUICK_S", 60)      # nor its total
     runs = {}
     for cap in (50, 400):
         monkeypatch.setattr(kh_listing, "ADMITTED_WINDOW_MAX", cap)

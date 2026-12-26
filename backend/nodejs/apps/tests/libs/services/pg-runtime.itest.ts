@@ -437,6 +437,11 @@ async function until(cond: () => boolean, ms = 15000): Promise<void> {
       expect(await stored()).to.equal(2)
       await late.consume(async () => undefined)
       await until(() => acknowledged(late) === 2)
+      // a sweep that fails leaves them to the next one
+      const [id] = (late as unknown as { finished: string[] }).finished.splice(0, 1, 'no id')
+      await sweep(late)
+      expect([acknowledged(late), await stored()]).to.deep.equal([2, 2])
+      Object.assign(late, { finished: (late as unknown as { finished: string[] }).finished.map((m) => (m === 'no id' ? id : m)) })
       await sweep(late)
       expect(await stored()).to.equal(0)
     })

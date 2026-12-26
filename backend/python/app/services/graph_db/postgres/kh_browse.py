@@ -28,11 +28,11 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.kg.model import CODE_COLL
 from app.services.graph_db.postgres.kg.reader import seeks
 from app.services.graph_db.postgres.kh_listing import (
-    CAP_TOTALS,
     ADMIT_CHUNK,
     ANY_GROUP,
     APP_DOC,
     BUDGET_S,
+    CAP_TOTALS,
     COUNT_CAP,
     COUNT_QUICK_S,
     COUNT_S,
@@ -333,7 +333,7 @@ class KhBrowseMixin(PgBase):
         walk = (*arrows, keep if side else None)      # what listing a child reads (``_kh_listed``)
 
         async def total_of(pre: tuple[list[Any], list[dict[str, Any]]] | None = None) -> tuple[int, dict[str, int], bool]:
-            told: tuple[int, dict[str, int], bool] = (0, {}, True)
+            told: tuple[int, dict[str, int], bool] = (0, dict(NO_COUNTS), True)
             with contextlib.suppress(TooLong), ends_in(None if exact_total else COUNT_S if CAP_TOTALS.get() else 2 * COUNT_QUICK_S):
                 told = await self._kh_browse_total(p, where, links, sets, gset, walk, cap, pre=pre)
             return (len(page), self._kh_counts(page), True) if told[2] and told[0] < len(page) else told      # at least the rows in hand

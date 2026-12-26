@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 
+from app.connectors.sources.localKB.api import knowledge_hub_router as router_module
 from app.connectors.sources.localKB.api.knowledge_hub_models import (
     CountsInfo,
     KnowledgeHubNodesResponse,
@@ -102,14 +103,14 @@ async def test_exact_totals_have_turns_of_their_own(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("leaves", [True, False])
-async def test_an_exact_total_nobody_waits_for_any_more_is_ended(leaves) -> None:
+@pytest.mark.parametrize(("leaves", "limited"), [(True, False), (True, True), (False, False)])      # limited: a connected app that may see one source only
+async def test_an_exact_total_nobody_waits_for_any_more_is_ended(monkeypatch, leaves, limited) -> None:
     """It would hold its turn to the end. Both services sign callers in with a ``BaseHTTPMiddleware``, behind which a request never says that its client left."""
     counting, ended = asyncio.Event(), asyncio.Event()
 
     class Counting:
         async def get_nodes(self, **query) -> KnowledgeHubNodesResponse:
-            assert query["include"] == ["exactTotal"]
+            assert query["include"] == ["exactTotal"] and ("within_app_ids" in query) is limited
             counting.set()
             try:
                 await (asyncio.Event().wait() if leaves else asyncio.sleep(0.1))
@@ -117,6 +118,9 @@ async def test_an_exact_total_nobody_waits_for_any_more_is_ended(leaves) -> None
                 ended.set()
                 raise
             return KnowledgeHubNodesResponse(success=True, items=[], pagination=PaginationInfo(limit=1, totalItems=7, hasNext=False, hasPrev=False))
+    if limited:
+        monkeypatch.setattr(router_module, "connection_limit", lambda _user: {"apps": ["app1"]})
+        monkeypatch.setattr(router_module, "connection_apps", AsyncMock(return_value=(["app1"], set())))
     app = FastAPI()
 
     @app.middleware("http")

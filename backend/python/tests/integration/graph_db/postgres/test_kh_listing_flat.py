@@ -21,7 +21,13 @@ from app.services.graph_db.postgres.kg import read as kg_read
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
 from tests.support import plan_gate
 
-from .pg_support import exact_totals, new_org, run_kg_analyze, statements, window_classes
+from .pg_support import (
+    exact_totals,
+    new_org,
+    run_kg_analyze,
+    statements,
+    window_classes,
+)
 from .test_kg_derivation import ctx, edge
 from .test_kg_read import _admin, _bound, flip
 

@@ -347,14 +347,18 @@ class PgQueue:
 
     async def ack(self, group_id: str, d: Delivery) -> bool:
         async with await self._write() as tx:
-            return await self.ack_in(tx, group_id, d)
+            acked = await self.ack_in(tx, group_id, d)
+        if acked:
+            self.finished(d)
+        return acked
 
     async def ack_in(self, tx: Any, group_id: str, d: Delivery) -> bool:  # noqa: ANN401 - the unit of work
-        """The ack as one statement of the caller's unit of work (the consumer inbox records the event in the same one)."""
-        acked = (await tx.execute(_ACK, group_id, d.topic, d.message_id, d.attempts)).endswith(" 1")
-        if acked:
-            self._finished.append(d.message_id)      # if the unit rolls back, the delivery is still there and the sweep keeps the message
-        return acked
+        """The ack as one statement of the caller's unit of work (the consumer inbox records the event in the same one). Once that has committed, the caller tells ``finished``."""
+        return (await tx.execute(_ACK, group_id, d.topic, d.message_id, d.attempts)).endswith(" 1")
+
+    def finished(self, d: Delivery) -> None:
+        """An acknowledgement of ``d`` committed: the next sweep removes its message. Told before the commit, a sweep in between would find the delivery, keep the message and forget its id."""
+        self._finished.append(d.message_id)
 
     async def admit(self, group_id: str, d: Delivery, admission_ms: int, admission_mac: str) -> bool:
         """Record that this claim opened its message. Applied only while the claim still stands, so a consumer that lost the row writes nothing."""
@@ -436,14 +440,21 @@ class PgQueue:
             await tx.execute(_SWEEP_GROUPS, ephemeral_stale_s)
         while self._finished:
             ids = [self._finished.popleft() for _ in range(min(len(self._finished), self.SWEEP_BATCH))]
-            async with await self._write() as tx:
-                await tx.execute(_SWEEP_FINISHED, ids)
+            try:
+                async with await self._write() as tx:
+                    await tx.execute(_SWEEP_FINISHED, ids)
+            except BaseException:
+                self._finished.extend(ids)      # the next sweep tries them again
+                raise
         if time.monotonic() < self._next_search:
             return
         self._next_search = time.monotonic() + self.SEARCH_EVERY_S
-        done = [await self._sweep_batches(_SWEEP_DEAD, dead_retention_s), await self._sweep_batches(_SWEEP_MESSAGES, orphan_retention_s)]
-        if not all(done):
-            self._next_search = 0.0
+        done = False
+        try:
+            done = all([await self._sweep_batches(_SWEEP_DEAD, dead_retention_s), await self._sweep_batches(_SWEEP_MESSAGES, orphan_retention_s)])
+        finally:
+            if not done:      # it failed, or there is more than one sweep removes: the next one carries on
+                self._next_search = 0.0
 
     async def _sweep_batches(self, sql: str, retention: float) -> bool:
         """False when there is more than one call removes."""

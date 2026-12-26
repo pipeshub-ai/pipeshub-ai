@@ -2,7 +2,7 @@
 -- source's time, else the platform's, else 0; one that is not a number is missing). In graph.nodes a status is one field of a document of a few kilobytes and no index answers it alone: the records of
 -- one status of a connector, half a million of 1.6 million, were 2 GB of scattered pages, 15 s from a disk. Here they are one range of record_status_listed (80 MB, 0.2 s).
 -- The writes of graph.nodes keep it, in their own transactions, so it is of the same commit as the documents in every snapshot. Not kg.records: the projection does not follow the status, which the
--- indexing pipeline changes several times a record. A row may outlive its record (one deleted while the records of before were read into the table): what reads it joins it to the live rows of kg.
+-- indexing pipeline changes several times a record. A row may outlive its record (one deleted while the records of before were read into the table, or given another id): what reads it joins it to the live rows of kg.
 -- The records of before it are read into the table by app/services/graph_db/postgres/record_status.py, in pages of record ids: ``after`` is the last one read, ``done`` says all of them are. Until then
 -- the listing asks graph.nodes.
 CREATE TABLE graph.record_status (org_id text NOT NULL, id text NOT NULL, connector_id text, status text, updated_ms bigint, PRIMARY KEY (org_id, id));
@@ -36,10 +36,10 @@ BEGIN
     INSERT INTO graph.record_status AS s (org_id, id, connector_id, status, updated_ms)
       SELECT n.org_id, n.id, left(n.doc->>'connectorId', 200), left(n.doc->>'indexingStatus', 200),
           CASE WHEN jsonb_typeof(d.at) <> 'number' THEN NULL WHEN d.at::numeric >= -9223372036854775808 AND d.at::numeric < 9223372036854775808 THEN trunc(d.at::numeric)::bigint END
-        FROM newtab n JOIN oldtab o ON o.org_id = n.org_id AND o.coll = n.coll AND o.id = n.id
+        FROM newtab n LEFT JOIN oldtab o ON o.org_id = n.org_id AND o.coll = n.coll AND o.id = n.id
           CROSS JOIN LATERAL (SELECT coalesce(nullif(n.doc->'sourceLastModifiedTimestamp', 'null'), nullif(n.doc->'updatedAtTimestamp', 'null'), '0') AS at) d
-        WHERE n.coll = 'records' AND (n.doc->'indexingStatus', n.doc->'connectorId', d.at) IS DISTINCT FROM (o.doc->'indexingStatus', o.doc->'connectorId',
-          coalesce(nullif(o.doc->'sourceLastModifiedTimestamp', 'null'), nullif(o.doc->'updatedAtTimestamp', 'null'), '0'))
+        WHERE n.coll = 'records' AND (o.id IS NULL OR (n.doc->'indexingStatus', n.doc->'connectorId', d.at) IS DISTINCT FROM (o.doc->'indexingStatus', o.doc->'connectorId',
+          coalesce(nullif(o.doc->'sourceLastModifiedTimestamp', 'null'), nullif(o.doc->'updatedAtTimestamp', 'null'), '0')))      -- no old row: the record's id changed
         ORDER BY n.org_id, n.id
       ON CONFLICT (org_id, id) DO UPDATE SET connector_id = excluded.connector_id, status = excluded.status, updated_ms = excluded.updated_ms;
   ELSE

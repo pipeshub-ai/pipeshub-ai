@@ -325,6 +325,34 @@ async def test_pg_a_sweep_removes_what_this_queue_acked_by_id_and_searches_the_b
     assert searched == ["sweepdead", "sweepmessages"] and await left() == [one_group.message_id, waiting.message_id]
 
 
+async def test_pg_what_a_failed_sweep_left_is_the_next_sweeps(pg, monkeypatch) -> None:
+    from app.services.messaging.postgres import queue as module
+
+    async def left() -> int:
+        async with (await pg.runtime.db()).runtime_uow() as tx:
+            return await tx.fetchval("/* pipeshub:test.count */ SELECT count(*) FROM platform.queue_messages WHERE topic = $1", pg.topic)
+    await pg.queue.ensure_group(pg.topic, "g", from_start=False)
+    await pg.queue.sweep()
+    await send(pg, 1)
+    (d,) = await pg.queue.claim("g", [pg.topic], "c", 10, 30.0)
+    assert await pg.queue.ack("g", d)
+    with monkeypatch.context() as m:
+        m.setattr(module, "_SWEEP_FINISHED", "/* pipeshub:test.fails */ SELECT 1 / 0, $1::bigint[]")
+        with pytest.raises(Exception, match="division by zero"):
+            await pg.queue.sweep()
+    assert await left() == 1
+    await pg.queue.sweep()      # by its id: no search is due
+    assert await left() == 0
+    pg.queue._next_search = 0.0
+    with monkeypatch.context() as m:
+        m.setattr(module, "_SWEEP_MESSAGES", "/* pipeshub:test.fails */ SELECT 1 / 0, $1::float8, $2::int")
+        with pytest.raises(Exception, match="division by zero"):
+            await pg.queue.sweep()
+    assert pg.queue._next_search == 0.0      # the search is due again
+    await pg.queue.sweep()
+    assert pg.queue._next_search > 0
+
+
 async def test_pg_a_stale_ephemeral_group_is_dropped_by_the_sweep(pg) -> None:
     await pg.queue.ensure_group(pg.topic, "gone", from_start=False, ephemeral=True)
     await pg.queue.sweep(ephemeral_stale_s=0.0)

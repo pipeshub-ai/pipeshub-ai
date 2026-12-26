@@ -12,7 +12,7 @@ from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
     KnowledgeHubService,
 )
 from app.services.graph_db.postgres import kh_browse, kh_listing
-from app.services.graph_db.postgres.kg import counts
+from app.services.graph_db.postgres.kg import counts, drainer
 from app.services.graph_db.postgres.kg.drainer import drain_org
 from tests.permissions.kh_layer import _Config
 
@@ -223,14 +223,24 @@ async def test_an_exact_total_waits_for_a_syncs_changes_to_be_copied(pg_db, monk
         with ctx(org):
             return await p.get_knowledge_hub_connector_page_v3(**asks(org, granted=9), limit=2, **kw)
 
+    waiting, only_waits = asyncio.Event(), drainer.only_waits
+
+    async def seen(*a) -> bool:
+        waits = await only_waits(*a)
+        if waits:
+            waiting.set()
+        return waits
+    monkeypatch.setattr(drainer, "only_waits", seen)
+
     async def copied() -> None:
-        await asyncio.sleep(0.5)
+        await waiting.wait()
         with _bound(org):
             await drain_org(pg_db, org)
     assert (await ask())["totalCapped"] is True
     with monkeypatch.context() as m:
         m.setattr(kh_listing, "EXACT_WAIT_S", 0.2)
         assert (await ask(exact_total=True))["totalCapped"] is True
+    waiting.clear()
     monkeypatch.setattr(kh_listing, "EXACT_WAIT_S", 10)
     page, _ = await asyncio.gather(ask(exact_total=True), copied())
     assert page["total"] == 9 and not page.get("totalCapped") and [r["id"] for r in page["rows"]] == ["r0000", "r0001"]

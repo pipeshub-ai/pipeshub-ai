@@ -9,9 +9,9 @@ type Total = Pick<Pagination, 'totalItems' | 'totalCapped'>;
 /** As long as the server keeps the total that a listing's cursors carry. */
 const KEPT_MS = 5 * 60_000;
 
-/** `pagination` with the total that was counted on its own: never less than what the page itself found. */
+/** `pagination` with the total that was counted on its own. An "at least" is never less than what the page itself found. */
 export function withTotal<T extends Total>(pagination: T, counted: Total): T {
-  return { ...pagination, totalItems: Math.max(pagination.totalItems, counted.totalItems), totalCapped: counted.totalCapped };
+  return { ...pagination, totalItems: counted.totalCapped ? Math.max(pagination.totalItems, counted.totalItems) : counted.totalItems, totalCapped: counted.totalCapped };
 }
 
 /**
@@ -38,7 +38,8 @@ export function useExactTotal() {
   ): Pagination => {
     const asked = { ...params, cursor: undefined, page: undefined, limit: 1, include: 'exactTotal' };
     const listing = JSON.stringify([place, asked]);
-    if (asking.current && asking.current.listing !== listing) {
+    const exact = !!pagination && !pagination.totalCapped; // the count under way has nothing to add, and could be older
+    if (asking.current && (exact || asking.current.listing !== listing)) {
       asking.current.controller.abort();
       asking.current = null;
     }

@@ -13720,9 +13720,10 @@ components:
             exactTotalAvailable:
               type: boolean
               description: |
-                `true` when `totalItems` is a quick lower bound and every item can be
-                counted on request: send the same request without a cursor, with
-                `include=exactTotal` and `limit=1`. That can take a few seconds, so show the
+                `true` when `totalItems` is a quick count that may not be exact and every
+                item can be counted on request: send the listing's first request again (its
+                own filters, without `cursor` and `page`), with `include=exactTotal` and
+                `limit=1`. That can take a few seconds, so show the
                 page first. Its answer can still have `totalCapped` set, for example while
                 a source is syncing. `false` while Exact Totals in All Records is off in Labs
                 (`ENABLE_KH_EXACT_TOTALS`, the default). Absent on older servers: treat a
@@ -25066,7 +25067,7 @@ components:
             - ENABLE_ARTIFACT_READ_SHADOW (advanced): Also read those files when a record is read and compare them with the stored record; answers still come from the stored record (default: false)
             - ENABLE_ARTIFACT_READ (advanced): Read those files instead of the stored record, falling back to the stored record (default: false)
             - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
-            - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000 with a lower bound (PostgreSQL only; default: false)
+            - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that is not exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
             - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
           example:
             ENABLE_BETA_CONNECTORS: false
@@ -57038,7 +57039,8 @@ paths:
         - `breadcrumbs` — adds the breadcrumb trail (empty at root level)
         - `permissions` — adds the caller's permission flags
         - `exactTotal` — counts every item, where `pagination.exactTotalAvailable`
-          says that is possible, instead of answering a quick lower bound
+          says that is possible, instead of answering a quick count. If that takes too
+          long or a source is syncing, `pagination.totalCapped` is still `true`
 
         **A connected app with a limit**
 
@@ -93605,7 +93607,7 @@ paths:
         - KNOWLEDGE_GRAPH_PEOPLE_AND_COMPANIES: Those tools also find colleagues, companies and extracted named entities (default: true)
         - KNOWLEDGE_GRAPH_RECORD_QUERY: With KNOWLEDGE_GRAPH_TOOLS on, agents get find_records, which filters, counts, totals and groups the records the user may open, and marks a total approximate when a query reaches its scan limit; not on the PostgreSQL graph store (default: false)
         - ENABLE_KH_SCOPE_LISTING (Labs: All Records Cache): Build the All Records listing from per-connector visibility stored after each sync (Neo4j only; default: false)
-        - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000 with a lower bound (PostgreSQL only; default: false)
+        - ENABLE_KH_EXACT_TOTALS (Labs: Exact Totals in All Records): Count every item of an All Records list instead of possibly stopping above 10,000; `totalCapped` still marks a total that is not exact, as while a long count runs or a source is syncing (PostgreSQL only; default: false)
         - ENABLE_KNOWLEDGE_GRAPH_VIEW (Labs: Knowledge Graph): Show the graph page, the code graph and the permission-aware knowledge graph; while off, the /graph routes refuse both (default: false)
 
         `agentHarness` is optional; when omitted the stored value is kept.

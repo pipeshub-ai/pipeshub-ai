@@ -32,6 +32,7 @@ TABLES = ("kg.records", "kg.links", "kg.node_keys", "kg.scope_classes", "kg.proj
 # its edges per node (9,500 records: 0.05 -> 2 s a page).
 _LEAVES = ("SELECT n.tableoid FROM (SELECT n.tableoid FROM graph.nodes n WHERE n.org_id = q.org_id LIMIT 1) n "
            "UNION ALL SELECT e.tableoid FROM (SELECT e.tableoid FROM graph.edges e WHERE e.org_id = q.org_id LIMIT 1) e")
+_LEAVES_ASKED = f"SELECT l.tableoid::regclass::text, max(q.requested_at) FROM kg.analyze_requests q CROSS JOIN LATERAL ({_LEAVES}) l GROUP BY 1 ORDER BY 1"
 _LEAF = re.compile(r"graph\.(nodes|edges)_\w+")
 # shortcut: 10 minutes between two ANALYZEs of one table is a guess (an ANALYZE of kg.records samples 30,000 rows, about a second at a million rows); measure under a
 # burst of first loads before changing it. PG_KG_ANALYZE_EVERY_S overrides it (the tests set 0).
@@ -64,7 +65,7 @@ def due(jobs: psycopg.Connection) -> list[str]:
     newest = jobs.execute("SELECT max(requested_at) FROM kg.analyze_requests").fetchone()[0]
     if newest is None:
         return []
-    leaves = jobs.execute(f"SELECT l.tableoid::regclass::text, max(q.requested_at) FROM kg.analyze_requests q CROSS JOIN LATERAL ({_LEAVES}) l GROUP BY 1 ORDER BY 1").fetchall()
+    leaves = jobs.execute(_LEAVES_ASKED).fetchall()
     out = []
     for t, asked in [*((t, newest) for t in TABLES), *leaves]:
         last, recent = jobs.execute(

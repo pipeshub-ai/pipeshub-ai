@@ -2289,6 +2289,12 @@ def test_every_write_of_a_record_by_a_writer_of_the_graph_keeps_its_status_row(r
             docs[i] = docs[i] | patch
             c.execute("UPDATE graph.nodes SET doc = doc || %s::jsonb WHERE org_id = %s AND coll = 'records' AND id = %s", (json.dumps(patch), A, i))
         same()
+        c.execute("UPDATE graph.nodes SET id = 'r94' WHERE org_id = %s AND coll = 'records' AND id = 'r06'", (A,))      # another id: a row of its own (the old one's record is gone)
+        docs["r94"] = docs["r06"]
+        same()
+        c.execute("DELETE FROM graph.record_status WHERE org_id = %s AND id = %s", (A, "r06"))      # no later write of a record takes it away
+        del docs["r06"]
+        same()
         c.execute("BEGIN")
         put({"r07": _status_doc(1, 1, indexingStatus="FAILED"), "r93": _status_doc(1, 1)})
         c.execute("ROLLBACK")

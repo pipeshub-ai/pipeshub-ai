@@ -476,10 +476,16 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
   private async sweepFinished(): Promise<void> {
     while (this.finished.length > 0) {
       const ids = this.finished.splice(0, SWEEP_BATCH);
-      await unit(true, (tx) => tx.query(SQL.sweepFinished, [ids]));
+      try {
+        await unit(true, (tx) => tx.query(SQL.sweepFinished, [ids]));
+      } catch (e) {
+        this.finished.push(...ids); // the next sweep tries them again
+        throw e;
+      }
     }
     if (Date.now() < this.nextSearch) return;
-    this.nextSearch = Date.now() + SEARCH_EVERY_MS;
+    this.nextSearch = 0; // a search that fails, or finds more than one sweep removes: the next one carries on
+    let more = false;
     for (const [sql, retention] of [
       [SQL.sweepDead, 7 * 86400],
       [SQL.sweepMessages, 86400],
@@ -491,8 +497,9 @@ export abstract class BasePgQueueConsumerConnection implements IMessageConsumer 
         );
         full = (r.rowCount ?? 0) === SWEEP_BATCH;
       }
-      if (full) this.nextSearch = 0; // more than one sweep removes: the next one carries on
+      more = more || full;
     }
+    if (!more) this.nextSearch = Date.now() + SEARCH_EVERY_MS;
   }
 
   private async idle(): Promise<void> {

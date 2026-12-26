@@ -625,6 +625,7 @@ async def _handle_get_nodes(
             # Past this the web app has stopped waiting: what the listing still asks the graph is ended there.
             with deadline_after(_deadline_seconds(listing)):
                 async with _in_listing(listing, ext) as prepared:
+                    page_read = None
                     if listing.active:
                         limited = limit_sources is not None
                         named = NO_NAMED
@@ -670,11 +671,12 @@ async def _handle_get_nodes(
                                 leading=leading, capped=capped,
                             )
                     elif parent_id is None and limit_sources is not None:
-                        result = await _root_inside_connection(
+                        page_read = _root_inside_connection(
                             request, knowledge_hub_service, query, bounded=bounded, params=listing_params,
                         )
                     else:
                         page_read = knowledge_hub_service.get_nodes(**query)
+                    if page_read is not None:
                         result = await (_until_client_left(request, page_read) if IncludeOption.EXACT_TOTAL.value in (parsed_include or []) else page_read)
             if limit_sources is not None:
                 _offer_whole_apps_only(result, limit_sources.get("apps") or [])

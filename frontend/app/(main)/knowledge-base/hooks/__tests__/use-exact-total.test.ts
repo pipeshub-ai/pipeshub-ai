@@ -47,6 +47,8 @@ describe('useExactTotal', () => {
     expect(answers).toHaveLength(2);
     await act(async () => answers[1].resolve(counted(499_999)));
     expect(show).toHaveBeenLastCalledWith({ totalItems: 499_999, totalCapped: false });
+    // the page on screen shows the older total, which was more
+    expect(withTotal({ ...atLeast, totalItems: 500_000, totalCapped: false }, show.mock.lastCall![0]).totalItems).toBe(499_999);
   });
 
   it('ends the count of a listing that another one has replaced', async () => {
@@ -59,6 +61,16 @@ describe('useExactTotal', () => {
     expect(page({ q: 'b', cursor: 'p2' })).toBe(atLeast);
     unmount();
     expect(answers[1].signal.aborted).toBe(true);
+  });
+
+  it('ends the count when a refresh of the listing answers an exact total', async () => {
+    const { answers, show, page } = setup();
+    page({});
+    const exact = { ...atLeast, totalItems: 900, totalCapped: false, exactTotalAvailable: false };
+    expect(page({}, exact)).toBe(exact);
+    expect(answers[0].signal.aborted).toBe(true);
+    await act(async () => answers[0].resolve(counted(12_346, true)));
+    expect(show).not.toHaveBeenCalled();
   });
 
   it('keeps "at least" when the total cannot be told, and does not ask on every page', async () => {
