@@ -114,6 +114,23 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(setup: S
         assert await setup.reads(setup.other, "u-elsewhere") == set()
 
 
+@pytest.mark.parametrize("order", ["own_first", "other_first"])
+async def test_a_holder_without_a_time_is_judged_alike_in_either_order(setup: Setup, org_ctx, order: str) -> None:
+    """An account noted without a time held the address until now: another one shown before now leaves it to nobody,
+    whichever of the two dated items is read first."""
+    items = {"own": ("acct-own", PRESENT), "other": ("acct-other", PAST)}
+    with org_ctx(setup.w.org):
+        assert await setup.processor.source_accounts(APP).before_grants([(GUEST, "acct-own")])
+        await setup.item("own", "acct-own", None)
+        assert await setup.reads(setup.w, "u-guest") == {"own"}
+        for which in (("own", "other") if order == "own_first" else ("other", "own")) * 2:      # and once more
+            await setup.item(which, *items[which])
+        assert await setup.reads(setup.w, "u-guest") == set()
+        assert await setup.reads(setup.w, "u-owner") == {"own", "other"}
+    with org_ctx(setup.other.org):
+        assert await setup.reads(setup.other, "u-elsewhere") == set()
+
+
 async def test_someone_whose_account_left_reads_what_they_join_under_their_own(setup: Setup, org_ctx) -> None:
     """A listed account leaves the source: its address reads its items until another account is shown with it. One shown
     before it left opens nothing; shown after, it holds the address, and what was refused is owed a full sync."""

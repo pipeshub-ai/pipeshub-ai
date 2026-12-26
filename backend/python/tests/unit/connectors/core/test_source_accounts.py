@@ -32,6 +32,7 @@ from app.connectors.core.sync.run_context import reset_run_sync_id, set_run_sync
 from app.core.org_context import for_org
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.in_memory_config import InMemoryConfigService
 from tests.support.settle import settle
 
@@ -1916,16 +1917,38 @@ async def test_an_account_noted_before_times_were_kept_is_not_handed_over_by_a_d
 
 
 @pytest.mark.asyncio
-async def test_a_holder_with_no_time_gets_one_from_its_own_dated_pair(world) -> None:
-    """A holder the state knows without a time is not skipped when a dated pair names it: the time is noted, so a later
-    pair of an earlier account is ordered against it."""
+@pytest.mark.parametrize("holder_from", ["listing", "earlier_version"])
+@pytest.mark.parametrize("restart", [True, False])
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))), ids=str)
+async def test_a_holder_with_no_time_is_judged_alike_in_every_order(world, order, restart, holder_from) -> None:
+    """It held the address from an unknown time until now, whether its own dated pair or another account's is read first:
+    accounts shown before now overlap it, so nobody holds the address."""
     directory, accounts, config = world
-    assert await accounts.before_grants([("guest@else.com", "ext-new")])
+    if holder_from == "listing":
+        await _admit(directory, accounts, [_user("guest@else.com", "ext-a")])
+    else:
+        assert await accounts.before_grants([("guest@else.com", "ext-a")])
+    pairs = [("ext-a", 3_000), ("ext-b", 1_000), ("ext-b", 5_000)]
+    for i in order:
+        if restart:
+            accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+        assert await accounts.before_grants([("guest@else.com", *pairs[i])])
+    await accounts.ensure_loaded()
+    assert not any(accounts.holds("guest@else.com", a) for a in ("ext-a", "ext-b", None))
+    seen = _saved(config)["seen"]["guest@else.com"]
+    assert seen["ext-a"][0] is None and seen["ext-b"] == [1_000, 5_000]
+
+
+@pytest.mark.asyncio
+async def test_a_holder_with_no_time_keeps_the_address_while_only_it_is_shown(world) -> None:
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-a")])
+    directory.calls.clear()
     restarted = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
-    assert await restarted.before_grants([("guest@else.com", "ext-new", 2_000)])
-    assert await restarted.before_grants([("guest@else.com", "ext-old", 1_000)])
+    for at in (3_000, 1_000, None):
+        assert await restarted.before_grants([("guest@else.com", "ext-a", at)])
     await restarted.ensure_loaded()
-    assert restarted.holds("guest@else.com", "ext-new") and not restarted.holds("guest@else.com", "ext-old")
+    assert restarted.admits("guest@else.com", "ext-a") and directory.calls in ([], [("link", ["ext-a"])])
 
 
 @pytest.mark.asyncio
@@ -2058,13 +2081,15 @@ async def test_an_account_shown_after_a_listed_one_was_withdrawn_takes_its_addre
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("at", "holding"), [(50, {"ext-a", "ext-c"}), (200, set()), (400, {"ext-b"})])
+@pytest.mark.parametrize(("at", "holding"), [(-60_000, set()), (60_000, set()), (120_000, {"ext-b"})])
 async def test_an_account_shown_with_an_address_two_live_accounts_hold(world, at, holding) -> None:
-    """The two hold it together, as one: an account shown before both changes nothing, one shown after both takes the
-    address, and one shown between their times leaves it to nobody."""
+    """The two hold it together, as one, until the later time either was shown: an account shown after both takes the
+    address, and one shown before that leaves it to nobody."""
     directory, accounts, _ = world
     await _admit(directory, accounts, [_user("guest@else.com", "ext-a"), _user("guest@else.com", "ext-c")])
-    assert await accounts.before_grants([("guest@else.com", "ext-a", 100), ("guest@else.com", "ext-c", 300)])
+    now = get_epoch_timestamp_in_ms()
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 100), ("guest@else.com", "ext-c", now + 90_000)])
+    at += now
     directory.calls.clear()
     assert await accounts.before_grants([("guest@else.com", "ext-b", at)])
     await accounts.ensure_loaded()

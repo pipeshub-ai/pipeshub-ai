@@ -2495,6 +2495,44 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         assert not accounts.holds("guest@example.org", None)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("read_first", ["zu-guest-old", "zu-guest-new"])
+    @pytest.mark.parametrize("holder", ["zu-guest-new", None])
+    async def test_two_accounts_of_one_address_in_one_meeting_grant_it_to_the_holder(
+        self, holder: str | None, read_first: str,
+    ) -> None:
+        """Whichever is read first, the entry that holds the address is the one granted; where nobody holds it, no entry
+        names an account."""
+        import logging
+
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+        from tests.support.in_memory_config import InMemoryConfigService
+
+        connector = _make_connector()
+        dep = connector.data_entities_processor
+        dep.get_app_user_links = AsyncMock(return_value=[])
+        dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
+        dep.source_accounts = MagicMock(return_value=accounts)
+        listing = SourceUserListing(includes_inactive=False)
+        listing.add_row("host@example.com", "zu-host")
+        listing.finish()
+        connector._user_listing = listing
+        connector._user_emails = {"zu-host": "host@example.com"}
+        joined = {"zu-guest-old": "2026-06-01T10:00:00Z",
+                  "zu-guest-new": "2026-06-01T10:30:00Z" if holder else "2026-06-01T10:00:00Z"}
+        connector._list_meeting_participants = AsyncMock(  # type: ignore[method-assign]
+            return_value=[ZoomParticipant(user_email="Guest@example.org", participant_user_id=account, join_time=joined[account])
+                          for account in sorted(joined, key=lambda a: a != read_first)])
+
+        perms, _ = await connector._build_meeting_permissions(
+            meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
+
+        assert [p.external_id for p in perms if p.email == "guest@example.org"] == ([holder] if holder else [])
+        assert not accounts.holds("guest@example.org", "zu-guest-old") and not accounts.holds("guest@example.org", None)
+
+    @pytest.mark.asyncio
     async def test_another_accounts_participant_with_a_listed_address_is_granted_nothing(self) -> None:
         """The listing says which Zoom account holds a listed address now. A participant signed in under another account
         with that address (the one that had it before) is not granted the meeting; the listed user's own entry, a

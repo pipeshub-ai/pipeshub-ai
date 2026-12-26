@@ -95,6 +95,32 @@ async def test_the_account_seen_later_keeps_the_address_in_either_order(drive: D
     assert await _read(drive, guest_user, ORG, names) == {"present"}
 
 
+@pytest.mark.parametrize("order", ["own_first", "other_first"])
+async def test_a_holder_without_a_time_is_judged_alike_in_either_order(drive: Drive, order: str) -> None:
+    """An account noted without a time held the address until now: another one shown before now leaves it to nobody,
+    whichever of the two dated items is read first."""
+    await drive.write()
+    guest = f"guest-{_suffix()}@else.org"
+    guest_user = await _user(drive, guest, ORG)
+    other_org = f"org-other-{_suffix()}"
+    elsewhere = await _user(drive, guest, other_org)
+    await drive.processor.on_new_app_users([AppUser(app_name=Connectors.ONEDRIVE, connector_id=drive.connector_id,
+                                                    source_user_id="", email=guest, full_name="guest", is_active=True)])
+    assert await drive.processor.source_accounts(drive.connector_id).before_grants([(guest, "acct-own")])
+    await _item(drive, "own", guest, "acct-own", None)
+    assert await _read(drive, guest_user, ORG, ["own"]) == {"own"}
+
+    items = {"own": ("acct-own", PRESENT), "other": ("acct-other", PAST)}
+    for which in (("own", "other") if order == "own_first" else ("other", "own")) * 2:      # and once more
+        await _item(drive, which, guest, *items[which])
+
+    assert await _read(drive, guest_user, ORG, ["own", "other"]) == set()
+    for name in items:
+        assert "ana" in await drive.readers(name)
+    for org in (ORG, other_org):
+        assert await _read(drive, elsewhere, org, list(items)) == set()
+
+
 async def test_someone_whose_account_left_reads_what_they_join_under_their_own(drive: Drive) -> None:
     """A listed account leaves the source: its address reads its items until another account is shown with it. One shown
     before it left opens nothing; shown after, it holds the address, and what was refused is owed a full sync."""

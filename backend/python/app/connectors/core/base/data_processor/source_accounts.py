@@ -874,16 +874,22 @@ class SourceAccounts:
 
         When the times overlap or do not tell (unreadable, or the same), nobody holds the address: every one of these
         accounts is retired, and no grant to it is written until later times settle it or a listing shows who holds it.
-        A holder with no time (noted before times were kept, or given by a listing) held it until now at the latest: an
-        account shown before now does not take it, one shown later does."""
+        A holder with no time (noted before times were kept, or given by a listing) held it from an unknown time until
+        now: that is noted with the first dated pair of the address, whichever account it names, so the order of the pairs
+        does not matter. An account shown before now does not take it, one shown later does."""
         bucket = _bucket(email)
         reused = self._reused.setdefault(bucket, {})
         holders = self._holders(email)
         nobody = email in reused and not _holder_set(reused[email])
         before = self._seen_of(email)
-        spans = {**before, account: _merged(before.get(account), at)}
+        now = get_epoch_timestamp_in_ms()
+        spans: dict[str, Span] = {**{a: [None, now] for a in sorted(holders)}, **before}
+        spans[account] = _merged(spans.get(account), at)
         others = set(spans) - holders
         if not nobody and (not holders or not others):
+            if holders and spans != before:
+                self._seen.setdefault(bucket, {})[email] = spans
+                changed.add(bucket)
             return None
         units = [{a} for a in spans] if nobody else [holders, *({a} for a in sorted(others))]
         winner = _shown_after_all_others(units, spans)
@@ -905,9 +911,6 @@ class SourceAccounts:
                     self.connector_id, removed, "the next full sync writes its holder's again" if stays else
                     "nobody holds it until later times or a listing settle it")
             changed.add(bucket)
-        if winner is None:
-            now = get_epoch_timestamp_in_ms()
-            spans = {**{a: [None, now] for a in holders}, **spans}
         if spans != before:
             self._seen.setdefault(bucket, {})[email] = spans
             changed.add(bucket)
