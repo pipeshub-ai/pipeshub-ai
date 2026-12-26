@@ -66,6 +66,21 @@ describe('checkSources', () => {
     expect(meta().back?.ancestorIds).toBeUndefined();
   });
 
+  it('says a source is open that was never refused here, so an older mark on a question no longer closes it', async () => {
+    hub.getNodeChildren.mockResolvedValue({ breadcrumbs: [{ id: 'gone', name: 'Handbook', nodeType: 'app' }] });
+    const turn = { apps: [{ ...node('gone'), deleted: true }], kb: [] };
+    expect(nothingOpenIn(turn, meta())).toBe(true);
+    await checkSources(turn);
+    expect(meta().gone).toMatchObject({ unavailable: false, name: 'Handbook' });
+    expect(nothingOpenIn(turn, meta())).toBe(false);
+    // Asked again, the question carries no mark on.
+    expect(openTurnScope(turn as never)?.apps).toEqual([node('gone')]);
+
+    hub.getNodeChildren.mockRejectedValue(refusal(404));
+    await checkSources(turn);
+    expect(nothingOpenIn(turn, meta())).toBe(true);
+  });
+
   it('gives a source that opens again its name and place back, and keeps those it has', async () => {
     const refused = { ...closed, nodeType: 'record', ancestorIds: [] };
     useChatStore.setState({ collectionMetaCache: { back: refused, placed: { ...refused, name: 'Known', ancestorIds: ['kb-2'] } } });

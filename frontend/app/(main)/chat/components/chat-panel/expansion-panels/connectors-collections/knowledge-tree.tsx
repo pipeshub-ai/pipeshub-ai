@@ -630,6 +630,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
     const batch = entries
       .filter((entry) => {
         const id = entry.split(':')[0];
+        // Placed since this list was drawn: asked no more.
+        if (!viewer && useChatStore.getState().collectionMetaCache[id]?.ancestorIds) return false;
         return id && !placeAsked.has(askedAs(id));
       })
       .slice(0, Math.max(0, MAX_PLACE_LOOKUPS - placeInFlight.size));
@@ -677,6 +679,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
             ...(viewer && known?.unavailable ? { unavailable: true } : {}),
           };
           setCollectionMetaCache(update);
+          // Placed. Should a later refusal take the place away, it is asked for anew once the source opens again.
+          if (!viewer) placeAsked.delete(askedAs(id));
         })
         .catch((err: { statusCode?: number }) => {
           if (askedIn !== placeEpoch) return;
@@ -702,6 +706,8 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): N
                 refusedAt: Date.now(),
               },
             });
+            // Settled; once a later check finds it open, its place is asked for anew.
+            placeAsked.delete(askedAs(id));
             return;
           }
           const key = askedAs(id);

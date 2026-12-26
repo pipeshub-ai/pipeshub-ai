@@ -165,7 +165,8 @@ import { type MentionParent } from '@/chat/components/mention-composer-field';
 import type { ComposerMentionContext } from '@/chat/components/composer/composer-input.types';
 import { MENTION_SOURCES_MAX, sourcesOverCap } from '@/chat/utils/mention-groups';
 import { useQueuedSendComposer } from '@/chat/hooks/use-queued-send-composer';
-import { isPlainChat, nothingOpenLineShown, nothingOpenText, picksAreClosed, refusesToAskAgain } from '@/chat/utils/open-scope';
+import { askedAgainHere } from '@/chat/utils/check-sources';
+import { isPlainChat, looksInNoSource, nothingOpenIn, nothingOpenLineShown, nothingOpenText, picksAreClosed, refusesToAskAgain } from '@/chat/utils/open-scope';
 import { useNodePlaces, useSelectionPlaces } from '@/chat/components/chat-panel/expansion-panels/connectors-collections/knowledge-tree';
 import { projectMentionPlace, projectMentionRoots, projectScopeIds } from '@/chat/utils/project-mention-scope';
 import { sourceDisplayName } from '@/chat/utils/source-display-name';
@@ -914,9 +915,7 @@ export function ChatInput({
     () => (composerInput.classicOnly ? { ...plusMenuCapabilities, harness: undefined } : plusMenuCapabilities),
     [composerInput.classicOnly, plusMenuCapabilities],
   );
-  // A text given back fills only an empty box: a draft restored in the same commit (`useComposerDraft`) stays.
-  const fillEmptyComposer = useCallback((text: string) => setMessage((current) => current || text), []);
-  useQueuedSendComposer(boxSlotId, message, fillEmptyComposer);
+  useQueuedSendComposer(boxSlotId, message, setMessage, isActionMode);
 
   // Is the active slot currently streaming? The widget composer starts a new
   // chat, so a run left going on the chat page is not its run.
@@ -1796,8 +1795,11 @@ export function ChatInput({
   }, [activeSlotId, persistDraft]);
 
   // ── Execute message action (regenerate or edit query) ──
-  const executeMessageAction = useCallback((_editedText?: string) => {
-    if (!activeMessageAction) return;
+  // Runs the action as the box is by then, after its sources were asked about again.
+  const runActionRef = useRef<(asked: NonNullable<ActiveMessageAction>) => void>(() => undefined);
+  const askingSourcesForRef = useRef<ActiveMessageAction>(null);
+  const executeMessageAction = useCallback((sourcesAsked = false) => {
+    if (!activeMessageAction || askingSourcesForRef.current === activeMessageAction) return;
 
     const isEdit = activeMessageAction.type === 'editQuery';
     const af = activeMessageAction.appliedFilters;
@@ -1820,9 +1822,31 @@ export function ChatInput({
       : undefined;
     // An answer in an agent thread or a private thread is re-asked on its own slot, an Edit as a Regenerate.
     const regenSlotId = activeMessageAction.slotId ?? activeSlotId;
+    if (edit && regenSlotId && !sourcesAsked) {
+      const state = useChatStore.getState();
+      const asked = originalFilters ?? state.settings.filters;
+      if (isPlainChat(state, regenSlotId) && !looksInNoSource(state.settings) && nothingOpenIn(asked, state.collectionMetaCache)) {
+        // Access can be given back: asked once more while the edit is still open, and refused only if it still can't.
+        askingSourcesForRef.current = activeMessageAction;
+        void askedAgainHere(asked, regenSlotId).then((here) => {
+          askingSourcesForRef.current = null;
+          if (here) runActionRef.current(activeMessageAction);
+          // The switch to another chat closed the edit: its words wait in the box of the chat they were written in.
+          else if (activeSlotId && useChatStore.getState().activeSlotId !== activeSlotId) {
+            useChatStore.getState().updateSlot(activeSlotId, { composerRestore: nextQuery });
+          }
+        });
+        return;
+      }
+    }
     if (edit && regenSlotId && refusesToAskAgain(regenSlotId, originalFilters)) {
-      // Nothing is sent: the words and files stay in the box as a question of their own, after the files set aside.
       const stashed = stashedFilesRef.current ?? [];
+      if (stashed.length + uploadedFiles.length > CHAT_ATTACHMENT_MAX_FILES) {
+        // More than one message takes: the edit stays open, with the files set aside still set aside.
+        toast.error(t('chat.attachments.tooManyFiles', { max: CHAT_ATTACHMENT_MAX_FILES }));
+        return;
+      }
+      // Nothing is sent: the words and files stay in the box as a question of their own, after the files set aside.
       stashedFilesRef.current = null;
       setUploadedFiles((files) => [...stashed, ...files]);
       setShowUploadArea(false);
@@ -1847,7 +1871,12 @@ export function ChatInput({
       else if (answers) streamRegenerateForSlot(...target, undefined, answers);
       else streamRegenerateForSlot(...target);
     }
-  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat]);
+  }, [activeMessageAction, regenModelOverride, activeSlotId, message, mentions, uploadedFiles, leaveEditFiles, quotedExcerpt, isAgentChat, t]);
+  useEffect(() => {
+    runActionRef.current = (asked) => {
+      if (activeMessageAction === asked) executeMessageAction(true);
+    };
+  });
 
   // Submitting the reopened question card regenerates as the bar's button does, with the bar's model.
   useEffect(() => {

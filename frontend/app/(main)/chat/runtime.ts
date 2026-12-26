@@ -37,7 +37,10 @@ import {
   type StreamChatRequest,
   type ToolApprovalAnswer,
 } from './types';
-import { isPlainChat, nothingOpenIn, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { withoutFailedTurn } from './components/message-area/message-pairs';
+import { isPlainChat, nothingOpenIn, nothingOpenText, openTurnScope, sayNothingOpen, withoutClosedSources } from './utils/open-scope';
+import { giveBackWithFiles } from './utils/queued-send';
+import { requestExtrasOf } from './utils/request-extras-of';
 import { hasAnyFilter, openSources, SELECTION_KEYS } from './utils/tree-selection';
 import { withMentionedIds } from './utils/node-mentions';
 import {
@@ -1447,6 +1450,13 @@ export function reconcilePendingAfterPrepend(
   }
   return followCardRow(current, messages);
 }
+/** The failed copy of a question tried again gives way to it once it goes, so the question shows once and is never lost. */
+function dropFailedTurn(slotId: string, failedReply: unknown): void {
+  const slot = useChatStore.getState().slots[slotId];
+  const messages = slot && typeof failedReply === 'string' ? withoutFailedTurn(slot.messages, failedReply) : null;
+  if (messages) useChatStore.getState().updateSlot(slotId, { messages });
+}
+
 /**
  * Build the ExternalStoreAdapter config for `useExternalStoreRuntime`.
  *
@@ -1518,6 +1528,7 @@ export function buildExternalStoreConfig(
         })
       ) {
         waiting(false);
+        dropFailedTurn(targetSlotId, message.metadata?.custom?.failedReply);
         return;
       }
 
@@ -1543,14 +1554,28 @@ export function buildExternalStoreConfig(
       waiting(false);
       if (useChatStore.getState().slots[targetSlotId]?.temporaryChatDeleted) return;
 
+      const failedReply = message.metadata?.custom?.failedReply;
+      // Tried again twice during the wait: the first one is already being answered.
+      if (failedReply && useChatStore.getState().slots[targetSlotId]?.isStreaming) return;
+
       const request = buildStreamChatRequestForSlot(targetSlotId, apiQuery, message);
       if (!request) {
-        // Refused after the wait, when the box is already empty: the words go back. A question tried again is still in the chat.
-        if (displayQuery && !message.metadata?.custom?.resendFilters) {
+        // Refused after the wait, when the box is already empty. A question tried again is still in the chat, with its files.
+        if (failedReply || message.metadata?.custom?.resendFilters) return;
+        const mentionIds = message.metadata?.custom?.mentionIds as string[] | undefined;
+        // One with files waits above the box, since the box takes back words only.
+        if (msgAttachments?.length) {
+          giveBackWithFiles(
+            targetSlotId,
+            { query: displayQuery, attachments: msgAttachments, mentionIds, requestExtras: requestExtrasOf() },
+            nothingOpenText('picked'),
+          );
+        } else {
           useChatStore.getState().updateSlot(targetSlotId, { composerRestore: displayQuery });
         }
         return;
       }
+      dropFailedTurn(targetSlotId, failedReply);
 
       if (msgAttachments) {
         request.attachments = msgAttachments;

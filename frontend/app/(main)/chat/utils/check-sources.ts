@@ -51,14 +51,16 @@ async function checkOne(id: string, nodeType: NodeType): Promise<void> {
     });
     if (askerNow() !== asker) return;
     const known = useChatStore.getState().collectionMetaCache[id];
-    if (!known?.unavailable) return;
+    // Said also of one never refused here: a stored question may still mark it as one that can't be opened.
+    if (known?.unavailable === false) return;
     // The refusal took its name and place away; without a place here, the lookup of places asks for it.
     const path = breadcrumbs ?? [];
     const self = path[path.length - 1];
     const found = self?.id === id;
-    const { ancestorIds, ...rest } = known;
+    if (!known && !found) return;
+    const { ancestorIds, ...rest } = known ?? { name: '', nodeType, connector: '' };
     const place = ancestorIds?.length ? ancestorIds : found ? path.slice(0, -1).map((crumb) => crumb.id) : undefined;
-    const lifted = { ...rest, name: known.name || (found ? self.name : ''), unavailable: false, ...(place && { ancestorIds: place }) };
+    const lifted = { ...rest, name: known?.name || (found ? self.name : ''), unavailable: false, ...(place && { ancestorIds: place }) };
     // Set whole: `setCollectionMetaCache` would keep the empty place a refusal writes, which reads as placed.
     useChatStore.setState((s) => ({ collectionMetaCache: { ...s.collectionMetaCache, [id]: lifted } }));
   } catch (error) {

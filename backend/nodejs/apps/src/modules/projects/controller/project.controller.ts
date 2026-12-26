@@ -303,11 +303,35 @@ function closedToOrg(error: unknown): unknown {
   }
   return withCause(
     markClientSafe(
-      new ServiceUnavailableError(`The sharing was not saved. ${files}`),
+      // It may be stored all the same: what follows the write can fail too.
+      new ServiceUnavailableError(
+        `The sharing may not have been saved. Reload the project to see its sharing. ${files}`,
+      ),
     ),
     error,
   );
 }
+
+/** Whether the project is stored as shared with its organization now; false when that can't be read. */
+const sharedWithOrgSince = async (
+  orgId: string,
+  userId: string,
+  projectId: string,
+  callerTeamIds: string[],
+): Promise<boolean> => {
+  try {
+    const { project } = await ProjectService.assertAccess(
+      orgId,
+      userId,
+      projectId,
+      'viewer',
+      callerTeamIds,
+    );
+    return project.visibility === 'org';
+  } catch {
+    return false;
+  }
+};
 
 export const updateProject =
   (
@@ -378,8 +402,13 @@ export const updateProject =
         throw error;
       }
       // Again now that it is stored, also when it was private before: another
-      // save may have given the grant back since it was taken above.
-      if (patch.visibility === 'private') {
+      // save may have given the grant back since it was taken above. Not when
+      // that save shared the project with the organization after this one: the
+      // grant is then its own. A read that fails takes it away.
+      if (
+        patch.visibility === 'private' &&
+        !(await sharedWithOrgSince(orgId, userId, projectId, callerTeamIds))
+      ) {
         try {
           await ProjectKnowledgeBaseService.revokeOrgVisibility(
             appConfig,

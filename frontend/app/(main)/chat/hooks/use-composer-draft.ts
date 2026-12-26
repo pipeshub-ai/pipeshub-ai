@@ -93,8 +93,8 @@ export function useComposerDraft({
   const sentCountRef = useRef(0);
   const putBackRef = useRef<PutBack[]>([]);
   // Text that came back while a question was being edited, for the box once the edit is over.
-  // `since`: what was typed after it was sent, already joined to it in the stored draft.
-  const heldRef = useRef<{ key: string; text: string; since: string } | null>(null);
+  // `since`: what was typed after it was sent; `draft`: both joined, as the stored draft has them when it could be stored.
+  const heldRef = useRef<{ key: string; text: string; since: string; draft: string; quote?: DraftQuote } | null>(null);
   const canSave = useCallback(() => !pausedRef.current && !sentRef.current, []);
   const lastRef = useRef<{ key: string | null; slotId: string | null } | null>(null);
   // The last user seen, kept across a signed-out gap so A -> signed out -> B is
@@ -153,10 +153,11 @@ export function useComposerDraft({
     // In another conversation by now: it is that one's stored draft.
     if (held.key !== ownerKeyRef.current) return;
     const stored = loadDraftFields(held.key);
-    const back = stored.text || held.text;
-    setMessage((current) => (!current || (stored.text && current === held.since) ? back : `${held.text}\n${current}`));
-    setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt);
-    setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated);
+    // Storage may have refused the draft (full, or a text too long to keep): the older one there has not got the text.
+    const back = stored.text.includes(held.text) ? stored.text : held.draft;
+    setMessage((current) => (!current || current === held.since ? back : `${held.text}\n${current}`));
+    setQuotedExcerpt?.((current) => current ?? stored.quotedExcerpt ?? held.quote?.excerpt ?? null);
+    setQuotedExcerptTruncated?.((current) => current || stored.quotedExcerptTruncated || Boolean(held.quote?.truncated));
   }, [paused, setMessage, setQuotedExcerpt, setQuotedExcerptTruncated]);
 
   useEffect(() => {
@@ -212,15 +213,21 @@ export function useComposerDraft({
       // Never kept for one person once another is signed in.
       if (from.userId === knownUserRef.current) {
         const since = loadDraftFields(from.key);
-        saveDraft(from.key, withPutBack(since.text, text, from), {
+        const held = heldRef.current?.key === from.key ? heldRef.current : null;
+        const before = held && !since.text.includes(held.text) ? held.draft : since.text;
+        const joined = withPutBack(before, text, from);
+        saveDraft(from.key, joined, {
           excerpt: quote?.excerpt || since.quotedExcerpt,
           truncated: quote?.excerpt ? quote.truncated : since.quotedExcerptTruncated,
         });
         if (from.key === key) {
-          const held = heldRef.current?.key === key ? heldRef.current : null;
-          heldRef.current = held
-            ? { key, text: withPutBack(held.text, text, from), since: held.since }
-            : { key, text, since: since.text };
+          heldRef.current = {
+            key,
+            text: held ? withPutBack(held.text, text, from) : text,
+            since: held ? held.since : since.text,
+            draft: joined,
+            quote: quote?.excerpt ? quote : held?.quote,
+          };
         }
       }
       return false;

@@ -226,6 +226,7 @@ import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harne
 import type { AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
 import { formatQuotedSelection } from '@/chat/utils/quoted-selection';
 import {
   insertMention,
@@ -720,6 +721,25 @@ describe('ChatInput — typing and sending', () => {
     expect(composer().value).toBe('Edit me');
     expect(useChatStore.getState().slots[slotId].composerRestore).toBeNull();
     expect(useChatStore.getState().slots[slotId].composerHasText).toBe(true);
+  });
+
+  it('puts a question given back before what was typed since, and only once an edit is over', () => {
+    const slotId = startStreamingSlot({ isStreaming: false });
+    renderInput();
+    const giveBack = (text: string) => act(() => useChatStore.getState().updateSlot(slotId, { composerRestore: text }));
+
+    type('Typed since');
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+    // The box has it already.
+    giveBack('Refused question');
+    expect(composer().value).toBe('Refused question\nTyped since');
+
+    act(() => useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' }));
+    giveBack('Refused during the edit');
+    expect(composer().value).toBe('Original question');
+    fireEvent.keyDown(composer(), { key: 'Escape' });
+    expect(composer().value).toBe('Refused during the edit');
   });
 
   it('lets a follow-up through once the stopped run is winding down', () => {
@@ -1705,9 +1725,77 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       );
     });
 
+    const LOST = { apps: [{ id: 'lost', name: '', nodeType: 'app', connector: 'KB' }], kb: [] };
+    /** The question's only source was refused earlier; `check` answers when it is asked about again. */
+    const loseSource = (check: () => Promise<unknown>) => {
+      vi.spyOn(KnowledgeHubApi, 'getNodeChildren').mockImplementation(check as never);
+      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+    };
+    const refusedStill = () => Promise.reject(Object.assign(new Error('gone'), { statusCode: 404 }));
+
+    it("sends the edit when the question's source can be opened again", async () => {
+      const slotId = openActiveConversation();
+      loseSource(async () => ({ breadcrumbs: [] }));
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledTimes(1);
+      expect(streaming.streamRegenerateForSlot).toHaveBeenCalledWith(
+        slotId, 'msg-3', undefined, { apps: ['lost'], kb: [] }, { query: 'Edited question' },
+      );
+      expect(composer().value).toBe('');
+    });
+
+    it('keeps the words for their own chat when another one is opened during that check', async () => {
+      const slotId = openActiveConversation();
+      const check = deferred<unknown>();
+      loseSource(() => check.promise);
+      renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn() });
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
+      });
+      type('Edited question');
+      fireEvent.keyDown(composer(), { key: 'Enter' });
+      act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+      await act(async () => check.resolve({ breadcrumbs: [] }));
+
+      expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
+      expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question');
+    });
+
+    it('stays in the edit when its files and those set aside are more than one message takes', async () => {
+      openActiveConversation();
+      loseSource(refusedStill);
+      let n = 0;
+      const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref(`rec-new-${n++}`)), onDeleteFile: vi.fn() });
+      await act(async () => pick(pdf('one.pdf'), pdf('two.pdf')));
+      act(() => {
+        useCommandStore.getState().dispatch('showEditQuery', {
+          messageId: 'msg-3',
+          text: 'Original question',
+          appliedFilters: LOST,
+          attachments: Array.from({ length: 9 }, (_, i) => ref(`rec-${i}`)),
+        });
+      });
+      type('Edited question');
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
+
+      expect(toastTitles()).toContain('Maximum 10 attachments per message.');
+      expect(composer().value).toBe('Edited question');
+      expect(onSend).not.toHaveBeenCalled();
+      // Still the edit: leaving it brings the files set aside back.
+      fireEvent.keyDown(composer(), { key: 'Escape' });
+      expect(chip('one.pdf')).toBeTruthy();
+      expect(chip('rec-0.pdf')).toBeNull();
+    });
+
     it("keeps the words and files in the box when none of the question's sources can be opened", async () => {
       openActiveConversation();
-      useChatStore.setState({ collectionMetaCache: { lost: { name: '', nodeType: 'app', connector: 'KB', unavailable: true } } });
+      loseSource(refusedStill);
       const onDeleteFile = vi.fn();
       const { onSend } = renderInput({ onUploadFile: vi.fn(async () => ref('rec-c')), onDeleteFile });
       act(() => {
@@ -1720,7 +1808,7 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       });
       await act(async () => pick(pdf()));
       type('Edited question');
-      fireEvent.keyDown(composer(), { key: 'Enter' });
+      await act(async () => void fireEvent.keyDown(composer(), { key: 'Enter' }));
 
       expect(streaming.streamRegenerateForSlot).not.toHaveBeenCalled();
       expect(onDeleteFile).not.toHaveBeenCalled();
