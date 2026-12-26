@@ -365,9 +365,10 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         org,
         async () => {
           const opened = await repo.openSession(
-            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat', isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] } as never,
+            { orgId: org, userId: ann, initiator: ann, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
             question('start'),
           );
+          await repo.setSharing({ kind: 'chat' }, opened._id, { isShared: true, sharedWith: [{ userId: bob, accessLevel: 'read' }] });
           const [asked, answered] = plainTurn('the last', last.failed && { messageType: 'error' }, { attachments: files });
           const rows = await repo.appendMessages(opened._id, org, [asked!, ...(last.card ? CARD : []), answered!]);
           return { chatId: opened._id, lastAnswer: rows.at(-1)!._id };
