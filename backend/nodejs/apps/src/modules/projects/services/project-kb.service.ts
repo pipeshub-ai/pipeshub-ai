@@ -208,7 +208,7 @@ export class ProjectKnowledgeBaseService {
       headers,
       {
         ...hiddenKbCreateBody(project, projectId),
-        ...(previousKbId ? { replacesId: previousKbId } : {}),
+        ...(previousKbId === null ? {} : { replacesId: previousKbId }),
       },
     );
     if (
