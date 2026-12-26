@@ -135,6 +135,9 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
         # reads the parsing overlay too).
         f"{COMPOSE}/docker-compose*.yml",
+        # test_sec_d_store_auth.py checks the ports the test stacks publish.
+        f"{COMPOSE}/integration/docker-compose.integration.*.yml",
+        "integration-tests/harness/fault/docker-compose.yml",
         f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
         f"{COMPOSE}/caddy/**",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",

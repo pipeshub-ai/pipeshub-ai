@@ -45,8 +45,8 @@ MomentField = Literal["created", "updated", "resolved", "completed"]
 MOMENT_FIELDS: Final[tuple[MomentField, ...]] = ("created", "updated", "resolved", "completed")
 
 # Conditions and fields the record query has and a definition does not: refused by name.
-NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount"]
-NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount")
+NotOffered = Literal["organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state"]
+NOT_OFFERED: Final[tuple[NotOffered, ...]] = ("organization", "linked_to", "entity", "mentions", "inside", "text", "amount", "content_state")
 
 # Fields that hold a number. A deal's amount is refused by name: beside another currency it filters, sorts and adds up wrongly.
 NumberField = Literal["points", "progress", "resolution_days"]

@@ -198,6 +198,7 @@ WORK_SPECS: dict[str, Spec] = {
 # node "annx"; "annz" has her email in another org.
 PEOPLE = {"ann": "user", "bob": "user", "pete": "person", "zed": "user", "xena": "person",
           "ann2": "user", "annx": "person", "annz": "user"}
+COLLECTION = {name: "users" if kind == "user" else "person" for name, kind in PEOPLE.items()}
 FOREIGN_PEOPLE = {"zed", "xena", "annz"}
 ANN_NODES = ("ann", "ann2", "annx")
 RECORD_PEOPLE = [
@@ -468,7 +469,7 @@ async def seeded(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[str, Any]:
     spec = SPECS[name]
     people = [
-        {"role": t, "id": g.nid(p), "name": NAMES[p], "email": g.email(p)}
+        {"role": t, "id": g.nid(p), "collection": COLLECTION[p], "name": NAMES[p], "email": g.email(p)}
         for r, p, t in RECORD_PEOPLE + PEOPLE_TO_RECORD if r == name and p not in FOREIGN_PEOPLE
     ]
     orgs = [{"id": g.nid(o), "name": NAMES[o]} for r, o, _ in RECORD_ORGS if r == name and ACCOUNTS[o]]
@@ -484,8 +485,9 @@ def _expected_row(g: Graph, name: str, pushed: Pushdown | None = None) -> dict[s
         "project": None, "pullRequest": None,
         "people": people, "organizations": orgs, "links": links,
         "extractionStatus": spec.extraction,
-        # Every seeded record is written at version 1; nothing writes its source's own fields yet.
-        "version": 1, "sourceAttributes": None, "contentState": None,
+        # Every seeded record is written at version 1, without a source's own fields or claims read from its text.
+        "version": 1, "sourceAttributes": None, "extractedAttributes": None, "valuesAsOf": None, "sourceVersion": None,
+        "contentState": None,
         "entities": [e for e in (pushed or {}).get("entities", [])
                      if e["type"] in CLASSIFIED_ENTITY_TYPES and _entity_holds(g, name, e)],
     }
@@ -577,8 +579,10 @@ def _normal(row: dict[str, Any]) -> dict[str, Any]:
     def key(item: dict[str, Any]) -> tuple[str, ...]:
         return tuple(f"{k}={item[k]}" for k in sorted(item))
 
-    # What first use needs to queue classification: checked in its own test.
-    kept = {k: v for k, v in row.items() if k not in ("indexingStatus", "virtualRecordId", "contentRev", "mimeType")}
+    # What first use needs to queue classification, and what tells whether search can read the record: checked in tests
+    # of their own.
+    kept = {k: v for k, v in row.items()
+            if k not in ("indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType")}
     return {**kept, **{k: sorted(row[k], key=key) for k in ("people", "organizations", "links", "entities")}}
 
 
@@ -730,8 +734,8 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     for row in rows:
         assert set(row) == {"_key", "externalRecordId", "recordName", "recordType", "connectorName", "connectorId", "recordGroupId",
                             "webUrl", "createdAt", "updatedAt", "ticket", "deal", "project", "pullRequest", "people", "organizations", "links",
-                            "extractionStatus", "indexingStatus", "virtualRecordId", "contentRev", "mimeType", "version", "sourceAttributes",
-                            "contentState", "entities"}
+                            "extractionStatus", "indexingStatus", "hasIndexedCopy", "virtualRecordId", "contentRev", "mimeType", "version",
+                            "sourceAttributes", "extractedAttributes", "valuesAsOf", "sourceVersion", "contentState", "entities"}
     assert by_key["u3"]["extractionStatus"] == "FAILED"
     assert by_key["u1"]["extractionStatus"] == "NOT_STARTED" and by_key["t1"]["extractionStatus"] == "COMPLETED"
     assert by_key["u1"]["indexingStatus"] == "COMPLETED" and by_key["u1"]["entities"] == []
@@ -751,13 +755,13 @@ async def test_hydration_shapes_and_missing_values(seeded: Graph) -> None:
     assert sorted((p["role"], p["name"]) for p in by_key["t1"]["people"]) == [("ASSIGNED_TO", "Ann"),
                                                                               ("REPORTED_BY", "Pete")]
     assert sorted(p["role"] for p in by_key["t4"]["people"]) == ["ASSIGNED_TO", "REPORTED_BY"]
-    assert by_key["t3"]["people"] == [{"role": "ASSIGNED_TO", "id": g.nid("bob"), "name": "Bob",
+    assert by_key["t3"]["people"] == [{"role": "ASSIGNED_TO", "id": g.nid("bob"), "collection": "users", "name": "Bob",
                                        "email": g.email("bob")}]
-    assert by_key["f1"]["people"] == [{"role": "MENTIONED_IN", "id": g.nid("bob"), "name": "Bob",
+    assert by_key["f1"]["people"] == [{"role": "MENTIONED_IN", "id": g.nid("bob"), "collection": "users", "name": "Bob",
                                        "email": g.email("bob")}]
     assert by_key["t2"]["organizations"] == [{"id": g.nid("globex"), "name": "Globex"}]
     assert by_key["t1"]["links"] == [{"id": g.rid("t3"), "relation": "BLOCKS"}]
-    assert by_key["t5"]["people"] == [{"role": "REPORTED_BY", "id": g.nid("annx"), "name": "Ann X",
+    assert by_key["t5"]["people"] == [{"role": "REPORTED_BY", "id": g.nid("annx"), "collection": "person", "name": "Ann X",
                                        "email": g.email("annx")}]
     assert by_key["t5"]["organizations"] == [] and by_key["t5"]["links"] == []
 
@@ -1374,9 +1378,10 @@ async def test_state_categories_lists_points_and_project_fields_query_alike_on_e
                                 {"field": "target_date", "from": "1970-01-03", "to": "1970-01-03"},
                                 {"field": "state_category", "in": ["in_progress"]}])
     assert keys(projects) == ["p1"] and projects.rows[0]["state_category"] == "in_progress (Product Linear: Started)"
-    # Project fields never judge a ticket: unknown, not a miss. w1 and w3 are misses
-    # on their state category; w2 is in progress, so only its project fields are unknown.
-    assert projects.unknown == {"health": 2, "progress": 2, "target_date": 2, "state_category": 1}
+    # A ticket holds no project field, which is a miss, not unknown. w1 and w3 are misses on their state category too, so
+    # only w2 (in progress) and w4 (its category is unknown) are ruled out by the missing fields alone.
+    assert projects.unknown == {}
+    assert projects.lacking == {"health": 2, "progress": 2, "target_date": 2}
 
 
 async def test_iteration_ids_and_a_missing_value_query_alike_on_every_backend(seeded: Graph) -> None:
@@ -1649,6 +1654,52 @@ async def test_the_walk_equals_the_reference_on_every_backend(seeded: Graph, roo
     assert {k.id.removeprefix(prefix) for k in found.keys} == {c for c, _ in walked}
     tracker, desk = _walk_apps(g)
     assert all(isinstance(e, WalkEdge) and e.connector_id in (tracker, desk) for e in found.walk)
+
+
+# A1 lies below R, B1 below A1, and K1 below K0: each also a root of its own here.
+NESTED_ROOTS = [("R", "A1"), ("A1", "R"), ("R", "A1", "B1"), ("A3", "R", "M"), ("K0", "K1", "K3")]
+
+
+@pytest.mark.parametrize("roots", NESTED_ROOTS, ids="-".join)
+async def test_a_walk_from_several_roots_holds_the_edges_of_each_alone_on_every_backend(
+    seeded: Graph, roots: tuple[str, ...],
+) -> None:
+    g = seeded
+    await _seed_walk(g)
+    prefix = f"{g.org}-walk-"
+    for depth in (1, WALK_DEPTH):
+        expected = set().union(*(_expected_edges(root, depth + 1) for root in roots))
+        assert {child for child, _ in expected} & set(roots), "a root lies below another"
+        # Every cap from the smallest: a walk that lacks an edge says it was cut.
+        for cap in (*range(1, 12), 1_000):
+            pushed = Pushdown(walk={"ids": [_walk_id(g, r) for r in roots], "link_relations": [], "depth": depth,
+                                    "record_types": sorted(WALKED_TYPES), "max_nodes": cap})
+            found = await g.graph.get_record_query_candidates(
+                g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+            )
+            walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+            assert walked <= expected, (depth, cap)
+            assert found.walk_capped or walked == expected, (depth, cap)
+            # One level down, what two roots both reach does not make a walk that fits its cap a cut one.
+            if depth == 1 and cap >= len({child for child, _ in expected} - set(roots)):
+                assert found.walk_capped is False, cap
+        assert found.walk_capped is False, depth
+
+
+# Fewer than the 15 records below R and K0, and enough that reading each once is within the walk's other bound.
+@pytest.mark.parametrize("cap", range(7, 13))
+async def test_a_walk_over_its_cap_keeps_the_records_nearest_to_its_roots_on_every_backend(seeded: Graph, cap: int) -> None:
+    g = seeded
+    await _seed_walk(g)
+    prefix = f"{g.org}-walk-"
+    level = {"A1": 1, "A2": 1, "A3": 1, "B1": 2, "B2": 2, "M": 2, **{f"K{n}": n for n in range(1, WALK_DEPTH + 2)}}
+    pushed = Pushdown(walk={"ids": [_walk_id(g, "R"), _walk_id(g, "K0")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(WALKED_TYPES), "max_nodes": cap})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=list(_walk_apps(g)), pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    kept = {e.id.removeprefix(prefix) for e in found.walk}
+    assert found.walk_capped and sorted(level[name] for name in kept) == sorted(level.values())[:cap]
 
 
 class _Reachable:
@@ -1967,7 +2018,7 @@ async def _walk_rows(g: Graph, root: str) -> list[tuple[str, str]]:
                                                   parameters={**params, "frontier": [_drive_id(g, root)]})
         return sorted((r["id"].removeprefix(prefix), r["parent"].removeprefix(prefix)) for r in rows)
     rows = await g.graph.execute_query(g.graph._walk_query("any"), bind_vars={
-        **params, "roots": [_drive_id(g, root)], "levels": 1, "root_children": True, "parents_per_node": 20})
+        **params, "roots": [_drive_id(g, root)], "levels": 1, "root_children": True, "visits": 100, "parents_read": 21})
     return sorted((r["id"].removeprefix(prefix), p.removeprefix(prefix)) for r in rows for p in r["parents"])
 
 
@@ -2404,6 +2455,21 @@ async def test_inside_a_work_record_counts_its_open_sub_items_on_every_backend(s
     assert any(policy.DEPTH_SENTENCE in n for n in deep.notes)
     by_parent = await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, "R")]}])
     assert (_short(g, by_parent), by_parent.total) == ({"A1", "A2"}, 2)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_parents_named_beside_their_own_children_count_as_each_does_alone_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_walk(g)
+
+    async def below(*parents: str) -> Any:  # noqa: ANN401
+        return await _ask_walk_world(g, [{"field": "parent", "in": [_walk_id(g, p) for p in parents]}])
+
+    both = await below("R", "A1")
+    assert _short(g, both) == _short(g, await below("R")) | _short(g, await below("A1")) == {"A1", "A2", "B1", "M"}
+    assert (both.total, both.approximate) == (4, False)
+    # A3 is hidden: it is not counted, and B2 below it only counts for a parent ann can open.
+    assert _short(g, await below("R", "A3", "B2")) == {"A1", "A2"}
 
 
 @pytest.mark.usefixtures("default_extensions")
