@@ -50,7 +50,7 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_shown, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval.entity_permissions import (
@@ -352,6 +352,8 @@ async def execute_find_records(
     query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
+    # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
+    note_unnamed(state)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
@@ -652,6 +654,8 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
             for i in outcome.ranked if i in records]
     _keep_outcome(result, outcome, rows)
+    if outcome.contains:
+        note_unnamed(state)  # how many records hold a phrase, those not listed too
     if rows:
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
         note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in rows]))
@@ -926,6 +930,7 @@ async def resolve_person_names(
         except Exception as exc:
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
+            note_unnamed(state)
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN, ids_hint=_IDS_HINT), {}
         if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}

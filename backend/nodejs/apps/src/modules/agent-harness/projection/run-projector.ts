@@ -307,13 +307,14 @@ export function callResultFrames(call: CallView, runId: string): AguiFrame[] {
 }
 
 export class RunProjector {
-  private readonly timeline: TimelineBuilder;
+  private timeline: TimelineBuilder;
   private position: StreamPosition = { seq: 0, k: 0, n: 0, m: 0 };
   /** The message streaming when the current journal event began (journal frame ids). */
   private before: OpenAt | null = null;
   private open: OpenMessage | null = null;
   private journalFence = 0;
   private started = false;
+  private goal: string;
   private startedAt = '';
   private toolTurns = 0;
   private llmSnapshotAt = -1;
@@ -364,7 +365,19 @@ export class RunProjector {
     private readonly observer: ProjectorObserver = silentObserver,
   ) {
     this.timeline = new TimelineBuilder(context.runId);
+    this.goal = context.goal;
     this.heldAsks = new HeldAsks(context.now);
+  }
+
+  /**
+   * What the final frames are made from, folded again from `events`: the run up to here as its reader may still be shown
+   * it. The frames already sent stay as they were. A child's goal was written by the run that asked it, from what that
+   * one read, so it goes too; a question the person asked themselves stays.
+   */
+  refold(events: readonly JournalEvent[]): void {
+    if (this.context.parentRunId !== undefined) this.goal = '';
+    this.timeline = new TimelineBuilder(this.context.runId);
+    for (const event of events) this.timeline.apply(event);
   }
 
   /** When a held ask's card is next due (`releaseHeld`); null when none is held. */
@@ -2020,7 +2033,7 @@ export class RunProjector {
         current_tool: currentTool,
         current_child_run_id: this.currentChild,
         hil_request_id: null,
-        goal_description: this.timeline.timeline.goal ?? this.context.goal,
+        goal_description: this.timeline.timeline.goal ?? this.goal,
         started_at: this.startedAt || ts,
         updated_at: ts,
       },
