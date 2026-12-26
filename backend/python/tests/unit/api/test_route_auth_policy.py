@@ -10,17 +10,24 @@ when a reviewed table names a route that does not exist.
 """
 
 import importlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute, Mount, Route
 
 # The service mains load the edition seams before any router; app.edition_config and
 # app.api.routes.search import each other, so importing a router first would fail.
 import app.edition_config  # noqa: F401
-from app.api.middlewares.auth import AUTH_POLICY_ATTR, AuthPolicy
+from app.api.middlewares.auth import (
+    AUTH_POLICY_ATTR,
+    AuthPolicy,
+    deny_service_tokens,
+    require_scopes,
+    require_service_token,
+)
+from app.config.constants.service import OAuthScopes
 from app.edition import KNOWLEDGE_HUB_BROWSE_SERVICE_SCOPES
 
 # Every router the mains in _SKIPS_TOKEN_AUTH import, mounted or behind a switch;
@@ -251,18 +258,20 @@ def test_service_token_routes_match_the_reviewed_list():
     assert admitted == {key: scopes for key, scopes in _SERVICE_TOKEN_ROUTES.items() if key[0] in _ROUTERS}
 
 
+def _is_service_only(owner: str, path: str) -> bool:
+    """Built for service callers, so it must not also accept session/OAuth tokens."""
+    return owner in {"parsing", "extraction"} or ("/internal/" in path and not path.endswith("/service-account"))
+
+
+def _rejects_user_tokens(route: APIRoute) -> bool:
+    return any(policy.kind == "service" for policy in _policies(route))
+
+
 def test_internal_service_routes_reject_user_tokens():
-    """Routes built for service callers must not also accept session/OAuth tokens."""
-    service_only = {
-        key
-        for key in _SERVICE_TOKEN_ROUTES
-        if key[0] in {"parsing", "extraction"}
-        or ("/internal/" in key[2] and not key[2].endswith("/service-account"))
-    }
     for name, route in _ROUTES:
         for method in _methods(route):
-            if (name, method, route.path) in service_only:
-                assert any(policy.kind == "service" for policy in _policies(route)), route.path
+            if (name, method, route.path) in _SERVICE_TOKEN_ROUTES and _is_service_only(name, route.path):
+                assert _rejects_user_tokens(route), route.path
 
 
 # The mains are imported inside these tests, so collecting this file stays light.
@@ -329,6 +338,11 @@ def _served_route_problems(main: str, app: FastAPI, routes: Iterable[BaseRoute])
                 "listed in _TOKEN_FREE_ROUTES or _TOKEN_FREE_APP_ROUTES but the middleware "
                 f"authenticates it; drop the entry or add the path to the main's skip list: {where}"
             )
+        elif free and _policies(route):
+            problems.append(
+                "the middleware skips it, so its token policy finds no caller and answers 401; "
+                f"drop the policy, or the path from the main's skip list: {where}"
+            )
         elif skipped or walked:
             continue
         elif route.endpoint.__module__ != main or not _policies(route):
@@ -338,6 +352,8 @@ def _served_route_problems(main: str, app: FastAPI, routes: Iterable[BaseRoute])
             )
         elif any(policy.kind == "service" or policy.service_scopes for policy in _policies(route)):
             admitted.update({(main, method, route.path): _service_scopes(route) for method in _methods(route)})
+            if _is_service_only(main, route.path) and not _rejects_user_tokens(route):
+                problems.append(f"an internal route that also accepts user tokens; use require_service_token: {where}")
     reviewed = {key: scopes for key, scopes in _SERVICE_TOKEN_ROUTES.items() if key[0] == main}
     if admitted != reviewed:
         problems.append(
@@ -363,6 +379,9 @@ def _planted(kind: str, app: FastAPI) -> BaseRoute:
         "a method nobody reviewed on a token-free path": lambda: APIRoute(
             "/health", health.endpoint, methods=["GET", "POST"]
         ),
+        "a token policy on a token-free route": lambda: APIRoute(
+            "/health", health.endpoint, methods=["GET"], dependencies=[Depends(deny_service_tokens)]
+        ),
         "a mount at a docs path": lambda: Mount("/docs", app=FastAPI()),
         "a page of ours at a docs path": lambda: Route("/docs", health.endpoint),
         "a listed router's endpoint under another path, without its policy": lambda: APIRoute(
@@ -378,6 +397,7 @@ def _planted(kind: str, app: FastAPI) -> BaseRoute:
     "kind",
     [
         "a method nobody reviewed on a token-free path",
+        "a token policy on a token-free route",
         "a mount at a docs path",
         "a page of ours at a docs path",
         "a listed router's endpoint under another path, without its policy",
@@ -387,6 +407,25 @@ def _planted(kind: str, app: FastAPI) -> BaseRoute:
 def test_an_unreviewed_route_is_reported(kind: str) -> None:
     app = importlib.import_module("app.query_main").app
     assert len(_served_route_problems("app.query_main", app, [*app.routes, _planted(kind, app)])) == 1
+
+
+@pytest.mark.parametrize(
+    ("dependency", "reported"),
+    [
+        (require_scopes(OAuthScopes.CONFIG_READ, service_scopes={"config:read"}), 1),
+        (require_service_token("config:read"), 0),
+    ],
+    ids=["also admits users", "service only"],
+)
+def test_an_internal_app_route_must_reject_user_tokens(
+    monkeypatch: pytest.MonkeyPatch, dependency: Callable[..., object], reported: int
+) -> None:
+    app = importlib.import_module("app.query_main").app
+    path = "/api/v1/internal/example"
+    health = next(route for route in app.routes if route.path == "/health")
+    planted = APIRoute(path, health.endpoint, methods=["GET"], dependencies=[Depends(dependency)])
+    monkeypatch.setitem(_SERVICE_TOKEN_ROUTES, ("app.query_main", "GET", path), {"config:read"})
+    assert len(_served_route_problems("app.query_main", app, [*app.routes, planted])) == reported
 
 
 def test_a_reviewed_service_admission_the_app_route_no_longer_makes_is_reported(
