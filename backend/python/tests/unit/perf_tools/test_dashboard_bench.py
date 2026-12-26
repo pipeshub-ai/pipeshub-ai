@@ -198,15 +198,18 @@ def test_every_query_is_read_at_the_same_clock(monkeypatch: pytest.MonkeyPatch, 
 
 def _page_run(held: int, *, wrong: dict[str, Any] | None = None, whole: bool = True) -> Any:  # noqa: ANN401
     """Every query counts what the seeding gives, but those in ``wrong``: they count what is said there."""
+    @functools.cache
+    def seeded_for(org: str) -> dict[str, tiles.Counted]:
+        return tiles.wanted(held, Source(AsyncMock(), org).person)
+
     async def run(_graph: Any, org: str, _user: str, args: dict[str, Any], deadline: float) -> tuple[float, Any]:  # noqa: ANN401
-        seeded = tiles.wanted(held, Source(AsyncMock(), org).person)
         checking = deadline > tiles.SLOW_TILE_DEADLINE
         if checking:
             counted = tiles.Counted(held if args == tiles.COUNT_ALL else tiles.ASSIGNED)
         else:
             asked = {**tiles.page_queries(Source(AsyncMock(), org)), **tiles.BROAD}
             name = next(n for n, q in asked.items() if q == args)
-            counted = (wrong or {}).get(name, seeded[name])
+            counted = (wrong or {}).get(name) or seeded_for(org)[name]
         total = min(counted.total, SCAN_CAP)
         groups = [SimpleNamespace(key=key, count=n * total // counted.total if counted.total else n)
                   for key, n in counted.groups[:MAX_GROUPS]]
@@ -305,6 +308,17 @@ def test_a_finished_query_that_counts_another_number_than_the_seeding_exits_1(
     said = capsys.readouterr().out
     assert f"not measured: 1000 tickets: {name}" in said
     assert f"the source holds {tiles.wanted(1_000, str)[name]}"[:50] in said
+
+
+@pytest.mark.parametrize(("name", "ends"), [
+    ("mine by status", 0), ("all by status", 0), ("all by label", 1), ("team's points by priority", 1),
+    ("all by assignee", 1), ("team's open by assignee", 1)])
+def test_only_a_status_may_come_back_in_another_case(page_bench: Any, name: str, ends: int) -> None:  # noqa: ANN401
+    """A tracker writes a status its own way; a label, a priority and a person's id come back as they are stored."""
+    seeded = tiles.wanted(1_000, Source(AsyncMock(), "").person)[name]
+    other_case = seeded._replace(groups=tiles.ranked((key.swapcase(), n) for key, n in seeded.groups))
+    assert other_case != seeded
+    assert page_bench("--sizes", "1000", held=1_000, wrong={name: other_case}) == ends
 
 
 # 40 labels of the same size, of which an answer shows 20: any 20 of them are right.

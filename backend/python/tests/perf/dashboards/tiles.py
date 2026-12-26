@@ -105,21 +105,27 @@ def ranked(sizes: Iterable[tuple[str, int]]) -> tuple[tuple[str, int], ...]:
     return tuple(sorted(sizes, key=lambda group: (-group[1], group[0])))
 
 
-def counted(result: RecordQueryResult) -> Counted:
-    # A tracker's own spelling of a status ("Done") is the seeded one ("DONE").
-    return Counted(result.total, result.value, ranked((g.key.casefold(), g.count) for g in result.groups))
+def by_status(query: dict[str, Any]) -> bool:
+    return query.get("group_by") == {"field": "status"}
+
+
+def counted(result: RecordQueryResult, *, any_case: bool = False) -> Counted:
+    """``any_case``: for groups by status, where a tracker's own spelling ("Done") is the seeded one ("DONE"). A label, a
+    priority or a person is one only as it is stored."""
+    return Counted(result.total, result.value, ranked((g.key.casefold() if any_case else g.key, g.count) for g in result.groups))
 
 
 def wanted(size: int, person: Callable[[str], str]) -> dict[str, Counted]:
     """What each query must count, from the rule the tickets are written by, with every group there is, also those past the
-    ``MAX_GROUPS`` an answer shows. ``person``: the id a name is stored under."""
+    ``MAX_GROUPS`` an answer shows. ``person``: the id a name is stored under. Statuses are in lower case, as ``counted``
+    gives them for a query ``by_status``; every other key is as it is stored."""
     held = [(container, who(n), facts(n)) for container, (how_many, who) in seeding(size).items() for n in range(how_many)]
     mine = [f for _, who, f in held if who == READER]
     team = [(who, f) for container, who, f in held if container == "team"]
     open_ones = [f for f in mine if f.status != "DONE"]
 
     def groups(keys: Iterable[str | None]) -> tuple[tuple[str, int], ...]:
-        return ranked(Counter(k.casefold() for k in keys if k).items())
+        return ranked(Counter(k for k in keys if k).items())
 
     def count(how_many: int, keys: Iterable[str | None] = ()) -> Counted:
         return Counted(how_many, float(how_many), groups(keys))
@@ -127,11 +133,11 @@ def wanted(size: int, person: Callable[[str], str]) -> dict[str, Counted]:
     team_open = [person(who) for who, f in team if f.status != "DONE"]
     return {
         "my open": count(len(open_ones)), "my overdue": count(sum(f.due_in < 0 for f in open_ones)),
-        "mine by status": count(len(mine), (f.status for f in mine)),
+        "mine by status": count(len(mine), (f.status.casefold() for f in mine)),
         "mine by month": count(len(mine), (f"{CLOCK.today() + dt.timedelta(days=f.due_in):%Y-%m}" for f in mine)),
         "team's open by assignee": count(len(team_open), team_open),
         "team's points by priority": Counted(len(team), sum(f.points for _, f in team), groups(f.priority for _, f in team)),
-        "all by status": count(size, (f.status for *_, f in held)), "all by label": count(size, (f.label for *_, f in held)),
+        "all by status": count(size, (f.status.casefold() for *_, f in held)), "all by label": count(size, (f.label for *_, f in held)),
         "all by assignee": count(size, (who and person(who) for _, who, _ in held)),
     }
 
@@ -184,12 +190,12 @@ def possible(got: Counted, want: Counted, *, whole: bool) -> bool:
             and all(n <= holds.get(key, 0) for key, n in got.groups))
 
 
-def summary(got: list[tuple[float, RecordQueryResult]], want: Counted) -> dict[str, Any]:
+def summary(got: list[tuple[float, RecordQueryResult]], want: Counted, *, any_case: bool) -> dict[str, Any]:
     """The time of a run that stopped early is its deadline's, so it is never among those that finished. ``wrong``: what
     the seeding cannot give."""
     by_end = {end: [ms for ms, r in got if bool(r.checked_all) is whole]
               for end, whole in (("finished ms", True), ("stopped early ms", False))}
-    wrong = {c for _, r in got if not possible(c := counted(r), want, whole=r.checked_all)}
+    wrong = {c for _, r in got if not possible(c := counted(r, any_case=any_case), want, whole=r.checked_all)}
     return {**{end: spread(ms) if ms else None for end, ms in by_end.items()}, "counted": sorted({r.total for _, r in got}),
             "wrong": [f"{c}, the source holds {want}" for c in sorted(wrong)]}
 
@@ -209,11 +215,12 @@ async def measure(source: Source, size: int, *, runs: int) -> dict[str, Any]:
         "page": {"ms": spread([ms for ms, _ in pages]),
                  "loads with a stopped query": sum(any(not r.checked_all for _, r in done.values()) for _, done in pages),
                  "slowest query ms": spread([max(ms for ms, _ in done.values()) for _, done in pages]),
-                 "queries": {name: summary([done[name] for _, done in pages], want[name]) for name in page}}}
+                 "queries": {name: summary([done[name] for _, done in pages], want[name], any_case=by_status(args))
+                             for name, args in page.items()}}}
     for deadline in (DEADLINE, SLOW_TILE_DEADLINE):
         for name, args in BROAD.items():
             got = [await run(source.graph, source.org, source.person(READER), args, deadline) for _ in range(runs)]
-            out[f"{name}, {deadline:g} s"] = summary(got, want[name])
+            out[f"{name}, {deadline:g} s"] = summary(got, want[name], any_case=by_status(args))
     return out
 
 
