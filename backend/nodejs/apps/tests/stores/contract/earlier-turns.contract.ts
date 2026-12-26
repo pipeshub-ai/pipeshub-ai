@@ -55,9 +55,27 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     ];
   };
 
+  /** A turn of a person's own run, and what its answer says of where it came from. */
+  const plainTurn = (content: string, answer: object = {}, asked: object = {}): NewMessage[] => [
+    { ...question(`${content} asked`), ...asked } as NewMessage,
+    { messageType: 'bot_response', content: `${content} answered`, createdAt: new Date(), updatedAt: new Date(), ...answer } as unknown as NewMessage,
+  ];
+
+  /** The earlier owner's answers of their own runs, by what each used. */
+  const plainTurns = async (org: string): Promise<NewMessage[]> => {
+    const [, citing] = await turn(org, 'kestrel', CITED, true);
+    return [
+      ...plainTurn('kestrel', { citations: (citing as { citations?: unknown }).citations, sourcesRead: { recordIds: [CITED], complete: true } }),
+      ...plainTurn('lark', { sourcesRead: { recordIds: [READ], complete: true } }),
+      ...plainTurn('martin'),
+      ...plainTurn('nuthatch', {}, { attachments: [{ recordId: READ, recordName: 'f.pdf', mimeType: 'application/pdf', extension: 'pdf', virtualRecordId: 'v1' }] }),
+      ...plainTurn('oriole', { sourcesRead: { recordIds: [], complete: false } }),
+    ];
+  };
+
   /** A chat of `bob`'s, `ann`'s since; its last turn is hers. */
   const handedOver = async (org: string, bob: string, ann: string): Promise<{ chatId: string; lastAnswer: string }> => {
-    const [first, ...rest] = [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false))];
+    const [first, ...rest] = [...(await turn(org, 'heron', CITED, true)), ...(await turn(org, 'osprey', READ, false)), ...(await plainTurns(org))];
     const chat = await repo.openSession(
       { orgId: org, userId: bob, initiator: bob, title: 'chat', lastActivityAt: Date.now(), status: 'Complete', sessionType: 'chat' } as never,
       first!,
@@ -174,6 +192,17 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       it('leaves out what the page leaves out: an answer by what its run read', async () => {
         expect(answersOf(await ask(), 'osprey')).to.deep.equal([]);
       });
+
+      for (const [name, used] of [
+        ['kestrel', 'cites a source'],
+        ['lark', 'read a source and does not cite it'],
+        ['martin', 'names no source'],
+        ['nuthatch', 'was asked with a file'],
+        ['oriole', 'does not say all it read'],
+      ] as const)
+        it(`leaves out an earlier owner's answer of their own run that ${used}`, async () => {
+          expect(answersOf(await ask(), name)).to.deep.equal([]);
+        });
 
       it("leaves out a copied answer that names or notes somebody else, or is noted as nobody's", async () => {
         const all = await ask();
