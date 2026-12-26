@@ -2489,13 +2489,15 @@ export async function streamRegenerateForSlot(
   edit?: { query: string; attachments?: AttachmentRef[] },
   /** Changed answers to the question card the reply followed: the turn is re-run with them. */
   answers?: string,
+  /** The composer an edit was written in, when this was asked before: the person may have opened another chat since. */
+  writtenIn?: string,
 ): Promise<void> {
   const store = useChatStore.getState();
   const slot = store.slots[slotId];
   if (!slot || !slot.convId) return;
   if (slot.remoteRunInProgress) return;
   // Where an edit was written, which is not this slot for an answer on a slot of its own: its words go back there.
-  const editBoxSlotId = store.activeSlotId ?? slotId;
+  const editBoxSlotId = writtenIn ?? store.activeSlotId ?? slotId;
 
   // A plain chat's question is not asked again in sources the person can't open any more, nor, with none left, in all.
   if (isPlainChat(store, slotId) && store.settings.queryMode !== 'web-search') {
@@ -2521,7 +2523,7 @@ export async function streamRegenerateForSlot(
     if (await settling) {
       // Asked for twice meanwhile: the first one is already being answered, and an edit goes back to its box.
       if (!useChatStore.getState().slots[slotId]?.isStreaming) {
-        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers);
+        return streamRegenerateForSlot(slotId, messageId, modelOverride, originalFilters, edit, answers, editBoxSlotId);
       }
     }
     if (edit) store.updateSlot(editBoxSlotId, { composerRestore: edit.query });

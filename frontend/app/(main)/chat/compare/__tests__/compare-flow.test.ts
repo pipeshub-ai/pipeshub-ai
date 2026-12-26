@@ -673,6 +673,18 @@ describe('leaving the comparison', () => {
     expect(events).toEqual(['choose primary', `stream ${REGENERATE}`]);
   });
 
+  it('an edit that is refused after the choice goes back to the box it was written in, not to a chat opened since', async () => {
+    enableCompare();
+    await runToCompletion();
+    streams[REGENERATE] = async () => new Response(JSON.stringify({ error: { code: 'REFUSED', message: 'Not here' } }), { status: 409 });
+    const asked = again({ query: 'First words' });
+    const other = useChatStore.getState().createSlot('conv-2');
+    useChatStore.setState({ activeSlotId: other });
+    await asked;
+    expect(slotOf(primarySlotId).composerRestore).toBe('First words');
+    expect(slotOf(other).composerRestore ?? null).toBeNull();
+  });
+
   it.each([
     ['Regenerate', undefined],
     ['Edit', { query: 'And Q4?' }],
