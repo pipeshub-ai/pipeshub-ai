@@ -38,6 +38,7 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
@@ -1393,6 +1394,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             self.logger.info(
                 "✅ Granted app membership to %d external collaborator(s)", len(emails)
             )
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_skipped_part(
                 self.logger, e, f"❌ Failed to grant app membership to external collaborators: {e}",
@@ -4446,6 +4449,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 external_record_id=file_id
             )
 
+        except ReindexSuperseded:
+            # Not a file that could not be read: the record must not be counted failed.
+            raise
         except Exception as ex:
             log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
@@ -6793,6 +6799,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                         non_updated_records.append(record)
                 except _ItemReadFailed:
                     unreadable.append(record)
+                except ReindexSuperseded:
+                    raise
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
@@ -6940,7 +6948,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             return None
 
-        except _ItemReadFailed:
+        except (_ItemReadFailed, ReindexSuperseded):
             raise
         except Exception as e:
             log_skipped_part(self.logger, e, f"Error checking Google Drive enterprise record {record.id} at source: {e}")

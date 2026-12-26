@@ -71,6 +71,9 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
+      - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
+      - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.

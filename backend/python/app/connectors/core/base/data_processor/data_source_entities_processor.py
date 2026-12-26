@@ -136,6 +136,7 @@ from app.connectors.services.reindex_force import (
     user_forced_intent_id,
     user_forced_reindex,
 )
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import (
     GraphMemoryLimitError,
     RecordSchemaNarrowError,
@@ -193,6 +194,7 @@ from app.services.graph_db.common.utils import (
     positive_min,
     record_created_at_insert_only,
 )
+from app.services.graph_db.conditions import EQ, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
@@ -1267,7 +1269,10 @@ class DataSourceEntitiesProcessor:
         through: a conflict the caller resolves by running its transaction
         again, a failure that ended the explicit transaction of ``tx_store``,
         after which every later statement fails, or a schema rejection: a
-        permanent error that would otherwise commit the block without its write."""
+        permanent error that would otherwise commit the block without its write.
+        A re-index's refused write too: the re-index ends there."""
+        if isinstance(error, ReindexSuperseded):
+            return True
         if isinstance(error, SchemaValidationError):
             self._report_schema_rejection(error)
             return True
@@ -5695,7 +5700,8 @@ class DataSourceEntitiesProcessor:
         """
         if not record_ids:
             return
-        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+        # A re-index started before a sync does not move records over what the sync saved.
+        async with self._sync_transaction(explicit=True) as tx_store:
             # Clearing the field alone would leave each record hanging off the
             # parent's hierarchy and inheritance edges, which go with the parent:
             # it is re-pointed the way a deleted record's children are.
@@ -5968,7 +5974,8 @@ class DataSourceEntitiesProcessor:
         for attempt in range(_DELETE_CONFLICT_ATTEMPTS):
             published = False  # only what the committed attempt carried
             try:
-                async with self.data_store_provider.transaction(explicit=True) as tx_store:
+                # A re-index started before a sync does not delete or move what the sync saved.
+                async with self._delete_transaction(explicit=True) as tx_store:
                     root_of_child: dict[str, str] = {}
                     above_root: dict[str, Record | None] = {}
                     if not cascade_children:
@@ -5993,6 +6000,8 @@ class DataSourceEntitiesProcessor:
                 break
             except _DeleteFailed:
                 break
+            except ReindexSuperseded:
+                raise
             except FolderChangedDuringDelete:
                 # The transaction rolled back, so nothing was deleted.
                 return {"success": False, "code": 409, "reason": FOLDER_CHANGED_DURING_DELETE_MESSAGE, "eventData": None}
@@ -7327,7 +7336,7 @@ class DataSourceEntitiesProcessor:
             return
 
         try:
-            async with self.data_store_provider.transaction() as tx_store:
+            async with self._sync_transaction() as tx_store:
                 for email in emails:
                     resolved = await self._resolve_principal(email, tx_store, create_if_missing=False)
                     if not resolved:
@@ -9131,7 +9140,8 @@ class DataSourceEntitiesProcessor:
         """Add permissions to a record."""
 
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
+        # A re-index started before a sync does not save over what the sync saved.
+        async with self._sync_transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store)
 
     @retry_on_deadlock()
@@ -9665,15 +9675,26 @@ class DataSourceEntitiesProcessor:
     async def delete_records_and_relations(
         self, record_key: str, hard_delete: bool = False
     ) -> None:
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._delete_transaction() as tx_store:
             await tx_store.delete_records_and_relations(
                 record_key, hard_delete=hard_delete
             )
 
     @retry_on_deadlock()
     async def batch_upsert_records(self, records: list[Record]) -> None:
-        async with self.data_store_provider.transaction() as tx_store:
+        # A re-index started before a sync does not save over what the sync saved.
+        async with self._sync_transaction(explicit=True) as tx_store:
             await tx_store.batch_upsert_records(records)
+
+    async def mark_records_as_blocks(self, records: list[Record]) -> set[str]:
+        """Store these records' type as blocks and nothing else of them, since the rest of a record may have changed
+        since it was read. Returns the ids written: a record deleted, in the trash or of another organization is not."""
+        with for_org(self.org_id, job="mark_records_as_blocks"):
+            return set(await self.data_store_provider.graph_provider.update_nodes_if(
+                CollectionNames.RECORDS.value,
+                {r.id: {"mimeType": MimeTypes.BLOCKS.value, "previewRenderable": False} for r in records},
+                [Cond("orgId", EQ, self.org_id), Cond("isDeleted", NOT_TRUE)],
+            ))
 
     async def get_records_by_status(
         self,

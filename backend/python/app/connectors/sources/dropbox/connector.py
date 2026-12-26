@@ -39,6 +39,7 @@ from app.connectors.core.base.connector.connector_service import (
 from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
+    ReindexSuperseded,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
@@ -600,6 +601,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                 new_permissions=new_permissions,
                 external_record_id=entry.id
             )
+        except ReindexSuperseded:
+            raise
         except Exception as ex:
             log_unexpected(self.logger, f"Error processing Dropbox entry {getattr(entry, 'id', entry.path_lower)}: {type(ex).__name__}", ex)
             self._health.skipped(f"entry {getattr(entry, 'path_lower', '?')}", error_kind(ex))
@@ -2457,6 +2460,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
                     if update is None or not update.content_changed:
                         # Unchanged content raises no index event when written, so it is re-indexed here.
                         non_updated_records.append(record)
+                except ReindexSuperseded:
+                    raise
                 except Exception as e:
                     log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {type(e).__name__}")
                     continue
@@ -2493,6 +2498,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             return
         try:
             await self.data_entities_processor.on_external_app_users(sorted(emails), self.connector_id)
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Could not give app membership to people outside the team: {type(e).__name__}", e)
 
@@ -2576,6 +2583,8 @@ class DropboxConnector(DropboxPermissionsMixin, BaseConnector):
             record_update.record.id = record.id
             return record_update
 
+        except ReindexSuperseded:
+            raise
         except Exception as e:
             log_unexpected(self.logger, f"Error checking Dropbox record {record.id} at source: {type(e).__name__}", e)
             return None
