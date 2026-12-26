@@ -552,3 +552,12 @@ password {{ $clear }}.
 WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
 {{- end }}
 {{- end }}
+{{- if and (eq (include "pipeshub-ai.sandboxMode" .) "broker") (gt (len (.Values.extraEnvFrom | default list)) 1) }}
+{{- $said := list }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{ $said = append $said (toString .name) }}{{ end }}
+{{- if not (and (has "REDIS_DB" $said) (has "REDIS_KV_PREFIX" $said)) }}
+
+Sandbox broker: with several extraEnvFrom sources it takes REDIS_DB and REDIS_KV_PREFIX from none of them. If a source
+holds either, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
+{{- end }}
+{{- end }}

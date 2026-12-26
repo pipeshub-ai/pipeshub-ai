@@ -213,6 +213,7 @@ LIVE = {
     "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
     "pipeshub-ai.live.appDeployment": '{{- .Values.probeApp | default dict | toJson -}}',
     "pipeshub-ai.live.secret": '{{- index (.root.Values.probeSecrets | default dict) .name | default dict | toJson -}}',
+    "pipeshub-ai.live.configMap": '{{- index (.root.Values.probeConfigMaps | default dict) .name | default dict | toJson -}}',
     "pipeshub-ai.live.mongodbClaim": ('{{- if and .root.Values.probeClaim (eq (dig "metadata" "name" (include "pipeshub-ai.mongodbName" .root) '
                                       '.root.Values.probeClaim) .name) }}{{ .root.Values.probeClaim | toJson }}{{- else }}{}{{- end }}'),
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
@@ -570,14 +571,31 @@ class RefusalConditionsTest(SwitchingBase):
         self.assertEqual(prefixed["REDIS_DB"]["valueFrom"], ref("configMapKeyRef", "loc", "DB"))
         two = ["--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
                "--set-json", 'extraEnvFrom=[{"configMapRef":{"name":"a"}},{"secretRef":{"name":"b"}}]']
-        # Which of the two holds a key is only known to the cluster, and can change after the render: it must be said.
-        for extra in ([], ["--set", "probeCluster=true"]):
-            refused = helm(*two, *extra, chart=self.chart)
-            self.assertNotEqual(refused.returncode, 0)
-            self.assertIn("set REDIS_DB in extraEnv", refused.stderr)
+        readable = ["--set", "probeCluster=true"]
+
+        def held(**data: dict) -> list[str]:
+            return ["--set-json", "probeConfigMaps=" + json.dumps({"a": {"data": data.get("a", {"OTHER": "x"})}}),
+                    "--set-json", "probeSecrets=" + json.dumps({"b": {"data": data.get("b", {"OTHER": "eA=="})}})]
+
+        # Refusing needs evidence: unrelated sources, an unreadable cluster and a missing source are no evidence.
+        for name, extra in (("neither holds it", [*readable, *held()]), ("cluster not readable", held(a={"REDIS_DB": "1"})),
+                            ("sources missing", readable)):
+            with self.subTest(name):
+                done = helm(*two, *extra, chart=self.chart)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                got = env(pods([d for d in yaml.safe_load_all(done.stdout) if d])["ci-pipeshub-ai-sandbox-broker"])
+                self.assertNotIn("REDIS_DB", got)
+                self.assertNotIn("REDIS_KV_PREFIX", got)
+        for held_by, source in (({"a": {"REDIS_DB": "1"}}, "ConfigMap a"), ({"b": {"REDIS_DB": "Mg=="}}, "Secret b")):
+            with self.subTest(source):
+                refused = helm(*two, *readable, *held(**held_by), chart=self.chart)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"{source} in extraEnvFrom holds REDIS_DB", refused.stderr)
         said = [{"name": "REDIS_DB", "value": "0"}, {"name": "REDIS_KV_PREFIX", "value": "pipeshub:kv:"}]
-        got = env(broker(*two[4:], "--set-json", "extraEnv=" + json.dumps(said)))
+        got = env(broker(*two[4:], *readable, *held(a={"REDIS_DB": "1"}), "--set-json", "extraEnv=" + json.dumps(said)))
         self.assertEqual((got["REDIS_DB"]["value"], got["REDIS_KV_PREFIX"]["value"]), ("0", "pipeshub:kv:"))
+        self.assertIn("set REDIS_DB and REDIS_KV_PREFIX in extraEnv", self.notes(*two))
+        self.assertNotIn("set REDIS_DB and REDIS_KV_PREFIX", self.notes(*two, "--set-json", "extraEnv=" + json.dumps(said)))
         # A source whose prefix cannot carry the names does not count.
         other = 'extraEnvFrom=[{"secretRef":{"name":"b"}},{"prefix":"LLM_","secretRef":{"name":"c"}}]'
         self.assertEqual(env(broker("--set-json", other))["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "b", "REDIS_DB"))

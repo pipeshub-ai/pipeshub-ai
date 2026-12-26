@@ -64,11 +64,15 @@ the second a workload that is gone.
 {{- end -}}
 {{- end -}}
 
+{{- define "pipeshub-ai.live.configMap" -}}
+{{- lookup "v1" "ConfigMap" .root.Release.Namespace .name | toJson -}}
+{{- end -}}
+
 {{/*
 Where the app keeps its configuration in Redis, for the sandbox broker: REDIS_DB and REDIS_KV_PREFIX as the app gets
 them from extraEnv or extraEnvFrom. Single keys only: the broker must not receive whatever else those sources hold.
 One source that can carry a name is referenced (optional: without the key the store-defaults value stays). With
-several, the render is refused until extraEnv says the value.
+several, none is chosen: the render is refused only if the cluster shows that one holds the name.
 */}}
 {{- define "pipeshub-ai.brokerRedisLocation" -}}
 {{- $root := . -}}
@@ -89,17 +93,23 @@ several, the render is refused until extraEnv says the value.
       {{- /* A prefix that is the whole name leaves no key to ask for. */ -}}
       {{- if and (hasPrefix $prefix $name) (ne $prefix $name) -}}
         {{- $key := trimPrefix $prefix $name -}}
-        {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "configMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
-        {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
+        {{- with .configMapRef -}}{{- $sources = append $sources (dict "kind" "ConfigMap" "from" "configMapKeyRef" "name" .name "key" $key) -}}{{- end -}}
+        {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "Secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
       {{- end -}}
     {{- end -}}
-    {{- /* Which of several holds the key is only known to the cluster, and can change after the render. */ -}}
-    {{- if gt (len $sources) 1 -}}
-      {{- fail (printf "Several extraEnvFrom sources could give the app %s, and the sandbox broker must be told which value it is: set %s in extraEnv (the chart's default is %q)." $name $name (ternary "0" "pipeshub:kv:" (eq $name "REDIS_DB"))) -}}
-    {{- end -}}
-    {{- with $sources -}}
-      {{- $chosen := first . -}}
+    {{- if eq (len $sources) 1 -}}
+      {{- $chosen := first $sources -}}
       {{- $entry = dict "name" $name "valueFrom" (dict $chosen.from (dict "name" $chosen.name "key" $chosen.key "optional" true)) -}}
+    {{- else -}}
+      {{- /* With several, none is chosen. Refused only where the cluster shows that one holds the key. */ -}}
+      {{- $readable := include "pipeshub-ai.live.rootCA" $root | fromJson -}}
+      {{- range (ternary $sources list (not (empty $readable))) -}}
+        {{- $live := ternary "pipeshub-ai.live.secret" "pipeshub-ai.live.configMap" (eq .kind "Secret") -}}
+        {{- $data := (include $live (dict "root" $root "name" .name) | fromJson).data | default dict -}}
+        {{- if hasKey $data .key -}}
+          {{- fail (printf "%s %s in extraEnvFrom holds %s, and with several sources the sandbox broker must be told the value: set %s in extraEnv." .kind .name $name $name) -}}
+        {{- end -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
   {{- with $entry }}
