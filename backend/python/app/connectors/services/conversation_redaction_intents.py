@@ -1,11 +1,13 @@
-"""The records a connector or knowledge base delete removes, kept until their text has left the org's conversations.
+"""The records a connector or knowledge base delete removes, kept until their text has left the org's conversations and
+their stored model results (``paid_results_cleanup``) are purged.
 
 A connector or knowledge base delete removes its records with one graph cascade and names none of them afterwards, so
 the ids are listed before it (``connector_record_ids``) and recorded here first: a delete whose ids cannot be
 recorded does not start. Once the cascade returned, whatever its outcome, the intent is armed and settled at once:
-the ids the graph no longer holds are redacted through Node (``redact_record_text``). Ids the graph still holds stay
-in the intent while the connector is still being deleted (a cascade that stopped part way can leave records a later
-listing no longer finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
+the ids the graph no longer holds are redacted through Node (``redact_record_text``), then their stored model results are
+purged; the ids whose purge failed or ran out of time stay in the intent. Ids the graph still holds stay in it while
+the connector is still being deleted (a cascade that stopped part way can leave records a later listing no longer
+finds), and go once the connector is gone or its delete was reverted. An intent not settled stays
 and the ``conversationRecordRedaction`` janitor task settles it, an unarmed one once it is a day old (its delete died
 before it returned).
 
@@ -14,11 +16,13 @@ Under the janitor's own key-value directory, which the connectors service writes
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from app.config.configuration_service import NO_CHANGE, delete_config_confirmed
 from app.config.constants.arangodb import CollectionNames
+from app.connectors.services import paid_results_cleanup
 from app.core.org_context import for_org
 from app.modules.indexing.conversation_redaction import (
     gone_record_ids,
@@ -69,10 +73,12 @@ async def record_redaction_intent(
 
 async def settle_entry(
     config_service: ConfigurationService, graph: IGraphDBProvider, key: str, entry: dict[str, Any],
-    transport: NodeTransport | None = None, *, dry_run: bool = False,
+    transport: NodeTransport | None = None, *, dry_run: bool = False, purge_until: float | None = None,
 ) -> int:
-    """Redact the entry's ids the graph no longer holds. While its connector is still being deleted, the ids the graph
-    still holds stay in the entry: a cascade that stopped part way can leave records a later listing no longer finds.
+    """Redact the entry's ids the graph no longer holds and purge their stored model results, until ``purge_until`` (loop
+    time); an id not purged stays in the entry, and nothing raises for it. While its connector is still being deleted,
+    the ids the graph still holds stay in the entry: a cascade that stopped part way can leave records a later listing no
+    longer finds.
     Once the connector is gone or its delete was reverted, nothing is left to wait for, and the entry goes. How many
     records it redacted (would redact, with ``dry_run``, which changes nothing). Raises when the graph, Node or the store
     could not answer; the entry then stays for a retry (every step is idempotent)."""
@@ -80,6 +86,7 @@ async def settle_entry(
     ids = entry.get("recordIds")
     held: list[str] = []
     gone: list[str] = []
+    unpurged: list[str] = []
     if isinstance(org_id, str) and org_id and isinstance(ids, list):
         with for_org(org_id, job="conversation_redaction"):
             # A confirmed delete (a record delete given up on) redacts its ids whatever the graph holds now: an id pushed
@@ -108,10 +115,13 @@ async def settle_entry(
                     held = []
                 elif app.get("status") != _DELETING:
                     held = []
-    if held:
+            # Not a confirmed delete's: ``deleteRecord`` purges its own, and the id may name a live record again.
+            if gone and entry.get("confirmed") is not True:
+                unpurged = await paid_results_cleanup.purge_paid_results(config_service, org_id, gone, until=purge_until)
+    if left := [*held, *unpurged]:
         # A store failure raises and the entry stays for a retry; one removed since it was read stays removed.
         await config_service.update_config(
-            key, lambda current: {**current, "recordIds": held} if isinstance(current, dict) else NO_CHANGE,
+            key, lambda current: {**current, "recordIds": left} if isinstance(current, dict) else NO_CHANGE,
             keep_in_cache=False,
         )
         return len(gone)
@@ -126,7 +136,8 @@ async def settle_after_delete(
     config_service: ConfigurationService, graph: IGraphDBProvider, logger: Logger, keys: Sequence[str],
 ) -> None:
     """Arm and settle the delete's entries once its cascade returned. Never raises: an entry not settled stays, armed
-    where that write went through, for the janitor task."""
+    where that write went through, for the janitor task. The purges of all of them share one time limit."""
+    purge_until = asyncio.get_running_loop().time() + paid_results_cleanup.PURGE_SECONDS
     for key in keys:
         try:
             armed: dict[str, Any] | None = None
@@ -141,7 +152,7 @@ async def settle_after_delete(
             await config_service.update_config(key, arm, keep_in_cache=False)
             if armed is None:
                 continue
-            await settle_entry(config_service, graph, key, armed)
+            await settle_entry(config_service, graph, key, armed, purge_until=purge_until)
         except Exception as exc:
             logger.warning("conversation_redaction.intent_left", extra={"error_type": type(exc).__name__})
 

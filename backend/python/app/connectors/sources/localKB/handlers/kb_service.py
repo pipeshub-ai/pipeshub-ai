@@ -41,11 +41,7 @@ from app.connectors.services.storage_release import (
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.paid_results_cleanup import (
-    connector_record_ids,
-    purge_paid_results,
-    purge_paid_results_of_gone,
-)
+from app.connectors.services.paid_results_cleanup import connector_record_ids
 from app.connectors.services.conversation_redaction_intents import (
     record_redaction_intent,
     settle_after_delete,
@@ -1500,7 +1496,7 @@ class KnowledgeBaseService:
                 # epoch moves too, so no reader check stored before it is used after it.
                 await notify_principals_changed(org_id)
                 await notify_kb_records_changed(kb_id, org_id)
-            # Whatever the outcome: only the records the graph no longer holds are redacted.
+            # Whatever the outcome: only records the graph no longer holds are redacted and purged.
             await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
 
             if result and result.get("success"):
@@ -1539,10 +1535,6 @@ class KnowledgeBaseService:
                     "⚠️ Failed to delete knowledge base %s: %s",
                     kb_id, (result or {}).get("error"),
                 )
-                # What this attempt did delete: the retry lists only what is left.
-                await purge_paid_results_of_gone(
-                    self.graph_provider, self.config_service, self.logger, org_id, paid_result_record_ids,
-                )
                 return {
                     "success": False,
                     "reason": action_failed("delete this knowledge base"),
@@ -1562,7 +1554,6 @@ class KnowledgeBaseService:
                 )
             await free_lane_of_deleted_connector(self.logger, kb_id)
             await self._erase_publications(org_id, kb_id)
-            await purge_paid_results(self.config_service, self.logger, org_id, paid_result_record_ids)
             await self._drop_from_agent_knowledge(kb_id)
             return _deleted()
 

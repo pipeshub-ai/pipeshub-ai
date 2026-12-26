@@ -143,15 +143,25 @@ async def test_a_parse_still_running_for_a_record_deleted_with_its_connector_sto
     assert store.paths(ORG, REC) == []
 
 
-async def test_the_purge_goes_on_when_the_delete_markers_cannot_be_set(caplog: pytest.LogCaptureFixture) -> None:
-    class _Down(InProcessLocks):
-        async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
-            raise ConnectionError("down")
+class _Down(InProcessLocks):
+    async def mark(self, name: str, ttl_ms: int, value: str = "1") -> None:
+        raise ConnectionError("down")
 
+
+class _StandIn(InProcessLocks):
+    degraded = True
+
+
+@pytest.mark.parametrize("locks", [_Down, _StandIn])
+async def test_the_purge_goes_on_without_shared_delete_markers_and_its_ids_are_not_done(
+    caplog: pytest.LogCaptureFixture, locks: type[InProcessLocks],
+) -> None:
+    """Redis is down (or its stand-in serves): a parse still running may store again, so the caller must repeat the ids."""
     store = MemoryResultStore()
     with record_in_flight(ORG, REC):
         await PaidResultCache(store, InProcessLocks()).get_or_compute(_key(), AsyncMock(return_value="stored"))
-    assert await PaidResultCache(store, _Down()).delete_records(ORG, [REC]) == {REC: None}
+    outcomes = await PaidResultCache(store, locks()).delete_records(ORG, [REC])
+    assert isinstance(outcomes[REC], ConnectionError)
     assert store.paths(ORG, REC) == []
     line = logged_line(caplog.records, logging.WARNING, "paid_cache.delete_markers_not_set")
     fields = log_record_fields(line)

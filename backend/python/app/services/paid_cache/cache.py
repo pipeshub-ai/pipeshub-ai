@@ -445,18 +445,24 @@ class PaidResultCache:
 
     async def delete_records(self, org_id: str, record_ids: Sequence[str]) -> dict[str, BaseException | None]:
         """``delete_record`` for the records a connector or knowledge base delete removed: the markers first, so a parse
-        still running for one stores nothing more, then the purge, which goes on when the markers cannot be set."""
+        still running for one stores nothing more, then the purge, which goes on when the markers cannot be set. The ids
+        then get that error though they were purged: a parse still running may store again, so the caller repeats them."""
+        unfenced: BaseException | None = None
         try:
             backend = await self._backend()
             now = str(int(wall_clock() * 1000))
             valid = [r for r in record_ids if valid_record_id(r)]
             for i in range(0, len(valid), MARKS_AT_ONCE):
                 await asyncio.gather(*(backend.mark(deleted_name(org_id, r), DELETED_TTL_MS, now) for r in valid[i:i + MARKS_AT_ONCE]))
+            if getattr(backend, "degraded", False):
+                raise ConnectionError("the shared store of the delete markers is unavailable")
             if not getattr(backend, "shared", False):
                 self.logger.warning("Paid-result delete markers of %d record(s) reached this process only: a parse still running for one can store a result", len(record_ids))
         except Exception as exc:
+            unfenced = exc
             error_class.log_failure(self.logger, "paid_cache.delete_markers_not_set", exc, level=logging.WARNING, records=len(record_ids))
-        return await self.purge_records(org_id, record_ids)
+        outcomes = await self.purge_records(org_id, record_ids)
+        return {r: error or unfenced for r, error in outcomes.items()}
 
     async def purge_cutoff(self, org_id: str, record_id: str, *, require_marker: bool = False) -> int | None:
         """The store's clock now (ms): the cutoff for one refresh purge, taken once so that every DELETE of it agrees.
