@@ -15,7 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.connection_limit import (
     connector_outside_connection,
-    ids_outside_connection,
+    groups_outside_limit,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.api.middlewares.caller_role import fetch_caller_role
@@ -116,14 +116,22 @@ async def _context(request: Request) -> tuple[KnowledgePublications, Caller]:
     return KnowledgePublications(graph_provider, config_service), Caller(user_id, org_id, is_admin=role.is_admin)
 
 
-async def _container_outside_limit(request: Request, caller: Caller, qualified: str) -> bool:
+async def _container_outside_limit(
+    request: Request, publications: KnowledgePublications, caller: Caller, qualified: str,
+) -> bool:
     """Whether the calling app's limit leaves the container out: a knowledge base it does not name whole, as on the
-    connector routes, or a record group it does not cover, as on the record group routes."""
+    connector routes, or a record group it does not cover by where it sits. Whether the caller may act on the group is
+    ``KnowledgePublications``'s own check: an org admin may without a grant on it."""
     collection, _, key = qualified.partition("/")
     if collection == CollectionNames.APPS.value:
         return connector_outside_connection(request, key)
+    group = await publications.container(caller.org_id, qualified)
+    if group is None:
+        return True
     graph_provider = await request.app.container.graph_provider()
-    return bool(await ids_outside_connection(request, graph_provider, caller.org_id, caller.user_id, [key]))
+    return bool(await groups_outside_limit(
+        request, graph_provider, caller.org_id, caller.user_id, {key: group.connector_id},
+    ))
 
 
 async def _keep_container_inside_limit(
@@ -133,7 +141,7 @@ async def _keep_container_inside_limit(
     if connection_limit(request.state.user) is None:
         return
     await publications.require_enabled()
-    if await _container_outside_limit(request, caller, qualified):
+    if await _container_outside_limit(request, publications, caller, qualified):
         raise PublicationNotFound("no such container in this org")
 
 
@@ -145,7 +153,7 @@ async def _keep_publication_inside_limit(
         return
     await publications.require_enabled()
     found = await publications.directory.get(caller.org_id, publication_id)
-    if found is not None and await _container_outside_limit(request, caller, found.container_id):
+    if found is not None and await _container_outside_limit(request, publications, caller, found.container_id):
         raise PublicationNotFound("no such publication in this org")
 
 

@@ -51,7 +51,7 @@ class _Publications(KnowledgePublications):
         if (org_id, qualified) not in CONTAINERS:
             return None
         collection, key = qualified.split("/", 1)
-        return Container(qualified, collection, key, key)
+        return Container(qualified, collection, key, key if collection == "apps" else "app-in")
 
     async def _is_owner(self, caller: Caller, container: Container) -> bool:
         return (caller.user_id, container.id) in OWNERS
@@ -227,6 +227,21 @@ def test_a_container_inside_the_limit_is_published_listed_and_revoked(
     assert client.delete("/api/v1/knowledge/publications/pub-0", headers={"x-test-user": token}).status_code == 200
     # The limit adds nothing to what the user may do.
     assert _post(client, _limited(monkeypatch, client, "member", **limit), body).status_code == 403
+
+
+@pytest.mark.parametrize(("limit", "status"), [
+    ({"apps": ["app-in"]}, 201), ({"recordGroups": ["rg-1"]}, 201), ({"apps": ["app-out"]}, 404),
+], ids=["the app the record group is in", "the record group", "another app"])
+def test_an_admins_limited_token_publishes_a_record_group_the_admin_holds_no_grant_on(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, limit: dict[str, list[str]], status: int,
+) -> None:
+    token = _limited(monkeypatch, client, "admin", **limit)
+    monkeypatch.delitem(ROWS, "rg-1")  # check_access answers only what the user holds a grant on
+    assert _post(client, token, GROUP_BODY).status_code == status
+    listed = _list(client, token, GROUP_BODY)
+    assert listed.status_code == (200 if status == 201 else 404)
+    if status == 201:
+        assert client.delete("/api/v1/knowledge/publications/pub-0", headers={"x-test-user": token}).status_code == 200
 
 
 def test_with_publications_off_a_limited_token_gets_the_same_answer_for_any_container(
