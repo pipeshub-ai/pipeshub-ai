@@ -1133,6 +1133,10 @@ otherwise),
 `config.sandboxAllowLocal=true`), or `off` (no code execution: no code tools,
 and no Docker daemon, docker-proxy or sandbox broker even with
 `sandbox.dind.enabled=true`, so the release runs no privileged container).
+Outside `broker` mode the chart sets `SANDBOX_BROKER_BACKEND` to an empty value, which says that there is no broker:
+erasing an organization or a chat then skips the steps that end its sandboxes and remove its sandbox folders. With
+`extraEnvFrom` the chart leaves the variable out, because its value may come from there; add
+`SANDBOX_BROKER_BACKEND` with an empty value to `extraEnv` when it does not.
 In `docker` and `broker` modes, package installs in a sandbox go to
 `config.sandboxPipIndexUrl` and `config.sandboxNpmRegistry` when set (a mirror
 in your network), else to PyPI and npm. `e2b` ignores both settings and

@@ -56,8 +56,8 @@ export class HttpSandboxReaper
 
   /**
    * No address known: there is no broker to ask, so nothing is counted. An
-   * erasure must not wait here where the address was never set (Helm outside
-   * broker mode).
+   * erasure must not wait here where the address was never set (a Helm release
+   * outside broker mode that takes variables from `extraEnvFrom`).
    */
   async eraseSession(orgId: string, sessionId: string): Promise<number> {
     const [endpoint, credential] = await Promise.all([
