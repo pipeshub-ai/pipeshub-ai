@@ -1961,6 +1961,7 @@ def _make_record(record_id="rec-1", external_id="file-1", record_name="test.txt"
     r.version = version
     r.external_revision_id = external_revision_id
     r.parent_external_record_id = parent_external_record_id
+    r.is_placeholder = False
     r.parsing_status = None
     r.indexing_status = indexing_status
     r.extraction_status = extraction_status
@@ -3549,6 +3550,7 @@ class TestSharedWithMeFromSharedDrive:
         connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=existing)
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
+        connector._reads_as_drive_member = AsyncMock(return_value=False)  # a grantee, not a member
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(
@@ -3573,6 +3575,7 @@ class TestSharedWithMeFromSharedDrive:
         meta = _make_file_metadata()
         meta["driveId"] = "sd-1"
         meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
+        connector._reads_as_drive_member = AsyncMock(return_value=False)  # a grantee, not a member
         connector._fetch_permissions = AsyncMock(return_value=([], False, []))
 
         result = await connector._process_drive_item(

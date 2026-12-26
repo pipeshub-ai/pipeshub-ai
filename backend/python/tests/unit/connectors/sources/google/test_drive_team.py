@@ -2151,6 +2151,11 @@ class TestForeignSharedDrive:
         existing = MagicMock(id="rec-1", external_record_group_id="own-drive", parent_external_record_id="folder-F",
                              parent_record_type=RecordType.FILE, record_name="test.txt")
         metadata = self._own_drive_viewer(connector, existing, inherits=False)
+        # A member is not shown a folder that is limited, so the stored place holds.
+        limited = MagicMock(id="rec-F", external_record_group_id="own-drive", parent_external_record_id=None)
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(
+            side_effect=lambda *_, external_record_id, **__: {"file-1": existing, "folder-F": limited}.get(external_record_id)
+        )
 
         result = await connector._process_drive_item(
             metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
@@ -2498,7 +2503,7 @@ class TestForeignSharedDrive:
         dep.forget_record_place = AsyncMock(side_effect=lambda record: inherits.discard(record.id) or True)
         dep.delete_permission_from_record = AsyncMock()
 
-        async def answer(what: object) -> dict:
+        def answer(what: object) -> dict:
             if isinstance(what, Exception):
                 raise what
             return what
@@ -2555,6 +2560,22 @@ class TestForeignSharedDrive:
             await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
 
         connector.data_entities_processor.forget_record_place.assert_not_awaited()
+
+    @pytest.mark.parametrize("walked", [True, False], ids=["the-drives-feed-is-read-for-them", "it-is-not"])
+    async def test_a_users_own_feed_leaves_the_place_to_the_drives_feed_when_that_is_read_for_them(
+        self, connector, walked
+    ) -> None:
+        stored, source = self._reported_removed(
+            connector, parent="folder-F", file=self._google_says(404), place={"id": "folder-F", "driveId": "own-drive"}
+        )
+        user = self._user("bob@example.com")
+        connector._drives_walked = {("own-drive", "bob@example.com")} if walked else set()
+
+        await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive", own_feed=True)
+
+        forget = connector.data_entities_processor.forget_record_place
+        assert forget.await_count == source.files_get.await_count // 2 == (0 if walked else 1)
+        connector.data_entities_processor.delete_permission_from_record.assert_awaited_once()
 
     @pytest.mark.parametrize("gone", [True, False], ids=["already-deleted", "still-opens-it"])
     async def test_a_deleted_item_or_one_the_reporter_still_opens_is_not_moved(self, connector, gone) -> None:

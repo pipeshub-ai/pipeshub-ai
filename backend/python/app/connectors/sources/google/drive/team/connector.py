@@ -611,6 +611,8 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._foreign_drives_written: set[str] = set()
         # Per run: (drive id, email) of each foreign drive a user's own drive listing has.
         self._foreign_drives_reached: set[tuple[str, str]] = set()
+        # Per run: (drive id, email) of each shared drive whose own feed is read for that user.
+        self._drives_walked: set[tuple[str, str]] = set()
         # Per run: (drive id, folder id) of each foreign drive's folder that turned limited this run, whose members'
         # own grants below it are checked with Google (`_check_foreign_limited_subtrees`).
         self._foreign_limited_folders: set[tuple[str, str]] = set()
@@ -960,6 +962,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         self._deployment_emails = None
         self._foreign_drives_written = set()
         self._foreign_drives_reached = set()
+        self._drives_walked = set()
         self._foreign_limited_folders = set()
         self._leaver_cleanup_failed = set()
         self._foreign_drive_confirmed = {}
@@ -3030,13 +3033,13 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         try:
             return await self._decide_removed_change(record, user, owner_sources, drive_id)
         except _RemovalUndecided:
-            await self._drop_reporters_grant(record, user, owner_sources, drive_id)
+            await self._drop_reporters_grant(record, user, owner_sources, drive_id, own_feed=True)
             raise
         except HttpError as e:
             if not drive_id or e.resp.status < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
                 raise
             # One item Google keeps failing for must not hold every later change: bounded as an undecided removal.
-            await self._drop_reporters_grant(record, user, owner_sources, drive_id)
+            await self._drop_reporters_grant(record, user, owner_sources, drive_id, own_feed=True)
             raise _RemovalUndecided(f"Google failed the check (HTTP {e.resp.status})") from e
 
     async def _decide_removed_change(
@@ -3067,7 +3070,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         if user is None:
             return None
         self.logger.debug(f"Removing permission from record {record.record_name} for user {user.email}")
-        await self._drop_reporters_grant(record, user, owner_sources, drive_id)
+        await self._drop_reporters_grant(record, user, owner_sources, drive_id, own_feed=True)
         return _Withdrawal.LOST
 
     async def _apply_removed_change(
@@ -4463,7 +4466,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     and self._pass_drive_ids_filter(grant_drive_id)
                 )
                 file_record.external_record_group_id = grant_drive_id if keeps_its_drive else None
-                if grant_drive_id and parent_external_record_id == grant_drive_id:
+                if keeps_its_drive and parent_external_record_id == grant_drive_id:
                     file_record.parent_external_record_id = None
                     file_record.parent_record_type = None
 
@@ -5090,6 +5093,9 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 for drive in user_drives
                 if (member_drive_id := drive.get("id"))
             }
+            self._drives_walked |= {
+                (walked_id, user.email.lower()) for walked_id in member_drive_ids if self._pass_drive_ids_filter(walked_id)
+            }
 
             # 4-7. Sync personal drive
             await self.sync_personal_drive(
@@ -5318,7 +5324,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
             current_page_token = page_token
             total_changes = 0
-            owner_sources: dict[str, GoogleDriveDataSource] = {}
+            owner_sources: dict[str, GoogleDriveDataSource] = {user.email: user_drive_data_source}
             held_removals = FolderFailureRuns(sync_point.get(HELD_REMOVED_CHANGES))
             removal_retry_error: Exception | None = None
             feed_failed = self._track_failed_items()

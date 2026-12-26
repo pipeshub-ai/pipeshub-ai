@@ -1183,6 +1183,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         user: AppUser | None,
         sources: dict[str, GoogleDriveDataSource],
         drive_id: str | None,
+        *,
+        own_feed: bool = False,
     ) -> None:
         """The user who reported a file removed can no longer open it, whatever the others can: their own grant goes
         now. A failure raises, so the change is held and the grant is removed when it is read again, also when the
@@ -1203,7 +1205,11 @@ class GoogleDriveWorkspacePermissionsMixin:
         await self.data_entities_processor.delete_permission_from_record(
             record_id=record.id, user_email=user.email, connector_id=record.connector_id
         )
-        await self._forget_place_the_reporter_contradicts(record, user, sources, drive_id)
+        # A member's own feed (``own_feed``) leaves the item's place to the drive's feed, read for them after it: asked
+        # here too, one item Google keeps failing for would keep the user's drives from being read.
+        item_drive_id = drive_id or record.external_record_group_id
+        if not (own_feed and (item_drive_id, (user.email or "").lower()) in self._drives_walked):
+            await self._forget_place_the_reporter_contradicts(record, user, sources, drive_id)
         if drive_id:
             return
         items, pending, seen = [record], [record.external_record_id], set()
