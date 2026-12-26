@@ -463,6 +463,16 @@ class TestUrlsToBase64:
         assert result == [image, image, None, None, None]
 
     @pytest.mark.asyncio
+    async def test_a_later_repeat_does_not_take_the_room_of_an_earlier_image(self, parser, monkeypatch) -> None:
+        big, small = "data:image/png;base64," + "a" * 80, "data:image/png;base64,b"
+        monkeypatch.setattr(image_parser_module, "INDEX_RECORD_IMAGE_BYTES", 2 * len(big))
+        monkeypatch.setattr(image_parser_module, "_MAX_PARALLEL_IMAGE_FETCHES", 1)
+        fetch = AsyncMock(side_effect=lambda _f, url, **_k: big if url.endswith("a.png") else small)
+        a, b = "https://x.example/a.png", "https://x.example/b.png"
+        with patch.object(ImageParser, "_fetch_single_url", fetch):
+            assert await parser.urls_to_base64([a, b, a, a], allow_remote_fetch=True) == [big, small, big, None]
+
+    @pytest.mark.asyncio
     async def test_empty_urls(self, parser):
         """Empty URL list returns empty list."""
         result = await parser.urls_to_base64([], allow_remote_fetch=True)

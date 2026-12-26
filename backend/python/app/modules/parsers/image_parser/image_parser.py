@@ -3,7 +3,6 @@ import base64
 import io
 import logging
 import time
-from collections import Counter
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -387,7 +386,6 @@ class ImageParser:
         fitting = asyncio.Lock()
         kept = skipped = remote = refused = 0
         stop_at = time.monotonic() + _REMOTE_IMAGES_DEADLINE_S
-        uses = Counter(urls)
 
         async def fetch(url: str) -> str | None:
             nonlocal kept, skipped, remote, refused
@@ -409,10 +407,10 @@ class ImageParser:
                     return None
                 async with fitting:
                     uri = await asyncio.to_thread(fit_image_for_index, uri)
-                kept += len(uri) * uses[url]
+                kept += len(uri)  # once: what each position holds is counted below, in the document's order
                 return uri
 
-        distinct = list(uses)
+        distinct = list(dict.fromkeys(urls))
         fetched = dict(zip(distinct, await asyncio.gather(*(fetch(url) for url in distinct)), strict=True))
         # Every position holds its own copy of the data further on, so a repeated image is counted each time.
         base64_images: list[str | None] = []
