@@ -5913,6 +5913,21 @@ class TestDeltaPaging:
                 pass
         assert fetch.await_count == 2
 
+    @pytest.mark.asyncio
+    async def test_mail_is_handed_on_when_the_read_for_its_links_breaks(self) -> None:
+        from app.connectors.sources.microsoft.common.outlook_folders import (
+            read_delta_pages,
+        )
+
+        mail = MagicMock(web_link="as-read")
+        page = MagicMock(value=[mail], odata_next_link=None, odata_delta_link="delta")
+        fetch = AsyncMock(side_effect=[MagicMock(success=True, data=page), RuntimeError("sign-in unavailable")])
+
+        read = [found async for found in read_delta_pages(fetch, None, "inbox", MagicMock(), shared_mailbox=True)]
+
+        assert read == [([mail], "delta", True)]
+        assert mail.web_link == "as-read"
+
 
 class TestChildFolderPaging:
 

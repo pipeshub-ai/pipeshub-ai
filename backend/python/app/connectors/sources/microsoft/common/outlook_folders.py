@@ -177,17 +177,23 @@ def cap_attachment_indexing(record: FileRecord, logger: Logger) -> None:
         record.indexing_status = ProgressStatus.AUTO_INDEX_OFF.value
 
 
-def _use_regular_links(messages: list[Message], regular_page: Any, logger: Logger) -> None:  # noqa: ANN401
+async def _use_regular_links(messages: list[Message], regular_page: Awaitable[Any], logger: Logger) -> None:
     """Replace each mail's link by the one in ``regular_page``, the same delta page read with regular ids.
 
     A permanent id does not say which mailbox a mail is in, so its link opens nothing for the readers of a shared
     mailbox; a regular id does. It changes when the mail moves, which the sync reads as a mail of the new folder,
-    link included. A mail not found on that page keeps the link it has.
+    link included. A mail not found on that page keeps the link it has, and so does every mail when the page can't be
+    read: a link is no reason to lose mail that was read.
     """
-    if not regular_page.success:
-        logger.warning(f"Links of a shared mailbox's mail could not be read: {regular_page.error}")
+    try:
+        page = await regular_page
+    except Exception as error:
+        logger.warning("Links of a shared mailbox's mail could not be read (%s)", type(error).__name__)
         return
-    links = {m.change_key: m.web_link for m in regular_page.data.value or [] if m.web_link}
+    if not page.success:
+        logger.warning("Links of a shared mailbox's mail could not be read (status %s)", graph_error_status(page.error))
+        return
+    links = {m.change_key: m.web_link for m in page.data.value or [] if m.web_link}
     for message in messages:
         message.web_link = links.get(message.change_key, message.web_link)
 
@@ -223,7 +229,7 @@ async def read_delta_pages(
         page = response.data
         messages = list(page.value or [])
         if shared_mailbox and messages:
-            _use_regular_links(messages, await fetch_page(url, _PREFER_REGULAR_IDS), logger)
+            await _use_regular_links(messages, fetch_page(url, _PREFER_REGULAR_IDS), logger)
         if page.odata_next_link:
             if page.odata_next_link in followed:
                 raise Exception(f"Graph repeated a delta nextLink for folder {folder_id}")
