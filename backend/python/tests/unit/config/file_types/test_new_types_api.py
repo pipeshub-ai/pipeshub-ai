@@ -29,6 +29,7 @@ from app.utils.chat_helpers import create_block_from_metadata, get_enhanced_meta
         ("Shared/app.cfg", "text/x-cfg"),
         ("Shared/server.LOG", "text/x-log"),
         ("Shared/mail.msg", "application/vnd.ms-outlook"),
+        ("Shared/mail.eml", "message/rfc822"),
         ("Shared/notes.odt", "application/vnd.oasis.opendocument.text"),
         ("Shared/letter.rtf", "application/rtf"),
         ("Shared/budget.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"),
@@ -59,7 +60,7 @@ def test_a_mime_enum_is_found_in_any_case() -> None:
 @pytest.mark.parametrize(
     ("extension", "cited_as"),
     [("xlsm", "xlsx"), ("docm", "docx"), ("dotx", "docx"), ("odt", "docx"), ("rtf", "docx"),
-     ("potx", "pptx"), ("pptm", "pptx"), ("msg", "html"), ("log", "txt"), ("cfg", "txt"),
+     ("potx", "pptx"), ("pptm", "pptx"), ("msg", "html"), ("eml", "html"), ("log", "txt"), ("cfg", "txt"),
      ("xlsx", "xlsx"), ("pdf", "pdf"), ("XLSX", "XLSX"), (None, None), ("weird", "weird")],
 )
 def test_a_new_type_is_cited_like_the_type_it_is_read_as(extension: str | None, cited_as: str | None) -> None:
@@ -117,7 +118,7 @@ def test_the_live_check_script_writes_one_file_of_each_type(tmp_path: Path) -> N
                    capture_output=True, timeout=120)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert sorted(Path(n).suffix.lstrip(".") for n in manifest) == sorted(
-        ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx"]
+        ["msg", "eml", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx"]
     )
     for name, entry in manifest.items():
         assert (tmp_path / name).stat().st_size == entry["bytes"] > 0

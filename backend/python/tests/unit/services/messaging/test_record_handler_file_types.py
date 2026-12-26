@@ -17,9 +17,10 @@ if TYPE_CHECKING:
 
     from app.services.messaging.kafka.handlers.record import RecordEventHandler
 
-_NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
+_NEW = ("msg", "eml", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _MIMES = {
     "msg": ("application/vnd.ms-outlook",),
+    "eml": ("message/rfc822",),
     "odt": ("application/vnd.oasis.opendocument.text",),
     "rtf": ("application/rtf", "text/rtf", "application/x-rtf"),
     "xlsm": ("application/vnd.ms-excel.sheet.macroEnabled.12",),
@@ -49,9 +50,20 @@ async def test_every_mime_spelling_passes_the_gate_without_an_extension(mime: st
         assert await gen.gate(None, form, name, "FILE") == "ok", form
 
 
-@pytest.mark.parametrize("ext", ["zip", "dotm", "xltx", "eml", "ods"])
+@pytest.mark.parametrize("ext", ["zip", "dotm", "xltx", "ods"])
 async def test_types_still_not_indexed_are_refused(ext: str) -> None:
     decision = await gen.gate(ext, "application/octet-stream", f"f.{ext}", "FILE")
+    assert decision.startswith("FILE_TYPE_NOT_SUPPORTED|"), decision
+
+
+@pytest.mark.parametrize(
+    ("ext", "name"),
+    [("mht", "page.mht"), (".MHT", "page.MHT"), ("mhtml", "page.mhtml"), ("nws", "post.nws"), (None, "page.mht"), ("unknown", "page.mht")],
+)
+@pytest.mark.parametrize("mime", ["message/rfc822", "Message/RFC822; charset=utf-8"])
+async def test_a_web_archive_labelled_as_a_mail_is_still_refused(ext: str | None, name: str, mime: str) -> None:
+    """`mimetypes` answers message/rfc822 for these, and connectors store what it answers."""
+    decision = await gen.gate(ext, mime, name, "FILE")
     assert decision.startswith("FILE_TYPE_NOT_SUPPORTED|"), decision
 
 

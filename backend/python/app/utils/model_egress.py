@@ -44,6 +44,7 @@ from app.utils.url_fetcher import (
     PRIVATE_ADDRESS_SWITCH_ENV,
     IPAddress,
     _ip_is_blocked,
+    announce_refused,
     is_never_allowed_address,
     literal_ip,
     private_addresses_blocked,
@@ -75,9 +76,13 @@ def address_refusal(addresses: Iterable[IPAddress], *, allow_private: bool) -> s
     """Why a host with these addresses may not be called, or None. Every address must pass: one
     bad answer among good ones is enough, since the client may dial any of them."""
     addresses = list(addresses)
-    if any(is_never_allowed_address(ip) for ip in addresses):
+    refused = next((ip for ip in addresses if is_never_allowed_address(ip)), None)
+    if refused is not None:
+        announce_refused(refused)
         return "a link-local, unspecified or cloud metadata address, which is never allowed"
-    if not allow_private and any(_ip_is_blocked(ip) for ip in addresses):
+    refused = None if allow_private else next((ip for ip in addresses if _ip_is_blocked(ip)), None)
+    if refused is not None:
+        announce_refused(refused)
         return f"a private or internal address, which this deployment does not allow ({PRIVATE_ADDRESS_SWITCH_ENV})"
     return None
 
