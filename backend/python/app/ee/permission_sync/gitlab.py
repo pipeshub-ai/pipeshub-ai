@@ -490,6 +490,13 @@ class GitLabProjectsPermissionsMixin:
         tokens = c.current_token_ids() | (c._remembered_token_ids or set()) if withhold else c.current_token_ids()
         # Ids that neither read the project nor are kept: their grants go also from a ticket that may only gain some.
         gone = (lambda ids: ids - active - inactive - tokens) if not withhold else (lambda ids: set())
+        # The ids the token signs in as that still read the project: a member's, and an admin's or an auditor's without a
+        # membership. None while the members are unread.
+        reading = c.current_token_ids()
+        if withhold:
+            reading = set()
+        elif not (c._is_admin or c._is_auditor):
+            reading = reading & (active | inactive)
         tickets, legacy = await self._stored_confidential_tickets(int(project.id))
         if legacy:
             log_event(self.logger, "gitlab.confidential.legacy_tickets", project_id=int(project.id), tickets=legacy)
@@ -501,8 +508,9 @@ class GitLabProjectsPermissionsMixin:
             ticket.add_only = ticket.unmappable or bool(ticket.ids & (inactive | tokens))
             mine = ticket.ids & c.current_token_ids()
             # The token owner's grant may be stored on the account's own node, which names no address. It stays there only
-            # while the user linked to the account has an address GitLab shows for it: looked up here, member or not.
-            on_node = set() if withhold else {i for i in mine if self._account_node(i) in ticket.holders}
+            # while the user linked to the account has an address GitLab shows for it: looked up here, listed as a member
+            # or not. An account that left loses it without a lookup, so a failed one cannot keep it.
+            on_node = {i for i in mine & reading if self._account_node(i) in ticket.holders}
             for user_id in sorted((ticket.ids & active) | on_node):
                 if user_id not in resolved:
                     try:
@@ -519,13 +527,14 @@ class GitLabProjectsPermissionsMixin:
             for user_id in mine:
                 # The token's own account loses the addresses GitLab showed for it before and shows no more. While the
                 # members are unread it loses every one: it is the one holder such a ticket can be given back, on the next
-                # run with members. So it does once it has left the project, which only an admin or an auditor reads
-                # without a membership. By address: with no member listed, its link can answer the creator.
+                # run with members. So it does once it has left the project. By address: with no member listed, its link
+                # can answer the creator.
                 shown = c.current_token_addresses(user_id)
                 known = shown | c._remembered_token_addresses.get(user_id, set())
-                reads = not withhold and (user_id in active | inactive or c._is_admin or c._is_auditor)
-                ticket.left.extend(_account_grant(a, user_id) for a in sorted(known - shown if reads else known))
-                if not reads or not isinstance(resolved.get(user_id), Permission):
+                ticket.left.extend(
+                    _account_grant(a, user_id) for a in sorted(known - shown if user_id in reading else known)
+                )
+                if user_id not in reading or not isinstance(resolved.get(user_id), Permission):
                     ticket.left_principals.add(self._account_node(user_id))
         await self._resolve_wanted_edges(tickets)
         # After the wanted grants: one with no principal yet makes its ticket add-only, and so a ticket to trim.

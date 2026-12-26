@@ -251,11 +251,15 @@ async def test_the_token_account_reads_its_issue_while_gitlab_shows_its_address(
 
 @pytest.mark.usefixtures("grant_node")
 @pytest.mark.parametrize("visibility", ["private", "internal"])
-async def test_a_token_account_that_left_the_project_loses_its_issue(harness, gitlab, db, visibility) -> None:
+@pytest.mark.parametrize("lookup", ["answers", "fails"])
+async def test_a_token_account_that_left_the_project_loses_its_issue(harness, gitlab, db, visibility, lookup) -> None:
     """The token stays in use and still reaches the project, which is named in the filter; only an admin's or an auditor's
-    reads it without a membership."""
+    reads it without a membership. Whose user the account is linked to does not matter any more."""
     build_acme(gitlab)
     guest_token(gitlab, "bot@example.com")
+    if lookup == "fails":  # the creator has an account of their own: a project with a member it cannot look up is left as it is
+        gitlab.add_user(OWNER_GL, "owner", email="owner@example.com")
+        gitlab.projects[WEB].members[OWNER_GL] = REPORTER
     gitlab.projects[WEB].visibility = visibility
     gitlab.projects[API].members[BOT] = GUEST  # so that the token still lists a project
     scope_to_web(harness)
@@ -265,7 +269,17 @@ async def test_a_token_account_that_left_the_project_loses_its_issue(harness, gi
     key = issue_key(7)
     assert "bot@example.com" in grants(db, key)
     del gitlab.projects[WEB].members[BOT]
+    real = db.get_user_by_source_id
+
+    async def bot_fails(source_user_id, connector_id, **kw) -> object:
+        if str(source_user_id) == str(BOT):
+            raise ConnectionError("graph unavailable")
+        return await real(source_user_id, connector_id, **kw)
+
+    if lookup == "fails":
+        db.get_user_by_source_id = bot_fails
     await runs(harness, 2)
+    db.get_user_by_source_id = real
     assert "bot@example.com" not in grants(db, key), grants(db, key)
     gitlab.add_issue(WEB, 7, "Edited", "2026-10-02T10:00:00Z", confidential=True, author=BOT)
     await runs(harness, 1)

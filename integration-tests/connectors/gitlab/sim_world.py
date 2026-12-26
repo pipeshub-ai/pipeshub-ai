@@ -702,6 +702,7 @@ async def gitlab_synced(
                       "members": await list_project_members(rest, DEFAULT_PROJECT), "pid": pid}
         finally:
             await rest.aclose()
+        snap.sim = world.sim.problems()  # with those of a request the connector sent after the snapshot
         yield world, snap, source
     finally:
         world.remove_connector()
