@@ -67,6 +67,34 @@ jobs:
           path: ${{ runner.temp }}/properties
           retention-days: 14
 
+  link-interleavings:
+    name: Links between connectors, in 55,000 orders of each world's saves
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        working-directory: backend/python
+        run: |
+          requirements/install.sh dev --project . --editable
+
+      # Pull requests walk up to 5,000 orders of each world and sample 5,000; this lane walks 50,000 and samples the same.
+      - name: Run the link interleavings at full size
+        working-directory: backend/python
+        env:
+          LINK_ORDERS_FULL: '1'
+        run: |
+          python -m pytest tests/unit/connectors/core/links/test_link_interleavings.py -p no:cacheprovider -n 4 --dist worksteal -q
+
   duplicate-followers-model:
     name: Duplicate-copy follower models (every schedule, fresh seed)
     runs-on: ubuntu-latest

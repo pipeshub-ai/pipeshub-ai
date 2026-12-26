@@ -103,9 +103,9 @@ SHARDS: dict[str, tuple[str, ...]] = {
         "tests/unit/connectors/sources/test_github_teams",
         "tests/unit/connectors/sources/test_gitlab",
         "tests/unit/connectors/sources/gitlab_behaviour",
-        # The links between records of different connectors (out of messaging). The interleaving suite runs every order of
-        # each world's steps: in messaging, the fullest shard that fits, it had not finished at the job's limit. This is
-        # the shard with the most room.
+        # The links between records of different connectors (out of messaging, the fullest shard that fits). This is the shard
+        # with the most room. The interleaving suite runs a tenth of its walk here and all of it at night
+        # (LINK_ORDERS_FULL, harness-properties-nightly.yml): at full size it did not finish in any shard's 30 minutes.
         "tests/unit/connectors/core/links",
     ),
     # The record consumer's replay and sweep suites, the connector core, the deployment checks and the parsing service.

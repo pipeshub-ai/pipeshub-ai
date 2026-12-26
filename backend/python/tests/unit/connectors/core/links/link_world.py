@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import random
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -54,7 +55,10 @@ from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-MAX_ENUMERATED_ORDERS = 50_000
+# LINK_ORDERS_FULL=1 (nightly) walks ten times as many orders. The largest worlds have 10^7 to 10^11, so the walk covers only
+# variations of one order's last steps there, at either size; the sample is what spreads over them.
+FULL = os.environ.get("LINK_ORDERS_FULL") == "1"
+MAX_ENUMERATED_ORDERS = 50_000 if FULL else 5_000
 SAMPLED_ORDERS = 5_000
 
 ORG = "org-links-l1"

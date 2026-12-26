@@ -22,6 +22,7 @@ from app.connectors.core.base.data_processor.link_phase2 import (
 )
 from app.models.entities import RecordType
 from tests.unit.connectors.core.links.link_world import (
+    FULL,
     MUTATIONS,
     ORG,
     READ_COMMITTED,
@@ -33,7 +34,7 @@ from tests.unit.connectors.core.links.link_world import (
     run_world,
 )
 
-pytestmark = pytest.mark.timeout(900)
+pytestmark = pytest.mark.timeout(3600 if FULL else 900)
 
 MODES = [READ_COMMITTED, SNAPSHOT]
 
