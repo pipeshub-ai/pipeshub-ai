@@ -3918,6 +3918,9 @@ class EventProcessor:
                         if service_extension in file_types.CODE_LANGUAGE_BY_EXTENSION:
                             # No grammar: the extension alone would also decide another connector's file.
                             service_extension = file_types.LINE_SPAN_SERVICE_EXTENSION
+                if route is Route.EML:
+                    # The service would read a repository's .eml, stored as text/plain, as text: encoded attachments and all.
+                    service_mime_type = MimeTypes.EML.value
 
                 async for event in self._orchestrate_via_services(
                     record_id=record_id,

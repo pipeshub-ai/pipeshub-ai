@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pickle
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -171,6 +172,13 @@ def test_a_message_outside_the_body_tag_is_not_lost(html: bytes) -> None:
     assert "the message" in _body(page) and "p{}" not in page and "DOCTYPE" not in _body(page)
 
 
+def test_a_deeply_nested_page_is_cleaned_in_linear_time() -> None:
+    page = "<html><body>" * 20_000 + "message" + "</body></html>" * 20_000
+    start = time.process_time()
+    assert msg_module.body_html(page) == "message"
+    assert time.process_time() - start < 20  # unwrapping the tags one by one took minutes
+
+
 def test_accents_in_a_transcoded_mail_are_read_whatever_charset_it_declares() -> None:
     mail = (_HEADERS + _multipart(
         "mixed", _part("text/plain; charset=windows-1252", b"caf\xe9 \x96 raw"),
@@ -180,11 +188,12 @@ def test_accents_in_a_transcoded_mail_are_read_whatever_charset_it_declares() ->
     assert "café – raw" in page and "café encoded" in page
 
 
+@pytest.mark.parametrize("line_end", ["\r\n", "\r"])
 @pytest.mark.parametrize("codec", ["utf-8", "utf-16"])
-def test_a_mail_behind_a_line_of_junk_is_refused_and_never_read_as_text(codec: str) -> None:
+def test_a_mail_behind_a_line_of_junk_is_refused_and_never_read_as_text(codec: str, line_end: str) -> None:
     mail = _HEADERS + _part("text/plain", b"U0VDUkVU", "Content-Transfer-Encoding: base64", 'Content-Disposition: attachment; filename="a"')
     with pytest.raises(NeverTextFileError):
-        eml_to_html(("Exported by a tool\r\n" + mail.decode()).encode(codec))
+        eml_to_html(("Exported by a tool\r\n" + mail.decode()).replace("\r\n", line_end).encode(codec))
 
 
 def test_an_attachment_without_a_name_is_still_listed() -> None:

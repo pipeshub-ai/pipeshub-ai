@@ -44,9 +44,9 @@ _MAIL_HEADERS = frozenset({
 _MAX_HEADER_CHARS = 64 * 1024
 # Real mail nests a handful of multiparts; choosing a version in each level takes time quadratic in the depth.
 _MAX_DEPTH = 100
-_PART_HEADER = re.compile(r"^content-(?:type|transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
+_PART_HEADER = re.compile(r"(?:^|\r)content-(?:type|transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
 # What notes about a web request don't hold, unlike "Content-Type: application/json".
-_ATTACHMENT_HEADER = re.compile(r"^content-(?:transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
+_ATTACHMENT_HEADER = re.compile(r"(?:^|\r)content-(?:transfer-encoding|disposition)\s*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _headers(message: Message) -> dict[str, str]:

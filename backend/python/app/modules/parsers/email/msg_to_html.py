@@ -72,7 +72,7 @@ def body_html(fragment: str) -> str:
             del tag["style"]
     # Every part of the page, not the body alone: </head> may be left out, and a reply may stand ahead of the page it quotes.
     for tag in soup.find_all(["html", "head", "body"]):
-        tag.unwrap()
+        tag.hidden = True  # written without its own tag; unwrap() takes time quadratic in the nesting
     for doctype in soup.find_all(string=lambda text: isinstance(text, Doctype)):
         doctype.extract()
     return str(soup)
