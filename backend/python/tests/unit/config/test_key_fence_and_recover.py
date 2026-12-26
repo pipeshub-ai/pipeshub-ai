@@ -613,6 +613,24 @@ async def test_a_published_key_is_refused_on_a_new_store_only(
     assert started == ([] if refused else [True])
 
 
+@pytest.mark.parametrize("stored", [[], ["/services/aiModels"]])
+async def test_the_mark_of_a_copy_from_etcd_is_no_data(monkeypatch: pytest.MonkeyPatch, stored: list[str]) -> None:
+    from app.config.boot_keys import refuse_published_key_on_new_store
+    from app.utils.encryption.secret_key_ring import SecretKeyRingError
+
+    inner = InMemoryKeyValueStore(log)
+    for key in ["/migrations/etcd_to_redis", *stored]:
+        await inner.create_key(key, "true", overwrite=True)
+    monkeypatch.setattr("app.config.providers.encrypted_store.EncryptedKeyValueStore", lambda _log: _store(inner, "x"))
+    monkeypatch.setenv("SECRET_KEY", "my-secret")
+    monkeypatch.delenv("PIPESHUB_HARDENED", raising=False)
+    if stored:
+        await refuse_published_key_on_new_store(log)
+    else:
+        with pytest.raises(SecretKeyRingError, match="published placeholder"):
+            await refuse_published_key_on_new_store(log)
+
+
 async def test_a_store_that_cannot_be_listed_is_not_taken_for_one_with_data(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.config.boot_keys import refuse_published_key_on_new_store
 

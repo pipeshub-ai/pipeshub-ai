@@ -1,4 +1,5 @@
 import { DATA_EDITION, opensDataEditionOf } from '../../edition';
+import { MIGRATION_FLAG_KEY } from '../keyValueStore/migration/kvStoreMigration.service';
 
 /** Install-wide: no org prefix, whatever the edition scopes by org. */
 export const DATA_EDITION_KEY = '/system/dataEdition';
@@ -48,7 +49,8 @@ export class DataEditionRefused extends Error {
  * this build's edition. Unstamped data that already holds keys predates stamps and may be another edition's, so it is left
  * unstamped (null) and starts as before; each edition stamps only data it knows to be its own. A read or listing that
  * fails rejects: an unreachable store is never taken for an unstamped or an empty one. `onNewStore` runs before the
- * first write to an empty store, and refuses the start by throwing.
+ * first write to an empty store, and refuses the start by throwing. The copy from etcd marks itself done before this
+ * runs, also when there was nothing to copy, so a store with that mark alone is new too.
  */
 export async function enforceDataEdition(
   store: EditionStampStore,
@@ -65,6 +67,7 @@ export async function enforceDataEdition(
     // A stamp written since the read above is checked on the next attempt, not taken for unstamped data.
     if (keys.includes(DATA_EDITION_KEY)) continue;
     if (keys.length > 0) {
+      if (keys.every((key) => key === MIGRATION_FLAG_KEY)) onNewStore();
       logger.info('data_edition.unstamped', { edition: DATA_EDITION });
       return null;
     }

@@ -66,6 +66,10 @@ def boot_message(keys: list[str]) -> str:
     )
 
 
+# Node's copy from etcd marks itself done before any service checks, also when there was nothing to copy.
+_COPIED_FROM_ETCD_KEY = "/migrations/etcd_to_redis"
+
+
 async def refuse_published_key_on_new_store(logger: logging.Logger) -> None:
     """On a first start (nothing stored yet) a published ``SECRET_KEY`` is refused on either security profile, as Node
     refuses it (``refusePublishedKeyOnNewStore``): nothing depends on the key yet, and anybody who reads the templates
@@ -75,7 +79,7 @@ async def refuse_published_key_on_new_store(logger: logging.Logger) -> None:
     from app.config.providers.encrypted_store import EncryptedKeyValueStore
 
     # A listing that fails stops the start, as in Node: an unreachable store is never taken for one with data in it.
-    if not await EncryptedKeyValueStore(logger).store.get_all_keys():
+    if not set(await EncryptedKeyValueStore(logger).store.get_all_keys()) - {_COPIED_FROM_ETCD_KEY}:
         raise SecretKeyRingError(weak_secret_message(SECRET_KEY_ENV, "placeholder"))
 
 

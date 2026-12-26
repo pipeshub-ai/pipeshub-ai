@@ -80,6 +80,10 @@ describe('data edition check', () => {
       expect(refusal, key).to.be.instanceOf(SecretKeyRingError);
       expect((refusal as Error).message).to.contain('openssl rand -base64 32').and.not.contain(key);
       expect(store.writes).to.equal(0);
+      // The copy from etcd marks itself done before this runs, also when there was nothing to copy.
+      const marked = await start(new MemoryStore(null, ['/migrations/etcd_to_redis']), key).then(() => null, (e: unknown) => e);
+      expect(marked, key).to.be.instanceOf(SecretKeyRingError);
+      expect(await start(new MemoryStore(null, ['/migrations/etcd_to_redis', '/services/aiModels']), key)).to.equal(null);
       expect(await start(new MemoryStore(null, ['/services/aiModels']), key)).to.equal(null);
       expect(await start(new MemoryStore(DATA_EDITION), key)).to.equal(DATA_EDITION);
     }
