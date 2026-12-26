@@ -18,6 +18,7 @@ from app.config.constants.arangodb import (
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.sources.google.drive.team.drive_access import DrivePermissionBatch
+from app.ee.permission_sync.google_drive_workspace import _RemovalUndecided
 from app.models.entities import (
     AppUser,
     AppUserGroup,
@@ -2542,7 +2543,7 @@ class TestForeignSharedDrive:
     @pytest.mark.parametrize("which", ["file", "place"])
     @pytest.mark.parametrize("failure", [(403, "userRateLimitExceeded"), (429, "rateLimitExceeded"), (500, "backendError"), None],
                              ids=["rate-limit-403", "429", "500", "timeout"])
-    async def test_an_answer_that_is_not_definite_keeps_the_place_and_the_change_is_read_again(
+    async def test_an_answer_that_is_not_definite_keeps_the_place_and_leaves_the_removal_undecided(
         self, connector, which, failure
     ) -> None:
         error = self._google_says(*failure) if failure else TimeoutError("no answer")
@@ -2550,7 +2551,7 @@ class TestForeignSharedDrive:
         stored, source = self._reported_removed(connector, parent="folder-F", **answers)
         user = self._user("bob@example.com")
 
-        with pytest.raises(type(error)):
+        with pytest.raises(_RemovalUndecided):  # read again next run, and listed to check later past the limit
             await connector._drop_reporters_grant(stored, user, {user.email: source}, "own-drive")
 
         connector.data_entities_processor.forget_record_place.assert_not_awaited()

@@ -6682,6 +6682,41 @@ async def test_an_undecided_shared_drive_removal_holds_the_drive_only_up_to_the_
     assert "d" not in ws.records.records, "checked again with Alice listed: nobody can open it"
 
 
+async def test_a_shared_drive_item_google_keeps_failing_holds_the_drive_only_up_to_the_limit(ws: Workspace) -> None:
+    from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+        MAX_UNRECOGNISED_403_RUNS,
+    )
+
+    ws.world.add_drive("sd-1", "Team", {ALICE: "organizer", BOB: "writer"})
+    for name in ("bad", "behind", "later"):
+        ws.world.add_item(name, f"{name}.txt", parent="sd-1", perms=[])
+    await ws.sync()
+
+    def drive_token() -> str | None:
+        uid = ws.world.users[BOB].user_id
+        return (ws.sync_points.value(f"/{uid}_sd-1") or {}).get("pageToken")
+
+    held = drive_token()
+    ws.http.fail("GET", "/drive/v3/files/bad", 500, "backendError")
+    ws.world.delete("bad")
+    ws.world.delete("behind")
+    await ws.sync()
+    assert "behind" not in ws.records.records, "a removal behind it in the feed applies on the same run"
+    for _ in range(MAX_UNRECOGNISED_403_RUNS - 2):
+        await ws.sync()
+        assert drive_token() == held and "bad" in ws.records.records
+
+    await ws.sync()
+    assert drive_token() != held, "at the limit the drive's checkpoint moves on"
+    ws.world.delete("later")
+    await ws.sync()
+    assert "later" not in ws.records.records and "bad" in ws.records.records
+
+    ws.http.clear_faults()
+    await ws.sync()
+    assert "bad" not in ws.records.records, "checked again on a later run, once Google answers"
+
+
 async def _park_an_undecided_removal_of_g1(ws: Workspace) -> None:
     """g1, whose audience nobody asked can answer for, is kept past the limit and listed to be checked again."""
     from app.connectors.sources.google.drive.utils.folder_filter_utils import (

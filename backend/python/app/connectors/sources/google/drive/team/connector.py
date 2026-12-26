@@ -3032,6 +3032,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except _RemovalUndecided:
             await self._drop_reporters_grant(record, user, owner_sources, drive_id)
             raise
+        except HttpError as e:
+            if not drive_id or e.resp.status < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+                raise
+            # One item Google keeps failing for must not hold every later change: bounded as an undecided removal.
+            await self._drop_reporters_grant(record, user, owner_sources, drive_id)
+            raise _RemovalUndecided(f"Google failed the check (HTTP {e.resp.status})") from e
 
     async def _decide_removed_change(
         self, record: Record, user: AppUser | None, owner_sources: dict[str, GoogleDriveDataSource], drive_id: str | None
@@ -3542,6 +3548,12 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         except _RemovalUndecided:
             await self._drop_reporters_grant(record, user, sources, drive_id)
             raise
+        except HttpError as e:
+            if e.resp.status < HttpStatusCode.INTERNAL_SERVER_ERROR.value:
+                raise
+            # One item Google keeps failing for must not hold every later change: bounded as an undecided removal.
+            await self._drop_reporters_grant(record, user, sources, drive_id)
+            raise _RemovalUndecided(f"Google failed the check (HTTP {e.resp.status})") from e
 
     async def _list_drives_again_once(self) -> None:
         """Once per shared drive, every member lists it from the start. An earlier version gave a reader an item's

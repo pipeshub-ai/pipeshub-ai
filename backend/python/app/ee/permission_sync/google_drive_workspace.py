@@ -1239,8 +1239,8 @@ class GoogleDriveWorkspacePermissionsMixin:
         """A shared drive item inherits from where it is stored. When the user who reported it removed gets "not found"
         for it but still opens the folder it is stored in (or, for one at the root, the drive), it is not there any
         more: it leaves that place and inherits nothing until a reader who is shown its folder places it. One who lost
-        the folder or the drive as well says nothing about the item. Any answer but those raises, so the change is
-        read again."""
+        the folder or the drive as well says nothing about the item. Any other answer leaves the removal undecided:
+        its change is read again, and past the limit the item is listed and checked again on later runs."""
         drive_id = drive_id or record.external_record_group_id
         if not drive_id or not (
             drive_id in self._listed_shared_drive_ids
@@ -1255,30 +1255,41 @@ class GoogleDriveWorkspacePermissionsMixin:
         # Also what a second report of a proven item finds, so it asks Google nothing.
         if not await self.data_entities_processor.inheritance_when_unreadable(CollectionNames.RECORDS.value, stored.id):
             return
+        try:
+            contradicted = await self._opens_the_place_but_not_the_item(stored, user, sources, drive_id)
+        except Exception as e:
+            raise _RemovalUndecided(
+                f"Whether {stored.record_name} is still where it is stored is not known ({_failure_summary(e)})"
+            ) from e
+        if contradicted:
+            await self.data_entities_processor.forget_record_place(stored)
+
+    async def _opens_the_place_but_not_the_item(
+        self, stored: Record, user: AppUser, sources: dict[str, GoogleDriveDataSource], drive_id: str
+    ) -> bool:
+        """Whether Google answers the user "not found" for the item and opens its stored folder, or its drive for one
+        at the root. An answer that is not definite raises."""
         source = sources.get(user.email)
         if source is None:
             source = sources[user.email] = await self._build_user_drive_data_source(user)
         try:
             await source.files_get(fileId=stored.external_record_id, supportsAllDrives=True, fields="id")
-            return
+            return False
         except HttpError as e:
             if is_permission_denied_403(e):
-                return
+                return False
             if e.resp.status != HttpStatusCode.NOT_FOUND.value:
                 raise
         folder_id = stored.parent_external_record_id
         try:
             if folder_id:
                 place = await source.files_get(fileId=folder_id, supportsAllDrives=True, fields="id,driveId")
-                there = place.get("id") == folder_id and place.get("driveId") == drive_id
-            else:
-                there = (await source.drives_get(driveId=drive_id, fields="id")).get("id") == drive_id
+                return place.get("id") == folder_id and place.get("driveId") == drive_id
+            return (await source.drives_get(driveId=drive_id, fields="id")).get("id") == drive_id
         except HttpError as e:
             if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                return
+                return False
             raise
-        if there:
-            await self.data_entities_processor.forget_record_place(stored)
 
     async def _park_holder_recheck(self, file_id: str, reader_email: str | None) -> None:
         """List an item whose holders' check failed (see `_process_drive_item` and `_drop_reporters_grant`), with the
