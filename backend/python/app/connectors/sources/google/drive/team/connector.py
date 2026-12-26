@@ -3215,9 +3215,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         sharing again, so nothing else could confirm its grants and the limit would stay for good."""
         page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
         processor = self.data_entities_processor
-        ask = bool(await processor.get_access_limit(self.connector_id)) and not (
-            await processor.skips_permission_writes(self.connector_id)
-        )
+        ask = await self._settles_stored_grants()
         kept, after_key = 0, None
         while True:
             page = await self.data_entities_processor.get_records_by_status(
@@ -3244,14 +3242,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             after_key = page[-1].id
 
     async def _unseen_grants_confirmed(self, record: Record) -> bool:
-        """Drop the grants of those Drive says cannot open this unseen file, and say whether that settled who may: not
-        when someone could not be asked, nor for a file in a drive a synced user is in (they would have listed it, so
-        a limited folder may keep the drive's members out of it)."""
+        """Settle this unseen file's stored grants with Drive (`_settle_stored_grants`), and say whether that was done:
+        not when a check failed, nor for a file in a drive a synced user is in (they would have listed it, so a limited
+        folder may keep the drive's members out of it)."""
         try:
             drive_id = record.external_record_group_id
             if drive_id in self._synced_drive_ids and await self._drive_has_synced_member(drive_id):
                 return False
-            return await self._drop_grants_of_people_who_cannot_open(record, self._holder_sources)
+            await self._settle_stored_grants(record)
+            return True
         except Exception as e:
             self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
             return False

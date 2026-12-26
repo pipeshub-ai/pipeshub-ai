@@ -26,6 +26,7 @@ from google_behaviour_fakes import (
     FakeSyncPointStore,
     google_error,
 )
+from google.auth.exceptions import RefreshError
 from googleapiclient.errors import HttpError
 
 from app.connectors.core.base.connector.connector_service import IncompleteSyncError
@@ -1039,23 +1040,8 @@ async def test_a_group_member_check_that_errors_leaves_the_item_undecided_not_ch
 
     assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Dana's answer failed: not taken as either"
     ws.http.clear_faults()
-    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB), "everyone was asked"
+    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB)
     assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "asked again, Dana cannot open it"
-
-
-@pytest.mark.parametrize("gap", [None, "holder", "group"])
-async def test_the_stored_grants_count_as_settled_only_when_everyone_could_be_asked(ws: Workspace, gap: str | None) -> None:
-    """A holder outside the synced people, or a group whose members are not known, keeps a grant nobody confirmed."""
-    _folder_of_a_suspended_owner_shared_with_a_group(ws)
-    await ws.sync()
-    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
-    if gap == "holder":
-        ws.connector.synced_users = [u for u in ws.connector.synced_users if u.email != CAROL]
-    if gap == "group":
-        ws.connector._synced_group_members = AsyncMock(return_value=None)
-
-    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB) is (gap is None)
-    assert {CAROL, BOB} <= ws.records.perm_emails("doc") and (ENG, "GROUP", "READ") in ws.grants("doc"), "all stay"
 
 
 async def test_one_group_member_who_opens_the_item_decides_for_the_group_though_another_errors(ws: Workspace) -> None:
@@ -7047,6 +7033,7 @@ async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_sh
     ws.records.access_limit = None if case == "no_limit" else "CREATOR"
     if case == "unlicensed":
         ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-admin", email=ADMIN, is_active=True)]
     if case == "nobody_answers":
         ws.http.fail("GET", "/drive/v3/files/g1", 500, "backendError")
     connector = await ws.connector_()
@@ -7064,61 +7051,185 @@ async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_sh
     assert ("workspace-members", "GROUP", "READ") in ws.grants("g1"), "its audience opens it"
 
 
-@pytest.mark.parametrize("own", ["refused", "opens", "not_found", "nobody"])
-async def test_an_audience_is_confirmed_only_by_its_own_people(ws: Workspace, own: str) -> None:
-    """People of other domains it may reach never confirm it, whatever they are answered."""
-    ws.world.other_domains = {"labs.example.org": []}
-    if own != "nobody":
-        ws.world.add_user(LABS)
-        ws.records.active_users = [*ws.records.active_users, User(id="u-labs", email=LABS, is_active=True)]
-    _audience_file_in_an_unwalked_drive(ws, discoverable("domain", domain="labs.example.org"))
-    await ws.sync()
-    if own != "opens":
-        ws.world.files["g1"].perms = []
-    if own == "refused":
-        ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled", when=lambda r: r.identity == LABS)
-    ws.connector._audience_members = {"domain-members:labs.example.org": {ALICE, "cara@example.com"}}
-    record = ws.records.records["g1"]
-
-    confirmed = await ws.connector._drop_grants_of_people_who_cannot_open(record, {})
-
-    stays = ("domain-members:labs.example.org", "GROUP", "READ") in ws.grants("g1")
-    assert (confirmed, stays) == {
-        "refused": (False, True), "opens": (True, True), "not_found": (True, False), "nobody": (False, True),
-    }[own]
-
-
-@pytest.mark.parametrize("case", ["own_grants", "smaller_group", "nothing_else", "everyone_opens"])
-async def test_a_group_is_confirmed_only_by_people_nothing_else_lets_in(ws: Workspace, case: str) -> None:
-    """More people than are asked. In the first two cases the one person only the group lets in does not answer, and
-    the others opening the item another way says nothing of the group."""
-    *others, last = people = [f"m{i}@example.com" for i in range(6)]
+def _file_shared_with_sales(ws: Workspace, people: list[str], *more: dict[str, Any], outside: tuple[str, ...] = ()) -> None:
+    """A file in a shared drive no synced user is in, shared with Bob and a group of ``people`` and ``outside``, who are
+    not in the directory."""
     for email in people:
         ws.world.add_user(email)
-    ws.records.active_users = [*ws.records.active_users, *(User(id=f"u-{e}", email=e, is_active=True) for e in people)]
-    ws.world.add_group("others@example.com", others)
-    ws.world.add_group("sales@example.com", people)
+    ws.records.active_users = [*ws.records.active_users, *(User(id=f"u-{e}", email=e, is_active=True) for e in (*people, *outside))]
+    ws.world.add_group(SALES, [*people, *outside])
     ws.world.add_drive("sd-3", "Contractors", {"ghost@example.com": "organizer"})
     ws.world.add_item("g1", "brief.txt", parent="sd-3", perms=[
         {"type": "user", "role": "writer", "emailAddress": BOB},
-        {"type": "group", "role": "reader", "emailAddress": "sales@example.com"},
-        *([{"type": "group", "role": "reader", "emailAddress": "others@example.com"}] if case == "smaller_group" else []),
+        {"type": "group", "role": "reader", "emailAddress": SALES}, *more,
     ])
     ws.world.files["g1"].perm_access = "all"
+
+
+async def _stored_with_only(ws: Workspace, *people: str) -> Any:  # noqa: ANN401
+    """Sync, then leave ``people`` the only ones with a grant of their own (listing the item gives each reader one)."""
     await ws.sync()
     record = ws.records.records["g1"]
-    # Each person who listed the item was given a grant of their own.
-    own_grants = {"own_grants": others, "everyone_opens": people}.get(case, [])
-    for email in set(people) - set(own_grants):
+    for email in ws.records.perm_emails("g1") - set(people):
         await ws.records.delete_permission_from_record(record.id, email)
-    assert ws.records.perm_emails("g1") == {BOB, *own_grants}
-    if case in ("own_grants", "smaller_group"):
-        ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled", when=lambda r: r.identity == last)
+    assert (SALES, "GROUP", "READ") in ws.grants("g1")
+    return record
 
-    confirmed = await ws.connector._drop_grants_of_people_who_cannot_open(record, {})
 
-    assert confirmed is (case in ("nothing_else", "everyone_opens"))
-    assert ("sales@example.com", "GROUP", "READ") in ws.grants("g1"), "nobody said no, so nothing is taken"
+SALES = "sales@example.com"
+TEN = [f"m{i}@example.com" for i in range(10)]
+
+
+async def test_a_group_replaced_by_shares_to_most_of_its_people_loses_its_grant(ws: Workspace) -> None:
+    """Nine of ten open the item, so a few of them asked would not have shown that the group no longer grants it."""
+    _file_shared_with_sales(ws, TEN)
+    record = await _stored_with_only(ws, BOB)
+    ws.world.files["g1"].perms = [
+        {"type": "user", "role": "writer", "emailAddress": BOB}, *(reader(e) for e in TEN[:9]),
+    ]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), *((e, "USER", "READ") for e in TEN[:9])}
+
+
+async def test_a_group_everyone_in_opens_the_item_keeps_its_grant(ws: Workspace) -> None:
+    others = "others@example.com"
+    ws.world.add_group(others, TEN[2:])
+    _file_shared_with_sales(ws, TEN, {"type": "group", "role": "reader", "emailAddress": others})
+    record = await _stored_with_only(ws, BOB, TEN[0])
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {
+        (BOB, "USER", "WRITE"), (TEN[0], "USER", "READ"), (SALES, "GROUP", "READ"), (others, "GROUP", "READ"),
+    }, "nobody needs a grant of their own beside the group's"
+
+
+@pytest.mark.parametrize("why", ["not_in_the_directory", "refused", "drive_is_off", "cannot_be_signed_in_as", "group_not_listed"])
+async def test_a_group_with_a_person_who_cannot_be_asked_loses_its_grant(ws: Workspace, why: str) -> None:
+    """The people of the group who open the item keep it, each by a grant of their own; the one not asked does not."""
+    asked, other = TEN[0], TEN[1]
+    outside = why == "not_in_the_directory"
+    _file_shared_with_sales(ws, [asked] if outside else [asked, other], outside=(other,) if outside else ())
+    record = await _stored_with_only(ws, BOB)
+    if reason := {"refused": "insufficientFilePermissions", "drive_is_off": "driveServiceDisabled"}.get(why):
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, reason, when=lambda r: r.identity == other)
+    if why == "cannot_be_signed_in_as":
+        real = ws.connector._build_user_drive_data_source
+
+        async def build(user: Any) -> Any:  # noqa: ANN401
+            if user.email == other:
+                raise RefreshError("invalid_grant: Invalid email or User ID", {
+                    "error": "invalid_grant", "error_description": "Invalid email or User ID"})
+            return await real(user)
+
+        ws.connector._holder_sources = {}
+        ws.connector._build_user_drive_data_source = build
+    if why == "group_not_listed":
+        ws.connector._synced_group_members = AsyncMock(return_value=None)
+        ws.connector._group_people = {SALES: None}
+
+    await ws.connector._settle_stored_grants(record)
+
+    kept = {(BOB, "USER", "WRITE")}
+    assert ws.grants("g1") == (kept if why == "group_not_listed" else kept | {(asked, "USER", "READ")})
+
+
+async def test_a_group_whose_share_became_a_share_to_its_one_synced_person_loses_its_grant(ws: Workspace) -> None:
+    """The other is a contractor with an account here, whom Drive cannot be asked as."""
+    _file_shared_with_sales(ws, [TEN[0]], outside=("contractor@partner.org",))
+    record = await _stored_with_only(ws, BOB)
+    ws.world.files["g1"].perms = [{"type": "user", "role": "writer", "emailAddress": BOB}, reader(TEN[0])]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), (TEN[0], "USER", "READ")}
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "userRateLimitExceeded")])
+async def test_a_check_that_fails_changes_nothing(ws: Workspace, status: int, reason: str) -> None:
+    """An error at the source says nothing about the person: all stays, and the item is asked about again."""
+    _file_shared_with_sales(ws, TEN)
+    record = await _stored_with_only(ws, BOB)
+    before = ws.grants("g1")
+    ws.http.fail("GET", "/drive/v3/files/g1", status, reason, when=lambda r: r.identity == TEN[4])
+
+    with pytest.raises(HttpError):
+        await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == before
+
+
+@pytest.mark.parametrize("holder", ["outside", "inactive", "account", "account_opens", "cannot_open"])
+async def test_a_persons_own_grant_stays_only_when_they_open_the_item(ws: Workspace, holder: str) -> None:
+    email = {"outside": "ext@partner.org", "account": "ext@partner.org", "inactive": "left@example.com"}.get(holder, TEN[0])
+    _file_shared_with_sales(ws, [TEN[0], TEN[1]])
+    record = await _stored_with_only(ws, BOB)
+    await ws.records.add_permission_to_record(record, [Permission(email=email, type=PermissionType.WRITE, entity_type=EntityType.USER)])
+    ws.world.files["g1"].perms = [
+        {"type": "user", "role": "writer", "emailAddress": BOB}, *([reader(email)] if holder == "account_opens" else []),
+    ]
+    if holder == "inactive":
+        ws.records.inactive_users = [User(id="u-left", email=email, is_active=False)]
+    if holder.startswith("account"):
+        ws.records.account_grants = {("g1", email)}
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE")} | ({(email, "USER", "READ")} if holder == "account_opens" else set())
+
+
+async def test_someone_who_only_inherits_the_item_is_not_taken_for_a_holder(ws: Workspace) -> None:
+    _file_shared_with_sales(ws, [TEN[0]])
+    record = await _stored_with_only(ws, BOB)
+    record.inherit_permissions = True
+    ws.records.inactive_users = [User(id="u-left", email="left@example.com", is_active=False)]
+    ws.records.record_group_permissions[record.external_record_group_id] = [
+        Permission(email="left@example.com", type=PermissionType.READ, entity_type=EntityType.USER)]
+
+    await ws.connector._settle_stored_grants(record)
+
+    assert ws.grants("g1") == {(BOB, "USER", "WRITE"), (SALES, "GROUP", "READ")}, "what it inherits is judged apart"
+
+
+@pytest.mark.parametrize("own", ["opens", "refused", "not_found", "others_unasked"])
+async def test_an_audience_keeps_its_grant_only_when_all_it_reaches_open_the_item(ws: Workspace, own: str) -> None:
+    ws.world.other_domains = {"labs.example.org": []}
+    ws.world.add_user(LABS)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-labs", email=LABS, is_active=True)]
+    _audience_file_in_an_unwalked_drive(ws, discoverable("domain", domain="labs.example.org"))
+    await ws.sync()
+    record = ws.records.records["g1"]
+    if own in ("not_found", "refused"):
+        ws.world.files["g1"].perms = [{"type": "user", "role": "writer", "emailAddress": BOB}]
+    if own == "refused":
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, "insufficientFilePermissions", when=lambda r: r.identity == LABS)
+    ws.connector._audience_members = {
+        "domain-members:labs.example.org": {"someone@else.example"} if own == "others_unasked" else set()}
+
+    await ws.connector._settle_stored_grants(record)
+
+    audience = {g for g in ws.grants("g1") if g[1] == "GROUP"}
+    assert audience == ({("domain-members:labs.example.org", "GROUP", "READ")} if own == "opens" else set())
+    assert (LABS in ws.records.perm_emails("g1")) is (own in ("opens", "others_unasked"))
+
+
+@pytest.mark.parametrize("limited", [True, False])
+async def test_a_limited_full_sync_settles_an_item_nobody_can_reread(ws: Workspace, limited: bool) -> None:
+    """Carol holds the group's grant with Dana, the others are asked only while the connector is limited."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    ws.world.groups[ENG]["members"].append("contractor@partner.org")
+    ws.records.active_users.append(User(id="u-contractor", email="contractor@partner.org", is_active=True))
+    await ws.sync()
+    ws.records.access_limit = "CREATOR" if limited else None
+    ws.sync_points.sync_points.clear()
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+    await ws.sync()
+
+    assert ((ENG, "GROUP", "READ") in ws.grants("doc")) is not limited, "the contractor could not be asked"
+    assert {CAROL, BOB, DANA} <= ws.records.perm_emails("doc"), "each opens it"
+    assert (ws.records.records["doc"].id in ws.records.settled_records) is limited
 
 
 async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:

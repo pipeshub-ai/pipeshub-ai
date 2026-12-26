@@ -318,6 +318,8 @@ class FakeEntitiesProcessor:
         self.kept_record_groups: list[str] = []
         self.external_app_users: set[str] = set()
         self.active_users: list[Any] = []
+        self.inactive_users: list[Any] = []  # stored users who cannot sign in; their grants are still read
+        self.account_grants: set[tuple[str, str]] = set()  # (external id, email) granted to a source account, not a user
         self.deleted: list[str] = []
         self.metadata_updates: list[Any] = []
         self.content_updates: list[Any] = []
@@ -580,8 +582,15 @@ class FakeEntitiesProcessor:
         record = self.by_id(node_id)
         if record is None:
             return []
+        # As the stores: whatever a user's state, source accounts too, and who holds it where the record inherits from.
         emails = self.perm_emails(record.external_record_id)
-        return [u for u in self.active_users if u.email in emails]
+        if record.inherit_permissions:
+            emails |= {p.email for p in self.record_group_permissions.get(record.external_record_group_id, []) if p.email}
+        accounts = [
+            SimpleNamespace(id=f"account-{email}", email=email)
+            for external_id, email in sorted(self.account_grants) if external_id == record.external_record_id
+        ]
+        return [u for u in (*self.active_users, *self.inactive_users) if u.email in emails] + accounts
 
     async def get_groups_with_permission_to_node(
         self, node_id: str, node_collection: str, *, raise_on_error: bool = False
@@ -610,7 +619,9 @@ class FakeEntitiesProcessor:
         groups = {group.source_user_group_id for group, _ in self.user_groups.values()}
         # A person outside the users is stored as a Person, by address, as the stores do.
         return (
-            {p.email.lower(): p.type.value for p in perms if p.entity_type != EntityType.GROUP and p.email},
+            # Nor a grant on a source account, which the real lookup leaves out.
+            {p.email.lower(): p.type.value for p in perms if p.entity_type != EntityType.GROUP and p.email
+             and (record.external_record_id, p.email) not in self.account_grants},
             {p.external_id: p.type.value for p in perms if p.entity_type == EntityType.GROUP and p.external_id in groups},
         )
 
@@ -680,6 +691,11 @@ class FakeEntitiesProcessor:
         self._check_write(record.external_record_id)
         self.permissions[record.external_record_id] = list(permissions)
         self._note_written(record)
+
+    async def replace_record_grants(self, record: Record, permissions: list[Any]) -> None:
+        self._check_write(record.external_record_id)
+        self.permissions[record.external_record_id] = list(permissions)
+        self.account_grants = {(r, e) for r, e in self.account_grants if r != record.external_record_id}
 
     async def add_permission_to_record(self, record: Record, permissions: list[Any]) -> None:
         self._check_write(record.external_record_id)

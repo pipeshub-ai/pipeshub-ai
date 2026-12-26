@@ -9303,6 +9303,15 @@ class DataSourceEntitiesProcessor:
             await self._handle_record_permissions(record, permissions, tx_store)
 
     @retry_on_deadlock()
+    async def replace_record_grants(self, record: Record, permissions: list[Permission]) -> None:
+        """Replace every grant a stored record has of its own, whoever holds it, by these, in one write. What it
+        inherits, and everything else about it, stays as stored; the full sync in progress is told nothing."""
+        await self.limit_if_licence_lapsed([record.connector_id])
+        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
+            await self._handle_record_permissions(record, permissions, tx_store, replace=True)
+        await self._access_changed([record.connector_id])
+
+    @retry_on_deadlock()
     async def stop_inheriting_permissions(self, record_id: str, connector_id: str) -> None:
         """Remove the record's edges to the records it inherits permissions from. Its own grants stay. A failed read
         of the edges raises, so nothing is left unremoved."""
