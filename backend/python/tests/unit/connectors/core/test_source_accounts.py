@@ -2045,7 +2045,8 @@ async def test_who_holds_an_address_depends_on_the_times_only(seed) -> None:
 @pytest.mark.asyncio
 async def test_a_full_sync_is_asked_for_when_grants_already_read_have_to_be_written_again(world) -> None:
     """Reading an earlier account's item takes the holder's grants once, and an incremental sync would not write them
-    again; the same for an account that gets an address nobody held. Not when the address passes on."""
+    again; the same for an account that gets an address nobody held, and for the earlier one when the address passes on:
+    its person may have another address by now."""
     directory, accounts, _ = world
     owe = directory.processor.owe_full_sync
     assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
@@ -2057,10 +2058,12 @@ async def test_a_full_sync_is_asked_for_when_grants_already_read_have_to_be_writ
 
     assert await accounts.before_grants([("next@else.com", "ext-a", 1_000)])
     assert await accounts.before_grants([("next@else.com", "ext-b", 2_000)])
-    owe.assert_awaited_once()
+    assert owe.await_count == 2
     assert await accounts.before_grants([("next@else.com", "ext-a", 3_000)])
     assert await accounts.before_grants([("next@else.com", "ext-c", 4_000)])
-    assert owe.await_count == 2
+    assert owe.await_count == 3
+    assert await accounts.before_grants([("next@else.com", "ext-c", 4_000), ("next@else.com", "ext-b", 2_000)])
+    assert owe.await_count == 3, "asked for once per change"
     await accounts.ensure_loaded()
     assert accounts.holds("next@else.com", "ext-c")
 
@@ -2153,7 +2156,7 @@ async def test_the_account_shown_after_a_listed_one_left_takes_the_address(world
 
     await accounts.ensure_loaded()
     assert accounts.holds("ana@x.com", "outside") and not accounts.holds("ana@x.com", "listed")
-    assert directory.processor.owe_full_sync.await_count == (first_shown == "before_it_left")
+    directory.processor.owe_full_sync.assert_awaited_once_with(CONNECTOR)
     assert accounts.admits("bo@x.com", "bo")
 
 
