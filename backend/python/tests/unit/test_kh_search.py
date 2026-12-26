@@ -522,6 +522,25 @@ def test_a_page_placed_past_rows_in_the_same_read_is_the_page_the_cursors_reach(
     assert ids(past) == [] and past.skipped == 12 and past.next_cursor is None
 
 
+@pytest.mark.parametrize("skip", [0, 1, 7, 50])
+def test_the_cursor_after_a_row_goes_on_from_that_row_wherever_the_page_was_placed(skip: int) -> None:
+    """A caller that shows only the first ``count`` rows of a page asks for the cursor after them. The rows passed over
+    to place the page are not the page's: the count starts at its first row, and the next page's numbers follow."""
+    provider = FakeProvider({
+        "rg-1": [row(f"a{i:02d}", f"n{i // 3:02d}") for i in range(0, 80, 2)],
+        "rg-2": [row(f"a{i:02d}", f"n{i // 3:02d}") for i in range(1, 80, 2)],
+    })
+    whole = ids(asyncio.run(_search(provider, limit=200)))
+    page = asyncio.run(_search(provider, limit=20, skip=skip))
+    assert ids(page) == whole[skip:skip + 20]
+
+    for count in (1, 5, 19, len(page.rows)):
+        following = asyncio.run(_search(provider, limit=10, cursor_token=page.cursor_after(count)))
+
+        assert ids(following) == whole[skip + count:skip + count + 10], count
+        assert following.start_index == skip + count + 1 or not following.rows
+
+
 def test_a_page_ending_where_one_partition_ends_still_has_more() -> None:
     """Two partitions of two, limit 2. The first page empties rg-1
     exactly, which must not be mistaken for the walk being over."""

@@ -61,6 +61,7 @@ from app.utils.chat_helpers import (
 )
 from app.utils.error_class import error_text, log_failure
 from app.utils.record_access import knowledge_user_id_of
+from harness_core.context.results import RESULT_CAP_STATE, running_result_cap
 
 from .catalog import ConnectorCatalog
 from .listing_citations import cite_listed_records, context_facts, row_facts
@@ -99,8 +100,12 @@ from .ops.time_range import records_only, time_range_to_kh_filters
 from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people_clauses
 from .resolver import RecordResolver
 from .views import (
+    LISTING_RESERVE_CHARS,
+    NO_ROOM_NOTE,
+    listing_fits,
     render_lookup_result_with_ids,
     render_navigation_view_with_ids,
+    rows_within,
     unnamed_sources_note,
 )
 
@@ -203,6 +208,30 @@ def _lookup_result_summary(args: dict[str, Any], result: "ToolResult") -> str | 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _listing_max_chars(state: ChatState) -> int | None:
+    """The characters a listing may take before the agent loop's cap on this call would cut it, or None."""
+    cap = running_result_cap(state.get(RESULT_CAP_STATE))
+    return None if cap is None else max(cap - LISTING_RESERVE_CHARS, 1)
+
+
+def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int) -> bool:
+    """Leave out of `view` the rows past what the loop would keep of the answer, with the next cursor at the last
+    row kept: the middle of a cut answer is lost, and the page's own cursor would resume past it. False when not
+    even one row fits with its next call."""
+    max_chars = _listing_max_chars(state)
+    # Without cursors the rows left out could not be asked for: the whole page is the better answer.
+    if max_chars is None or view.cursor_after is None or view.pagination is None:
+        return True
+    count = rows_within(view, shown_page, max_chars)
+    if count < len(view.rows):
+        cursor = view.cursor_after(view.rows[count - 1].id)
+        if not cursor:
+            return True
+        view.rows = view.rows[:count]
+        view.pagination = view.pagination.model_copy(update={"has_next": True, "next_cursor": cursor})
+    return len(view.rows) != 1 or listing_fits(view, shown_page, max_chars)
 
 
 def _bounds_only(*windows: dict | None) -> tuple[dict[str, int | None] | None, ...]:
@@ -767,20 +796,24 @@ class KnowledgeGraph:
             logger.exception("navigate failed for node_id=%s", node_id)
             return False, "Navigation failed — try again or use a different node_id."
 
+        # A cursor page is past the first: no header, breadcrumbs or related again.
+        shown_page = 2 if cursor else page
+        # Before the fit below: a page it shortens is not a sparse one.
+        rows_read = len(view.rows)
+        if not _keep_rows_that_fit(state, view, shown_page):
+            return False, NO_ROOM_NOTE
         if view.pagination is not None:
             view.pagination.next_cursor = window_cursor(view.pagination.next_cursor, listing_window)
         fetchable = set(_record_ids_in_view(view))
-        # A cursor page is past the first: no header, breadcrumbs or related again.
-        shown_page = 2 if cursor else page
         facts = _listed_facts(view, fetchable)
         renders: list[tuple[str, list[str]]] = []
 
         def render(cite_refs: Mapping[str, str]) -> dict[str, str]:
             """Render the listing, and return its facts as it printed them."""
             shortened: dict[str, NodeRow | str] = {}
-            renders.append(
-                render_navigation_view_with_ids(view, shown_page, record_id_shortener, cite_refs, shortened),
-            )
+            renders.append(render_navigation_view_with_ids(
+                view, shown_page, record_id_shortener, cite_refs, _listing_max_chars(state), shortened,
+            ))
             return {**facts, **{
                 rid: row_facts(cut) if isinstance(cut, NodeRow) else context_facts(cut)
                 for rid, cut in shortened.items() if rid in facts
@@ -815,12 +848,12 @@ class KnowledgeGraph:
         had_time_filters = bool(created_at or updated_at)
         # A listing still being prepared looked at nothing yet: it says so itself, and no dates note goes with it.
         preparing = bool(getattr(view, "preparing", False)) and not view.rows
-        if turn_dated and len(view.rows) < 3 and not preparing:
+        if turn_dated and rows_read < 3 and not preparing:
             # Dropping the call's own dates cannot widen past the turn's: say what holds the listing instead.
             text += f"\n\n{TURN_DATES_NOTE}" + (
                 " Within them, widen or drop this call's own date filters." if own_dated else ""
             )
-        elif not turn_dated and had_time_filters and len(view.rows) < 3:
+        elif not turn_dated and had_time_filters and rows_read < 3:
             text += (
                 "\n\nHint: few/no results with this time range. Try widening the "
                 "range (pad +/- 1 day) or retry without time filters to see all "

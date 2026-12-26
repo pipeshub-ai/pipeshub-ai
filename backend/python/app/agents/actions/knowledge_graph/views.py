@@ -17,6 +17,7 @@ the top level — no nesting/indentation.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
 from app.utils.not_indexed import (
@@ -25,6 +26,7 @@ from app.utils.not_indexed import (
     not_indexed_note,
 )
 from app.utils.time_conversion import utc_day
+from harness_core.context.results import cut_marker, register_result_cut
 
 from .models import LookupMatch, LookupResult, NavigationView, NodeRef, NodeRow
 
@@ -52,6 +54,20 @@ _MAX_URL_CHARS = 2_000
 _URL_TOO_LONG = "(too long to show)"
 # How `Record.to_llm_context()` starts the line with the record's link.
 _URL_LINE = "Web URL: "
+# What a next cursor may take of a page when the page at hand has none to measure.
+_CURSOR_CHARS = 1_024
+# Room navigate keeps under its caller's cap for what it writes after a listing (its note on unnamed sources)
+# and a step footer.
+LISTING_RESERVE_CHARS = 500
+# The most Citation IDs add around one row: the note on citing and the IDs themselves.
+_CITATION_CHARS = 400
+# The most `cut_listing` writes after the rows it keeps.
+_CUT_NOTE_CHARS = 420
+# Said when not one row, or no next call, fits what is left of the model's context: advice that works then.
+NO_ROOM_NOTE = (
+    "This list does not fit in what is left of this conversation, so it is not shown, and listing it again will "
+    "not help. Say so, and suggest a narrower question or a new chat."
+)
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
 
 
@@ -317,6 +333,7 @@ def render_navigation_view_with_ids(
     page: int,
     shortener: "RecordIdShortener | None" = None,
     cite_refs: Mapping[str, str] | None = None,
+    max_chars: int | None = None,
     shortened_to: dict[str, NodeRow | str] | None = None,
 ) -> tuple[str, list[str]]:
     """Render a NavigationView to the flat-text format the agent sees, plus
@@ -329,7 +346,8 @@ def render_navigation_view_with_ids(
     somewhere the model can act on rather than at a bare id.
     Every row of the page is printed: `Children A-B` and the `Next:` call
     count the whole page. Past `_MAX_RESPONSE_BYTES` the opened record's
-    metadata and the longer rows are shortened to fit.
+    metadata and the longer rows are shortened to fit, and to `max_chars` when
+    that is less (what the caller's context leaves of this answer).
 
     `shortener` (TEMPORARY token-savings experiment — see
     `RecordIdShortener`) replaces every id this function prints with a
@@ -343,6 +361,36 @@ def render_navigation_view_with_ids(
     shortened: its row, or the opened record's metadata block.
     """
     cite_refs = cite_refs or {}
+    related = len(view.related)
+    def render(target: int) -> tuple[str, list[str]]:
+        if shortened_to is not None:
+            shortened_to.clear()  # only the last rendering is the answer
+        return _render_navigation(view, page, shortener, cite_refs, target, related, shortened_to)
+
+    text, ids = render(_MAX_RESPONSE_BYTES)
+    if max_chars is None or len(text) <= max_chars:
+        return text, ids
+    # `max_chars` counts characters, so a page that fits by it was left alone above, whatever its bytes. One that
+    # does not is shortened to as many bytes, never more characters than that; then it shows fewer related items.
+    target = min(_MAX_RESPONSE_BYTES, max(max_chars, 1))
+    text, ids = render(target)
+    while len(text) > max_chars and related and page == 1:
+        related -= 1
+        text, ids = render(target)
+    return text, ids
+
+
+def _render_navigation(
+    view: NavigationView,
+    page: int,
+    shortener: "RecordIdShortener | None",
+    cite_refs: Mapping[str, str],
+    target: int,
+    related_shown: int,
+    shortened_to: dict[str, NodeRow | str] | None,
+) -> tuple[str, list[str]]:
+    """The listing within `target` bytes where shortening alone can do that, with the first `related_shown`
+    related items."""
     lines: list[str] = []
     ids: list[str] = []
     block_span: tuple[int, int] | None = None
@@ -435,9 +483,12 @@ def render_navigation_view_with_ids(
     rows_at = len(lines)
 
     # Related (page 1 only)
-    related = view.related if page == 1 else []
+    related = view.related[:related_shown] if page == 1 else []
     if related:
         lines.append("\nRelated:")
+    left_out = len(view.related) - len(related) if page == 1 else 0
+    if left_out:
+        lines.append(f"({left_out} related item{'s' if left_out != 1 else ''} not shown here for lack of room)")
 
     # Next-step hints
     hints: list[str] = []
@@ -489,18 +540,18 @@ def render_navigation_view_with_ids(
     listed = [*view.rows, *related]
     parts = [_row_parts(row, shortener, cite_refs.get(row.id)) for row in listed]
     rest = _size("\n".join(lines)) + 1
-    over = rest + sum(_size(_join_row(p)) + 1 for p in parts) - _MAX_RESPONSE_BYTES
+    over = rest + sum(_size(_join_row(p)) + 1 for p in parts) - target
     if over > 0 and block_span:
         # A record's metadata gives way before the rows do, down to a third of the cap.
         start, end = block_span
         block = lines[start:end]
-        cut = _cut_block(block, max(_size("\n".join(block)) - over, _MAX_RESPONSE_BYTES // 3))
+        cut = _cut_block(block, max(_size("\n".join(block)) - over, target // 3))
         lines[start:end] = cut
         if shortened_to is not None and cut != block:
             shortened_to[view.current.id] = "\n".join(cut)
         rows_at += len(cut) - len(block)
         rest = _size("\n".join(lines)) + 1
-    budget = _MAX_RESPONSE_BYTES - rest
+    budget = target - rest
     printed, shortened = _fit_rows(parts, budget)
     if shortened:
         printed, _ = _fit_rows(parts, budget - _size(ROWS_SHORTENED_NOTE) - 1)
@@ -519,6 +570,136 @@ def render_navigation_view_with_ids(
     lines[rows_at:rows_at] = children
 
     return "\n".join(lines), list(dict.fromkeys([*ids, *(row.id for row in listed)]))
+
+
+def _trial_citations(view: NavigationView) -> dict[str, str]:
+    """As long as any Citation ID the listing may carry, so the real answer is no longer than a trial one."""
+    return {node.id: "ref99999" for node in (*view.rows, *view.related, *([view.current] if view.current else []))}
+
+
+def listing_fits(view: NavigationView, page: int, max_chars: int) -> bool:
+    """Whether the answer for `view`, shortened as far as it can be, is within `max_chars` characters."""
+    return len(render_navigation_view_with_ids(view, page, None, _trial_citations(view), max_chars)[0]) <= max_chars
+
+
+def rows_within(view: NavigationView, page: int, max_chars: int) -> int:
+    """How many of the view's rows, from the first, an answer of at most `max_chars` characters can list:
+    all of them, or the longest run that fits with its own header and next call. At least one.
+
+    Rows are measured as an answer with no such limit prints them: a narrow window means fewer rows, not less of
+    each."""
+    total = len(view.rows)
+    pag = view.pagination
+    if total <= 1 or pag is None:
+        return total
+    cites = _trial_citations(view)
+
+    def fits(count: int) -> bool:
+        trial = view
+        if count < total:
+            after = pag.model_copy(update={"has_next": True, "next_cursor": pag.next_cursor or "x" * _CURSOR_CHARS})
+            trial = view.model_copy(update={"rows": view.rows[:count], "pagination": after})
+        return len(render_navigation_view_with_ids(trial, page, None, cites)[0]) <= max_chars
+
+    if fits(total):
+        return total
+    low, high = 1, total - 1
+    while low < high:
+        count = (low + high + 1) // 2
+        if fits(count):
+            low = count
+        else:
+            high = count - 1
+    return low
+
+
+# ---------------------------------------------------------------------------
+# A listing the loop cuts after it was sent
+# ---------------------------------------------------------------------------
+
+_ROWS_HEADER = re.compile(r"Children(?: (\d+)-(\d+)((?: of (?:at least )?\d+)?))?:")
+# A row as `_row_parts` prints one. Only a header with such a row under it is taken for a listing.
+_ROW = re.compile(r"- \[[^\]]*\] .*\| (?:record|node)_id=\S")
+
+
+_NO_ROOM_FOR_THE_REST = (
+    "Listing again will not show more in what is left of this conversation: say so, and suggest a narrower "
+    "question or a new chat."
+)
+
+
+def cut_listing(text: str, limit: int) -> str | None:
+    """A navigate() answer within `limit` characters, keeping whole rows from the first and saying which are
+    left out and how to list them again; None for any other text. The next call it printed goes with the rows
+    it would have skipped."""
+    lines = text.split("\n")
+    at = next((
+        i for i in range(len(lines) - 2, -1, -1)
+        if _ROWS_HEADER.fullmatch(lines[i]) and _ROW.match(lines[i + 1])
+    ), None)
+    if at is None:
+        return None
+    end = at + 1
+    while end < len(lines) and _ROW.match(lines[end]):
+        end += 1
+    rows = lines[at + 1:end]
+    numbered = _ROWS_HEADER.fullmatch(lines[at])
+    first, total = (int(numbered[1]), numbered[3]) if numbered and numbered[1] else (None, "")
+    next_call = next((line for line in reversed(lines[end:]) if ") for more" in line), None)
+
+    # Whether listing again here is sure to show a row. Counted on the safe side, everything this answer prints
+    # around its rows, one row and, on top of the cursor already among them, one more: the new call's own may be
+    # longer. The tool also counts Citation IDs before it knows whether any are given, and keeps a reserve free.
+    again = bool(rows) and (
+        len("\n".join([*lines[:at + 1], rows[0], *lines[end:]])) + _CURSOR_CHARS + _CITATION_CHARS
+        + LISTING_RESERVE_CHARS <= limit
+    )
+
+    def cut(count: int) -> str:
+        head = lines[:at]
+        if count:
+            label = f"Children {first}-{first + count - 1}{total}:" if first else "Children:"
+            head = [*head, label, *rows[:count]]
+        kept = "\n".join(head)
+        with_next = False
+        if not count:
+            said = NO_ROOM_NOTE
+        elif count < len(rows):
+            which = f"Rows {first + count}-{first + len(rows) - 1}" if first else f"{len(rows) - count} rows"
+            said = f"{which} of this listing are not shown: they were left out to save room. " + (
+                "To see them, make this same navigate call again (same arguments): it lists as many rows as there "
+                "is room for, with the cursor that goes on from the last of them."
+                if again else _NO_ROOM_FOR_THE_REST
+            )
+        else:
+            said = "Every row above is whole; what followed them was left out to save room."
+            if next_call:
+                with_next = len(kept) + len(cut_marker(len(text))) + len(said) + len(next_call) + 1 <= limit
+                if not with_next:
+                    said += " There are more rows. " + (
+                        "To get them, make this same navigate call again (same arguments)."
+                        if again else _NO_ROOM_FOR_THE_REST
+                    )
+        tail = cut_marker(max(len(text) - len(kept), 0)) + said
+        if with_next:
+            tail += "\n" + next_call
+        return kept[: max(limit - len(tail), 0)] + tail
+
+    low, high = 0, len(rows)
+    while low < high:
+        count = (low + high + 1) // 2
+        # The header and the rows kept, uncut, and what is said after them.
+        if len("\n".join([*lines[:at + 1], *rows[:count]])) + _CUT_NOTE_CHARS <= limit:
+            low = count
+        else:
+            high = count - 1
+    return cut(low)[:limit]
+
+
+# The navigate tool's name in a run's calls: only its results are listings to cut by row.
+NAVIGATE_TOOL_NAME = "knowledgegraph__navigate"
+
+register_result_cut(NAVIGATE_TOOL_NAME, cut_listing)
 
 
 # ---------------------------------------------------------------------------

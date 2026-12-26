@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from harness_core.context.results import cap_result
+from harness_core.context.results import called_tools, cap_result
 from harness_core.kernel.core.messages import AssistantMessage, ToolMessage
 from harness_core.kernel.core.tokens import count_tokens
 
@@ -37,8 +37,11 @@ def fit_wrap_up(
     own = fitted[input_index] if input_index is not None and 0 <= input_index < len(fitted) else None
     if count_tokens(fitted) <= history_tokens:
         return fitted, input_index
+    ran = called_tools(messages)
     for cap in WRAP_UP_RESULT_CAPS:
-        fitted = [cap_result(m, cap) if isinstance(m, ToolMessage) else m for m in messages]
+        fitted = [
+            cap_result(m, cap, ran.get(m.tool_call_id or "", "")) if isinstance(m, ToolMessage) else m for m in messages
+        ]
         if count_tokens(fitted) <= history_tokens:
             return fitted, _index_of(fitted, own)
     while count_tokens(fitted) > history_tokens:

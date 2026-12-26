@@ -20,6 +20,7 @@ import asyncio
 import time
 import weakref
 from collections import Counter
+from collections.abc import Callable  # noqa: TC003
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -83,6 +84,8 @@ class SearchPage:
     skipped: int = 0
     # Where a page placed past every row it was asked to pass over starts: the cursor a read of that page alone resumes from.
     placed_cursor: str | None = None
+    # The cursor that goes on after the first ``count`` of ``rows``: for a caller that shows fewer than it read.
+    cursor_after: Callable[[int], str] | None = None
 
 
 def _connector_key(app_id: str) -> str:
@@ -325,6 +328,8 @@ async def search_page(
         scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not shown and stalled is not None else None,
         skipped=placed,
         placed_cursor=placed_cursor,
+        # No live set, as for ``placed_cursor``: a page read from here asks every connector.
+        cursor_after=lambda count: issue(Boundary.of(shown[count - 1]), "next", seen_before + count, None),
     )
 
 

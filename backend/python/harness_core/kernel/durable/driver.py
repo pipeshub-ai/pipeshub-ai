@@ -74,6 +74,7 @@ from harness_core.context.results import (
     RESULT_CAP_FLOOR,
     RESULT_CAP_SLOT,
     RESULT_FOOTERS_SLOT,
+    result_batch,
 )
 from harness_core.context.tools import TOOL_ORDER_SLOT
 from harness_core.context.types import (
@@ -213,7 +214,7 @@ from harness_core.kernel.core.messages import (
     add_loop_note,
 )
 from harness_core.kernel.core.stall import RoundCall, StallState, next_stall, stalled
-from harness_core.kernel.core.tokens import count_tokens
+from harness_core.kernel.core.tokens import count_message_tokens, count_tokens
 from harness_core.kernel.core.turn_limit import (
     CutShort,
     cut_short_fallback,
@@ -729,6 +730,8 @@ class DurableKernel:
     child_workspaces: ChildWorkspaces | None = None
     # The context compiler (P4.1/P4.2): unset, requests are assembled as before.
     context: ContextCompiler | None = None
+    # With ``context`` unset, the model's window the shaper cuts by: tools that page are told it.
+    window_tokens: int | None = None
     # What summarises for the person's ``/compact`` when ``context`` is unset (SLASH2 C2): its strategy and ladder
     # policy only; requests are still assembled as before, with the journaled compaction applied.
     compactor: ContextCompiler | None = None
@@ -907,6 +910,8 @@ class _ClaimedRun:
         self._streamed: list[str] = []
         # The per-result cap the last compiled request was cut to (P4.9: what a too-large refusal halves).
         self._result_cap: int | None = None
+        # The tokens of the message whose calls are running.
+        self._call_tokens = 0
         # The answer-only turn past maxTurns this attempt is taking (J-15), if any.
         self._final_turn: int | None = None
         # Which limit that turn is for (BUDGETEND).
@@ -2879,6 +2884,7 @@ class _ClaimedRun:
         message = decode_assistant(await self.renderer.blob(response.message_ref))
         await self._present_rest(turn, message, synthetic=is_synthetic(response))
         self._turn_text = message.text
+        self._call_tokens = count_message_tokens(message)
         self._turn_cut = message.cut
         calls = {c.id: c for c in message.tool_calls or []}
         planned: list[_Planned] = []
@@ -3438,8 +3444,16 @@ class _ClaimedRun:
             # A tool the run does not have goes to the port too: it refuses the
             # call with the tool hooks around the refusal, as legacy runs them.
             span = self._tool_span(p)
+            # What the loop will cut this result to: by the compiler's window or the shaper's (the run's model's),
+            # and by any smaller cap a provider refusal left in force.
+            window = self.k.context.window_tokens if self.k.context is not None else self.k.window_tokens
+            cap = self._result_cap or self.run.slots.get(RESULT_CAP_SLOT)
             try:
-                execution = await self.invoker.read(call, self._ctx(p.inv))
+                with result_batch(
+                    len(self.run.invocations_for(p.inv.turn)), window,
+                    max_chars=cap if isinstance(cap, int) else None, call_tokens=self._call_tokens,
+                ):
+                    execution = await self.invoker.read(call, self._ctx(p.inv))
             except BaseException as exc:
                 span.end(error_type=type(exc).__name__)
                 raise

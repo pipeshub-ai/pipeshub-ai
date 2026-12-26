@@ -948,6 +948,7 @@ class PipesHubRuntimeAssembler:
                 ),
                 director=command or built.deep_mode.director,
                 child_result=built.deep_mode.child_result,
+                window_tokens=env.context.configured_context_window or get_context_window(model_name(run)),
                 context=build_context_compiler(
                     model,
                     model_name(run),

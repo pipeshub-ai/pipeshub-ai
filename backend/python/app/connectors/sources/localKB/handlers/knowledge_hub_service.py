@@ -584,6 +584,7 @@ class KnowledgeHubService:
             prev_cursor=prev_cursor,
             total_capped=total_capped,
             scan_cursor=(next_cursor if direction == "next" else prev_cursor) if not rows and resume else None,
+            cursor_after=lambda count: issue(rows[count - 1], "next", seen_before + count),
         )
 
     async def root_gate(
@@ -896,7 +897,7 @@ class KnowledgeHubService:
         """
         if secret is not None:
             return page
-        return replace(page, next_cursor=None, prev_cursor=None)
+        return replace(page, next_cursor=None, prev_cursor=None, cursor_after=None)
 
     def _to_current_node(self, crumb: dict[str, Any] | None) -> CurrentNode | None:
         if not crumb or not crumb.get('id'):
@@ -1263,6 +1264,8 @@ class KnowledgeHubService:
                 ),
                 filters=filters_info,
             )
+
+            response.offer_cursors(page_result.cursor_after)
 
             # Fetch typed records if requested (for LLM context enrichment)
             if page_result.not_ready:
