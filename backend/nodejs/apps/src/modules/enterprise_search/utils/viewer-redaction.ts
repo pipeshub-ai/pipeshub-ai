@@ -2617,7 +2617,6 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const hiddenFor = (m: M, v: HiddenMarker, t: number): M => {
     if (
       v === ANSWER_UNCONFIRMED &&
-      known !== undefined &&
       readable.failed !== true &&
       opts.checkFailed !== true &&
       !open.has(t) &&
