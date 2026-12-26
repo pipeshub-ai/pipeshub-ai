@@ -108,7 +108,7 @@ import { BuiltinResultRows } from '@/chat/components/message-area/builtin-result
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { attachmentErrorMessage } from '@/chat/utils/attachment-error';
 import { showRemoteRunInProgressToast } from '@/chat/utils/remote-run-toast';
-import { giveBackWithFiles, shouldQueueSend } from '@/chat/utils/queued-send';
+import { giveBackText, giveBackWithFiles, shouldQueueSend } from '@/chat/utils/queued-send';
 import { streamRegenerateForSlot, cancelStreamForSlot } from '@/chat/streaming';
 import { isRemoteRunStoppable } from '@/chat/utils/remote-run';
 import { useTranslation } from 'react-i18next';
@@ -1872,7 +1872,7 @@ export function ChatInput({
               },
               t('chat.notSentChatChanged')
             );
-          } else useChatStore.getState().updateSlot(activeSlotId, { composerRestore: asking.words });
+          } else giveBackText(activeSlotId, asking.words);
         });
         return;
       }

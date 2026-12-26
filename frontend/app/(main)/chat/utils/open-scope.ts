@@ -107,10 +107,14 @@ const withoutMarks = (turn: AppliedFilters): AppliedFilters => {
   return next;
 };
 
+/** No source is picked in it: only ones named with @, or none. */
+const noPicks = (turn: AppliedFilters): boolean => lostPicks({ ...turn, narrowed: true });
+
 /**
  * The scope a stored question of a plain chat is asked again with: its own, without the sources the person can't open
  * any more, else what the composer has picked. With nothing left it is null and the person is told to choose: the
- * question is never widened to everything without them. One that could not list its picks goes the same way.
+ * question is never widened to everything without them. One that could not list its picks goes the same way. One that
+ * goes with none of its picks left says so (`narrowed`), so the chat opens limited again.
  */
 export function openTurnScope(
   turn: AppliedFilters,
@@ -120,7 +124,8 @@ export function openTurnScope(
   // One shown without its id can't be named or sent, so it is closed too.
   const open = withoutMarks(resendApplied(withoutClosedSources(turn, meta)));
   // It looks in no source, so there is nothing to widen.
-  if ((!hasAnyFilter(turn) && !lostPicks(turn)) || hasAnyFilter(open) || noSource) return open;
+  if ((!hasAnyFilter(turn) && !lostPicks(turn)) || hasAnyFilter(open) || noSource)
+    return !noPicks(turn) && noPicks(open) ? { ...open, narrowed: true } : open;
   const picks = withoutClosedSources(settings.filters, meta);
   if (!hasAnyFilter(picks)) {
     sayNothingOpen('question');
