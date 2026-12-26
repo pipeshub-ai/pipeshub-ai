@@ -27,7 +27,6 @@ import { MailService as AuthMailService } from '../../auth/services/mail.service
 import { Logger } from '../../../libs/services/logger.service';
 import { redactRunConversationFor } from '../utils/utils';
 import { sourcesForCopier } from '../utils/fork-conversation';
-import { answersShownTo } from '../adapters/shown-answers';
 import { askedAgainFor } from '../utils/question-asked-again';
 import { ConfigurationManagerConfig } from '../../configuration_manager/config/config';
 import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
