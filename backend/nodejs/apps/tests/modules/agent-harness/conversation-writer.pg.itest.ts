@@ -166,6 +166,7 @@ class LegacyWriter {
           undefined,
           transcript.parts as IMessagePart[] | undefined,
           runFailureFields(run.runId, transcript),
+          { requestedBy: run.actorId } as never,
         );
         return true;
       }
@@ -179,6 +180,9 @@ class LegacyWriter {
             ],
             createdAt: new Date(),
             updatedAt: new Date(),
+            ...(run.sessionRole === 'collaborator'
+              ? { senderId: run.actorId }
+              : { requestedBy: run.actorId }),
           }) as unknown as NewMessage,
       );
       if (questions.length > 0)
@@ -535,7 +539,7 @@ for (const bin of pgBins()) {
           ['user_query', null, null],
           ['bot_response', 'run-1', null],
           ['user_query', null, 'id'],
-          ['tool_call', null, null],
+          ['tool_call', null, 'id'],
           ['bot_response', 'run-2', 'id'],
           ['user_query', null, null],
           ['error', 'run-3', null],
@@ -1079,7 +1083,7 @@ for (const bin of pgBins()) {
         });
       });
 
-      it('regenerate: hasAnswer, and retracting the last answer removes its turn and returns the question', async () => {
+      it('regenerate: findAnswer, and retracting the last answer removes its turn and returns the question', async () => {
         const org = hexOrg(),
           owner = hexOrg();
         const sessionId = await newSession(org, owner);
@@ -1140,26 +1144,26 @@ for (const bin of pgBins()) {
           .filter(([, type]) => type === 'bot_response')
           .map(([id]) => String(id));
         expect(
-          await transactAs((tx) => lean.hasAnswer(ref, lastAnswer!, tx), org),
-        ).to.equal(true);
+          await transactAs((tx) => lean.findAnswer(ref, lastAnswer!, tx), org),
+        ).to.not.equal(null);
         expect(
           await transactAs(
-            (tx) => lean.hasAnswer(ref, String(ids[0]![0]), tx),
+            (tx) => lean.findAnswer(ref, String(ids[0]![0]), tx),
             org,
           ),
           'a question is no answer',
-        ).to.equal(false);
+        ).to.equal(null);
         expect(
           await transactAs(
             (tx) =>
-              lean.hasAnswer(
+              lean.findAnswer(
                 { orgId: org, sessionId: hexOrg() },
                 lastAnswer!,
                 tx,
               ),
             org,
           ),
-        ).to.equal(false);
+        ).to.equal(null);
         expect(
           await transactAs(
             (tx) => lean.retractLastAnswer(ref, firstAnswer!, tx),
@@ -1242,8 +1246,8 @@ for (const bin of pgBins()) {
         const failed = rows[3]![0]!;
         const earlier = rows[1]![0]!;
         expect(
-          await transactAs((tx) => lean.hasAnswer(ref, failed, tx), org),
-        ).to.equal(true);
+          await transactAs((tx) => lean.findAnswer(ref, failed, tx), org),
+        ).to.not.equal(null);
         expect(
           await transactAs(
             (tx) => lean.retractLastAnswer(ref, earlier, tx),
@@ -1263,6 +1267,60 @@ for (const bin of pgBins()) {
           await conversations.listMessages(sessionId, { orgId: org })
         ).map((r) => r.dto.content);
         expect(left).to.deep.equal(['first', 'One.']);
+      });
+
+      describe('a failed run', () => {
+        const failure = (message: string): RunTranscript => ({ kind: 'failure', code: 'quarantined', message }) as RunTranscript;
+        const classified = (message: string): RunTranscript =>
+          ({ ...answer(message, { answerMatchType: 'Error', errorCode: 'model_failed' }), label: undefined }) as RunTranscript;
+        const save = (org: string, run: HarnessRun, transcript: RunTranscript) =>
+          transactAs((tx) => lean.saveRunTranscript(run, transcript, tx), org);
+        const chatOf = async (org: string, sessionId: string) =>
+          (await transactAs(() => repo().findById(sessionId), org))! as unknown as {
+            status?: string;
+            failReason?: string;
+            conversationErrors?: Array<{ message?: string; requestedBy?: unknown }>;
+          };
+        /** Only the detail read carries it. */
+        const failedRunBy = async (org: string, sessionId: string) =>
+          (await transactAs(() => repo().findDetail({ kind: 'chat' }, sessionId, org), org))?.failedRunBy;
+
+        for (const [name, made] of [['a failure', failure], ['an answer classified as one', classified]] as const) {
+          it(`${name}: a collaborator's names them and leaves its reason on its message`, async () => {
+            const org = hexOrg(), owner = hexOrg(), collaborator = hexOrg();
+            const sessionId = await newSession(org, owner);
+            await save(org, runOf(org, sessionId, collaborator, true), made('It kept failing.'));
+            const chat = await chatOf(org, sessionId);
+            expect(chat.status).to.equal('Failed');
+            expect(await failedRunBy(org, sessionId)).to.equal(collaborator);
+            expect(chat.failReason ?? null).to.equal(null);
+            expect(chat.conversationErrors ?? []).to.deep.equal([]);
+            const [row] = await conversations.listMessages(sessionId, { orgId: org, withSenders: true });
+            expect(row!.dto).to.include({ messageType: 'error', content: 'It kept failing.', senderId: collaborator });
+          });
+
+          it(`${name}: the owner's gives the chat its reason, naming them`, async () => {
+            const org = hexOrg(), owner = hexOrg();
+            const sessionId = await newSession(org, owner);
+            await save(org, runOf(org, sessionId, owner), made('It kept failing.'));
+            const chat = await chatOf(org, sessionId);
+            expect(chat).to.include({ status: 'Failed', failReason: 'It kept failing.' });
+            expect(await failedRunBy(org, sessionId)).to.equal(owner);
+            expect(chat.conversationErrors).to.have.length(1);
+            expect(chat.conversationErrors![0]).to.include({ message: 'It kept failing.', requestedBy: owner });
+            const [row] = await conversations.listMessages(sessionId, { orgId: org });
+            expect(row!.dto).to.include({ messageType: 'error', requestedBy: owner });
+          });
+        }
+
+        it('the chat keeps its newest 50 reasons', async () => {
+          const org = hexOrg(), owner = hexOrg();
+          const sessionId = await newSession(org, owner);
+          for (let i = 1; i <= 52; i += 1) await save(org, runOf(org, sessionId, owner), failure(`reason ${i}`));
+          const errors = (await chatOf(org, sessionId)).conversationErrors!;
+          expect(errors).to.have.length(50);
+          expect([errors[0]!.message, errors.at(-1)!.message]).to.deep.equal(['reason 3', 'reason 52']);
+        });
       });
 
       describe("a run whose host pinned its earlier turns: the host's fields on its rows", () => {
@@ -1363,11 +1421,9 @@ for (const bin of pgBins()) {
           );
           const rows = await rowsOf(org, sessionId);
           expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
-          for (const row of rows) {
-            for (const key of ['requestedBy', 'inReplyTo']) {
-              expect(row[key] ?? null, key).to.equal(null);
-            }
-          }
+          // The card and the failure say who asked their run, as the harness's own.
+          expect(rows.map((row) => row['requestedBy'] ?? null)).to.deep.equal([owner, null, owner]);
+          for (const row of rows) expect(row['inReplyTo'] ?? null).to.equal(null);
           expect(rows.map((row) => row['authorUserId'] ?? null)).to.deep.equal([null, answered, null]);
         });
       });

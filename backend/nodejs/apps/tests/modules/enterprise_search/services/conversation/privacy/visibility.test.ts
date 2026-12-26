@@ -25,6 +25,7 @@ import {
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
 import { asOfItsOwner } from '../../../../../../src/libs/repositories/conversation/chat-files'
+import { NOBODY } from '../../../../../../src/libs/repositories/conversation/hand-overs/turn-writer'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
@@ -2278,6 +2279,13 @@ describe('the reader check: who may see an answer', () => {
       expect(view.content).to.equal('')
     })
 
+    it('who asked, also when the row names them only as its sender', () => {
+      const a = answer('R says.', { requestedBy: undefined, senderId: CAROL }, { direct: { records: [R] } })
+      const view = hiddenView(a)
+      expect(view).to.not.have.property('requestedBy')
+      expect(view).to.include({ senderId: CAROL, content: '' })
+    })
+
     it('keeps how sure the model was only on an answer shared with the reader, never on one hidden from them', () => {
       const sure = answer('R says revenue grew 12%.', { confidence: 'Very High' }, { direct: { records: [R] } })
       expect(hiddenView(sure)).to.not.have.property('confidence')
@@ -2437,6 +2445,40 @@ describe('the reader check: who may see an answer', () => {
       const w = world([card, a])
       expect((await read(BOB, a, w)).row).to.include({ messageType: 'bot_response' }).and.have.property('answerHidden')
       expect((await read(BOB, card, w)).row).to.include({ messageType: 'tool_call' }).and.have.property('answerHidden')
+    })
+
+    describe('that names only its sender, or nobody', () => {
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const CANARY = 'CANARY-7Q2'
+      const failedRun = { messageType: 'error', content: CANARY }
+      const card = {
+        messageType: 'tool_call',
+        content: '',
+        tools: [{ toolName: 'ask_user_question', toolResult: { questions: [{ question: CANARY }] } }],
+      }
+      for (const [kind, shape] of [['failed run', failedRun], ['question card', card]] as const) {
+        for (const [who, by, theirs] of [
+          ['its sender alone is shown to them and to no one else', { senderId: CAROL }, CAROL],
+          ["that it is nobody's is shown to no one", { requestedBy: NOBODY }, undefined],
+          ["no one is its owner's", {}, DANA],
+        ] as const) {
+          it(`a ${kind} that names ${who}`, async () => {
+            const row = { _id: nextId(), ...shape, labelVer: nextId(), sessionId: ROOM, orgId: ORG, createdAt: T1, ...by }
+            for (const labelRule of [true, false]) {
+              // Without the label rule the per-record view alone decides on a card.
+              if (!labelRule && kind === 'question card') continue
+              const w = world([row])
+              w.deps.labelRule = async () => labelRule
+              // Nothing was said in the chat before this row.
+              w.deps.rowsUpTo = async () => []
+              for (const person of [DANA, CAROL, BOB]) {
+                const view = await readerView(reader(person), session, [row], { deps: w.deps, member: true, perRecordView })
+                expect(JSON.stringify(view.rows).includes(CANARY), `read by ${person}, label rule ${String(labelRule)}`).to.equal(person === theirs)
+              }
+            }
+          })
+        }
+      }
     })
 
     it("in an agent's thread it hides as any answer, as before", async () => {

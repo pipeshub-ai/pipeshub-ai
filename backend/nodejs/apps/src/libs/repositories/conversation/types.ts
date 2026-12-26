@@ -64,6 +64,8 @@ export interface SessionErrorDto {
   messageId?: string;
   stack?: string;
   metadata?: Map<string, unknown> | Record<string, unknown>;
+  /** Who asked the run that failed; absent on failures saved before it was recorded. */
+  requestedBy?: string;
 }
 
 /** A session row. `sessionType`, `nextSeq` and `activeRunId` are internal and never read through here except where noted. */
@@ -411,6 +413,8 @@ export interface MessageLabelRow {
   sourcesRead?: unknown;
   requestedBy?: string;
   authorUserId?: string;
+  /** Who sent a collaborator's turn the harness wrote. */
+  senderId?: string;
   runId?: string;
   respondingAgentKey?: string;
   sharedFrom?: unknown;
@@ -1340,11 +1344,11 @@ export interface ConversationRepository {
     projectIds: string[],
     scope?: ListScope,
   ): Promise<Map<string, number>>;
-  /** Compare models: the hidden branches of a chat that its owner started, oldest first. */
+  /** Compare models: the hidden branches of a chat that `userId` started, or anyone when not given, oldest first. */
   listBranches(
     orgId: string,
     parentId: string,
-    userId: string,
+    userId: string | undefined,
     tx?: Tx,
   ): Promise<ChatSessionDto[]>;
   /** Compare models: every branch the user started, in any chat, last touched before `beforeMs`. */
@@ -1661,6 +1665,12 @@ export interface ConversationRepository {
     feedback: unknown,
     tx?: Tx,
   ): Promise<MessageDto | null>;
+  /**
+   * Records on an answer that stays that a failed try to generate it again carried out an action
+   * (`metadata.ranAction`): for as long as the answer is there, unlike the chat's list of failures, which keeps only
+   * the newest. Not stamped: neither its text nor who can read it changes.
+   */
+  markAnswerActed(messageId: string, orgId: string, tx?: Tx): Promise<void>;
   /**
    * Messages of the org by id, in any of its chats and removed ones included, with their labels: for the
    * reader check only. Ids that are not messages of the org are left out.
@@ -2035,11 +2045,13 @@ export interface ConversationRepository {
   /**
    * The record ids that unredacted citations of the org name, those of graph records only (`namesGraphRecord`), in
    * order after `after`, from at most `limit` citations; `next` is where the following page starts, null at the end.
+   * `among`: only those of these records.
    */
   listCitedRecordIds(
     orgId: string,
     after: string | null,
     limit: number,
+    among?: readonly string[],
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /**
    * The record ids the org's answers say their tools read (`sourcesRead`, live items left out), from at most `limit`
@@ -2092,10 +2104,14 @@ export interface ConversationRepository {
   ): Promise<{ recordIds: string[]; next: string | null }>;
   /** Whether a redaction of the org is unfinished, or finished at or after `sinceMs`. */
   redactionsSince(orgId: string, sinceMs: number): Promise<boolean>;
-  /** For each record id some message of the org attaches, one session whose message does. */
+  /**
+   * For each record id some message of the org carries, one session whose message does. With the file's owner in
+   * `ownerOf`, one that someone else is noted to have put it on carries it only as a copy (`rowsCarrying`).
+   */
   findAttachmentCarriers(
     orgId: string,
     recordIds: readonly string[],
+    ownerOf?: ReadonlyMap<string, string>,
   ): Promise<Map<string, string>>;
   /**
    * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
@@ -2206,13 +2222,13 @@ export interface ConversationRepository {
   ): Promise<SessionAttachmentRef[]>;
   /**
    * Which of `recordIds` a message of the org carries, deleted sessions (unless `liveOnly`) and unmigrated legacy
-   * chats included, outside `exceptSessionId` when given.
+   * chats included, outside `exceptSessionId` when given. `ownerOf` as in `findAttachmentCarriers`.
    */
   listCarriedAttachments(
     orgId: string,
     recordIds: readonly string[],
     exceptSessionId?: string,
-    opts?: { liveOnly?: boolean },
+    opts?: { liveOnly?: boolean; ownerOf?: ReadonlyMap<string, string> },
   ): Promise<string[]>;
   /** Deleted sessions of every org that carry no `deletedAt`, by id after `after`. */
   listUndatedDeleted(

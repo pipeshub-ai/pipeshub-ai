@@ -1558,6 +1558,10 @@ describe('replaceTurnWithBranch', () => {
       { _id: 'q1', messageType: 'user_query', content: 'Bob asks', authorUserId: OTHER },
       { _id: 'a1', messageType: 'bot_response', content: 'For Bob', requestedBy: OTHER },
       { _id: 'n1', messageType: 'note', content: 'Bob notes', authorUserId: OTHER },
+      // A turn on the harness names its sender alone.
+      ...['user_query', 'bot_response', 'error', 'tool_call'].map((messageType) => ({ _id: 's1', messageType, content: 'Bob', senderId: OTHER })),
+      // A chat that was given away and back: the owner is named as author of what someone else sent.
+      ...['user_query', 'note'].map((messageType) => ({ _id: 's2', messageType, content: 'Bob', senderId: OTHER, authorUserId: OWNER })),
     ]) {
       const repo = fakeRepo([{ _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER }, theirs])
       const out = await replaceTurnWithBranch(target, branch, 2, undefined, repo as never).then(
@@ -1566,6 +1570,7 @@ describe('replaceTurnWithBranch', () => {
       )
       expect(out, theirs.messageType).to.be.instanceOf(ConflictError)
       expect(repo.deleteMessages.called, theirs.messageType).to.equal(false)
+      expect(await othersWroteFrom(target, 2, repo as never), theirs.messageType).to.equal(true)
     }
   })
 
@@ -1593,6 +1598,8 @@ describe('replaceTurnWithBranch', () => {
   })
 
   it("replaces rows that are all the owner's, rows from before authors were stored included", async () => {
+    // Sent by the owner, with someone else named as author: the sender counts.
+    expect(await othersWroteFrom(target, 0, fakeRepo([{ _id: 'q-given', messageType: 'user_query', senderId: OWNER, authorUserId: OTHER }]) as never)).to.equal(false)
     const repo = fakeRepo([
       { _id: 'q0', messageType: 'user_query', content: 'Mine', authorUserId: OWNER },
       { _id: 'a0', messageType: 'bot_response', content: 'For me', requestedBy: OWNER },

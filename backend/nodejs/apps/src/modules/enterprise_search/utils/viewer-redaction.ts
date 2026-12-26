@@ -36,6 +36,7 @@
  */
 import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import type { ConnectionLimit } from '../../../libs/utils/connection-limit';
 import { withheldCitation } from '../../agent-harness/projection/citation-access';
 import { sharedNotFound } from '../../agent-harness/projection/audiences';
 import { LIVE_RECORD_ID_PREFIX } from '../../agent-harness/projection/citation-source';
@@ -249,12 +250,7 @@ export const beforeDeadline = async <T>(
   }
 };
 
-/** What a connected app (an OAuth app or a personal access token) may see. */
-export interface ConnectionLimit {
-  apps: string[];
-  recordGroups: string[];
-  records: string[];
-}
+export { connectionLimitOf } from '../../../libs/utils/connection-limit';
 
 /**
  * `connectionLimit`: the limit of the connected app the viewer reads through, `null` for none (a session, or an
@@ -278,28 +274,6 @@ export const viewerOf = (
   orgId: String(orgId),
   ...(connectionLimit !== undefined && { connectionLimit }),
 });
-
-const idList = (v: unknown): string[] =>
-  Array.isArray(v)
-    ? v.filter((i): i is string => typeof i === 'string' && i !== '')
-    : [];
-
-/**
- * The connected-app limit of an authenticated request's user: a personal access token's or an OAuth app's, `null`
- * when there is none. A limit of the wrong shape limits to nothing, never to everything.
- */
-export const connectionLimitOf = (user: unknown): ConnectionLimit | null => {
-  const u = user as
-    { knowledgeLimit?: unknown; oauthAppKnowledgeLimit?: unknown } | undefined;
-  const limit = u?.knowledgeLimit ?? u?.oauthAppKnowledgeLimit;
-  if (limit === undefined || limit === null) return null;
-  const l = (typeof limit === 'object' ? limit : {}) as Record<string, unknown>;
-  return {
-    apps: idList(l.apps),
-    recordGroups: idList(l.recordGroups),
-    records: idList(l.records),
-  };
-};
 
 /**
  * What the query service said about records and addresses. Kept across the
@@ -2300,6 +2274,29 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     (parseSourcesRead((withReads(m) as { sourcesRead?: unknown }).sourcesRead)
       ?.recordIds.length ?? 0) === 0 &&
     !(m.messageType === 'error' && (m.parts ?? []).length === 0);
+  // What the viewer brought themselves. A row that names nobody does not say so in another person's chat, nor when copied.
+  const broughtByViewer = broughtByAsker(
+    messages.filter((m) => !isOthers(m) && isAskedBy(m, viewer.userId)),
+  );
+  // The sources the asker's own run opened for them: what the answer cites, what the run read as them, and what they
+  // brought. One that only a service agent, or an earlier answer, had read may never have been open to them, so its
+  // deletion is not told.
+  const openedForAsker = (m: M): ReadonlySet<string | undefined> => {
+    // A row that comes without what its run read is looked up, as it is to judge the answer.
+    const read = withReads(m);
+    const told = recordsTold(read);
+    // An agent's chat may not say whom a run read as: there only what `unshownOf` counts.
+    const ownReads =
+      opts.agentChat === true
+        ? unshownOf(m)
+        : (parseSourcesRead((read as { sourcesRead?: unknown }).sourcesRead)
+            ?.recordIds ?? []);
+    return new Set([
+      ...(m.citations ?? []).map(recordIdOf),
+      ...broughtByViewer,
+      ...(readsAsAgent(read) ? [] : ownReads.filter((id) => !told.has(id))),
+    ]);
+  };
   // A record published to the viewer counts for their own answers alone.
   const publishedFor = (
     m: M,
@@ -2359,8 +2356,7 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     // What the run read as a service agent, or was given so: the agent itself has to be able to open it still.
     const byAgent = agentLost.get(m);
     // A settled denial hides the answer whatever else could not be checked. A deleted record is one: whether its asker
-    // could still open it before is not known. They are told that it was deleted when the answer itself used all that is
-    // closed; a source only the question names, or an earlier answer, is told like one they can't open.
+    // could still open it before is not known.
     if (
       byAgent === ANSWER_LOST ||
       (beyondLimit(m) && namesNoSource(m) && fresh?.(m) !== true) ||
@@ -2378,8 +2374,16 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     const closedUrls = urls.filter(
       (u) => readable.asked.has(`u:${u}`) && !okUrl(u),
     );
+    const unverified =
+      byAgent !== undefined ||
+      own.unknown ||
+      ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
+      urls.some((u) => !readable.asked.has(`u:${u}`));
     if (closed.length > 0 || closedUrls.length > 0) {
-      // Both lists were written as the answer was made, from sources its run was given after an access check.
+      // The asker is told of a deletion only when it alone hides their answer, nothing is left unchecked, and the answer
+      // itself used all that is closed: a source only the question names, or an earlier answer, is told like one they
+      // can't open, whether it is missing or not accessible.
+      const opened = openedForAsker(m);
       const used = new Set([
         ...(m.citations ?? []).map(recordIdOf),
         ...(parseSourcesRead(
@@ -2387,25 +2391,26 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
         )?.recordIds ?? []),
       ]);
       const isDeleted = (id?: string): boolean =>
-        id !== undefined && used.has(id) && readable.deleted?.has(id) === true;
+        id !== undefined &&
+        used.has(id) &&
+        opened.has(id) &&
+        readable.deleted?.has(id) === true;
       // The address of a deleted record it cites is that record's.
       const deletedAt = new Set(
         (m.citations ?? [])
           .filter((c) => isDeleted(recordIdOf(c)))
           .map((c) => metaOf(c)?.webUrl),
       );
-      return !isOthers(m) &&
+      return !unverified &&
+        !isOthers(m) &&
+        isAskedBy(m, viewer.userId) &&
+        !judgedWhole(m) &&
         closed.length > 0 &&
         closed.every(isDeleted) &&
         closedUrls.every((u) => deletedAt.has(u))
         ? ANSWER_DELETED
         : ANSWER_LOST;
     }
-    const unverified =
-      byAgent !== undefined ||
-      own.unknown ||
-      ids.some((id) => !readable.asked.has(`i:${id}`) || mayBePublished(id)) ||
-      urls.some((u) => !readable.asked.has(`u:${u}`));
     if (!unverified || fresh?.(m) === true) return null;
     return own.unnamed && isOthers(m) ? ANSWER_UNNAMED : ANSWER_UNCONFIRMED;
   };
@@ -2418,6 +2423,8 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
     if (!isAnswer(m)) return null;
     const t = turnOf[i] ?? 0;
     const v = verdictOf(m, t);
+    // A deletion is told only when nothing is left unchecked, and rows of this turn were not read.
+    if (v === ANSWER_DELETED && unreadTurn(t)) return ANSWER_LOST;
     if (v !== null) return v;
     const unconfirmed =
       unreadTurn(t) ||
@@ -2703,6 +2710,8 @@ async function builtOnHidden(
   const deadline =
     opts.known?.deadline ??
     Date.now() + (opts.timeoutMs ?? TURN_READ_TIMEOUT_MS);
+  const known = opts.known ?? newReadable();
+  const callersDeadline = known.deadline;
   const rowsBefore = opts.rowsBefore ?? storedRowsBefore(viewer.orgId);
   const placesOf = opts.placesOf ?? storedPlacesOf(viewer.orgId);
   const placed = new Map<string, Array<{ m: ViewerMessage; seq: number }>>();
@@ -2763,20 +2772,24 @@ async function builtOnHidden(
         }
         carried = rows.slice(0, start);
         const judged = rows.slice(start);
+        // Its access checks end with this read; the caller's own keep the time they had.
+        known.deadline = deadline;
         const seen = await redactMessagesFor(
           appConfig,
           viewer,
           judged,
           ownerOf,
           {
-            ...(opts.known !== undefined && { known: opts.known }),
+            known,
             ...(opts.timeoutMs !== undefined && { timeoutMs: opts.timeoutMs }),
             ...(opts.agentReadsCount === true && { agentReadsCount: true }),
             ...(opts.agentChat === true && { agentChat: true }),
             ...(opts.agentKey !== undefined && { agentKey: opts.agentKey }),
             whole: true,
           },
-        );
+        ).finally(() => {
+          known.deadline = callersDeadline;
+        });
         judged.forEach((row, i) => {
           if (
             isAnswer(row) &&

@@ -418,6 +418,21 @@ describe('a refused project change', () => {
     });
   });
 
+  it('editing starts from the instructions somebody else saved since the page opened', async () => {
+    const reader = readCache();
+    await renderWorkspace();
+    h.update.mockRejectedValueOnce({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    h.get.mockResolvedValue({ ...PROJECT, instructions: 'Answer in German.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(reader.result.current?.instructions).toBe('Answer in German.'));
+
+    h.update.mockResolvedValue({ ...PROJECT, instructions: 'Answer in German.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Edit instructions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save instructions' }));
+
+    await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { instructions: 'Answer in German.' }));
+  });
+
   it('starts an edit of the instructions from the reloaded ones', async () => {
     h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
     const reader = readCache();

@@ -946,7 +946,10 @@ const legacyFileOfKey = (key: string): LegacyFile | undefined => {
   }
 };
 
-/** Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. */
+/**
+ * Who a row is: the person who wrote a question or note, or who asked for an answer, card or error. A row that names
+ * neither is its sender's (a collaborator's turn as the harness stores it), else the chat owner's.
+ */
 export const rowAuthorOf = (
   row: ReaderRow,
   ownerId: string | undefined,
@@ -957,7 +960,7 @@ export const rowAuthorOf = (
     row.messageType === SHARED_ANSWER
       ? (idOf(row.authorUserId) ?? idOf(row.requestedBy))
       : idOf(row.requestedBy);
-  return by ?? ownerId;
+  return by ?? idOf(row.senderId) ?? ownerId;
 };
 
 /**
@@ -1621,7 +1624,9 @@ class Judge {
   }
 
   askerOf(row: ReaderRow): string | undefined {
-    return idOf(row.requestedBy) ?? this.ownerOfSession(row);
+    return (
+      idOf(row.requestedBy) ?? idOf(row.senderId) ?? this.ownerOfSession(row)
+    );
   }
 
   /**
@@ -1687,6 +1692,9 @@ class Judge {
                 consentTo: stored.consentTo,
                 ...(stored.requestedBy !== undefined && {
                   requestedBy: stored.requestedBy,
+                }),
+                ...(stored.senderId !== undefined && {
+                  senderId: stored.senderId,
                 }),
                 ...(stored.respondingAgentKey !== undefined && {
                   respondingAgentKey: stored.respondingAgentKey,
@@ -3508,7 +3516,10 @@ class Judge {
     const responder = idOf(row.respondingAgentKey);
     if (responder !== undefined) self.responders.add(responder);
     const { label, state, short } = versionAt(row, ref.ver, false);
-    const asker = askerKey(idOf(row.requestedBy), sessionId);
+    const asker = askerKey(
+      idOf(row.requestedBy) ?? idOf(row.senderId),
+      sessionId,
+    );
     if (state !== 'ok' || !label) {
       // Its asker reads past it; nobody else does, and nothing behind it is read.
       const part = self.part(asker);
@@ -4072,6 +4083,7 @@ const withStoredLabel = (
         ...(stored.requestedBy !== undefined && {
           requestedBy: stored.requestedBy,
         }),
+        ...(stored.senderId !== undefined && { senderId: stored.senderId }),
         ...(stored.agentUsersOnly !== undefined && {
           agentUsersOnly: stored.agentUsersOnly,
         }),
@@ -6281,6 +6293,7 @@ export function hiddenView(row: ReaderRow & Plain): Record<string, unknown> {
     'updatedAt',
     'inReplyTo',
     'requestedBy',
+    'senderId',
   ] as const) {
     if (row[field] !== undefined) out[field] = row[field];
   }

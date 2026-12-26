@@ -134,6 +134,7 @@ from app.services.chat_attachments import documents, presentations
 from app.services.chat_attachments.abandoned import (
     CarriedLookupError,
     NodeCarriedLookup,
+    recorded_uploaders,
 )
 from app.services.chat_attachments.cancelled import (
     UploadMarker,
@@ -2709,6 +2710,7 @@ class AttachmentEraseItem(BaseModel):
 
     recordId: str = Field(min_length=1, max_length=128)
     ownerId: str = Field(min_length=1, max_length=128)
+    onlyIfRecorded: bool = False
 
 
 class AttachmentEraseRequest(BaseModel):
@@ -2745,7 +2747,10 @@ async def erase_attachments(
             lambda user_id, record_ids: _records_owned_by(graph_provider, org_id, user_id, record_ids),
         )
         report = await eraser.erase(
-            org_id, [AttachmentRef(record_id=item.recordId, owner_id=item.ownerId) for item in payload.attachments]
+            org_id, [
+                AttachmentRef(record_id=item.recordId, owner_id=item.ownerId, only_if_recorded=item.onlyIfRecorded)
+                for item in payload.attachments
+            ]
         )
         logger.info(
             "attachments.erased attachments=%d blobs=%d refused=%d unrecorded=%d",
@@ -2882,7 +2887,8 @@ async def delete_chat_attachment(
             raise HTTPException(status_code=404, detail="Attachment not found")
         # A sent message still shows this attachment; it goes with that conversation's purge.
         try:
-            carried = await NodeCarriedLookup(config_service)(org_id, [record_id])
+            # An upload whose record names no uploader is sent without one: any message that shows it keeps it.
+            carried = await NodeCarriedLookup(config_service)(org_id, [record_id], recorded_uploaders([(record_id, record)]))
         except CarriedLookupError as exc:
             raise HTTPException(status_code=503, detail="Attachment use check unavailable") from exc
         if record_id in carried:

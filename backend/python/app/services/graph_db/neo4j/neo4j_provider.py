@@ -136,6 +136,7 @@ from app.core.org_context import (
 )
 from app.edition import extra_node_collections
 from app.exceptions.graph_db_exceptions import (
+    MEMORY_LIMIT_CODES,
     GraphIndexNotReady,
     GraphLockUnavailableError,
     GraphMemoryLimitError,
@@ -282,6 +283,7 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.team_grant_role import (
     TEAM_GRANT_ROLES,
     cypher_team_grant_role,
+    team_level,
 )
 from app.services.graph_db.common.utils import (
     AGENT_ENGINE_FIELDS,
@@ -536,6 +538,13 @@ EDGE_DELETE_BATCH_SIZE = 2000  # Batch size for edge deletion to avoid huge sing
 # DETACH DELETE holds every touched node/rel in txn state; a mid-size code repo
 # is 100k+ blocks and blows dbms.memory.transaction.total.max (~70% of heap).
 BLOCK_DELETE_BATCH_SIZE = 500
+# The same limit for the nodes a cascade deletes by id: a record takes its permission, hierarchy and entity edges with it.
+NODE_DELETE_BATCH_SIZE = 500
+# A delete the server refused with one of these is split and sent again, so the refusal is not logged as a failed query.
+_DELETE_REFUSED_FOR_MEMORY = (*MEMORY_LIMIT_CODES, "Neo.TransientError.General.TransactionOutOfMemoryError")
+# Single nodes of one batch the server may refuse before the rest of the batch waits for the next delete: with that many
+# refused it has no memory for any, and each further node would be one more statement.
+_NODES_REFUSED_PER_BATCH = 10
 _BLOCK_FULLTEXT_INDEX = "block_text_org"
 
 # One node per stored taxonomy alias, so alias matches seek an index instead
@@ -620,7 +629,12 @@ _METADATA_FILTERS: tuple[tuple[str, str, str, str, str], ...] = (
 _RETIRED_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in sorted(RETIRED_ROLES)) + "]"
 
 # What a member gets from a team's grant; the matches name the edges team_grant and team_member.
-_TEAM_GRANT_ROLE_CYPHER = cypher_team_grant_role("team_grant", "team_member")
+
+
+def _team_grant_role(target_var: str) -> str:
+    return cypher_team_grant_role("team_grant", "team_member", target_var)
+
+
 
 # The roles a knowledge base grant can carry; any other direct role is no access.
 _KB_ROLES_CYPHER = "[" + ", ".join(f"'{r}'" for r in TEAM_GRANT_ROLES) + "]"
@@ -15317,25 +15331,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             return ([], False)
 
     async def _delete_type_docs_matching_record_keys(
-        self, transaction: str | None, keys: list[str]
+        self, transaction: str | None, keys: list[str], batch_size: int = 5000
     ) -> int:
         """Remove type nodes whose id matches a record id (edge optional)."""
         if not keys or not self.client:
             return 0
         deleted = 0
         for label in self._record_type_labels():
-            results = await self.client.execute_query(
-                f"""
-                UNWIND $keys AS rid
-                OPTIONAL MATCH (t:`{label}` {{id: rid}})
-                WITH t, rid WHERE t IS NOT NULL
-                DETACH DELETE t
-                RETURN rid
-                """,
-                parameters={"keys": keys},
-                txn_id=transaction,
-            )
-            deleted += len(results or [])
+            for i in range(0, len(keys), batch_size):
+                results = await self.client.execute_query(
+                    f"""
+                    UNWIND $keys AS rid
+                    OPTIONAL MATCH (t:`{label}` {{id: rid}})
+                    WITH t, rid WHERE t IS NOT NULL
+                    DETACH DELETE t
+                    RETURN rid
+                    """,
+                    parameters={"keys": keys[i:i + batch_size]},
+                    txn_id=transaction,
+                )
+                deleted += len(results or [])
         return deleted
 
     async def _sweep_orphan_type_docs_for_org(
@@ -15479,7 +15494,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         transaction: str,
         keys: list[str],
         collection: str,
-        batch_size: int = 5000,
+        batch_size: int = NODE_DELETE_BATCH_SIZE,
         *,
         retry_conflicts: bool = False,
         stats: dict[str, int] | None = None,
@@ -15490,7 +15505,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         for a connector purge whose connector row was written first and covers them.
 
         With ``retry_conflicts`` (auto-committed batches only) a batch that lost to a
-        concurrent writer's lock (a deadlock) is run again: it rolled back whole.
+        concurrent writer's lock (a deadlock) is run again: it rolled back whole. One the
+        server refused for memory is split in two, down to a single node. A single node
+        refused fails its batch, but the rest of the batch is still deleted, up to
+        ``_NODES_REFUSED_PER_BATCH`` refused nodes: a retry meets the same node again.
+        Inside an explicit transaction a refusal ends the transaction, so nothing is split.
         ``backoff_base`` sets the wait before each retry (the cascade's 50 ms by default);
         a connector delete passes ``CONNECTOR_DELETE_BASE_SECONDS``, since indexing jobs
         still in flight keep writing its records for seconds.
@@ -15506,11 +15525,16 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         total_deleted = 0
         failed_batches = 0
+        splits = 0
         total_batches = (len(keys) + batch_size - 1) // batch_size
 
         for i in range(0, len(keys), batch_size):
             batch_keys = keys[i:i + batch_size]
             batch_num = (i // batch_size) + 1
+            deleted_in_batch = 0
+            pending = [batch_keys]
+            refused: Exception | None = None
+            nodes_refused = 0
 
             # A record's keys get their token in the statement that removes it.
             query = f"""
@@ -15531,28 +15555,45 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             """
 
             try:
-                for attempt in range(CASCADE_ATTEMPTS):
-                    try:
-                        results = await self.client.execute_query(
-                            query,
-                            parameters={"keys": batch_keys, **link_mark_params()},
-                            txn_id=transaction
-                        )
-                        note_marked(results)
-                        break
-                    except Exception as batch_error:
-                        if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
-                            raise
-                        if stats is not None:
-                            stats["retries"] = stats.get("retries", 0) + 1
-                        if backoff_base is None:
-                            await cascade_backoff(attempt)
-                        else:
-                            await cascade_backoff(attempt, base=backoff_base)
+                while pending:
+                    part = pending.pop()
+                    can_split = retry_conflicts and len(part) > 1
+                    for attempt in range(CASCADE_ATTEMPTS):
+                        try:
+                            with expecting(*_DELETE_REFUSED_FOR_MEMORY) if can_split else contextlib.nullcontext():
+                                results = await self.client.execute_query(
+                                    query,
+                                    parameters={"keys": part, **link_mark_params()},
+                                    txn_id=transaction
+                                )
+                            note_marked(results)
+                            deleted_in_part = results[0]["deleted_count"] if results else 0
+                            deleted_in_batch += deleted_in_part
+                            total_deleted += deleted_in_part
+                            break
+                        except Exception as batch_error:
+                            if can_split and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
+                                half = len(part) // 2
+                                pending += [part[half:], part[:half]]
+                                splits += 1
+                                break
+                            if retry_conflicts and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
+                                refused = batch_error
+                                nodes_refused += 1
+                                if nodes_refused >= _NODES_REFUSED_PER_BATCH:
+                                    pending.clear()
+                                break
+                            if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
+                                raise
+                            if stats is not None:
+                                stats["retries"] = stats.get("retries", 0) + 1
+                            if backoff_base is None:
+                                await cascade_backoff(attempt)
+                            else:
+                                await cascade_backoff(attempt, base=backoff_base)
 
-                deleted_in_batch = results[0]["deleted_count"] if results else 0
-                total_deleted += deleted_in_batch
-
+                if refused is not None:
+                    raise refused
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
                         f"Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
@@ -15563,6 +15604,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                         op="_delete_nodes_by_keys", step="batch_delete", collection=collection)
                 failed_batches += 1
 
+        if splits:
+            self.logger.warning(
+                f"Neo4j refused {splits} delete(s) from {collection} for transaction memory; each was split into smaller ones"
+            )
         if failed_batches == 0:
             self.logger.info(f"Deleted {total_deleted} nodes from {collection} in {total_batches} batch(es)")
         else:
@@ -17147,7 +17192,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                  directAccess + groupAccess + recordGroupAccess + nestedRgAccess + directUserRgAccess + inheritedRgAccess + groupInheritedRgAccess + orgAccess + orgRgAccess + kbDirectAccess + kbTeamAccess AS allAccess
             WHERE size([a IN allAccess WHERE a.source IS NOT NULL]) > 0
             RETURN allAccess, directAccess, groupAccess, recordGroupAccess, nestedRgAccess, directUserRgAccess, inheritedRgAccess, groupInheritedRgAccess, orgAccess, orgRgAccess, kbDirectAccess, kbTeamAccess
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb2")).replace(
                 "__KB_EDGE_OK__", _kb_edge_role_ok("kbPerm"))
 
             # Seconds to plan. The app list travels in a map, as in `_kh_query`, so that one cached plan serves users
@@ -18228,7 +18273,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             ORDER BY priority DESC
             LIMIT 1
             RETURN role AS role
-            """.replace("__TEAM_GRANT_ROLE__", _TEAM_GRANT_ROLE_CYPHER).replace(
+            """.replace("__TEAM_GRANT_ROLE__", _team_grant_role("kb")).replace(
                 "__RETIRED_ROLES__", _RETIRED_ROLES_CYPHER).replace("__KB_ROLES__", _KB_ROLES_CYPHER)
 
             results = await self.client.execute_query(
@@ -18354,7 +18399,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 UNION
                 MATCH (u)-[team_member:PERMISSION {{type: "USER"}}]->(team:Teams)-[team_grant:PERMISSION {{type: "TEAM"}}]->(kb:App)
                 WHERE team.orgId = $org_id
-                RETURN kb, {_TEAM_GRANT_ROLE_CYPHER} AS stored_role, false AS is_direct
+                RETURN kb, {_team_grant_role('kb')} AS stored_role, false AS is_direct
             }}
             WITH kb, is_direct,
                  CASE WHEN stored_role IN {_RETIRED_ROLES_CYPHER} THEN 'READER' ELSE stored_role END AS role
@@ -21562,7 +21607,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         user_ids: list[str],
         team_ids: list[str],
         role: str,
-        transaction: str | None = None
+        transaction: str | None = None,
+        *,
+        team_roles: dict[str, str] | None = None,
     ) -> dict:
         """Create permissions for users and teams on a knowledge base"""
         try:
@@ -21600,6 +21647,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     "to_id": kb_id,
                     "to_collection": CollectionNames.APPS.value,
                     "type": "TEAM",
+                    **({"role": team_roles[team_id]} if team_roles else {}),
                     "createdAtTimestamp": timestamp,
                     "updatedAtTimestamp": timestamp,
                 }
@@ -21622,6 +21670,28 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="create_kb_permissions")
             return {"success": False, "reason": str(e)}
+
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """See the interface."""
+        # The edge is locked before its role is read: a level written meanwhile is seen, not overwritten.
+        rows = await self.client.execute_query(
+            """
+            MATCH (team:Teams)-[r:PERMISSION {type: "TEAM"}]->(kb:App {id: $kb_id, type: "KB"})
+            WHERE team.id IN $team_ids AND team.orgId = $org_id AND kb.orgId = $org_id AND kb.isHidden = true
+            SET r.matchLock = true
+            WITH team, r, (coalesce(r.role, '') = '' OR (NOT $only_missing AND r.role <> $role)) AS changes
+            SET r.role = CASE WHEN changes THEN $role ELSE r.role END,
+                r.updatedAtTimestamp = CASE WHEN changes THEN $timestamp ELSE r.updatedAtTimestamp END
+            REMOVE r.matchLock
+            WITH team, changes WHERE changes
+            RETURN DISTINCT team.id AS id
+            """,
+            parameters={"kb_id": kb_id, "team_ids": list(team_ids), "org_id": org_id, "role": role,
+                        "only_missing": only_missing, "timestamp": get_epoch_timestamp_in_ms()},
+        )
+        return [r["id"] for r in rows or []]
 
     async def _kb_grantable_team_ids(
         self, kb_id: str, team_ids: list[str], transaction: str | None
@@ -21750,13 +21820,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             }
 
     async def limit_project_files_access(
-        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], transaction: str | None = None,
     ) -> dict[str, int] | None:
         """See the interface."""
-        return await self._in_copy_transaction(transaction, lambda tx: self._limit_project_files(kb_id, org_id, users, team_ids, tx))
+        return await self._in_copy_transaction(transaction, lambda tx: self._limit_project_files(kb_id, org_id, users, teams, tx))
 
     async def _limit_project_files(
-        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], tx: str | None,
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], tx: str | None,
     ) -> dict[str, int] | None:
         # The collection and its grants are write-locked before they are read, so a change made meanwhile is seen.
         rows = await self.client.execute_query(
@@ -21776,7 +21846,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         if not rows:
             return None
-        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows if r["ref"]], users, team_ids)
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows if r["ref"]], users, teams)
         if limit.remove:
             await self.client.execute_query(
                 """
@@ -21852,7 +21922,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 properties(entity) as entity_props,
                 labels(entity) as entity_labels,
                 properties(r) as rel_props,
-                id(r) as rel_id
+                id(r) as rel_id,
+                coalesce(kb.isHidden, false) <> false as project_files
             """
 
             results = await self.client.execute_query(
@@ -21893,6 +21964,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     # Team permissions
                     permission["name"] = entity_props.get("name")
                     permission["role"] = None  # Teams don't have roles
+                    # A project's level for the team; an ordinary collection has none.
+                    permission["teamRole"] = team_level(rel_props.get("role")) if r.get("project_files") else None
                     permission["userId"] = None
                     permission["email"] = None
 
@@ -32665,7 +32738,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -32810,7 +32883,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 MATCH (team:Teams)-[team_grant:PERMISSION {{type: 'TEAM'}}]->(target)
                 MATCH (principal)-[team_member:PERMISSION {{type: 'USER'}}]->(team)
                 WHERE team.orgId = target.orgId
-                WITH {_TEAM_GRANT_ROLE_CYPHER} AS team_role
+                WITH {_team_grant_role('target')} AS team_role
                 WHERE team_role IS NOT NULL
                 RETURN collect(DISTINCT team_role) AS team_roles
             }}
@@ -32911,7 +32984,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 collect(DISTINCT CASE WHEN direct_perm.role IN {_RETIRED_ROLES_CYPHER} THEN 'READER'
                                       WHEN {node_var}.type <> 'KB' OR direct_perm.role IN {_KB_ROLES_CYPHER} THEN direct_perm.role
                                       ELSE null END) AS direct_roles,
-                collect(DISTINCT {_TEAM_GRANT_ROLE_CYPHER}) AS team_kb_roles_list
+                collect(DISTINCT {_team_grant_role(node_var)}) AS team_kb_roles_list
 
             WITH {node_var}, {user_var}, has_user_app_rel, has_team_app_rel, has_direct_perm,
                 // The highest of the direct grants (normally one)

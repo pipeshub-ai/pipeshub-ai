@@ -69,6 +69,8 @@ function editFlow(options: {
   unansweredQuestion?: string
   /** The card's answers sent a second time, after the reply to the first send. */
   answersSentTwice?: boolean | string
+  /** A message added while the reply that asked the card was written. */
+  addedBeforeCard?: string
   /** Whose the chat was until it was handed to the one who asks now. */
   handedOverFrom?: string
   /** Changed answers to the card, sent in place of an edit. */
@@ -119,6 +121,7 @@ function editFlow(options: {
           messageType: 'bot_response',
           content: 'Which one do you enjoy?',
           ...(turn === 'card-on-reply' ? { tools: [{ toolName: 'ask_user_question' }] } : {}),
+          ...(options.addedBeforeCard ? { parts: [{ type: 'user_input', content: options.addedBeforeCard, messageSeq: 1 }] } : {}),
         } as never)
         if (turn !== 'card-on-reply') {
           store.addMessage(session, {
@@ -644,6 +647,25 @@ describe('es_controller editing the last question', () => {
           .to.deep.equal([FIRST_QUESTION, 'Tool approval: allow once', CARD_ANSWERS])
       })
     })
+
+    for (const edit of [undefined, 'What changed in v2?']) {
+      it(`keeps the turn when a message was added before its card, ${edit ? 'edited' : 'not edited'}`, async () => {
+        const run = await startStream(editFlow({ edit, turn: 'card', addedBeforeCard: 'And the older ones?' }), controllerModule, undefined, { wait: false })
+        await run.done
+        await settle()
+
+        expect(run.res.eventsOf('RUN_ERROR')[0]?.data.message).to.match(/You added messages while this answer was being written/)
+        expect(run.ai.streamCalls).to.deep.equal([])
+        expect(rowsOf(run)).to.deep.equal([
+          `user_query: ${FIRST_QUESTION}`,
+          'bot_response: Which one do you enjoy?',
+          'tool_call: ',
+          `user_query: ${CARD_ANSWERS}`,
+          'bot_response: An older answer.',
+        ])
+        expect(run.messages()[1]?.parts).to.deep.equal([{ type: 'user_input', content: 'And the older ones?', messageSeq: 1 }])
+      })
+    }
 
     it('refuses an edit when the turn also answered an approval card', async () => {
       const run = await startStream(editFlow({ edit: 'What changed in v2?', turn: 'card-after-approval' }), controllerModule, undefined, { wait: false })
@@ -1176,11 +1198,13 @@ describe('es_controller editing the last question', () => {
 
       it('puts a question back as its writer\'s when the new answer cannot be saved', async () => {
         sinon.stub(searchUtils, 'handleRegenerationSuccess').rejects(new Error('database is down'))
-        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB })
+        const CARL = 'ca71ca71ca71ca71ca71ca71'
+        const run = await start({ edit: 'What changed in v2?', handedOverFrom: BOB, questionFields: { metadata: { partAuthorId: CARL } } })
         run.ai.send('RUN_FINISHED', finalAnswer('Two things.'))
         await end(run)
 
         expect(lastRow(run, 'user_query')).to.deep.equal({ content: FIRST_QUESTION, author: BOB, asker: null })
+        expect(JSON.stringify(run.messages().filter((m) => m.messageType === 'user_query').at(-1)?.metadata)).to.include(CARL)
       })
     })
 

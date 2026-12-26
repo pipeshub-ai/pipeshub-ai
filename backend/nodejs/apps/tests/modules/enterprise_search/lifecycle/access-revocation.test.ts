@@ -109,12 +109,12 @@ describe('conversation access revocation', () => {
 });
 
 describe('carried attachments route', () => {
-  let asked: Array<[string, string[]]>;
+  let asked: unknown[];
   beforeEach(() => {
     asked = [];
     setConversationRepository({
-      listCarriedAttachments: async (orgId: string, ids: string[]) => {
-        asked.push([orgId, ids]);
+      listCarriedAttachments: async (orgId: string, ids: string[], except?: string, opts?: { ownerOf?: Map<string, string> }) => {
+        asked.push([orgId, ids, except, [...(opts?.ownerOf ?? [])]]);
         return ids.filter((id) => id !== 'loose');
       },
     } as unknown as ConversationRepository);
@@ -142,7 +142,13 @@ describe('carried attachments route', () => {
     const { res, error } = await run({ recordIds: ['a', 'loose'] });
     expect(error).to.equal(undefined);
     expect(res.payload).to.deep.equal({ carried: ['a'] });
-    expect(asked).to.deep.equal([[ORG, ['a', 'loose']]]);
+    expect(asked).to.deep.equal([[ORG, ['a', 'loose'], undefined, []]]);
+  });
+
+  it('asks with the uploaders it is told', async () => {
+    const { error } = await run({ recordIds: ['a', 'b'], uploaders: { a: 'user-a' } });
+    expect(error).to.equal(undefined);
+    expect(asked).to.deep.equal([[ORG, ['a', 'b'], undefined, [['a', 'user-a']]]]);
   });
 
   it('refuses a token without an org, an empty or oversized list, and unknown fields', async () => {
@@ -151,6 +157,7 @@ describe('carried attachments route', () => {
       [{ recordIds: [] }, { orgId: ORG }],
       [{ recordIds: Array.from({ length: 201 }, (_, i) => `r${i}`) }, { orgId: ORG }],
       [{ recordIds: ['a'], orgId: 'other' }, { orgId: ORG }],
+      [{ recordIds: ['a'], uploaders: { a: '' } }, { orgId: ORG }],
     ] as const) {
       const { error } = await run(body, payload);
       expect(error).to.be.instanceOf(Error);

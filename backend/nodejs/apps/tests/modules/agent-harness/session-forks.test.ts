@@ -125,7 +125,7 @@ describe('SS3 fork transcript (FK-1) and artifact markers (FK-2)', () => {
 
   it('a question that is itself a copy keeps only a recorded author: its own fields can name who copied it', () => {
     const copied = (messageType: string, more: Record<string, unknown> = {}): ForkSourceMessage =>
-      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more });
+      sourceMessage({ messageType, content: 'words', citations: [], copied: true, ...more }, []);
     const authors = (...source: ForkSourceMessage[]): unknown[] =>
       forkTranscript(source, OWNER, OWNER).map((m) => m.fields.metadata?.[PART_AUTHOR_FIELD]);
     expect(authors(copied('user_query', { authorUserId: OWNER })), 'noted as nobody\'s').to.deep.equal([null]);
@@ -318,9 +318,10 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             ...(m.extra?.['sourcesRead'] !== undefined && { sourcesRead: m.extra['sourcesRead'] }),
             ...(m.extra?.['sourcesGiven'] !== undefined && { sourcesGiven: m.extra['sourcesGiven'] as never }),
           },
-          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }).earlier,
+          earlier: sourceMessage({ messageType: m.messageType, content: m.content, ...m.extra }, []).earlier,
           ...(m.extra !== undefined ? { extra: m.extra } : {}),
           ...(m.label !== undefined ? { label: m.label } : {}),
+          ...(m.messageType === 'bot_response' ? { stored: { ...m.extra, ...(m.failedTryActed && { actedSince: true }) } } : {}),
         })),
       });
       return Promise.resolve(sessionId);
@@ -359,6 +360,7 @@ function memoryBackend(): ForkBackend<InMemoryForkTx> {
             content: m.content,
             senderId: m.senderId,
             foreignTurn: m.foreignTurn === true,
+            ranAction: m.fields.metadata?.['ranAction'],
             copied: m.copied === true,
             ...(m.fields.appliedFilters ? { appliedFilters: m.fields.appliedFilters } : {}),
             citations: m.citations.map((c) => ({ citationId: c.citationId, data: store.citations.get(c.citationId) ?? null })),

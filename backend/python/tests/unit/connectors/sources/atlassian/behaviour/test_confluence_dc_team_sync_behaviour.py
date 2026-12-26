@@ -38,6 +38,11 @@ from app.config.constants.arangodb import (
 from app.connectors.core.base.sync_point.sync_point import (
     generate_record_sync_point_key,
 )
+from app.connectors.core.sync.run_context import (
+    SyncRunStats,
+    bind_run_stats,
+    unread_parts,
+)
 from app.connectors.sources.atlassian.confluence_datacenter.connector import (
     ConfluenceDataCenterConnector,
 )
@@ -46,6 +51,7 @@ from app.models.entities import AppUser, AppUserGroup, Record, RecordType, Webpa
 from app.models.permission import EntityType, PermissionType
 from app.sources.client.confluence.confluence import ConfluenceRESTClientViaToken
 from app.sources.external.confluence.confluence import ConfluenceDataSource
+from tests.support.log_capture import assert_event_absent, logged_line
 
 CONNECTOR_ID = "conf-dc-team-1"
 BASE = "https://confluence.example.com"
@@ -506,8 +512,10 @@ class TestUsersAndGroups:
         atlassian_api.on("GET", ACTIVE_USERS, {"results": [user("ana", "ana@example.com")]})
         logs = record_logs(connector)
 
+        bind_run_stats(SyncRunStats())
         await connector._sync_users()
 
+        assert unread_parts() == 1
         assert db.app_users == []
         assert atlassian_api.calls("GET", ACTIVE_USERS) == [] and atlassian_api.calls("GET", f"{API}/user/list") == []
         assert any("version could not be read" in m for m in logged(logs, "warning"))
@@ -1091,6 +1099,37 @@ class TestFullSyncCoverage:
         await connector.run_sync()
 
         assert connector.full_sync_coverage().complete is False
+
+    async def test_only_a_run_that_left_something_unread_ends_in_part(self, atlassian_api, db, store, search, caplog) -> None:
+        """Each incremental run reads from a checkpoint, which alone must not make it partial."""
+        caplog.set_level(logging.INFO)
+        connector = await make_connector(atlassian_api, db, store)
+        search.add("page", 0, listing([content("p1")]))
+        for _ in range(2):
+            bind_run_stats(SyncRunStats())
+            await connector.run_sync()
+            assert unread_parts() == 0
+        assert caplog.messages.count("✅ Confluence sync completed successfully") == 2
+        caplog.clear()
+
+        search.add("page", 0, json_response({"message": "boom"}, status=500))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 1
+        logged_line(caplog.records, logging.INFO, "✅ Confluence sync finished in part: parts not read 1")
+        assert_event_absent(caplog.records, "✅ Confluence sync completed successfully")
+
+        search.add("page", 0, listing([content("p1")]))
+        connector._list_space_content = AsyncMock(return_value=None)
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 2, "the full lists of the space's pages and blog posts"
+        del connector._list_space_content
+
+        atlassian_api.on("GET", f"{API}/space", json_response({"message": "busy"}, status=503))
+        bind_run_stats(SyncRunStats())
+        await connector.run_sync()
+        assert unread_parts() == 1, "the space list"
 
     async def test_a_page_listing_that_failed_halfway_makes_the_sync_incomplete(self, atlassian_api, db, store, search) -> None:
         connector = await make_connector(atlassian_api, db, store)

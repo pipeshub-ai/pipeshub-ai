@@ -18,6 +18,7 @@ import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import { allItRead, filesBehindEarlier } from './sources-read';
+import type { StoredAnswer } from './started-actions';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
 import { PART_AUTHOR_FIELD, saysNobody } from './memory-parts';
 
@@ -92,6 +93,8 @@ export interface ForkSourceMessage {
   earlier?: Array<EarlierPart & { othersContent?: string }>;
   /** A durable run's answer: its turn's label (P2.5a); absent: unlabelled. */
   label?: TurnLabel | null;
+  /** An answer as it is asked whether it ran an action, which its copy has to tell. Never copied. */
+  stored?: StoredAnswer;
   /** Itself a copy: one that names nobody was made before copies kept who said them. */
   copied?: boolean;
 }
