@@ -53,7 +53,8 @@ def _build_kv_store() -> "KeyValueStore[str] | None":
     is actually running. `None` when etcd is selected but `ETCD_URL` is
     unset (matches `EncryptedKeyValueStore`'s own hard requirement there,
     except this falls back to in-process instead of raising)."""
-    store_type_str = os.getenv("KV_STORE_TYPE", "redis").strip().lower()
+    # as the configuration store reads it (encrypted_store.py), so that both pick the same backend
+    store_type_str = (os.getenv("KV_STORE_TYPE") or "redis").lower()
 
     if store_type_str == "postgres":
         return KeyValueStoreFactory.create_store(

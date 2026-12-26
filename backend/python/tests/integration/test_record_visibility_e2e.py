@@ -74,6 +74,8 @@ from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
 from app.modules.named_entities.keys import named_entity_key
 from app.modules.named_entities.resolution import ResolvedEntity
 from app.modules.pipeline.models import Priority, StageJob, StageState
+from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -507,6 +509,7 @@ EXERCISED_HERE: dict[str, str] = {
     "find_next_queued_duplicate": "test_next_queued_duplicate",
     "update_queued_duplicates_status": "test_queued_duplicate_status_is_not_copied_onto_the_trash",
     "get_failed_records_by_org": "test_failed_records",
+    "count_connector_records_by_status": "test_failed_records",
     "get_records_with_refresh_intent": "test_records_with_a_refresh_request",
     "get_record_by_weburl": "test_weburl_lookup",
     "get_records_by_weburls": "test_weburl_lookup",
@@ -714,6 +717,9 @@ async def test_record_content_revisions(world: _World) -> None:
 async def test_failed_records(world: _World) -> None:
     g = world.graph
     assert _ids(await g.get_failed_records_by_org(world.org_id, world.connector_id)) == {world.ids["live_failed"]}
+    # The progress count leaves the trashed failure out, as the listing does.
+    counts = await g.count_connector_records_by_status(world.connector_id, [ProgressStatus.FAILED.value])
+    assert counts == {ProgressStatus.FAILED.value: 1}
 
 
 async def test_records_with_a_refresh_request(world: _World) -> None:
@@ -869,7 +875,7 @@ async def test_record_query_candidates(world: _World) -> None:
 
 async def test_record_query_rows(world: _World) -> None:
     rows = await world.graph.get_record_query_rows(
-        world.org_id, record_ids=[world.ids["live"], world.ids["trashed"]], pushdown={},
+        world.org_id, admitted=AdmittedIds.for_system_job(world.org_id, [world.ids["live"], world.ids["trashed"]]), pushdown=Pushdown(),
     )
     assert [row["_key"] for row in rows] == [world.ids["live"]]
 

@@ -1,4 +1,5 @@
 import { expect } from 'chai';
+import tls from 'tls';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -84,6 +85,26 @@ describe('StandaloneRedisProvider', () => {
     provider.createClient();
     const [options] = capture.capturedRedisArgs[0];
     expect(options.tls).to.deep.include({ rejectUnauthorized: false });
+  });
+
+  it('refuses anything below TLS 1.2', () => {
+    const provider = new StandaloneRedisProvider(config({ tls: true }));
+    provider.createClient();
+    const [options] = capture.capturedRedisArgs[0];
+    expect(options.tls.minVersion).to.equal('TLSv1.2');
+  });
+
+  it('keeps a higher process TLS floor (--tls-min-v1.3)', () => {
+    const before = tls.DEFAULT_MIN_VERSION;
+    tls.DEFAULT_MIN_VERSION = 'TLSv1.3';
+    try {
+      const provider = new StandaloneRedisProvider(config({ tls: true }));
+      provider.createClient();
+      const [options] = capture.capturedRedisArgs[0];
+      expect(options.tls.minVersion).to.equal('TLSv1.3');
+    } finally {
+      tls.DEFAULT_MIN_VERSION = before;
+    }
   });
 
   it('disables maxRetriesPerRequest for blocking clients', () => {

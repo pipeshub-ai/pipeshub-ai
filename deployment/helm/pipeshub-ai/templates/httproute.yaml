@@ -1,0 +1,47 @@
+{{- if (.Values.httpRoute).enabled -}}
+{{- $parentRefs := required "httpRoute.parentRefs is required when httpRoute.enabled is true: name the Gateway the route attaches to" .Values.httpRoute.parentRefs -}}
+{{- range $key := list "parentRefs" "hostnames" "connectorHostnames" }}
+{{- $value := get $.Values.httpRoute $key }}
+{{- if and $value (not (kindIs "slice" $value)) }}
+{{- fail (printf "httpRoute.%s must be a list; with --set write 'httpRoute.%s={value}'" $key $key) }}
+{{- end }}
+{{- end -}}
+{{- range $parentRefs }}
+{{- if or (not (or .sectionName .port)) (eq (toString .port) "80") (eq (toString .sectionName) "http") }}
+{{- fail "httpRoute.parentRefs: give each entry the sectionName (or port) of the Gateway's HTTPS listener. Without it the route also attaches to the port 80 listener and serves sign-in over plain HTTP." }}
+{{- end }}
+{{- end -}}
+{{- $fullname := include "pipeshub-ai.fullname" . -}}
+{{- $routes := list (dict "name" $fullname "port" 3001 "hostnames" .Values.httpRoute.hostnames) -}}
+{{- with .Values.httpRoute.connectorHostnames -}}
+{{- $connector := printf "%s-connector" ($fullname | trunc 53 | trimSuffix "-") -}}
+{{- if eq $connector $fullname }}
+{{- fail (printf "fullnameOverride: %s would name both the app's route and the connector route. Choose a shorter name." $fullname) }}
+{{- end -}}
+{{- $routes = append $routes (dict "name" $connector "port" 8088 "hostnames" .) -}}
+{{- end -}}
+{{- range $routes }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "pipeshub-ai.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    {{- toYaml $parentRefs | nindent 4 }}
+  {{- with .hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - backendRefs:
+        - name: {{ $fullname }}
+          port: {{ .port }}
+      {{- with $.Values.httpRoute.timeouts }}
+      timeouts:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

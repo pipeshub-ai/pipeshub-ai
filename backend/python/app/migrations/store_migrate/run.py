@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 import asyncpg
 
+from app.core.org_context import spawn_in_request
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -169,7 +171,7 @@ class JobsRunStore:
         self._state = _State.CONNECTING
         try:
             async with self._io:
-                self._connecting = asyncio.ensure_future(asyncpg.connect(self._url))
+                self._connecting = spawn_in_request(asyncpg.connect(self._url))
                 try:
                     self._con = await self._connecting
                 finally:
@@ -188,7 +190,7 @@ class JobsRunStore:
                 run = await self._lead(self._con, scope_id, start)
                 self._still_attaching()
                 self._state = _State.LEADING
-                self._watchdog = asyncio.ensure_future(self._watch(self._con))
+                self._watchdog = spawn_in_request(self._watch(self._con))
                 return run
         except BaseException as e:
             closed = self._state is not _State.CONNECTING           # close() came while it attached
@@ -227,7 +229,7 @@ class JobsRunStore:
         except (TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError):   # stuck, or the session already broken
             await self._end()
         except BaseException:
-            self._ending = asyncio.ensure_future(self._end())
+            self._ending = spawn_in_request(self._end())
             raise
         finally:
             self._state = _State.CLOSED

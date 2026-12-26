@@ -58,6 +58,8 @@ class AIModelField:
     # convey all the variants a user might need (e.g. Azure AI endpoints
     # where the URL differs per model family).
     examples: list[dict[str, str]] = field(default_factory=list)
+    # ``{"field": name, "equals": value}``: shown, and required, only while that other field holds the value.
+    show_when: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -80,4 +82,6 @@ class AIModelField:
             result["validation"] = self.validation
         if self.examples:
             result["examples"] = self.examples
+        if self.show_when:
+            result["showWhen"] = self.show_when
         return result

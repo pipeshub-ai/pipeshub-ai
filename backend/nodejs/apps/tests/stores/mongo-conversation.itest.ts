@@ -22,6 +22,9 @@ import { inMongoDurableTransaction } from '../../src/libs/repositories/agent-har
 import type { Tx } from '../../src/libs/repositories/uow';
 import { MongoConversationRepository, UNLINK_BATCH } from '../../src/libs/repositories/conversation/mongo';
 import { describeConversationContract } from './contract/conversation.contract';
+import { describeCitationVerificationContract } from './contract/citation-verification.contract';
+import { MongoCitationVerificationStore } from '../../src/libs/repositories/citation-verification/mongo';
+import { CitationVerificationModel } from '../../src/modules/enterprise_search/schema/citation.verification.schema';
 import { planOf, readsOf, seedProjectWorld, type ProjectWorld } from './project-sections-world';
 import { Logger } from '../../src/libs/services/logger.service';
 import {
@@ -31,10 +34,14 @@ import {
   forgetMissingIndexWarnings,
 } from '../../src/libs/repositories/conversation/list/mongo-hints';
 import { describeConversationChangeContract } from './contract/conversation-changes.contract';
+import { describeMemoryServeGateContract } from './contract/memory-serve-gate.contract';
 import { describeChatRecordsContract } from './contract/chat-records.contract';
 import { describePartRegistryContract } from '../modules/agent-harness/support/part-registry-contract';
 import { describeMemoryPartsContract, type MemoryPartsFixture } from './contract/memory-parts.contract';
 import { MongoPartRegistry } from '../../src/libs/repositories/agent-harness/memory-parts/mongo';
+import { MongoMemoryIndexFeed } from '../../src/libs/repositories/agent-harness/memory-index-feed/mongo';
+import { MongoOutboxRepository } from '../../src/libs/repositories/outbox/mongo';
+import { BrokerTopic } from '../../src/libs/types/messaging.types';
 import { AgentMemoryPartHolderModel } from '../../src/libs/repositories/agent-harness/memory-parts/schema/memory-parts.schema';
 import { registrationOf } from '../../src/modules/agent-harness/domain/memory-parts';
 import { makeOrgContext, runWithOrgContext } from '../../src/libs/context/orgContext';
@@ -86,6 +93,21 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
+
+  describe('citation verification contract (CIT-03)', () => {
+    describeCitationVerificationContract({
+      store: new MongoCitationVerificationStore(),
+      newOrg: () => new mongoose.Types.ObjectId().toHexString(),
+      countRows: (orgId) => CitationVerificationModel.countDocuments({ orgId }),
+      plantRow: async (orgId, citationId, asOrg) => {
+        await CitationVerificationModel.collection.insertOne({
+          _id: `${orgId}:${citationId}`, orgId: asOrg, citationId, status: 'verified', lastVerifiedAt: null, verifiedRevision: null,
+          checks: [], policy: { mode: 'on_event', maxAgeMs: null }, lastAttemptAt: null, lastAttemptStatus: null, version: 1,
+        } as never);
+      },
+    });
+  });
+
   describeConversationContract({
     repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
     unbound: new MongoConversationRepository(),
@@ -94,6 +116,7 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     editionPolicies: true,
     aclVersions: true,
     newId: () => new mongoose.Types.ObjectId().toHexString(),
+    verifications: new MongoCitationVerificationStore(),
     storeRawAppliedFilters: async (sessionId, appliedFilters) => {
       const { matchedCount } = await ChatSessionMessage.collection.updateMany(
         { sessionId: new mongoose.Types.ObjectId(sessionId) },
@@ -108,6 +131,11 @@ describe('MongoConversationRepository against a real MongoDB', function () {
       );
       expect(matchedCount).to.equal(1);
     },
+  });
+
+  describeMemoryServeGateContract({
+    repo: scoped(new MongoConversationRepository(), ledger, CONVERSATION_ORG_ARGS),
+    newId: () => new mongoose.Types.ObjectId().toHexString(),
   });
 
   describeConversationChangeContract({
@@ -223,6 +251,12 @@ describe('MongoConversationRepository against a real MongoDB', function () {
     repo: new MongoConversationRepository(),
     registry: new MongoPartRegistry(),
     docStore: 'mongo',
+    marking: {
+      registry: (marks) => new MongoPartRegistry(marks),
+      feed: new MongoMemoryIndexFeed(),
+      outbox: new MongoOutboxRepository(),
+      wakeUps: (partitionKey) => OutboxEvent.countDocuments({ topic: BrokerTopic.MEMORY_INDEX_EVENTS, key: partitionKey }),
+    },
     newId: () => new mongoose.Types.ObjectId().toHexString(),
     rewritePartsLikeOldCode: async (orgId, messageId, parts) => {
       const { modifiedCount } = await ChatSessionMessage.collection.updateOne(
