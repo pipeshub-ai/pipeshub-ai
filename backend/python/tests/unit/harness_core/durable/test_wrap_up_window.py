@@ -9,7 +9,7 @@ nothing reads the request's wording.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -23,6 +23,7 @@ from harness_core.budget.run_budget import ANSWER_RESERVE_S, RunBudget
 from harness_core.budget.types import Amount, Cap, RunAccountRef
 from harness_core.budget.wrap_up import WrapUpReserve, WrapUpSize
 from harness_core.contracts import dump_contract, validate_contract
+from harness_core.contracts.generated.common import ContentRef
 from harness_core.contracts.generated.run_spec import RunGates, RunSpec, VerifyGate
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.gates.verify import RunVerifier
@@ -45,6 +46,7 @@ from harness_core.kernel.durable.wrap import (
     CLOSING_SLOT,
     SAVE_REFUSED,
     WRAP_WINDOW_SLOT,
+    SaveAttempt,
     WrapRules,
     rounds_by_spend,
     with_addition,
@@ -111,8 +113,10 @@ def _world(*, denied: bool = False) -> tuple[World, list[str]]:
 
 
 def _rules(*, can_save: bool = True) -> WrapRules:
-    def attempt(name: str, args: Mapping[str, object], status: str, content: str) -> bool | None:
-        return None if args.get("calc") else status == "ok"
+    def attempt(name: str, args: Mapping[str, object], status: str, content: str) -> SaveAttempt | None:
+        if args.get("calc"):
+            return None
+        return SaveAttempt(status == "ok", (str(args["name"]),) if status == "ok" else ())
 
     return WrapRules(
         saves=lambda name: name == "run_code",
@@ -1056,7 +1060,7 @@ async def test_a_save_that_was_cancelled_is_no_attempt() -> None:
 
     assert await _ClaimedRun._save_attempts(cast("_ClaimedRun", run), 1) == []
     invocation.status = "error"
-    assert await _ClaimedRun._save_attempts(cast("_ClaimedRun", run), 1) == [False]
+    assert await _ClaimedRun._save_attempts(cast("_ClaimedRun", run), 1) == [SaveAttempt(False)]
 
 
 # ---- what the notes ask for
@@ -1094,19 +1098,21 @@ class _Ending:
 @pytest.mark.parametrize(
     ("replies", "saved_while_ending"),
     [
-        ([_look(1), _look(2), reply("", SAVE), reply(ANSWER)], True),  # saved in the closing step
-        ([_look(1), reply("", SAVE), reply(ANSWER)], True),  # saved in the last round only
-        ([_look(1), _look(2), reply(ANSWER)], False),
+        ([_look(1), _look(2), reply("", SAVE), reply(ANSWER)], ("report.md",)),  # saved in the closing step
+        ([_look(1), reply("", SAVE), reply(ANSWER)], ("report.md",)),  # saved in the last round only
+        ([_look(1), _look(2), reply(ANSWER)], ()),
     ],
 )
-async def test_a_cut_run_says_whether_it_saved_as_it_ran_out(replies: list[Reply], saved_while_ending: bool) -> None:
+async def test_a_cut_run_says_what_it_saved_as_it_ran_out(
+    replies: list[Reply], saved_while_ending: tuple[str, ...]
+) -> None:
     world, _ = _world()
     world.admit(text=ASK, max_turns=2)
     _, port = scripted(*replies)
     presenter = _Ending()
     _ = await world.run(world.kernel(port, wrap=_rules(), presenter=presenter))  # type: ignore[arg-type]
 
-    assert presenter.seen[-1].saved_while_ending is saved_while_ending
+    assert presenter.seen[-1].saved_while_ending == saved_while_ending
 
 
 async def test_the_window_opens_while_there_is_still_time_to_save_and_answer() -> None:
@@ -1251,4 +1257,148 @@ async def test_a_run_nothing_cut_says_nothing_about_a_file_saved_in_its_last_rou
     _ = await world.run(world.kernel(port, wrap=_rules(), presenter=presenter))  # type: ignore[arg-type]
 
     assert cut == "turns" and saved == ["report.md"]
-    assert presenter.seen[-1].truncated_by is None and presenter.seen[-1].saved_while_ending is False
+    assert presenter.seen[-1].truncated_by is None and presenter.seen[-1].saved_while_ending == ()
+
+
+# ---- a run that a tool ends (``final_answer``) goes through the same closing decisions as one that ends in text
+
+
+def _with_final_answer(world: World, category: str) -> None:
+    """A read's answer commits with the completion, a write's after its own commit: both are ways a run ends."""
+
+    async def final_answer(args: Mapping[str, Any], ctx: Any) -> ToolExecution:  # noqa: ANN401
+        return ToolExecution(status="ok", content={"ok": True}, answer=str(args["answer"]))
+
+    world.tools.add("final_answer", final_answer, tags=[("category", category)], schema=_schema("final_answer"))
+    world.tools.ends_run = lambda name: name == "final_answer"  # type: ignore[attr-defined]
+
+
+def _answering(text: str, n: int = 1) -> tuple[str, dict[str, str], str]:
+    return ("final_answer", {"answer": text}, f"final-{n}")
+
+
+def _call(spec: tuple[Any, ...]) -> ToolCallSpec:
+    name, args, call_id = spec
+    return ToolCallSpec(id=call_id, name=name, args=args)
+
+
+def _ends_with(text: str, n: int = 1) -> Reply:
+    return Reply(tool_calls=[_call(_answering(text, n))])
+
+
+async def _final_text(world: World) -> str:
+    completed = [e for e in world.events("message.completed") if e.data.get("isFinal")]
+    assert len(completed) == 1
+    return (await world.content.get(ContentRef.model_validate(completed[0].data["textRef"]))).decode("utf-8")
+
+
+TOOL_KINDS = ["read", "execute"]
+REFUSAL = "I could not save it."
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_closing_final_answer_that_saved_nothing_adds_to_the_earlier_answer(category: str) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), _ends_with(REFUSAL))
+    presenter = _Ending()
+    _ = await world.run(world.kernel(port, wrap=_rules(), presenter=presenter))  # type: ignore[arg-type]
+
+    assert await _final_text(world) == f"{PASTED}\n\n{REFUSAL}"
+    assert presenter.seen[-1].answer_holds == PASTED
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_closing_final_answer_after_a_save_stands_alone(category: str) -> None:
+    world, saved = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(
+        reply("", BAD),
+        reply(PASTED),
+        Reply(tool_calls=[_call(("run_code", {"name": "report.md"}, "save-2")), _call(_answering(ANSWER))]),
+    )
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert saved == ["report.md"] and await _final_text(world) == ANSWER
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+@pytest.mark.parametrize("in_one_response", [False, True])
+async def test_a_final_answer_after_a_failed_save_gets_the_closing_step_first(
+    category: str, in_one_response: bool
+) -> None:
+    world, saved = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    ending = [_ends_with(PASTED)]
+    if in_one_response:
+        ending = [Reply(tool_calls=[_call(("run_code", {"name": "report.md", "fail": True}, "bad-1")),
+                                    _call(_answering(PASTED))])]
+    else:
+        ending = [reply("", BAD), *ending]
+    _, port = scripted(*ending, reply("", SAVE), reply(ANSWER))
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert saved == ["report.md"] and await _final_text(world) == ANSWER
+    note = str(port.calls[-2].messages[-1])
+    assert failed_save_note()[:60] in note
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+@pytest.mark.parametrize("closing_reply", ["No.", ""])
+async def test_the_answer_a_tool_gave_survives_a_closing_step_that_saves_nothing(
+    category: str, closing_reply: str
+) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), _ends_with(PASTED), reply(closing_reply))
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert len(port.calls) == 3
+    assert await _final_text(world) == (f"{PASTED}\n\n{closing_reply}" if closing_reply else PASTED)
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_final_answer_with_no_failed_save_ends_the_run_at_once(category: str) -> None:
+    world, _ = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", SAVE), _ends_with(ANSWER))
+    _ = await world.run(world.kernel(port, wrap=_rules()))
+
+    assert len(port.calls) == 2 and await _final_text(world) == ANSWER
+
+
+@pytest.mark.parametrize("category", TOOL_KINDS)
+async def test_a_cut_run_a_final_answer_ends_is_still_cut(category: str) -> None:
+    world, saved = _world()
+    _with_final_answer(world, category)
+    world.admit(text=ASK, max_turns=2)
+    _, port = scripted(
+        _look(1),
+        _look(2),
+        Reply(tool_calls=[_call(("run_code", {"name": "report.md"}, "save-1")), _call(_answering(ANSWER))]),
+    )
+    presenter = _Ending()
+    _ = await world.run(world.kernel(port, wrap=_rules(), presenter=presenter))  # type: ignore[arg-type]
+
+    ending = presenter.seen[-1]
+    assert saved == ["report.md"]
+    assert (ending.truncated_by, ending.saved_while_ending) == ("turns", ("report.md",))
+
+
+async def test_a_save_the_store_took_only_part_of_keeps_the_earlier_answer() -> None:
+    world, _ = _world()
+    world.admit(text=ASK, max_turns=15)
+    _, port = scripted(reply("", BAD), reply(PASTED), reply("", SAVE), reply("No."))
+    rules = _rules()
+    partial = replace(
+        rules,
+        attempt=lambda name, args, status, content: SaveAttempt(False, ("part.md",) if status == "ok" else ()),
+    )
+    _ = await world.run(world.kernel(port, wrap=partial))
+
+    assert await _final_text(world) == f"{PASTED}\n\nNo."

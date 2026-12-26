@@ -284,7 +284,7 @@ class RunEnding:
     # With ``truncated_by`` ``budget``: which shared budget ran out (opaque here); None: the run's own.
     budget_scope: str | None = None
     # A run a limit cut saved a file while it was wrapping up: what it holds may be incomplete.
-    saved_while_ending: bool = False
+    saved_while_ending: tuple[str, ...] = ()
     # An earlier turn's text that ``answer`` or the last text now says: it is shown there only.
     answer_holds: str | None = None
 

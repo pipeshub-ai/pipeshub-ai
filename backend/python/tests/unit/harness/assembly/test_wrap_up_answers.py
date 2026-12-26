@@ -207,15 +207,91 @@ async def test_every_closing_request_only_appends_to_the_one_before(
         (("report.md", "data.csv"), ("report.md",), "report.md"),  # the file that was asked for
         (("report.md", "data.csv"), (), "data.csv"),  # else the last one saved
         (("report.md",), ("report.md", "data.csv"), None),  # one is still missing: the card says that instead
+        (("report.md", "figures.json"), ("Report.md",), "report.md"),  # the same file, as missing_files matches it
     ],
 )
 def test_the_card_names_the_file_that_may_be_incomplete(
     saved: tuple[str, ...], requested: tuple[str, ...], named: str | None
 ) -> None:
-    ending = RunEnding("answered", answer="What I have.", truncated_by="turns", saved_while_ending=True)
+    ending = RunEnding("answered", answer="What I have.", truncated_by="turns", saved_while_ending=saved)
     empty = OutcomeLedger()
     settled = loop_settled(ending, "run-1", empty, Deliverable("answer"), saved=saved, requested=requested)
     assert settled is not None
     delivered = settled.event.data["outcome"]["delivered"]  # type: ignore[index]
     assert (delivered.get("file") or {}).get("path") == named  # type: ignore[union-attr]
     assert (f"**{named}** holds what" in settled.framed.closing) is (named is not None)
+
+
+def test_the_card_names_only_a_file_written_as_the_run_ran_out() -> None:
+    ending = RunEnding("answered", answer="What I have.", truncated_by="turns", saved_while_ending=("late.md",))
+    settled = loop_settled(
+        ending, "run-1", OutcomeLedger(), Deliverable("answer"), saved=("late.md", "early.md"), requested=()
+    )
+    assert settled is not None
+    assert settled.event.data["outcome"]["delivered"]["file"]["path"] == "late.md"  # type: ignore[index]
+
+
+# --- what counts as saved, through the real tools -------------------------------------------------------
+
+
+@pytest.mark.parametrize("refused", [{"report.csv"}, {"report.csv", "notes.txt"}], ids=["part", "all"])
+async def test_a_script_that_ran_but_whose_file_the_store_refused_is_a_failed_save(
+    artifacts: ParityArtifactRegistry,  # noqa: F811
+    executions: list[str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    refused: set[str],
+) -> None:
+    register = artifacts.register_output
+    once = set(refused)
+
+    async def refusing(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+        if kwargs["name"] in once:
+            once.discard(kwargs["name"])
+            raise OSError("the store is down")
+        return await register(*args, **kwargs)
+
+    monkeypatch.setattr(artifacts, "register_output", refusing)
+    two = CODE + "(out / 'notes.txt').write_text('n')\n"
+    done, journal, port = await _drive_to_limit(
+        "save it as report.csv", _code(two), Reply(text=_DOCUMENT), _code(two), Reply(text="Saved."), max_turns=15
+    )
+
+    assert done.status == "completed" and len(port.calls) == 4 and not once
+    assert "report.csv" in _presented(journal)
+
+
+async def test_a_step_whose_script_wrote_no_file_keeps_the_pasted_document(
+    artifacts: ParityArtifactRegistry,  # noqa: F811
+    executions: list[str],  # noqa: F811
+) -> None:
+    done, journal, _ = await _drive_to_limit(
+        "write the review and save it as review.docx",
+        _code(_BROKEN.format(n=1)),
+        Reply(text=_DOCUMENT),
+        _code("import os; print(os.environ['OUTPUT_DIR'])"),
+        Reply(text="I could not save it."),
+        max_turns=15,
+    )
+    assert done.status == "completed"
+    (finalized,) = _events(journal, "x.pipeshub.answer.finalized")
+    assert finalized["answer"].count("Finding 39:") == 1 and finalized["answer"].endswith("I could not save it.")
+
+
+async def test_the_product_final_answer_after_a_failed_save_gets_the_step(
+    artifacts: ParityArtifactRegistry,  # noqa: F811
+    executions: list[str],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PIPESHUB_ENABLE_FINAL_ANSWER", "true")
+    done, journal, port = await _drive_to_limit(
+        "save it as report.csv",
+        _code(_BROKEN.format(n=1)),
+        _tool("final_answer", answer_markdown=_DOCUMENT, sources_used=[]),
+        _code(CODE),
+        _tool("final_answer", answer_markdown="Saved.", sources_used=[]),
+        max_turns=15,
+    )
+    assert done.status == "completed" and len(port.calls) == 4
+    assert _presented(journal) == ["report.csv"]
+    (finalized,) = _events(journal, "x.pipeshub.answer.finalized")
+    assert finalized["answer"].startswith("Saved.") and "Finding 0:" not in finalized["answer"]

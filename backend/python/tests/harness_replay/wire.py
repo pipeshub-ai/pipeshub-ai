@@ -201,7 +201,7 @@ def _without_plan_tool(request: WireRequest) -> WireRequest:
 # Its own wording is asserted in tests/unit/harness_core/durable/test_wrap_up_window.py.
 _LOOP_RULE = re.compile(r"^- \*\*Loop control\*\*: .*$", re.MULTILINE)
 _LOOP_WORDS = (
-    (re.compile(r"step \d+/\d+, "), ""),
+    (re.compile(r"(?<=\[loop: )step \d+/\d+, "), ""),
     (re.compile(r"(?:\\n)+\[loop: (?:last tool round|(?:about )?\d+ tool rounds? left)[^\]]*\]"), ""),
 )
 

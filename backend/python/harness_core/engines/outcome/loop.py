@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from harness_core.engines.outcome.deliverable import missing_files
+from harness_core.engines.outcome.deliverable import asked_for, missing_files
 from harness_core.engines.outcome.ledger import OUTCOME_SETTLED, ArtifactWritten
 from harness_core.engines.outcome.outcome import Delivered, Partial, settled_event
 from harness_core.engines.outcome.presenter import PRESENTER, Framed
@@ -65,10 +65,11 @@ def loop_settled(
         framed = PRESENTER.frame(outcome, body=done)
     else:
         framed = PRESENTER.frame(outcome, body=answer)
-    if ending.saved_while_ending and saved and not outcome.missing and framed.closing:
+    if ending.saved_while_ending and not outcome.missing and framed.closing:
         # The file was saved by a run that was running out: the card says it may not hold everything. A requested
         # file that is still missing keeps the card's word for that instead.
-        name = next((n for n in reversed(saved) if n in requested), saved[-1])
+        written = ending.saved_while_ending
+        name = next((n for n in reversed(written) if asked_for(n, requested)), written[-1])
         outcome = replace(outcome, delivered=replace(outcome.delivered, file=ArtifactWritten(name, 1, None, by="engine")))
         framed = Framed(framed.prose, PRESENTER.closing_written(reason, name))
     return LoopSettled(framed, settled_event(outcome, deliverable, closing=framed.closing, opening=framed.opening))

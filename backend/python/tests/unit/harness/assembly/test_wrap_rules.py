@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from app.harness.assembly.wrap_rules import requested_by, wrap_rules
 from harness_core.engines.outcome.deliverable import requested_files
+from harness_core.kernel.durable.wrap import SaveAttempt
 from harness_core.testing.run_spec import minimal_run_spec
 
 if TYPE_CHECKING:
@@ -104,9 +106,14 @@ write this up as a Word document like the template, old.docx
 explain it as a PDF would, going by terms.docx
 write me a summary of the call, as notes.md describes it
 give me a summary of the report: notes.md is the source
-write a page about the outage: timeline.md has the times""".splitlines()
+write a page about the outage: timeline.md has the times
+Write a summary as guide.md describes.
+Draft the email as `tone.md` suggests
+save the figures as layout.docx would have them""".splitlines()
 _FILES: dict[str, tuple[str, ...]] = {
     "save it as summary.md": ("summary.md",),
+    "Save the numbers as totals.csv with a header row": ("totals.csv",),
+    "Write a report that lists the risks and save it as risks.md": ("risks.md",),
     "Write a report on Q3 churn and save it as churn.docx": ("churn.docx",),
     "Export the open tickets to tickets.csv": ("tickets.csv",),
     "Turn this into deck.pptx": ("deck.pptx",),
@@ -148,6 +155,14 @@ def test_a_plain_save_phrase_names_its_files(request_text: str, names: tuple[str
     assert requested_files(request_text) == names
 
 
+_WRITES = {"code": "open(os.environ['OUTPUT_DIR']+'/a.md', 'w')"}
+_FILE = {"artifact_id": "art-1", "name": "a.md", "version": 1, "visibility": "VISIBLE"}
+
+
+def _ran(**data: object) -> str:
+    return json.dumps({"exit_code": 0, **data})
+
+
 def test_the_rules_know_which_tools_save() -> None:
     rules = _rules()
     assert [rules.saves(n) for n in ("run_code", "artifacts__save_artifact", "jira__save_artifact")] == [True, True, False]
@@ -158,20 +173,33 @@ def test_the_rules_know_which_tools_save() -> None:
 @pytest.mark.parametrize(
     ("name", "args", "status", "content", "saved"),
     [
-        ("run_code", {"code": "open(os.environ['OUTPUT_DIR']+'/a', 'w')"}, "ok", '{"exit_code": 0}', True),
-        ("run_code", {"code": "Packer.toBuffer(d); process.env.OUTPUT_DIR"}, "ok", '{"exit_code": 1}', False),
-        ("run_code", {"code": "process.env.OUTPUT_DIR"}, "error", "the sandbox rejected it", False),
+        ("run_code", _WRITES, "ok", _ran(artifacts=[_FILE]), SaveAttempt(True, ("a.md",))),
+        # A registered file counts whatever the script calls its folder.
+        ("run_code", {"code": "open(out, 'w')"}, "ok", _ran(artifacts=[_FILE]), SaveAttempt(True, ("a.md",))),
+        # Exit code 0 and the store took nothing, or only part: the file is not saved.
+        ("run_code", _WRITES, "ok", _ran(artifacts=[], artifact_errors=[{"file": "a.md"}]), SaveAttempt(False)),
+        ("run_code", _WRITES, "ok", _ran(artifacts=[_FILE], artifact_errors=[{"file": "b.md"}]),
+         SaveAttempt(False, ("a.md",))),
+        # Nothing registered and nothing failed: no attempt to judge (a listing of the folder, a path, a staged file).
+        ("run_code", _WRITES, "ok", _ran(artifacts=[]), None),
+        ("run_code", _WRITES, "ok", _ran(artifacts=["/out/a.md"]), None),
+        ("run_code", _WRITES, "ok", _ran(artifacts=[{**_FILE, "visibility": "STAGING"}]), None),
+        ("run_code", _WRITES, "ok", "shortened beyond reading", None),
+        ("run_code", _WRITES, "ok", '{"exit_code": 1}', SaveAttempt(False)),
+        ("run_code", _WRITES, "error", "the sandbox rejected it", SaveAttempt(False)),
         ("run_code", {"code": "print(sum(rows))"}, "ok", '{"exit_code": 1}', None),
-        ("artifacts__save_artifact", {}, "ok", '{"success": true}', True),
-        ("artifacts__save_artifact", {}, "error", '{"success": false, "error": "not a Word file"}', False),
-        ("artifacts__save_artifact", {}, "ok", '{"success": false}', False),
+        ("artifacts__save_artifact", {}, "ok", json.dumps({"success": True, **_FILE}), SaveAttempt(True, ("a.md",))),
+        ("artifacts__save_artifact", {}, "ok", json.dumps({"success": True, **_FILE, "visibility": "STAGING"}), None),
+        ("artifacts__save_artifact", {}, "ok", '{"success": true}', None),
+        ("artifacts__save_artifact", {}, "error", '{"success": false, "error": "not a Word file"}', SaveAttempt(False)),
+        ("artifacts__save_artifact", {}, "ok", '{"success": false}', SaveAttempt(False)),
         ("jira__search", {}, "error", "", None),
     ],
 )
-def test_a_save_attempt_is_told_from_a_script_that_only_computes(
-    name: str, args: dict[str, str], status: str, content: str, saved: bool | None
+def test_saved_means_a_file_the_call_registered(
+    name: str, args: dict[str, str], status: str, content: str, saved: SaveAttempt | None
 ) -> None:
-    assert _rules().attempt(name, args, status, content) is saved
+    assert _rules().attempt(name, args, status, content) == saved
 
 
 def test_a_run_with_no_tool_that_saves_cannot_save() -> None:

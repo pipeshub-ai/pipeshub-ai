@@ -39,10 +39,12 @@ SAVE_REFUSED: Final = "wrap_up_refused"
 
 @dataclass(frozen=True, slots=True)
 class Closing:
-    """The turns given to saving a file, and the limit that cut the run (``None``: the run was ending by itself)."""
+    """The turns given to saving a file, and the limit that cut the run (``None``: the run was ending by itself).
+    ``held``: the ref of the answer it was ending on, when a tool gave it and not the turn's text."""
 
     turns: tuple[int, ...]
     reason: CutShort | None
+    held: Mapping[str, JsonValue] | None = None
 
     @staticmethod
     def of(slot: object) -> Closing | None:
@@ -53,23 +55,38 @@ class Closing:
         if not isinstance(turns, list) or not turns:
             return None
         reason = held.get("reason")
+        answer = held.get("held")
         return Closing(
             tuple(int(t) for t in cast("list[int]", turns)),
             cast("CutShort", reason) if reason in CUT_SHORT_REASONS else None,
+            cast("dict[str, JsonValue]", answer) if isinstance(answer, dict) else None,
         )
 
     def slot(self) -> dict[str, JsonValue]:
-        return {"turns": list(self.turns), "reason": self.reason}
+        slot: dict[str, JsonValue] = {"turns": list(self.turns), "reason": self.reason}
+        if self.held is not None:
+            slot["held"] = dict(self.held)
+        return slot
+
+
+@dataclass(frozen=True, slots=True)
+class SaveAttempt:
+    """One completed call that tried to save. ``saved``: every file it meant to save is registered; ``files``: the
+    names of those this call registered, which may be some of them when ``saved`` is false."""
+
+    saved: bool
+    files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class WrapRules:
-    """What the host knows that the wrap-up needs. ``saves``: whether a tool saves a file. ``attempt``: of a
-    completed call (name, arguments, status, result), ``True`` when it saved a file, ``False`` when it tried to and
-    failed, ``None`` when it was no attempt to save. ``can_save``: the run has a tool that saves files."""
+    """What the host knows that the wrap-up needs. ``saves``: whether a tool saves a file. ``attempt``: what a
+    completed call (name, arguments, status, result) did about saving, from what its own result says was
+    registered; ``None`` when it neither registered a file nor failed to. ``can_save``: the run has a tool that
+    saves files."""
 
     saves: Callable[[str], bool]
-    attempt: Callable[[str, Mapping[str, object], str, str], bool | None]
+    attempt: Callable[[str, Mapping[str, object], str, str], SaveAttempt | None]
     can_save: bool = True
     pricing_model: str = ""
 
@@ -156,6 +173,7 @@ __all__ = [
     "SAVE_ROUND_REASONS",
     "WRAP_WINDOW_SLOT",
     "Closing",
+    "SaveAttempt",
     "WrapRules",
     "note_of",
     "refused_in_save_round",

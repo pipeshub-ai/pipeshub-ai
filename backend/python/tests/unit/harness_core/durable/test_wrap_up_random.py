@@ -13,7 +13,7 @@ import pytest
 from harness_core.failpoints import Arm, Nth, Raise
 from harness_core.kernel.durable import ToolExecution
 from harness_core.kernel.durable.ports import ModelFailed
-from harness_core.kernel.durable.wrap import CLOSING_SLOT, WrapRules
+from harness_core.kernel.durable.wrap import CLOSING_SLOT, SaveAttempt, WrapRules
 from harness_core.testing import Reply, ToolCallSpec, armed
 from tests.unit.harness_core.durable.support import RUN, Crash, World, scripted
 from tests.unit.harness_core.durable.test_budgetend import FakeWrapUp
@@ -125,7 +125,7 @@ async def test_random_runs_end_inside_the_bound(seed: int) -> None:
         over: dict[str, Any] = {
             "wrap": WrapRules(
                 saves=lambda name: name == "run_code",
-                attempt=lambda name, args, status, content: status == "ok",
+                attempt=lambda name, args, status, content: SaveAttempt(status == "ok"),
                 pricing_model="gpt-4o",
             ),
             "review": review,

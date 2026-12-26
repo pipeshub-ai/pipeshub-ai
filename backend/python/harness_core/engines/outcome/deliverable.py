@@ -145,6 +145,13 @@ _ASKED_NAME = re.compile(
     rf")({_ANY_NAME})",
     re.IGNORECASE,
 )
+# "as guide.md describes": the name opens a clause about that file, so nothing is to be saved under it.
+_AS_BEFORE = re.compile(r"\bas[ \t]+[\"'`]?$", re.IGNORECASE)
+_CLAUSE_AFTER = re.compile(
+    r"^[\"'`]?[ \t]+(?:describes?|says?|shows?|explains?|specifies|specify|requires?|suggests?|states?|defines?|"
+    r"outlines?|instructs?|recommends?|indicates?|lists?|does|did|would|will|has)\b",
+    re.IGNORECASE,
+)
 # The further names of a list: "a.csv and b.csv", one a line.
 _NEXT_NAME = re.compile(
     rf"(?:[ \t]*,)?[ \t]*(?:and[ \t]+|&[ \t]*)?(?:also[ \t]+)?(?:(?:a|an|the)[ \t]+)?(?:\n[ \t]*[-*][ \t]+)?({_ANY_NAME})",
@@ -167,16 +174,28 @@ def requested_files(request: str) -> tuple[str, ...]:
             continue
         for found in _ASKED_NAME.finditer(sentence):
             match: re.Match[str] | None = found
+            if _AS_BEFORE.search(sentence[: found.start(1)]) and _CLAUSE_AFTER.search(sentence[found.end(1) :]):
+                continue
             while match is not None:
                 names.append(match.group(1).strip("\"'`").rsplit("/", 1)[-1])
                 match = _NEXT_NAME.match(sentence, match.end())
     return tuple({name.lower(): name for name in reversed(names)}[key] for key in dict.fromkeys(n.lower() for n in names))
 
 
+def _file_key(name: str) -> str:
+    """What makes two names the same file here: the base name, whatever its case."""
+    return name.rsplit("/", 1)[-1].lower()
+
+
 def missing_files(requested: Iterable[str], saved: Iterable[str]) -> tuple[str, ...]:
     """The requested files none of ``saved`` (file names or paths) is."""
-    have = {name.rsplit("/", 1)[-1].lower() for name in saved}
+    have = {_file_key(name) for name in saved}
     return tuple(name for name in requested if name.lower() not in have)
+
+
+def asked_for(name: str, requested: Iterable[str]) -> bool:
+    """Whether the saved file ``name`` is one of ``requested``."""
+    return _file_key(name) in {wanted.lower() for wanted in requested}
 
 
 def pinned_deliverable(spec: RunSpec, request: str) -> Deliverable:
