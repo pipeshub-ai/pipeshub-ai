@@ -253,6 +253,8 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
     const used = {
       sourcesRead: { recordIds: [READ], complete: true },
+      // A copied answer that keeps no list of what its run was given is unconfirmed to everyone but who asked for it.
+      sourcesGiven: { recordIds: [], complete: true },
       parts: [{ type: 'tool_call', toolCallId: 't1', toolName: 'search', args: '{"query":"plans"}', result: 'the tool found this', status: 'completed' }],
       referenceData: [{ name: 'the reference', id: READ, type: 'record' }],
     };

@@ -426,8 +426,12 @@ describe("the harness's checks of a person's own answers", () => {
               // An ordinary turn is given the chat as it is, another sender's turns as stubs.
               const on = answersIn((checked?.withheld?.turns ?? formatPreviousConversations(stored(true))) as never)
 
+              // An answer from before one said what its run read is judged by what it cites, for every reader: the page
+              // shows this one too, and the text goes to the model with it.
+              const isOlder = 'handedOver' in of && Object.keys(read).length === 0 && citations.length === 0
+              if (isOlder) expect(shown, 'the page shows it').to.include(FACT)
               expect(shown, 'the page').to.include('It is open.')
-              expect(off, 'off').to.deep.equal(['It is open.'])
+              expect(off, 'off').to.deep.equal(isOlder ? [FACT, 'It is open.'] : ['It is open.'])
               expect(on, 'on').to.deep.equal(['It is open.'])
             })
     })
