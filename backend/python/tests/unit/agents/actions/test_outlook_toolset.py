@@ -619,16 +619,24 @@ class TestReplyTools:
     @pytest.mark.asyncio
     async def test_a_reply_that_fails_to_send_leaves_no_draft(self) -> None:
         ol = _replying(to=[ANA], me_messages_message_send=AsyncMock(
-            return_value=_mock_graph_response(success=False, error="throttled"),
+            return_value=_mock_graph_response(success=False, error="Code: 429 throttled"),
         ))
         err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
-        assert err["error"] == "throttled"
+        assert err["error"] == "Code: 429 throttled"
         ol.client.me_delete_messages.assert_awaited_once_with(message_id="DRAFT")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lost", ["Outlook API call failed: ", "Code: 504 gateway"])
+    async def test_a_reply_that_may_have_been_sent_is_not_called_failed(self, lost) -> None:
+        ol = _replying(to=[ANA], me_messages_message_send=AsyncMock(return_value=_mock_graph_response(success=False, error=lost)))
+        err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", [ANA]))
+        assert "look in Sent Items" in err["error"] and "DRAFT" in err["error"]
+        ol.client.me_delete_messages.assert_not_awaited()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("stated", [[ANA], [CY]])
     async def test_a_draft_that_cannot_be_deleted_is_reported(self, stated, caplog) -> None:
-        failed = AsyncMock(return_value=_mock_graph_response(success=False, error="text from Graph"))
+        failed = AsyncMock(return_value=_mock_graph_response(success=False, error="Code: 403 text from Graph"))
         ol = _replying(to=[ANA], me_messages_message_send=failed, me_delete_messages=failed)
         err = _err_tuple(await ol.reply_to_message("MSG1", "Thanks", stated))
         assert "still in the mailbox (message id DRAFT)" in err["error"]
