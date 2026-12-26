@@ -279,13 +279,14 @@ async def test_the_existence_statement_pins_org_collection_space_and_tombstones_
 
 
 def test_a_memory_search_filter_is_admitted_by_the_search_path() -> None:
-    """partitionKey and status are columns; scope and itemKind are probed: none of them is refused in a vector search (QA-V13-6)."""
+    """partitionKey and status are columns; scope, itemKind and speaker are probed: none of them is refused in a vector search."""
     expr = FilterExpression(must=[cond("metadata.orgId", A), cond("metadata.partitionKey", "person:u1"), cond("metadata.status", "active"),
-                                  cond("metadata.scope", "project:p1"), cond("metadata.itemKind", values=["claim", "kept"])],
+                                  cond("metadata.scope", "project:p1"), cond("metadata.itemKind", values=["claim", "kept"]),
+                                  cond("metadata.speaker", values=["user"])],
                             must_not=[cond("metadata.itemKind", "part")])
     from app.services.vector_db.pgvector.sql_filters import compile_filter
 
     s = scope_of(expr)
     assert s.extra is not None
     where = compile_filter(s.extra, first_param=10).where
-    assert "p.partition_key" in where and "p.item_status" in where and where.count("retrieval.point_text px") == 3
+    assert "p.partition_key" in where and "p.item_status" in where and where.count("retrieval.point_text px") == 4

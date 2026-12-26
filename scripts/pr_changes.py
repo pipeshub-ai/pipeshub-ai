@@ -61,6 +61,9 @@ NODE_APP = (
     "backend/nodejs/apps/tsconfig*.json",
     "backend/nodejs/apps/.mocharc.yaml",
     "backend/nodejs/apps/.c8rc.json",
+    # The route inventory check (scripts/route-inventory/generate.ts --check) and the file it keeps current.
+    "backend/nodejs/apps/scripts/route-inventory/**",
+    "integration-tests/helper/node_routes.json",
 )
 
 PYTHON_APP = (
@@ -106,10 +109,14 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # backend/db/versions: the Node epoch tests (doc-store-epochs.test.ts) read the migration files, and two Node tests read the surface snapshot.
         "backend/db/versions/**",
         "backend/db/surface.snapshot.txt",
+        # contract-vectors.test.ts reads a dashboard definition's vectors.
+        "contracts/dashboards/**",
         ".github/workflows/unit-test.yml",
     ),
     "python_unit": PYTHON_APP
     + (
+        # test_contract_vectors.py reads a dashboard definition's schemas and vectors.
+        "contracts/dashboards/**",
         # A frontend file a Python unit test checks against the API
         # (test_knowledge_hub_sort_matches_spec.py): changed alone, it must still run.
         "frontend/app/(main)/knowledge-base/sort-fields.json",
@@ -128,6 +135,9 @@ CHECKS: dict[str, tuple[str, ...]] = {
         # test_compose_matrix.py renders every Compose file the guide's table lists (test_compose_parsing_overlay.py
         # reads the parsing overlay too).
         f"{COMPOSE}/docker-compose*.yml",
+        # test_sec_d_store_auth.py checks the ports the test stacks publish.
+        f"{COMPOSE}/integration/docker-compose.integration.*.yml",
+        "integration-tests/harness/fault/docker-compose.yml",
         f"{COMPOSE}/ADVANCED_DEPLOYMENT.md",
         f"{COMPOSE}/caddy/**",
         f"{COMPOSE}/tests/capacity_blank_env_test.sh",

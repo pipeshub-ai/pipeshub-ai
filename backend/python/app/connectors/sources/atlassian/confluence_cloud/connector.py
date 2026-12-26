@@ -91,6 +91,7 @@ from app.connectors.core.constants import (
     IconPaths,
     OAuthConfigKeys,
 )
+from app.connectors.core.interfaces.connector.declaration import ConnectorDeclaration
 from app.connectors.core.registry.auth_builder import (
     AuthBuilder,
     AuthType,
@@ -121,6 +122,9 @@ from app.connectors.core.registry.filters import (
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.atlassian.confluence_cloud.block_parser import (
     ConfluenceBlockParser,
+)
+from app.connectors.sources.atlassian.confluence_cloud.declaration import (
+    confluence_declaration,
 )
 from app.connectors.sources.atlassian.core.adf_markdown import media_reference
 from app.connectors.sources.atlassian.core.apps import ConfluenceApp
@@ -163,6 +167,7 @@ from app.ee.permission_sync.confluence_cloud import (
     ID_SEARCH_CHUNK,
     ConfluenceCloudPermissionsMixin,
 )
+from app.models import content_state
 from app.models.blocks import (
     Block,
     BlockComment,
@@ -176,6 +181,7 @@ from app.models.blocks import (
     GroupSubType,
     GroupType,
 )
+from app.models.content_state import content_state_of
 from app.models.entities import (
     AppUser,
     CommentRecord,
@@ -204,7 +210,7 @@ from app.sources.external.common.atlassian import AtlassianMultiSiteError
 from app.sources.external.confluence.confluence import ConfluenceDataSource
 from app.utils.api_call import ApiCallError
 from app.utils.encryption.encryption_service import SecretUnavailable
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import log_skipped_failure, log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.url_redaction import redact_urls_in_text
 
@@ -882,6 +888,9 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         policy = self._client_policy
         reset_at = policy.quota_reset_at if policy else None
         return reset_at if reset_at and self._quota_hit_in_run else None
+
+    def connector_declaration(self) -> ConnectorDeclaration | None:
+        return confluence_declaration()
 
     async def init(self) -> bool:
         """Initialize the Confluence connector with credentials and client."""
@@ -3006,7 +3015,8 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 records.append(record)
         if records:
             self.logger.debug(f"Re-indexing {len(records)} pages and blog posts in space {space_key} whose comments changed")
-            await self._fix_legacy_mime_types(records)
+            fixed, unchanged = await self._fix_legacy_mime_types(records)
+            records = fixed + unchanged
             await self.data_entities_processor.reindex_existing_records(records)
             await self._drop_legacy_comment_records(self._saved_as_blocks(records, every_page=True))
         await self.pages_sync_point.update_sync_point(key, {"checked_at": searched_at})
@@ -3249,10 +3259,13 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             self.logger.warning(f"Could not read the stored records of space {space.short_name}; nothing removed: {e}")
             return False
 
+        recovered: set[str] = set()
         settled = True
         if not listing.full:
-            settled = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
-        else:
+            settled, recovered = await self._sync_listed_but_not_stored(space, record_type, existing, stored, listing)
+        # After the recovery, so a page brought back in this sync is stated in it too.
+        settled = await self._store_content_states(space, stored, existing, recovered) and settled
+        if listing.full:
             # The content search leaves archived pages out; Confluence still shows them to those
             # allowed, so a full sync keeps them as stored rather than unlinking them.
             archived = [r.id for r in stored if existing.get(r.external_record_id) == "archived"]
@@ -3321,6 +3334,38 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             ) and settled
         return settled
 
+    async def _store_content_states(
+        self, space: RecordGroup, stored: list[Record], existing: dict[str, str], recovered: set[str],
+    ) -> bool:
+        """Store whether each stored page or blog post is current or archived, from the listing just read to the end.
+
+        The content search never returns an archived page, so the page sync cannot say so; the listing reads every
+        stored item at no extra source call. ``recovered``: external ids this sync stored after ``stored`` was read,
+        looked up in the store. Batched writes per space and type, of only the states that changed.
+        False when it failed, so the caller holds the checkpoint and the next sync writes them.
+        """
+        # Checked before the lookup of recovered records too: a step that writes nothing must not fail the sync.
+        if not content_state.CONTENT_STATE_WRITE:
+            return True
+        try:
+            if recovered - {r.external_record_id for r in stored}:
+                found = await self.data_entities_processor.get_records_by_external_ids(
+                    self.connector_id, sorted(recovered),
+                )
+                stored = [*stored, *found.values()]
+            states = {
+                r.id: state for r in stored
+                if (state := content_state_of(existing.get(r.external_record_id))) is not None
+            }
+            await self.data_entities_processor.set_content_states(self.connector_id, states)
+        except Exception as e:
+            log_skipped_failure(
+                self.logger, "content_state.write_failed", e, include_error_text=False,
+                connector_id=self.connector_id, record_group_id=space.id,
+            )
+            return False
+        return True
+
     async def _resync_moved_pages(
         self, space: RecordGroup, stored: list[Record], parents: dict[str, str], *, just_listed: bool
     ) -> bool:
@@ -3386,14 +3431,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         existing: dict[str, str],
         stored: list[Record],
         listing: ContentListing,
-    ) -> bool:
+    ) -> tuple[bool, set[str]]:
         """Sync current items the space lists that are not stored, whatever their last modified time.
 
         An item removed because the account lost sight of it comes back here once
         the account can see it again: regaining access does not change its last
         modified time, so the incremental search would never return it. The sync
         filters still apply, so an item they leave out stays out. Returns False
-        when a read failed, so the caller holds the checkpoint.
+        when a read failed, so the caller holds the checkpoint, with the external ids it stored.
 
         Items the search did not return (left out by the filters, or placeholder
         ancestors) are searched again once a day or when the filters change, not every run.
@@ -3415,15 +3460,17 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         not_returned = set(json.loads(before.get("ids") or "[]")) & unstored if recent else set()
         unseen = sorted(unstored - not_returned)
         if not unseen:
-            return True
+            return True, set()
         self.logger.debug(
             f"Syncing {len(unseen)} {record_type.value} items space {space.short_name} lists but PipesHub does not hold"
         )
         complete = True
+        synced: set[str] = set()
         for start in range(0, len(unseen), ID_SEARCH_CHUNK):
             chunk = unseen[start:start + ID_SEARCH_CHUNK]
             result = await self._sync_content(space.short_name, record_type, defer_checkpoint=True, within_ids=chunk)
             complete = complete and result.complete
+            synced |= set(result.seen) & set(chunk)
             if result.complete:
                 not_returned |= set(chunk) - set(result.seen)
         await self.pages_sync_point.update_sync_point(key, {
@@ -3431,7 +3478,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             "at": before.get("at") if recent else time.time(),
             "ids": json.dumps(sorted(not_returned)),
         })
-        return complete
+        return complete, synced
 
     async def _list_space_content(
         self, space_id: str, record_type: RecordType, parents: dict[str, str] | None = None
@@ -6493,6 +6540,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             org_id = self.data_entities_processor.org_id
             updated_records = []
             non_updated_records = []
+            changed_records = []
             gone = 0
             for record in records:
                 try:
@@ -6500,6 +6548,7 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     if updated_record_data:
                         updated_record, permissions = updated_record_data
                         updated_records.append((updated_record, permissions))
+                        changed_records.append(record)
                     else:
                         non_updated_records.append(record)
                 except GoneAtSource:
@@ -6516,6 +6565,12 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                     extra={"records_gone": gone},
                 )
 
+            # Before the saves below, any of which a sync's run can have refused: the refused batch is announced from
+            # the stored rows, which must then say blocks.
+            fixed_records, ok_records = await self._fix_legacy_mime_types(non_updated_records)
+            # A changed page too: its save below is one of those, and it streams blocks either way.
+            await self._fix_legacy_mime_types(changed_records)
+
             # Update DB and publish updateRecord events for records that changed at source
             if updated_records:
                 for updated_record, permissions in updated_records:
@@ -6531,17 +6586,14 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
                 self.logger.debug(f"Published update events for {len(updated_records)} records that changed at source")
 
             # Reindex non-updated records (preserving existing mime types)
-            if non_updated_records:
-                # A re-index is asked for, so a stored HTML page is indexed as blocks, with its comments.
-                fixed_records, ok_records = await self._fix_legacy_mime_types(non_updated_records)
-                all_reindex_records = fixed_records + ok_records
-                
-                if all_reindex_records:
-                    await self.data_entities_processor.reindex_existing_records(all_reindex_records)
-                    self.logger.debug(f"Published reindex events for {len(all_reindex_records)} non-updated records")
+            # A re-index is asked for, so a stored HTML page is indexed as blocks, with its comments.
+            all_reindex_records = fixed_records + ok_records
+            if all_reindex_records:
+                await self.data_entities_processor.reindex_existing_records(all_reindex_records)
+                self.logger.debug(f"Published reindex events for {len(all_reindex_records)} non-updated records")
             # Every re-indexed page: comment indexing may have just been turned on for pages already stored as blocks.
             await self._drop_legacy_comment_records(
-                self._saved_as_blocks([r for r, _ in updated_records] + non_updated_records, every_page=True)
+                self._saved_as_blocks([r for r, _ in updated_records] + all_reindex_records, every_page=True)
             )
         except Exception as e:
             self.logger.error(f"Error during Confluence reindex: {e}", exc_info=True)
@@ -7365,15 +7417,6 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
             has_html_mime = record.mime_type == MimeTypes.HTML.value
             
             if is_page_or_blogpost and has_html_mime:
-                self._now_blocks[record.external_record_id] = record.record_type
-                self.logger.debug(
-                    f"Detected legacy HTML mime type for {record.record_type.value} "
-                    f"{record.record_name} ({record.external_record_id}), updating to BLOCKS"
-                )
-                # Update the mime type to match what stream_record returns
-                record.mime_type = MimeTypes.BLOCKS.value
-                # The preview has no renderer for blocks; the page opens at its link instead.
-                record.preview_renderable = False
                 records_to_fix.append(record)
             else:
                 records_ok.append(record)
@@ -7381,7 +7424,15 @@ class ConfluenceConnector(ConfluenceCloudPermissionsMixin, BaseConnector):
         # Persist the mime type updates to database
         if records_to_fix:
             self.logger.debug(f"Updating {len(records_to_fix)} legacy records to application/blocks mime type")
-            await self.data_entities_processor.batch_upsert_records(records_to_fix)
+            written = await self.data_entities_processor.mark_records_as_blocks(records_to_fix)
+            # A record not written was deleted or trashed since it was read: it is left alone, its comments with it.
+            records_to_fix = [r for r in records_to_fix if r.id in written]
+            for record in records_to_fix:
+                self._now_blocks[record.external_record_id] = record.record_type
+                # Update the mime type to match what stream_record returns
+                record.mime_type = MimeTypes.BLOCKS.value
+                # The preview has no renderer for blocks; the page opens at its link instead.
+                record.preview_renderable = False
             self.logger.debug(f"Successfully updated mime types for {len(records_to_fix)} records")
         
         return records_to_fix, records_ok

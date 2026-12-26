@@ -8,6 +8,7 @@ import { expect } from 'chai';
 import sinon from 'sinon';
 import { Container } from 'inversify';
 import { EnterpriseSearchAgentContainer } from '../../../../src/modules/enterprise_search/container/es.container';
+import { broughtWithQuestion } from '../../../../src/modules/enterprise_search/utils/stored-scope';
 import { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service';
 import * as composition from '../../../../src/modules/agent-harness/composition';
 import * as controlPlaneEvents from '../../../../src/modules/agent-harness/adapters/messaging/control-plane-event-broker';
@@ -161,6 +162,8 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
     const fresh = { aiBackend: 'http://query-2:8000', jwtSecret: 'jwt-2', scopedJwtSecret: 'scoped-2' };
 
     expect(deps.inlineClaimer!()).to.equal('http://query-2:8000');
+    // What an agent's asker brings with a question: a file the agent makes asks its reader for these too.
+    expect(deps.questionSources).to.equal(broughtWithQuestion);
     for (const adapter of [deps.agentAccess, deps.recordAccess, deps.artifactAccess, deps.publications!.authority]) {
       expect(reader(adapter, 'aiBackend')()).to.equal('http://query-2:8000');
     }
@@ -183,7 +186,7 @@ describe('EnterpriseSearchAgentContainer with the agent harness', () => {
       'agent-harness-triggers',
       'agent-harness-triggers',
     ]);
-    // QA-P3-1b: the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
+    // the parts registry's consumers retry by default on every broker: Kafka commits an offset only after
     // the change was applied (manualCommit), and Redis keeps bringing a change back for about an hour.
     expect(deps.memoryParts!.consumer(3)).to.equal(consumer);
     const [, , clientId, groupId, tuning] = createConsumer.secondCall.args;
@@ -332,10 +335,12 @@ describe('EnterpriseSearchAgentContainer: live streams and erasure, with and wit
     redisProviders.resetRedisProviderRegistry();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // As above: the recordIndexed subscriber initialize started would go on warning into later files' log assertions.
+    setInstance(undefined);
+    await EnterpriseSearchAgentContainer.quiesce();
     sinon.restore();
     redisProviders.resetRedisProviderRegistry();
-    setInstance(undefined);
   });
 
   /** What the container hands the harness, with the harness's infrastructure on and its services left stopped. */

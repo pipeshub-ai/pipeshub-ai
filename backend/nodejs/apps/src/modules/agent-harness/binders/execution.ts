@@ -1,3 +1,4 @@
+import type { SenderHistoryCheck } from '../application/sender-history';
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
@@ -35,6 +36,9 @@ import { ModelAccessService } from '../application/model-access-service';
 import { NextRunService } from '../application/next-run-service';
 import { SharedCitationService } from '../application/shared-citations';
 import { MemoryServeGate } from '../application/memory-serve-gate';
+import { MemoryPacketService } from '../application/memory-packet';
+import type { MemoryPartServices } from './memory-parts';
+import { envFlag } from '../../../libs/utils/env-flags';
 import { PersonalAgentConsent } from '../application/memory-agent-consent';
 import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
@@ -68,8 +72,11 @@ import {
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_MEMORY_STORE,
   AGENT_HARNESS_MEMORY_SERVE_GATE,
+  AGENT_HARNESS_MEMORY_PACKET,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_MODEL_ACCESS,
   AGENT_HARNESS_NEXT_RUNS,
+  AGENT_HARNESS_SENDER_HISTORY_CHECK,
   AGENT_HARNESS_SHARED_CITATIONS,
   AGENT_HARNESS_WORKER_FEATURES,
   AGENT_HARNESS_WORKSPACES,
@@ -253,6 +260,12 @@ export const bindExecution: HarnessBinder = (context) => {
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
     engineEligibility: engineEligibility(container),
+    // Bound by the conversation routes, after this: looked up when a run goes on.
+    senderHistory: () =>
+      boundOrNull<SenderHistoryCheck>(
+        container,
+        AGENT_HARNESS_SENDER_HISTORY_CHECK,
+      ) ?? undefined,
   });
   if (!container.isBound(AGENT_HARNESS_WORKER_FEATURES)) {
     container
@@ -380,6 +393,39 @@ function bindMemories(
           logger,
         }),
       );
+    // Memory v2 B1: the pre-run packet, off by default until its pollution gate is measured (ADR-MEM-06 E11).
+    const actors = dependencies.schedules?.actors;
+    if (
+      envFlag('HARNESS_MEMORY_PACKET') &&
+      dependencies.memoryParts !== undefined &&
+      actors !== undefined
+    ) {
+      container
+        .bind<MemoryPacketService>(AGENT_HARNESS_MEMORY_PACKET)
+        .toDynamicValue(() => {
+          const parts = container.get<MemoryPartServices>(
+            AGENT_HARNESS_MEMORY_PARTS,
+          );
+          return new MemoryPacketService({
+            runs: executionStore,
+            registry: parts.registry,
+            conversations: {
+              currentPartVersions: (orgId, messageIds) =>
+                getConversationRepository().currentPartVersions(
+                  orgId,
+                  messageIds,
+                ),
+            },
+            feed: parts.feed,
+            gate: container.get<MemoryServeGate>(
+              AGENT_HARNESS_MEMORY_SERVE_GATE,
+            ),
+            actors,
+            ...(logger !== undefined ? { logger } : {}),
+          });
+        })
+        .inSingletonScope();
+    }
   }
 }
 

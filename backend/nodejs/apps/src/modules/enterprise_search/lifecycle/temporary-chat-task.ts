@@ -9,7 +9,10 @@ import type {
   JanitorTask,
 } from '../../../libs/services/janitor/types';
 import type { AppConfig } from '../../tokens_manager/config/config';
-import { deleteTemporaryChatAttachments } from '../utils/temporary-chat-cleanup';
+import {
+  deleteTemporaryChatAttachments,
+  newCleanupProgress,
+} from '../utils/temporary-chat-cleanup';
 import { eraseStoredOutputs } from './janitor-tasks';
 import type { ConversationPurgeSteps } from './janitor-tasks';
 
@@ -41,6 +44,9 @@ export function createTemporaryChatSweepTask(
   > = getConversationRepository,
 ): JanitorTask {
   const name = 'temporaryChatSweep';
+  // The chat a batch was last on, and its uploads that are done with. A batch the runner gives up starts at the same chat
+  // again, and its messages still name every upload: without this, a chat with many would never end, nor any after it.
+  let current = { id: '', done: newCleanupProgress() };
   return {
     name,
     intervalMs: 60_000,
@@ -66,11 +72,19 @@ export function createTemporaryChatSweepTask(
         TEMPORARY_CHAT_SWEEP_BATCH,
       );
       const stopAt = Date.now() + BATCH_BUDGET_MS;
+      // A chat with many files ends at the budget too, between two pages. It then comes first in the next batch, where the
+      // budget doesn't cut it: another replica, which may run that one, asks for its files from the start again.
+      const budget = AbortSignal.timeout(BATCH_BUDGET_MS);
       let last: ExpiredTemporaryCursor | null = null;
       for (const row of expired) {
         if (last !== null && Date.now() >= stopAt) break;
         // The runner gave this batch up: another pass may already have the rest.
         ctx.signal?.throwIfAborted();
+        const before = last;
+        const signal =
+          before === null
+            ? ctx.signal
+            : AbortSignal.any([budget, ...(ctx.signal ? [ctx.signal] : [])]);
         last = { expiresAt: row.expiresAt, id: row.id };
         result.processed += 1;
         if (!row.userId) {
@@ -81,16 +95,25 @@ export function createTemporaryChatSweepTask(
           result.deleted += 1;
           continue;
         }
+        if (current.id !== row.id)
+          current = { id: row.id, done: newCleanupProgress() };
+        const { done } = current;
         try {
           const removed = await forEnumeratedOrg(
             row.orgId,
             `janitor.${name}`,
             async () => {
-              await deleteTemporaryChatAttachments(appConfig, row.id, row);
+              await deleteTemporaryChatAttachments(
+                appConfig,
+                row.id,
+                row,
+                signal,
+                done,
+              );
               const outputsGone = await eraseStoredOutputs(
                 steps,
                 { orgId: row.orgId, ownerId: row.userId, id: row.id },
-                ctx.signal,
+                signal,
               );
               if (!outputsGone) throw new Error('artifacts left to erase');
               ctx.signal?.throwIfAborted();
@@ -102,6 +125,11 @@ export function createTemporaryChatSweepTask(
           );
           if (removed) result.deleted += 1;
         } catch {
+          if (before !== null && budget.aborted) {
+            last = before;
+            result.processed -= 1;
+            break;
+          }
           result.failed += 1;
           ctx.logger.warn(
             'Temporary chat file cleanup failed; leaving row for retry',

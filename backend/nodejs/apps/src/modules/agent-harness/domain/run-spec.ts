@@ -46,6 +46,7 @@ import {
   GITHUB_TOOLSET,
   type SessionRepository,
 } from './repository';
+import { principalWorkspaceId, withheldWorkspaceId } from './workspace';
 import type { RunGates } from './run-gates';
 import { ENVIRONMENT_PIN_FEATURE, pinsEnvironment } from './agent-environment';
 import { type AnsweredRunPin, ownCostCap } from './answered-run';
@@ -1090,6 +1091,15 @@ export function resolveRunSpec(
       : (run.requires?.features ?? []).includes(ANSWERS_ONLY_HISTORY_FEATURE)
         ? { history: { earlierTurns: 'answers' as const } }
         : {}),
+    // A turn that leaves out answers its actor can't open now works on none of the files earlier turns wrote.
+    ...(run.historyWithheld === true && run.withheldKey !== undefined
+      ? {
+          workspace: {
+            workspaceId: withheldWorkspaceId(run, run.withheldKey),
+            forkOf: { workspaceId: principalWorkspaceId(run), revision: 0 },
+          },
+        }
+      : {}),
     // A run the sweeper relaxed off `memory_unavailable` (no live worker said it could tell the model, DUR2) is
     // claimed by a worker that cannot: it gets no pin and runs with memory fully off, as its notice already says.
     ...(subject.memory !== undefined &&

@@ -16,6 +16,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, Literal, NamedTuple, cast
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -61,11 +62,17 @@ from app.agents.actions.knowledge_graph.views import (
 )
 from app.api.connection_limit import (
     connection_apps,
+    connector_outside_connection,
+    connector_page_inside_connection,
+    connectors_inside_connection,
     hide_record_parents_outside_connection,
     hide_source_paths,
     ids_outside_connection,
+    keep_connector_inside_connection,
     keep_path_inside_connection,
     named_inside_connection,
+    refuse_any_connection_limit,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
     root_lists_what_the_limit_names,
 )
@@ -189,6 +196,11 @@ from app.connectors.core.registry.folder_scope import (
     folder_path_problems,
     saved_folder_values,
 )
+from app.connectors.core.registry.strict_filter_rows import (
+    CODE_ENTRY_ROWS,
+    STRICT_FILTER_CONNECTORS,
+    refusal_of,
+)
 from app.connectors.core.registry.sync_field_validation import (
     sync_custom_field_problems,
 )
@@ -202,9 +214,11 @@ from app.connectors.core.sync.sync_dispatcher import get_dispatcher
 from app.connectors.core.sync.sync_runner import (
     STALE_SYNC_REPAIR_INTERVAL_SEC,
     SYNC_STOP_REQUESTED_FOR,
+    record_stop,
     repair_stale_sync,
     run_looks_dead,
     stale_sync_after_ms,
+    stop_was_requested,
     write_app_status,
 )
 from app.connectors.services.connector_delete_request import request_connector_delete
@@ -287,11 +301,6 @@ from app.modules.ocr import viewing as ocr_viewing
 from app.modules.pipeline.models import RETRYABLE_STAGES
 from app.modules.pipeline.parse_now import ParseNow, optional_redis
 from app.modules.pipeline.state import stage_summaries
-from app.services.artifact_registry.models import Actor
-from app.services.artifact_registry.viewer_access import (
-    artifact_viewer_access,
-    is_artifact_record,
-)
 from app.services.cache.invalidation_hooks import (
     notify_connector_permissions_changed,
     notify_kb_records_changed,
@@ -333,7 +342,12 @@ from app.sources.client.http.address_guard import (
     AddressNotAllowedError,
     check_url_allowed,
 )
-from app.utils.api_call import ResponseTooLargeError, make_api_call, relay_stored_file
+from app.utils.api_call import (
+    ResponseTooLargeError,
+    make_api_call,
+    relay_stored_file,
+    spooled_response,
+)
 from app.utils.byte_range import ByteRange, resolve_range
 from app.utils.chat_helpers import (
     accessible_node_ids,
@@ -352,6 +366,7 @@ from app.utils.desktop_state import mark_desktop_state, strip_desktop_state
 from app.utils.egress_ips import get_egress_ips
 from app.utils.email_domain import domain_from_email
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.env_config import env_int
 from app.utils.error_class import log_failure
 from app.utils.fetch_full_record import _fetch_multiple_records_impl
 from app.utils.filename_utils import upload_extension
@@ -383,6 +398,7 @@ from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_
 from app.utils.render_budget import FETCH_MAX_CHARS
 from app.utils.request_context import current_request_id
 from app.utils.retry import retry_async
+from app.utils.spool import SpoolFull, SpoolHandle
 from app.utils.streaming import create_stream_record_response, start_streaming_response
 from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -571,10 +587,19 @@ def _refuse_epub_pdf_preview(file_extension: str | None) -> None:
         )
 
 
+# What a record says of the artifact itself, whichever version is read. Any other field describes the newest version, a
+# field added later included, so an older version is answered without it.
+_SAME_FOR_EVERY_VERSION = (
+    "id", "_key", "orgId", "recordName", "recordType", "externalRecordId", "connectorId", "connectorName", "origin",
+    "createdAtTimestamp", "sourceCreatedAtTimestamp", "isDeleted", "isArchived", "webUrl", "hideWeburl",
+    "previewRenderable", "accessRule", "externalGroupId", "externalParentId", "recordGroupId", "rootRecordGroupId",
+    "parentNodeId",
+)
+
+
 async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version: int) -> dict:
     """An artifact's record as of `version`: what a reader who may open no later version is told of it."""
-    current = record.get("version")
-    if not isinstance(current, int) or version == current:
+    if version == (record.get("version") or 1):
         return record
     record_id = record.get("id") or record.get("_key")
     artifact = await graph_provider.get_document(record_id, CollectionNames.ARTIFACTS.value) if record_id else None
@@ -582,12 +607,17 @@ async def _record_as_of(graph_provider: IGraphDBProvider, record: dict, version:
         (e for e in deserialize_artifact_versions((artifact or {}).get("versions")) if e.get("registryVersion") == version),
         {},
     )
+    changed = entry.get("createdAt") or record.get("createdAtTimestamp")
     return {
-        **record,
+        **{key: record[key] for key in _SAME_FOR_EVERY_VERSION if key in record},
         "version": version,
         "sizeInBytes": entry.get("sizeBytes"),
-        "updatedAtTimestamp": entry.get("createdAt") or record.get("createdAtTimestamp"),
-        **({"mimeType": entry["mimeType"]} if entry.get("mimeType") else {}),
+        "mimeType": entry.get("mimeType"),
+        "updatedAtTimestamp": changed,
+        "sourceLastModifiedTimestamp": changed,
+        # Artifacts are not indexed.
+        "indexingStatus": ProgressStatus.NOT_STARTED.value,
+        "extractionStatus": ProgressStatus.NOT_STARTED.value,
     }
 
 
@@ -689,6 +719,7 @@ async def _stream_artifact_from_storage(
             "Version-pinned stream: resolved storage_version=%s for registry version=%s",
             storage_version, version,
         )
+    of_version = version is not None and record.record_type == RecordType.ARTIFACT
 
     endpoints = await config_service.get_config(
         config_node_constants.ENDPOINTS.value
@@ -698,9 +729,26 @@ async def _stream_artifact_from_storage(
     )
 
     buffer_url = f"{storage_url}/api/v1/document/internal/{external_id}/buffer"
-    if storage_version is not None:
-        buffer_url = f"{buffer_url}?version={storage_version}"
-    logger.debug("Version-pinned stream: final buffer_url=%s", buffer_url)
+
+    held: list[SpoolHandle] = []
+
+    async def read(index: int | None) -> bytes | SpoolHandle:
+        response = await make_api_call(
+            route=buffer_url if index is None else f"{buffer_url}?version={index}", token=storage_token,
+            max_bytes=_relay_cap(record), spool_body=not needs_conversion,
+        )
+        data = response["data"]
+        if isinstance(data, SpoolHandle):
+            held.append(data)
+            return data
+        if isinstance(data, dict):
+            data = data.get("data")
+        return (bytes(data) if isinstance(data, list) else data) or b""
+
+    async def history() -> list[dict]:
+        from app.modules.transformers.blob_storage import BlobStorage
+
+        return await BlobStorage(logger, config_service).get_document_version_history(org_id, external_id)
 
     jwt_payload = {
         "orgId": org_id,
@@ -716,11 +764,14 @@ async def _stream_artifact_from_storage(
             record, mime_type=mime
         )
 
-    if not needs_conversion:
+    # A version of a chat file is known only from its bytes: all are read, a large file's to disk, and compared before
+    # any is given.
+    if not needs_conversion and not of_version:
         # The file goes through in chunks: this process never holds it whole.
         try:
             return await relay_stored_file(
-                buffer_url, storage_token, media_type=mime,
+                buffer_url if storage_version is None else f"{buffer_url}?version={storage_version}", storage_token,
+                media_type=mime,
                 headers=untrusted_content_headers(mime), max_bytes=_relay_cap(record),
             )
         except Exception as e:
@@ -728,24 +779,41 @@ async def _stream_artifact_from_storage(
             _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
             raise err from e
 
+    from app.services.artifact_registry.versioning import (
+        VersionNotStoredError,
+        read_version,
+    )
+
     try:
-        response = await make_api_call(route=buffer_url, token=storage_token)
+        buffer = await read(storage_version) if not of_version else await read_version(
+            version=version, current_version=getattr(record, "version", None) or 1, index=storage_version,
+            versions=getattr(record, "versions", None),
+            content_hash=getattr(record, "content_hash", None), read=read, history=history,
+        )
+        if isinstance(buffer, SpoolHandle):
+            answer = spooled_response(buffer, media_type=mime, headers=untrusted_content_headers(mime))
+            held.remove(buffer)
+            return answer
+    except VersionNotStoredError as e:
+        raise HTTPException(
+            status_code=HttpStatusCode.NOT_FOUND.value, detail=not_found("This version of the file"),
+        ) from e
     except Exception as e:
         # make_api_call raises ApiCallError carrying the storage service's own
         # status; without this it falls through to a blanket 500.
-        err = to_internal_service_error(e)
+        err = _relay_failure(e)
         _log_by_answer(err, "Failed to fetch artifact buffer for record %s: %s", record.id, str(e))
         raise err from e
+    finally:
+        for handle in held:
+            handle.release()
 
-    if isinstance(response["data"], dict):
-        data = response["data"].get("data")
-        buffer = bytes(data) if isinstance(data, list) else data
-    else:
-        buffer = response["data"]
+    if not needs_conversion:
+        return Response(content=buffer, media_type=mime, headers=untrusted_content_headers(mime))
 
     try:
         return await convert_buffer_to_pdf_stream(
-            buffer or b"", record_name, file_extension
+            buffer, record_name, file_extension
         )
     except HTTPException:
         raise
@@ -774,6 +842,10 @@ def _relay_failure(exc: BaseException) -> HTTPException:
         return HTTPException(
             status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
             detail="This file is larger than the size limit for its type.",
+        )
+    if isinstance(exc, SpoolFull):
+        return HTTPException(
+            status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value, detail=action_failed("open this file"), headers={"Retry-After": "30"},
         )
     return to_internal_service_error(exc)
 
@@ -868,6 +940,14 @@ def refuse_connector_state(connector_instance: dict[str, Any] | None, *, loaded:
             status_code=HttpStatusCode.NOT_FOUND.value,
             detail="The connector for this record no longer exists or was deleted. The record cannot be streamed.",
         )
+
+
+def _version_to_serve(record: Record, asked: int | None) -> int | None:
+    """The version of an artifact the check is made for and the content is read by: the current one of `record` when none
+    was asked."""
+    if asked is None and record.record_type == RecordType.ARTIFACT:
+        return getattr(record, "version", None) or 1
+    return asked
 
 
 async def _resolve_record_content_response(
@@ -1338,6 +1418,7 @@ async def get_record_content_internal(
         # Independent ACL check — never trust the caller. Denied reads look
         # exactly like a missing record so the route is no existence oracle.
         # The check is of the version served.
+        version = _version_to_serve(record, version)
         if not await read_or_503(can_read_record(
             graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
         )):
@@ -1384,7 +1465,9 @@ async def _publication_raw_read(
     denied: HTTPException,
 ) -> None:
     """For a record the user cannot read themselves (P2.13, D21): returns when a live ``full`` publication discloses
-    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's)."""
+    it to them and ``allow_full``; an ``answer_only`` one is a typed 403; anything else raises ``denied`` (today's).
+
+    Not for a chat's file (`is_chat_content`): it is in no collection, and its own check has refused it."""
     publications = KnowledgePublications(graph_provider, config_service)
     if not await publications.enabled():
         raise denied
@@ -1426,23 +1509,35 @@ async def _published_record_details(record_id: str, doc: dict | None) -> dict:
     }
 
 
-async def _refuse_artifact_hidden_from_viewer(
-    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record
+def _refuse_artifact_not_served(record: Record) -> None:
+    """A staged, temporary or removed artifact is served to nobody, its owner included."""
+    if isinstance(record, ArtifactRecord):
+        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
+        if not ArtifactDisplayPolicy.is_user_visible_record(record):
+            raise HTTPException(
+                status_code=HttpStatusCode.NOT_FOUND.value,
+                detail="Record not found",
+            )
+        if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
+            # Its content went with the record it was made from: the tombstone has no bytes to serve.
+            raise HTTPException(
+                status_code=HttpStatusCode.GONE.value,
+                detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
+            )
+
+
+async def _authorize_link_read(
+    graph_provider: IGraphDBProvider, org_id: str, user_id: str, record: Record, version: int | None,
 ) -> None:
-    """A READER edge on an artifact comes from a conversation share, which is not
-    a check of what the artifact was derived from (SS0). Errors propagate: the
-    caller turns them into a failed stream, never into the bytes."""
-    if not is_artifact_record(record):
-        return
-    if await artifact_viewer_access(graph_provider).may_stream(
-        Actor(org_id=org_id, user_id=user_id), record.id
-    ):
-        return
-    logger.warning("artifacts.stream_refused recordId=%s reason=provenance_not_readable", record.id)
-    raise HTTPException(
-        status_code=HttpStatusCode.FORBIDDEN.value,
-        detail="You do not have permission to access this record",
-    )
+    """The reader's check behind a file link, minting it or following it: the same as before a stream, so a link opens
+    nothing the stream refuses. `version` is the one the link serves (`_version_to_serve`). 404 for a record they may
+    not read, an artifact made from something they can't open included (`resolve_read_access`)."""
+    granted = await read_or_503(resolve_read_access(
+        graph_provider, user_id=user_id, org_id=org_id, record=record, version=version,
+    ))
+    if granted is None:
+        raise HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+    _refuse_artifact_not_served(record)
 
 
 class ReindexFailedRequest(BaseModel):
@@ -1904,7 +1999,7 @@ def _require_auth_is_object(auth: object, *, allow_null: bool = False) -> None:
         )
 
 
-def _require_filter_sections_are_objects(filters: object) -> None:
+def _require_filter_sections_are_objects(filters: object, connector_type: str | None = None) -> None:
     """400 when ``filters.sync`` / ``filters.indexing`` or its ``values`` is present but not an object.
 
     The merge below stores the section verbatim, and a stored ``null`` section or
@@ -1924,6 +2019,78 @@ def _require_filter_sections_are_objects(filters: object) -> None:
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"filters.{key}.values must be an object",
             )
+        if isinstance(values, dict):
+            _require_filter_rows_are_readable(values, key, connector_type)
+
+
+_CODE_ENTRY_ROWS = CODE_ENTRY_ROWS
+# Connectors whose run reads every saved filter strictly (an unreadable row stops the run): what is saved must be what the run can read.
+_STRICT_FILTER_CONNECTORS = STRICT_FILTER_CONNECTORS
+
+
+def _require_filter_rows_are_readable(values: dict, section: str, connector_type: str | None) -> None:
+    """400 when a pin or an Include row is one the sync would not read: an empty operator over values, no type, an unknown operator, a null row.
+
+    A lenient read skips such a row, and an Include row that reads as absent reads as removed entries. The connectors that read strictly
+    (``_STRICT_FILTER_CONNECTORS``) are held to the same for every row by ``_settle_filter_rows``, which knows the stored rows."""
+    if connector_type in _STRICT_FILTER_CONNECTORS or section != "sync":
+        return
+    rows = {key: values[key] for key in _CODE_ENTRY_ROWS if key in values}
+    try:
+        FilterCollection.from_dict(rows, logger, strict=True)
+    except FilterSettingsUnavailableError as why:
+        raise HTTPException(
+            status_code=HttpStatusCode.BAD_REQUEST.value,
+            detail=f"{why}. Send the row as the dashboard does, with its operator and type.",
+        ) from why
+
+
+def _settle_filter_rows(new_config: dict[str, Any], existing_config: object, connector_type: str | None) -> None:
+    """For a connector whose run reads every saved filter strictly: 400 for a row it would refuse, so what is saved is what the run can read.
+
+    A refused row identical to the stored one is not the sender's doing (the dashboard sends the stored rows back unchanged, and a save of anything
+    else would be refused for it): it is left as it is, and the run keeps stopping on it until it is saved again, as it does for a row stored today.
+    Nothing is dropped here: dropping a row widens what the connector syncs, and changes what the save stamps."""
+    if connector_type not in _STRICT_FILTER_CONNECTORS:
+        return
+    filters = new_config.get("filters")
+    if not isinstance(filters, dict):
+        return
+    stored_filters = copy.deepcopy((existing_config.get("filters") if isinstance(existing_config, dict) else None) or {})
+    # The request was trimmed and then went through ``_normalize_filter_sections`` (a boolean indexing switch gains its type and operator): the stored rows are
+    # trimmed and normalized the same way, in the same order, for the comparison, or a stored refused row the dashboard sends back unchanged would no longer
+    # equal it and every save would be refused.
+    trimmed_stored = _trim_config_values(obj=stored_filters, path="filters")
+    stored_filters = trimmed_stored if isinstance(trimmed_stored, dict) else {}
+    _normalize_filter_sections(stored_filters)
+    # The merged config holds the request's rows, and for a section the request did not send, the stored rows as they were. Both sides go through the one
+    # normalizer for the comparison (a copy: what is saved is what the route stored), so a row that is the stored one, sent or carried over, compares equal.
+    compared = _trim_config_values(obj=copy.deepcopy(filters), path="filters")      # trimmed like the stored side, then normalized
+    if isinstance(compared, dict):
+        _normalize_filter_sections(compared)
+    else:
+        compared = {}
+    for section in ("sync", "indexing"):
+        values = (filters.get(section) or {}).get("values") if isinstance(filters.get(section), dict) else None
+        if not isinstance(values, dict):
+            continue
+        stored_section = stored_filters.get(section) if isinstance(stored_filters, dict) else None
+        stored_values = (stored_section.get("values") if isinstance(stored_section, dict) else None) or {}
+        # The request was trimmed before it got here (``_trim_connector_config``): the stored rows are trimmed the same way, so an untouched row that holds
+        # whitespace still compares equal.
+        stored_values = _trim_config_values(obj=stored_values, path="filters") if isinstance(stored_values, dict) else {}
+        for key, row in values.items():
+            why = refusal_of(key, row)
+            if why is None:
+                continue
+            compared_row = ((compared.get(section) or {}).get("values") or {}).get(key, row) if isinstance(compared.get(section), dict) else row
+            if isinstance(stored_values, dict) and key in stored_values and stored_values[key] in (row, compared_row):
+                logger.warning("connector.filters.stored_row_unreadable section=%s key=%s", section, key)
+                continue
+            raise HTTPException(
+                status_code=HttpStatusCode.BAD_REQUEST.value,
+                detail=f"{why}. Send the row as the dashboard does, with its operator and type.",
+            ) from why
 
 
 def _strictly_readable(name: str, entry: dict[str, Any]) -> bool:
@@ -2260,13 +2427,9 @@ async def get_signed_url(
 
         mint_user = caller_user or path_user
         if not is_scoped:
-            if not await read_or_503(can_read_record(
-                graph_provider,
-                user_id=mint_user, org_id=caller_org, record=record,
-            )):
-                raise HTTPException(
-                    status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
-                )
+            await _authorize_link_read(
+                graph_provider, caller_org, mint_user, record, _version_to_serve(record, None),
+            )
             await refuse_outside_connection(request, graph_provider, caller_org, mint_user, record_id)
 
         additional_claims = {
@@ -2486,13 +2649,9 @@ async def download_file(
                 status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
             )
 
-        if not is_scoped and not await read_or_503(can_read_record(
-            graph_provider,
-            user_id=user_id, org_id=record_org, record=record,
-        )):
-            raise HTTPException(
-                status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"
-            )
+        version = _version_to_serve(record, None)
+        if not is_scoped:
+            await _authorize_link_read(graph_provider, record_org, user_id, record, version)
 
         connector_id = record.connector_id
         await refuse_hidden_demo_record(
@@ -2513,7 +2672,7 @@ async def download_file(
             user_id=user_id,
             is_admin=False,
             convert_to=None,
-            version=None,
+            version=version,
             request=request,
             config_service=request.app.container.config_service(),
             graph_provider=graph_provider,
@@ -2578,27 +2737,30 @@ async def _authorize_record_read(
     ))
     if granted is None:
         logger.warning(f"User {user_id} does not have access to record {record_id}")
+        denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+        if is_chat_content(record):
+            raise denied
         await _publication_raw_read(
-            graph_provider, config_service, org_id, user_id, record_id, allow_full=True,
-            denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+            graph_provider, config_service, org_id, user_id, record_id, allow_full=True, denied=denied,
         )
     version = served_version(granted, version)
+    if record.record_type == RecordType.ARTIFACT and granted:
+        # A converted file is saved under the record's name: the one the reader is told.
+        stored_name = record.record_name
+        record.record_name = (granted.get("record") or {}).get("recordName") or stored_name
+        # And as the type of the version served: the record's own is the newest one's.
+        if version != (getattr(record, "version", None) or 1):
+            entry = next((
+                e for e in deserialize_artifact_versions(getattr(record, "versions", None))
+                if e.get("registryVersion") == version
+            ), {})
+            # An entry from before types were kept: by the stored name's ending, which no version changes.
+            record.mime_type = (
+                entry.get("mimeType") or mimetypes.guess_type(stored_name or "")[0] or "application/octet-stream"
+            )
     await refuse_hidden_demo_record(graph_provider, config_service, org_id, user_id, getattr(record, "connector_id", None))
     await refuse_outside_connection(request, graph_provider, org_id, user_id, record_id)
-    if isinstance(record, ArtifactRecord):
-        from app.services.artifact_registry.gallery import ArtifactDisplayPolicy
-        if not ArtifactDisplayPolicy.is_user_visible_record(record):
-            raise HTTPException(
-                status_code=HttpStatusCode.NOT_FOUND.value,
-                detail="Record not found",
-            )
-        if record.lifecycle_status == LifecycleStatus.SOURCE_REMOVED:
-            # Its content went with the record it was made from: the tombstone has no bytes to serve.
-            raise HTTPException(
-                status_code=HttpStatusCode.GONE.value,
-                detail={"code": "ARTIFACT_SOURCE_REMOVED", "message": "This file was removed because its source was deleted."},
-            )
-    await _refuse_artifact_hidden_from_viewer(graph_provider, org_id, user_id, record)
+    _refuse_artifact_not_served(record)
     return record, version, org_id, user_id
 
 
@@ -2772,6 +2934,10 @@ CONVERTIBLE_UPLOAD_EXTENSIONS = frozenset(
 # small while avoiding a thread hop per megabyte on large files.
 _CONVERT_CHUNK_BYTES = 16 * 1024 * 1024
 
+CONVERT_BUFFER_PATH = "/api/v1/record/buffer/convert"
+# The largest file converted for a preview; the request itself is refused a little above it, before it is stored.
+CONVERT_MAX_UPLOAD_BYTES = env_int("CONVERT_MAX_UPLOAD_MB", 200) * 1024 * 1024
+
 # Seconds to allow a single LibreOffice conversion before giving up. Env-configurable
 # because large or complex documents can legitimately take longer than the default.
 try:
@@ -2780,7 +2946,7 @@ except ValueError:
     CONVERT_PDF_TIMEOUT_SECONDS = 60.0
 
 
-@router.post("/api/v1/record/buffer/convert", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.post(CONVERT_BUFFER_PATH, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
 async def get_record_stream(request: Request, file: UploadFile = File(...)) -> StreamingResponse:
     request.query_params.get("from")
     to_format = request.query_params.get("to")
@@ -2809,8 +2975,15 @@ async def get_record_stream(request: Request, file: UploadFile = File(...)) -> S
                     raise HTTPException(status_code=HttpStatusCode.BAD_REQUEST.value, detail="Invalid filename")
                 # Stream the upload to disk in bounded chunks so a large upload is
                 # never held in memory in full.
+                size = 0
                 with open(ppt_path, "wb") as f:
                     while chunk := await file.read(_CONVERT_CHUNK_BYTES):
+                        size += len(chunk)
+                        if size > CONVERT_MAX_UPLOAD_BYTES:
+                            raise HTTPException(
+                                status_code=HttpStatusCode.PAYLOAD_TOO_LARGE.value,
+                                detail=f"The file is larger than {CONVERT_MAX_UPLOAD_BYTES // (1024 * 1024)} MB, the most that is converted.",
+                            )
                         await asyncio.to_thread(f.write, chunk)
 
                 # A per-request profile stops concurrent conversions from colliding on
@@ -3035,13 +3208,15 @@ async def get_record_by_id(
             graph_provider, user_id=user_id, org_id=org_id, record=record_id, newest_readable=True,
         ))
         logger.debug(f"🚀 has_access: {has_access}")
+        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         if not has_access:
+            denied = HTTPException(status_code=404, detail="You do not have access to this record")
+            if is_chat_content(doc):
+                raise denied
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=404, detail="You do not have access to this record"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         served = has_access.pop(SERVED_VERSION, None) if has_access else None
-        doc = await get_document_or_503(graph_provider, record_id, CollectionNames.RECORDS.value)
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
         )
@@ -3110,10 +3285,12 @@ async def get_record_content(
             # its answer.
             accessible = await accessible_node_ids(graph_provider, {record_id}, user_id, org_id, opening=True)
         if record_id not in accessible:
+            denied = HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found")
+            if is_chat_content(doc):
+                raise denied
             # Without own access, a live `full` publication may still disclose the record (P2.13).
             await _publication_raw_read(
-                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True,
-                denied=HTTPException(status_code=HttpStatusCode.NOT_FOUND.value, detail="Record not found"),
+                graph_provider, container.config_service(), org_id, user_id, record_id, allow_full=True, denied=denied,
             )
         await refuse_hidden_demo_record(
             graph_provider, container.config_service(), org_id, user_id, (doc or {}).get("connectorId")
@@ -4033,7 +4210,7 @@ async def reindex_single_record(
             detail=action_failed("start reindexing this file")
         ) from e
 
-@router.get("/api/v1/stats", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@router.get("/api/v1/stats", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_stats_endpoint(
     request: Request,
     connector_id: str,
@@ -4059,7 +4236,7 @@ async def get_connector_stats_endpoint(
         logger.error(f"Error getting connector stats: {str(e)}")
         raise HTTPException(status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value, detail=action_failed("load connector activity")) from e
 
-@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ))])
+@router.get("/api/v1/progress", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ, OAuthScopes.KB_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_progress_endpoint(
     request: Request,
     connector_id: str,
@@ -4313,6 +4490,7 @@ async def _accept_vector_store_job(
     dependencies=[
         Depends(_require_vector_store_rebuild_enabled),
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
+        Depends(refuse_any_connection_limit),
     ],
 )
 @inject
@@ -4339,6 +4517,7 @@ async def cleanup_vector_store(
     dependencies=[
         Depends(_require_vector_store_rebuild_enabled),
         Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)),
+        Depends(refuse_any_connection_limit),
     ],
 )
 @inject
@@ -4359,7 +4538,7 @@ async def reindex_vector_store(
         ) from e
 
 
-@router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(require_connector_not_locked)])
+@router.post("/api/v1/connectors/{connector_id}/reindex", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC, OAuthScopes.KB_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 @inject
 async def reindex_connector(
     connector_id: str,
@@ -5155,18 +5334,17 @@ async def get_connector_instances(
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
 
-        result = await connector_registry.get_all_connector_instances(
+        result = await connector_page_inside_connection(request, partial(
+            connector_registry.get_all_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
             search=search,
             is_authenticated=is_authenticated,
             is_active=is_active,
             connector_type=connector_type,
-        )
+        ), page=page, limit=limit)
 
         return {
             "success": True,
@@ -5214,7 +5392,7 @@ async def get_active_connector_instances(request: Request) -> dict[str, Any]:
         )
         return {
             "success": True,
-            "connectors": connectors
+            "connectors": connectors_inside_connection(request, connectors)
         }
     except HTTPException as e:
         raise e
@@ -5256,7 +5434,7 @@ async def get_inactive_connector_instances(request: Request) -> dict[str, Any]:
         )
         return {
             "success": True,
-            "connectors": connectors
+            "connectors": connectors_inside_connection(request, connectors)
         }
     except HTTPException as e:
         raise e
@@ -5304,15 +5482,14 @@ async def get_configured_connector_instances(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
-        connectors = await connector_registry.get_configured_connector_instances(
+        connectors = await connector_page_inside_connection(request, partial(
+            connector_registry.get_configured_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
-            search=search
-        )
+            search=search,
+        ), page=page, limit=limit)
 
         return {
             "success": True,
@@ -6190,7 +6367,7 @@ async def _prepare_connector_config(
     return prepared_config
 
 
-@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.post("/api/v1/connectors/", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_CREATE_ALLOWED, _EMPTY_CONFIG_AUTH_OK)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(refuse_new_source_with_connection_limit)])
 async def create_connector_instance(
     request: Request,
     graph_provider: IGraphDBProvider = Depends(get_graph_provider)
@@ -6370,6 +6547,8 @@ async def create_connector_instance(
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="Create the connector and sign in before adding pinned revisions or include paths: the repositories are looked up when they are saved.",
                 )
+            _require_filter_sections_are_objects(config.get("filters"), connector_type)
+            _settle_filter_rows(config, None, connector_type)      # every row must be one the run can read
 
         # ============================================================
         # 8. Create Connector Instance in Database
@@ -6531,7 +6710,7 @@ async def create_connector_instance(
     OAuthScopes.CRAWL_READ,
     OAuthScopes.CRAWL_WRITE,
     OAuthScopes.CRAWL_DELETE,
-))])
+)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance(
     connector_id: str,
     request: Request
@@ -6621,7 +6800,7 @@ async def get_connector_instance(
             detail=action_failed("load this connector")
         ) from e
 
-@router.get("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance_config(
     connector_id: str,
     request: Request
@@ -6748,7 +6927,7 @@ async def get_connector_instance_config(
 
 @router.post(
     "/api/v1/connectors/{connector_id}/sync/stop",
-    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))],
+    dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection)],
 )
 async def stop_connector_sync(
     connector_id: str,
@@ -6777,29 +6956,27 @@ async def stop_connector_sync(
     # Before any branch below: a request queued behind this run would otherwise
     # be re-issued the moment it ends, by the finalizer or a later sweep, and
     # the connector the user just stopped would start again.
-    try:
-        current = await graph_provider.get_document(connector_id, CollectionNames.APPS.value)
-        # Written only when set: main's strict Arango app schema has no such
-        # field, so writing it on every stop broke a rollback for every
-        # connector anyone had stopped. pendingFullSync is deliberately kept:
-        # a filter change sets it, and the sync that applies a connector's new
-        # scope is owed until one runs. The cost is that a stopped full-sync
-        # request runs as a full sync next time.
-        if (current or {}).get(ConnectorStateKeys.PENDING_RESYNC):
-            await graph_provider.update_node(
-                connector_id,
-                CollectionNames.APPS.value,
-                {ConnectorStateKeys.PENDING_RESYNC: False},
+    # pendingFullSync is deliberately kept: a filter change sets it, and the
+    # sync that applies a connector's new scope is owed until one runs. The cost
+    # is that a stopped full-sync request runs as a full sync next time.
+    async def record(*, keep_request: bool = False) -> None:
+        try:
+            await record_stop(graph_provider, connector_id, keep_request=keep_request)
+        except Exception as e:
+            logger.warning(
+                f"Could not clear pending resync flags for {connector_id} "
+                f"while stopping: {e}"
             )
-    except Exception as e:
-        logger.warning(
-            f"Could not clear pending resync flags for {connector_id} "
-            f"while stopping: {e}"
-        )
 
+    await record()
+
+    # Recorded again after every signal: the run may have written its start since the
+    # first time, and a start on the row before the signal carries no mark of the stop.
+    # Only marked: a flag set since may be a request made after the stop.
     coordinator = get_coordinator()
     if coordinator is not None and coordinator.is_running_here(connector_id):
         await coordinator.request_stop(connector_id)
+        await record(keep_request=True)
         return {
             "success": True,
             "stopped": True,
@@ -6813,6 +6990,7 @@ async def stop_connector_sync(
     # second, independent route to duplicate records.
     dispatcher = get_dispatcher()
     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+        await record(keep_request=True)
         return {
             "success": True,
             "stopped": True,
@@ -6843,6 +7021,7 @@ async def stop_connector_sync(
         # sync IDLE. Cancel it instead, as if it had been running all along.
         if coordinator is not None and coordinator.is_running_here(connector_id):
             await coordinator.request_stop(connector_id)
+            await record(keep_request=True)
             return {
                 "success": True,
                 "stopped": True,
@@ -6888,7 +7067,11 @@ async def stop_connector_sync(
                 # Record the stop on that very run, so the later repair of it (start-up sweep or periodic check) leaves it
                 # stopped instead of owing it a resync (repair_stale_sync). A run that started since is not touched.
                 started = app_doc.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT)
-                if started is not None and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value):
+                if (
+                    started is not None
+                    and app_doc.get("status") in (AppStatus.SYNCING.value, AppStatus.FULL_SYNCING.value)
+                    and not stop_was_requested(app_doc)  # already marked by record_stop
+                ):
                     try:
                         await graph_provider.update_node_fields_if_match(
                             connector_id, CollectionNames.APPS.value, {SYNC_STOP_REQUESTED_FOR: started},
@@ -6919,6 +7102,7 @@ async def stop_connector_sync(
                     # The stop above was not recorded, so nothing will halt this
                     # sync unless a retry records it.
                     if dispatcher is not None and await dispatcher.request_stop(connector_id):
+                        await record(keep_request=True)
                         return {
                             "success": True,
                             "stopped": True,
@@ -6991,7 +7175,7 @@ async def stop_connector_sync(
     }
 
 
-@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_AUTH_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config/auth", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_AUTH_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_auth_config(
     connector_id: str,
     request: Request,
@@ -7282,7 +7466,7 @@ async def update_connector_instance_auth_config(
         raise (error if config_saved else saved_app.explain(error)) from e
 
 
-@router.put("/api/v1/connectors/{connector_id}/config/filters-sync", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config/filters-sync", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_filters_sync_config(
     connector_id: str,
     request: Request,
@@ -7332,7 +7516,7 @@ async def update_connector_instance_filters_sync_config(
 
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
-        _require_filter_sections_are_objects(body.get("filters"))
+        _require_filter_sections_are_objects(body.get("filters"), instance.get("type"))
         _normalize_filter_sections(body.get("filters"))
 
         # Validation: Connector must be disabled
@@ -7375,6 +7559,7 @@ async def update_connector_instance_filters_sync_config(
                     new_config["filters"][key] = body["filters"][key]
 
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
+        _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
                 connector_registry, instance.get("type", ""), new_config, "saving",
@@ -7458,7 +7643,7 @@ async def update_connector_instance_filters_sync_config(
         ) from e
 
 
-@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/config", dependencies=[Depends(require_interactive_session_except(_CONNECTOR_UPDATE_ALLOWED)), Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_config(
     connector_id: str,
     request: Request,
@@ -7507,7 +7692,7 @@ async def update_connector_instance_config(
 
         # Trim whitespace from config values before processing
         body = _trim_connector_config(body)
-        _require_filter_sections_are_objects(body.get("filters"))
+        _require_filter_sections_are_objects(body.get("filters"), connector_type)
         _normalize_filter_sections(body.get("filters"))
         if "auth" in body:
             _require_auth_is_object(body["auth"])
@@ -7607,6 +7792,7 @@ async def update_connector_instance_config(
                 instance.get("authType"), scope=instance.get("scope"),
             )
         await _validate_sync_custom_fields(connector_registry, instance.get("type", ""), body.get("sync"), new_config)
+        _settle_filter_rows(new_config, existing_config, instance.get("type"))
         if isinstance((body.get("filters") or {}).get("sync"), dict):
             await _validate_sync_filter_selections(
                 connector_registry, instance.get("type", ""), new_config, "saving",
@@ -7944,7 +8130,7 @@ async def update_connector_instance_config(
             error.retry_safe = False  # type: ignore[attr-defined]
         raise error from e
 
-@router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/name", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_instance_name(
     connector_id: str,
     request: Request,
@@ -8115,6 +8301,15 @@ def _validate_admin_only(*, is_admin: bool, action: str = "perform this action")
         )
 
 
+def _refuse_anothers_personal(instance: dict[str, Any], user_id: str, action: str) -> None:
+    """A personal connector is its creator's alone, credentials and content: an administrator, or somebody it is
+    shared with, sees it in lists but may not act on it."""
+    if instance.get("scope") == ConnectorScope.PERSONAL.value and instance.get("createdBy") != user_id:
+        raise HTTPException(
+            status_code=HttpStatusCode.FORBIDDEN.value, detail=f"Only the creator can {action} this connector"
+        )
+
+
 def _validate_connector_permissions(
     instance: dict[str, Any],
     user_id: str,
@@ -8146,15 +8341,9 @@ def _validate_connector_permissions(
             detail=f"Only administrators can {action} team connectors"
         )
 
-    # Personal connectors: creator or admin can access
-    if scope == ConnectorScope.PERSONAL.value:
-        if created_by != user_id and not is_admin:
-            raise HTTPException(
-                status_code=HttpStatusCode.FORBIDDEN.value,
-                detail=f"Only the creator can {action} this connector"
-            )
+    _refuse_anothers_personal(instance, user_id, action)
     # For any scope: non-creator non-admins cannot access
-    elif created_by != user_id and not is_admin:
+    if created_by != user_id and not is_admin:
         raise HTTPException(
             status_code=HttpStatusCode.FORBIDDEN.value,
             detail=f"Only the creator or an administrator can {action} this connector"
@@ -8553,7 +8742,7 @@ async def _build_oauth_flow_config(
     return oauth_flow_config
 
 
-@router.get("/api/v1/connectors/{connector_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.get("/api/v1/connectors/{connector_id}/oauth/authorize", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)])
 async def get_oauth_authorization_url(
     connector_id: str,
     request: Request,
@@ -8626,6 +8815,7 @@ async def get_oauth_authorization_url(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can get OAuth authorization URL for this connector"
             )
+        _refuse_anothers_personal(instance, user_id, "sign in to")
 
         # Verify OAuth support
         auth_type = (instance.get("authType") or "").upper()
@@ -8835,7 +9025,8 @@ async def handle_oauth_callback(
             is_user_sign_in_state,
         )
 
-        if is_user_sign_in_state(state_data):
+        outside_limit = connector_outside_connection(request, connector_id)
+        if is_user_sign_in_state(state_data) and not outside_limit:
             return await complete_user_sign_in(
                 request, graph_provider, connector_id=connector_id, state=original_state, code=code,
                 base_url=base_url, settings_url=f"{base_url}{settings_base_path}",
@@ -8845,7 +9036,7 @@ async def handle_oauth_callback(
         # 3. Authorization & Configuration Retrieval
         # ============================================================
         # Get connector instance
-        instance = await connector_registry.get_connector_instance(
+        instance = None if outside_limit else await connector_registry.get_connector_instance(
             connector_id=connector_id,
             user_id=user_id,
             org_id=org_id,
@@ -8877,6 +9068,8 @@ async def handle_oauth_callback(
                 status_code=HttpStatusCode.FORBIDDEN.value,
                 detail="Only the creator or an administrator can handle OAuth callback for this connector"
             )
+        # Before the exchange: it stores the new credentials over the owner's.
+        _refuse_anothers_personal(instance, user_id, "sign in to")
         # Bound only after the checks above (as the toolset callback does): a state naming a connector the
         # caller may not use never puts its id on a line.
         bind_request_log_fields(request, connector_id=connector_id, connector_type=connector_type)
@@ -9321,7 +9514,7 @@ async def _get_fallback_filter_options(
     return fallback_options.get(connector_type.upper(), {})
 
 
-@router.get("/api/v1/connectors/{connector_id}/filters", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/filters", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_instance_filters(
     connector_id: str,
     request: Request,
@@ -9425,7 +9618,7 @@ async def get_connector_instance_filters(
 MAX_FILTER_LABEL_IDS = 100
 
 
-@router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/filters/{filter_key}/options", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_filter_field_options(
     connector_id: str,
     filter_key: str,
@@ -9686,7 +9879,7 @@ def _find_filter_field_config(
     return None
 
 
-@router.post("/api/v1/connectors/{connector_id}/filters", deprecated=True, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(require_connector_not_locked)])
+@router.post("/api/v1/connectors/{connector_id}/filters", deprecated=True, dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def save_connector_instance_filters(
     connector_id: str,
     request: Request,
@@ -10241,7 +10434,7 @@ async def _clear_off_markers_of_a_handed_off_on(
 
 
 # The toggle's permission exactly (scope and role): whoever may turn the connector off decides what that off hides.
-@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(require_connector_not_locked)])
+@router.put("/api/v1/connectors/{connector_id}/records-when-off", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def update_connector_records_when_off(
     connector_id: str,
     request: Request,
@@ -10294,7 +10487,7 @@ async def update_connector_records_when_off(
 # Connector Toggle Endpoint
 # ============================================================================
 
-@router.post("/api/v1/connectors/{connector_id}/toggle", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC))])
+@router.post("/api/v1/connectors/{connector_id}/toggle", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_SYNC)), Depends(keep_connector_inside_connection)])
 async def toggle_connector_instance(
     connector_id: str,
     request: Request,
@@ -10732,7 +10925,7 @@ async def toggle_connector_instance(
         ) from e
 
 
-@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(require_connector_not_locked)])
+@router.delete("/api/v1/connectors/{connector_id}", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_DELETE)), Depends(keep_connector_inside_connection), Depends(require_connector_not_locked)])
 async def delete_connector_instance(
     connector_id: str,
     request: Request,
@@ -10876,7 +11069,7 @@ async def delete_connector_instance(
         ) from e
 
 
-@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/deletion", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_connector_deletion_status(
     connector_id: str,
     request: Request,
@@ -11156,6 +11349,7 @@ async def check_connector_connection(connector_type: str, request: Request) -> d
     # The address rule is the scope's: an admin sets up team connectors, a member personal ones.
     scope = ConnectorScope.TEAM.value if is_admin else ConnectorScope.PERSONAL.value
     if connector_id:
+        await keep_connector_inside_connection(connector_id, request)
         instance = await get_validated_connector_instance(connector_id, request)
         if instance.get("type", "").replace(" ", "").lower() != connector_type.replace(" ", "").lower():
             raise HTTPException(
@@ -11241,15 +11435,14 @@ async def get_active_agent_instances(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
                 detail=f"Invalid scope. Must be one of: {', '.join(sorted(allowed_connector_list_scopes))}"
             )
-        connectors = await connector_registry.get_active_agent_connector_instances(
+        connectors = await connector_page_inside_connection(request, partial(
+            connector_registry.get_active_agent_connector_instances,
             user_id=user_id,
             org_id=org_id,
             is_admin=is_admin,
             scope=scope,
-            page=page,
-            limit=limit,
-            search=search
-        )
+            search=search,
+        ), page=page, limit=limit)
 
         return {
                 "success": True,
@@ -12641,7 +12834,7 @@ async def _admin_connector_app(request: Request, connector_id: str, graph_provid
     return app
 
 
-@router.get("/api/v1/connectors/{connector_id}/permissions/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))])
+@router.get("/api/v1/connectors/{connector_id}/permissions/status", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ)), Depends(keep_connector_inside_connection)])
 async def get_permission_status(
     connector_id: str, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:
@@ -12661,7 +12854,7 @@ class PermissionFilterRequest(BaseModel):
     mode: Literal["inherit", "legacy", "scopes"]
 
 
-@router.patch("/api/v1/connectors/{connector_id}/permissions/filter", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE))])
+@router.patch("/api/v1/connectors/{connector_id}/permissions/filter", dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_WRITE)), Depends(keep_connector_inside_connection)])
 async def set_permission_filter(
     connector_id: str, body: PermissionFilterRequest, request: Request, graph_provider: IGraphDBProvider = Depends(get_graph_provider)
 ) -> dict[str, Any]:

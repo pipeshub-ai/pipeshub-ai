@@ -14,6 +14,7 @@ import contextlib
 import functools
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import random
@@ -126,7 +127,7 @@ from app.modules.indexing.record_diagnostics import WriteKind, aql_parts
 from app.modules.indexing.record_diagnostics import reference as run_reference
 from app.modules.named_entities.graph_ops import NamedEntityGraphMixin
 from app.modules.pipeline import parser_identity
-from app.modules.retrieval.record_types import family_type_sets
+from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.arango.documents import (
     AGENT_SKILLS_SCHEMA_GENERATION,
     APP_SCHEMA_GENERATION,
@@ -241,6 +242,7 @@ from app.services.graph_db.common.chunk_budget import (
     arango_budget_bytes,
     chunk_keys,
 )
+from app.services.graph_db.common.containment import containment_param
 from app.services.graph_db.common.grant_locks import log_reaped, work
 from app.services.graph_db.common.name_match import (
     aql_file_name,
@@ -256,6 +258,17 @@ from app.services.graph_db.common.org_scope import (
     aql_team_of_org,
     aql_user_in_org,
     request_org,
+)
+from app.services.graph_db.common.people_merge import (
+    MERGED_KEY_PREFIX,
+    merged_key,
+    merged_prefix,
+    plan_mark,
+)
+from app.services.graph_db.common.project_files_limit import (
+    HOLDERS,
+    HeldGrant,
+    limit_grants,
 )
 from app.services.graph_db.common.query_shape import check_max_generation_text_inputs
 from app.services.graph_db.common.record_filter_indexes import (
@@ -277,8 +290,8 @@ from app.services.graph_db.common.record_query_rows import (
     LINKED_PER_ROW,
     ORGANIZATION_EDGES,
     PERSON_EDGES,
+    WALK_EDGES_PER_NODE,
     WALK_PARENTS_PER_RECORD,
-    WALK_RELATION,
     CandidateKey,
     RecordCandidates,
     Seed,
@@ -489,10 +502,12 @@ from app.services.graph_db.user_email_identity import (
     STUB_EDGE_COLLECTIONS,
     STUB_EDGE_IDENTITY_FIELDS,
     VERIFIED_EMAIL_WRITE_COLLECTIONS,
+    EmailPeerChangedError,
     GraphUserEmailConflictError,
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -616,12 +631,19 @@ _TEAM_GRANT_ROLE_AQL = aql_team_grant_role("team_grant", "team_member")
 _WRITE_CONFLICT_ATTEMPTS = 6
 # The lock document of each node a grant is written into: an app's is itself; a node of a connector's, its app; any other (a team, an agent,
 # a node without a connector), or a node whose connector has no app document, its org's; a node with no document (grants can outlive it),
-# the bound org's.
-_LOCK_NODES_AQL = """
+# the bound org's; so is one that names no org (agents created before they kept theirs), unless its creator or an ORG grant into it names
+# another org: then it has no lock document. This picks a lock; who may write is the caller's check (``check_agent_permission``).
+_LOCK_NODES_AQL = f"""
             LET lock_nodes = (FOR g IN @lock_targets LET t = DOCUMENT(CONCAT(g.c, "/", g.k))
                               LET app = t == null ? null : (g.c == "apps" ? t._key : t.connectorId)
                               LET own_app = app != null AND DOCUMENT(CONCAT("apps/", app)) != null
-                              RETURN {c: g.c, k: g.k, connectorId: own_app ? app : null, orgId: own_app ? null : (t == null ? @lock_org : t.orgId)})"""
+                              LET unnamed = !own_app AND t != null AND t.orgId IN [null, ""]
+                              LET maker = unnamed AND t.createdBy != null ? DOCUMENT(CONCAT("{CollectionNames.USERS.value}/", t.createdBy)).orgId : null
+                              LET elsewhere = maker NOT IN [null, "", @lock_org] OR LENGTH(
+                                  FOR id IN (unnamed ? [t._id] : []) FOR e IN {CollectionNames.PERMISSION.value} FILTER e._to == id
+                                    FILTER e.type == "ORG" AND PARSE_IDENTIFIER(e._from).key != @lock_org LIMIT 1 RETURN 1) > 0
+                              RETURN {{c: g.c, k: g.k, connectorId: own_app ? app : null,
+                                      orgId: own_app OR elsewhere ? null : (t == null OR unnamed ? @lock_org : t.orgId)}})"""
 # A grant is never added or changed unlocked: a node none of whose lock documents exists fails the statement (``GraphWriteError``). A write
 # that only removes grants takes the locks that exist (``_grant_write``).
 _NO_LOCK = "grant lock: no lock document exists for a node a grant is written into"
@@ -1545,8 +1567,6 @@ def _record_cap(cap: int | None) -> int:
 _RECONCILED_STATUSES = frozenset({ProgressStatus.COMPLETED.value, ProgressStatus.EMPTY.value})
 
 
-# A record with any of these children waits for them to be purged first.
-_CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # The roots of a connector's delete batches: records in the trash whose parent is
 # not in the same batch. A multi-select delete has several. The walk goes through the sparse
 # records[connectorId, deletedAtTimestamp] index, which holds only the trash (a
@@ -1780,6 +1800,12 @@ _KH_AUTHOR_AQL = _KH_PEOPLE_AQL.replace("<facet>", "author")
 # The same read for the Last modified by facet: its own edges and ids, so a record must match each facet sent.
 _KH_MODIFIER_AQL = _KH_PEOPLE_AQL.replace("<facet>", "modifier")
 
+
+
+# Every edge collection that names a person besides entityRelations (``schema/arango/graph.py``): a person holding one is
+# never folded by a people merge, and one is deleted only with none of these nor an entity relation.
+_ARANGO_UNIQUE_VIOLATED = 1210
+PERSON_NON_RELATION_EDGES: tuple[str, ...] = (*PERSON_CRM_EDGES, *PERSON_TRANSFERABLE_EDGES)
 
 
 class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkKeysMixin, IGraphDBProvider):
@@ -8144,10 +8170,13 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         wanted = list(dict.fromkeys(external_ids))
         if not wanted:
             return {}
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index. One seek an id, not `IN @external_ids`: that keeps
+        # one of the values the server's collation calls equal (a letter with its accent, and the letter followed by the accent), so the
+        # other's record was answered as not stored.
         query = f"""
+        FOR external_id IN @external_ids
         FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
+            FILTER doc.externalRecordId == external_id
             AND doc.connectorId == @connector_id
             AND {aql_record_visibility("doc", visibility)}
             RETURN doc
@@ -8172,10 +8201,11 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         external_ids = list(dict.fromkeys(external_record_ids))
         if not external_ids or not connector_names:
             return []
-        # externalRecordId leads the persistent (externalRecordId, connectorId) index.
+        # externalRecordId leads the persistent (externalRecordId, connectorId) index; one seek an id, as get_records_by_connector_external_ids.
         query = f"""
+        FOR external_id IN @external_ids
         FOR doc IN {CollectionNames.RECORDS.value}
-            FILTER doc.externalRecordId IN @external_ids
+            FILTER doc.externalRecordId == external_id
             FILTER doc.orgId == @org_id
             FILTER doc.connectorName IN @connector_names
             FILTER doc.isDeleted != true
@@ -8792,7 +8822,9 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record _keys to virtualRecordIds. Used to fetch blob for child records by id.
@@ -8820,6 +8852,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             )
             return {row["_key"]: row["virtualRecordId"] for row in (results or [])}
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_virtual_record_ids_for_record_ids")
             return {}
@@ -9941,6 +9975,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list[Record]:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -10197,6 +10233,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return typed_records
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="get_records_by_record_group", connector_id=connector_id)
             return []
@@ -11212,6 +11250,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_by_user_id")
             return None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
         user_id: str,
@@ -11246,6 +11285,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
             [*VERIFIED_EMAIL_WRITE_COLLECTIONS, CollectionNames.APPS.value, CollectionNames.ORGS.value],      # and the grant locks
         )
+        committing = False
         try:
             await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
@@ -11263,9 +11303,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 CollectionNames.USERS.value,
                 transaction=txn,
             )
+            committing = True
             await self.commit_transaction(txn)
-        except Exception:
-            await self.rollback_transaction(txn)
+        except BaseException as failure:  # a cancellation too: the open transaction holds its locks and a connection
+            try:
+                await self.rollback_transaction(txn)
+            except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
+                # These are read again at once, which would meet this one's locks. A refused commit has let them go.
+                if isinstance(failure, EmailPeerChangedError) or (not committing and self.is_write_conflict(failure)):
+                    raise
+                error_class.log_failure(
+                    self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
+                    op="apply_verified_user_email", step="rollback",
+                )
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}
 
@@ -11991,6 +12041,188 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False,
                                     op="upsert_person_by_source_key")
             return None
+
+    _PERSON_ROW = ("{id: p._key, sourceKey: p.sourceKey, email: p.email, createdAtTimestamp: p.createdAtTimestamp, "
+                   "updatedAtTimestamp: p.updatedAtTimestamp}")
+
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500, transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_key_range`. No index serves ``STARTS_WITH``: with it in the
+        statement a page would read on to the end of the org's keys. So the statement takes the next ``limit`` keys in the
+        (orgId, sourceKey) index's order, and the page ends at the first one without the prefix. No upper bound is
+        computed: the index orders strings by ICU rules, not by bytes."""
+        if not prefix:
+            raise ValueError("a source key range needs a prefix")
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR p IN {CollectionNames.PEOPLE.value}
+                FILTER p.orgId == @org_id AND p.sourceKey > @after
+                SORT p.sourceKey
+                LIMIT @limit
+                RETURN {self._PERSON_ROW}
+            """,
+            bind_vars={"org_id": org_id, "after": after_key or prefix, "limit": max(1, limit)}, txn_id=transaction,
+        )
+        return [dict(r) for r in itertools.takewhile(lambda r: str(r["sourceKey"]).startswith(prefix), rows or [])]
+
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """See :meth:`IGraphDBProvider.get_people_by_source_keys`."""
+        keys = sorted({k for k in source_keys if k})
+        if not keys:
+            return []
+        rows = await self.http_client.execute_aql(
+            f"FOR p IN {CollectionNames.PEOPLE.value} FILTER p.orgId == @org_id AND p.sourceKey IN @keys "
+            f"SORT p._key RETURN {self._PERSON_ROW}",
+            bind_vars={"org_id": org_id, "keys": keys},
+        )
+        return [dict(r) for r in rows or []]
+
+    @staticmethod
+    def _has_edges(var: str, collections: Iterable[str]) -> str:
+        """An AQL expression: whether the vertex id ``var`` has an edge in one of ``collections``."""
+        parts = [f"LENGTH(FOR e IN {c} FILTER e._from == {var} OR e._to == {var} LIMIT 1 RETURN 1)" for c in collections]
+        return f"(SUM([{', '.join(parts)}]) > 0)"
+
+    async def _repoint_folded_people(self, org_id: str, folded_id: str, into_id: str, txn: str) -> None:
+        """Point every person folded into ``folded_id`` at ``into_id``, a page of the key index at a time."""
+        prefix, after, page = merged_prefix(folded_id), "", 500
+        while True:
+            rows = await self.get_people_by_source_key_range(org_id, prefix, after_key=after, limit=page, transaction=txn)
+            if rows:
+                await self.http_client.execute_aql(
+                    f"FOR m IN @marks UPDATE {{_key: m.id, sourceKey: m.key}} IN {CollectionNames.PEOPLE.value}",
+                    bind_vars={"marks": [{"id": r["id"], "key": merged_key(into_id, str(r["id"]))} for r in rows]}, txn_id=txn,
+                )
+            if len(rows) < page:
+                return
+            after = str(rows[-1]["sourceKey"])
+
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """See :meth:`IGraphDBProvider.mark_people_merged`. In one stream transaction, aborted on any failure; a holder
+        written meanwhile fails the unique (orgId, sourceKey) index, which answers None."""
+        people = CollectionNames.PEOPLE.value
+        ids = sorted({into_id, *(f for f in from_ids if f)})
+        txn = await self.begin_transaction(read=list(PERSON_NON_RELATION_EDGES), write=[people])
+        try:
+            rows = await self.http_client.execute_aql(
+                f"""
+                FOR p IN UNION_DISTINCT(
+                        (FOR x IN {people} FILTER x._key IN @ids RETURN x),
+                        (FOR x IN {people} FILTER x.orgId == @org_id AND x.sourceKey == @source_key RETURN x))
+                    FILTER p.orgId == @org_id
+                    RETURN {{id: p._key, email: p.email, sourceKey: p.sourceKey,
+                             other_edges: {self._has_edges("p._id", PERSON_NON_RELATION_EDGES)}}}
+                """,
+                bind_vars={"org_id": org_id, "ids": ids, "source_key": source_key}, txn_id=txn,
+            )
+            plan = plan_mark(into_id, from_ids, source_key=source_key, holder_id=holder_id,
+                             persons={str(r["id"]): dict(r) for r in rows or []})
+            if plan is None or not plan.writes:
+                await self.rollback_transaction(txn)
+                return None if plan is None else plan.result()
+            now = get_epoch_timestamp_in_ms()
+            if plan.marked:
+                await self.http_client.execute_aql(
+                    f"""
+                    FOR m IN @marks
+                        UPDATE {{_key: m.id, sourceKey: m.key, updatedAtTimestamp: @now}} IN {people}
+                    """,
+                    bind_vars={"marks": [{"id": f, "key": merged_key(into_id, f)} for f in plan.marked], "now": now}, txn_id=txn,
+                )
+                # Folded earlier into one now folded: their survivor is ours.
+                for folded in plan.marked:
+                    await self._repoint_folded_people(org_id, folded, into_id, txn)
+            if plan.rekey:
+                await self.http_client.execute_aql(
+                    f"UPDATE {{_key: @into_id, sourceKey: @source_key, updatedAtTimestamp: @now}} IN {people}",
+                    bind_vars={"into_id": into_id, "source_key": source_key, "now": now}, txn_id=txn,
+                )
+            await self.commit_transaction(txn)
+            return plan.result()
+        except BaseException as exc:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            if getattr(exc, "error_num", None) == _ARANGO_UNIQUE_VIOLATED:
+                return None
+            raise
+
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """See :meth:`IGraphDBProvider.move_merged_person_relations`. In one stream transaction, aborted on any failure."""
+        people, relations = CollectionNames.PEOPLE.value, CollectionNames.ENTITY_RELATIONS.value
+        from_ref, into_ref = f"{people}/{from_id}", f"{people}/{into_id}"
+        txn = await self.begin_transaction(read=[people], write=[relations])
+        try:
+            ok = await self.http_client.execute_aql(
+                f"""
+                LET p = DOCUMENT("{people}", @from_id)
+                LET i = DOCUMENT("{people}", @into_id)
+                RETURN p != null AND p.orgId == @org_id AND p.sourceKey == @marked
+                    AND i != null AND i.orgId == @org_id AND NOT STARTS_WITH(i.sourceKey || "", @merged)
+                """,
+                bind_vars={"from_id": from_id, "into_id": into_id, "org_id": org_id,
+                           "marked": merged_key(into_id, from_id), "merged": MERGED_KEY_PREFIX}, txn_id=txn,
+            )
+            if not (ok and ok[0]):
+                await self.rollback_transaction(txn)
+                return None
+            batch = await self.http_client.execute_aql(
+                f"FOR e IN {relations} FILTER e._from == @ref OR e._to == @ref LIMIT @limit RETURN e",
+                bind_vars={"ref": from_ref, "limit": max(1, limit)}, txn_id=txn,
+            ) or []
+            if not batch:
+                await self.rollback_transaction(txn)
+                return 0
+            wanted: dict[tuple[str, str, Any], dict[str, Any]] = {}
+            for edge in batch:
+                ends = {"_from": into_ref if edge["_from"] == from_ref else edge["_from"],
+                        "_to": into_ref if edge["_to"] == from_ref else edge["_to"]}
+                # A person-to-person edge between the two would join the survivor to itself: dropped.
+                if ends["_from"] != ends["_to"]:
+                    wanted.setdefault((ends["_from"], ends["_to"], edge.get("edgeType")),
+                                      {**{k: v for k, v in edge.items() if k not in ("_id", "_key", "_rev")}, **ends})
+            moves = list(wanted.values())
+            if moves:
+                held = await self.http_client.execute_aql(
+                    f"""
+                    FOR m IN @moves
+                        RETURN LENGTH(FOR d IN {relations}
+                            FILTER d._from == m._from AND d._to == m._to AND d.edgeType == m.edgeType LIMIT 1 RETURN 1) > 0
+                    """,
+                    bind_vars={"moves": moves}, txn_id=txn,
+                ) or []
+                fresh = [m for m, there in zip(moves, held, strict=True) if not there]
+                if fresh:
+                    await self.http_client.execute_aql(
+                        f"FOR m IN @moves INSERT m INTO {relations}", bind_vars={"moves": fresh}, txn_id=txn,
+                    )
+            await self.http_client.execute_aql(
+                f"FOR k IN @keys REMOVE k IN {relations}", bind_vars={"keys": [e["_key"] for e in batch]}, txn_id=txn,
+            )
+            await self.commit_transaction(txn)
+            return len(batch)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await self.rollback_transaction(txn)
+            raise
+
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """See :meth:`IGraphDBProvider.delete_merged_person`. One statement, so one transaction."""
+        people = CollectionNames.PEOPLE.value
+        rows = await self.http_client.execute_aql(
+            f"""
+            FOR p IN {people}
+                FILTER p._key == @id AND p.orgId == @org_id AND STARTS_WITH(p.sourceKey, @merged)
+                FILTER NOT {self._has_edges("p._id", (*PERSON_NON_RELATION_EDGES, CollectionNames.ENTITY_RELATIONS.value))}
+                REMOVE p IN {people}
+                RETURN 1
+            """,
+            bind_vars={"id": person_id, "org_id": org_id, "merged": MERGED_KEY_PREFIX},
+        )
+        return bool(rows)
+
     async def ensure_app_membership(
         self,
         principal_id: str,
@@ -21398,7 +21630,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             "connector_id": connector_id,
             "org_id": org_id,
             "single_only": single_file_batches_only,
-            "containment": list(_CONTAINMENT_RELATIONS),
+            "containment": containment_param(),
             "@records": CollectionNames.RECORDS.value,
             "@node_relations": CollectionNames.NODE_RELATIONS.value,
             "@is_of_type": CollectionNames.IS_OF_TYPE.value,
@@ -21694,7 +21926,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "limit": limit,
                 "deleting": APP_STATUS_DELETING,
                 "apps": CollectionNames.APPS.value,
-                "containment": list(_CONTAINMENT_RELATIONS),
+                "containment": containment_param(),
                 "@records": CollectionNames.RECORDS.value,
                 "@node_relations": CollectionNames.NODE_RELATIONS.value,
                 "@is_of_type": CollectionNames.IS_OF_TYPE.value,
@@ -21805,7 +22037,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         "org_id": org_id,
                         "cutoff": deleted_before,
                         "max_attempts": max_attempts,
-                        "containment": list(_CONTAINMENT_RELATIONS),
+                        "containment": containment_param(),
                         "deleting": APP_STATUS_DELETING,
                         "records": CollectionNames.RECORDS.value,
                         "apps": CollectionNames.APPS.value,
@@ -22274,6 +22506,45 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="count_kb_owners")
             return 0
 
+    @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])))
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], team_ids: Collection[str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """See the interface. Under the collection's grant lock, as every write of a grant."""
+        rows = await self.http_client.execute_aql(
+            """
+            LET kb = DOCUMENT(CONCAT("apps/", @kb_id))
+            FILTER kb != null AND kb.type == @kb_type AND kb.orgId == @org_id AND kb.isHidden == true
+            RETURN (FOR perm IN @@permissions
+                FILTER perm._to == kb._id
+                LET from_id = PARSE_IDENTIFIER(perm._from)
+                FILTER from_id.collection IN @holders
+                LET holder = DOCUMENT(perm._from)
+                RETURN {ref: perm._key, role: perm.role, collection: from_id.collection,
+                        holder: holder.orgId == @org_id ? (from_id.collection == @users_coll ? holder.userId : holder._key) : null})
+            """,
+            {"kb_id": kb_id, "kb_type": Connectors.KNOWLEDGE_BASE.value, "org_id": org_id, "holders": list(HOLDERS),
+             "users_coll": CollectionNames.USERS.value, "@permissions": CollectionNames.PERMISSION.value},
+            txn_id=transaction)
+        if not rows:
+            return None
+        limit = limit_grants([HeldGrant(r["ref"], r["collection"], r["holder"], r["role"]) for r in rows[0]], users, team_ids)
+        if limit.remove:
+            await self.http_client.execute_aql(
+                "FOR k IN @refs REMOVE k IN @@permissions", {"refs": limit.remove, "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        if limit.lower:
+            timestamp = get_epoch_timestamp_in_ms()
+            await self.http_client.execute_aql(
+                """
+                FOR l IN @lower
+                    UPDATE l.ref WITH {role: l.role, updatedAtTimestamp: @timestamp, lastUpdatedTimestampAtSource: @timestamp} IN @@permissions
+                """,
+                {"lower": [{"ref": g.ref, "role": role} for g, role in limit.lower], "timestamp": timestamp,
+                 "@permissions": CollectionNames.PERMISSION.value},
+                txn_id=transaction)
+        return {"closed": len(limit.remove), "lowered": len(limit.lower), "ownersLeft": limit.owners_left, "owned": limit.owned}
+
     @_grant_write(lambda a: True, lambda p, a, t: _nodes((CollectionNames.APPS.value, a["kb_id"])), only_removes=True)
     async def remove_kb_permission(
         self,
@@ -22671,6 +22942,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first gallery listing. ``user_id`` is the graph user key."""
         try:
@@ -22711,6 +22984,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             records = await self.execute_query(
                 main_query, bind_vars={**bind, "skip": skip, "limit": limit}
             )
+            if not with_counts:
+                return records or [], {}
             count_results = await self.execute_query(count_query, bind_vars=bind)
             counts = {"mine": 0, "shared": 0}
             for row in count_results or []:
@@ -27549,7 +27824,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                         "createdAt": r.sourceCreatedAtTimestamp, "updatedAt": r.sourceLastModifiedTimestamp,
                         "version": r.version, "sourceAttributes": r.sourceAttributes,
                         "extractedAttributes": r.extractedAttributes, "valuesAsOf": r.valuesAsOf,
-                        "sourceVersion": r.sourceVersion,
+                        "sourceVersion": r.sourceVersion, "contentState": r.contentState,
                         "ticket": t == null ? null : {{
                             status: t.status, sourceStatus: t.sourceStatus, priority: t.priority,
                             resolvedAt: t.resolvedAtTimestamp, dueAt: t.dueDateTimestamp,
@@ -27677,7 +27952,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         prelude = ""
         if "containers" in pushed:
             groups = CollectionNames.RECORD_GROUPS.value
-            hierarchy = '["PARENT_CHILD", "ATTACHMENT"]'
+            hierarchy = "@containment"
+            bind_vars["containment"] = containment_param()
             expanded = []
             for i, clause in enumerate(pushed["containers"]):
                 bind_vars[f"containers_{i}"] = list(clause)
@@ -27864,13 +28140,15 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 "org_id": org_id,
                 "connector_ids": list(connector_ids),
                 "within": within_param(within),
-                "scan_cap": cap,
+                # One past the cap: a scope holding exactly ``cap`` candidates is then not read as capped, which made a
+                # caller that grows the cap scan the same candidates again.
+                "scan_cap": cap + 1,
             },
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         found = (rows or [{}])[0] or {}
         keys = [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in found.get("keys") or [] if r]
-        return RecordCandidates(keys, capped=bool(found.get("capped")) or len(keys) >= cap, walk=walk,
+        return RecordCandidates(keys[:cap], capped=bool(found.get("capped")) or len(keys) > cap, walk=walk,
                                 walk_capped=walk_capped)
 
     async def get_recent_record_keys(
@@ -27912,12 +28190,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
 
     _WALK_OK = "v.orgId == @org_id AND v.isDeleted != true AND v.recordType IN @record_types"
     # The walk: the records each root links to as members (one hop),
-    # then a breadth-first walk down PARENT_CHILD from the roots and those,
-    # each record visited once a start, never entering a record of a type
-    # outside @record_types; then every PARENT_CHILD parent of each walked record, so a record
-    # reached from several parents keeps each edge. Shallowest first, so a
-    # walk cut at its cap keeps the records nearest the roots. Bounded by @limit records
-    # and @parents_per_node parents a record.
+    # then a breadth-first walk down the @containment relations (children and
+    # attachments) from the roots and those, each record visited once a start,
+    # never entering a record of a type outside @record_types; then every record
+    # that contains each walked record, so a record reached from several parents
+    # keeps each edge, and a parent over both relations is one edge. Bounded by @limit records,
+    # the shallowest, @parents_read parents a record, and @visits visits: two starts may reach one
+    # record, and each reach is a visit. @visits cuts start by start, not by level, so ``cut`` says it
+    # was met: records near the last starts may be missing though fewer than @limit came back.
     @classmethod
     def _walk_query(cls, direction: str) -> str:
         """The walk, its link hop in ``direction`` (checked against a closed set by the fragment)."""
@@ -27930,29 +28210,32 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 {hop}
                     FILTER e.relationshipType IN @links AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", v)
                         AND {cls._WALK_OK}
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, parent: s._key, connectorId: v.connectorId, depth: 1}})
         LET walked = (
             FOR s IN APPEND((FOR r IN starts FILTER @root_children RETURN {{id: r._id, base: 0}}),
                             (FOR l IN linked RETURN DISTINCT {{id: l.id, base: 1}}))
                 FOR v, e, p IN 1..@levels OUTBOUND s.id {CollectionNames.NODE_RELATIONS.value}
-                    PRUNE e != null AND (e.relationshipType != "{WALK_RELATION}" OR NOT ({cls._WALK_OK})
+                    PRUNE e != null AND (e.relationshipType NOT IN @containment OR NOT ({cls._WALK_OK})
                         OR s.base + LENGTH(p.edges) >= @levels)
                     OPTIONS {{bfs: true, uniqueVertices: "global",
                               vertexCollections: ["{CollectionNames.RECORDS.value}"]}}
-                    FILTER e.relationshipType == "{WALK_RELATION}" AND {cls._WALK_OK}
+                    FILTER e.relationshipType IN @containment AND {cls._WALK_OK}
                         AND s.base + LENGTH(p.edges) <= @levels
-                    LIMIT @limit
+                    LIMIT @visits
                     RETURN {{id: v._id, key: v._key, connectorId: v.connectorId,
                              depth: s.base + LENGTH(p.edges)}})
+        LET cut = LENGTH(walked) >= @visits OR LENGTH(linked) >= @visits
         FOR n IN APPEND(walked, linked[* RETURN UNSET(CURRENT, "parent")])
             COLLECT id = n.id, key = n.key, connectorId = n.connectorId AGGREGATE depth = MIN(n.depth)
             SORT depth, key
+            LIMIT @limit
             LET parents = (FOR pv, pe IN 1..1 INBOUND id {CollectionNames.NODE_RELATIONS.value}
-                FILTER pe.relationshipType == "{WALK_RELATION}"
+                FILTER pe.relationshipType IN @containment
                     AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", pv)
-                LIMIT @parents_per_node RETURN pv._key)
-            RETURN {{id: key, connectorId, parents,
+                COLLECT parent = pv._key
+                LIMIT @parents_read RETURN parent)
+            RETURN {{id: key, connectorId, parents, cut,
                      linkedFrom: linked[* FILTER CURRENT.key == key RETURN CURRENT.parent]}}"""
 
 
@@ -27963,12 +28246,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         spec = pushed["walk"]
         roots = list(spec["ids"])
         cap = min(cap, int(spec.get("max_nodes") or cap))
+        # One start visits a record once. Several may meet the same ones: a walk of one level in a tree, read one past
+        # it, meets each from two roots at most, so within this bound it is whole and says so. Roots are not in the cap.
+        limit = visits = cap + 1
+        if len(roots) > 1 or spec["link_relations"]:
+            limit = cap + len(roots) + 1
+            visits = WALK_EDGES_PER_NODE * (cap + len(roots)) + 1
         rows = await self.execute_query(
             self._walk_query(str(spec.get("link_direction") or "any")),
             bind_vars={"roots": roots, "org_id": org_id, "record_types": list(spec["record_types"]),
+                       "containment": containment_param(),
                        "links": list(spec["link_relations"]), "levels": walk_levels(pushed),
                        "root_children": bool(spec.get("root_children", True)),
-                       "limit": cap + 1, "parents_per_node": WALK_PARENTS_PER_RECORD},
+                       "limit": limit, "visits": visits, "parents_read": WALK_PARENTS_PER_RECORD + 1},
             **({"timeout_seconds": timeout_seconds} if timeout_seconds is not None else {}),
         )
         rows = [r for r in rows or [] if r]
@@ -27979,11 +28269,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         edges = [
             WalkEdge(str(r["id"]), str(parent), str(r.get("connectorId") or ""))
             for r in rows for parent in [*(r.get("linkedFrom") or []),
-                                         *(p for p in r.get("parents") or [] if p not in set(roots) or p in under_root)]
+                                         *(p for p in (r.get("parents") or [])[:WALK_PARENTS_PER_RECORD]
+                                           if p not in set(roots) or p in under_root)]
             if parent in known
         ]
         walk, dropped = bounded_walk(roots, edges, cap)
-        capped = dropped or len(walked - set(roots)) > cap
+        # A parent past the bound may be the only one in the walk, and its record is then missing.
+        capped = dropped or len(walked - set(roots)) > cap or any(
+            r.get("cut") or len(r.get("parents") or []) > WALK_PARENTS_PER_RECORD for r in rows)
         self.logger.debug("record query walk: roots=%d levels<=%d edges=%d records=%d capped=%s", len(roots),
                           walk_levels(pushed), len(walk), len({e.id for e in walk}), capped)
         return walk, capped
@@ -28221,7 +28514,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 entity_vars[f"ent_{i}"], entity_vars[f"ent_{i}_type"] = str(entity["id"]), str(entity["type"])
                 named.append(f"({condition}) ? {{type: @ent_{i}_type, id: @ent_{i}}} : null")
         hydration = self._record_query_hydration(pushdown.get("facts") or {}, entity_vars)
-        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', admitted=admitted)}"
+        parents = (f"\n                LET parentIds = {hierarchy_fragments_for(Dialect.AQL).parent_ids('r', 'families', 'containment', 'content_types', admitted=admitted)}"
                    if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.execute_query(
             f"""
@@ -28233,7 +28526,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             """,
             bind_vars={
                 **entity_vars,
-                **({"families": family_type_sets()} if parents else {}),
+                **({"families": family_type_sets(), "content_types": sorted(CONTENT_TYPES),
+                    "containment": containment_param()} if parents else {}),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),
@@ -33377,6 +33671,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -33518,6 +33813,8 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             return result_list, total_count
 
         except Exception as e:
+            if raise_on_error:
+                raise
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_teams")
             return [], 0
 

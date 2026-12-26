@@ -240,7 +240,8 @@ describe('conversation repository: answer labels', () => {
       expect(tokens.some((t) => !/^[+-]/.test(t)), 'names the fields it returns').to.equal(true)
       expect(tokens.filter((t) => t.startsWith('-'))).to.deep.equal([])
       const names = tokens.map((t) => t.replace(/^\+/, ''))
-      expect(names).to.have.members([...MESSAGE_LABEL_FIELDS])
+      // The sender beside them: in a chat that was handed over it says whose the row is.
+      expect(names).to.have.members([...MESSAGE_LABEL_FIELDS, 'senderId'])
       expect(names).to.include.members(['content', 'parts', 'labelVer', 'provenance', 'labelHistory', 'requestedBy', 'authorUserId', 'sessionId'])
       for (const unread of ['citations', 'referenceData', 'attachments', 'reasoning', 'tools', 'feedback', 'followUpQuestions', 'modelInfo', 'mentions', 'shareRequests']) {
         expect(names, unread).to.not.include(unread)

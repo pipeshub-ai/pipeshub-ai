@@ -8,6 +8,7 @@ const context = (extra: Record<string, unknown> = {}) => ({
   conversationId: 'c1',
   previousConversations: [{ role: 'user_query', content: 'earlier' }],
   isNewConversation: false,
+  inProject: false,
   measurementFrames: false,
   ...extra,
 })
@@ -47,6 +48,16 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
         runId: null,
         chatMode: 'internal_search',
       })
+    })
+
+    it("tells an agent's turn what its asker brought with the question, and only such a turn", () => {
+      const body = { query: 'q', appliedFilters: { records: [{ id: 'r1', mentioned: true }, { id: 'r2' }] }, attachments: [{ recordId: 'up' }] }
+      const sent = (target: Parameters<typeof buildAiChatRequest>[0], turn: Record<string, unknown>) =>
+        buildAiChatRequest(target, turn, context()).payload
+      const agent = { kind: 'agent' as const, agentKey: 'k' }
+      expect(sent(agent, body).askerSources).to.deep.equal(['r1', 'up'])
+      expect(sent(agent, { query: 'q' })).not.to.have.property('askerSources')
+      expect(sent({ kind: 'assistant' }, body)).not.to.have.property('askerSources')
     })
 
     it('limits every turn to recordIds through filters.records', () => {
@@ -199,6 +210,25 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
       expect(payload.tools).to.deep.equal(['jira.search'])
     })
 
+    it('a project turn with every tool turned off has none, for the assistant and for an agent', () => {
+      sinon.stub(ProjectService, 'buildContext').returns({
+        projectId: 'p1',
+        knowledgeScope: { apps: ['app-1'], kb: [] },
+        tools: ['jira.search'],
+        linkedKnowledgeBaseId: null,
+      } as never)
+      for (const target of [{ kind: 'assistant' }, { kind: 'agent', agentKey: 'a1' }] as const) {
+        const turn = (body: Record<string, unknown>) =>
+          buildAiChatRequest(target, { query: 'q', chatMode: 'agent', ...body }, context({ project: {} as never })).payload
+
+        expect(turn({ tools: [] }).tools).to.deep.equal([])
+        // The sources are a choice of their own.
+        expect(turn({ tools: [] }).filters).to.deep.include({ apps: ['app-1'] })
+        // No list sent is nothing turned off.
+        expect(turn({}).tools).to.deep.equal(['jira.search'])
+      }
+    })
+
     it('a project turn with every source turned off searches only the project\'s own files', () => {
       sinon.stub(ProjectService, 'buildContext').returns({
         projectId: 'p1',
@@ -207,12 +237,30 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
         linkedKnowledgeBaseId: 'linked-kb',
       } as never)
       const turn = (body: Record<string, unknown>) =>
-        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never }))
+        buildAiChatRequest({ kind: 'assistant' }, { query: 'q', ...body }, context({ project: {} as never, inProject: true }))
           .payload.filters
 
       expect(turn({ noSources: true })).to.deep.include({ apps: [], kb: ['linked-kb'] })
+      // A loaded project counts by itself.
+      const loaded = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', noSources: true }, context({ project: {} as never, inProject: false }))
+      expect(loaded.payload.filters).to.deep.include({ apps: [], kb: ['linked-kb'] })
       // Nothing sent and nothing turned off is the whole project.
       expect(turn({})).to.deep.include({ apps: ['app-1'], kb: ['kb-1', 'linked-kb'] })
+    })
+
+    it('every source turned off counts only in a project, also when that is not loaded', () => {
+      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: Record<string, unknown> = {}, body: object = { noSources: true }) =>
+        buildAiChatRequest(target, { query: 'q', ...body }, context(more)).payload.strictScope
+
+      expect(strict({ kind: 'assistant' }, { inProject: true })).to.equal(true)
+      expect(strict({ kind: 'assistant' }, { inProject: true }, {})).to.equal(undefined)
+      expect(strict({ kind: 'assistant' })).to.equal(undefined)
+      expect(strict({ kind: 'agent', agentKey: 'a1' })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [] } })).to.equal(undefined)
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: false } })).to.equal(undefined)
+      // Asked in a project the chat has left since: none stays none.
+      expect(strict({ kind: 'assistant' }, {}, { noSources: true, appliedFilters: { apps: [], kb: [], narrowed: true } })).to.equal(true)
+      expect(strict({ kind: 'assistant' }, {}, { filters: { strictScope: true } }), 'asked for in the filters').to.equal(true)
     })
   })
 })

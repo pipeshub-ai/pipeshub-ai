@@ -1,6 +1,6 @@
 /**
  * MEM-V2 V1.1 PR 3: the parts registry fed from a real ConversationRepository, on every store (T-13f, T-3, T-3b's
- * reconciliation case, T-24's registration half, QA-P2-6's revision reuse).
+ * reconciliation case, T-24's registration half, and a revision reused at the same number).
  *
  * The change consumer is driven by hand: `sync` is what it runs for one change row, and leaving it out is "the consumer
  * is stopped". The registry never holds scope: a move, a link or an unlink re-keys nothing, a fork of the same words adds
@@ -22,7 +22,9 @@ import { PartIngestion } from '../../../src/modules/agent-harness/application/me
 import { PartReconciler } from '../../../src/modules/agent-harness/application/memory-parts/part-reconciler';
 import { contentHashOf, partitionKeyOf, partVersionIdOf } from '../../../src/modules/agent-harness/domain/memory-parts';
 import { setConversationRepository } from '../../../src/libs/repositories/conversation';
-import { copySessionUpToMessage } from '../../../src/modules/enterprise_search/utils/fork-conversation';
+import { labelContentHash } from '../../../src/modules/enterprise_search/services/conversation/privacy/label';
+import { configureVisibility, resetVisibility } from '../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { copySessionUpToMessage, createCompareBranch } from '../../../src/modules/enterprise_search/utils/fork-conversation';
 
 export interface MemoryPartsFixture {
   repo: ConversationRepository;
@@ -32,7 +34,7 @@ export interface MemoryPartsFixture {
   newId(): string;
   /**
    * Rewrites a message's text past the repository, as code rolled back to before content revisions did on MongoDB:
-   * no revision bump and no change row (QA-P2-6), so (id, revision) names two texts.
+   * no revision bump and no change row, so (id, revision) names two texts.
    */
   rewriteLikeOldCode(orgId: string, messageId: string, text: string): Promise<void>;
   /** The same for a message's `parts` alone: its text and so its content key stay, its content hash changes. */
@@ -119,7 +121,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       as: (fn) => runWithOrgContext(makeOrgContext({ orgId: org, userId: user, kind: 'user', source: 'jwt' }), fn),
     };
   };
-  const open = async (w: World, over: Partial<NewSession> = {}, turns: Array<[string, string]> = [['where do I live?', 'In Pune.']]) => {
+  const open = async (w: World, over: Partial<NewSession> = {}, turns: Array<[string, string]> = [['where do I live?', 'In Pune.']], answer = a) => {
     const first = turns[0]!;
     const s = await repo.openSession(
       {
@@ -135,7 +137,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       },
       q(first[0]),
     );
-    await repo.appendMessages(s._id, w.org, [a(first[1])]);
+    await repo.appendMessages(s._id, w.org, [answer(first[1])]);
     for (const [question, answer] of turns.slice(1)) await repo.appendMessages(s._id, w.org, [q(question), a(answer)]);
     return s._id;
   };
@@ -183,7 +185,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
             expect(await registry.counts(w.org), what).to.deep.equal({ parts: 4, holders: 4 });
           }
 
-          // A fork through the real route (QA-P3-2), then moved into another project: the same words, said at the same
+          // A fork through the real route, then moved into another project: the same words, said at the same
           // time, by the same person.
           const source = (await repo.findHarnessSession(s, w.org))!.session;
           const last = (await messagesOf(w, s)).at(-1)!;
@@ -212,6 +214,277 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
           await sync(w, s);
           expect(await registry.counts(w.org)).to.deep.equal({ parts: 4, holders: 4 });
           expect(await keysOf(w, fork._id)).to.deep.equal(keys);
+        });
+      });
+    });
+
+    describe('the author of a copied turn', () => {
+      beforeEach(() =>
+        configureVisibility({
+          labelRule: async () => true,
+          readable: async (_who, ids) => ({ readable: new Set(ids), asked: new Set(ids), deleted: new Set<string>(), failed: false, validUntil: Date.now() + 30_000 }),
+        }),
+      );
+      afterEach(() => resetVisibility());
+
+      /** An answer whose label lets whoever the chat was given to read it: a fork leaves out a former owner's that has none. */
+      const labelled = (content: string): NewMessage => {
+        const parts = [{ type: 'text', content }];
+        const ver = fx.newId();
+        const direct = { records: [], vrids: [], nodes: [], saVrids: [], personal: [], agents: [], chat: [], projects: [], marks: [] };
+        return {
+          ...a(content),
+          parts,
+          labelVer: ver,
+          provenance: { v: 5, ver, contentHash: labelContentHash(content, parts), direct, parents: [], complete: true, tagset: 1, pub: false },
+        } as unknown as NewMessage;
+      };
+
+      /** `work` with this store as the one the chat code reads through, as a route has it. */
+      const onStore = async <T>(work: () => Promise<T>): Promise<T> => {
+        setConversationRepository(repo);
+        const priorStore = process.env.DOC_STORE;
+        process.env.DOC_STORE = fx.docStore;
+        try {
+          return await work();
+        } finally {
+          setConversationRepository();
+          if (priorStore === undefined) delete process.env.DOC_STORE;
+          else process.env.DOC_STORE = priorStore;
+        }
+      };
+      /** A fork of `session` by `user`, through the route's own copy. */
+      const forkOf = async (w: World, session: string, user: string): Promise<string> => {
+        const source = (await repo.findHarnessSession(session, w.org))!.session;
+        const last = (await messagesOf(w, session)).at(-1)!;
+        return onStore(async () =>
+          String((await copySessionUpToMessage(source as never, last._id, user, w.org, { sessionType: 'chat' })).conversation._id),
+        );
+      };
+      const authorsOf = async (w: World, session: string) =>
+        (await registry.holdersOfSession(w.org, session)).map((h) => h.authorId);
+
+      it("a fork of a chat taken over keeps its former owner's words theirs, also in a fork of the fork", async () => {
+        const w = world();
+        const next = fx.newId();
+        await w.as(async () => {
+          const s = await open(w, {}, undefined, labelled);
+          await sync(w, s);
+          const keys = await keysOf(w, s);
+          await repo.transferOwners(w.org, [s], w.user, next);
+          const fork = await forkOf(w, s, next);
+          const again = await forkOf(w, fork, next);
+          for (const copy of [fork, again]) {
+            await sync(w, copy);
+            expect(await authorsOf(w, copy)).to.deep.equal([w.user, w.user]);
+            expect(await keysOf(w, copy)).to.deep.equal(keys);
+          }
+        });
+      });
+
+      /** A chat `w.user` was given: the first turn is `former`'s, the second their own. */
+      const takenOver = async (w: World, former: string) => {
+        const s = await open(w, { userId: former, initiator: former }, undefined, labelled);
+        await repo.transferOwners(w.org, [s], former, w.user);
+        await repo.appendMessages(s, w.org, [
+          { ...q('and I?'), authorUserId: w.user } as NewMessage,
+          { ...a('In Goa.'), requestedBy: w.user } as NewMessage,
+        ]);
+        return s;
+      };
+      /** A chat of `w.user` that holds a copy from before copies said whose they are. */
+      const oldCopy = async (w: World) => {
+        const s = await open(w, {}, [['mine', 'ok']]);
+        await repo.appendMessages(s, w.org, [
+          { ...q('whose is this?'), copied: true } as NewMessage,
+          { ...a('unknown'), copied: true } as NewMessage,
+        ]);
+        return s;
+      };
+
+      it("a Compare branch keeps a former owner's words theirs", async () => {
+        const w = world();
+        const former = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          await repo.appendMessages(s, w.org, [q('once more')]);
+          const source = (await repo.findHarnessSession(s, w.org))!.session;
+          const last = (await messagesOf(w, s)).at(-1)!;
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo));
+          // A branch is not registered itself: what its rows say is what the chat gets when it is chosen.
+          expect((await messagesOf(w, branch.conversation._id)).map((m) => m.metadata?.partAuthorId)).to.deep.equal([
+            former,
+            former,
+            w.user,
+            w.user,
+          ]);
+        });
+      });
+
+      it("erasing a person also reaches their words in someone else's fork, and only theirs", async () => {
+        const w = world();
+        const former = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          const fork = await forkOf(w, s, w.user);
+          await sync(w, fork);
+          expect(await authorsOf(w, fork)).to.deep.equal([former, former, w.user, w.user]);
+          await registry.eraseAuthor(w.org, former);
+          expect(await authorsOf(w, fork)).to.deep.equal([w.user, w.user]);
+        });
+      });
+
+      it('a fork that is itself handed over keeps who said each turn', async () => {
+        const w = world();
+        const former = fx.newId(), next = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          const fork = await forkOf(w, s, w.user);
+          await repo.transferOwners(w.org, [fork], w.user, next);
+          await sync(w, fork);
+          expect(await authorsOf(w, fork)).to.deep.equal([former, former, w.user, w.user]);
+        });
+      });
+
+      it('a copy that says nobody stays so: forked again, in a Compare branch, and when its chat is handed over', async () => {
+        const w = world();
+        const next = fx.newId();
+        await w.as(async () => {
+          const s = await oldCopy(w);
+          await repo.appendMessages(s, w.org, [q('next')]);
+          const source = (await repo.findHarnessSession(s, w.org))!.session;
+          const last = (await messagesOf(w, s)).at(-1)!;
+          const branch = await onStore(() => createCompareBranch(source as never, { _id: last._id, seq: last.seq! }, w.user, w.org, null, repo));
+          const fork = await forkOf(w, s, w.user);
+          await repo.transferOwners(w.org, [s], w.user, next);
+          for (const [copy, known] of [[branch.conversation._id, 0], [fork, 3], [s, 3]] as const) {
+            await sync(w, copy);
+            expect(await authorsOf(w, copy)).to.deep.equal(Array.from({ length: known }, () => w.user));
+            const unknown = (await messagesOf(w, copy)).filter((m) => m.content === 'whose is this?' || m.content === 'unknown');
+            expect(unknown.map((m) => m.metadata?.partAuthorId)).to.deep.equal([undefined, undefined]);
+            // Reads of a chat that was handed over name whose chat it was then; that is no claim about whose words these are.
+            const reads = copy === s ? w.user : undefined;
+            expect(unknown.map((m) => [m.authorUserId, m.requestedBy])).to.deep.equal([[reads, reads], [undefined, reads]]);
+          }
+        });
+      });
+
+      it('a copied card answer that says nobody stays so in a fork of the fork, and still answers its card', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w, {}, [['mine', 'ok']]);
+          const picks = 'User selections:\n1. "Which region?" → EU';
+          await repo.appendMessages(s, w.org, [{ ...q(picks), copied: true } as NewMessage]);
+          const fork = await forkOf(w, s, w.user);
+          const again = await forkOf(w, fork, w.user);
+          for (const copy of [fork, again]) {
+            await sync(w, copy);
+            const row = (await messagesOf(w, copy)).find((m) => m.content === picks)!;
+            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([w.user, undefined]);
+            expect((await registry.holdersOfSession(w.org, copy)).map((h) => h.messageId)).to.not.include(row._id);
+          }
+        });
+      });
+
+      it("an edited question is its editor's words; put back, it is its first author's again", async () => {
+        const w = world();
+        const former = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          const fork = await forkOf(w, s, w.user);
+          const old = await oldCopy(w);
+          const [question] = await messagesOf(w, fork);
+          const unknown = (await messagesOf(w, old)).find((m) => m.content === 'whose is this?')!;
+          const authorOf = async (session: string, id: string) =>
+            (await registry.holdersOfSession(w.org, session)).find((h) => h.messageId === id)?.authorId;
+          for (const [session, row, before] of [[fork, question!, former], [old, unknown, undefined]] as const) {
+            await sync(w, session);
+            expect(await authorOf(session, row._id)).to.equal(before);
+            // The same text saved again says nothing new about its author.
+            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, { userId: w.user, saidBy: w.user });
+            await sync(w, session);
+            expect(await authorOf(session, row._id)).to.equal(before);
+            await repo.updateUserQueryContent(row._id, w.org, session, 'my own question', undefined, undefined, { userId: w.user, saidBy: w.user });
+            await sync(w, session, [row._id]);
+            expect(await authorOf(session, row._id)).to.equal(w.user);
+            await repo.updateUserQueryContent(row._id, w.org, session, row.content, undefined, undefined, { userId: before ?? w.user, saidBy: before ?? null });
+            await sync(w, session, [row._id]);
+            expect(await authorOf(session, row._id)).to.equal(before);
+          }
+        });
+      });
+
+      it("a former owner's question the next owner edits becomes theirs in the row and the registry; put back, it is the former's in both", async () => {
+        const w = world();
+        const former = fx.newId();
+        await w.as(async () => {
+          const s = await takenOver(w, former);
+          const [question] = await messagesOf(w, s);
+          const { _id: id, content } = question!;
+          for (const [text, userId] of [['my own question', w.user], [content, former]] as const) {
+            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, { userId, saidBy: userId });
+            await sync(w, s, [id]);
+            const row = (await messagesOf(w, s)).find((m) => m._id === id)!;
+            expect([row.authorUserId, row.metadata?.partAuthorId]).to.deep.equal([userId, userId]);
+            expect((await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === id)?.authorId).to.equal(userId);
+          }
+        });
+      });
+
+      it('a question that names who asked it is registered under whoever edited it, and goes back with its text', async () => {
+        const w = world();
+        const asker = fx.newId();
+        await w.as(async () => {
+          const s = await open(w);
+          await repo.appendMessages(s, w.org, [{ ...q('where do I live?'), authorUserId: asker } as NewMessage]);
+          const asked = async () => (await messagesOf(w, s)).at(-1)!;
+          const { _id: id } = await asked();
+          const authorOf = async () =>
+            (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === id)?.authorId;
+          await sync(w, s);
+          expect(await authorOf()).to.equal(asker);
+          for (const [text, saidBy, author] of [
+            ['my own question', w.user, w.user],
+            ['where do I live?', null, asker],
+          ] as const) {
+            await repo.updateUserQueryContent(id, w.org, s, text, undefined, undefined, { userId: author, saidBy });
+            await sync(w, s, [id]);
+            expect(await authorOf()).to.equal(author);
+          }
+          // Who may read the question goes by the row, which the edit leaves as it was.
+          expect((await asked()).authorUserId).to.equal(asker);
+        });
+      });
+
+      it('a copy made before copies said whose they are is not registered, and an entry it had goes', async () => {
+        const w = world();
+        await w.as(async () => {
+          const s = await open(w);
+          await sync(w, s);
+          const [question, answer] = await messagesOf(w, s);
+          const old = await repo.createSession({
+            orgId: w.org, userId: w.user, initiator: w.user, title: 'old fork', lastActivityAt: 1, status: 'Complete',
+            sessionType: 'chat', harnessVersion: 'durable-v1',
+          });
+          await repo.appendMessages(old._id, w.org, [
+            { ...q('where do I live?'), createdAt: question!.createdAt, copied: true } as NewMessage,
+            { ...a('In Pune.'), createdAt: answer!.createdAt, copied: true } as NewMessage,
+            { ...q('my own words'), authorUserId: w.user, copied: true, metadata: { partAuthorId: w.user } } as NewMessage,
+          ]);
+          const [first] = await messagesOf(w, old._id);
+          // As the version before registered it: under the owner of the copy.
+          const held = (await registry.holdersOfSession(w.org, s)).find((h) => h.messageId === question!._id)!;
+          const { contentKey, ...holder } = held;
+          await registry.putHolders(w.org, [
+            {
+              part: { contentKey, authorId: w.user, partitionKey: `person:${w.user}`, speaker: 'user', saidAt: new Date(question!.createdAt!).getTime(), zone: null, origins: [] },
+              holder: { ...holder, sessionId: old._id, messageId: first!._id },
+            },
+          ] as never);
+          expect(await authorsOf(w, old._id)).to.have.length(1);
+          await sync(w, old._id);
+          const rows = await messagesOf(w, old._id);
+          expect((await registry.holdersOfSession(w.org, old._id)).map((h) => h.messageId)).to.deep.equal([rows[2]!._id]);
         });
       });
     });
@@ -293,7 +566,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
-      it('QA-P3-3: conversations applied in one batch, the same words in two of them included, register as when applied alone', async () => {
+      it('conversations applied in one batch, the same words in two of them included, register as when applied alone', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w, {}, [['where do I live?', 'In Pune.']]);
@@ -364,7 +637,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
       await registry.ping();
     });
 
-    describe('QA-P3-6 (m14): erasure of the registry rows', () => {
+    describe('erasure of the registry rows', () => {
       it("a person's erasure takes their words with every holder of them; the org's takes the rest; another org keeps its own", async () => {
         const w = world();
         const v = world();
@@ -432,7 +705,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
     });
 
     describe('the part reconciler compares content hashes, never (id, revision)', () => {
-      it('QA-P2-6: text rewritten by rolled-back code at the same revision, with no change row, is repaired by one pass', async () => {
+      it('text rewritten by rolled-back code at the same revision, with no change row, is repaired by one pass', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w);
@@ -450,7 +723,7 @@ export function describeMemoryPartsContract(fx: MemoryPartsFixture): void {
         });
       });
 
-      it('QA-P3-6 (m02): parts rewritten alone by rolled-back code keep the key and are repaired by their content hash', async () => {
+      it('parts rewritten alone by rolled-back code keep the key and are repaired by their content hash', async () => {
         const w = world();
         await w.as(async () => {
           const s = await open(w);

@@ -146,6 +146,9 @@ class EntitiesStage:
             extraction = await io.extract(job, blocks)
         except RevisionSuperseded:
             return StageResult(outcome=StageOutcome.STALE)
+        if extraction.termination_reason == "too_large":
+            # The record keeps its last good entities; a retry would be refused the same way.
+            return StageResult(outcome=StageOutcome.FAILED, reason="The document is too large for named-entity extraction")
         if extraction.status == "FAILED":
             # The model failed; the record keeps its last good entities meanwhile.
             if _provider_down(extraction):

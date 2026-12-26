@@ -86,7 +86,7 @@ async def check_record_access(
         actor, [*asked, *references], publications=publications
     )
     artifacts = (
-        await artifact_viewer_access(graph_provider).decide(actor, artifact_ids)
+        await artifact_viewer_access(graph_provider).decide_versions(actor, artifact_ids)
         if body.artifact_ids is not None
         else None
     )
@@ -113,7 +113,10 @@ async def check_record_access(
             else None
         ),
         artifacts=(
-            [PipeshubArtifactDecision(artifact_id=aid, status=status) for aid, status in artifacts.items()]
+            [
+                PipeshubArtifactDecision(artifact_id=aid, status=decision.status, open_versions=decision.open_versions)
+                for aid, decision in artifacts.items()
+            ]
             if artifacts is not None
             else None
         ),

@@ -1,6 +1,6 @@
 """PostgreSQL: the Knowledge listing's Author filter and Author options give the same answers as Neo4j and ArangoDB
 (``kh_author_support``'s oracle, which ``test_kh_author_filter_real_backends.py`` holds both of them to). The filter is a
-probe of ``graph.edges`` by its primary key from each listed row (OW-04: no denormalised column).
+probe of ``graph.edges`` by its primary key from each listed row (no denormalised column).
 
 Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_POOLER=none.
 """

@@ -256,6 +256,7 @@ export const firstSendStream = (
           isNewConversation: true,
           extraPayload: turns.aiPayloadFields(conversation),
           project: link.project,
+          inProject: link.projectId != null,
           guestAgent: responder.respondingAgentKey !== undefined,
           measurementFrames:
             body.includeRetrievalContext === true &&

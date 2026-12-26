@@ -367,6 +367,7 @@ describe('MemoryServeGate', () => {
       walk(src);
       expect(importers.sort()).to.deep.equal([
         'modules/agent-harness/application/memory-agent-consent.ts',
+        'modules/agent-harness/application/memory-packet.ts',
         'modules/agent-harness/binders/execution.ts',
       ]);
     });

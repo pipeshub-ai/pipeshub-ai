@@ -20,11 +20,13 @@ from app.agents.actions.knowledge_graph.ops.people_args import (
     MAX_PEOPLE_ARGS,
     NO_PEOPLE,
     PeopleArgsError,
+    author_ids_for,
     people_clauses_or_answer,
     resolve_people_args,
     with_people_clauses,
 )
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.modules.retrieval.allowed_scope import Scope
 from app.modules.retrieval.entity_permissions import EntityAccessContext
 from app.modules.retrieval.person_roles import ROLE_NAMES
@@ -120,6 +122,17 @@ async def test_ambiguous_returns_pick_by_email_and_no_search(world: Any) -> None
     assert "priya@x.io" in out.reply and "praman@y.io" in out.reply
     assert "Call again with the email of the person meant in people[0].person." in out.reply
     assert "nothing was searched" in out.reply
+
+
+@pytest.mark.parametrize("ask", [resolve_people_args, people_clauses_or_answer, lambda s, p: author_ids_for(s, p, ("author",))])
+async def test_the_people_it_lists_leave_what_was_read_incomplete(world: Any, ask: Any) -> None:  # noqa: ANN401
+    """Search, the timeline and the listing: the people are known from records the reply does not name."""
+    w = world([PRIYA, NAMESAKE], readable={"u-p": 0, "u-n": 2})
+    several, one = w.state(), w.state()
+    await ask(several, [{"person": "Priya Raman", "roles": ["author"]}])
+    await ask(one, [{"person": "priya@x.io", "roles": ["author"]}])
+    assert sources_read_of_state(several) == {"recordIds": [], "complete": False}
+    assert sources_read_of_state(one) is None
 
 
 async def test_a_namesake_with_nothing_readable_is_never_named(world: Any) -> None:  # noqa: ANN401
@@ -250,7 +263,7 @@ def test_tool_clauses_are_anded_to_the_turns() -> None:
 
 
 async def test_a_timed_out_lookup_is_an_error_not_no_match(world: Any) -> None:  # noqa: ANN401
-    """R1-1: a check that runs out of time fails closed, as an error; it is never read as "nobody readable"."""
+    """A check that runs out of time fails closed, as an error; it is never read as "nobody readable"."""
     w = world([PRIYA], readable={"u-p": 0})
     w.probe.side_effect = TimeoutError()
     clauses, answer = await people_clauses_or_answer(w.state(), [{"person": "Priya", "roles": ["author"]}])
@@ -281,7 +294,7 @@ async def test_the_scope_is_the_searchs_with_no_people_narrowing(world: Any) -> 
 
 
 async def test_the_label_comes_only_from_nodes_with_a_readable_record(world: Any) -> None:  # noqa: ANN401
-    """R1-3: two nodes share an email; only one is linked to a readable record. The label never shows the other
+    """Two nodes share an email; only one is linked to a readable record. The label never shows the other
     node's name, which exists only through an unreadable record."""
     smith = {"id": "u-s", "fullName": "Alex Smith", "email": "alex@x.io"}
     codename = {"id": "p-c", "fullName": "Alex Codename", "email": "alex@x.io"}
@@ -298,7 +311,7 @@ async def test_the_label_comes_only_from_nodes_with_a_readable_record(world: Any
 
 
 async def test_names_known_only_through_unreadable_records_never_push_a_readable_one_out(world: Any) -> None:  # noqa: ANN401
-    """R1-5: 3300 people named "Priya A..." with nothing readable do not hide or crowd out the one readable Priya, and no
+    """3300 people named "Priya A..." with nothing readable do not hide or crowd out the one readable Priya, and no
     ceiling refuses the name: the lookup starts at the readable records and matches the name only among their people."""
     hidden = [{"id": f"p-{n:04d}", "fullName": f"Priya A{n:04d}", "email": f"a{n}@hidden.io"} for n in range(3300)]
     readable = {"id": "p-r", "fullName": "Priya Raman", "email": "priya@x.io"}

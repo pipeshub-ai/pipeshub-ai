@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.modules.agents.privacy.sources_read import sources_read_of_state
 from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
@@ -110,6 +111,8 @@ async def _emit_text_answer(
         "citations": [],
         "confidence": None,
         "answerMatchType": match_type,
+        # Nothing ran before it, or what did is named: without the list nobody could say so of this answer.
+        "sourcesRead": sources_read_of_state(context.tool_state) or {"recordIds": [], "complete": True},
     }
     for evt in context.formatter.answer_delta(
         context, chunk=text, accumulated=text, citations=[], raw_length=len(text),

@@ -154,6 +154,7 @@ describe("a conversation's workspace when its owner changes", () => {
       await service.forkSession(
         { orgId: ORG, fromSessionId: 's1', toSessionId: 's2', actorId: 'u9' },
         async () => async (entry) => entry,
+        (revision) => service.sessionFiles(asAdmin, revision),
       ),
     ).to.equal(null);
     expect(
@@ -179,6 +180,28 @@ describe("a conversation's workspace when its owner changes", () => {
     const refused = lines.filter(([message]) => message === 'workspace.refused');
     expect(refused[0]?.[1]).to.include({ reason: 'retired', sessionId: 's1' });
     expect(JSON.stringify(refused)).to.not.contain(EXPORT);
+  });
+
+  it("a new owner whose runs work in their own workspace sees that one, never the previous owner's, before and after the erase", async () => {
+    const inOwn = { ...asAdmin, own: 'u9' };
+    await handOver();
+    const { revision } = await service.upload({
+      ...inOwn,
+      baseRevision: 0,
+      idempotencyKey: 'k',
+      files: [file('b.txt', 'b')],
+    });
+    for (const stage of ['before the erase', 'after it']) {
+      const seen = await service.sessionFiles(inOwn);
+      expect([seen.workspaceId, seen.revision, seen.files.map((f) => f.path)], stage).to.deep.equal([
+        `${ROOT}:p:u9`,
+        revision,
+        ['b.txt'],
+      ]);
+      expect((await service.versions(inOwn, { limit: 10 })).versions, stage).to.have.length(1);
+      expect((await service.sessionFiles(asAdmin)).files, stage).to.deep.equal([]);
+      await service.reopenRetired(ORG, 's1', 'u9');
+    }
   });
 
   it('while the workspace is being set up, the new owner is told to try again, not that they belong to someone else', async () => {

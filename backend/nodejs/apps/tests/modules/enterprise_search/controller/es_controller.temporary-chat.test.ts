@@ -1,3 +1,4 @@
+import { ATTACHMENT_ERASE_PAGE } from '../../../../src/modules/agent-harness/domain/session-erasure'
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -694,13 +695,18 @@ describe('es_controller temporary chat', () => {
       call(controller.purgeTemporaryConversation(appConfig) as JsonHandler, { params: { conversationId } })
     /** The other outputs of a chat, gone with the org's service tokens; as the owner they are refused (`artifacts`). */
     const outputs = { artifacts: { eraseConversation: async () => ({ remaining: false }) }, purgeFolders: async () => {} } as never
-    const sweep = () =>
-      createTemporaryChatSweepTask(appConfig, outputs).runBatch({
+    const sweep = (
+      signal?: AbortSignal,
+      cursor: Record<string, unknown> = {},
+      task = createTemporaryChatSweepTask(appConfig, outputs),
+    ) =>
+      task.runBatch({
+        signal,
         now: new Date(),
         task: { enabled: true, dryRun: false },
         logger: { warn() {}, error() {}, info() {} },
         settings: {},
-        cursor: {},
+        cursor,
         attempts: {},
       } as never)
 
@@ -730,6 +736,98 @@ describe('es_controller temporary chat', () => {
       const asked = service.erases.length
       expect(await sweep()).to.include({ processed: 0, deleted: 0 })
       expect(service.erases.length).to.equal(asked)
+    })
+
+    it('a chat with many files ends between two pages at the budget, comes first in the next batch, and is finished there', async () => {
+      const ids = Array.from({ length: ATTACHMENT_ERASE_PAGE + 1 }, (_, i) => `att-${i}`)
+      const { rows, service, marked } = chatWith(ids)
+      const [big] = await getConversationRepository().listExpiredTemporary(new Date(), null, 1)
+      const first = { ...big!, id: String(oid()), userId: null, expiresAt: big!.expiresAt - 1 } // nobody's: skipped
+      const list = getConversationRepository().listExpiredTemporary as sinon.SinonStub
+      list.callsFake(async (_now, after) => (after?.id === undefined ? [first, big!] : [big!]))
+      const budget = new AbortController()
+      sinon.stub(AbortSignal, 'timeout').returns(budget.signal)
+      marked.callsFake(async () => (budget.abort(), 0))
+
+      const out = await sweep()
+      expect(out).to.include({ processed: 1, skipped: 1, failed: 0, more: true })
+      expect(out.cursor).to.deep.equal({ after: { expiresAt: first.expiresAt, id: first.id } })
+      expect(service.erases).to.have.length(1)
+      expect(rows.size, 'the chat stays until its files are gone').to.equal(1)
+
+      // The budget is over here from the start, and still the first chat of a batch gets to its end.
+      expect(await sweep(undefined, out.cursor)).to.include({ deleted: 1, failed: 0 })
+      expect([...service.files.keys()]).to.deep.equal(['cited-only'])
+    })
+
+    it('no further page is asked for once the runner gave the batch up', async () => {
+      const ids = Array.from({ length: ATTACHMENT_ERASE_PAGE + 1 }, (_, i) => `att-${i}`)
+      const { rows, service, marked, carried } = chatWith(ids)
+      const runner = new AbortController()
+      marked.callsFake(async () => (runner.abort(), 0))
+      await sweep(runner.signal)
+      expect(service.erases).to.have.length(1)
+
+      // the same between the pages that only mark a kept upload
+      const late = new AbortController()
+      carried.callsFake(async (_org, asked) => (late.abort(), [...asked]))
+      await sweep(late.signal)
+      expect(service.sent).to.deep.equal([])
+      expect(rows.size).to.equal(1)
+    })
+
+    for (const kind of ['kept', 'erasable'] as const) {
+      it(`a chat with many ${kind} files gets on with each batch the runner gives up, and ends`, async () => {
+        const ids = Array.from({ length: 2 * ATTACHMENT_ERASE_PAGE + 1 }, (_, i) => `att-${i}`)
+        const { rows, service, marked } = chatWith(ids, kind === 'kept' ? ids : [])
+        const task = createTemporaryChatSweepTask(appConfig, outputs)
+        let runner = new AbortController()
+        const answer = globalThis.fetch
+        // Each batch has time for one page of marks, or of erased files and the messages that name them.
+        ;(globalThis.fetch as sinon.SinonStub).restore()
+        sinon.stub(globalThis, 'fetch').callsFake(async (input, init) => {
+          const out = await answer(input, init)
+          if (String(input).endsWith('/attachments/sent')) runner.abort()
+          return out
+        })
+        marked.callsFake(async () => (runner.abort(), 0))
+        for (let batch = 0; batch < 3; batch += 1) {
+          runner = new AbortController()
+          await sweep(runner.signal, {}, task)
+          expect(rows.size, 'the chat stays until its files are done with').to.equal(1)
+        }
+        const erased = service.erases.flatMap((page) => page.ids)
+        expect(service.sent, 'each kept file is marked once').to.deep.equal(kind === 'kept' ? ids : [])
+        expect(erased, 'each other file is asked for once').to.deep.equal(kind === 'kept' ? [] : ids)
+
+        runner = new AbortController()
+        expect(await sweep(runner.signal, {}, task)).to.include({ deleted: 1, failed: 0 })
+        expect([...service.files.keys()]).to.deep.equal([...(kind === 'kept' ? ids : []), 'cited-only'])
+      })
+    }
+
+    it('an erased file is asked for again until the other messages that name it are marked', async () => {
+      const { rows, service, marked } = chatWith(['att-1'])
+      const task = createTemporaryChatSweepTask(appConfig, outputs)
+      marked.onFirstCall().rejects(new Error('store down'))
+      expect(await sweep(undefined, {}, task)).to.include({ deleted: 0, failed: 1 })
+      expect(await sweep(undefined, {}, task)).to.include({ deleted: 1, failed: 0 })
+      expect(marked.args.map(([, , ids]) => ids)).to.deep.equal([['att-1'], ['att-1']])
+      expect(service.erases).to.have.length(2)
+      expect(rows.size).to.equal(0)
+    })
+
+    it('a file another chat starts to use while the earlier pages are erased stays', async () => {
+      const ids = Array.from({ length: ATTACHMENT_ERASE_PAGE + 2 }, (_, i) => `att-${i}`)
+      const late = ids.at(-1)!
+      const elsewhere: string[] = []
+      const { rows, service, marked } = chatWith(ids, elsewhere)
+      marked.onFirstCall().callsFake(async () => (elsewhere.push(late), 0))
+
+      expect((await close()).status).to.equal(204)
+      expect([...service.files.keys()]).to.deep.equal([late, 'cited-only'])
+      expect(service.sent).to.deep.equal([late])
+      expect(rows.size).to.equal(0)
     })
 
     it('a failed deletion keeps the chat, and the sweep finishes it', async () => {

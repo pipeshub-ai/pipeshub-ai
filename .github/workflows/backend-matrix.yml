@@ -71,6 +71,9 @@ on:
       - 'backend/python/app/connectors/sources/google/gmail/team/**'
       - 'backend/python/app/connectors/sources/google/drive/team/**'
       - 'backend/python/app/connectors/sources/dropbox/**'
+      # The re-index saves that are refused once a sync has run (tests/integration/graph_db/*reindex_after_sync*).
+      - 'backend/python/app/connectors/sources/atlassian/confluence_cloud/**'
+      - 'backend/python/app/ee/permission_sync/google_drive_workspace.py'
       # The record schema and the validator Neo4j and PostgreSQL write through.
       - 'backend/python/app/schema/**'
       # Skills: the graph_db skill-candidate tests drive the skill store and its routes.
@@ -647,6 +650,8 @@ jobs:
       # What the real-service tests read, matching the ports in the integration
       # compose files. A suite skips a backend whose host or URL is unset (it
       # never dials a default), so each one this workflow runs is named here.
+      # These graph jobs run the real-store files against real stores: a missing URL there is a failure, not a skip (tests/support/require_service.py).
+      REQUIRE_SERVICES: '1'
       NEO4J_IT_URI: bolt://localhost:17687
       NEO4J_IT_PASSWORD: ensure-it-pass
       ARANGO_IT_URL: http://localhost:18529
