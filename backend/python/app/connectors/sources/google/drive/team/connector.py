@@ -30,7 +30,7 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.config.constants.http_status_code import HttpStatusCode
-from app.connectors.core.constants import ConnectorStateKeys, IconPaths
+from app.connectors.core.constants import IconPaths
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
@@ -1270,10 +1270,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             # Counted before anything below can fail: every account remembered then stays so.
             self._run_report.accounts_without_shares = len(waiting | unread)
         if waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
-            if not await self.data_store_provider.graph_provider.update_node(
-                self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True},
-            ):
-                raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
+            await self.data_entities_processor.owe_full_sync(self.connector_id)
         # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
         still = unread | (waiting - read if holders is None else (waiting - read) & holders)
         if self._run_report is not None:

@@ -218,8 +218,8 @@ async def test_an_address_the_listing_hands_to_a_new_account_gets_its_shares_on_
 
 
 def _asked_for_a_full_sync(ws: Workspace) -> AsyncMock:
-    ws.sync_points.graph_provider = SimpleNamespace(update_node=AsyncMock(return_value=True))
-    return ws.sync_points.graph_provider.update_node
+    ws.records.owe_full_sync = AsyncMock()
+    return ws.records.owe_full_sync
 
 
 def _drive_does_not_say_who_alice_is(ws: Workspace, status: int = 500, reason: str = "backendError") -> None:
@@ -275,7 +275,7 @@ async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_
     ws.http.clear_faults()
     await ws.sync()
 
-    asked.assert_awaited_once_with(CONNECTOR_ID, "apps", {"pendingFullSync": True})
+    asked.assert_awaited_once_with(CONNECTOR_ID)
     assert {p.email for p in ws.records.permissions["mine"]} == {BOB}, "an item that did not change is not read again"
     caplog.clear()
     await _runner_full_sync(ws, delete_sync_points=True)
@@ -332,7 +332,7 @@ async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_
 ) -> None:
     """The run that could not ask still says that an account waits."""
     asked = _asked_for_a_full_sync(ws)
-    asked.side_effect = [False, True]
+    asked.side_effect = [RuntimeError("the full sync could not be written"), None]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
     _drive_does_not_say_who_alice_is(ws)
     await ws.sync()
