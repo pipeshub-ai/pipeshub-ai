@@ -32,7 +32,7 @@ from app.utils.error_class import log_skipped_part
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
     from logging import Logger
 
     from app.config.configuration_service import ConfigurationService
@@ -497,7 +497,7 @@ class SourceAccounts:
                  and (email := getattr(u, "email", None) or by_user.get(u.id))}
         if not noted:
             return
-        async with self._lock:
+        async with self._changing():
             buckets = {_bucket(e) for e in noted}
             for _ in range(_SAVE_ATTEMPTS):
                 deleted = await self._load(buckets)
@@ -544,21 +544,22 @@ class SourceAccounts:
                 and (sid := _account_id(link.source_user_id)) and sid not in ids]
         if not gone:
             return
-        with self._read_again_on_error():
-            await self.ensure_loaded([email for _, email, _ in gone])
-            await self.note_withdrawn([
-                link for link, email, sid in gone if sid in self._holders(email) and sid not in self._seen_of(email)])
+        await self.ensure_loaded([email for _, email, _ in gone])
+        await self.note_withdrawn([
+            link for link, email, sid in gone if sid in self._holders(email) and sid not in self._seen_of(email)])
 
-    @contextlib.contextmanager
-    def _read_again_on_error(self) -> "Iterator[None]":
-        """A change that fails before it is saved is in the loaded copy all the same: drop the copy, so the retry judges
-        what is stored instead of taking the change as made."""
-        try:
-            yield
-        except BaseException:
-            self._read.clear()
-            self.loaded = False
-            raise
+    @contextlib.asynccontextmanager
+    async def _changing(self) -> "AsyncIterator[None]":
+        """The lock for one read-update-save. A change that fails before it is saved is in the loaded copy all the same:
+        the copy is dropped before the lock is released, so nobody takes the change as made and a retry judges what is
+        stored."""
+        async with self._lock:
+            try:
+                yield
+            except BaseException:
+                self._read.clear()
+                self.loaded = False
+                raise
 
     async def note_other_ids(self, ids: Iterable[tuple[str, str, str]]) -> None:
         """``(address, account, other_id)``: the account listed as ``account`` appears on grants as ``other_id``, an id
@@ -568,7 +569,7 @@ class SourceAccounts:
         wanted = [(e.lower(), account, other) for e, account, other in ids if e and account and other]
         if not wanted:
             return
-        async with self._lock:
+        async with self._changing():
             buckets = {_bucket(e) for e, _, _ in wanted}
             for _ in range(_SAVE_ATTEMPTS):
                 deleted = await self._load(buckets)     # fresh: another process may have written
@@ -601,9 +602,12 @@ class SourceAccounts:
         account holds the address only when it was first shown with it after every other account was last shown with
         it, whatever order the items are read in; where the times overlap or cannot tell, nobody is granted anything
         there (``_dated``). A pair of two is the source saying who holds the address now. A pair that says nothing new
-        costs nothing, so a page repeating known accounts reads nothing. False as ``before_link``: the stored links
+        costs nothing, so a page repeating known accounts reads nothing. Only pass times for an address the source's whole
+        listing leaves out: they may take it from the account a listing gave it to. False as ``before_link``: the stored links
         could not be read."""
         fresh: dict[tuple[str, str], SimpleNamespace] = {}
+        async with self._lock:      # a change being saved is not known yet: what it says may never be stored
+            pass
         for address, source_id, *at in accounts:
             if not address or not (account := _account_id(source_id)):
                 continue
@@ -617,17 +621,14 @@ class SourceAccounts:
             known = fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account, shown=shown))
             if shown is not None:
                 known.shown = _merged(known.shown, shown)
-        with self._read_again_on_error():
-            await self._widen(fresh)
+        await self._widen(fresh)
         return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
 
     def _says_nothing_new(self, email: str, account: str, shown: Span | None) -> bool:
         spans = self._seen_of(email)
         if shown is None:
             return account in self._holders(email) | _holder_set(self._holder(email) or []) | self._retired_of(email)
-        if account not in spans:
-            return account in self._retired_of(email)      # a listing gave the address to another account
-        return _merged(spans[account], shown) == spans[account]
+        return account in spans and _merged(spans[account], shown) == spans[account]
 
     async def _widen(self, fresh: dict[tuple[str, str], SimpleNamespace]) -> None:
         """Save the new times of accounts nothing competes with, and take them out of ``fresh``: they need no judging, so
@@ -636,18 +637,18 @@ class SourceAccounts:
                   if pair.shown is not None and _bucket(key[0]) in self._read and key[1] in self._seen_of(key[0])]
         if not wanted:
             return
-        async with self._lock:
-            deleted = await self._load({_bucket(email) for email, _ in wanted})
-            alone = [(email, account) for email, account in wanted
-                     if set(self._seen_of(email)) == {account} == self._holders(email)
-                     and email not in deleted.get(_bucket(email), {}) and not self._withdrawn_of(email)]
-            for email, account in alone:
-                self._seen[_bucket(email)][email] = {
-                    account: _merged(self._seen_of(email)[account], fresh[email, account].shown)}
-            try:
+        try:
+            async with self._changing():
+                deleted = await self._load({_bucket(email) for email, _ in wanted})
+                alone = [(email, account) for email, account in wanted
+                         if set(self._seen_of(email)) == {account} == self._holders(email)
+                         and email not in deleted.get(_bucket(email), {}) and not self._withdrawn_of(email)]
+                for email, account in alone:
+                    self._seen[_bucket(email)][email] = {
+                        account: _merged(self._seen_of(email)[account], fresh[email, account].shown)}
                 await self._save({_bucket(email) for email, _ in alone}, deleted)
-            except _Conflict:
-                return      # another process saved a bucket: ``before_link`` reads them again and judges the pairs
+        except _Conflict:
+            return      # another process saved a bucket: ``before_link`` reads them again and judges the pairs
         for key in alone:
             del fresh[key]
 
@@ -691,20 +692,19 @@ class SourceAccounts:
         one is not judged at all: a source's grant to an earlier account is no proof it holds the address again."""
         if self._pending and self._run[0] != get_run_sync_id():
             await self.settle()          # an earlier run's listing ended without a grant written after it
-        with self._read_again_on_error():
-            try:
-                return await self._admit(users, fenced=False, write=write, asserted=asserted)
-            except _NeedsFence:
-                # Taken before this connector's lock, as grant writes take them: a write holding the fence may be waiting
-                # for the lock to load a bucket.
-                async with grant_fence().exclusive():
-                    return await self._admit(users, fenced=True, write=write, asserted=asserted)
+        try:
+            return await self._admit(users, fenced=False, write=write, asserted=asserted)
+        except _NeedsFence:
+            # Taken before this connector's lock, as grant writes take them: a write holding the fence may be waiting
+            # for the lock to load a bucket.
+            async with grant_fence().exclusive():
+                return await self._admit(users, fenced=True, write=write, asserted=asserted)
 
     async def _admit(
         self, users: list["AppUser"], *, fenced: bool, write: "Callable[[], Awaitable[None]] | None",
         asserted: bool = False,
     ) -> bool:
-        async with self._lock:
+        async with self._changing():
             for _ in range(_SAVE_ATTEMPTS):
                 try:
                     admitted = await self._before_link(users, fenced=fenced, asserted=asserted)
@@ -791,11 +791,16 @@ class SourceAccounts:
             pairs = [(None, email) for email in dict.fromkeys(email for _, email in listed)]
         for account, email in pairs:
             at = shown.get((account, email)) if account is not None else None
-            # Retired with no times: a listing showed the address with another account, which no dated pair undoes.
-            if account is not None and account in self._retired_of(email) and (at is None or account not in self._seen_of(email)):
+            # An account that lost the address: only a time (``_dated``) or a listing gives it back.
+            if account is not None and account in self._retired_of(email) and at is None:
                 continue
             live = {account} if account is not None else seen[email]
             bucket = _bucket(email)
+            # Listed, while times gave the address to another account or to nobody: its grants went or were refused, and
+            # only a full sync writes them again. One whose listing is under way writes its grants after it.
+            if (account is None and email in self._reused.get(bucket, {}) and not live <= _holder_set(self._reused[bucket][email])
+                    and set(self._seen_of(email)) - self._withdrawn_of(email) and not self._listing_is_full()):
+                owed = True
             if at is not None:
                 rewrite = await self._dated(email, account, at, fenced=fenced, changed=changed)
                 if rewrite is not None:
@@ -1016,7 +1021,7 @@ class SourceAccounts:
             await self._settle_locked(fence)
 
     async def _settle_locked(self, fence: GrantFence) -> None:
-        async with fence.exclusive(), self._lock:
+        async with fence.exclusive(), self._changing():
             for _ in range(_SAVE_ATTEMPTS):
                 if not self._pending:
                     fence.unsettled.discard(self)
@@ -1034,7 +1039,7 @@ class SourceAccounts:
         listing may go on, and an account on a later page keeps its address."""
         if not self._pending:
             return
-        async with self._lock:
+        async with self._changing():
             for _ in range(_SAVE_ATTEMPTS):
                 buckets = {_bucket(e) for e in self._pending}
                 deleted = await self._load(buckets)

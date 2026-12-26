@@ -2532,10 +2532,17 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         the same address. After a whole user list that meeting is granted to them, sync after sync, until the company's
         account is listed again. A list that was cut short, or lists nobody, does not say who left: nothing is taken."""
         import logging
+        from collections.abc import Iterator
+        from contextlib import contextmanager
         from types import SimpleNamespace
 
         from app.connectors.core.base.data_processor.source_accounts import (
             SourceAccounts,
+        )
+        from app.connectors.core.sync.full_sync_coverage import FullSyncSeen
+        from app.connectors.core.sync.run_context import (
+            reset_run_sync_id,
+            set_run_sync_id,
         )
         from app.utils.time_conversion import get_epoch_timestamp_in_ms
         from tests.support.in_memory_config import InMemoryConfigService
@@ -2554,6 +2561,15 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
             async def write() -> None:
                 links.update({u.email: u.source_user_id for u in users})
             assert await accounts.before_link(users, write=write)
+
+        @contextmanager
+        def run(name: str, *, full: bool) -> Iterator[None]:
+            token = set_run_sync_id(name)
+            dep._full_sync_run = lambda _connector_id: FullSyncSeen() if full else None
+            try:
+                yield
+            finally:
+                reset_run_sync_id(token)
 
         dep.on_new_app_users = AsyncMock(side_effect=link)
         connector.data_source = MagicMock()
@@ -2581,13 +2597,14 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
             await connector._build_meeting_permissions(
                 meeting_detail=None, encoded_uuid="u", host_email="host@example.com", host_user_id="zu-host")
             await accounts.ensure_loaded()
-            return {a for a in ("zu-ana", "zu-ana-own") if accounts.admits("ana@example.com", a) and accounts.reused}
+            return {a for a in ("zu-ana", "zu-ana-own") if accounts.admits("ana@example.com", a)}
 
         now = get_epoch_timestamp_in_ms()
         if listing != "whole":
             assert not accounts._seen_of("ana@example.com")     # not noted as gone
             if listing == "cut":        # with nobody listed no meeting is read
-                assert await meeting("zu-ana-own", now + 60_000) == set()
+                # Nothing is judged, so the address stays open to a grant naming either account, as before.
+                assert await meeting("zu-ana-own", now + 60_000) == {"zu-ana", "zu-ana-own"}
             dep.remove_user_access_to_connector.assert_not_awaited()
             return
         await connector.run_sync()                      # the next sync, before the later meeting is read
@@ -2595,8 +2612,19 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         dep.remove_user_access_to_connector.assert_awaited_once()
 
         _reads(connector, users=_answer({"users": [host, ana]}))
-        await connector.run_sync()                      # the company's account is back
-        assert await meeting("zu-ana-own", now + 120_000) == {"zu-ana"}
+        dep.owe_full_sync.reset_mock()
+        with run("incremental", full=False):            # the company's account is back
+            await connector.run_sync()
+        dep.owe_full_sync.assert_awaited_once_with("zoom-conn-1")
+        with run("full", full=True):
+            await connector.run_sync()
+            await accounts.settle()
+            assert await meeting("zu-ana-own", now + 120_000) == {"zu-ana"}
+        dep.owe_full_sync.assert_awaited_once()
+
+        _reads(connector, users=_answer({"users": [host]}))
+        await connector.run_sync()                      # and gone again
+        assert await meeting("zu-ana-own", get_epoch_timestamp_in_ms() + 180_000) == {"zu-ana-own"}
 
     @pytest.mark.asyncio
     async def test_a_failed_note_of_who_left_ends_the_sync_incomplete_after_the_meetings(self) -> None:
