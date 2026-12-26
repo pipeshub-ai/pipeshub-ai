@@ -7,6 +7,7 @@ These tests go through the real routes and lookups against one in-memory store.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -28,6 +29,7 @@ from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
 from tests.support.bound_org import bind_test_org
+from tests.support.log_capture import logged_line
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
 
 if TYPE_CHECKING:
@@ -555,6 +557,17 @@ class TestUsingIt:
         record = {"instanceId": "alice-gmail", "toolsetType": "gmail", "orgId": "org-1", "credentials": {}}
         app = await get_oauth_credentials_for_toolset(record, _store())  # type: ignore[arg-type]
         assert (app["clientId"], app["clientSecret"]) == ("alice-client", "alice-secret")
+
+    @pytest.mark.parametrize(("scope", "level"), [("personal", logging.INFO), ("org", logging.WARNING), (None, logging.WARNING)])
+    async def test_only_a_personal_sign_in_without_an_oauth_config_id_is_expected(
+        self, caplog: pytest.LogCaptureFixture, scope: str | None, level: int,
+    ) -> None:
+        record = {"instanceId": "alice-gmail", "toolsetType": "gmail", "orgId": "org-1", "credentials": {}}
+        if scope:
+            record["scope"] = scope
+        with caplog.at_level(logging.INFO):
+            await get_oauth_credentials_for_toolset(record, _store(), logging.getLogger("test.toolset_client"))  # type: ignore[arg-type]
+        logged_line(caplog.records, level, "No oauthConfigId in the user's toolset config", "alice-gmail")
 
 
 class TestCleanup:
