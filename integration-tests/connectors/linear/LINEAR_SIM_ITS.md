@@ -71,12 +71,10 @@ Faults name a GraphQL operation (`op_fault("issues", 403, after_n=1)`); the oper
 `linear_sim_sync_test.py` (`SYNC_OPERATIONS`) and SYNC-008 fails when the sync sends another. A fault that never fired fails
 its test.
 
-## Known gaps (strict)
+## A run that read only part
 
-| What | Where |
-|---|---|
-| A team whose issues could not be read (403) does not fail the run: it is reported by a notification and the run is `succeeded` | `connector.py:946-960`; FAIL-004 asserts the gap and fails once it is fixed; safety (nothing lost, nobody gains, the next sync equals the source) holds and is asserted by FAIL-003 |
-| `_run_step` steps (comments, reconciliation) that fail leave the run `succeeded` too | `connector.py:1050-1065` (`_run_step`) |
+A team whose issues could not be read (403) does not stop the run: it is reported by a notification and the run ends
+`partial`, never `succeeded` (FAIL-004). Nothing is lost, nobody gains, and the next sync equals the source (FAIL-003).
 
 ## Not covered
 

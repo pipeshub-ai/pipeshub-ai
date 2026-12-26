@@ -191,6 +191,7 @@ class FakeIO:
         return {"entries": []}
 
     async def persist_for_copy(self, job: StageJob, copy_id: str, output: str) -> bool:
+        await self._maybe_fail(copy_id)
         self.world.resolver_calls += 1
         self.world.outputs[(copy_id, "entities")] = "persisted"
         return True
