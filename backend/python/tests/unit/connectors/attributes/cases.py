@@ -9,6 +9,12 @@ from typing import Any
 from app.connectors.sources.atlassian.jira.custom_attributes import (
     SOURCE as JIRA_SOURCE,
 )
+from app.connectors.sources.linear.label_groups import (
+    GUEST,
+    MEMBER,
+    group_definitions,
+)
+from app.connectors.sources.linear.label_groups import SOURCE as LINEAR_SOURCE
 from tests.unit.connectors.attributes.conformance import ConformanceCase, World
 from tests.unit.connectors.attributes.fakes import fake_case
 from tests.unit.connectors.sources.atlassian.jira.test_custom_attributes_golden import (
@@ -66,8 +72,62 @@ JIRA = ConformanceCase(
     connector_name="JIRA",
 )
 
+
+def _linear_label(label_id: str, name: str, *, parent: str = "", team: str = "", group: bool = False) -> dict[str, Any]:
+    return {"id": label_id, "name": name, "isGroup": group, "archivedAt": None,
+            "parent": {"id": parent} if parent else None, "team": {"id": team} if team else None}
+
+
+def _linear_renamed(definitions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{**d, "name": f"{d['name']} (renamed)",
+             "options": [{**o, "name": f"{o['name']} (renamed)"} for o in d["options"]]} for d in definitions]
+
+
+def _linear_twin(world: World, field_ids: frozenset[str]) -> World:
+    definitions, records = copy.deepcopy(world)
+    for d in definitions:
+        if d["id"] in field_ids:
+            d["name"] = f"Twin {d['id']} label"
+            d["options"] = [{**o, "id": f"twin-{o['id']}", "name": f"Twin {o['name']}"} for o in d["options"]]
+    for i, record in enumerate(records):
+        for fid in field_ids & set(record):
+            if i == 0:
+                del record[fid]
+            else:
+                record[fid] = [f"twin-{v}" for v in record[fid]]
+    return definitions, records
+
+
+#: Shown to a team's readers, so not known to be shown to every reader of the connector.
+_LINEAR_HIDDEN = frozenset({"g-team", "g-mixed", "g-same-name"})
+
+LINEAR = ConformanceCase(
+    name="linear", source=LINEAR_SOURCE,
+    definitions=group_definitions([
+        _linear_label("g-severity", "Severity", group=True), _linear_label("s1", "S1", parent="g-severity"),
+        _linear_label("s2", "S2", parent="g-severity"), _linear_label("g-area", "Area", group=True),
+        _linear_label("web", "Web", parent="g-area"), _linear_label("g-empty", "Unused", group=True),
+        _linear_label("g-team", "Rollout", team="team-1", group=True),
+        _linear_label("beta", "Beta", parent="g-team", team="team-1"),
+        _linear_label("g-mixed", "Risk", group=True), _linear_label("high", "High", parent="g-mixed", team="team-1"),
+        # one name on two ids: a team's own group beside the workspace's
+        _linear_label("g-same-name", "Severity", team="team-1", group=True),
+        _linear_label("s1-team", "S1", parent="g-same-name", team="team-1"), _linear_label("plain", "Plain"),
+    ]),
+    # An issue's labels by group, as ``label_groups.issue_groups`` gives them.
+    records=[
+        {"g-severity": ["s1"], "g-team": ["beta"], "g-mixed": ["high"], "g-same-name": ["s1-team"]},
+        {"g-severity": ["s1", "s2"], "g-area": ["web"], "g-team": ["beta"], "g-mixed": ["high"]},
+        {},
+    ],
+    attribute_ids=frozenset({"g-severity", "g-area", "g-empty"}) | _LINEAR_HIDDEN,
+    renamed=_linear_renamed, twin=_linear_twin, hidden={MEMBER: _LINEAR_HIDDEN, GUEST: _LINEAR_HIDDEN},
+    connector_id="linear-workspace-1", connector_name="LINEAR",
+)
+
 #: Every adapter in ``app/`` by its class name, plus the test fake that shows the suite passes on two audiences.
 CASES: dict[str, ConformanceCase] = {
     "JiraAttributeSource": JIRA,
+    "LinearAttributeSource": LINEAR,
     "FakeTicketsSource": fake_case(),
 }

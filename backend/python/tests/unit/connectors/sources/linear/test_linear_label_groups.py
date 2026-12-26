@@ -1,0 +1,388 @@
+"""Linear label groups as record attributes: what a sync registers and stores, and that a group whose values could not
+be read or stored answers as unknown, never as absent."""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from app.models import entities
+from app.modules.attributes.catalog_store import GenerationalCatalogStore
+from app.modules.attributes.claims import SOURCE_VERSION, VALUES_AS_OF
+from app.modules.attributes.coverage import BUILDING, INDEXED, CoverageStore
+from app.modules.attributes.definition import (
+    AttributeDefinition,
+    AttributeType,
+    Cardinality,
+    Visibility,
+)
+from app.modules.attributes.values_pass import chunk_is_current
+from app.services.graph_db import attr_rev
+from app.sources.client.graphql.response import GraphQLResponse
+from tests.support.in_memory_config import InMemoryConfigService
+from tests.unit.connectors.sources.linear.test_linear_connector_behaviour import (
+    CONNECTOR_ID,
+    NOW,
+    _issue,
+    _make_connector,
+    _ok,
+    _page,
+    _team_rg,
+    _ticket,
+    _use_datasource,
+)
+
+UPDATED = 1_717_236_000_000  # _issue's updatedAt
+OLD = "2023-01-01T00:00:00.000Z"
+SEVERITY, AREA = f"{CONNECTOR_ID}/g-sev", f"{CONNECTOR_ID}/g-area"
+
+
+def _label(label_id: str, name: str, *, parent: str | None = None, team: str | None = None, group: bool = False,
+           created: str = OLD, archived: str | None = None) -> dict[str, Any]:
+    return {"id": label_id, "name": name, "isGroup": group, "createdAt": created, "archivedAt": archived,
+            "parent": {"id": parent} if parent else None, "team": {"id": team} if team else None}
+
+
+def _workspace() -> list[dict[str, Any]]:
+    return [
+        _label("g-sev", "Severity", group=True), _label("s1", "S1", parent="g-sev"), _label("s2", "S2", parent="g-sev"),
+        _label("g-area", "Area", group=True), _label("web", "Web", parent="g-area"),
+        _label("g-team", "Rollout", group=True, team="team-1"), _label("beta", "Beta", parent="g-team", team="team-1"),
+        _label("g-mixed", "Risk", group=True), _label("high", "High", parent="g-mixed", team="team-1"),
+        _label("plain", "Plain"),
+    ]
+
+
+class _Linear:
+    def __init__(self, labels: list[dict[str, Any]], **issues: list[str]) -> None:
+        self.labels, self.held = labels, issues
+        self.label_reads = 0
+        self.failing = False
+
+    async def issues(self, filter: dict[str, Any] | None = None, **_: object) -> GraphQLResponse:  # noqa: A002
+        wanted = ((filter or {}).get("id") or {}).get("in") or list(self.held)
+        return _ok({"issues": _page([self._issue(i) for i in wanted])})
+
+    async def issue(self, id: str) -> GraphQLResponse:  # noqa: A002
+        return _ok({"issue": self._issue(id)})
+
+    def _issue(self, issue_id: str) -> dict[str, Any]:
+        ids = self.held[issue_id]
+        return _issue(issue_id, issue_id.upper(), labelIds=ids,
+                      labels={"nodes": [{"id": i, "name": i} for i in ids]})
+
+    async def execute_operation(self, name: str, _: dict[str, Any]) -> GraphQLResponse:
+        if name == "issueChildren":
+            return _ok({"issues": _page([])})
+        assert name == "issueLabels", name
+        self.label_reads += 1
+        if self.failing:
+            return GraphQLResponse(success=False, message="Forbidden", status_code=403)
+        return _ok({"issueLabels": _page(self.labels)})
+
+
+class _Store:
+    """Each issue's node as the upsert and the claim writer leave it."""
+
+    def __init__(self) -> None:
+        self.nodes: dict[str, dict[str, Any]] = {}
+        self.fail_claims = False
+
+    async def on_new_records(self, records: list) -> None:
+        for record, _ in records:
+            node = self.nodes.setdefault(record.external_record_id, {"id": record.id, "values": {}, VALUES_AS_OF: {}})
+            record.id = node["id"]
+            node.update({k: v for k, v in record.to_arango_base_record().items() if k in (SOURCE_VERSION, "sourceAttributes")})
+
+    async def write_claim_chunk(self, _connector: str, chunk: int, keys: list[str], reads: list) -> None:
+        if self.fail_claims:
+            raise ConnectionError("down")
+        by_id = {n["id"]: n for n in self.nodes.values()}
+        for read in reads:
+            node = by_id[read.record_id]
+            node["values"] = {**{k: v for k, v in node["values"].items() if k not in keys}, **read.values}
+            node[VALUES_AS_OF] = {**node[VALUES_AS_OF], str(chunk): read.read_at}
+
+    def age(self, issue_id: str) -> None:
+        """The stored version and its values are of an older one: the issue has changed since."""
+        self.nodes[issue_id].update({SOURCE_VERSION: UPDATED - 1, VALUES_AS_OF: {"1": UPDATED - 1}})
+        assert self.values(issue_id) is not None
+
+    def values(self, issue_id: str) -> dict[str, Any] | None:
+        """None: unknown."""
+        node = self.nodes[issue_id]
+        return node["values"] if chunk_is_current(node, 1) else None
+
+
+@pytest.fixture
+def claims_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entities, "SOURCE_ATTRIBUTES_WRITE", True)
+    monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+
+
+def _world(linear: _Linear) -> tuple[Any, _Store]:
+    connector, store = _make_connector(), _Store()
+    _use_datasource(connector, linear)
+    connector.config_service = InMemoryConfigService()
+    connector.data_entities_processor.on_new_records = AsyncMock(side_effect=store.on_new_records)
+    connector.data_entities_processor.data_store_provider.write_claim_chunk = AsyncMock(side_effect=store.write_claim_chunk)
+    connector._team_has_changes = AsyncMock(return_value=True)
+    connector._team_in_filter = MagicMock(return_value=True)
+    return connector, store
+
+
+async def _sync(connector: Any, *, teams: tuple[str, ...] = ("team-1",)) -> list[str]:  # noqa: ANN401
+    """The label and issue steps of a run."""
+    connector._label_groups_reread, connector._label_values_missing = False, False
+    connector._teams_read_whole, connector._read_everything = set(), True
+    await connector._load_label_groups(sorted(teams))
+    _, failed = await connector._sync_issues_for_teams([(_team_rg(t), []) for t in teams])
+    await connector._record_label_group_coverage(set(teams))
+    return failed
+
+
+async def _definitions(connector: Any) -> dict[str, AttributeDefinition]:  # noqa: ANN401
+    stored = await GenerationalCatalogStore(connector.config_service).load_scope("org-1", CONNECTOR_ID)
+    return {d.key: d for d in stored}
+
+
+async def _coverage(connector: Any) -> dict[str, str]:  # noqa: ANN401
+    return await CoverageStore(connector.config_service).load("org-1", CONNECTOR_ID)
+
+
+async def _checkpoint(connector: Any) -> int | None:  # noqa: ANN401
+    return await connector._team_issue_checkpoint("team-1").last_completed()
+
+
+# ---------------------------------------------------------------- what is registered and stored
+
+async def test_a_group_is_registered_with_its_options_and_a_plain_label_is_not() -> None:
+    connector, _ = _world(_Linear(_workspace()))
+    await connector._load_label_groups(["team-1"])
+    found = await _definitions(connector)
+    assert {k.split("/")[1] for k in found} == {"g-sev", "g-area", "g-team", "g-mixed"}
+    severity = found[SEVERITY]
+    assert (severity.label, severity.type, severity.cardinality) == ("Severity", AttributeType.ENUM, Cardinality.MANY)
+    assert severity.enum_values == (("s1", "S1"), ("s2", "S2"))
+
+
+async def test_only_a_group_wholly_of_the_workspace_is_open() -> None:
+    connector, _ = _world(_Linear(_workspace()))
+    await connector._load_label_groups(["team-1"])
+    open_groups = {k.split("/")[1] for k, d in (await _definitions(connector)).items() if d.visibility is Visibility.RECORD}
+    assert open_groups == {"g-sev", "g-area"}
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_the_stored_value_is_the_list_of_option_ids_under_the_groups_id() -> None:
+    """The contract a reader shows labels from: ids are stored, and the definition's options name them."""
+    connector, store = _world(_Linear(_workspace(), a=["s1", "web", "plain"], b=["s1", "s2"], c=["plain"], d=[]))
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"], AREA: ["web"]}
+    assert store.values("b") == {SEVERITY: ["s1", "s2"]}
+    assert store.values("c") == {} and store.values("d") == {}
+    severity = (await _definitions(connector))[SEVERITY]
+    assert [severity.enum_label(v) for v in store.values("b")[SEVERITY]] == ["S1", "S2"]
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+async def test_an_archived_option_gives_its_name_to_the_live_one() -> None:
+    labels = [*_workspace(), _label("s1-new", "S1", parent="g-sev"), _label("s0", "S2", parent="g-sev", archived=OLD)]
+    connector, _ = _world(_Linear(labels))
+    await connector._load_label_groups(["team-1"])
+    by_name = {name: option for option, name in (await _definitions(connector))[SEVERITY].enum_values}
+    assert by_name["S2"] == "s2"
+
+
+async def test_nothing_is_stored_on_a_record_while_values_are_not_written() -> None:
+    connector, store = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    assert "sourceAttributes" not in store.nodes["a"] and SOURCE_VERSION not in store.nodes["a"]
+    connector.data_entities_processor.data_store_provider.write_claim_chunk.assert_not_awaited()
+    assert await _checkpoint(connector) == NOW
+
+
+# ---------------------------------------------------------------- an outage is never an absence
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("stored", ["before", "never"])
+async def test_labels_that_cannot_be_read_leave_values_unknown_until_a_later_sync_reads_them(stored: str) -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    if stored == "before":
+        await _sync(connector)
+        store.age("a")
+    before = await _checkpoint(connector)
+    linear.failing = True
+    assert await _sync(connector) == []  # the issues themselves synced: no team is reported as failed
+    assert store.values("a") is None
+    assert connector._read_everything is True
+    assert await _checkpoint(connector) == before
+    linear.failing = False
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"]}
+    assert await _checkpoint(connector) == NOW
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_an_outage_keeps_the_catalog_and_the_coverage() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    definitions, coverage = await _definitions(connector), await _coverage(connector)
+    linear.failing = True
+    await _sync(connector)
+    assert await _definitions(connector) == definitions and await _coverage(connector) == coverage
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_an_outage_that_lasts_does_not_hold_a_team_for_ever_and_values_stay_unknown() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    linear.failing = True
+    connector, store = _world(linear)
+    for _ in range(4):
+        await _sync(connector)
+    assert await _checkpoint(connector) == NOW
+    assert store.values("a") is None
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_failed_value_write_leaves_values_unknown_and_the_issue_to_read_again() -> None:
+    connector, store = _world(_Linear(_workspace(), a=["s1"]))
+    store.fail_claims = True
+    await _sync(connector)
+    assert store.values("a") is None and await _checkpoint(connector) is None
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+    store.fail_claims = False
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_label_made_during_the_run_has_the_labels_read_once_more() -> None:
+    linear = _Linear(_workspace(), a=["s3"], b=["s3"])
+    connector, store = _world(linear)
+    await connector._load_label_groups(["team-1"])
+    linear.labels = [*_workspace(), _label("s3", "S3", parent="g-sev")]
+    connector._label_groups_reread = False
+    await connector._sync_issues_for_teams([(_team_rg(), [])])
+    assert store.values("a") == store.values("b") == {SEVERITY: ["s3"]}
+    assert linear.label_reads == 2
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_label_linear_never_lists_leaves_only_its_issue_unknown() -> None:
+    linear = _Linear(_workspace(), a=["ghost", "s1"], b=["s1"], c=["ghost"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    assert store.values("a") is None and store.values("c") is None
+    assert store.values("b") == {SEVERITY: ["s1"]}
+    assert linear.label_reads == 2
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_reindex_makes_the_older_values_unknown_until_the_next_sync() -> None:
+    connector, store = _world(_Linear(_workspace(), a=["s1"]))
+    await _sync(connector)
+    store.age("a")
+    record, permissions = await connector._check_and_fetch_updated_issue(_ticket("a", source_updated_at=1))
+    await store.on_new_records([(record, permissions)])
+    assert store.values("a") is None
+    await _sync(connector)
+    assert store.values("a") == {SEVERITY: ["s1"]}
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_refresh_after_a_comment_stores_the_values() -> None:
+    connector, store = _world(_Linear(_workspace(), a=["s1"]))
+    await connector._load_label_groups(["team-1"])
+    await connector._refresh_issues(["a"], {"team-1"})
+    assert store.values("a") == {SEVERITY: ["s1"]}
+
+
+# ---------------------------------------------------------------- when a group answers
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("stopped", ["resumed", "incremental", "one_team"])
+async def test_a_group_answers_only_after_one_run_read_every_team_whole(stopped: str) -> None:
+    connector, _ = _world(_Linear(_workspace(), a=["s1"]))
+    key = connector._team_issue_checkpoint("team-1")._key
+    if stopped == "resumed":
+        await connector.issues_sync_point.update_sync_point(
+            key, {"resume_cursor": "c", "resume_since": 0, "resume_started_at": NOW - 5})
+    elif stopped == "incremental":
+        await connector.issues_sync_point.update_sync_point(key, {"last_sync_time": NOW - 5})
+    await connector._load_label_groups(["team-1"])
+    await connector._sync_issues_for_teams([(_team_rg(), [])])
+    await connector._record_label_group_coverage({"team-1", "team-2"} if stopped == "one_team" else {"team-1"})
+    assert set((await _coverage(connector)).values()) == {BUILDING}
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_rename_keeps_values_and_answers_under_the_new_names() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, store = _world(linear)
+    await _sync(connector)
+    linear.labels = [{**x, "name": f"{x['name']} renamed"} for x in _workspace()]
+    linear.held = {}
+    await _sync(connector)
+    severity = (await _definitions(connector))[SEVERITY]
+    assert severity.label == "Severity renamed" and severity.enum_label("s1") == "S1 renamed"
+    assert store.values("a") == {SEVERITY: ["s1"]} and (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+@pytest.mark.parametrize("change", ["moved_in", "moved_out", "deleted"])
+async def test_a_group_whose_options_changed_stops_answering_until_a_full_sync(change: str) -> None:
+    linear = _Linear(_workspace(), a=["s1", "plain"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    linear.labels = {
+        "moved_in": [_label("plain", "Plain", parent="g-sev") if x["id"] == "plain" else x for x in _workspace()],
+        "moved_out": [_label("s1", "S1") if x["id"] == "s1" else x for x in _workspace()],
+        "deleted": [x for x in _workspace() if x["id"] != "s1"],
+    }[change]
+    linear.held = {}  # the change marks no issue as updated
+    await _sync(connector)
+    states = await _coverage(connector)
+    assert states[SEVERITY] == BUILDING and states[AREA] == INDEXED
+    await connector._team_issue_checkpoint("team-1").reset()
+    await _sync(connector)
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_an_option_made_since_the_last_sync_keeps_its_group_answering() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    linear.labels = [*_workspace(), _label("s3", "S3", parent="g-sev", created="2026-01-01T00:00:00.000Z")]
+    await _sync(connector)
+    assert (await _coverage(connector))[SEVERITY] == INDEXED
+
+
+@pytest.mark.usefixtures("claims_on")
+async def test_a_change_whose_coverage_could_not_be_saved_is_found_again() -> None:
+    linear = _Linear(_workspace(), a=["s1"])
+    connector, _ = _world(linear)
+    await _sync(connector)
+    linear.labels = [x for x in _workspace() if x["id"] != "s1"]
+    linear.held = {}
+    config, save = connector.config_service, connector.config_service.compare_and_set_config
+
+    async def coverage_down(key: str, expected: Any, new: Any) -> bool:  # noqa: ANN401
+        if "attributeCoverage" in key:
+            raise ConnectionError("down")
+        return await save(key, expected, new)
+
+    config.compare_and_set_config = coverage_down
+    await _sync(connector)
+    assert (await _definitions(connector))[SEVERITY].enum_label("s1") == "S1"
+    config.compare_and_set_config = save
+    await _sync(connector)
+    assert (await _coverage(connector))[SEVERITY] == BUILDING
+
+
