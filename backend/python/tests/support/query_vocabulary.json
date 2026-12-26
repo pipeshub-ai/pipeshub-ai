@@ -782,6 +782,7 @@
   "get_record_query_rows": [
    "', '.join(named)",
    "entities",
+   "parents",
    "row"
   ],
   "get_record_taxonomy_links": [
