@@ -236,3 +236,28 @@ async def test_a_run_that_cannot_start_is_failed_not_partial(
     checkpoints.fail_reads = True
 
     assert await run(world[0], db, caplog) == "failed"
+
+
+async def test_a_share_history_page_box_refuses_leaves_the_run_partial_until_it_is_read(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, caplog: pytest.LogCaptureFixture, world: World,
+) -> None:
+    """A 403 is Box's settled answer, so the read counts as complete, but the shares on that page are not applied."""
+    connector, _ = world
+    await connector.box_cursor_sync_point.update_sync_point(connector.SHARE_HISTORY_KEY, {"position": "0", "pending": True})
+    box_api.fail("GET", "/2.0/events", 403, times=1, query={"stream_type": "admin_logs"})
+
+    assert await run(connector, db, caplog) == "partial"
+    assert await run(connector, db, caplog) == "succeeded"
+
+
+async def test_share_history_left_for_the_next_run_leaves_this_one_partial(
+    box_api: FakeBoxApi, db: FakeBoxRecordsDb, checkpoints: FakeCheckpointStore, caplog: pytest.LogCaptureFixture, world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connector, _ = world
+    await connector.box_cursor_sync_point.update_sync_point(connector.SHARE_HISTORY_KEY, {"position": "0", "pending": True})
+    box_api.add_event("COLLABORATION_ACCEPT", {"item_type": "file", "item_id": "file-1", "owned_by": {"type": "user", "id": ALICE}})
+    monkeypatch.setattr(type(connector), "SHARE_HISTORY_PAGES", 1)
+
+    assert await run(connector, db, caplog) == "partial"
+    assert await run(connector, db, caplog) == "succeeded"

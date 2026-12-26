@@ -662,6 +662,8 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
     # end, a walk not finished, and the accounts whose own read was cut short, kept apart from the run's flag: those linked
     # anew (``_accounts_unread``), and those owed a read of their root (``_roots_unread``; ``_roots_unknown``: which, unread).
     _stream_unread: bool = False
+    # Pages of the share history are left for a later run (``_replay_share_history``): the shares they name are not applied.
+    _share_history_owed: bool = False
     _walk_unfinished: bool = False
     _accounts_unread: frozenset = frozenset()
     _roots_unread: frozenset = frozenset()
@@ -1108,6 +1110,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         # Box refused the stored stream position in this run's incremental read: a walk follows in the same run.
         self._stream_gap = False
         self._stream_unread, self._walk_unfinished, self._roots_unknown = False, False, False
+        self._share_history_owed = False
         self._accounts_unread, self._roots_unread = frozenset(), frozenset()
         # An event owed a user's root a read (a group joined, a share of something not stored): read in this run.
         self._seers_raised = False
@@ -1128,6 +1131,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
         is kept and read again. Nothing counted here is lost: the stream position, the walk or the account stays owed."""
         run_unread = (
             not self._read_complete or self._sign_in_refused or self._stream_unread or self._walk_unfinished
+            or self._share_history_owed
             or self._roots_unknown
         )
         note_unread_parts(int(run_unread) + len(self._accounts_unread | self._roots_unread))
@@ -4570,6 +4574,7 @@ class BoxConnector(BoxPermissionsMixin, FolderIdScoped, BaseConnector):
                 # Ordinary runs page on from here, as incremental work, with no walk.
                 self.logger.info("box.replay.more_pages", extra={"pages": self.SHARE_HISTORY_PAGES})
                 pending = True
+            self._share_history_owed = pending
             if not pending and self._read_complete:
                 await self.box_cursor_sync_point.update_sync_point(
                     self.SHARE_HISTORY_KEY, {"position": stream_position, "pending": False},

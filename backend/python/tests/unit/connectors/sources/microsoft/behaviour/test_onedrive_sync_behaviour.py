@@ -743,6 +743,60 @@ class TestDriveDeltaSync:
 
         assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
 
+    async def test_a_later_page_that_keeps_failing_is_passed_over_after_five_attempts(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """Each run goes on at the page that failed: from the delta link, the pages before it would start its count again."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf"), drive_item("f2", "two.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f3", "three.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = page([deleted_business_item("f1")], next_link=delta_link("u-ana", "P3"))
+        feed.by_token["P3"] = page([drive_item("f4", "four.pdf")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        monkeypatch.setattr(connector.data_entities_processor, "on_record_deleted", AsyncMock(side_effect=TimeoutError("busy")))
+
+        for _ in range(4):
+            await connector.run_sync()
+            assert "f4" not in db.records
+        assert feed.seen.count("D1") == 1
+        await connector.run_sync()
+
+        assert "f4" in db.records and drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+        assert drive_checkpoint(checkpoints)["nextLink"] is None
+
+    async def test_a_saved_page_graph_no_longer_knows_is_read_again_from_the_delta_link(self, cloud, tenant, db, checkpoints) -> None:
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf")], next_link=delta_link("u-ana", "P2"))
+        feed.by_token["P2"] = graph_error(503, "serviceNotAvailable")
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        await connector.run_sync()
+        assert drive_checkpoint(checkpoints)["nextLink"] == delta_link("u-ana", "P2")
+
+        feed.by_token["P2"] = graph_error(410, "resyncRequired")
+        feed.by_token["D1"] = page([drive_item("f2", "two.pdf"), drive_item("f3", "three.pdf")], delta_link=delta_link("u-ana", "D2"))
+        await connector.run_sync()
+
+        assert feed.seen[-2:] == ["P2", "D1"] and "f3" in db.records
+        assert drive_checkpoint(checkpoints)["deltaLink"] == delta_link("u-ana", "D2")
+
+    async def test_a_changed_file_whose_reindex_could_not_be_asked_for_is_asked_for_again(self, cloud, tenant, db, checkpoints, monkeypatch) -> None:
+        """The metadata write comes first; it must not store the new hash, or the page read again would see no new content."""
+        feed = tenant.add_user("u-ana", "ana@acme.com", "Ana")
+        feed.by_token[None] = page([drive_item("f1", "one.pdf")], delta_link=delta_link("u-ana", "D1"))
+        feed.by_token["D1"] = page([drive_item("f1", "one.pdf", etag="v2", quick_xor="hash-2")], delta_link=delta_link("u-ana", "D2"))
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        with monkeypatch.context() as busy:
+            busy.setattr(connector.data_entities_processor, "on_record_content_update", AsyncMock(side_effect=TimeoutError("busy")))
+            await connector.run_sync()
+        assert db.content_updates == [] and db.records["f1"].external_revision_id == "v2"
+
+        await connector.run_sync()
+
+        (changed,) = db.content_updates
+        assert changed.quick_xor_hash == "hash-2" and db.records["f1"].quick_xor_hash == "hash-2"
+
     async def test_users_without_onedrive_are_skipped_and_named_in_a_warning(self, cloud, tenant, db, checkpoints) -> None:
         tenant.add_user("u-ana", "ana@acme.com", "Ana").by_token[None] = page([], delta_link=delta_link("u-ana", "D1"))
         tenant.add_user("u-cal", "cal@acme.com", "Cal")

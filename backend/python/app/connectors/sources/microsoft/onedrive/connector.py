@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from http import HTTPStatus
 from logging import Logger
-from typing import AsyncGenerator, Dict, List, NoReturn, Optional, Tuple, Any, override
+from typing import Any, AsyncGenerator, Dict, List, NoReturn, Optional, Tuple, override
 
 from aiolimiter import AsyncLimiter
 from azure.core.exceptions import ClientAuthenticationError
@@ -36,23 +36,31 @@ from app.config.constants.arangodb import (
     ProgressStatus,
 )
 from app.connectors.core.address_policy import public_only_for_scope
+from app.connectors.core.base.connector.connector_service import (
+    ActionItem,
+    BaseConnector,
+    ConnectionCheckResult,
+)
+from app.connectors.core.base.data_processor.data_source_entities_processor import (
+    DataSourceEntitiesProcessor,
+)
+from app.connectors.core.base.data_store.data_store import DataStoreProvider
+from app.connectors.core.base.error.stream_errors import (
+    not_found_at_source,
+    to_stream_error,
+)
 from app.connectors.core.base.source_metadata import (
     ItemMetadata,
     apply_source_metadata,
     held_metadata,
     source_metadata,
 )
-from app.connectors.core.constants import IconPaths
-from app.connectors.core.base.connector.connector_service import ActionItem, BaseConnector, ConnectionCheckResult
-from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    DataSourceEntitiesProcessor,
-)
-from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO, IconPaths
 from app.connectors.core.registry.auth_builder import AuthBuilder, AuthType
 from app.connectors.core.registry.connector_builder import (
     AuthField,
@@ -62,7 +70,6 @@ from app.connectors.core.registry.connector_builder import (
     DocumentationLink,
     SyncStrategy,
 )
-from app.connectors.core.constants import CONNECTOR_EMAIL_IDENTITY_INFO
 from app.connectors.core.registry.filters import (
     FilterCategory,
     FilterCollection,
@@ -73,9 +80,16 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
-from app.connectors.core.registry.types import FileContentValidationRule, ValidationRuleType
+from app.connectors.core.registry.types import (
+    FileContentValidationRule,
+    ValidationRuleType,
+)
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
-from app.connectors.core.sync.run_context import log_sync_finished, note_unread_parts, unread_parts
+from app.connectors.core.sync.run_context import (
+    log_sync_finished,
+    note_unread_parts,
+    unread_parts,
+)
 from app.connectors.sources.microsoft.common.account_check import (
     withdraw_unconfirmed_accounts,
 )
@@ -87,6 +101,9 @@ from app.connectors.sources.microsoft.common.msgraph_client import (
     UserListing,
     list_deleted_users,
 )
+from app.connectors.sources.microsoft.common.outlook_constants import (
+    is_expired_delta_link_error,
+)
 from app.connectors.sources.microsoft.common.sharepoint_permission_scope import (
     ListUniquePermissions,
     SharePointAccessError,
@@ -94,7 +111,9 @@ from app.connectors.sources.microsoft.common.sharepoint_permission_scope import 
     SharePointRestError,
     SharePointToken,
 )
-from app.connectors.sources.microsoft.sharepoint_online.container_tracker import ContainerTracker
+from app.connectors.sources.microsoft.sharepoint_online.container_tracker import (
+    ContainerTracker,
+)
 from app.ee.permission_sync.onedrive import (
     MAX_PAGE_ATTEMPTS,
     SHAREPOINT_HEALTH_FORBIDDEN,
@@ -113,16 +132,17 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
-from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.services.graph_db.common.record_visibility import RecordVisibility
-from app.services.notification.types import NotificationOutcome, NotificationSeverity, NotificationType
+from app.services.notification.types import (
+    NotificationOutcome,
+    NotificationSeverity,
+    NotificationType,
+)
+from app.sources.client.microsoft.send_safe_middleware import credential_graph_adapter
 from app.utils.error_class import log_skipped_part, retry_later
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-from app.connectors.core.base.error.stream_errors import (
-    not_found_at_source,
-    to_stream_error,
-)
+
 
 def get_azure_error_payload(error: Exception) -> Dict[str, Any]:
     """Return Azure error payload JSON when present."""
@@ -1255,7 +1275,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                 # Handle updates based on what changed
                 if record_update.metadata_changed:
                     self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
-                    await self.data_entities_processor.on_record_metadata_update(record_update.record)
+                    record = record_update.record
+                    if record_update.content_changed and isinstance(record, FileRecord):
+                        # The content write below stores the hash: stored here, a page read again because that write failed
+                        # would see the new hash and leave the old text in search.
+                        record = record.model_copy(update={"quick_xor_hash": None})
+                    await self.data_entities_processor.on_record_metadata_update(record)
 
                 if record_update.permissions_changed:
                     self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
@@ -1347,7 +1372,12 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     # Continue with sync even if RecordGroup creation fails
                     await self._keep_stored_record_group(getattr(drive, "id", None) or self._user_drive_ids.get(user_id))
 
-            url = sync_point.get('deltaLink') or sync_point.get('nextLink') if sync_point else None
+            # A next link is there only while a pass over the changes was cut short: reading goes on from it. From the delta
+            # link the pages before it would be read again, and a page that keeps failing would never use up its attempts,
+            # as each page read before it starts the count again.
+            resume_link = sync_point.get('nextLink') if sync_point else None
+            delta_link = sync_point.get('deltaLink') if sync_point else None
+            url = resume_link or delta_link
             enumerates_drive = not url
             if not url:
                 url = ("{+baseurl}" + root_url)
@@ -1395,6 +1425,7 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
                     ),
                     pending_access,
                     show_sharing_changes=sharing_changes,
+                    if_expired=delta_link if resume_link else None,
                 )
 
                 if drive_id:
@@ -1415,9 +1446,11 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             raise
 
     async def _sync_delta_pages(
-        self, user_id: str, url: str, cursor: "_DeltaCursor", pending_access: list[str], *, show_sharing_changes: bool = False
+        self, user_id: str, url: str, cursor: "_DeltaCursor", pending_access: list[str], *, show_sharing_changes: bool = False,
+        if_expired: str | None = None,
     ) -> list[str]:
-        """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read."""
+        """Read a drive's delta pages from ``url`` and apply them; returns the items whose access is still to be read.
+        ``if_expired``: the link to start from when Graph no longer knows ``url``."""
         sync_point_key = generate_record_sync_point_key(RecordType.DRIVE.value, "users", user_id)
         batch_records = []
         batch_count = 0
@@ -1426,7 +1459,15 @@ class OneDriveConnector(OneDrivePermissionsMixin, BaseConnector):
             # Fetch delta changes
             # An item that breaks inheritance changes only its sharing. While items are stored as
             # inheriting, delta must report that, or the item keeps its folder's audience.
-            result = await self.msgraph_client.get_delta_response(url, show_sharing_changes=show_sharing_changes)
+            try:
+                result = await self.msgraph_client.get_delta_response(url, show_sharing_changes=show_sharing_changes)
+            except ODataError as e:
+                if not if_expired or not is_expired_delta_link_error(e):
+                    raise
+                self.logger.warning(f"The saved page of user {user_id}'s OneDrive changes has expired; reading them again from the delta link")
+                url, if_expired = if_expired, None
+                continue
+            if_expired = None
             # Graph can send an empty page with a nextLink, and the last page of a
             # no-change sync is empty too; both links still have to be followed or saved.
             drive_items = result.get('drive_items') or []
