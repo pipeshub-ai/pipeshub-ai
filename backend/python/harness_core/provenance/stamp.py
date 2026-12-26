@@ -20,7 +20,14 @@ from typing import TYPE_CHECKING, Final
 
 from harness_core.journal.types import NewEvent
 from harness_core.logs import HarnessLog
-from harness_core.provenance.rules import ProvenanceRule, ResultFacts, require_rules
+from harness_core.provenance.rules import (
+    CONNECTOR_FAILED,
+    CONNECTOR_REFUSED,
+    CONNECTOR_RULE,
+    ProvenanceRule,
+    ResultFacts,
+    require_rules,
+)
 from harness_core.provenance.types import (
     ResultProvenance,
     WebPage,
@@ -153,11 +160,15 @@ class ProvenanceStamp:
         would fail the whole commit."""
         rule = self._rule(name)
         decided = provenance if provenance is not None else self.provenance(name, execution)
+        named = rule.name if rule is not None else "undeclared"
+        if rule is CONNECTOR_RULE and execution.status != "ok":
+            # A call a hook refused has no error code: it never went out.
+            named = CONNECTOR_FAILED if execution.error_code is not None else CONNECTOR_REFUSED
         data: dict[str, JsonValue] = {
             "invocationId": invocation_id,
             # An id the event cannot hold is left empty, as for a call the catalog could not describe.
             "toolId": tool_id if len(tool_id) <= _MAX_TOOL_ID and encodable(tool_id) else "",
-            "rule": rule.name if rule is not None else "undeclared",
+            "rule": named,
             "provenance": recordable(decided).to_wire(),
         }
         return NewEvent(PROVENANCE_EVENT, data, critical=False)

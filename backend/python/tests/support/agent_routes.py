@@ -54,6 +54,10 @@ class GraphOutage(RuntimeError):
     """Raised by a method configured to fail, standing in for a DB outage."""
 
 
+class GraphConflict(RuntimeError):
+    """A write the store refused because it met another one."""
+
+
 class InMemoryGraph:
     def __init__(
         self, *, rollback_undoes_writes: bool = True, honours_explicit: bool = True, backend: str = "arango",
@@ -306,7 +310,7 @@ class InMemoryGraph:
 
     async def update_agent(self, agent_id: str, agent_updates: dict, user_id: str, org_id: str, transaction: str | None = None) -> bool:
         self._enter("update_agent", agent_id, agent_updates, user_id, org_id)
-        perm = await self.check_agent_permission(agent_id, user_id, org_id)
+        perm = await self.check_agent_permission(agent_id, user_id, org_id, transaction)
         if not perm or not perm.get("can_edit"):
             return False
         agent = self.nodes[AGENTS][agent_id]
@@ -443,8 +447,7 @@ class InMemoryGraph:
 
     # generic writes
     def is_write_conflict(self, error: BaseException) -> bool:
-        # The configured failures stand in for outages, never for a collision.
-        return False
+        return isinstance(error, GraphConflict)
 
     def is_transient_error(self, error: BaseException, *, explicit: bool | None = None) -> bool:
         return False

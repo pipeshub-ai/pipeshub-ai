@@ -53,6 +53,7 @@ import {
   othersReferencesFor,
   referenceIdsOf,
   sourceIdsOf,
+  turnLabelMayLack,
   withoutOthersSteps,
 } from './viewer-redaction';
 import type { SourcesForCopier } from '../../agent-harness/ports/session-forks';
@@ -1273,6 +1274,18 @@ export const compareAskerOf = (
   // A collaborator's turn the harness stored names them by `senderId` alone: theirs, as the reader check reads it.
   rowAuthorOf(dto, idOfValue(dto.senderId) ?? ownerId);
 
+/** `row` without its run's label where the steps of the row it stands for used what that does not name: the copy may have lost them. */
+const withoutShortLabel = (
+  row: MessageRow,
+  stored: object | undefined,
+): MessageRow => {
+  if (stored !== undefined && !turnLabelMayLack(stored)) return row;
+  const { label: _label, ...dto } = row.dto as typeof row.dto & {
+    label?: unknown;
+  };
+  return { ...row, dto: dto as typeof row.dto };
+};
+
 /**
  * The rows of a page as Compare copies them. They keep the run they name, whose journal answers for them there as well;
  * the failed tries, and the steps of another person's answer, stay behind.
@@ -1463,15 +1476,16 @@ export async function createCompareBranch(
     )) {
       thread.push(...batch);
     }
+    const shown = await compareRowsFor(
+      source,
+      thread,
+      ownerId,
+      { userId, orgId },
+      identity,
+    );
     const copied = await copiesFor(
       source,
-      await compareRowsFor(
-        source,
-        thread,
-        ownerId,
-        { userId, orgId },
-        identity,
-      ),
+      shown.map((row, i) => withoutShortLabel(row, thread[i]?.dto)),
       compareCopyOf(ownerId, userId),
     );
     for (let at = 0; at < copied.length; at += FORK_COPY_BATCH_SIZE) {
