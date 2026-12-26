@@ -481,7 +481,9 @@ deleted record, is never returned.
 
 With a `walk` key, the candidates are only the records walked from its
 roots: one hop over `link_relations` (record links, either direction), then
-PARENT_CHILD children into `record_types`, one level past `depth`, at most
+the records they contain (`CONTAINMENT_RELATIONS` in
+`graph_db/common/containment.py`: PARENT_CHILD children and ATTACHMENT files,
+bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
 `WalkEdge(id, parent_id, connector_id)` for every edge between walked
 records, with `walk_capped` when the cap stopped it. Neo4j walks level by
@@ -729,10 +731,15 @@ onboarding page" in one call, combined with any other condition, sort or
 group. The bullets below are for a folder, page or other content root; on a
 work record (an epic, a project, a sprint) see Hierarchy below.
 
-- **What it walks.** PARENT_CHILD edges between records, the edges
-  connectors already write for containment: Drive, OneDrive, SharePoint, Box
-  and Dropbox folders, Confluence and Notion page trees, knowledge-base
-  folders, a mail's attachments. No new edge, index or schema.
+- **What it walks.** The containment edges between records connectors
+  already write: PARENT_CHILD (Drive, OneDrive, SharePoint, Box and Dropbox
+  folders, Confluence and Notion page trees, knowledge-base folders) and
+  ATTACHMENT (a page's, a mail's or a message's attached files). So a page
+  with two attachments and one sub-page holds three records at depth 1, and
+  an attachment of the sub-page is at depth 2. A record reached over both
+  edges, or by two paths, counts once, at its shallowest depth. Images
+  inlined in a page body are not records and are not counted. No new edge,
+  index or schema.
 - **What counts as inside.** Content only: files and folders, web, Confluence
   and SharePoint pages, SharePoint lists and libraries, Notion databases,
   links and code files (the content family, `record_types.CONTENT_TYPES`).
@@ -791,8 +798,9 @@ connector ids only (`context.app_ids`). A failed read fails the query: read
 as "undeclared", an outage would change which mechanism answers. Until
 connectors write declarations every connector reads as undeclared.
 
-**The `parent` field** (`Store.PARENT`): the record's one PARENT_CHILD parent
-of its own family, read with the row as ids only (`parentIds`, at most
+**The `parent` field** (`Store.PARENT`): the record of its own family that
+contains it over the same relations the walk follows (a child's parent, an
+attachment's page or mail), read with the row as ids only (`parentIds`, at most
 `PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
 parent. The recall check admits a possible match's parent the same way, and
 the record index never stores the field: one index document serves every

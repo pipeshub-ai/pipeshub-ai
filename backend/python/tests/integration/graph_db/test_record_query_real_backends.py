@@ -1865,6 +1865,107 @@ async def test_inside_a_folder_ann_cannot_open_counts_nothing_on_every_backend(s
         assert (ids, result.total, result.notes) == (set(), 0, [])
 
 
+# A page in the same drive (PAGE_TREE: name -> (carrier, relations, kind, readable)): two attachments, one of
+# them written under both containment relations, an attachment ann cannot open, and a sub-page with an
+# attachment of its own.
+PAGE_TREE: dict[str, tuple[str | None, tuple[str, ...], str, bool]] = {
+    "P": (None, (), "page", True),
+    "Pa1": ("P", ("ATTACHMENT", "PARENT_CHILD"), "file", True),
+    "Pa2": ("P", ("ATTACHMENT",), "file", True),
+    "Ph": ("P", ("ATTACHMENT",), "file", False),
+    "Pc": ("P", ("PARENT_CHILD",), "page", True),
+    "Pca": ("Pc", ("ATTACHMENT",), "file", True),
+}
+
+
+async def _seed_page_tree(g: Graph) -> None:
+    await _seed_drive(g)
+    graph, group = g.graph, g.gid("inside-drive")
+    await graph.batch_upsert_records([_drive_record(g, n, kind) for n, (_, _, kind, _) in PAGE_TREE.items()])
+    R, G = C.RECORDS.value, C.RECORD_GROUPS.value
+
+    def edge(from_id: str, from_col: str, to_id: str, to_col: str, **attrs: Any) -> dict[str, Any]:  # noqa: ANN401
+        return {"from_id": from_id, "from_collection": from_col, "to_id": to_id, "to_collection": to_col,
+                "createdAtTimestamp": 1, **attrs}
+
+    belongs = [(_drive_id(g, n), R, group, G) for n in PAGE_TREE]
+    await graph.batch_create_edges(
+        [edge(p, pc, c, cc, relationshipType="PARENT_CHILD") for c, cc, p, pc in belongs]
+        + [edge(_drive_id(g, carrier), R, _drive_id(g, n), R, relationshipType=rel)
+           for n, (carrier, rels, _, _) in PAGE_TREE.items() if carrier for rel in rels],
+        C.NODE_RELATIONS.value,
+    )
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.BELONGS_TO.value)
+    await graph.batch_create_edges([edge(c, cc, p, pc) for c, cc, p, pc in belongs], C.INHERIT_PERMISSIONS.value)
+    await graph.batch_create_edges([
+        edge(g.nid("ann"), C.USERS.value, _drive_id(g, n), R, type="USER", role="READER")
+        for n, (_, _, _, readable) in PAGE_TREE.items() if readable
+    ], C.PERMISSION.value)
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_inside_a_page_counts_its_attachments_and_sub_pages_once_on_every_backend(seeded: Graph) -> None:
+    g = seeded
+    await _seed_page_tree(g)
+    ids, result = await _inside(g, "P", depth=1)
+    # Two attachments (one under both relations, counted once) and the sub-page; ann cannot open Ph.
+    assert (ids, result.total, result.approximate) == ({"Pa1", "Pa2", "Pc"}, 3, False)
+    deep, result = await _inside(g, "P")
+    # An attachment of the sub-page is one level below it.
+    assert (deep, result.total) == ({"Pa1", "Pa2", "Pc", "Pca"}, 4)
+    assert result.notes[0].startswith("Inside P title: 4 records found, 2 levels down")
+    files, result = await _inside(g, "P", {"field": "record_type", "in": ["FILE"]})
+    assert (files, result.total) == ({"Pa1", "Pa2", "Pca"}, 3)
+
+
+async def test_the_walk_reaches_attachments_and_the_engine_drops_what_ann_cannot_open_on_every_backend(
+    seeded: Graph,
+) -> None:
+    from app.modules.retrieval.record_query.inside import CONTENT_RECORD_TYPES
+
+    g = seeded
+    await _seed_page_tree(g)
+    pushed = Pushdown(walk={"ids": [_drive_id(g, "P")], "link_relations": [], "depth": WALK_DEPTH,
+                            "record_types": sorted(CONTENT_RECORD_TYPES)})
+    found = await g.graph.get_record_query_candidates(
+        g.org, connector_ids=[_drive_app(g)], pushdown=pushed, scan_cap=1_000, timeout_seconds=30,
+    )
+    prefix = f"{g.org}-inside-"
+    walked = {(e.id.removeprefix(prefix), e.parent_id.removeprefix(prefix)) for e in found.walk}
+    # Access aside the walk holds every contained record, the one ann cannot open too: the engine prunes it.
+    assert walked == {("Pa1", "P"), ("Pa2", "P"), ("Ph", "P"), ("Pc", "P"), ("Pca", "Pc")}
+
+
+@pytest.mark.usefixtures("default_extensions")
+async def test_an_attachments_parent_is_its_page_on_every_backend(seeded: Graph) -> None:
+    from app.modules.retrieval.record_query import policy
+
+    g = seeded
+    await _seed_page_tree(g)
+    admitted = AdmittedIds.for_system_job(g.org, [_drive_id(g, n) for n in ("Pa2", "Pca", "Pc", "P")])
+    rows = await g.graph.get_record_query_rows(g.org, admitted=admitted,
+                                               pushdown=Pushdown(facts=PushedFacts(parents=True)), timeout_seconds=30)
+    prefix = f"{g.org}-inside-"
+    parents = {r["_key"].removeprefix(prefix): sorted({p.removeprefix(prefix) for p in r["parentIds"]}) for r in rows}
+    assert parents == {"Pa2": ["P"], "Pca": ["Pc"], "Pc": ["P"], "P": []}
+
+    by_parent, result = await _inside_where(g, [{"field": "parent", "in": [_drive_id(g, "P")]}])
+    assert (by_parent, result.total) == ({"Pa1", "Pa2", "Pc"}, 3)
+    in_tree = {"field": "record_type", "in": ["FILE", "WEBPAGE"]}
+    orphans, _ = await _inside_where(g, [in_tree, {"field": "parent", "missing": True}])
+    assert not orphans & {"Pa1", "Pa2", "Pc", "Pca"}
+    _, grouped = await _inside_where(g, [in_tree], query={"group_by": {"field": "parent"}, "top": 20})
+    groups = {grp.key.removeprefix(prefix): (grp.label, grp.count) for grp in grouped.groups}
+    assert groups["P"] == ("P title", 3) and groups["Pc"] == ("Pc title", 1)
+    assert all(u.label == policy.NO_READABLE_PARENT for u in grouped.unassigned)
+
+
+async def _inside_where(g: Graph, where: list[dict[str, Any]], **kw: Any) -> Any:  # noqa: ANN401
+    query = RecordQuery.model_validate({"where": where, "limit": 50, **kw.pop("query", {})})
+    result = await run_record_query(g.graph, _drive_context(g), query, window=4, deadline_seconds=60)
+    return {r["record_id"].removeprefix(f"{g.org}-inside-") for r in result.rows}, result
+
+
 async def test_role_carriers_are_read_and_backfilled_only_for_the_orgs_own_apps(seeded: Graph) -> None:
     g = seeded
     foreign, legacy = f"{g.other}-app-zendesk", f"{g.org}-app-legacy"

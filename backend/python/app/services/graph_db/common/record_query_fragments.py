@@ -102,10 +102,11 @@ class HierarchyFragments(Protocol):
         ("out": root to member, "in": member to root, "any")."""
         ...
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
-        """Fact fragment: the ids of the PARENT_CHILD parents of each admitted record ``alias`` that are of its own
-        family (``param`` holds the families), at most ``PARENTS_PER_ROW``. Ids only, so the engine admits each
-        before it reads anything of it."""
+    def parent_ids(self, alias: str, param: str, relations: str, *, admitted: AdmittedIds) -> str:
+        """Fact fragment: the ids of the records that contain each admitted record ``alias`` over a relation in
+        ``relations`` (the bound ``containment.containment_param()``: a child's parent, an attachment's carrier)
+        and are of its own family (``param`` holds the families), at most ``PARENTS_PER_ROW``. Ids only, so the
+        engine admits each before it reads anything of it."""
         ...
 
 
@@ -203,9 +204,10 @@ class CypherFragments:
         left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
         return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        return (f"[(par:Record)-[pr:NODE_RELATION]->({alias}) WHERE pr.relationshipType = 'PARENT_CHILD' "
+        alias, relations = _checked(alias), _checked(relations)
+        return (f"[(par:Record)-[pr:NODE_RELATION]->({alias}) WHERE pr.relationshipType IN ${relations} "
                 f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
                 f"AND {self.same_family(alias, 'par', param)} | par.id][..{PARENTS_PER_ROW}]")
 
@@ -246,10 +248,11 @@ class AqlFragments:
         keyword = {"out": "OUTBOUND", "in": "INBOUND", "any": "ANY"}[_direction(direction)]
         return f"FOR {member}, {edge} IN 1..1 {keyword} {root} {CollectionNames.RECORD_LINKS.value}"
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
+        alias, relations = _checked(alias), _checked(relations)
         return (f"(FOR par, pr IN 1..1 INBOUND {alias} {CollectionNames.NODE_RELATIONS.value} "
-                f'FILTER pr.relationshipType == "PARENT_CHILD" '
+                f"FILTER pr.relationshipType IN @{relations} "
                 f'AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", par) AND par.orgId == {alias}.orgId '
                 f"AND {aql_live_record('par')} AND {self.same_family(alias, 'par', param)} "
                 f"LIMIT {PARENTS_PER_ROW} RETURN par._key)")

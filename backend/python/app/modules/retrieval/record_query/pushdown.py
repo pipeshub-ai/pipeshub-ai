@@ -69,10 +69,10 @@ class PushedAttribute(TypedDict):
 class PushedWalk(TypedDict):
     ids: list[str]  # the roots
     link_relations: list[str]  # RECORD_LINK relations a walk follows one hop out of a root
-    depth: int  # PARENT_CHILD levels below a root that count
+    depth: int  # containment levels below a root that count
     record_types: list[str]  # the record types a walk enters; every other record ends it
     link_direction: str  # "out", "in" or "any": the direction of the link hop
-    root_children: bool  # whether the roots' own PARENT_CHILD children are walked
+    root_children: bool  # whether the records the roots themselves contain are walked
     max_nodes: int  # records the walk reads at most
 
 
@@ -85,7 +85,8 @@ class PushedFacts(TypedDict, total=False):
     organizations: list[str]
     all_organizations: bool
     links: list[str]
-    # Each row carries ``parentIds``: its PARENT_CHILD parents of its own family, which the engine admits.
+    # Each row carries ``parentIds``: the records of its own family that contain it (a child's parent, an
+    # attachment's carrier), which the engine admits.
     parents: bool
 
 
