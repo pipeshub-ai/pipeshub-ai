@@ -263,7 +263,12 @@ export const buildAiChatRequest = (
   applyProjectScope(
     payload,
     context.project,
-    asksNoSources(body.noSources, context.inProject, body.appliedFilters),
+    asksNoSources(
+      body.noSources,
+      // A loaded project counts by itself.
+      context.inProject || context.project !== undefined,
+      body.appliedFilters,
+    ),
   );
   return { path, payload };
 };

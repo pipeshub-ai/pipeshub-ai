@@ -3624,7 +3624,7 @@ async function regenerateAnswersInternal(
       regenProject,
       asksNoSources(
         (req.body as { noSources?: unknown }).noSources,
-        existingConversation.projectId != null,
+        existingConversation.projectId != null || regenProject !== undefined,
         // The body has no `appliedFilters`: the question says what it was asked with.
         (asked ?? shownQuestion).appliedFilters,
       ),

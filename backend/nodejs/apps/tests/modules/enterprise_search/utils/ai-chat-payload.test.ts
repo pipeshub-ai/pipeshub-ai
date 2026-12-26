@@ -212,6 +212,9 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
           .payload.filters
 
       expect(turn({ noSources: true })).to.deep.include({ apps: [], kb: ['linked-kb'] })
+      // A loaded project counts by itself.
+      const loaded = buildAiChatRequest({ kind: 'assistant' }, { query: 'q', noSources: true }, context({ project: {} as never, inProject: false }))
+      expect(loaded.payload.filters).to.deep.include({ apps: [], kb: ['linked-kb'] })
       // Nothing sent and nothing turned off is the whole project.
       expect(turn({})).to.deep.include({ apps: ['app-1'], kb: ['kb-1', 'linked-kb'] })
     })
