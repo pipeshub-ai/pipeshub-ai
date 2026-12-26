@@ -429,7 +429,7 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
     """(problems, table) for {run name: seconds per case of one job}: each job's time at the committed runner speed."""
     table, found = [], []
     for name, measured in sorted(runs.items()):
-        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds (R43-3)
+        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds
         found += [f"{name}: {i} has no committed time and took {t:.0f} s (over {HEAVY_SECONDS:.0f} s): refresh {DURATIONS.name}" for i, t in sorted(measured.items()) if i not in reference and t > HEAVY_SECONDS]
         speed = runner_speed(measured, reference)
         raw = sum(measured.values())

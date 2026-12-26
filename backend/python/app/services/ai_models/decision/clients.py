@@ -30,7 +30,7 @@ from app.services.base_client import parse_retry_after
 from app.utils.model_egress import guarded_async_client
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -131,9 +131,12 @@ class DecisionModel(ABC):
     @abstractmethod
     def _parse(self, payload: dict[str, Any], questions: Sequence[DecisionQuestion]) -> DecisionResult: ...
 
+    async def _auth_headers(self) -> dict[str, str]:
+        return self._headers()
+
     async def _post(self, body: dict[str, Any], max_attempts: int) -> dict[str, Any]:
         url = self._url()
-        headers = {"Content-Type": "application/json", **self._headers()}
+        headers = {"Content-Type": "application/json", **await self._auth_headers()}
         async with guarded_async_client(url, timeout=_REQUEST_TIMEOUT_S) as client:
             if self.ai_mode_entry is not None:
                 from app.ai_mode.guard import guard_http_client
@@ -269,8 +272,21 @@ class AzureOpenAIDecisionModel(TypeSafeDecisionModel):
 
     provider = "azureOpenAI"
 
-    def __init__(self, model_name: str, api_key: str, endpoint: str) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        api_key: str,
+        endpoint: str,
+        token_provider: Callable[[], Awaitable[str]] | None = None,
+    ) -> None:
+        """``token_provider``: a Microsoft Entra ID token per request, in place of ``api_key``."""
         super().__init__(model_name, api_key, base_url=_azure_resource_root(endpoint))
+        self._token_provider = token_provider
+
+    async def _auth_headers(self) -> dict[str, str]:
+        if self._token_provider is None:
+            return self._headers()
+        return {"Authorization": f"Bearer {await self._token_provider()}"}
 
     def _url(self) -> str:
         return f"{self._base_url}/providers/microsoft/v1/systemone"

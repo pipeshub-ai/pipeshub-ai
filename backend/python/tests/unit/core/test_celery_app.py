@@ -113,7 +113,7 @@ class TestConfigureApp:
 
     @pytest.mark.asyncio
     async def test_configure_app_applies_redis_key_namespace(self, monkeypatch):
-        """REDIS_KEY_NAMESPACE (R9) becomes kombu's `global_keyprefix` --
+        """REDIS_KEY_NAMESPACE becomes kombu's `global_keyprefix` --
         never a client-level ioredis-style prefix, which kombu's Redis
         transport does not support."""
         monkeypatch.delenv("CELERY_BROKER_URL", raising=False)

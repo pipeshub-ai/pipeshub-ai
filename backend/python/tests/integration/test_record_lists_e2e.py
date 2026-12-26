@@ -43,6 +43,7 @@ from app.models.entities import FileRecord, RecordType
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.real_graph import org_document
 from tests.support import it_backends
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
             team_user_key=f"ukey-team-{suffix}",
             team_ids=(f"team-a-{suffix}", f"team-b-{suffix}"),
         )
+        await cleanup.enter_async_context(org_document(graph, w.org_id))
         cleanup.push_async_callback(_remove, graph, w)
         await _seed(w)
         yield w
