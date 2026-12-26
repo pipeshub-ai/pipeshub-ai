@@ -112,7 +112,7 @@ export async function withGroupStore(real: GroupRepository, fn: () => Promise<vo
 /** Installs `real` as the user store with `method` parked the first time it returns (or is called), until `release()`. */
 export function parkAfter(
   real: UserRepository,
-  method: 'listByEmails' | 'restoreByEmails' | 'markDeleted' | 'holdLiveAdmin',
+  method: 'listByEmails' | 'restoreByEmails' | 'markDeleted' | 'holdLiveAdmin' | 'getAny',
   when: 'before' | 'after' = 'after',
 ): { reached: Promise<void>; release(): void } {
   const reached = gate();

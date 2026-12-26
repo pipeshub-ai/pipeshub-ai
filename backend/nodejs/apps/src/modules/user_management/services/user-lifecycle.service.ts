@@ -315,6 +315,22 @@ export async function endEarlierAccess(
   if (earlier) await credentials.clearPassword(userId, email, earlier);
 }
 
+/**
+ * Clears the password of an account that is still removed. Read before the look at the account: one the person saved
+ * after a restore is another, and stays.
+ */
+export async function clearEarlierPassword({
+  orgId,
+  _id: userId,
+  email,
+}: UserDto): Promise<void> {
+  const credentials = getCredentialRepository();
+  const earlier = (await credentials.find(userId, orgId))?.hashedPassword;
+  const now = await getUserRepository().getAny(orgId, userId);
+  if (!now?.isDeleted) throw new RemovedNoLongerError();
+  if (earlier) await credentials.clearPassword(userId, email, earlier);
+}
+
 /** Takes a removed account out of its projects, in one transaction with the check that it is still removed, as above. */
 export async function leaveProjects(
   { orgId, _id: userId, deletedAt }: UserDto,

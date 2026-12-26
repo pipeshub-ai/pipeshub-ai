@@ -182,6 +182,7 @@ import {
   handOverUserApps,
   planHandOver,
   projectCollections,
+  clearEarlierPassword,
   removedByDelete,
   type RemovalStep,
   endEarlierAccess,
@@ -2191,10 +2192,7 @@ export class UserController {
           }
         },
       ],
-      [
-        'password',
-        () => getCredentialRepository().clearPassword(userId, email),
-      ],
+      ['password', () => clearEarlierPassword(user)],
       ['seats', () => getSeatGuard().afterChange()],
       [
         'event',

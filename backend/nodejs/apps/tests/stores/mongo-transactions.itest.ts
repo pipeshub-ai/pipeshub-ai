@@ -27,7 +27,7 @@ import {
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
 import { UserGroups } from '../../src/modules/user_management/schema/userGroup.schema';
-import { endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { clearEarlierPassword, endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import sinon from 'sinon';
 import { Logger } from '../../src/libs/services/logger.service';
 import { BadRequestError, ServiceUnavailableError } from '../../src/libs/errors/http.errors';
@@ -884,6 +884,24 @@ describe('MongoDB code paths against a real MongoDB', function () {
         released.open();
         setSessionFamilyRepository();
       }
+    });
+
+    it('a password saved after a restore stays when a delete had just seen the account removed', async () => {
+      const orgId = await newOrg();
+      const u = await newUser(orgId, 'member');
+      const id = String(u._id);
+      const users = new MongoUserRepository();
+      const credentials = getCredentialRepository();
+      await credentials.savePassword(id, orgId, 'hash-before', '10.0.0.1');
+      const removed = (await asRequestUser({ orgId }, () => users.markDeleted(orgId, id)))!;
+      const park = parkAfter(users, 'getAny');
+      const clearing = asRequestUser({ orgId }, () => clearEarlierPassword(removed));
+      await park.reached;
+      await users.restoreByEmails(orgId, [u.email]);
+      await credentials.savePassword(id, orgId, 'hash-after', '10.0.0.1');
+      park.release();
+      await clearing;
+      expect((await credentials.find(id, orgId))?.hashedPassword).to.equal('hash-after');
     });
 
     it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {

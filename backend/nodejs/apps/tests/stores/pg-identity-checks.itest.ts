@@ -25,7 +25,7 @@ import {
   saveUserEnsuringAdminCap,
   saveUserEnsuringOrgRetainsAdmin,
 } from '../../src/modules/user_management/services/user-admin.service';
-import { endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
+import { clearEarlierPassword, endEarlierAccess, handOverProjects, leaveGroups } from '../../src/modules/user_management/services/user-lifecycle.service';
 import { createOrgLikeSignUp } from './contract/rest.contract';
 import { adminInviter, withoutSideStores } from './admin-invite-race';
 import { deleteRace, gate, parkAfter, waitUntil, withGroupStore, type DeleteOutcome, type DeleteRace } from './admin-delete-race';
@@ -572,6 +572,23 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
             released.open();
             setSessionFamilyRepository();
           }
+        });
+
+        it('a password saved after a restore stays when a delete had just seen the account removed', async () => {
+          const org = await world.newOrg();
+          const a = await world.adminOf(org);
+          const u = await account(org);
+          const savePassword = (hash: string) => inOrg(org, () => port.savePassword(u._id, org, hash, '10.0.0.1'), u._id);
+          await savePassword('hash-before');
+          const removed = (await inOrg(org, () => users.markDeleted(org, u._id), a))!;
+          const park = parkAfter(users, 'getAny');
+          const clearing = inOrg(org, () => clearEarlierPassword(removed), a);
+          await park.reached;
+          await inOrg(org, () => users.restoreByEmails(org, [u.email]), a);
+          await savePassword('hash-after');
+          park.release();
+          await clearing;
+          expect((await inOrg(org, () => port.find(u._id, org), u._id))?.hashedPassword).to.equal('hash-after');
         });
 
         it('two deletes that hand over at the same time: neither writes over what the other one stored', async () => {

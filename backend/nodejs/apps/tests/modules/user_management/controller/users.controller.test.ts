@@ -144,6 +144,8 @@ describe('UserController', () => {
   let req: any;
   let res: any;
   let next: sinon.SinonStub;
+  /** What a removed person's credential holds before it is cleared. */
+  let credentialFound: sinon.SinonStub;
   let tokenRepo: {
     revokeAllForUser: sinon.SinonStub;
     revokeAgentRegistrationsForUser: sinon.SinonStub;
@@ -151,6 +153,7 @@ describe('UserController', () => {
   };
 
   beforeEach(() => {
+    credentialFound = sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-before' } as any);
     // The standalone admin-role lease has its own tests; here it only runs the change.
     sinon.stub(MongoUserRepository.prototype, 'withAdminLease').callsFake((_orgId, fn) => fn({ confirm: async () => true }));
     // deleteUser revokes the person's tokens; no test here reaches a real store.
@@ -5344,7 +5347,6 @@ describe('UserController', () => {
         const recorded = sinon.stub(UserActivities, 'insertMany').resolves([] as any);
         const added = sinon.stub(MongoGroupRepository.prototype, 'addMemberToGroups').resolves();
         const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
-        sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-before' } as any);
         const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
         if (step === 'groups') leave.rejects(new Error('mongo timeout'));
         if (step === 'password') clear.rejects(new Error('mongo timeout'));
@@ -5390,7 +5392,7 @@ describe('UserController', () => {
       })) as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
-      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
+      credentialFound.resolves(null);
       const restore = sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateOne').resolves({} as any);
@@ -5412,7 +5414,7 @@ describe('UserController', () => {
       sinon.stub(MongoUserRepository.prototype, 'getAny').resolves({ ...gone, isDeleted: false } as any);
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const leave = sinon.stub(MongoGroupRepository.prototype, 'removeFromAll').resolves();
-      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves({ hashedPassword: 'hash-now' } as any);
+      credentialFound.resolves({ hashedPassword: 'hash-now' } as any);
       const clear = sinon.stub(MongoCredentialRepository.prototype, 'clearPassword').resolves();
       sinon.stub(Users, 'updateMany').resolves({} as any);
       sinon.stub(UserGroups, 'updateMany').resolves({} as any);
@@ -8669,7 +8671,7 @@ describe('UserController', () => {
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
       sinon.stub(Users, 'find').resolves([old] as any);
       sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
-      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
+      credentialFound.resolves(null);
       sinon.stub(MongoUserRepository.prototype, 'getAny').rejects(new Error('mongo timeout'));
       sinon.stub(UserGroups, 'updateMany').resolves();
       sinon.stub(UserGroups, 'updateOne').resolves();
@@ -8696,7 +8698,7 @@ describe('UserController', () => {
       sinon.stub(Org, 'findOne').resolves({ registeredName: 'Corp', shortName: 'C' } as any);
       const found = sinon.stub(Users, 'find').resolves([old] as any);
       sinon.stub(Users, 'create').resolves([{ _id: 'u-new', email: 'new@test.com' }] as any);
-      sinon.stub(MongoCredentialRepository.prototype, 'find').resolves(null);
+      credentialFound.resolves(null);
       sinon.stub(MongoUserRepository.prototype, 'getAny').rejects(new Error('mongo timeout'));
       sinon.stub(UserGroups, 'updateMany').resolves();
       sinon.stub(UserGroups, 'updateOne').resolves();
