@@ -2,6 +2,7 @@
 translate HTTP into `AgentActor` / `AgentSpec` / `AgentPatch`; the rules, the
 graph writes and their transaction boundaries live here."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -24,7 +25,7 @@ from app.connectors.core.base.data_store.graph_data_store import (
     ensure_written,
 )
 from app.modules.agents.caller_policy import get_agent_caller_policy
-from app.modules.agents.knowledge_scope import source_reach
+from app.modules.agents.knowledge_scope import source_reach, team_reach_grows
 from app.modules.agents.service.access_validator import AccessValidator
 from app.modules.agents.service.builders import (
     SPLIT_PATH_EXPECTED_PARTS,
@@ -69,6 +70,8 @@ from app.modules.agents.service.builders import (
     sa_forces_org_sharing,
 )
 from app.modules.agents.service.errors import (
+    AgentChangedError,
+    AgentError,
     AgentNotFoundError,
     InvalidRequestError,
     PermissionDeniedError,
@@ -91,6 +94,29 @@ if TYPE_CHECKING:
     from app.connectors.core.base.data_store.data_store import TransactionStore
 
 
+# How often a save starts again when another write changed what it was worked out from, or took what it needs.
+_SAVE_TRIES = 5
+
+# A save holds the agent for a few statements only, so a later one gets it well within these.
+_LOCK_ATTEMPTS = 6
+_LOCK_DELAY_SECONDS = 0.05
+
+
+class _StartAgainError(AgentChangedError):
+    """Raised before anything is written: what this save was worked out from has changed, so it is worked out again."""
+
+
+def _account(agent: dict[str, Any]) -> str:
+    """The account the agent searches as; empty when it has none."""
+    return str(agent.get("serviceAccountUserId") or "").strip()
+
+
+def _stored_sources(agent: dict[str, Any]) -> set[tuple[str, str]]:
+    """What tells one stored list of sources from another: a save stores them under new keys, and the removal of a
+    collection takes its id out of the filters in place."""
+    return {(str(k.get("_key")), str(k.get("filters"))) for k in agent.get("knowledge") or [] if isinstance(k, dict)}
+
+
 @dataclass(frozen=True)
 class AgentWriteHooks:
     """What the agents API checks and adds around a save; each may be absent.
@@ -106,12 +132,27 @@ class AgentWriteHooks:
     # `keep_hidden_titles(incoming, stored_knowledge)` keeps, on an update, the stored titles of the sources the
     # editor was shown without them (a connector whose access limit does not admit them).
     keep_hidden_titles: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
-    # `check_sources(incoming, stored_knowledge)` refuses the sources, folders and records a save adds that the caller
-    # cannot open, in the words of one that does not exist. It runs before every other check of the sources, so none
-    # of those can answer the two differently.
-    check_sources: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+    # `check_sources(incoming, stored_knowledge, by_editor=...)` refuses the sources, folders and records a save adds that the
+    # caller cannot open, in the words of one that does not exist. `by_editor`: an editor who is not the owner saves an
+    # agent that searches as its service account, so what they add must be theirs to open unless they are an admin.
+    check_sources: Callable[..., Awaitable[None]] | None = None
     # `closed_sources(source_ids)`: those the caller cannot open or that do not exist, never told apart.
     closed_sources: Callable[[list[str]], Awaitable[list[str]]] | None = None
+    # `check_limits(incoming, stored_knowledge)` refuses, on a service agent, a save that lets it search more of a source
+    # the caller cannot open, in the words of one that does not exist.
+    check_limits: Callable[[dict[str, dict[str, Any]], list[Any]], Awaitable[None]] | None = None
+
+
+@dataclass
+class _HeldAgent:
+    """The transaction that holds the agent while it is saved, or None."""
+    transaction: str | None = None
+    # The agent as the first try of the save read it: a later try does not take what changed since for its own start.
+    first_read: dict[str, Any] | None = None
+    # Whether the rollback of that transaction undoes every write of the save, so that nothing is left to remove.
+    undone_whole: bool = False
+    # Set by a save that confirms the agent's tools: run once the save is committed, and says whether it did.
+    confirm_tools: Callable[[], Awaitable[bool]] | None = None
 
 
 class AgentService:
@@ -145,9 +186,11 @@ class AgentService:
         if self._hooks.check_mcp_tools is not None:
             await self._hooks.check_mcp_tools(mcp_servers_with_tools)
 
-    async def _check_sources(self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+    async def _check_sources(
+        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool = False,
+    ) -> None:
         if self._hooks.check_sources is not None:
-            await self._hooks.check_sources(incoming, stored_knowledge)
+            await self._hooks.check_sources(incoming, stored_knowledge, by_editor=by_editor)
 
     async def _settled_sources(self, source_ids: list[str], *, keep_closed: bool) -> list[str]:
         """The sources of a service agent for its own rule to check: those the caller can open. The rule words a source
@@ -177,6 +220,18 @@ class AgentService:
     def _add_log(self, **fields: object) -> None:
         if self._add_log_fields is not None:
             self._add_log_fields(**fields)
+
+    async def _team_reach_grows(
+        self, incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], org_key: str,
+    ) -> bool:
+        try:
+            return await team_reach_grows(self._graph, incoming, stored_knowledge, org_key)
+        except Exception as e:
+            error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
+            raise AgentError(
+                "This agent's knowledge couldn't be checked, so it can't be saved right now. Please try again in a moment.",
+                status_code=503,
+            ) from e
 
     async def _admin_check(self, **kwargs: str) -> None:
         """`kwargs` (`detail`) go to the check, to say what was refused."""
@@ -595,9 +650,54 @@ class AgentService:
 
 
     async def _before_update_write(
-        self, agent: dict[str, Any], agent_id: str, actor: AgentActor, body: dict[str, Any],
+        self, agent: dict[str, Any], agent_id: str, actor: AgentActor, body: dict[str, Any], transaction: str | None = None,
     ) -> None:
-        """Runs once an update is validated, before anything is written; may consume keys of `body`."""
+        """Runs once an update is validated, before anything of it is written; may consume keys of `body`. `agent` is
+        what is stored now. What it writes goes into `transaction`, when there is one: a refused save undoes that."""
+
+    async def _lock_agent(self, agent_id: str) -> str:
+        """A transaction that holds the agent's document: another save of the agent that takes it waits until this one
+        ends. ArangoDB fails the later one instead of letting it wait, so that one starts again, on what was committed."""
+        for attempt in range(_LOCK_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
+            # explicit: without a real transaction Neo4j holds nothing between two statements
+            transaction_id = await self._graph.begin_transaction(
+                read=[CollectionNames.AGENT_SKILLS.value],
+                write=[
+                    CollectionNames.AGENT_INSTANCES.value,
+                    CollectionNames.AGENT_HAS_KNOWLEDGE.value,
+                    CollectionNames.AGENT_KNOWLEDGE.value,
+                    CollectionNames.PERMISSION.value,
+                    # A grant written into the agent takes its lock document, which ArangoDB must know of when the transaction begins.
+                    CollectionNames.APPS.value,
+                    CollectionNames.ORGS.value,
+                    CollectionNames.AGENT_HAS_TOOLSET.value,
+                    CollectionNames.AGENT_TOOLSETS.value,
+                    CollectionNames.TOOLSET_HAS_TOOL.value,
+                    CollectionNames.AGENT_HAS_MCP_SERVER.value,
+                    CollectionNames.AGENT_MCP_SERVERS.value,
+                    CollectionNames.MCP_SERVER_HAS_TOOL.value,
+                    CollectionNames.AGENT_TOOLS.value,
+                    CollectionNames.AGENT_HAS_SKILL.value,
+                ],
+                explicit=True,
+            )
+            try:
+                ensure_written(await self._graph.update_node(
+                    agent_id, CollectionNames.AGENT_INSTANCES.value,
+                    {"updatedAtTimestamp": get_epoch_timestamp_in_ms()}, transaction=transaction_id,
+                ), "the agent")
+            except BaseException as error:
+                try:
+                    await self._graph.rollback_transaction(transaction_id)
+                except Exception as abort_error:
+                    _rollback_failed(self._logger, abort_error)
+                if not (isinstance(error, Exception) and self._graph.is_write_conflict(error)):
+                    raise
+            else:
+                return transaction_id
+        raise AgentChangedError
 
     async def update(
         self,
@@ -605,6 +705,47 @@ class AgentService:
         agent_id: str,
         patch: AgentPatch,
     ) -> dict[str, Any]:
+        first_read = None
+        for attempt in range(1, _SAVE_TRIES + 1):
+            held = _HeldAgent(first_read=first_read)
+            try:
+                return await self._update_once(actor, agent_id, patch, held)
+            except _StartAgainError:
+                if attempt == _SAVE_TRIES:
+                    raise
+            except Exception as error:
+                # A store may refuse a write that meets another one instead of letting it wait. Nothing of this save is
+                # stored then, so it starts again.
+                if not (held.undone_whole and self._graph.is_write_conflict(error)):
+                    raise
+                if attempt == _SAVE_TRIES:
+                    raise AgentChangedError from error
+                await asyncio.sleep(_LOCK_DELAY_SECONDS * 2 ** attempt)
+            first_read = held.first_read
+        raise AgentChangedError
+
+    async def _update_once(self, actor: AgentActor, agent_id: str, patch: AgentPatch, held: _HeldAgent) -> dict[str, Any]:
+        try:
+            result = await self._update(actor, agent_id, patch, held)
+            if held.transaction:
+                await self._graph.commit_transaction(held.transaction)
+        except BaseException:  # a cancelled request too: the agent must not stay locked
+            if held.transaction:
+                try:
+                    await self._graph.rollback_transaction(held.transaction)
+                except Exception as abort_error:
+                    _rollback_failed(self._logger, abort_error)
+            raise
+        # The confirmation is kept outside the graph, so a rollback could not give back the one it replaces.
+        if held.confirm_tools:
+            result["toolsConfirmed"] = await held.confirm_tools()
+        return result
+
+    async def _update(
+        self, actor: AgentActor, agent_id: str, patch: AgentPatch, held: _HeldAgent,
+    ) -> dict[str, Any]:
+        """``held``: a save that depends on what the agent is now writes everything in the transaction kept there, so a
+        refused one leaves nothing; any other save has one transaction for each part."""
         graph_provider = self._graph
         logger = self._logger
         user_key = actor.user_key
@@ -648,6 +789,7 @@ class AgentService:
         agent = await get_agent_or_503(graph_provider, agent_id, org_key)
         if not agent:
             raise AgentNotFoundError(agent_id)
+        first_read = held.first_read = held.first_read or agent
 
         agent.update(perm)
         body.update(await self._document_fields(org_key, agent_id, agent))
@@ -713,8 +855,28 @@ class AgentService:
             # admin's concurrent change commits, would restore the list the admin replaced.
             for field in ("toolsets", "mcpServers", "apiToolsetTools"):
                 body.pop(field, None)
+        by_editor = bool(
+            agent.get("isServiceAccount") and agent.get("serviceAccountUserId") and perm.get("user_role") != "OWNER"
+        )
         if "knowledge" in body:
-            await self._check_sources(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
+            if final_service_account and self._hooks.check_limits is not None:
+                await self._hooks.check_limits(_parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [])
+            await self._check_sources(
+                _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], by_editor=by_editor,
+            )
+
+        # A bound one searches with its account's access. An editor who is neither does not give it more of a team
+        # connector: the connector is there for everybody, what is in it is not. After the checks above: a connector this
+        # editor has no access to has been answered there, like one that does not exist.
+        if "knowledge" in body and by_editor and await self._team_reach_grows(
+            _parse_knowledge_sources(body.get("knowledge", [])), agent.get("knowledge") or [], org_key,
+        ):
+            await self._admin_check(
+                detail=(
+                    "Only the agent's owner or an administrator can let this service agent search more of a team connector. "
+                    "You can add one that you have access to, limited to items you can open."
+                ),
+            )
 
         if "serviceAccountUserId" in body:
             body["serviceAccountUserId"] = await _checked_service_account_binding(
@@ -783,15 +945,26 @@ class AgentService:
                 [cid for cid in _parse_knowledge_sources(body.get("knowledge", [])) if cid not in on_agent],
                 graph_provider, org_key, user_id=actor.user_id, user_key=user_key,
             )
+        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
+        # save that has already written the rest.
+        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
+        if "knowledge" in body:
+            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
+            if self._hooks.keep_hidden_titles is not None:
+                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
+
         if final_service_account and ("knowledge" in body or converting or "serviceAccountUserId" in body):
             stored_account = str(agent.get("serviceAccountUserId") or "").strip()
             account = str(body.get("serviceAccountUserId", stored_account) or "").strip()
+            applies_anew = converting or account != stored_account
+            if "knowledge" not in body:
+                checked = [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")]
+            elif applies_anew:  # with the sources put back above: the editor was not shown them, so did not send them
+                checked = list(knowledge_sources)
+            else:
+                checked = list(_parse_knowledge_sources(body["knowledge"]))
             await _assert_service_account_knowledge(
-                await self._settled_sources(
-                    list(_parse_knowledge_sources(body.get("knowledge"))) if "knowledge" in body
-                    else [str(k["connectorId"]).strip() for k in agent.get("knowledge") or [] if k.get("connectorId")],
-                    keep_closed=not converting and account == stored_account,
-                ),
+                await self._settled_sources(checked, keep_closed=not applies_anew),
                 graph_provider,
                 org_key,
                 user_context["userId"],
@@ -809,16 +982,33 @@ class AgentService:
                 org_key, service_account=api_actions_as_agent,
             )
 
-        # The knowledge sources are validated before any write: an invalid one is a 400 and a failed lookup a 503, never a
-        # save that has already written the rest.
-        knowledge_sources = _parse_knowledge_sources(body.get("knowledge", [])) if "knowledge" in body else {}
-        if "knowledge" in body:
-            await _refuse_limit_over_the_cap(knowledge_sources, graph_provider, org_key, logger)
-            if self._hooks.keep_hidden_titles is not None:
-                await self._hooks.keep_hidden_titles(knowledge_sources, agent.get("knowledge") or [])
+        account_fields = {"isServiceAccount", "serviceAccountUserId"}
+        rebinding = "serviceAccountUserId" in body and _account(body) != _account(agent)
+        # The checks above hold for the agent as it was read, so it is read again here, where
+        # no other save can change it before this one commits.
+        current = agent
+        # An agent's tools are held too, also an ordinary one's: its conversion was checked against the tools it had.
+        names_tools = any(f in body for f in ("toolsets", "mcpServers", "apiToolsetTools"))
+        if "knowledge" in body or converting or rebinding or names_tools:
+            held.transaction = await self._lock_agent(agent_id)
+            held.undone_whole = graph_provider.opens_explicit_transaction(True)
+            current = await graph_provider.get_agent(
+                agent_id, org_key, transaction=held.transaction, raise_on_error=True,
+            )
+            if not current or any(
+                bool(current.get("isServiceAccount")) != bool(read.get("isServiceAccount"))
+                or _account(current) != _account(read)
+                or (final_service_account and _stored_sources(current) != _stored_sources(read))
+                or ((converting or names_tools) and _stored_tools(current) != _stored_tools(read))
+                for read in (agent, first_read)
+            ):
+                raise AgentChangedError
+            # What may be attached to the agent, and which link is written, depend on whether it is shared.
+            if bool(current.get("shareWithOrg")) != bool(agent.get("shareWithOrg")):
+                raise _StartAgainError
 
-        # After every validation, before the first other write.
-        await self._before_update_write(agent, agent_id, actor, body)
+        # After every check, before the first other write.
+        await self._before_update_write(current, agent_id, actor, body, held.transaction)
 
         # What takes the agent away from people is written first and what opens it to more people last, once what they must
         # not see is off it: a save that stops halfway leaves the agent with fewer readers, never with more.
@@ -843,6 +1033,7 @@ class AgentService:
                         "to_collection": CollectionNames.AGENT_INSTANCES.value,
                     }],
                     CollectionNames.PERMISSION.value,
+                    transaction=held.transaction,
                 )
                 self._add_log(shared_with_org=False)
 
@@ -851,13 +1042,22 @@ class AgentService:
         if "webSearch" in body:
             body["webSearch"] = _parse_web_search(body.get("webSearch"))
 
-        async def write_document(transaction: str | None = None) -> None:
+        async def write_document(transaction: str | None) -> None:
             # Persist update (use original body to avoid changing storage format)
-            if not await graph_provider.update_agent(agent_id, body, user_key, org_key, transaction=transaction):
+            # What the agent is and which account it searches as are written only when they change. Saying again what
+            # is stored writes nothing: a save that read a plain agent must not turn it back.
+            if not await graph_provider.update_agent(
+                agent_id, {k: v for k, v in body.items() if k not in account_fields}, user_key, org_key, transaction=transaction,
+            ):
                 raise HTTPException(status_code=500, detail="Failed to update agent")
+            if converting or rebinding:
+                ensure_written(await graph_provider.update_node(
+                    agent_id, CollectionNames.AGENT_INSTANCES.value,
+                    {k: v for k, v in body.items() if k in account_fields}, transaction=transaction,
+                ), "the agent's service account")
 
         if not sharing_turned_on:
-            await write_document()
+            await write_document(held.transaction)
 
         # Update toolsets if provided in request (even if empty array - means delete all)
         if "toolsets" in body:
@@ -874,7 +1074,7 @@ class AgentService:
             new_tool_keys: list[str] = []
             unlinked_old_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[],
                     write=[
                         CollectionNames.AGENT_HAS_TOOLSET.value,
@@ -967,18 +1167,22 @@ class AgentService:
                     )
 
 
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
 
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 # Before any old toolset is unlinked the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
+                if held.undone_whole:
+                    pass  # the rollback removed the new writes and gave back the old links
+                elif not unlinked_old_ids:
                     if new_toolset_keys or new_tool_keys:
                         await _remove_toolsets(new_toolset_keys, new_tool_keys, graph_provider, logger)
                 elif await _finish_unlinking_old(
@@ -1004,7 +1208,7 @@ class AgentService:
             new_tool_keys: list[str] = []
             unlinked_old_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[],
                     write=[
                         CollectionNames.AGENT_HAS_MCP_SERVER.value,
@@ -1045,17 +1249,21 @@ class AgentService:
                         old_server_keys, CollectionNames.AGENT_MCP_SERVERS.value, transaction=transaction_id,
                     )
 
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 # Before any old server is unlinked the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not unlinked_old_ids:
+                if held.undone_whole:
+                    pass
+                elif not unlinked_old_ids:
                     if new_server_keys or new_tool_keys:
                         await _remove_mcp_servers(new_server_keys, new_tool_keys, graph_provider, logger)
                 elif await _finish_unlinking_old(
@@ -1066,7 +1274,7 @@ class AgentService:
                     await _remove_mcp_servers(old_server_keys, old_tool_keys, graph_provider, logger)
                 raise
 
-        # Update knowledge if provided in request (even if empty array - means delete all)
+        # Update knowledge if provided in request (even if empty array - means delete all).
         if "knowledge" in body:
             transaction_id = None
             new_knowledge_keys: list[str] = []
@@ -1075,13 +1283,7 @@ class AgentService:
             knowledge_keys: list[str] = []
             knowledge_full_ids: list[str] = []
             try:
-                transaction_id = await graph_provider.begin_transaction(
-                    read=[],
-                    write=[
-                        CollectionNames.AGENT_HAS_KNOWLEDGE.value,
-                        CollectionNames.AGENT_KNOWLEDGE.value
-                    ]
-                )
+                transaction_id = held.transaction
 
                 # ========== PHASE 1: GATHER ALL INFORMATION (READ ONLY) ==========
 
@@ -1127,18 +1329,18 @@ class AgentService:
                         transaction=transaction_id
                     )
 
-                await graph_provider.commit_transaction(transaction_id)
-                transaction_id = None
-
-            except Exception:
+            except BaseException:  # a cancelled request too: the agent must not stay locked
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 # Before any old link is removed the agent is still on its old set, so the
                 # new writes go. After that the new set is the intended state: keep it.
-                if not deleted_old_ids:
+                if held.undone_whole:
+                    pass
+                elif not deleted_old_ids:
                     if new_knowledge_keys:
                         await _remove_knowledge_nodes(new_knowledge_keys, graph_provider, logger)
                 else:
@@ -1157,7 +1359,7 @@ class AgentService:
             agent_full_id = f"{CollectionNames.AGENT_INSTANCES.value}/{agent_id}"
             transaction_id = None
             try:
-                transaction_id = await graph_provider.begin_transaction(
+                transaction_id = held.transaction or await graph_provider.begin_transaction(
                     read=[CollectionNames.AGENT_SKILLS.value],
                     write=[CollectionNames.AGENT_HAS_SKILL.value],
                 )
@@ -1182,18 +1384,20 @@ class AgentService:
                         already_linked={edge.get("skillName"): edge for edge in linked},
                         earlier_creations=earlier,
                     )
-                await graph_provider.commit_transaction(transaction_id)
+                if not held.transaction:
+                    await graph_provider.commit_transaction(transaction_id)
                 transaction_id = None
             except Exception:
                 if transaction_id:
+                    held.transaction = None
                     try:
                         await graph_provider.rollback_transaction(transaction_id)
                     except Exception as abort_error:
                         _rollback_failed(logger, abort_error)
                 raise
 
-        async def open_agent(tx_store: "TransactionStore") -> None:
-            await write_document(tx_store.txn)
+        async def open_agent(transaction: str | None) -> None:
+            await write_document(transaction)
             if final_shared and not agent.get("shareWithOrg"):
                 time = get_epoch_timestamp_in_ms()
                 org_permission_edge = {
@@ -1205,30 +1409,38 @@ class AgentService:
                     "updatedAtTimestamp": time,
                 }
                 ensure_written(await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value, transaction=tx_store.txn,
+                    [org_permission_edge], CollectionNames.PERMISSION.value, transaction=transaction,
                 ), "the agent's permissions")
 
         if sharing_turned_on:
             # All or nothing, on Neo4j too: a service agent is never left without the share that comes with it.
-            await GraphDataStore(logger, graph_provider).execute_in_transaction(open_agent, explicit=True)
+            if held.transaction:
+                await open_agent(held.transaction)
+            else:
+                await GraphDataStore(logger, graph_provider).execute_in_transaction(
+                    lambda tx_store: open_agent(tx_store.txn), explicit=True,
+                )
             if final_shared and not agent.get("shareWithOrg"):
                 self._add_log(shared_with_org=True)
 
-        answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
         if tools_set_by_admin:
             saved_toolsets = list(toolsets_in_body.values()) if "toolsets" in body else agent.get("toolsets")
-            try:
-                await confirm_agent_tools(
-                    self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
-                )
-                answer["toolsConfirmed"] = True
-            except Exception as e:
-                # The edit is saved; the tools it added that list people stay held until an admin confirms the
-                # agent. Said apart from the save, since saving the same list again is no change and confirms
-                # nothing.
-                error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
-                answer["toolsConfirmed"] = False
-        return answer
+
+            async def confirm_tools() -> bool:
+                try:
+                    await confirm_agent_tools(
+                        self._config, org_key, agent_id, actor.user_id, toolsets=saved_toolsets, reason="tool_edit",
+                    )
+                except Exception as e:
+                    # The edit is saved; the tools it added that list people stay held until an admin confirms the
+                    # agent. Said apart from the save, since saving the same list again is no change and confirms
+                    # nothing.
+                    error_class.log_failure(logger, "agent.tools_confirm_failed", e, agent_key=agent_id, include_error_text=False)
+                    return False
+                return True
+
+            held.confirm_tools = confirm_tools
+        return {"status": "success", "message": "Agent updated successfully"}
 
 
 def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict[str, frozenset[tuple[str, ...]]]:
@@ -1256,6 +1468,12 @@ def _tool_list(toolsets: object, mcp_servers: object, api_tools: object) -> dict
         "toolsets": frozenset(picked_toolsets), "mcpServers": frozenset(picked_servers),
         "apiToolsetTools": frozenset(actions),
     }
+
+
+def _stored_tools(agent: Mapping[str, Any]) -> tuple[object, ...]:
+    """The tools a read of the agent found, and whether its MCP servers could be read."""
+    found = _tool_list(agent.get("toolsets"), agent.get("mcpServers"), agent.get("apiToolsetTools"))
+    return found, bool(agent.get("mcpServersUnavailable"))
 
 
 def _changes_tool_list(body: Mapping[str, Any], agent: Mapping[str, Any]) -> bool:

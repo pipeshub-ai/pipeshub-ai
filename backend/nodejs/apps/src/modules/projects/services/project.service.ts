@@ -9,6 +9,8 @@ import {
   getProjectRepository,
   type ProjectPatch,
 } from '../../../libs/repositories/project';
+import { projectChangedError } from '../../../libs/repositories/project/expected';
+import { VersionConflictError } from '../../../libs/repositories/errors';
 import { Logger } from '../../../libs/services/logger.service';
 import {
   BadRequestError,
@@ -386,10 +388,13 @@ export class ProjectService {
     const movesAccess =
       patch.visibility !== undefined && patch.visibility !== project.visibility;
     if (movesAccess) refuseUnkeptAclVersions();
-    const saved = await this.write(projectId, changes, expected);
-    if (movesAccess) {
-      await bumpAclVersions('project', orgId, [projectId]);
-    }
+    // One write with the access version: a save that fails has changed neither, and one that stands has moved both.
+    const saved = await this.write(
+      projectId,
+      changes,
+      expected,
+      movesAccess && keepsAclVersions(),
+    );
     return extension ? extension.afterSave(saved) : saved;
   }
 
@@ -398,11 +403,14 @@ export class ProjectService {
     projectId: string,
     changes: ProjectPatch,
     expected?: ProjectPatch,
+    bumpAcl = false,
   ): Promise<ProjectDto> {
     const repository = getProjectRepository();
-    const saved = await (expected
-      ? repository.update(projectId, changes, expected)
-      : repository.update(projectId, changes));
+    const saved = await (bumpAcl
+      ? repository.update(projectId, changes, expected, true)
+      : expected
+        ? repository.update(projectId, changes, expected)
+        : repository.update(projectId, changes));
     if (!saved) {
       throw new NotFoundError('Project not found');
     }
@@ -698,7 +706,35 @@ export class ProjectService {
     return new Set(users.map((u) => u._id));
   }
 
+  /**
+   * Runs a change of the members, and once more when another save came in
+   * between. `change` reads the project and judges the caller itself, so the
+   * second try goes by the project as it is then. PostgreSQL locks the project
+   * for the write instead and never needs it.
+   */
+  private static async oncePerConflict<T>(
+    change: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await change();
+    } catch (error) {
+      if (!(error instanceof VersionConflictError)) throw error;
+    }
+    try {
+      return await change();
+    } catch (error) {
+      if (error instanceof VersionConflictError) throw projectChangedError();
+      throw error;
+    }
+  }
+
   static async upsertMembers(
+    ...args: Parameters<typeof ProjectService.upsertMembersOnce>
+  ): Promise<ProjectDto> {
+    return this.oncePerConflict(() => this.upsertMembersOnce(...args));
+  }
+
+  private static async upsertMembersOnce(
     orgId: string,
     userId: string,
     projectId: string,
@@ -707,10 +743,10 @@ export class ProjectService {
       principalType?: 'user' | 'team';
       role: 'viewer' | 'editor';
     }>,
-    /** Receives who was a member before this write. */
+    /** Receives who was a member before this write, once the caller may write. Nothing is stored when it fails. */
     onPrevious?: (
       members: ReadonlyArray<{ principalId: unknown; principalType?: string }>,
-    ) => void,
+    ) => void | Promise<void>,
   ): Promise<ProjectDto> {
     const { role, project } = await this.assertAccess(
       orgId,
@@ -724,7 +760,7 @@ export class ProjectService {
     this.assertNotArchived(project);
     refuseUnkeptAclVersions();
 
-    onPrevious?.([...project.members]);
+    await onPrevious?.([...project.members]);
     const saved = await getProjectRepository().upsertMembers(
       projectId,
       members.map((m) => ({
@@ -750,9 +786,16 @@ export class ProjectService {
    * `beforeSave` runs once a row matched and before the removal is stored: the
    * caller revokes the member's access to the files collection there, so a
    * failed revoke leaves the membership in place to retry instead of a former
-   * member who can still read the project's files.
+   * member who can still read the project's files. It runs again when the
+   * removal is tried again.
    */
   static async removeMember(
+    ...args: Parameters<typeof ProjectService.removeMemberOnce>
+  ): Promise<{ project: ProjectDto; removed: boolean }> {
+    return this.oncePerConflict(() => this.removeMemberOnce(...args));
+  }
+
+  private static async removeMemberOnce(
     orgId: string,
     userId: string,
     projectId: string,

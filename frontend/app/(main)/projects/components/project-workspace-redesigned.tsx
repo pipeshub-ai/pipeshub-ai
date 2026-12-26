@@ -151,6 +151,8 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const savingRef = useRef({ tools: false, scope: false });
   /** Reloads asked for so far, and the newest one shown. */
   const reloadsRef = useRef({ asked: 0, shown: 0 });
+  /** A reload left a list out because it was being edited here: if that edit fails, the list is asked for again. */
+  const listLeftOutRef = useRef(false);
 
   /** Shows `detail` as saved. What is in `changed` stays as it is here (`rest`: all but the lists): it is newer than `detail`. */
   const showDetail = useCallback(
@@ -182,17 +184,17 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
   const reloadIfChanged = useCallback(
     async (error: unknown) => {
       // 503: the access check, or a server that stopped answering, may have changed what a source or tool here is sent as.
-      if (!isProcessedError(error) || ![409, 503].includes(error.statusCode ?? 0)) return;
+      const outOfDate = isProcessedError(error) && [409, 503].includes(error.statusCode ?? 0);
+      if (!outOfDate && !listLeftOutRef.current) return;
       const before = { ...changesRef.current };
       const reload = ++reloadsRef.current.asked;
       const detail = await ProjectApi.get(projectId, { suppressErrorToast: true }).catch(() => null);
       if (!detail || reload < reloadsRef.current.shown) return;
       reloadsRef.current.shown = reload;
-      showDetail(detail, {
-        tools: savingRef.current.tools || changesRef.current.tools !== before.tools,
-        scope: savingRef.current.scope || changesRef.current.scope !== before.scope,
-        rest: changesRef.current.rest !== before.rest,
-      });
+      const tools = savingRef.current.tools || changesRef.current.tools !== before.tools;
+      const scope = savingRef.current.scope || changesRef.current.scope !== before.scope;
+      listLeftOutRef.current = tools || scope;
+      showDetail(detail, { tools, scope, rest: changesRef.current.rest !== before.rest });
     },
     [projectId, showDetail],
   );

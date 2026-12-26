@@ -5,6 +5,7 @@
  * judged by the record all the same.
  */
 import { expect } from 'chai';
+import { setConversationRepository } from '../../../src/libs/repositories/conversation';
 import { ExecutionService } from '../../../src/modules/agent-harness/application/execution-service';
 import { JournalService } from '../../../src/modules/agent-harness/application/journal-service';
 import { HarnessRun, journalStreamId, RunTransition } from '../../../src/modules/agent-harness/domain/execution';
@@ -14,11 +15,20 @@ import {
   parseSourcesRead,
   readAsAgent,
   sourcesReadOfRun,
+  withAllNamed,
+  withCallsCounted,
   readNothingOf,
   type SourcesRead,
 } from '../../../src/modules/agent-harness/domain/sources-read';
 import { ExecutionStore } from '../../../src/modules/agent-harness/ports/execution-store';
 import { RunTranscript } from '../../../src/modules/agent-harness/ports/conversation-writer';
+import {
+  newReadable,
+  redactMessagesFor,
+  sourcesGivenBy,
+  viewerOf,
+  type ViewerMessage,
+} from '../../../src/modules/enterprise_search/utils/viewer-redaction';
 import { readJournal } from '../../contracts/support/durable';
 import { contractClock, createContractHarness, DURABLE_CAPABILITIES } from './support/execution-store-contract';
 import { inMemoryBackend } from './support/in-memory-backend';
@@ -165,6 +175,44 @@ describe('sourcesRead: what a durable run read', () => {
       expect(readNothingOf([call, recorded('other', {}), ended(false)], 'r')).to.equal(undefined);
     });
 
+    it('a connector call that failed leaves it incomplete, whoever made it; one that was refused does not', () => {
+      const failed = (rule: string, runId = 'r') =>
+        ({ type: 'x.pipeshub.provenance.recorded', runId, data: { invocationId: 'i1', rule } }) as Pick<JournalEvent, 'type' | 'runId' | 'data'>;
+      const read = recorded('r', { records: { v1: { id: 'rec-b' } } });
+      expect(sourcesReadOfRun([read, failed('connector_failed')], 'r')).to.deep.equal({ recordIds: ['rec-b'], complete: false });
+      expect(sourcesReadOfRun([failed('connector_failed')], 'r')).to.deep.equal({ recordIds: [], complete: false });
+      expect(sourcesReadOfRun([read], 'r', [sourcesReadOfRun([failed('connector_failed', 'child')], 'child')])).to.deep.equal({ recordIds: ['rec-b'], complete: false });
+      // A refused call is recorded by its own rule, another run's says nothing here.
+      expect(sourcesReadOfRun([read, failed('connector_refused'), failed('connector_failed', 'other')], 'r')).to.deep.equal({ recordIds: ['rec-b'], complete: true });
+    });
+
+    it("the worker's own word that not all it read is named leaves it incomplete; a skill that can't say does not", () => {
+      const said = (skill: string, unnamedReads: boolean) =>
+        sourcesReadOfRun([recorded('r', { skillLabels: [{ skill, label: { complete: true, sources: [{ kind: 'indexed', recordId: 'rec-b' }], unnamedReads } }] })], 'r');
+      expect(said('harness/call_read/c1', true)).to.deep.equal({ recordIds: ['rec-b'], complete: false, told: ['rec-b'] });
+      expect(said('harness/call_read/c1', false)).to.deep.equal({ recordIds: ['rec-b'], complete: true, told: ['rec-b'] });
+      expect(said('weekly report', true)).to.deep.equal({ recordIds: ['rec-b'], complete: true, told: ['rec-b'] });
+    });
+
+    describe('held against what its calls used (withCallsCounted)', () => {
+      const answer = recorded('r', {});
+      const events = [{ ...answer, type: 'x.pipeshub.answer.finalized' }];
+      const BOTH = { recordIds: ['rec-b'], complete: true };
+
+      it('is whole only where the label is, or the worker listed all of it', () => {
+        expect(withCallsCounted(BOTH, { complete: true }, events, 'r')).to.deep.equal({ ...BOTH, callsCounted: true });
+        expect(withCallsCounted(BOTH, { complete: false }, events, 'r')).to.deep.equal({ ...BOTH, complete: false, callsCounted: true });
+        const listed = { ...BOTH, allNamed: true as const };
+        expect(withCallsCounted(listed, { complete: false }, events, 'r')).to.deep.equal({ ...listed, callsCounted: true });
+        expect(withCallsCounted({ ...BOTH, complete: false }, { complete: true }, events, 'r')).to.deep.equal({ ...BOTH, complete: false, callsCounted: true });
+      });
+
+      it('says nothing of a run that wrote no answer, or kept no list', () => {
+        expect(withCallsCounted(BOTH, { complete: false }, [answer], 'r')).to.deep.equal(BOTH);
+        expect(withCallsCounted(undefined, { complete: true }, events, 'r')).to.equal(undefined);
+      });
+    });
+
     it('the entry a worker leaves for what it could not name makes the list incomplete, whatever else is named', () => {
       const events = [recorded('r', { knownRecordIds: ['rec-a'], toolRecords: [{ trimmed: true }] }), recorded('r', { knownRecordIds: ['rec-b'] })];
       expect(sourcesReadOfRun(events, 'r')).to.deep.equal({ recordIds: ['rec-a', 'rec-b'], complete: false });
@@ -180,9 +228,51 @@ describe('sourcesRead: what a durable run read', () => {
       expect(parseSourcesRead({ ...stored, asAgent: 'yes' })).to.deep.equal({ recordIds: ['a'], complete: true });
     });
 
+    describe('the list of all that reached an answer (withAllNamed)', () => {
+      const GIVEN = { recordIds: ['b'], read: ['c'], complete: true };
+      const READ = { recordIds: ['a'], complete: true };
+      const list = (ids: string[], over: Record<string, unknown> = {}) => ({
+        skill: 'harness/answer_sources',
+        label: { complete: true, sources: ids.map((recordId) => ({ kind: 'indexed', recordId })), unnamedReads: false, ...over },
+      });
+      const at = (seq: number, type: string, data: Record<string, unknown>, attemptId = 'a1') => ({ type, runId: 'r', data, seq, attemptId, writer: 'worker' as const });
+      const events = (entry: unknown, attemptId?: string) => [
+        at(1, 'x.pipeshub.citations.recorded', { skillLabels: [entry] }, attemptId),
+        at(2, 'x.pipeshub.answer.finalized', { label: { complete: false, sources: [] } }),
+      ];
+
+      it('counts when every record of it is one the answer names or was given', () => {
+        expect(withAllNamed(READ, GIVEN, events(list(['a', 'b', 'c'])), 'r')).to.deep.equal({ ...READ, allNamed: true });
+        expect(withAllNamed(undefined, GIVEN, events(list(['b'])), 'r')).to.deep.equal({ recordIds: [], complete: true, allNamed: true });
+      });
+
+      it('is no word otherwise', () => {
+        for (const [why, over] of Object.entries({
+          'a record neither names': events(list(['a', 'z'])),
+          'another attempt': events(list(['a']), 'a0'),
+          'not written with the answer': [...events(list(['a'])).slice(0, 1), at(9, 'x.pipeshub.answer.finalized', {})],
+          'an answer after it': [...events(list(['a'])), at(3, 'x.pipeshub.answer.finalized', {})],
+          'reads it says are left out': events(list(['a'], { unnamedReads: true })),
+          'a list that does not say it': events({ ...list(['a']), label: { complete: true, sources: [] } }),
+          'another entry': events({ ...list(['a']), skill: 'notes' }),
+          'no answer': events(list(['a'])).slice(0, 1),
+        }))
+          expect(withAllNamed(READ, GIVEN, over, 'r'), why).to.deep.equal(READ);
+        expect(withAllNamed(READ, undefined, events(list(['a'])), 'r')).to.deep.equal(READ);
+        const cut = { recordIds: ['a'], complete: false };
+        expect(withAllNamed(cut, GIVEN, events(list(['a'])), 'r')).to.deep.equal(cut);
+      });
+
+      it('is nothing the run read: it adds no record to its own list', () => {
+        expect(sourcesReadOfRun(events(list(['a', 'b'])), 'r')).to.equal(undefined);
+      });
+    });
+
     it('reads a stored one back; a malformed one is never read as complete', () => {
       expect(parseSourcesRead({ recordIds: ['a'], complete: true })).to.deep.equal({ recordIds: ['a'], complete: true });
       expect(parseSourcesRead({ recordIds: ['a', 3], complete: true })).to.deep.equal({ recordIds: ['a'], complete: false });
+      expect(parseSourcesRead({ recordIds: ['a'], complete: true, allNamed: true })).to.deep.equal({ recordIds: ['a'], complete: true, allNamed: true });
+      expect(parseSourcesRead({ recordIds: ['a', 3], complete: true, allNamed: true })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({ recordIds: ['a'] })).to.deep.equal({ recordIds: ['a'], complete: false });
       expect(parseSourcesRead({})).to.equal(undefined);
       expect(parseSourcesRead('x')).to.equal(undefined);
@@ -202,12 +292,14 @@ describe('sourcesRead: what a durable run read', () => {
     });
 
     /**
-     * The recorded scenario's worker events in one commit that ends the run, after `extra`. `child`: a child run's
-     * events. `failed`: these events and a failure in place of the scenario's.
+     * The recorded scenario's worker events in one commit that ends the run, after `extra`. Its answer's label is whole
+     * unless `named` is false, as the scenario has it. `child`: a child run's events. `failed`: these events and a
+     * failure in place of the scenario's.
      */
     async function ending(
       extra: JournalEventInput[],
       child?: JournalEventInput[],
+      named = true,
       failed?: JournalEventInput[],
       errorType = 'kernel_error',
       recorded = 'agent_quick_tool_call',
@@ -244,7 +336,12 @@ describe('sourcesRead: what a durable run read', () => {
         await write(run.sessionId, RUN_ID, [workerEvent('child.spawned', { childRunId: 'child-1' })]);
         await write('child-1', 'child-1', child);
       }
-      const worker = scenario.events.filter((event) => event.writer === 'worker').map(asInput);
+      const worker = scenario.events
+        .filter((event) => event.writer === 'worker')
+        .map(asInput)
+        .map((event) =>
+          named && event.type === 'x.pipeshub.answer.finalized' ? { ...event, data: { ...event.data, label: { complete: true, sources: [] } } } : event,
+        );
       const transition: RunTransition =
         failed === undefined
           ? { status: 'completed', outcome: 'answer' }
@@ -282,7 +379,38 @@ describe('sourcesRead: what a durable run read', () => {
       ]);
       expect(transcript.kind).to.equal('answer');
       if (transcript.kind !== 'answer') return;
-      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true });
+    });
+
+    it('an answer beside a call that names nothing, or that failed, does not say it named all it read', async () => {
+      const search = workerEvent('x.pipeshub.citations.recorded', { callId: 'call-search', records: { v1: { id: PRIVATE } } }, { critical: false });
+      const failed = workerEvent('x.pipeshub.provenance.recorded', { invocationId: 'i9', toolId: 'tracker@1/search', rule: 'connector_failed', provenance: { readers: 'public', integrity: 'first_party', sources: [] } }, { critical: false });
+      const incomplete = { recordIds: [PRIVATE], complete: false, callsCounted: true };
+      for (const transcript of [await ending([search], undefined, false), await ending([search, failed]), await ending([failed, search])]) {
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        expect(transcript.completion.sourcesRead).to.deep.equal(incomplete);
+        // Whoever goes by the answer's label alone is told the same.
+        expect(transcript.label).to.include({ complete: false }).and.to.have.property('sources').that.is.empty;
+      }
+    });
+
+    it("a website an engine's own shell read, or an older worker's failed call, leaves the answer's label unknown", async () => {
+      const said = (unnamedReads: boolean) =>
+        workerEvent('x.pipeshub.citations.recorded', { skillLabels: [{ skill: 'harness/call_read/websites', label: { complete: true, sources: [], unnamedReads } }] }, { critical: false });
+      const older = workerEvent('x.pipeshub.provenance.recorded', { invocationId: 'i9', toolId: 'tracker@1/search', rule: 'connector', provenance: { readers: 'public', integrity: 'first_party', sources: [] } }, { critical: false });
+      const complete = async (event: Parameters<typeof ending>[0][number]) => (await ending([event])).label?.complete;
+      expect(await complete(said(true))).to.equal(false);
+      expect(await complete(older)).to.equal(false);
+      expect(await complete(said(false))).to.equal(true);
+    });
+
+    it("a sub-agent's connector call that failed leaves its parent's answer label unknown; one refused does not", async () => {
+      const call = (rule: string) =>
+        workerEvent('x.pipeshub.provenance.recorded', { invocationId: 'c9', toolId: 'tracker@1/search', rule, provenance: { readers: 'public', integrity: 'first_party', sources: [] } }, { critical: false });
+      const whole = workerEvent('x.pipeshub.answer.finalized', { answerMarkdown: 'Found.', citations: [], label: { complete: true, sources: [] } });
+      const parents = async (rule: string) => (await ending([], [call(rule), whole])).label?.complete;
+      expect(await parents('connector_failed')).to.equal(false);
+      expect(await parents('connector_refused')).to.equal(true);
     });
 
     it('an answer written from a memory alone, with no tool call, carries what the memory was learned from', async () => {
@@ -299,7 +427,7 @@ describe('sourcesRead: what a durable run read', () => {
       for (const [complete, recordIds] of [[true, [PRIVATE]], [false, []]] as const) {
         const transcript = await ending([recalled(complete)]);
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete, ...(complete && { told: recordIds }), memories: true });
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds, complete, callsCounted: true, ...(complete && { told: recordIds }), memories: true });
       }
     });
 
@@ -324,23 +452,24 @@ describe('sourcesRead: what a durable run read', () => {
 
       // Agent mode searches only by a call: with its searches off, or on and none called, its journal is the same.
       it('agent mode, searches off or on and unused, nothing picked: the memory is all it was given', async () => {
-        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true, told: [PRIVATE], memories: true });
+        expect(await listOf(memory(PRIVATE))).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true, told: [PRIVATE], memories: true });
       });
 
       it('normal mode: the memory counts beside what the search before the model found', async () => {
         expect(await listOf(searchedFirst, memory(PRIVATE))).to.deep.equal({
           recordIds: [PRIVATE, 'rec-open'].sort(),
           complete: true,
+          callsCounted: true,
           told: [PRIVATE],
           memories: true,
         });
-        expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true });
+        expect(await listOf(searchedFirst)).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true });
       });
 
       it('a memory without sources adds none, in either', async () => {
         expect((await listOf(memory()))?.recordIds ?? []).to.deep.equal([]);
         expect((await listOf(memory()))?.complete ?? true).to.equal(true);
-        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true, memories: true });
+        expect(await listOf(searchedFirst, memory())).to.deep.equal({ recordIds: ['rec-open'], complete: true, callsCounted: true, memories: true });
       });
     });
 
@@ -352,11 +481,12 @@ describe('sourcesRead: what a durable run read', () => {
         [[call, ended(false)], false],
         [[call], false],
         [[call, ended(true)], true],
-        [[ended(false)], true],
+        // It called nothing, and was still given something its label can't name.
+        [[ended(false)], false],
       ] as const) {
         const transcript = await ending([web], [...child]);
         if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [], complete });
+        expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [], complete, callsCounted: true });
       }
     });
 
@@ -388,7 +518,7 @@ describe('sourcesRead: what a durable run read', () => {
         steered.slice(0, steered.findIndex((event) => event.type === type) + 1).filter((event) => event.writer === 'worker' || event.type === 'input.queued').map(asInput);
 
       it('carries it when it keeps an answer it gave before an added message', async () => {
-        const transcript = await ending([read], undefined, upTo('input.consumed'));
+        const transcript = await ending([read], undefined, true, upTo('input.consumed'));
         if (transcript.kind !== 'failure') throw new Error('expected a failure');
         expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['text', 'user_input', 'text']);
         expect(transcript.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
@@ -396,7 +526,7 @@ describe('sourcesRead: what a durable run read', () => {
 
       it('keeps no earlier answer when what it read is not known in full', async () => {
         const unknown = { ...read, data: { callId: 'call-search', finalResults: [{ content: 'text' }] } };
-        const transcript = await ending([unknown], undefined, upTo('input.consumed'));
+        const transcript = await ending([unknown], undefined, true, upTo('input.consumed'));
         if (transcript.kind !== 'failure') throw new Error('expected a failure');
         expect(transcript.sourcesRead?.complete).to.equal(false);
         expect(transcript.parts?.map((part) => part['type'])).to.deep.equal(['user_input', 'text']);
@@ -405,7 +535,7 @@ describe('sourcesRead: what a durable run read', () => {
 
       it('at its deadline too keeps an earlier answer only when what it read is known in full', async () => {
         const kept = async (event: JournalEventInput): Promise<unknown[]> => {
-          const transcript = await ending([event], undefined, upTo('input.consumed'), 'deadline_exceeded');
+          const transcript = await ending([event], undefined, true, upTo('input.consumed'), 'deadline_exceeded');
           if (transcript.kind !== 'answer') throw new Error('expected the deadline answer');
           const { parts } = transcript.completion;
           if (!Array.isArray(parts)) throw new Error('expected parts on the deadline answer');
@@ -416,7 +546,7 @@ describe('sourcesRead: what a durable run read', () => {
       });
 
       it('carries it when it keeps no answer too', async () => {
-        const transcript = await ending([read], undefined, upTo('model.response'));
+        const transcript = await ending([read], undefined, true, upTo('model.response'));
         if (transcript.kind !== 'failure') throw new Error('expected a failure');
         expect(transcript.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
       });
@@ -430,16 +560,120 @@ describe('sourcesRead: what a durable run read', () => {
         visibility: 'owner',
         data: { records: { v1: { id: PRIVATE, record_name: 'plan.md' } } },
       };
-      const transcript = await ending([files], undefined, undefined, undefined, 'agent_pre_run_clarification');
+      const transcript = await ending([files], undefined, true, undefined, undefined, 'agent_pre_run_clarification');
       if (transcript.kind !== 'answer') throw new Error('expected an answer');
       expect(transcript.completion).to.not.have.property('parts');
-      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true });
+      expect(transcript.completion.sourcesRead).to.deep.equal({ recordIds: [PRIVATE], complete: true, callsCounted: true });
     });
 
-    it('a run that recorded no record carries none', async () => {
-      const transcript = await ending([]);
+    it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {
+      const transcript = await ending([], undefined, false);
       if (transcript.kind !== 'answer') throw new Error('expected an answer');
       expect(transcript.completion.sourcesRead).to.equal(undefined);
+    });
+  });
+
+  describe('the answers after one that ran code, from the worker’s events to what another person is shown', () => {
+    const [ASKER, READER, SOURCE] = ['d00000000000000000000001', 'c00000000000000000000002', 'rec-1'];
+    type Turn = 'code' | 'plain' | 'connector';
+
+    afterEach(() => setConversationRepository());
+
+    /** What a worker journals of a turn: it lists what reached the answer unless some turn so far read what no list names. */
+    const journaled = (turn: Turn, whole: boolean, asAgent: boolean): JournalEventInput[] => {
+      const note = (type: string, data: Record<string, unknown>) => workerEvent(type, data, { critical: false });
+      const sources = [{ kind: 'indexed', recordId: SOURCE }];
+      return [
+        ...(turn === 'code'
+          ? [note('x.pipeshub.citations.recorded', { callId: 'c1', records: { v1: { id: SOURCE } }, ...(asAgent && { asAgent }) })]
+          : []),
+        ...(whole
+          ? [note('x.pipeshub.citations.recorded', { skillLabels: [{ skill: 'harness/answer_sources', label: { complete: true, sources, unnamedReads: false } }] })]
+          : []),
+        note('x.pipeshub.answer.finalized', {
+          outcome: 'answered', answer: '42', partTexts: ['42'], citations: [], confidence: null,
+          // Its own work: a plain answer did none, so its label is whole whatever the turns before it read.
+          label: { complete: turn === 'plain', sources: [], integrity: 'first_party' },
+        }),
+      ];
+    };
+
+    /** Which answers `opens` lets the reader see, once every turn of the chat is written. */
+    const shown = async (turns: readonly Turn[], opens: readonly string[], asAgent: boolean): Promise<boolean[]> => {
+      setConversationRepository({ listRedactedRecordIds: () => Promise.resolve([]) } as never);
+      const clock = contractClock();
+      const backend = inMemoryBackend(clock);
+      const h = createContractHarness(backend, clock);
+      h.setRollout({ ...HARNESS_ENABLED, harnessMajor: 2 });
+      const transcripts: RunTranscript[] = [];
+      const store = new Proxy(backend.executionStore, {
+        get: (target, property) => {
+          if (property === 'commit')
+            return (...args: Parameters<ExecutionStore['commit']>) => {
+              if (args[2] !== undefined) transcripts.push(args[2]);
+              return target.commit(...args);
+            };
+          const value: unknown = Reflect.get(target, property, target);
+          return typeof value === 'function' ? (value.bind(target) as unknown) : value;
+        },
+      }) as ExecutionStore;
+      const service = new ExecutionService({
+        store,
+        journal: backend.journal,
+        journals: new JournalService(backend.payloads, testCipher()),
+        capabilities: DURABLE_CAPABILITIES,
+      });
+      const { orgId } = h.tenant;
+      const rows: Array<ViewerMessage & Record<string, unknown>> = [];
+      h.setSenderHistory(async () => ({
+        given: await sourcesGivenBy(viewerOf(ASKER, orgId), rows, rows, { ownerId: ASKER, agentChat: asAgent }),
+      }));
+      let sessionId: string | undefined;
+      for (const [n, turn] of turns.entries()) {
+        clock.set(1_000 + n * 100);
+        const admitted = await h.admit(sessionId === undefined ? {} : { sessionId }, `run-${n}`);
+        sessionId = admitted.run.sessionId;
+        const run = (await service.claim({ orgId, runId: `run-${n}`, workerId: 'worker-a', attemptId: `attempt-${n}`, leaseDurationMs: 60_000 })).run;
+        await service.commit({
+          commandId: `commit-${n}`, orgId, runId: run.runId, workerId: 'worker-a', attemptId: `attempt-${n}`, fence: run.fence,
+          events: journaled(turn, !turns.slice(0, n + 1).includes('connector'), asAgent),
+          legacyEvents: [], outbox: [], transition: { status: 'completed', outcome: 'answer' },
+        });
+        const transcript = transcripts.at(-1);
+        if (transcript?.kind !== 'answer') throw new Error('expected an answer');
+        const { completion, label } = transcript;
+        // The case at hand: Node keeps the label joined with those before it, unknown on a plain answer too.
+        expect(label?.complete, `label ${n}`).to.equal(false);
+        rows.push(
+          { _id: `q${n}`, messageType: 'user_query', content: 'q', authorUserId: ASKER },
+          {
+            _id: `a${n}`, messageType: 'bot_response', content: completion.answer as string, requestedBy: ASKER, citations: [],
+            parts: turn === 'plain' ? [] : [{ type: 'tool_call', toolCallId: 't', toolName: turn === 'code' ? 'run_code' : 'jira__search', status: 'completed' }],
+            sourcesRead: completion.sourcesRead, sourcesGiven: run.sourcesGiven, label,
+          } as unknown as ViewerMessage & Record<string, unknown>,
+        );
+      }
+      const known = newReadable();
+      known.asked.add(`i:${SOURCE}`);
+      for (const id of opens) known.ids.add(id);
+      const seen = await redactMessagesFor(undefined as never, viewerOf(READER, orgId), rows, (m) => (m as { requestedBy?: string }).requestedBy ?? ASKER, {
+        known,
+        whole: true,
+      });
+      return seen.filter((m) => m.messageType === 'bot_response').map((m) => (m as { answerHidden?: unknown }).answerHidden === undefined);
+    };
+
+    it('three plain ones are shown to whoever can open the source, and to nobody else', async () => {
+      const chat: Turn[] = ['code', 'plain', 'plain', 'plain'];
+      for (const asAgent of [false, true]) {
+        expect((await shown(chat, [SOURCE], asAgent)).slice(1), `agent ${asAgent}`).to.deep.equal([true, true, true]);
+        expect((await shown(chat, [], asAgent)).slice(1), `agent ${asAgent}`).to.deep.equal([false, false, false]);
+      }
+    });
+
+    it('those after one that read what no list names stay hidden', async () => {
+      for (const asAgent of [false, true])
+        expect((await shown(['code', 'plain', 'connector', 'plain', 'plain'], [SOURCE], asAgent)).slice(3), `agent ${asAgent}`).to.deep.equal([false, false]);
     });
   });
 });

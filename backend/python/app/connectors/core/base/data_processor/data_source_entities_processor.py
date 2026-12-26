@@ -137,6 +137,7 @@ from app.connectors.services.reindex_force import (
     user_forced_intent_id,
     user_forced_reindex,
 )
+from app.core.org_context import for_org
 from app.exceptions.graph_db_exceptions import (
     GraphMemoryLimitError,
     RecordSchemaNarrowError,
@@ -198,7 +199,7 @@ from app.services.graph_db.common.utils import (
     positive_min,
     record_created_at_insert_only,
 )
-from app.services.graph_db.conditions import EQ, Cond
+from app.services.graph_db.conditions import EQ, NOT_TRUE, Cond
 from app.services.graph_db.interface.graph_db_provider import (
     FOLDER_CHANGED_DURING_DELETE_MESSAGE,
     FolderChangedDuringDelete,
@@ -232,7 +233,7 @@ from app.services.vector_db.membership import (
     record_group_id_from_edge,
     remaining_record_keys,
 )
-from app.utils.error_class import log_skipped_part
+from app.utils.error_class import error_text, log_skipped_part
 from app.utils.logging_fields import log_event
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -341,6 +342,21 @@ class SyncStamp:
 USER_LINK_MARK_TTL_MS = 120_000
 
 _REINDEX_STAMP: contextvars.ContextVar[SyncStamp | None] = contextvars.ContextVar("reindex_sync_stamp", default=None)
+
+_EXTERNAL_MEMBER: contextvars.ContextVar[Callable[[str], bool] | None] = contextvars.ContextVar("external_member", default=None)
+
+
+@contextlib.contextmanager
+def members_with_grants(is_external: Callable[[str], bool]) -> Iterator[None]:
+    """A record grant saved inside to a person for whom ``is_external(email)`` holds gives them their membership of the
+    connector's app in the same transaction. Saved afterwards, a refused write (:class:`ReindexSuperseded`) in between
+    would leave the grant without it."""
+    token = _EXTERNAL_MEMBER.set(is_external)
+    try:
+        yield
+    finally:
+        _EXTERNAL_MEMBER.reset(token)
+
 
 #: Most records a user's reindex may name and still go on the priority topic, ahead of the connectors' backlog.
 PRIORITY_REINDEX_MAX_RECORDS = 100
@@ -1283,7 +1299,10 @@ class DataSourceEntitiesProcessor:
         through: a conflict the caller resolves by running its transaction
         again, a failure that ended the explicit transaction of ``tx_store``,
         after which every later statement fails, or a schema rejection: a
-        permanent error that would otherwise commit the block without its write."""
+        permanent error that would otherwise commit the block without its write.
+        A re-index's refused write too: the re-index ends there."""
+        if isinstance(error, ReindexSuperseded):
+            return True
         if isinstance(error, SchemaValidationError):
             self._report_schema_rejection(error)
             return True
@@ -2192,13 +2211,17 @@ class DataSourceEntitiesProcessor:
             return False
         known_limited.add(connector_id)
         if not full_sync:
-            ensure_written(
-                await graph.update_node(
-                    connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
-                ),
-                f"the full sync owed by limited connector {connector_id}",
-            )
+            await self.owe_full_sync(connector_id)
         return full_sync
+
+    async def owe_full_sync(self, connector_id: str) -> None:
+        """Make the connector's next sync a full one, also when a full one is running now. A failed write raises."""
+        ensure_written(
+            await self.data_store_provider.graph_provider.update_node(
+                connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True}
+            ),
+            f"the full sync owed by connector {connector_id}",
+        )
 
     async def lift_access_limit(self, connector_id: str, permission_model: PermissionModel) -> bool:
         """After the full sync ``apply_licence_gate`` allowed ran to the end: clear the limit and put
@@ -3377,6 +3400,10 @@ class DataSourceEntitiesProcessor:
 
             if from_id and from_collection:
                 record_permissions.append(permission.to_arango_permission(from_id, from_collection, to_id, to_collection))
+                is_external = _EXTERNAL_MEMBER.get()
+                if (is_external and permission.entity_type == EntityType.USER.value and permission.email
+                        and is_external(permission.email)):
+                    await tx_store.ensure_app_membership(from_id, from_collection, record.connector_id, is_external=True)
 
         return record_permissions
 
@@ -3455,7 +3482,7 @@ class DataSourceEntitiesProcessor:
             Person(email=email.lower(), org_id=self.org_id), raise_on_error=True
         )
         if person_id:
-            self.logger.debug("Created person for external email: %s", email)
+            self.logger.debug("Created person %s for an external address", person_id)
             return (person_id, CollectionNames.PEOPLE.value)
 
         return None
@@ -5721,7 +5748,8 @@ class DataSourceEntitiesProcessor:
         """
         if not record_ids:
             return
-        async with self.data_store_provider.transaction(explicit=True) as tx_store:
+        # A re-index started before a sync does not move records over what the sync saved.
+        async with self._sync_transaction(explicit=True) as tx_store:
             # Clearing the field alone would leave each record hanging off the
             # parent's hierarchy and inheritance edges, which go with the parent:
             # it is re-pointed the way a deleted record's children are.
@@ -5994,7 +6022,8 @@ class DataSourceEntitiesProcessor:
         for attempt in range(_DELETE_CONFLICT_ATTEMPTS):
             published = False  # only what the committed attempt carried
             try:
-                async with self.data_store_provider.transaction(explicit=True) as tx_store:
+                # A re-index started before a sync does not delete or move what the sync saved.
+                async with self._delete_transaction(explicit=True) as tx_store:
                     root_of_child: dict[str, str] = {}
                     above_root: dict[str, Record | None] = {}
                     if not cascade_children:
@@ -6019,6 +6048,8 @@ class DataSourceEntitiesProcessor:
                 break
             except _DeleteFailed:
                 break
+            except ReindexSuperseded:
+                raise
             except FolderChangedDuringDelete:
                 # The transaction rolled back, so nothing was deleted.
                 return {"success": False, "code": 409, "reason": FOLDER_CHANGED_DURING_DELETE_MESSAGE, "eventData": None}
@@ -6805,7 +6836,7 @@ class DataSourceEntitiesProcessor:
                             if resolved:
                                 from_id, from_collection = resolved
                             else:
-                                self.logger.warning(f"Could not resolve principal for email {permission.email} for RecordGroup permission.")
+                                self.logger.warning(f"Could not resolve a principal for a permission of record group {record_group.id}.")
 
                         elif permission.entity_type == EntityType.GROUP:
                             user_group = None
@@ -7272,7 +7303,7 @@ class DataSourceEntitiesProcessor:
         await tx_store.upsert_authenticated_as(authenticator_key, source_user.id, connector_id, self.org_id)
         if already:
             return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
-        self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as {email}")
+        self.logger.info(f"Connector {connector_id}: user {authenticated_by} linked to source user {source_user.id}")
         return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
 
     @staticmethod
@@ -7385,14 +7416,11 @@ class DataSourceEntitiesProcessor:
             return
 
         try:
-            async with self.data_store_provider.transaction() as tx_store:
+            async with self._sync_transaction() as tx_store:
                 for email in emails:
                     resolved = await self._resolve_principal(email, tx_store, create_if_missing=False)
                     if not resolved:
-                        self.logger.debug(
-                            "No principal for external email %s; skipping app membership",
-                            email,
-                        )
+                        self.logger.debug("No principal for an external address; skipping app membership")
                         continue
 
                     principal_id, principal_collection = resolved
@@ -7579,7 +7607,7 @@ class DataSourceEntitiesProcessor:
                 )
 
             if not resolved:
-                self.logger.warning(f"Could not resolve principal for email {member.email} for UserGroup permission.")
+                self.logger.warning(f"Could not resolve a principal for a member of user group {user_group.id}.")
                 continue
 
             permission = Permission(
@@ -7672,7 +7700,7 @@ class DataSourceEntitiesProcessor:
                                 continue
 
                         if not user:
-                            self.logger.warning(f"Could not find user with email {member.email} for AppRole permission.")
+                            self.logger.warning(f"Could not find a user for a member of app role {role.id}.")
                             continue
 
                         permission = Permission(
@@ -8216,7 +8244,7 @@ class DataSourceEntitiesProcessor:
             if not members:
                 self.logger.warning(
                     f"Cannot remove member from group {external_group_id}: "
-                    f"User with email {user_email} not found in database"
+                    "no user has the member's address"
                 )
                 return False
 
@@ -8245,13 +8273,13 @@ class DataSourceEntitiesProcessor:
             person = getattr(user, "user_id", None)
             await notify_principals_changed(self.org_id or None, user_ids=[person] if person else [])
             self.logger.debug(
-                f"Successfully removed user {user_email} from group {user_group.name} "
+                f"Successfully removed user {person} from group {user_group.name} "
                 f"(external_id: {external_group_id})"
             )
             return True
 
         self.logger.warning(
-            f"No permission edge found between user {user_email} "
+            f"No permission edge found between user {getattr(user, 'id', None)} "
             f"and group {user_group.name} (external_id: {external_group_id})"
         )
         return False
@@ -8282,7 +8310,7 @@ class DataSourceEntitiesProcessor:
                     if not user:
                         self.logger.warning(
                             f"Cannot add member to group {external_group_id}: "
-                            f"User with email {user_email} not found in database"
+                            "no user has the member's address"
                         )
                         return False
                     if not await self._holds_address(connector_id, user_email, source_user_id, user.id):
@@ -8310,7 +8338,7 @@ class DataSourceEntitiesProcessor:
                     collection=CollectionNames.PERMISSION.value
                 )
                 if existing_edge:
-                    self.logger.debug(f"Permission edge already exists between {user_email} and group {user_group.name}")
+                    self.logger.debug(f"Permission edge already exists between user {getattr(user, 'id', None)} and group {user_group.name}")
                     return False
 
                 # 4. Create the permission object (external_id is not used when storing in arango).
@@ -8339,7 +8367,7 @@ class DataSourceEntitiesProcessor:
                     people.append(user.user_id)
 
                 self.logger.debug(
-                    f"Successfully added user {user_email} to group {user_group.name} "
+                    f"Successfully added user {getattr(user, 'id', None)} to group {user_group.name} "
                     f"(external_id: {external_group_id}) with permission {permission_type}"
                 )
                 return True
@@ -8348,7 +8376,7 @@ class DataSourceEntitiesProcessor:
             if self._must_propagate(e, None):
                 raise
             self.logger.error(
-                f"Failed to add user {user_email} to group {external_group_id}: {str(e)}",
+                f"Failed to add a user to group {external_group_id}: {error_text(e)}",
                 exc_info=True
             )
             return False
@@ -8677,7 +8705,7 @@ class DataSourceEntitiesProcessor:
         user = await tx_store.get_user_by_email(user_email, org_id=self.org_id)
         if not user:
             self.logger.warning(
-                f"User {user_email} not found in users collection, "
+                f"User of group {group_id} not found in users collection, "
                 f"cannot migrate permissions. Skipping."
             )
             return False
@@ -8754,13 +8782,13 @@ class DataSourceEntitiesProcessor:
                         new_permission_edges.append(edge_data)
                         migrated_count += 1
                         self.logger.debug(
-                            f"Upgraded permission for user {user_email} to {target_node_id} "
+                            f"Upgraded permission for user {user.id} to {target_node_id} "
                             f"(from {existing_role} to {permission_type.value})"
                         )
                     else:
                         skipped_count += 1
                         self.logger.debug(
-                            f"User {user_email} already has permission to {target_node_id} "
+                            f"User {user.id} already has permission to {target_node_id} "
                             f"(existing: {existing_role}, group: {permission_type.value}), skipping"
                         )
                 else:
@@ -8784,7 +8812,7 @@ class DataSourceEntitiesProcessor:
             except Exception as e:
                 self.logger.warning(
                     f"Failed to process permission edge {edge.get('_key', 'unknown')} "
-                    f"for user {user_email}: {e}",
+                    f"for user {user.id}: {error_text(e)}",
                     exc_info=True
                 )
                 failed_count += 1
@@ -8799,7 +8827,7 @@ class DataSourceEntitiesProcessor:
 
         if migrated_count > 0 or skipped_count > 0:
             self.logger.debug(
-                f"Permission migration complete for user {user_email}: "
+                f"Permission migration complete for user {user.id}: "
                 f"migrated {migrated_count}, skipped {skipped_count} duplicates"
             )
         return failed_count == 0
@@ -8842,7 +8870,7 @@ class DataSourceEntitiesProcessor:
                 return
 
             self.logger.debug(
-                f"Migrating group '{group.name}' ({group.id}) to user '{user_email}'"
+                f"Migrating group '{group.name}' ({group.id}) to its user"
             )
 
             # Migrate permissions (using the same transaction)
@@ -9189,7 +9217,8 @@ class DataSourceEntitiesProcessor:
         """Add permissions to a record."""
 
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
+        # A re-index started before a sync does not save over what the sync saved.
+        async with self._sync_transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store)
 
     @retry_on_deadlock()
@@ -9407,7 +9436,7 @@ class DataSourceEntitiesProcessor:
             holders = [(user.id, CollectionNames.USERS.value)] if user else []
             holders += [(k, ACCOUNTS) for k in (await graph.holding(tx_store, user_email) if graph else [])]
             if not holders:
-                self.logger.warning(f"User with email {user_email} not found in database")
+                self.logger.warning(f"No user to remove from record {record_id}: nobody has the address")
                 return
 
             # Not delete_edge: ArangoDB's answers False when the delete fails, which
@@ -9421,9 +9450,9 @@ class DataSourceEntitiesProcessor:
 
         if deleted:
             await self._access_changed([connector_id])
-            self.logger.debug(f"Deleted permission from record {record_id} for user {user_email}")
+            self.logger.debug(f"Deleted permission from record {record_id} for user {getattr(user, 'id', None)}")
         else:
-            self.logger.warning(f"No permission on record {record_id} to delete for user {user_email}")
+            self.logger.warning(f"No permission on record {record_id} to delete for user {getattr(user, 'id', None)}")
 
     async def remove_user_grants_from_records(
         self, record_ids: list[str], user_emails: set[str], connector_id: str, *, batch: int = 500
@@ -9832,15 +9861,26 @@ class DataSourceEntitiesProcessor:
     async def delete_records_and_relations(
         self, record_key: str, hard_delete: bool = False
     ) -> None:
-        async with self.data_store_provider.transaction() as tx_store:
+        async with self._delete_transaction() as tx_store:
             await tx_store.delete_records_and_relations(
                 record_key, hard_delete=hard_delete
             )
 
     @retry_on_deadlock()
     async def batch_upsert_records(self, records: list[Record]) -> None:
-        async with self.data_store_provider.transaction() as tx_store:
+        # A re-index started before a sync does not save over what the sync saved.
+        async with self._sync_transaction(explicit=True) as tx_store:
             await tx_store.batch_upsert_records(records)
+
+    async def mark_records_as_blocks(self, records: list[Record]) -> set[str]:
+        """Store these records' type as blocks and nothing else of them, since the rest of a record may have changed
+        since it was read. Returns the ids written: a record deleted, in the trash or of another organization is not."""
+        with for_org(self.org_id, job="mark_records_as_blocks"):
+            return set(await self.data_store_provider.graph_provider.update_nodes_if(
+                CollectionNames.RECORDS.value,
+                {r.id: {"mimeType": MimeTypes.BLOCKS.value, "previewRenderable": False} for r in records},
+                [Cond("orgId", EQ, self.org_id), Cond("isDeleted", NOT_TRUE)],
+            ))
 
     async def get_records_by_status(
         self,

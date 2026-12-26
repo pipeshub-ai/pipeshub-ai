@@ -128,6 +128,7 @@ from app.core.org_context import bound_org_id, current_org_id
 from app.harness.agent_deletion import agent_deletion_state
 from app.harness.agent_names import MAX_AGENT_KEYS, agent_names, latest_versions
 from app.harness.credentials.sources import configured_llm_entries
+from app.harness.knowledge.service import KnowledgePublications
 from app.harness.legacy.resolved_request import (
     bind_resolved_stages,
     bound_installations,
@@ -142,6 +143,7 @@ from app.modules.agents.capability_summary import (
 )
 from app.modules.agents.knowledge_scope import (
     NO_KB_SELECTED_FILTER,
+    KnowledgeCheck,
     admit_caller_project_collections,
     hide_closed_own_collections,
     hide_gone_nodes,
@@ -149,6 +151,7 @@ from app.modules.agents.knowledge_scope import (
     hide_names_the_viewer_cannot_open,
     keep_gone_nodes,
     keep_hidden_titles,
+    limits_widened_unseen,
     project_files_knowledge,
     resolve_agent_filters,
     service_account_knowledge,
@@ -397,6 +400,10 @@ class ChatQuery(BaseModel):
     previousConversations: list[dict] = []
     # What the conversation so far read (FG2): its messages' labels joined by Node; absent, nobody vouches for it.
     historyLabel: dict[str, Any] | None = None
+    # The records the answers in it used (`recordIds`) and whether they are all named (`complete`); absent, not known.
+    sourcesGiven: dict[str, Any] | None = None
+    # What the asker brought with this question: the ids of what they named with @ and of the files they attached.
+    askerSources: list[str] | None = None
     quickMode: bool = False
     filters: dict[str, Any] | None = None
     retrievalMode: str | None = "HYBRID"
@@ -1720,13 +1727,12 @@ def _write_hooks(
     async def document_fields(org_key: str, agent_key: str, stored: dict[str, Any] | None) -> dict[str, Any]:
         return await _agent_document_fields(request, services, org_key, agent_key, body, stored, user_key)
 
-    async def not_open(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> tuple[list[str], list[str]]:
+    async def checked(check: KnowledgeCheck, *args: object, **options: bool) -> Any:  # noqa: ANN401 - what `check` answers
         # Outside the try: trying again does not help a request with no organization or person.
         user_id, org_id = _get_user_context(request)["userId"], current_org_id()
         try:
-            return await sources_not_open_to(
-                services["graph_provider"], incoming, stored_knowledge, user_id, user_key, org_id,
-                is_admin=is_request_admin(request),
+            return await check(
+                services["graph_provider"], *args, user_id, user_key, org_id, is_admin=is_request_admin(request), **options,
             )
         except Exception as e:
             error_class.mark_error(e, hide_text=True)  # the store's text can quote what was sent
@@ -1735,24 +1741,39 @@ def _write_hooks(
                 status_code=503,
             ) from e
 
-    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
-        sources, nodes = await not_open(incoming, stored_knowledge)
+    async def check_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        needs_access = by_editor and not is_request_admin(request)
+        sources, nodes = await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=needs_access)
         if sources:
             raise InvalidRequestError(f"Knowledge source(s) not found: {', '.join(sources)}.")
         if nodes:
             raise InvalidRequestError(f"Folder(s) or item(s) not found: {', '.join(nodes)}.")
 
     async def closed_sources(source_ids: list[str]) -> list[str]:
-        return (await not_open({cid: {} for cid in source_ids}, []))[0]
+        return (await checked(sources_not_open_to, {cid: {} for cid in source_ids}, []))[0]
 
-    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+    not_brought_back = "This version searches a source that is gone or that you can't open, so it can't be brought back."
+
+    async def check_limits(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
+        # The sources a save adds are not weighed here: check_sources or check_version_sources answers for them.
+        if await checked(limits_widened_unseen, incoming, stored_knowledge):
+            raise AgentError(
+                "You can keep, reduce or remove what this agent searches in a source you can't open, not extend it. "
+                "Load the agent again if it has changed."
+                if keep_gone else not_brought_back,
+                status_code=400,
+            )
+
+    async def check_version_sources(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any], *, by_editor: bool) -> None:
+        if by_editor and not is_request_admin(request):
+            # What the version adds goes by the rule of a save, its folders and records too.
+            if any(await checked(sources_not_open_to, incoming, stored_knowledge, needs_access=True)):
+                raise AgentError(not_brought_back, status_code=400)
+            return
         # Only the sources: a folder or record the version was limited to may have gone for ordinary reasons.
         on_agent = {str(k.get("connectorId") or "").strip() for k in stored_knowledge if isinstance(k, dict)}
         if await closed_sources([cid for cid in incoming if cid not in on_agent]):
-            raise AgentError(
-                "This version searches a source that is gone or that you can't open, so it can't be brought back.",
-                status_code=400,
-            )
+            raise AgentError(not_brought_back, status_code=400)
 
     async def keep_titles(incoming: dict[str, dict[str, Any]], stored_knowledge: list[Any]) -> None:
         # The nodes in the trash came to the editor left out (hide_gone_nodes): put them back. A rollback writes a stored
@@ -1769,6 +1790,7 @@ def _write_hooks(
         check_mcp_tools=check_mcp_tools, document_fields=document_fields, keep_hidden_titles=keep_titles,
         check_sources=check_sources if keep_gone else check_version_sources,
         closed_sources=closed_sources,
+        check_limits=check_limits,
     )
 
 
@@ -4127,6 +4149,8 @@ async def chat_stream(request: Request, agent_id: str) -> StreamingResponse:
                     "messages": [],
                     "previous_conversations": previous_conversations,
                     "historyLabel": chat_query.historyLabel,
+                    "sourcesGiven": chat_query.sourcesGiven,
+                    "askerSources": chat_query.askerSources,
                     "quickMode": chat_query.quickMode,
                     "chatMode": chat_query.chatMode,
                     "retrievalMode": chat_query.retrievalMode,
@@ -4321,6 +4345,12 @@ async def _assistant_api_toolset_tools(
         return []
 
 
+#: The user may hold no role on a published collection, so the source list does not show its name.
+PUBLISHED_COLLECTION_LABEL = "Published collection"
+#: Each publication's container is read on its own; a turn does not wait longer than this for all of them.
+PUBLISHED_COLLECTIONS_SECONDS = 5.0
+
+
 async def get_assistant_agent(
     user_id: str,
     org_id: str,
@@ -4487,6 +4517,29 @@ async def get_assistant_agent(
                 knowledge_sources.append(knowledge_entry)
         except Exception as e:
             error_class.log_failure(logger, "assistant_agent.part_unread", e, part="connectors", include_error_text=False)
+
+        try:
+            listed = {source["connectorId"] for source in knowledge_sources}
+            # A search admits a published record only when its source is in the scope. Collections only: the code tools take
+            # the assistant's apps as apps the user can open.
+            published = await asyncio.wait_for(
+                KnowledgePublications(graph_provider, config_service).collections_for(user_id, org_id),
+                timeout=PUBLISHED_COLLECTIONS_SECONDS,
+            )
+            knowledge_sources.extend(
+                {
+                    "connectorId": collection_id,
+                    "name": PUBLISHED_COLLECTION_LABEL,
+                    "displayName": PUBLISHED_COLLECTION_LABEL,
+                    "type": Connectors.KNOWLEDGE_BASE.value,
+                    "filters": {},
+                    "filtersParsed": {"records": []},
+                }
+                for collection_id in published
+                if collection_id not in listed
+            )
+        except Exception as e:
+            error_class.log_failure(logger, "assistant_agent.part_unread", e, part="publications", include_error_text=False)
     except Exception as e:
         error_class.log_failure(logger, "assistant_agent.part_unread", e, part="knowledge", include_error_text=False)
         knowledge_sources = []

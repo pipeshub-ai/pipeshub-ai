@@ -493,6 +493,11 @@ class BaseDataStore(ABC):
         missing field); False when it does not or the sync point is missing. A store that cannot say so refuses."""
         raise NotImplementedError(f"{type(self).__name__} has no compare-and-set for sync points")
 
+    async def create_sync_point_if_absent(self, sync_point_key: str, sync_point_data: dict) -> bool:
+        """Create a sync point only when there is none; True for the one caller that created it. A store that cannot say
+        so refuses."""
+        raise NotImplementedError(f"{type(self).__name__} cannot create a sync point if absent")
+
     @abstractmethod
     async def get_edges_from_node(
         self, from_node_id: str, edge_collection: str, *, raise_on_error: bool = False,

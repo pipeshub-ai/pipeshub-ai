@@ -50,6 +50,7 @@ export function runFromDocument(stored: object): HarnessRun {
     trigger: _trigger,
     memory: _memory,
     resolved: _resolved,
+    putOffSince: _putOff,
     ...run
   } = document;
   const parsed = structuredClone(run) as unknown as HarnessRun;
