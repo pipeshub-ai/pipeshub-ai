@@ -61185,12 +61185,14 @@ paths:
         '422':
           description: |
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
-            and every source it was limited to is stored without its id, so none can be asked for again, or
-            its last question says that the chat was limited and names no source (`narrowed`, outside a project)
+            and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens, where a turn that has nothing else to
@@ -68698,12 +68700,14 @@ paths:
         '422':
           description: |
             Answered before the stream opens when the chat is continued by the MCP server's chat tool
-            and every source it was limited to is stored without its id, so none can be asked for again, or
-            its last question says that the chat was limited and names no source (`narrowed`, outside a project)
+            and every source it was limited to is stored without its id, so none can be asked for again
             (`HTTP_UNPROCESSABLE_ENTITY`, "Nothing in your selection is available to search. The items
-            may have been removed, or you may no longer have access to them."). Also when the last
-            question was limited by people or entity filters that are not stored with it
-            (`limitedFurther`), which the chat tool can't repeat.
+            may have been removed, or you may no longer have access to them."). Also when, outside a
+            project, the last question that says what the chat is limited to names no source (`narrowed`;
+            "This chat was limited to sources that a follow-up can't repeat. Start a new chat, or choose
+            sources for this one in PipesHub first."), and when the last question was limited by people
+            or entity filters that are not stored with it (`limitedFurther`), which the chat tool can't
+            repeat.
 
             A source stored with its id is not checked here. Whether it still exists and the caller
             can read it is settled after the stream opens.

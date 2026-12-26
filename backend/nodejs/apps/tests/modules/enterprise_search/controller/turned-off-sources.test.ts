@@ -112,6 +112,8 @@ describe('a question asked with every project source turned off', () => {
         it('in a project that is not loaded searches nothing', async () => {
           const off = await ask(route, { inProject: true, notLoaded: true }, { filters: NONE, noSources: true })
           expect(off.strictScope).to.equal(true)
+          const unsaid = await ask(route, { inProject: true, notLoaded: true }, { noSources: true })
+          expect(unsaid.filters).to.deep.include({ apps: [], kb: [] })
         })
       }
 
