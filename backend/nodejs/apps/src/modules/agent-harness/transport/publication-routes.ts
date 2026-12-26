@@ -132,21 +132,32 @@ const handle =
  * group, or an org admin, discloses it to an audience for answers only or in
  * full, until an expiry; revoking keeps it for audit. The query service
  * decides who may, from the caller's own credential.
+ *
+ * `existingOnly`: the routes that list and revoke, served whatever the harness switch says; making one is behind it.
  */
-export function createPublicationRouter(container: Container): Router {
+export function createPublicationRouter(
+  container: Container,
+  { existingOnly = false }: { existingOnly?: boolean } = {},
+): Router {
   const router = Router();
   const auth = container.get<AuthMiddleware>('AuthMiddleware');
 
-  router.post(
-    '/',
-    auth.authenticate,
-    requireScopes(OAuthScopeNames.KB_WRITE),
-    ValidationMiddleware.validate(createPublicationSchema),
-    handle(async (req, res) => {
-      const body = req.body as z.infer<typeof createPublicationSchema>['body'];
-      res.status(201).json(await gateway(container).create(caller(req), body));
-    }),
-  );
+  if (!existingOnly) {
+    router.post(
+      '/',
+      auth.authenticate,
+      requireScopes(OAuthScopeNames.KB_WRITE),
+      ValidationMiddleware.validate(createPublicationSchema),
+      handle(async (req, res) => {
+        const body = req.body as z.infer<
+          typeof createPublicationSchema
+        >['body'];
+        res
+          .status(201)
+          .json(await gateway(container).create(caller(req), body));
+      }),
+    );
+  }
 
   router.get(
     '/',
