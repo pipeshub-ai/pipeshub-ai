@@ -387,13 +387,13 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     const hidden = (rows: ViewerMessage[]) =>
       rows.filter((m) => m.messageType !== 'user_query').map((m) => (m as { answerHidden?: unknown }).answerHidden)
 
-    it('counts for another reader of an answer given it, and hides nothing from the person who asked', async () => {
+    it('counts for the person who asked as for another reader of an answer given it', async () => {
       expect(await verdict(CAROL, deleted(), PICKED)).to.deep.equal(LOST)
       expect(await verdict(CAROL, deleted(), { sourcesRead: NONE, sourcesGiven: { ...NONE, unopened: ['kb-1'] } })).to.deep.equal(LOST)
-      expect(await verdict(DANA, deleted(), PICKED)).to.equal(undefined)
+      expect(await verdict(DANA, deleted(), PICKED)).to.deep.equal(LOST)
     })
 
-    it('counts for another reader in every later answer built on it, and in none for the person who asked', async () => {
+    it('counts in every later answer built on it, for the person who asked as for another reader', async () => {
       const rows = [picks(DANA), answer(2, { sourcesRead: NONE, sourcesGiven: NONE })]
       for (const seq of [3, 5]) {
         const given = await sourcesGivenBy(viewerOf(DANA, ORG), rows, rows, { ownerId: DANA })
@@ -401,17 +401,17 @@ describe('an answer is judged by the sources of the answers it was given', () =>
         rows.push(ask(seq), answer(seq + 1, { sourcesRead: NONE, sourcesGiven: given }))
       }
       expect(hidden(await view(CAROL, deleted(), ...rows))).to.deep.equal([LOST, LOST, LOST])
-      expect(hidden(await view(DANA, deleted(), ...rows))).to.deep.equal([undefined, undefined, undefined])
+      expect(hidden(await view(DANA, deleted(), ...rows))).to.deep.equal([LOST, LOST, LOST])
     })
 
-    it('counts for the chat’s owner in an answer another person asked for, named with @ or not', async () => {
+    it('counts for the chat’s owner in an answer another person asked for, and in their own unless an agent’s chat only picked it', async () => {
       const rows = (who: string, mentioned: boolean) =>
         [picks(who, mentioned), answer(2, { requestedBy: who, sourcesRead: NONE, sourcesGiven: NONE })]
       const seen = async (who: string, mentioned: boolean, agentChat: boolean) =>
         hidden(await redactMessagesFor(appConfig, viewerOf(DANA, ORG), rows(who, mentioned), () => DANA, { known: deleted(), whole: true, agentChat }))
-      for (const [mentioned, agentChat] of [[false, false], [true, false], [true, true]] as const) {
+      for (const [mentioned, agentChat] of [[false, false], [true, false], [true, true], [false, true]] as const) {
         expect(await seen(CAROL, mentioned, agentChat)).to.deep.equal([LOST])
-        expect(await seen(DANA, mentioned, agentChat)).to.deep.equal([undefined])
+        expect(await seen(DANA, mentioned, agentChat)).to.deep.equal([agentChat && !mentioned ? undefined : LOST])
       }
     })
   })
@@ -790,6 +790,50 @@ describe('an answer is judged by the sources of the answers it was given', () =>
     it('the file of a question whose answer it is not given counts for others', async () => {
       const withFile = { ...ask(1), attachments: [{ recordId: 'rec-2' }] } as Row
       expect(await given(withFile)).to.deep.equal({ recordIds: [], read: ['rec-2'], complete: true })
+    })
+
+    it('the file of a message added to the run is its question’s too: a reader who can’t open it does not see what repeats the reply about it', async () => {
+      const added = (over: Record<string, unknown> = {}) => answer(2, {
+        sourcesRead: { ...NONE, callsCounted: true }, sourcesGiven: NONE,
+        parts: [
+          { type: 'text', content: 'A story.' },
+          { type: 'user_input', content: 'And what is in this file?', messageSeq: 1, attachments: [{ recordId: 'rec-2' }], ...over },
+          { type: 'text', content: 'The file says 4711.' },
+          { type: 'user_input', content: 'Now say quince', messageSeq: 2 },
+          { type: 'text', content: 'quince', isFinal: true },
+        ],
+      })
+      const sourcesGiven = await given(ask(1), added())
+      expect(sourcesGiven.recordIds).to.deep.equal(['rec-2'])
+      const next = { sourcesRead: NONE, sourcesGiven }
+      expect(await verdict(CAROL, settled(), next)).to.deep.equal(LOST)
+      expect(await verdict(CAROL, settled('rec-2'), next)).to.equal(undefined)
+      // The run never took it, so no reply is about it.
+      expect((await given(ask(1), added({ consumed: false }))).recordIds).to.deep.equal([])
+    })
+
+    it('a run that failed after it replied: what it read counts for the next answer, which may repeat the reply', async () => {
+      const failed = (over: Record<string, unknown> = {}) => answer(2, {
+        messageType: 'error', content: 'This run took too long.', runId: 'run-1', sourcesRead: FROM_1, sourcesGiven: NONE,
+        parts: [
+          { type: 'text', content: 'The plan says 4711.', keptAnswer: true },
+          { type: 'user_input', content: 'And the other one?', messageSeq: 1 },
+          { type: 'text', content: 'This run took too long.', isFinal: true },
+        ],
+        ...over,
+      })
+      const next = async (row: Row) => ({ sourcesRead: NONE, sourcesGiven: await given(ask(1), row) })
+      expect(await verdict(CAROL, settled(), await next(failed()))).to.deep.equal(LOST)
+      expect(await verdict(CAROL, settled('rec-1'), await next(failed({ sourcesRead: undefined })))).to.deep.equal(UNNAMED)
+    })
+
+    it('a run whose list of reads is incomplete, failed or ended at its deadline: nobody else is shown the next answer, which may repeat a reply its page dropped', async () => {
+      const cut = { ...FROM_1, complete: false }
+      const ended = { messageType: 'bot_response', content: 'What I have so far.', parts: [{ type: 'text', content: 'What I have so far.', isFinal: true }] }
+      for (const over of [{ messageType: 'error', content: 'This run took too long.' }, ended]) {
+        const sourcesGiven = await given(ask(1), answer(2, { runId: 'run-1', sourcesRead: cut, sourcesGiven: NONE, ...over }))
+        expect(await verdict(CAROL, settled('rec-1'), { sourcesRead: NONE, sourcesGiven }), over.messageType).to.deep.equal(UNNAMED)
+      }
     })
   })
 

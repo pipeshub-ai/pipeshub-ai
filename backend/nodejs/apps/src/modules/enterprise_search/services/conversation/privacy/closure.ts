@@ -6,7 +6,7 @@ import { createHash } from 'crypto';
  * time; a closure gathers it once, when the version is written, from its label and its parents' closures.
  *
  * A closure is a fold of the labels it covers. Who asked each of them matters (an asker reads past her own missing
- * label, her own deleted sources and projects, and her own marks), so record ids, projects, marks and labels that cannot
+ * label, her own deleted projects, and her own marks), so record ids, projects, marks and labels that cannot
  * be relied on are kept apart by asker. Everything else is one union: personal results, agents and chat uploads.
  *
  * What can change after the version was written is not folded in but kept as a reference the read judges:

@@ -224,18 +224,19 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
     ])
   })
 
-  it("a copy of someone else's answer gives the model its last reply alone, however the message is marked", () => {
-    for (const mark of [{ askedBy: 'someone' }, { askedByOther: true }, { askedByOther: false }]) {
-      const turns = historyTurns(
-        answer([
-          { type: 'text', content: 'THE STORY' } as IMessagePart,
-          { ...input('Shorter.', 1), ...mark },
-          { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart,
-        ]),
-      )
-      expect(turns).to.have.length(1)
-      expect(JSON.stringify(turns)).to.not.match(/STORY|Shorter/)
-    }
+  it("a copy of someone else's answer gives the model its last reply alone until it is judged for its reader, and all of it then", () => {
+    const copy = (mark: object) =>
+      answer([
+        { type: 'text', content: 'THE STORY' } as IMessagePart,
+        { ...input('Shorter.', 1), ...mark },
+        { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart,
+      ])
+    const whole = [['bot_response', 'THE STORY'], ['user_query', 'Shorter.'], ['bot_response', 'The final answer.']]
+    const said = (turns: ReturnType<typeof historyTurns>) => turns.map((t) => [t.role, t.content])
+    expect(said(historyTurns(copy({ askedBy: 'someone' })))).to.deep.equal([whole[2]])
+    for (const mark of [{ askedByOther: true }, { askedByOther: false }]) expect(said(historyTurns(copy(mark)))).to.deep.equal(whole)
+    // A durable run's import: the admission's own check stands for the judgement.
+    expect(said(asHistory({ ...copy({ askedBy: 'someone' }), seq: 1 } as never).turns as never)).to.deep.equal(whole)
   })
 
   it('a message taken before the first model call, or two at one boundary, are consecutive user turns', () => {

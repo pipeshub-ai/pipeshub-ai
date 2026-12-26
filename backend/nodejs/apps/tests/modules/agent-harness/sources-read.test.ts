@@ -545,20 +545,6 @@ describe('sourcesRead: what a durable run read', () => {
       expect(queued({ messageSeq: 2 })).to.equal(false);
     });
 
-    it('says a memory reached a sub-agent too; stored and read back', async () => {
-      const search = workerEvent('x.pipeshub.citations.recorded', { records: { v1: { id: 'rec-open' } } }, { critical: false });
-      const looked = workerEvent(
-        'x.pipeshub.citations.recorded',
-        { callId: 'c1', skillLabels: [{ memory: 'm1', skill: 'memory/m1', label: { complete: true, sources: [] } }] },
-        { critical: false },
-      );
-      for (const [child, said] of [[looked, true], [search, false]] as const) {
-        const transcript = await ending([search], [child]);
-        if (transcript.kind !== 'answer') throw new Error('expected an answer');
-        expect(parseSourcesRead(transcript.completion.sourcesRead)?.memories).to.equal(said);
-      }
-    });
-
     describe('a run that failed', () => {
       const read: JournalEventInput = {
         type: 'x.pipeshub.citations.recorded',
@@ -631,6 +617,20 @@ describe('sourcesRead: what a durable run read', () => {
       const transcript = await ending([recalled], undefined, false);
       if (transcript.kind !== 'answer') throw new Error('expected an answer');
       expect(transcript.completion).to.not.have.property('sourcesRead');
+    });
+
+    it('says a memory reached a sub-agent too; stored and read back', async () => {
+      const search = workerEvent('x.pipeshub.citations.recorded', { records: { v1: { id: 'rec-open' } } }, { critical: false });
+      const looked = workerEvent(
+        'x.pipeshub.citations.recorded',
+        { callId: 'c1', skillLabels: [{ memory: 'm1', skill: 'memory/m1', label: { complete: true, sources: [] } }] },
+        { critical: false },
+      );
+      for (const [child, said] of [[looked, true], [search, false]] as const) {
+        const transcript = await ending([search], [child]);
+        if (transcript.kind !== 'answer') throw new Error('expected an answer');
+        expect(parseSourcesRead(transcript.completion.sourcesRead)?.memories).to.equal(said);
+      }
     });
 
     it('a run whose call recorded nothing, and whose label is not whole, carries none', async () => {
