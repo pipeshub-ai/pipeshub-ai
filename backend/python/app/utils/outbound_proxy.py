@@ -287,7 +287,17 @@ def _managed_proxies(env: MutableMapping[str, str]) -> dict[str, str]:
                 "Write it as http://[user:password@]host:port.", source,
             )
         out[name] = out[name.lower()] = full or ""
+    # Node and aiohttp do not read ALL_PROXY: the schemes it serves are named for them.
+    if fallback := out.get("ALL_PROXY"):
+        for name in uncovered:
+            out[name] = out[name.lower()] = fallback
     return out
+
+
+def botocore_verify(verify: bool) -> bool | None:  # noqa: FBT001
+    """The ``verify`` to hand a botocore client. With a custom CA it is None, so botocore reads
+    ``REQUESTS_CA_BUNDLE``: True would mean certifi alone."""
+    return None if verify and (os.environ.get("PIPESHUB_CA_CERT_FILE") or "").strip() else verify
 
 
 def _added_to(name: str, existing: str | None, custom: str, bundle: str) -> str:

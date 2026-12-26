@@ -27,6 +27,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterable
+from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -138,7 +139,7 @@ class VettedAsyncBackend(httpcore.AsyncNetworkBackend):
             except socket.gaierror as e:
                 raise _lookup_error(host, e) from e
             addresses = parse_answers(infos)
-        *fallbacks, last = _vetted(host, addresses, allow_private=self._allow_private)
+        *fallbacks, last = _vetted(host, _require_this_server(host, addresses), allow_private=self._allow_private)
         options = {"timeout": timeout, "local_address": local_address, "socket_options": socket_options}
         for ip in fallbacks:
             with contextlib.suppress(httpcore.ConnectError, httpcore.ConnectTimeout):
@@ -177,7 +178,7 @@ class VettedSyncBackend(httpcore.NetworkBackend):
                 addresses = parse_answers(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
             except socket.gaierror as e:
                 raise _lookup_error(host, e) from e
-        *fallbacks, last = _vetted(host, addresses, allow_private=self._allow_private)
+        *fallbacks, last = _vetted(host, _require_this_server(host, addresses), allow_private=self._allow_private)
         options = {"timeout": timeout, "local_address": local_address, "socket_options": socket_options}
         for ip in fallbacks:
             with contextlib.suppress(httpcore.ConnectError, httpcore.ConnectTimeout):
@@ -260,6 +261,21 @@ def _is_this_server(host: str, infos: list[tuple[Any, ...]] | None) -> bool:
     return any((getattr(ip, "ipv4_mapped", None) or ip).is_loopback for ip in addresses)
 
 
+# The host this request's check looked at: should the transport dial it from here, only this server will do.
+_this_server_only: ContextVar[str | None] = ContextVar("model_egress_this_server_only", default=None)
+
+
+def _require_this_server(host: str, addresses: list[IPAddress]) -> list[IPAddress]:
+    """*addresses* for a direct dial of *host*, narrowed to this server's when the request's check saw it
+    as proxied or as this server: the name can move between that check and the dial."""
+    if _this_server_only.get() != host:
+        return addresses
+    local = [ip for ip in addresses if (getattr(ip, "ipv4_mapped", None) or ip).is_loopback]
+    if not local:
+        raise httpcore.ConnectError(f"Model endpoint {host!r} no longer points to this server; try again.")
+    return local
+
+
 # Lookups still waiting for an answer, so that requests for one hanging name share a thread.
 _pending_lookups: dict[str, tuple[threading.Thread, list[list[tuple[Any, ...]]]]] = {}
 _pending_lookups_lock = threading.Lock()
@@ -319,10 +335,15 @@ def _check_proxied_requests(client: httpx.Client | httpx.AsyncClient, endpoint: 
     typed = bool(endpoint)
 
     def proxied(request: httpx.Request) -> bool:
-        # A name taken off the proxy for pointing here is looked up again on every request.
-        if _mount_pattern(request.url) in getattr(client, "_egress_self_mounts", ()):
-            return True
-        return client._transport_for_url(request.url) is not client._transport
+        _this_server_only.set(None)
+        with _routes_lock:
+            # A name taken off the proxy for pointing here is looked up again on every request.
+            goes = (_mount_pattern(request.url) in getattr(client, "_egress_self_mounts", ())
+                    or client._transport_for_url(request.url) is not client._transport)
+        if goes:
+            # Another request can change the route before httpx picks this one's transport.
+            _this_server_only.set(request.url.raw_host.decode("ascii"))
+        return goes
 
     if isinstance(client, httpx.AsyncClient):
         async def check(request: httpx.Request) -> None:
@@ -375,17 +396,22 @@ def _mount_direct(client: httpx.Client | httpx.AsyncClient, url: httpx.URL) -> N
         client._egress_direct_mounts = (*mounted, pattern)
 
 
+# Routes are read and replaced by every thread that shares a client.
+_routes_lock = threading.Lock()
+
+
 def _route_this_server(client: httpx.Client | httpx.AsyncClient, url: httpx.URL, *, direct: bool) -> None:
     """Dial *url*'s host here while its name points to this server, and hand it back to the proxy once it does not."""
     pattern = _mount_pattern(url)
-    taken = getattr(client, "_egress_self_mounts", frozenset())
-    if direct:
-        _mount_direct(client, url)
-        client._egress_self_mounts = taken | {pattern}
-    elif pattern in taken:
-        client._mounts = {key: value for key, value in client._mounts.items() if key != pattern}
-        client._egress_direct_mounts = tuple(p for p in client._egress_direct_mounts if p != pattern)
-        client._egress_self_mounts = taken - {pattern}
+    with _routes_lock:
+        taken = getattr(client, "_egress_self_mounts", frozenset())
+        if direct:
+            _mount_direct(client, url)
+            client._egress_self_mounts = taken | {pattern}
+        elif pattern in taken:
+            client._mounts = {key: value for key, value in client._mounts.items() if key != pattern}
+            client._egress_direct_mounts = tuple(p for p in client._egress_direct_mounts if p != pattern)
+            client._egress_self_mounts = taken - {pattern}
 
 
 def guard_httpx_client(client: httpx.Client | httpx.AsyncClient, endpoint: str | None) -> None:

@@ -210,6 +210,26 @@ _CLIENTS = textwrap.dedent("""
 """)
 CLIENTS = ("aiohttp", "httpx", "requests", "httplib2")
 
+_MINIO = textwrap.dedent("""
+    import asyncio, sys
+    from app.sources.client.minio.minio import MinIORESTClientViaAccessKey
+    from app.sources.external.minio.minio import MinIODataSource
+
+    async def main():
+        minio = MinIORESTClientViaAccessKey("key", "secret", sys.argv[1], verify_ssl=sys.argv[2] == "on", public_only=False)
+        try:
+            async with await minio.get_s3_client() as s3:
+                await s3.get_object(Bucket="b", Key="k")
+            data = MinIODataSource(minio)
+            async with data.shared_client():
+                await data._shared_client.get().get_object(Bucket="b", Key="k")
+        except Exception as e:
+            return "error: " + type(e).__name__ + ": " + str(e)
+        return "ok"
+
+    print(asyncio.run(main()))
+""")
+
 
 def _run(code: str, env: dict[str, str], *args: str) -> str:
     done = subprocess.run(
@@ -267,11 +287,15 @@ def test_a_private_ca_is_trusted_only_when_configured(proxy: _Proxy, tmp_path: P
     proxy.tunnel_to = origin.port
     env = {"PIPESHUB_HTTPS_PROXY": proxy.url, **({"PIPESHUB_CA_CERT_FILE": str(ca)} if trusted else {})}
     answers = _get(env, [(c, "https://api.external.test/") for c in CLIENTS])
+    listed = {**env, "PIPESHUB_PROXY_ALLOWED_HOSTS": "api.external.test"}  # only the proxy can look the name up
+    answers.append(_run(_MINIO, listed, "https://api.external.test", "on"))
+    unverified = _run(_MINIO, listed, "https://api.external.test", "off")
     origin.close()
 
     assert len(proxy.seen) >= len(CLIENTS)
+    assert unverified == "ok", "verifySsl off stays off"
     if trusted:
-        assert answers == ["ok"] * len(CLIENTS)
+        assert answers == ["ok"] * (len(CLIENTS) + 1)
     else:
         assert all("CERTIFICATE_VERIFY_FAILED" in a or "SSL" in a for a in answers), answers
 
@@ -1005,6 +1029,69 @@ async def test_a_name_is_dialled_here_only_while_it_points_to_this_server(
     origin.close()
 
 
+@pytest.mark.parametrize("blocking", [False, True])
+async def test_a_route_for_this_server_never_dials_another_address(
+    behind_proxy: _Proxy, monkeypatch: pytest.MonkeyPatch, blocking: bool,
+) -> None:
+    # The name moves between the check and the dial: the route was taken for this server only.
+    answers = iter(["127.0.0.1"])
+    lookup = socket.getaddrinfo
+
+    def moving(host, port, *args, **kwargs):  # noqa: ANN202
+        if (host.decode() if isinstance(host, bytes) else host) == "moving.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers, "93.184.216.34"), port or 0))]
+        return lookup(host, port, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", moving)
+    dialled: list[str] = []
+    connect = socket.socket.connect
+
+    def note(sock, address):  # noqa: ANN202
+        dialled.append(address[0])
+        return connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", note)
+    url = "http://moving.test:1/v1"
+    if blocking:
+        client = httpx.Client(timeout=2)
+        guard_httpx_client(client, url)
+        with pytest.raises(httpx.ConnectError, match="no longer points to this server"):
+            client.get(url)
+    else:
+        async with guarded_async_client(url, timeout=2) as client:
+            with pytest.raises(httpx.ConnectError, match="no longer points to this server"):
+                await client.get(url)
+    assert "93.184.216.34" not in dialled
+    assert behind_proxy.seen == []
+
+
+def test_hosts_routed_at_the_same_time_are_all_remembered(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = httpx.Client()
+    first, second = httpx.URL("http://a.test"), httpx.URL("http://b.test")
+    mount, inside, done = model_egress._mount_direct, threading.Event(), threading.Event()
+
+    def pause_the_first(c: httpx.Client, url: httpx.URL) -> None:
+        mount(c, url)
+        if url == first:
+            inside.set()
+            done.wait(0.5)  # with a lock the other host waits for this one, so this times out
+
+    monkeypatch.setattr(model_egress, "_mount_direct", pause_the_first)
+    one = threading.Thread(target=model_egress._route_this_server, args=(client, first), kwargs={"direct": True})
+    one.start()
+    assert inside.wait(5)
+
+    def route_second() -> None:
+        model_egress._route_this_server(client, second, direct=True)
+        done.set()
+
+    two = threading.Thread(target=route_second)
+    two.start()
+    one.join(5)
+    two.join(5)
+    assert client._egress_self_mounts == {model_egress._mount_pattern(first), model_egress._mount_pattern(second)}
+
+
 def test_bedrock_does_not_hand_this_server_to_the_proxy(behind_proxy: _Proxy) -> None:
     client = boto3.client(
         "bedrock-runtime", region_name="us-east-1", endpoint_url="http://loop.external.test",
@@ -1088,6 +1175,10 @@ async def test_the_time_spent_looking_a_name_up_comes_off_the_connect_timeout(
     async def note_async(request: httpx.Request) -> None:
         note(request)
 
+    budgets: list[float] = []
+    lookup_within, move_on_after = model_egress._lookup_within, model_egress.anyio.move_on_after
+    monkeypatch.setattr(model_egress, "_lookup_within", lambda host, s: (budgets.append(s), lookup_within(host, s))[1])
+    monkeypatch.setattr(model_egress.anyio, "move_on_after", lambda s, **kw: (budgets.append(s), move_on_after(s, **kw))[1])
     started = time.monotonic()
     if blocking:
         client = httpx.Client(timeout=1)
@@ -1099,6 +1190,7 @@ async def test_the_time_spent_looking_a_name_up_comes_off_the_connect_timeout(
             client.event_hooks = {"request": [*client.event_hooks["request"], note_async]}
             assert (await client.get(url)).text == "ok"
     waited = time.monotonic() - started
+    assert budgets[0] == 0.5, "the lookup gets half the connect timeout, the connection the rest"
     assert 0 < left[0] <= 0.5
     assert waited >= 0.4, "the lookup was not given its share"  # wall-clock-ok: a lower bound on a 0.5 s wait
 
@@ -1472,6 +1564,16 @@ def test_a_product_variable_for_one_scheme_does_not_drop_the_other_schemes_proxy
 def test_an_unused_all_proxy_is_ignored_when_each_scheme_has_a_proxy() -> None:
     out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": "http://o.test:1", "ALL_PROXY": "socks5://o.test:1"})
     assert out["ALL_PROXY"] == ""
+
+
+@pytest.mark.parametrize("spelling", ["ALL_PROXY", "all_proxy"])
+def test_all_proxy_serves_the_scheme_nothing_else_covers(spelling: str) -> None:
+    # Node and aiohttp do not read ALL_PROXY, so the schemes it serves are named for them.
+    out = settings({"PIPESHUB_HTTPS_PROXY": _OURS, spelling: "other.test:3128"})
+    assert out["HTTP_PROXY"] == out["http_proxy"] == "http://other.test:3128"
+    assert out["HTTPS_PROXY"] == _OURS
+    kept = settings({"PIPESHUB_HTTPS_PROXY": _OURS, "HTTP_PROXY": "http://o.test:1", spelling: "other.test:3128"})
+    assert kept.get("HTTP_PROXY", "http://o.test:1") == "http://o.test:1"
 
 
 @pytest.mark.parametrize("raw", [

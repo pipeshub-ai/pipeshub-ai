@@ -2337,6 +2337,29 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   check "compose mounts the certs read-only" "$compose" "./certs:/etc/pipeshub/certs:ro"
   [[ "$compose" == *$'\n  parsing:'* ]] && fail "compose names no parsing service without one" \
     || pass "compose names no parsing service without one"
+
+  printf 'services:\n    pipeshub-ai:\n        image: x\n    parsing:\n        image: x\n' >"$d/wide.yml"
+  BASE_COMPOSE_FILES=(-f "$d/wide.yml")
+  stack_has_parsing && pass "a parsing service is found at any indentation" \
+    || fail "a parsing service is found at any indentation"
+  printf 'services:\n  pipeshub-ai:\n    networks:\n      parsing:\nnetworks:\n  parsing:\n' >"$d/net.yml"
+  BASE_COMPOSE_FILES=(-f "$d/net.yml")
+  stack_has_parsing && fail "a network named parsing is not the parsing service" \
+    || pass "a network named parsing is not the parsing service"
+  # The files this run hands Compose decide, a saved COMPOSE_FILE list included.
+  # shellcheck disable=SC2034  # read by stack_has_parsing
+  COMPOSE_FILES=(-f "$d/wide.yml")
+  stack_has_parsing && pass "a parsing service from the files of this run is found" \
+    || fail "a parsing service from the files of this run is found"
+  unset COMPOSE_FILES
+  eval "$(extract_fn warn_if_parsing_only_in_compose_file "$INNER_INSTALLER")"
+  warn() { echo "WARN: $*"; }
+  # shellcheck disable=SC2034  # read by warn_if_parsing_only_in_compose_file
+  BASE_COMPOSE_FILES=(-f "$d/net.yml") SAVED_COMPOSE_FILE="$d/net.yml:$d/wide.yml"
+  check "parsing named only in COMPOSE_FILE is pointed out" "$(warn_if_parsing_only_in_compose_file)" "PIPESHUB_COMPOSE_OVERRIDES"
+  BASE_COMPOSE_FILES=(-f "$d/wide.yml")
+  check_exact "parsing the installer runs needs no warning" "$(warn_if_parsing_only_in_compose_file)" ""
+  unset BASE_COMPOSE_FILES COMPOSE_FILES SAVED_COMPOSE_FILE
   BASE_COMPOSE_FILES=(-f "$COMPOSE_DIR/docker-compose.yml" -f "$COMPOSE_DIR/docker-compose.parsing.yml")
   write_ca_compose_file "$d/compose.ca.yml"
   parsing="$(sed -n '/^  parsing:$/,$p' "$d/compose.ca.yml")"
@@ -2374,14 +2397,17 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   if ca_bundle_is_current "$d"; then fail "dropping a CA makes the bundle stale"; else pass "dropping a CA makes the bundle stale"; fi
   docker() { return 1; }
   stale="$(ensure_ca_bundle img)" && fail "a bundle that still trusts a dropped CA is not kept" || pass "a bundle that still trusts a dropped CA is not kept"
-  # The run above failed before the app was recreated; the retry must still recreate it for the new CAs.
+  # The run above failed, but the override already names the new CAs: a manual `up` since then would have the
+  # label of the new CAs on a container that loaded the old bundle, so the label must follow the bundle too.
   docker() { printf 'PUBLIC\n\n'; cat; }
-  _CA_CHANGED=false; ensure_ca_bundle img >/dev/null
-  [[ "$_CA_CHANGED" == true ]] && pass "a bundle rebuilt for changed CAs recreates the app, also on a retry" \
-    || fail "a bundle rebuilt for changed CAs recreates the app, also on a retry"
-  _CA_CHANGED=false; ensure_ca_bundle img >/dev/null
-  [[ "$_CA_CHANGED" == false ]] && pass "a bundle already built from these CAs does not recreate the app" \
-    || fail "a bundle already built from these CAs does not recreate the app"
+  label() { grep -F 'com.pipeshub.ca-checksum=' "$CA_COMPOSE_FILE"; }
+  write_ca_compose_file "$CA_COMPOSE_FILE"; before="$(label)"
+  ensure_ca_bundle img >/dev/null; after="$(label)"
+  [[ -n "$after" && "$before" != "$after" ]] && pass "a rebuilt bundle changes the container config, also on a retry" \
+    || fail "a rebuilt bundle changes the container config, also on a retry"
+  ensure_ca_bundle img >/dev/null; write_ca_compose_file "$CA_COMPOSE_FILE"
+  [[ "$(label)" == "$after" ]] && pass "the same CAs and bundle leave the container config alone" \
+    || fail "the same CAs and bundle leave the container config alone"
 
   eval "$(extract_fn engines_compose_files "$INNER_INSTALLER")"
   e="$d/engines"; mkdir -p "$e"; cd "$e" || exit 1
@@ -2390,6 +2416,11 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   BASE_COMPOSE_FILES=(-f docker-compose.yml) CA_COMPOSE_FILE="$e/docker-compose.ca.yml" SAVED_COMPOSE_FILE=docker-compose.yml
   engines_compose_files
   check "an engine restart keeps the CA override with COMPOSE_FILE set" "${COMPOSE_FILES[*]}" "-f $e/docker-compose.ca.yml"
+  printf 'services:\n  parsing:\n    image: x\n' >parsing.yml
+  # shellcheck disable=SC2034  # read by engines_compose_files
+  SAVED_COMPOSE_FILE=docker-compose.yml:parsing.yml
+  engines_compose_files
+  check "an engine step with parsing in COMPOSE_FILE gives it the CAs" "$(cat "$CA_COMPOSE_FILE")" $'\n  parsing:'
   # shellcheck disable=SC2034  # read by engines_compose_files
   SAVED_COMPOSE_FILE=docker-compose.yml:docker-compose.ca.yml
   engines_compose_files
@@ -2431,6 +2462,10 @@ fi
 check "--ca-cert flag is parsed" "$inner" 'CLI_CA_CERTS+=("$2")'
 check "--remove-ca-certs flag is parsed" "$inner" "FLAG_REMOVE_CA_CERTS=true"
 check "CA compose file is included while it exists" "$inner" 'COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")'
+# Compose recreates a service once, for its changed label; a forced recreate after `up` would stop it while it starts.
+forced="$(grep -c -- 'up -d --force-recreate --no-deps pipeshub-ai; then' <<<"$inner")"
+[[ "$forced" == 1 && "$inner" != *_CA_CHANGED* ]] && pass "only rotated signing secrets force a recreate" \
+  || fail "only rotated signing secrets force a recreate (${forced})"
 check "bundle is built after the signature check, before the prebuilt start" "$inner" $'echo false)"\n  # After the signature check, so the bundle is never cut from an image that failed it.\n  ensure_ca_bundle "$_APP_IMAGE"\n  # After the images are verified'
 check "a local build builds the image and the bundle before anything starts" "$inner" $'if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then\n    docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \\\n      || die "Fix the build error above and re-run install.sh."\n    ensure_ca_bundle "$_APP_IMAGE"\n  fi'
 check "--remove-ca-certs drops only the override before the restart" "$inner" $'elif $FLAG_REMOVE_CA_CERTS; then\n  # The running app still has the certificates mounted; they are deleted once\n  # it has been recreated without the override (remove_ca_files).\n  rm -f "$CA_COMPOSE_FILE"\n  success'

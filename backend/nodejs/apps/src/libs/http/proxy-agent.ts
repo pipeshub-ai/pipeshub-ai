@@ -40,7 +40,15 @@ export function assertNativeProxySupport(
   env: NodeJS.ProcessEnv = process.env,
   version: string = process.versions.node,
 ): void {
-  if (!envProxyAgentOptions(env).proxyEnv) return;
+  if (!envProxyAgentOptions({ ...env, NODE_USE_ENV_PROXY: '1' }).proxyEnv) {
+    return;
+  }
+  // Node reads it when it starts, so a value from .env comes too late.
+  if (env.NODE_USE_ENV_PROXY !== '1') {
+    throw new Error(
+      'PIPESHUB_HTTP_PROXY / PIPESHUB_HTTPS_PROXY need NODE_USE_ENV_PROXY=1 in the environment Node starts in.',
+    );
+  }
   const [major = 0, minor = 0] = version.split('.').map(Number);
   if (
     (major === 22 && minor >= 21) ||

@@ -197,6 +197,15 @@ describe('outbound calls behind a forward proxy', () => {
     ).not.to.throw();
   });
 
+  it('refuses a managed proxy that Node was not told to use', () => {
+    for (const NODE_USE_ENV_PROXY of [undefined, '', '0']) {
+      const env = { NODE_USE_ENV_PROXY, PIPESHUB_HTTPS_PROXY: 'http://u:secret@proxy:3128' };
+      expect(() => assertNativeProxySupport(env, '24.14.0')).to.throw('NODE_USE_ENV_PROXY=1');
+      expect(() => assertNativeProxySupport(env, '24.14.0')).not.to.throw(/secret/);
+    }
+    expect(() => assertNativeProxySupport({ HTTPS_PROXY: 'http://proxy:3128' }, '24.14.0')).not.to.throw();
+  });
+
   it('stops the API at start on such a Node', async function () {
     this.timeout(120000);
     const stderr = await child(
