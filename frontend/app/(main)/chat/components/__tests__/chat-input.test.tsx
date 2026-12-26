@@ -219,6 +219,7 @@ import { chatSlots, useAuthStore } from '@/config';
 import { HINT_INTERVAL_MS } from '@/chat/hooks/use-rotating-hint';
 import { DRAFT_SAVE_DEBOUNCE_MS } from '@/chat/hooks/use-composer-draft';
 import { loadDraft, saveDraft } from '@/chat/utils/composer-draft';
+import { giveBackText } from '@/chat/utils/queued-send';
 import { allowChatDraftWrites, discardAllChatDrafts } from '@/lib/storage/chat-drafts';
 import type { AttachmentRef } from '@/chat/types';
 import { ChatApi } from '@/chat/api';
@@ -1771,7 +1772,7 @@ describe('ChatInput — regenerate and edit a previous message', () => {
       expect(useChatStore.getState().slots[slotId].composerRestore).toBe('Edited question, again');
     });
 
-    it('keeps those words in the draft of their own chat, so a reload in the other one does not lose them', async () => {
+    it.each([['another chat is opened', false], ['the page is left', true]])('keeps those words in the draft of their own chat when %s, so a reload does not lose them', async (_label, leaves) => {
       const key = 'pipeshub-chat-draft:u1:-:conv-1';
       window.localStorage.clear();
       allowChatDraftWrites();
@@ -1781,20 +1782,51 @@ describe('ChatInput — regenerate and edit a previous message', () => {
         saveDraft(key, 'Typed before the edit');
         const check = deferred<unknown>();
         loseSource(() => check.promise);
-        renderInput({ onUploadFile: vi.fn(), onDeleteFile: vi.fn(), persistDraft: true });
+        const props = { onUploadFile: vi.fn(), onDeleteFile: vi.fn(), persistDraft: true };
+        const { unmount } = renderInput(props);
         act(() => {
           useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question', appliedFilters: LOST });
         });
         type('Edited question');
         fireEvent.keyDown(composer(), { key: 'Enter' });
-        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        // The chat stays the active one when its page is left.
+        if (leaves) unmount();
+        else act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
         await act(async () => check.resolve({ breadcrumbs: [] }));
 
         expect(loadDraft(key)).toBe('Edited question\nTyped before the edit');
-        expect(composer().value).toBe('');
         // Back in it, the box has them once.
-        act(() => useChatStore.setState({ activeSlotId: slotId }));
+        if (leaves) renderInput(props);
+        else {
+          expect(composer().value).toBe('');
+          act(() => useChatStore.setState({ activeSlotId: slotId }));
+        }
         expect(composer().value).toBe('Edited question\nTyped before the edit');
+      } finally {
+        useAuthStore.setState({ user: null });
+        window.localStorage.clear();
+      }
+    });
+
+    it('has each question once that came back during an edit and after the chat was left', () => {
+      const key = 'pipeshub-chat-draft:u1:-:conv-1';
+      window.localStorage.clear();
+      allowChatDraftWrites();
+      useAuthStore.setState({ user: { id: 'u1' } });
+      try {
+        const slotId = openActiveConversation();
+        saveDraft(key, 'Typed before');
+        renderInput({ persistDraft: true });
+        act(() => {
+          useCommandStore.getState().dispatch('showEditQuery', { messageId: 'msg-3', text: 'Original question' });
+        });
+        act(() => giveBackText(slotId, 'First'));
+        act(() => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-other') }));
+        act(() => giveBackText(slotId, 'Second'));
+        act(() => giveBackText(slotId, 'Third'));
+        expect(loadDraft(key)).toBe('Third\nSecond\nFirst\nTyped before');
+        act(() => useChatStore.setState({ activeSlotId: slotId }));
+        expect(composer().value).toBe('Third\nSecond\nFirst\nTyped before');
       } finally {
         useAuthStore.setState({ user: null });
         window.localStorage.clear();
