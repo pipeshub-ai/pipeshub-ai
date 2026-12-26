@@ -199,7 +199,7 @@ describe('MongoProjectRepository.upsertMembers with ownerUserId', () => {
     project.save = sinon.stub().rejects(new mongoose.Error.DocumentNotFoundError({} as never));
     const read = sinon.stub(Project, 'findOne').resolves(project);
     expect(await add(project._id.toString())).to.equal(null);
-    expect(String((read.firstCall.args[0] as { userId: unknown }).userId)).to.equal(OWNER_ID);
+    expect(String((read.firstCall.args[0] as unknown as { userId: unknown }).userId)).to.equal(OWNER_ID);
     expect(String(project.$where.userId)).to.equal(OWNER_ID);
   });
 
