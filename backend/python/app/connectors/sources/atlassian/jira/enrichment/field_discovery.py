@@ -93,7 +93,7 @@ class Account(Enum):
     UNKNOWN = "unknown"
 
 
-def _account_of(response: HTTPResponse) -> Account:
+def account_of(response: HTTPResponse) -> Account:
     """The account an answer names itself: Cloud its id in ``X-AAccountId``, Data Center the name, or ``anonymous``, in
     ``X-AUSERNAME``. A proxy may drop either."""
     headers = response.headers
@@ -153,7 +153,7 @@ async def _read_field_list(
     fields_list = _parse_fields_response(response.json())
     if not fields_list:
         raise FieldListNotRead("no fields in the answer")
-    account = _account_of(response)
+    account = account_of(response)
     if account is Account.UNKNOWN and sign_in_of(connector_id) == signed_in:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout_at(deadline):

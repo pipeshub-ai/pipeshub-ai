@@ -252,6 +252,9 @@ names (`app/connectors/sources/atlassian/jira/enrichment/site_fields.py`).
   is none, or the section fails, a line says so, so a missing field is not taken for an empty one. The same line ends the
   stored text when the issue itself could not be read. A ticket with no Jira to ask (no client, or an address that is not
   allowed) gets none.
+- **An issue found with a token that is not signed in** (a public one) is shown with the line that the ticket may have more
+  fields, as is one found while the token was replaced. The search's answer mostly names its account; when it does not,
+  `/myself` is asked, but only if Jira has not confirmed the account in the last 10 minutes.
 - **An issue Jira no longer returns** (deleted, or hidden from the connector) gets a line of its own, once `GET /myself`
   confirms the account. An open waits half a second for that; a slower answer counts for the next 10 minutes. Without
   one, the issue counts as not read.

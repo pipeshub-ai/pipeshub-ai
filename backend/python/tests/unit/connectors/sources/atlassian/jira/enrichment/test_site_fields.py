@@ -36,6 +36,7 @@ from app.models.entities import OriginTypes, RecordType, TicketRecord
 from app.sources.client.http.address_guard import AddressNotAllowedError
 from app.utils import fetch_full_record
 from app.utils.chat_helpers import record_to_message_content
+from tests.support.settle import settle
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -956,13 +957,13 @@ async def test_a_read_started_before_new_credentials_neither_delays_nor_stands_i
         return {}
 
     first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
-    await asyncio.wait_for(started.wait(), 1)
+    await settle(started.wait())
     old = field_lists._reads["field-list", "c1"]
     field_lists.signed_in_again("c1")
-    await asyncio.wait_for(field_lists.field_ids_for_open("c1", with_the_new_token), 1)
+    await settle(field_lists.field_ids_for_open("c1", with_the_new_token))
     new = field_lists._reads["field-list", "c1"]
     if new is not old:
-        await asyncio.wait_for(asyncio.shield(new), 1)
+        await settle(new)
     release.set()
     await asyncio.gather(old, first, return_exceptions=True)
 
@@ -1026,7 +1027,7 @@ async def test_a_read_that_fails_after_new_credentials_sets_no_wait(known: bool)
         raise RuntimeError("401")
 
     first = asyncio.create_task(field_lists.field_ids_for_open("c1", with_the_old_token))
-    await asyncio.wait_for(started.wait(), 1)
+    await settle(started.wait())
     old = field_lists._reads["field-list", "c1"]
     field_lists.signed_in_again("c1")
     release.set()
