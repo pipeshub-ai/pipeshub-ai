@@ -512,7 +512,8 @@ export function MessageActions({
 
   const handleCopyText = useCallback(() => {
     const texts = [...(earlierAnswers ?? []).map((reply) => reply.text), content];
-    const plainText = stripMarkdownAndCitations(chatExtension.answer.toPlainText(joinAnswers(texts)));
+    // Each on its own: a reply that starts with a source marker would take the empty line before it along.
+    const plainText = joinAnswers(texts.map((text) => stripMarkdownAndCitations(chatExtension.answer.toPlainText(text))));
     copyToClipboard(plainText, t('chat.copiedAsText'));
   }, [content, earlierAnswers, copyToClipboard, t]);
 

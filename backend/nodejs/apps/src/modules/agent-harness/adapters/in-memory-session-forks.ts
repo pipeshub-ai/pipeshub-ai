@@ -1,5 +1,6 @@
 import type { TurnLabel } from '../domain/turn-labels';
 import { randomUUID } from 'node:crypto';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
 import {
   copiedParts,
   ForkCitationData,
@@ -165,6 +166,17 @@ export class InMemorySessionForkStore implements SessionForkStore<InMemoryForkTx
         senderId: null,
         content: message.content,
         ...copiedParts(message),
+        ...(message.earlier !== undefined && {
+          // What the persistent stores read back from the stored transcript.
+          earlier: structuredClone(message.earlier).map((part) =>
+            part.type === 'text'
+              ? part
+              : {
+                  ...part,
+                  othersContent: splitQuotedSelection(part.content).question,
+                },
+          ),
+        }),
         citations: message.citations.map(({ data, ...use }) => ({
           ...use,
           citationId: this.addCitation(data),

@@ -1257,6 +1257,17 @@ export function describeSessionForkContract<Tx>(
         expect(JSON.stringify(hidden)).to.not.match(/STORY|quince/);
       });
 
+      it('a copy of a copy still holds them', async () => {
+        const s = await answered(whole);
+        for (const who of [s.alice, s.bob]) {
+          const first = await forkAs(world, s, who);
+          const kept = (await world.backend.messages(first.sessionId))[1]!.parts;
+          const second = await forkAs(world, { ...s, sessionId: first.sessionId }, who, 'key-again');
+          expect(JSON.stringify(kept)).to.include('THE STORY');
+          expect((await world.backend.messages(second.sessionId))[1]!.parts).to.deep.equal(kept);
+        }
+      });
+
       it('any other list, or none, leaves him the last reply', async () => {
         const notCounted = { recordIds: ['rec-A'], complete: true };
         for (const list of [undefined, notCounted, { ...whole, complete: false }, { ...whole, recordIds: ['rec-A', 'rec-CLOSED'] }, { ...whole, recordIds: ['live:1'] }]) {
