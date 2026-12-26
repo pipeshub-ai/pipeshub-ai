@@ -103,8 +103,10 @@ from .ops.turn_people import gate_once_per_call, ids_by_turn_people, turn_people
 from .resolver import RecordResolver
 from .views import (
     LISTING_RESERVE_CHARS,
+    MIN_PAGE_ROWS,
     NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
+    NO_SHORTER_PAGE_NOTE,
     listing_fits,
     render_lookup_result_with_ids,
     render_navigation_view_with_ids,
@@ -571,7 +573,7 @@ class KnowledgeGraph:
         node_types = node_types if node_types else None
 
         page = max(1, page)
-        limit = min(max(50, limit), 200)
+        limit = min(max(MIN_PAGE_ROWS, limit), 200)
         depth = min(max(1, depth), 3)
 
         # Same parser knowledgegraph__search uses for its own
@@ -873,7 +875,7 @@ class KnowledgeGraph:
         )
         note_named(state, **_label_ids_in_view(view))
         if view.pagination is not None and not _has_cursors(view):
-            text += f"\n\n{NO_CURSOR_NOTE}"
+            text += f"\n\n{NO_CURSOR_NOTE if limit > MIN_PAGE_ROWS else NO_SHORTER_PAGE_NOTE}"
         if unnamed_sources:
             text += f"\n\n{unnamed_sources_note(unnamed_sources)}"
 

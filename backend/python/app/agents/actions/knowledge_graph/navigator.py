@@ -544,6 +544,7 @@ class GraphNavigator:
 
         return NavigationView(
             cursor_after=response.cursor_after,
+            depth=depth,
             current=current,
             breadcrumbs=breadcrumbs,
             rows=rows,

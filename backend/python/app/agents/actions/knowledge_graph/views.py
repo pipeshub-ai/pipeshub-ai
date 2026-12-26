@@ -70,6 +70,10 @@ NO_ROOM_NOTE = (
 )
 # Printed with a listing whose cursors could not be signed: it cannot go on after a row in the middle of its page.
 NO_CURSOR_NOTE = "(To see fewer rows at a time, list again from page 1 with a smaller limit.)"
+# The same for a page already as short as a page may be.
+NO_SHORTER_PAGE_NOTE = "(A page cannot be shorter than this: to see fewer rows, list one folder, type or date range.)"
+# The fewest children `navigate` lists on a page, whatever limit is asked for.
+MIN_PAGE_ROWS = 50
 PREPARING = "This source is still being prepared, so nothing can be listed yet. Try again in a moment."
 
 
@@ -534,7 +538,8 @@ def _render_navigation(
         # The cursor resumes where this page ended, at any depth; page numbers stop at 50.
         at = f'node_id="{_short(view.current.id, shortener)}", ' if view.current else ""
         more = f'cursor="{pag.next_cursor}"' if pag.next_cursor else f"page={pag.page + 1}"
-        hints.append(f"navigate({at}{more}) for more" + (" (later pages may hold matches)" if view.rows_filtered else ""))
+        levels = f", depth={view.depth}" if view.depth > 1 else ""
+        hints.append(f"navigate({at}{more}{levels}) for more" + (" (later pages may hold matches)" if view.rows_filtered else ""))
     # Only a numbered page can name the one before it: a page reached by cursor has no number and no cursor back.
     if pag and pag.has_prev and view.current and pag.page and pag.page > 2:
         hints.append(
@@ -654,7 +659,8 @@ def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
     rows = lines[at + 1:end]
     numbered = _ROWS_HEADER.fullmatch(lines[at])
     first, total = (int(numbered[1]), numbered[3]) if numbered and numbered[1] else (None, "")
-    next_call = next((line for line in reversed(lines[end:]) if ") for more" in line), None)
+    # The line of next calls, never a related row whose name reads like one.
+    next_call = next((line for line in reversed(lines[end:]) if line.startswith("Next: ") and ") for more" in line), None)
 
     # Whether listing again here is sure to show a row. Counted on the safe side, everything this answer prints
     # around its rows, one row and, on top of the cursor already among them, one more: the new call's own may be
@@ -666,6 +672,9 @@ def cut_listing(text: str, limit: int, *, can_call: bool = True) -> str | None:
     no_way_on = _NO_ROOM_FOR_THE_REST if can_call else _NO_CALL_FOR_THE_REST
     again = again and can_call
     unsigned = NO_CURSOR_NOTE in lines[end:]
+    if NO_SHORTER_PAGE_NOTE in lines[end:]:
+        # The same page is all another call could list.
+        again = False
 
     def cut(count: int) -> str:
         head = lines[:at]

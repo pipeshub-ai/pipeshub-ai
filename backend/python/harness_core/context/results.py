@@ -103,7 +103,8 @@ def note_result_room(room_tokens: int) -> None:
 
 def running_result_cap(policy_cap: object) -> int | None:
     """The characters of the running call's result that will survive the cuts made after it: the loop's, or the
-    caller's own cap where no window is named (an engine's gateway); None where neither is known."""
+    caller's own cap where no window is named (an engine's gateway); None where neither is known, 0 where there is
+    known to be no room."""
     batch = _RUNNING_BATCH.get()
     if batch is None:
         return None
@@ -112,10 +113,11 @@ def running_result_cap(policy_cap: object) -> int | None:
     ceiling = min(loop_result_cap(policy_cap), batch.max_chars or RESULT_CAP_CHARS)
     cap = batch_result_cap(batch.size, batch.window_tokens, ceiling)
     room = _RESULT_ROOM.get()
-    fitting = None if room is None else fitting_result_cap(
-        room, batch.call_tokens, max(batch.size, 1), EMPTY_RESULT_TOKENS,
-    )
-    return cap if fitting is None else min(cap, fitting)
+    if room is None:
+        # Not known: no request of this attempt was shaped, or the context compiler builds them, which cuts a result by
+        # its batch's share alone.
+        return cap
+    return min(cap, fitting_result_cap(room, batch.call_tokens, max(batch.size, 1), EMPTY_RESULT_TOKENS) or 0)
 
 
 class ResultCut(Protocol):

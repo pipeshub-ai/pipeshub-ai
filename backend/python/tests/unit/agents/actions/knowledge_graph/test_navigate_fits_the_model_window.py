@@ -42,6 +42,7 @@ from app.agents.actions.knowledge_graph.views import (
     NAVIGATE_TOOL_NAME,
     NO_CURSOR_NOTE,
     NO_ROOM_NOTE,
+    NO_SHORTER_PAGE_NOTE,
     listing_fits,
     render_navigation_view_with_ids,
     rows_within,
@@ -88,7 +89,7 @@ from tests.unit.harness_core.durable.support import Crash, World, reply, scripte
 
 _ROWS = 454
 # The listing service signs its cursors, so they carry dots.
-_CURSOR = re.compile(r'cursor="([^"]+)"\) for more')
+_CURSOR = re.compile(r'cursor="([^"]+)"(?:, depth=\d)?\) for more')
 
 
 def _tool(rows: list[dict], **state_values: object) -> tuple[KnowledgeGraph, AsyncMock]:
@@ -921,6 +922,50 @@ async def test_a_listing_without_cursors_is_said_to_need_a_smaller_limit() -> No
     cut = _cap(text, 5_000)
 
     assert "list again from page 1 with a smaller limit" in cut and "same navigate call again" not in cut
+
+
+async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_limit() -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    tool.state["config_service"].get_config = AsyncMock(return_value={})
+    _, text = await tool.navigate(node_id="space-1", limit=10)
+    assert len(_ROW_ID.findall(text)) == 50 and NO_SHORTER_PAGE_NOTE in text and "smaller limit" not in text
+
+    cut = _cap(text, 5_000)
+
+    assert "are not shown" in cut and "narrower question" in cut
+    assert "smaller limit" not in cut and "navigate call again" not in cut
+
+
+@pytest.mark.parametrize("room", [100, 60, -500])
+async def test_no_room_left_is_not_taken_for_room_unknown(room: int) -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    with result_batch(1, 32_000, call_tokens=100):
+        assert running_result_cap(None) == batch_result_cap(1, 32_000)
+        note_result_room(room)
+        assert running_result_cap(None) == 0
+        assert await tool.navigate(node_id="space-1", limit=100) == (False, NO_ROOM_NOTE)
+
+
+async def test_the_next_call_of_a_deeper_listing_asks_for_the_same_depth() -> None:
+    tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    with result_batch(1, 32_000):
+        _, deep = await tool.navigate(node_id="space-1", depth=2, limit=100)
+        _, children = await tool.navigate(node_id="space-1", limit=100)
+
+    assert re.search(r'navigate\(node_id="space-1", cursor="[^"]+", depth=2\) for more', deep)
+    assert re.search(r'cursor="[^"]+"\) for more', children)
+
+
+def test_a_related_items_name_is_not_taken_for_the_next_call() -> None:
+    view = _related_view(name="Plan (phase 2) for more")
+    view.pagination = view.pagination.model_copy(update={"has_next": False, "next_cursor": None})
+    text, _ = render_navigation_view_with_ids(view, 1)
+    assert "(phase 2) for more" in text and "navigate(" in text
+    rows_end = text.index("Related:")
+
+    for limit in range(rows_end + 430, len(text), 40):
+        said = _cap(text, limit).split("by budget_reduction]")[1]
+        assert said == "\nEvery row above is whole; what followed them was left out to save room."
 
 
 def test_whether_a_page_fits_counts_the_citation_ids_it_may_carry() -> None:
