@@ -253,6 +253,15 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
       expect(await seen({}, { ...refs, sourcesRead: { recordIds: ['r-kept'], complete: true, asAgent: true } })).to.not.deep.equal(DELETED)
     })
 
+    it("does not take the chat owner's question that names nobody for a co-writer's own", async () => {
+      const brought = { ...question, _id: 'q0', seq: 0, authorUserId: undefined, attachments: [{ recordId: 'r-gone' }] }
+      const theirs = answer({ content: 'It says 185k.', sourcesRead: { recordIds: ['r-gone'], complete: true, told: ['r-gone'] } })
+      const seen = async (owner: string) =>
+        hiddenOf((await redactMessagesFor(appConfig, viewerOf(DANA, ORG), [brought, question, theirs], (m) => ownerOf(m) ?? owner, { known: settled() }))[2])
+      expect(await seen(CAROL)).to.deep.equal(LOST)
+      expect(await seen(DANA), 'their own chat').to.deep.equal(DELETED)
+    })
+
     it('tells another reader as before', async () => {
       expect(hiddenOf((await view(said('r-gone'), CAROL, settled()))[1])).to.deep.equal(LOST)
     })

@@ -1751,7 +1751,10 @@ export const redactMessagesFor = async <M extends ViewerMessage>(
   const broughtByViewer = new Set(
     messages
       .filter(
-        (m) => m.messageType === 'user_query' && isAskedBy(m, viewer.userId),
+        (m) =>
+          m.messageType === 'user_query' &&
+          !isOthers(m) &&
+          isAskedBy(m, viewer.userId),
       )
       .flatMap((m) => [...attachedIds(m), ...referencedIds(m)]),
   );
