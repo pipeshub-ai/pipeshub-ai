@@ -521,6 +521,30 @@ class TestARemovedAccountIsNoStub:
 
         asyncio.run(_run())
 
+    def test_neo4j_gives_the_address_up_and_moves_it_in_one_real_transaction(self) -> None:
+        """Also with NEO4J_EXPLICIT_TRANSACTIONS=false: an address given up by itself is not found by the next try."""
+
+        async def _run() -> None:
+            provider = Neo4jProvider(logger=MagicMock(), config_service=MagicMock())
+            removed = {"id": "removed-key", "userId": "c" * 24, "email": "b@x.com", "isActive": False, "kind": "human"}
+            await _run_apply(provider, keep={"id": "keep-key", "userId": "a" * 24}, peers=[removed])
+            assert provider.begin_transaction.await_args.kwargs == {"explicit": True}
+
+        asyncio.run(_run())
+
+    @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
+    def test_a_cancelled_write_closes_its_transaction(self, provider_cls) -> None:
+        async def _run() -> None:
+            provider = provider_cls(logger=MagicMock(), config_service=MagicMock())
+            keep = {"id": "keep-key", "_key": "keep-key", "userId": "a" * 24}
+            stub = {"id": "stub-key", "_key": "stub-key", "userId": "google-99"}
+            with pytest.raises(asyncio.CancelledError):
+                await _run_apply(provider, keep=keep, peers=[keep, stub], absorb_error=asyncio.CancelledError())
+            provider.rollback_transaction.assert_awaited_once_with("txn")
+            provider.commit_transaction.assert_not_awaited()
+
+        asyncio.run(_run())
+
     @pytest.mark.parametrize("provider_cls", [Neo4jProvider, ArangoHTTPProvider])
     @pytest.mark.parametrize("then", ["active again", "moved away", "changes again"])
     def test_one_restored_or_moved_meanwhile_keeps_its_address_and_is_judged_once_more(self, provider_cls, then: str) -> None:
@@ -568,7 +592,7 @@ class TestARemovedAccountIsNoStub:
     def test_every_store_reads_changed_peers_again(self) -> None:
         for cls in (Neo4jProvider, ArangoHTTPProvider, PostgresGraphProvider):
             layers = [cls.apply_verified_user_email]
-            inspect.unwrap(layers[0], stop=lambda f: layers.append(f) or False)
+            inspect.unwrap(layers[0], stop=lambda f, layers=layers: layers.append(f) or False)
             assert reads_changed_peers_again(AsyncMock()).__code__ in {f.__code__ for f in layers}, cls.__name__
 
     def test_an_unreadable_membership_is_no_answer(self) -> None:

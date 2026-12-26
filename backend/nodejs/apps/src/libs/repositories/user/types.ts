@@ -382,6 +382,24 @@ export interface UserRepository {
     restoredAt: number,
     purge: UserPurgeState | null,
   ): Promise<void>;
+  /**
+   * Takes one project off `purge.heirProjectRoles` of the person restored at `restoredAt`, while that restore is open.
+   * False when it is not on the list any more: another run took it, and its role is not this run's to give.
+   */
+  takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /** Puts back what `takeHeirProjectRole` took, for a store without transactions, while that restore is open. */
+  putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void>;
   /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
   stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
   /**

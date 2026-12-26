@@ -8804,6 +8804,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         txn = await self.begin_transaction(
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
+            explicit=True,  # an address given up without the rest could not be found by the next try
         )
         try:
             # First: where each statement commits by itself, a refusal here must leave the stubs as they were.
@@ -8824,7 +8825,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 transaction=txn,
             )
             await self.commit_transaction(txn)
-        except Exception:
+        except BaseException:  # a cancellation too: the open transaction holds its locks and a connection
             await self.rollback_transaction(txn)
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}

@@ -426,10 +426,11 @@ export class PgProjectRepository implements ProjectRepository, Importable {
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts: { onlyNew?: boolean; tx?: Tx } = {},
   ): Promise<ProjectDto | null> {
     const oid = oidOf(id);
     if (!oid) return null;
-    return inUnit(undefined, { write: true }, async (k) => {
+    return inUnit(opts.tx, { write: true }, async (k) => {
       const project = await lockLive(k, oid);
       if (!project) return null;
       const by = oidOf(addedBy);
@@ -450,9 +451,18 @@ export class PgProjectRepository implements ProjectRepository, Importable {
         const { rows } = await k.query<{ inserted: boolean }>(
           `/* pipeshub:content.project_member_upsert */ INSERT INTO content.project_members (org_id, project_id, principal_type, principal_id, role, added_by, added_at, pos)
              VALUES ($1, $2::text, $3, $4::text, $5, $6::text, $7, (SELECT COALESCE(max(pos) + 1, 0) FROM content.project_members WHERE org_id = $1 AND project_id = $2::text))
-             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role
+             ON CONFLICT (org_id, project_id, principal_type, principal_id) DO UPDATE SET role = EXCLUDED.role WHERE NOT $8::boolean
              RETURNING (xmax = 0) AS inserted`,
-          [k.orgId, oid, m.principalType, who, m.role, by, touchedAt()],
+          [
+            k.orgId,
+            oid,
+            m.principalType,
+            who,
+            m.role,
+            by,
+            touchedAt(),
+            opts.onlyNew ?? false,
+          ],
         );
         if (rows[0]?.inserted) added += 1;
       }

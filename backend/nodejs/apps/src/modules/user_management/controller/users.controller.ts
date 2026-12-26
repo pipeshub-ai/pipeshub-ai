@@ -3235,7 +3235,7 @@ export class UserController {
       });
       failed ??= failure;
     };
-    let returned: Partial<UserAddedEvent> = {};
+    let returned: Partial<UserAddedEvent>;
     try {
       const returnedCollections = await giveBackProjects(orgId, userId, purge);
       returned = { returnedCollections };
