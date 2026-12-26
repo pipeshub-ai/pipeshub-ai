@@ -44,6 +44,7 @@ import {
   isNoSuchObject,
   readGcsObject,
   writeGcsObject,
+  endingBy,
 } from '../utils/gcs-client.util';
 import { normalizeEtag, type ObjectStat } from '../utils/storage-fingerprint';
 import { encodeRFC5987 } from '../utils/utils';
@@ -53,10 +54,7 @@ export const GCS_HOST = 'storage.googleapis.com';
 /** With the server's identity Google signs the link itself, and only guarantees the key it used for 12 hours. */
 const ADC_LINK_MAX_MS = 12 * 60 * 60 * 1000;
 
-/**
- * Files up to this size go in one request, which shows no progress while it is sent: 1 MiB needs 23 KiB/s to make the
- * allowed 46 s. Larger ones use a resumable upload, watched as it goes.
- */
+/** Files up to this size go in one request; larger ones use a resumable upload, watched as it goes. */
 const RESUMABLE_ABOVE_BYTES = 1024 * 1024;
 const DIRECT_UPLOAD_TTL_MS = 3600_000;
 /** Requests in flight at once for a batch of deletes. */
@@ -598,7 +596,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
         this.inBatches(items, ({ key, etag }) => {
           const deadline = Date.now() + this.callDeadlineMs;
           return withDeadline(
-            (async () => {
+            endingBy(deadline, async () => {
               const listed = versionOf(etag);
               let { generation } = listed;
               if (generation === undefined) {
@@ -624,7 +622,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
                 if (gcsStatusOf(error) === 412) changed.push(key);
                 else if (!isNoSuchObject(error)) throw error;
               }
-            })(),
+            }),
             this.callDeadlineMs,
             'delete by version',
           );

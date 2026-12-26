@@ -1,5 +1,6 @@
 import 'reflect-metadata'
 import { createHash, generateKeyPairSync } from 'crypto'
+import { tmpdir } from 'os'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import type { AddressInfo } from 'net'
 import { Readable, Writable } from 'stream'
@@ -9,7 +10,7 @@ import sinon from 'sinon'
 import nock from 'nock'
 import axios from 'axios'
 import { File, Storage } from '@google-cloud/storage'
-import { GoogleAuth, PassThroughClient } from 'google-auth-library'
+import { gcpMetadata, GoogleAuth, PassThroughClient } from 'google-auth-library'
 import GoogleCloudStorageAdapter from '../../../../src/modules/storage/providers/gcs.provider'
 import { endRequestsAtDeadline, gcsClient, gcsRequestDeadline, gcsUploadRetry, parseServiceAccountKey, readGcsObject, writeGcsObject } from '../../../../src/modules/storage/utils/gcs-client.util'
 import { checkGcsAccess } from '../../../../src/modules/storage/utils/gcs-health-check.util'
@@ -277,6 +278,37 @@ describe('GoogleCloudStorageAdapter', () => {
     } as never)
 
     expect(createWriteStream.firstCall.args[0]).to.include({ resumable: true })
+  })
+
+  // Nothing shows whether an upload this small is moving: the buffers on the way take all of it at once.
+  const answeredAfter = async (seconds: number) => {
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let answer: (() => void) | undefined
+    const file = {
+      getMetadata: sinon.stub().rejects(vendorError('No such object: bucket/k', 404)),
+      createWriteStream: () => new Writable({
+        write: (_chunk, _encoding, done) => done(),
+        final: (done) => { answer = done },
+      }),
+    } as unknown as File
+    const outcome = writeGcsObject(file, Buffer.alloc(1024 * 1024), { resumable: false }).then(
+      () => 'written',
+      (error: Error) => error.name,
+    )
+    for (let i = 0; i < 100 && !answer; i += 1) await new Promise((resolve) => setImmediate(resolve))
+    await clock.tickAsync(seconds * 1000)
+    answer!()
+    return outcome
+  }
+
+  it('waits for 1 MiB sent at 16 KiB/s', async () => {
+    expect(await answeredAfter(64)).to.equal('written')
+  })
+
+  it('does not wait for ever for an upload that is never answered', async () => {
+    sinon.stub(gcsUploadRetry, 'attempts').value(1)
+
+    expect(await answeredAfter(95)).to.equal('TimeoutError')
   })
 
   it('writes the whole buffer in one request, with its type', async () => {
@@ -784,6 +816,145 @@ describe('Google Cloud Storage calls that are not answered', () => {
       await dropped
     })
   }
+
+  it('aborts a delete by version at the time its call has left, not a fresh deadline', async () => {
+    sinon.stub(gcsRequestDeadline, 'ms').value(60_000)
+    let closed: (() => void) | undefined
+    const dropped = new Promise<void>((resolve) => { closed = resolve })
+    handle = (request, response) => {
+      if (request.method === 'DELETE') { response.on('close', () => closed!()); return }
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ name: 'k', md5Hash: createHash('md5').update('x').digest('base64'), generation: '7' }))
+    }
+    const bucket = object().bucket
+    endRequestsAtDeadline(bucket.storage)
+    const adapter = new GoogleCloudStorageAdapter(SETTINGS, bucket.storage)
+    adapter.callDeadlineMs = 500
+    // A slow ETag read leaves the delete less than the whole deadline.
+    sinon.stub(adapter as unknown as { etagOf: () => Promise<string> }, 'etagOf').callsFake(async () => {
+      await later(100)
+      return 'e'
+    })
+
+    await rejection(adapter.deleteObjectsIfMatch([{ key: 'k', etag: 'e' }]))
+
+    await dropped
+  })
+
+  // The real library retries a failed resumable upload itself and keeps only the last piece it was handed, so its
+  // own retry cannot resend the file.
+  const flaky = (first: 'unavailable' | 'reset' | 'storedThenReset') => {
+    const body = Buffer.alloc(1536 * 1024, 'r')
+    let stored: Buffer | undefined
+    let failed = false
+    const sessions: (string | null)[] = []
+    const json = (response: ServerResponse, status: number, value: object) => {
+      response.writeHead(status, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(value))
+    }
+    const found = () => ({
+      name: 'k', bucket: 'bucket', generation: '1', size: String(stored!.length),
+      md5Hash: createHash('md5').update(stored!).digest('base64'),
+    })
+    handle = (request, response) => {
+      const url = new URL(request.url!, 'http://localhost')
+      if (request.method === 'GET') {
+        if (stored) json(response, 200, found())
+        else json(response, 404, { error: { code: 404, message: 'No such object: bucket/k' } })
+        return
+      }
+      if (request.method === 'POST') {
+        request.resume()
+        const match = url.searchParams.get('ifGenerationMatch')
+        sessions.push(match)
+        if (stored && match !== '1') {
+          json(response, 412, { error: { code: 412, message: 'conditionNotMet' } })
+          return
+        }
+        const { port } = server.address() as AddressInfo
+        response.writeHead(200, { location: `http://127.0.0.1:${port}/session` })
+        response.end()
+        return
+      }
+      if (String(request.headers['content-range']).startsWith('bytes */')) {
+        request.resume()
+        if (stored) json(response, 200, found())
+        else { response.writeHead(308); response.end() }
+        return
+      }
+      const chunks: Buffer[] = []
+      const failing = !failed
+      failed = true
+      request.on('data', (chunk: Buffer) => {
+        chunks.push(chunk)
+        if (failing && first === 'reset' && Buffer.concat(chunks).length > 512 * 1024) request.socket.destroy()
+      })
+      request.on('end', () => {
+        if (failing && first === 'unavailable') {
+          json(response, 503, { error: { code: 503, message: 'backendError' } })
+          return
+        }
+        stored = Buffer.concat(chunks)
+        if (failing && first === 'storedThenReset') request.socket.destroy()
+        else json(response, 200, found())
+      })
+    }
+    const { port } = server.address() as AddressInfo
+    const file = new Storage({
+      apiEndpoint: `http://127.0.0.1:${port}`,
+      projectId: 'p',
+      authClient: new PassThroughClient(),
+      retryOptions: { maxRetryDelay: 1 },
+    }).bucket('bucket').file('k')
+    return { file, body, sessions, stored: () => stored }
+  }
+
+  for (const [name, first] of [
+    ['is answered 503', 'unavailable'],
+    ['loses its connection midway', 'reset'],
+    ['loses the answer to a stored file', 'storedThenReset'],
+  ] as const) {
+    it(`finishes a resumable upload that ${name} once`, async () => {
+      sinon.stub(gcsUploadRetry, 'baseDelayMs').value(1)
+      const { file, body, sessions, stored } = flaky(first)
+
+      await writeGcsObject(file, body, { resumable: true, validation: false }, IDLE_MS)
+
+      expect(stored()?.equals(body)).to.equal(true)
+      // Every new session carries the precondition the write began with.
+      expect(new Set(sessions)).to.deep.equal(new Set(['0']))
+    })
+  }
+
+  it('looks for its identity again after finding none', async () => {
+    const found = { HOME: process.env.HOME, host: process.env.GCE_METADATA_HOST, key: process.env.GOOGLE_APPLICATION_CREDENTIALS }
+    let status = 503
+    handle = (_request, response) => {
+      response.writeHead(status, { 'metadata-flavor': 'Google' })
+      response.end(status === 200 ? 'p' : '')
+    }
+    // No key file of this machine's, and a metadata service that is this test's.
+    process.env.HOME = tmpdir()
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS
+    process.env.GCE_METADATA_HOST = `127.0.0.1:${(server.address() as AddressInfo).port}`
+    gcpMetadata.resetIsAvailableCache()
+    const signIn = () =>
+      (gcsClient({ authMethod: 'applicationDefault' }) as unknown as {
+        storageTransport: { authClient: GoogleAuth }
+      }).storageTransport.authClient.getClient()
+    try {
+      await rejection(signIn())
+      status = 200
+
+      await signIn()
+    } finally {
+      for (const [name, value] of [['HOME', found.HOME], ['GCE_METADATA_HOST', found.host], ['GOOGLE_APPLICATION_CREDENTIALS', found.key]] as const) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      gcpMetadata.resetIsAvailableCache()
+    }
+  })
 
   const DATA = Buffer.alloc(24 * 1024 * 1024, 'u')
   /** A resumable upload whose bytes are taken `perPause` at a time; with `stall` none are taken after the first. */

@@ -6,7 +6,7 @@ import asyncio
 import threading
 import time
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import openai
@@ -316,6 +316,37 @@ async def test_listing_models_says_to_try_again_when_the_identity_is_busy(monkey
 
     assert result.message == cloud_identity.AZURE_IDENTITY_BUSY
     assert result.error_code == DiscoveryErrorCode.UNREACHABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("problem", "expected"),
+    [
+        (CloudIdentityError(cloud_identity.NO_GOOGLE_IDENTITY), "llm_not_configured"),
+        (cloud_identity.CloudIdentityUnavailableError(cloud_identity.GOOGLE_LOOKUP_UNFINISHED, 504), "server_error"),
+    ],
+    ids=["no-identity", "unavailable"],
+)
+async def test_chat_shows_why_the_model_could_not_sign_in(
+    problem: Exception, expected: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents.agent_loop.error_classification import classify_exception
+    from app.api.routes import chatbot
+
+    monkeypatch.setattr(chatbot, "get_model_config", AsyncMock(side_effect=problem))
+
+    with pytest.raises(type(problem)) as raised:
+        await chatbot.get_llm_for_chat(MagicMock())
+
+    # A token is asked for inside the SDK's request too, where the SDK wraps the error in its own.
+    wrapped = RuntimeError("Connection error.")
+    wrapped.__cause__ = problem
+    for error in (raised.value, wrapped):
+        code, message = classify_exception(error)
+        # The reader is a chat user: what to do, not how the server signs in.
+        assert code == expected
+        assert "workspace admin" in message
+        assert "service account" not in message.lower()
 
 
 async def _headers_sent(client: object) -> list[httpx.Headers]:

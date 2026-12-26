@@ -80,8 +80,9 @@ With application default credentials, also:
 With a service account key, links are signed with the key and neither of those is needed. With application default
 credentials a link lasts at most 12 hours, because Google only guarantees its signing key that long.
 
-If the server had no identity yet when PipesHub first looked (for example the metadata service was not reachable while
-it started), restart PipesHub after fixing it.
+If PipesHub could not sign in because the server had no identity yet (for example the metadata service was not
+reachable), try again once that is fixed. PipesHub looks again, for storage and for models, so no restart is needed;
+Azure can go on repeating a busy answer about a model for up to an hour.
 
 Changing the storage of an existing installation does not move or copy files: those stored before cannot be opened or
 downloaded until you switch back.

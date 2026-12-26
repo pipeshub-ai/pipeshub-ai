@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import { createHash, createPrivateKey } from 'crypto';
 import { Readable, Writable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { CreateWriteStreamOptions, File, Storage } from '@google-cloud/storage';
-import { GoogleAuth, JWT } from 'google-auth-library';
+import { gcpMetadata, GoogleAuth, JWT } from 'google-auth-library';
 import { isTemporaryStatus, vendorFailure } from '../providers/vendor-failure';
 import { PAID_RESULT_CALL_DEADLINE_MS, withDeadline } from './call-deadline';
 
@@ -96,7 +97,13 @@ export const isNoSuchObject = (error: unknown): boolean =>
   gcsStatusOf(error) === 404 &&
   /no such object/i.test((error as { message?: string }).message ?? '');
 
-/** What Google's retry strategy lists: 408, 429, 5xx and a connection that failed. */
+/*
+ * The library retries a failed resumable upload itself, but keeps only the last piece it was handed, so it ends the
+ * retry with this instead of the failure. A new session, sent from the start, is the retry that works.
+ */
+const CANNOT_RESUME = 'offset is lower than the number of bytes written';
+
+/** What Google's retry strategy lists: 408, 429, 5xx and a connection that failed; and an upload it cannot resume. */
 const isTransient = (error: unknown): boolean => {
   const status = gcsStatusOf(error);
   if (status !== undefined) {
@@ -106,8 +113,11 @@ const isTransient = (error: unknown): boolean => {
     code?: string;
     message?: string;
   };
-  return /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(
-    `${code ?? ''} ${message ?? ''}`,
+  return (
+    message?.includes(CANNOT_RESUME) === true ||
+    /ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN|socket hang up/i.test(
+      `${code ?? ''} ${message ?? ''}`,
+    )
   );
 };
 
@@ -141,6 +151,19 @@ const keepSigningStatus = (client: Storage): Storage => {
 
 export const gcsRequestDeadline = { ms: PAID_RESULT_CALL_DEADLINE_MS };
 
+const callEnds = new AsyncLocalStorage<number>();
+
+/** Runs `work` so that the requests it sends are aborted at `endsAt` (epoch ms), if that is before their own limit. */
+export const endingBy = <T>(endsAt: number, work: () => T): T =>
+  callEnds.run(endsAt, work);
+
+const timeLeftMs = (): number => {
+  const endsAt = callEnds.getStore();
+  return endsAt === undefined
+    ? gcsRequestDeadline.ms
+    : Math.max(0, Math.min(gcsRequestDeadline.ms, endsAt - Date.now()));
+};
+
 /**
  * Gives every request that moves no file content a signal that aborts it at the deadline, its retries included, so a
  * call we stopped waiting for does not run on. Uploads and downloads are ended when their bytes stop instead.
@@ -166,7 +189,7 @@ export const endRequestsAtDeadline = (client: Storage): Storage => {
     make(
       request.responseType === 'stream' || request.multipart !== undefined
         ? request
-        : { ...request, signal: AbortSignal.timeout(gcsRequestDeadline.ms) },
+        : { ...request, signal: AbortSignal.timeout(timeLeftMs()) },
       callback,
     );
   return client;
@@ -181,12 +204,12 @@ export const gcsUploadRetry = { attempts: 4, baseDelayMs: 200 };
  */
 const UPLOAD_PIECE_BYTES = 256 * 1024;
 /*
- * Once the last piece is handed over, nothing more says whether bytes are moving: a one-request upload (sent only then)
- * or the buffers of a resumable one may still be draining. So the answer is also allowed the time a link this slow
- * needs to send what can be left, at most `UNSEEN_UPLOAD_BYTES`.
+ * Once the last piece is handed over, nothing more says whether bytes are moving: a one-request upload is sent only
+ * then, and the buffers on the way can take a whole small file, resumable or not. So the answer is also allowed the
+ * time a link this slow needs to send the file, up to `LONGEST_DRAIN_MS`: the buffers hold no more of a large one.
  */
-const SLOWEST_UPLOAD_BYTES_PER_S = 64 * 1024;
-const UNSEEN_UPLOAD_BYTES = 8 * 1024 * 1024;
+const SLOWEST_UPLOAD_BYTES_PER_S = 16 * 1024;
+const LONGEST_DRAIN_MS = 128_000;
 
 const stalled = (what: string, ms: number): Error =>
   Object.assign(new Error(`${what} did not progress in ${ms} ms`), {
@@ -250,9 +273,9 @@ const upload = async (
   idleMs: number,
 ): Promise<void> => {
   const watch = idleWatch('Google Cloud Storage upload', idleMs);
-  const drainMs = Math.ceil(
-    (Math.min(data.length, UNSEEN_UPLOAD_BYTES) / SLOWEST_UPLOAD_BYTES_PER_S) *
-      1000,
+  const drainMs = Math.min(
+    Math.ceil((data.length / SLOWEST_UPLOAD_BYTES_PER_S) * 1000),
+    LONGEST_DRAIN_MS,
   );
   // Handed over piece by piece, each one taken only as the last is sent on: that is the progress watched.
   const pieces = function* (): Generator<Buffer> {
@@ -356,6 +379,36 @@ export async function writeGcsObject(
   }
 }
 
+/**
+ * Google's libraries remember that a lookup of the server's identity found nothing, for the life of the client and of
+ * the process: a metadata service that was busy or not yet reachable would need a restart. So a client that could not
+ * sign in is dropped, and the next one looks again.
+ */
+const forgetWhenSignInFails = (client: Storage): Storage => {
+  const auth = (
+    client as unknown as {
+      storageTransport: {
+        authClient: {
+          getClient: () => Promise<unknown>;
+          getProjectId: () => Promise<string>;
+        };
+      };
+    }
+  ).storageTransport.authClient;
+  const forget = (error: unknown): never => {
+    if (clients.get(GCS_APPLICATION_DEFAULT) === client) {
+      clients.delete(GCS_APPLICATION_DEFAULT);
+      gcpMetadata.resetIsAvailableCache();
+    }
+    throw error;
+  };
+  const getClient = auth.getClient.bind(auth);
+  auth.getClient = () => getClient().catch(forget);
+  const getProjectId = auth.getProjectId.bind(auth);
+  auth.getProjectId = () => getProjectId().catch(forget);
+  return client;
+};
+
 /** One client per credential and process, so its token cache outlives the per-request adapters. */
 const clients = new Map<string, Storage>();
 
@@ -367,7 +420,9 @@ export function gcsClient(settings: {
   if (settings.authMethod === GCS_APPLICATION_DEFAULT) {
     let client = clients.get(GCS_APPLICATION_DEFAULT);
     if (!client) {
-      client = endRequestsAtDeadline(keepSigningStatus(new Storage()));
+      client = forgetWhenSignInFails(
+        endRequestsAtDeadline(keepSigningStatus(new Storage())),
+      );
       clients.set(GCS_APPLICATION_DEFAULT, client);
     }
     return client;

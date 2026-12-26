@@ -268,11 +268,12 @@ def test_a_google_lookup_that_times_out_is_a_timeout_not_a_missing_identity(
 @pytest.fixture
 def identity_endpoint(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
     """A managed-identity endpoint on this machine answering the status in the list, reached by the real SDK."""
+    # One status for every request, or one per request with the last repeated.
     status = [503]
 
     class _Answer(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            self.send_response(status[0])
+            self.send_response(status.pop(0) if len(status) > 1 else status[0])
             self.send_header("content-type", "application/json")
             self.end_headers()
             self.wfile.write(b'{"error": "x", "error_description": "VENDORTEXT"}')
@@ -316,3 +317,45 @@ def test_a_busy_identity_endpoint_is_not_reported_as_a_server_without_an_identit
     assert getattr(failed.value, "status", 400) == expected
     error = health._identity_unavailable(failed.value)
     assert (error is not None) == (expected != 400)
+
+
+def test_a_busy_endpoint_is_still_reported_when_the_sdk_replays_its_answer(identity_endpoint) -> None:
+    identity_endpoint[0] = 503
+    token = cloud_identity.azure_token_provider("https://res.openai.azure.com/")
+    with pytest.raises(cloud_identity.CloudIdentityUnavailableError):
+        token()
+    # MSAL answers this one from its own cache of the failure, so nothing reaches the endpoint.
+    identity_endpoint[0] = 400
+
+    with pytest.raises(cloud_identity.CloudIdentityUnavailableError):
+        token()
+
+
+def test_a_remembered_busy_answer_expires(identity_endpoint, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = cloud_identity.azure_token_provider("https://res.openai.azure.com/")
+    with pytest.raises(cloud_identity.CloudIdentityUnavailableError):
+        token()
+    later = time.monotonic() + 3601
+    monkeypatch.setattr(cloud_identity.time, "monotonic", lambda: later)
+
+    with pytest.raises(cloud_identity.CloudIdentityError):
+        token()
+
+
+def test_a_definite_answer_after_a_busy_one_is_the_result(
+    identity_endpoint, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # One token request that the SDK retries: busy first, then refused.
+    identity_endpoint[:] = [503, 400]
+    monkeypatch.setattr(
+        "azure.identity.DefaultAzureCredential",
+        lambda **kwargs: ChainedTokenCredential(
+            ManagedIdentityCredential(retry_total=1, retry_backoff_factor=0, **kwargs)
+        ),
+    )
+    token = cloud_identity.azure_token_provider("https://res.openai.azure.com/")
+
+    with pytest.raises(cloud_identity.CloudIdentityError) as refused:
+        token()
+
+    assert str(refused.value) == cloud_identity.NO_AZURE_IDENTITY

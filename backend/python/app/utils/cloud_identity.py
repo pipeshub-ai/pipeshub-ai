@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from http import HTTPStatus
@@ -113,14 +114,27 @@ class _Identity:
 
     azure_credential: Any = None
     google_lookup: Future | None = None
+    azure_busy_until: float = 0.0
 
 
 _identity = _Identity()
 
 
-# Whether an identity endpoint answered "try again" during this thread's token request. The SDK reports a busy endpoint
-# like a missing identity, with the answer dropped, so it has to be seen on the wire.
+# What the identity endpoint last answered during this thread's token request: True for "try again", False for anything
+# else, None when nothing reached it. The SDK reports a busy endpoint like a missing identity, with the answer dropped,
+# so it has to be seen on the wire.
 _token_request = threading.local()
+# How long the SDK's token library (MSAL) repeats a busy answer from memory: what Retry-After asked, else this.
+_REPLAYED_AT_LEAST_S = 5
+_REPLAYED_AT_MOST_S = 3600
+
+
+def _replayed_for(response: Any) -> float:  # noqa: ANN401
+    try:
+        asked = int(response.headers.get("Retry-After"))
+    except (TypeError, ValueError):
+        asked = _REPLAYED_AT_LEAST_S
+    return min(max(asked, _REPLAYED_AT_LEAST_S), _REPLAYED_AT_MOST_S)
 
 
 def _new_azure_credential() -> Any:  # noqa: ANN401
@@ -130,8 +144,9 @@ def _new_azure_credential() -> Any:  # noqa: ANN401
     class _NotingTransport(RequestsTransport):
         def send(self, request: Any, **kwargs: Any) -> Any:  # noqa: ANN401
             response = super().send(request, **kwargs)
-            if response.status_code in (408, 429) or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-                _token_request.busy = True
+            busy = response.status_code in (408, 429) or response.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+            _token_request.busy = busy
+            _identity.azure_busy_until = time.monotonic() + _replayed_for(response) if busy else 0.0
             return response
 
     return DefaultAzureCredential(transport=_NotingTransport())
@@ -152,11 +167,13 @@ def azure_token_provider(endpoint: object) -> Callable[[], str]:
             def provider() -> str:
                 from azure.core.exceptions import ClientAuthenticationError
 
-                _token_request.busy = False
+                _token_request.busy = None
                 try:
                     return get_token()
                 except ClientAuthenticationError as e:
-                    if _token_request.busy:
+                    # Nothing on the wire: the failure is a remembered one, so a busy answer still stands.
+                    busy = _token_request.busy
+                    if busy or (busy is None and time.monotonic() < _identity.azure_busy_until):
                         raise CloudIdentityUnavailableError(AZURE_IDENTITY_BUSY, HTTPStatus.SERVICE_UNAVAILABLE) from e
                     raise CloudIdentityError(NO_AZURE_IDENTITY) from e
 
@@ -220,3 +237,4 @@ def reset_for_tests() -> None:
     _azure_async_providers.clear()
     _identity.azure_credential = None
     _identity.google_lookup = None
+    _identity.azure_busy_until = 0.0
