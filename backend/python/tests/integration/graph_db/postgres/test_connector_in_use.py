@@ -19,4 +19,4 @@ pytestmark = pytest.mark.integration
 
 
 async def test_agents_whose_keeper_can_use_the_connector_hold_up_its_delete(pg_provider: PostgresGraphProvider) -> None:
-    await check(pg_provider)
+    await check(pg_provider, without_owner_counts=True)

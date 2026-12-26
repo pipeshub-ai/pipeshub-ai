@@ -35,7 +35,8 @@ async def request_connector_delete(
     publishes. Raises when the delete event could not be sent, after clearing the DELETING mark this call set.
 
     ``recheck`` runs once the connector is marked, from when nobody can be given access to it: what it raises ends the
-    request, with the mark cleared and nothing sent.
+    request, with the mark cleared and nothing sent. Clearing leaves the connector without a status, whatever it was: a sync
+    that was queued is no longer known as queued, and has to be started again.
     """
     connector_type = instance.get("type", "")
 
@@ -50,7 +51,7 @@ async def request_connector_delete(
     if recheck is not None:
         try:
             await recheck()
-        except Exception:
+        except BaseException:  # a cancelled request too: nothing would delete the connector
             await _clear_mark(graph_provider, connector_id, deleting_at, logger)
             raise
 

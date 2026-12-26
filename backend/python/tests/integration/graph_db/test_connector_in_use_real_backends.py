@@ -30,7 +30,7 @@ async def test_agents_whose_keeper_can_use_the_connector_hold_up_its_delete(back
     except Exception as exc:
         backend_unavailable(backend, exc)
     try:
-        await check(graph)
+        await check(graph, without_owner_counts=False)
     finally:
         if (disconnect := getattr(graph, "disconnect", None)) is not None:
             await disconnect()

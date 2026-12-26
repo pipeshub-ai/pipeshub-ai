@@ -165,22 +165,26 @@ async def test_a_service_agent_holds_up_what_an_earlier_version_searches(graph, 
 CHANGED = "Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again."
 
 
-@pytest.mark.parametrize("change", ["grant", "role", "agent", "limit", "account", "nothing"])
+@pytest.mark.parametrize("change", ["grant", "role", "member", "agent", "limit", "account", "sync", "nothing"])
 async def test_a_change_between_the_check_and_the_mark_holds_up_the_delete(graph, monkeypatch, change: str) -> None:
     connector = "limited" if change == "limit" else "collection"
     _attach(graph, connector, "of-alice", "sa-bound")
     graph.add_edge(PERMISSION, {"_from": f"{USERS_COLL}/{user_key('dave')}", "_to": f"apps/{connector}", "type": "USER", "role": "READER"})
+    graph.add_edge("userAppRelation", {
+        "_from": f"{USERS_COLL}/{user_key('dave')}", "_to": f"apps/{connector}", "syncState": "NOT_STARTED", "lastSyncUpdate": 1})
     changes = {
         "grant": lambda: graph.add_edge(
             PERMISSION, {"_from": f"{USERS_COLL}/{user_key('alice')}", "_to": f"apps/{connector}", "type": "USER", "role": "READER"}),
         "role": lambda: next(e for e in graph.edges[PERMISSION] if e["_to"] == f"apps/{connector}").update(role="WRITER"),
+        "member": lambda: graph.add_edge("userAppRelation", {"_from": f"{USERS_COLL}/{user_key('alice')}", "_to": f"apps/{connector}"}),
         "agent": lambda: _attach(graph, connector, "of-bob"),
         "limit": lambda: graph.nodes["apps"][connector].update(accessLimit="ORG"),
         "account": lambda: graph.nodes[AGENTS]["sa-bound"].update(serviceAccountUserId="u-other"),
+        "sync": lambda: graph.edges["userAppRelation"][0].update(syncState="IN_PROGRESS", lastSyncUpdate=2),
         "nothing": lambda: None,
     }
     answer = await _delete(graph, connector, monkeypatch, meanwhile=changes[change])
-    assert answer == ((202, "DELETING") if change == "nothing" else (409, CHANGED))
+    assert answer == ((202, "DELETING") if change in ("sync", "nothing") else (409, CHANGED))
 
 
 async def test_the_first_agent_given_the_connector_after_the_check_holds_up_the_delete(graph, monkeypatch) -> None:
@@ -196,10 +200,51 @@ async def test_a_second_check_that_cannot_be_made_refuses_the_delete(graph, monk
     assert "again" in detail
 
 
-@pytest.mark.parametrize("created_by", [None, "k-gone", "k-removed", "k-elsewhere"])
+@pytest.mark.parametrize("off", [
+    {"adminOffAt": 1}, {"credentialsRevokedAt": 1}, {"configSaveOffAt": 1},
+], ids=lambda off: next(iter(off)))
+@pytest.mark.parametrize("connector", ["personal", "limited", "collection"])
+async def test_every_agent_holds_up_a_connector_that_nobody_can_open_now(graph, monkeypatch, connector: str, off: dict[str, int]) -> None:
+    """Switched off, its access checks admit nobody, also not somebody who was given it and may use it once it is on again."""
+    graph.nodes["apps"][connector].update(recordsWhenOff="hide", **off)
+    _attach(graph, connector, "of-alice")
+    assert (await _delete(graph, connector, monkeypatch))[0] == 409
+
+
+@pytest.mark.parametrize("connector", ["personal", "limited"])
+async def test_a_connector_that_is_off_but_keeps_its_records_is_asked_as_usual(graph, monkeypatch, connector: str) -> None:
+    graph.nodes["apps"][connector].update(recordsWhenOff="keep", adminOffAt=1)
+    _attach(graph, connector, "of-alice")
+    assert (await _delete(graph, connector, monkeypatch))[0] == 202
+
+
+async def test_a_version_without_the_collection_does_not_count(graph, monkeypatch) -> None:
+    """The account of a version that never searched the collection says nothing about it."""
+    graph.add_node(USERS_COLL, {"_key": "k-last", "userId": "u-last", "orgId": "org-1", "kind": "service"})
+    graph.let_open("svc", "collection")
+    agent, versions = graph.nodes[AGENTS]["sa-bound"], AgentVersionStore(graph)
+    await versions.publish("org-1", "sa-bound", agent, published_by=None)
+    agent["serviceAccountUserId"] = "u-last"
+    _attach(graph, "collection", "sa-bound")
+    assert (await _delete(graph, "collection", monkeypatch))[0] == 202
+
+
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_a_connector_that_is_being_deleted_is_gone_for_a_save(graph, is_admin: bool) -> None:
+    from app.modules.agents.knowledge_scope import sources_not_open_to
+
+    async def refused(connector: str) -> list[str]:
+        return (await sources_not_open_to(graph, {connector: {}}, [], "u-bob", "k-bob", "org-1", is_admin=is_admin))[0]
+    assert await refused("team") == []
+    assert await refused("personal") == []
+    for connector in ("team", "personal"):
+        graph.nodes["apps"][connector]["status"] = "DELETING"
+        assert await refused(connector) == [connector]
+
+
+@pytest.mark.parametrize("created_by", [None, "k-gone", "k-elsewhere"])
 @pytest.mark.parametrize("connector", ["personal", "limited", "team"])
 async def test_an_agent_whose_owner_is_gone_holds_it_up(graph, monkeypatch, created_by: str | None, connector: str) -> None:
-    graph.add_node(USERS_COLL, {"_key": "k-removed", "userId": "u-removed", "orgId": "org-1", "isActive": False})
     graph.add_node(USERS_COLL, {"_key": "k-elsewhere", "userId": "u-elsewhere", "orgId": "org-2"})
     graph.nodes[AGENTS]["of-alice"]["createdBy"] = created_by
     _attach(graph, connector, "of-alice")
@@ -207,15 +252,33 @@ async def test_an_agent_whose_owner_is_gone_holds_it_up(graph, monkeypatch, crea
         409, IN_USE + "an agent you can't open. Its owner has to remove it from the agent first.")
 
 
-@pytest.mark.parametrize("account", ["gone", "removed"])
-@pytest.mark.parametrize(("connector", "status"), [("collection", 409), ("personal", 202)])
-async def test_a_service_agent_whose_account_is_gone(graph, monkeypatch, account: str, connector: str, status: int) -> None:
+@pytest.mark.parametrize("connector", ["personal", "limited", "team", "collection"])
+@pytest.mark.parametrize("off", [{"isActive": False}, {"isDisabled": True}], ids=lambda off: next(iter(off)))
+@pytest.mark.parametrize("given", [False, True])
+async def test_an_owner_who_was_removed_or_switched_off_is_asked_like_anybody_else(
+    graph, monkeypatch, connector: str, off: dict[str, bool], given: bool,
+) -> None:
+    graph.add_node(USERS_COLL, {"_key": "k-removed", "userId": "u-removed", "orgId": "org-1", **off})
+    graph.nodes[AGENTS]["of-alice"]["createdBy"] = "k-removed"
+    _attach(graph, connector, "of-alice")
+    if given:
+        graph.let_open("removed", connector)
+    counts = connector == "team" or (given and connector in ("personal", "collection"))
+    assert (await _delete(graph, connector, monkeypatch))[0] == (409 if counts else 202)
+
+
+@pytest.mark.parametrize(("account", "given", "status"), [("gone", False, 409), ("removed", False, 202), ("removed", True, 409)])
+async def test_a_service_agent_whose_account_is_gone_or_removed(graph, monkeypatch, account: str, given: bool, status: int) -> None:
     if account == "gone":
         del graph.nodes[USERS_COLL]["k-svc"]
     else:
         graph.nodes[USERS_COLL]["k-svc"]["isActive"] = False
-    _attach(graph, connector, "sa-bound")
-    assert (await _delete(graph, connector, monkeypatch))[0] == status
+    if given:
+        graph.let_open("svc", "collection")
+    _attach(graph, "collection", "sa-bound")
+    _attach(graph, "personal", "sa-bound")
+    assert (await _delete(graph, "collection", monkeypatch))[0] == status
+    assert (await _delete(graph, "personal", monkeypatch))[0] == 202
 
 
 async def test_a_refusal_does_not_say_of_agents_nobody_looked_at_that_they_cannot_be_opened(graph, monkeypatch) -> None:

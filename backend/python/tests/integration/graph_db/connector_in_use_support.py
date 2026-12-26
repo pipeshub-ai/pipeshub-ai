@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 ORGS, USERS, APPS = CollectionNames.ORGS.value, CollectionNames.USERS.value, CollectionNames.APPS.value
 AGENTS, KNOWLEDGE = CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_KNOWLEDGE.value
 
-# Agent: who made it, and the account a service agent is bound to. "removed" is an account that was removed, "gone" one that never was.
+# Agent: who made it, and the account a service agent is bound to. "removed" is an account that was removed, "gone" one without a record.
 _AGENTS = {
     "creators": ("creator", {}),
     "colleagues": ("colleague", {}),
@@ -32,17 +32,21 @@ _AGENTS = {
 }
 # Connector: its fields, and the agents that hold up its delete.
 _CONNECTORS = {
-    "personal": ({"type": "Google Drive", "scope": "personal"}, {"creators", "orphan"}),
-    "limited": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.CREATOR.value}, {"creators", "orphan"}),
+    "personal": ({"type": "Google Drive", "scope": "personal"}, {"creators"}),
+    "limited": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.CREATOR.value}, {"creators"}),
     "everyone": ({"type": "Google Drive", "scope": "team", "accessLimit": AccessLimit.ORG.value}, set(_AGENTS)),
     "team": ({"type": "Google Drive", "scope": "team"}, set(_AGENTS)),
-    "collection": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "orphan", "unbacked"}),
+    "collection": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "unbacked"}),
     # The colleague and the service account were given this one.
-    "shared": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "colleagues", "bound", "orphan", "unbacked"}),
+    "shared": ({"type": Connectors.KNOWLEDGE_BASE.value, "scope": "personal"}, {"creators", "colleagues", "bound", "unbacked"}),
+    # Off and hidden: no access check admits anybody, so every agent counts.
+    "switched-off": ({"type": "Google Drive", "scope": "personal", "recordsWhenOff": "hide", "adminOffAt": 1}, set(_AGENTS)),
 }
 
 
-async def check(graph: IGraphDBProvider) -> None:
+async def check(graph: IGraphDBProvider, *, without_owner_counts: bool) -> None:
+    """``without_owner_counts``: whether the store names an agent whose creator has no user record. PostgreSQL does, by the
+    agent's own organization; Neo4j and ArangoDB know its organization only from that record."""
     run = uuid.uuid4().hex[:10]
     org, other = secrets.token_hex(12), secrets.token_hex(12)  # the only shape PostgreSQL takes
     now = get_epoch_timestamp_in_ms()
@@ -54,7 +58,7 @@ async def check(graph: IGraphDBProvider) -> None:
         return f"{name}-{run}"
 
     people = {who: key(who, USERS) for who in ("creator", "colleague", "account", "removed")}
-    agents = {name: key(f"agent-{name}", AGENTS) for name in (*_AGENTS, "deleted")}
+    agents = {name: key(f"agent-{name}", AGENTS) for name in (*_AGENTS, "deleted", "ownerless")}
     apps = {name: key(f"app-{name}", APPS) for name in _CONNECTORS}
     links = [(agent, app, key(f"source-{agent}-{app}", KNOWLEDGE)) for agent in agents for app in apps]
     try:
@@ -81,6 +85,7 @@ async def check(graph: IGraphDBProvider) -> None:
                 {"_key": agents[name], "name": name, "createdBy": people[made_by], **plain, **fields}
                 for name, (made_by, fields) in _AGENTS.items()
             ] + [{"_key": agents["deleted"], "name": "deleted", "createdBy": people["creator"], **plain, "isDeleted": True}]
+            docs.append({"_key": agents["ownerless"], "name": "ownerless", "createdBy": f"gone-{run}", **plain})
             for doc in docs:
                 if "serviceAccountUserId" in doc:
                     doc["serviceAccountUserId"] = f"uid-{people.get(doc['serviceAccountUserId'], f'gone-{run}')}"
@@ -92,11 +97,13 @@ async def check(graph: IGraphDBProvider) -> None:
                 {"from_id": agents[agent], "from_collection": AGENTS, "to_id": k, "to_collection": KNOWLEDGE, **stamps} for agent, _, k in links
             ], CollectionNames.AGENT_HAS_KNOWLEDGE.value)
 
+            ownerless = {"ownerless"} if without_owner_counts else set()
+            named = {agents[a]: a for a in {*_AGENTS, *ownerless}}
             for name, (_, expected) in _CONNECTORS.items():
                 naming = await graph.check_connector_in_use(apps[name])
-                assert {a["id"]: a["name"] for a in naming} == {agents[a]: a for a in _AGENTS}, name
+                assert {a["id"]: a["name"] for a in naming} == named, name
                 using = await agents_that_can_use(graph, apps[name], naming, org)
-                assert {a["name"] for a in using} == expected, name
+                assert {a["name"] for a in using} == expected | ownerless, name
 
             # What a delete compares once the connector is marked: the mark changes nothing in it, a new grant does.
             shared, naming = apps["shared"], await graph.check_connector_in_use(apps["shared"])
@@ -112,7 +119,7 @@ async def check(graph: IGraphDBProvider) -> None:
         foreign = await _agent_of_another_organization(graph, other, apps, run)
         with for_org(org, job="it"):
             for name in _CONNECTORS:
-                assert {a["id"] for a in await graph.check_connector_in_use(apps[name])} == {agents[a] for a in _AGENTS}, name
+                assert {a["id"] for a in await graph.check_connector_in_use(apps[name])} == set(named), name
         with for_org(other, job="it"):
             for name in _CONNECTORS:
                 assert [a["id"] for a in await graph.check_connector_in_use(apps[name])] == [foreign], name

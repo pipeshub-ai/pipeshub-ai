@@ -136,3 +136,15 @@ async def test_a_refused_recheck_leaves_the_mark_of_a_newer_delete() -> None:
     with pytest.raises(ValueError, match="somebody"):
         await request_connector_delete(graph, _Producer(), "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
     assert graph.node is not None and graph.node["status"] == "DELETING"
+
+
+async def test_a_request_that_is_cancelled_during_the_recheck_clears_the_mark() -> None:
+    graph, producer = _Graph("IDLE"), _Producer()
+
+    async def recheck() -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await request_connector_delete(graph, producer, "o1", "c1", _instance("IDLE"), actor="u1", logger=log, recheck=recheck)
+    assert graph.node is not None and graph.node["status"] is None
+    assert producer.sent == []

@@ -43,9 +43,13 @@ from app.modules.agents.qna.chat_state import (
     _extract_knowledge_connector_ids,
 )
 from app.modules.retrieval.selection_scope import SERVER_SET_FILTER_KEYS, has_selection
+from app.services.graph_db.common.app_visibility import (
+    is_app_deleting,
+    is_app_served,
+)
 from app.utils import error_class
 from app.utils.connector_instances import fetch_user_connector_instances
-from app.utils.user_lookup import get_caller_user, is_live_identity, read_or_503
+from app.utils.user_lookup import get_caller_user, read_or_503
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
@@ -559,7 +563,8 @@ async def sources_not_open_to(
     """Of what a save adds to an agent, the source ids and the folder, record group and record ids that do not exist in the
     organization or that the caller cannot open; the two are never told apart. ``incoming`` is ``_parse_knowledge_sources``'
     output. What is already on the agent is left out: an editor can save an agent somebody else gave a source. A connector
-    everyone may be given (team scope, no limit) only has to exist, connected or not. A failed read raises."""
+    everyone may be given (team scope, no limit) only has to exist, connected or not; one that is being deleted no longer
+    does. A failed read raises."""
     stored = [k for k in stored_knowledge or [] if isinstance(k, dict) and k.get("connectorId")]
     source_ids = {str(k["connectorId"]).strip() for k in stored} | set(incoming)
     on_agent = {str(k["connectorId"]).strip() for k in stored}
@@ -572,6 +577,7 @@ async def sources_not_open_to(
     apps = {
         str(a.get("_key") or a.get("id")): a
         for a in (await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=added) if added else [])
+        if not is_app_deleting(a)
     }
     private = [
         cid for cid, a in apps.items()
@@ -601,12 +607,15 @@ async def agents_that_can_use(
     """Of the agents that name a connector (``check_connector_in_use``), those whose keeper can use it: the one the agent
     belongs to, by their own access also when an admin (``sources_not_open_to``). A service agent searches what is shared with
     the whole organization (``service_account_knowledge``), or a collection its bound account can open: the account it has now
-    or the one of any published version, which a running chat or a schedule can still go by. An agent in
-    ``agents`` whose keeper is gone counts: others may still use it. A store may already leave out one without a creator, or
-    whose creator's user record is gone. A failed read raises."""
+    or the one of any published version that names the collection, which a running chat or a schedule can still go by.
+    Somebody who was removed or switched off is asked like anybody else. An agent in ``agents`` whose keeper has no user
+    record counts; Neo4j and ArangoDB already leave such an agent out, as they know its organization from that record.
+    Of a connector that is not served now (``is_app_served``) every agent counts: nobody opens it, but it can be turned on
+    again. An agent that names the connector only in a published version is not in ``agents``. A failed read raises."""
     apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
     app = next((a for a in apps if str(a.get("_key") or a.get("id")) == connector_id), None)
-    if app is None:  # below, a connector that is not listed would read as one no keeper can use
+    # Below, a connector that is not listed or not served would read as one no keeper can use.
+    if app is None or not is_app_served(app):
         return list(agents)
     collection = _is_collection(app)
     if (
@@ -627,7 +636,12 @@ async def agents_that_can_use(
             return []
         async with gate:
             published = await versions.history(org_id, agent["id"])
-        accounts = (agent.get("serviceAccountUserId"), *(v.definition.get("serviceAccountUserId") for v in published))
+        accounts = (
+            agent.get("serviceAccountUserId"),
+            *(v.definition.get("serviceAccountUserId") for v in published
+              if any(isinstance(k, dict) and str(k.get("connectorId") or "").strip() == connector_id
+                     for k in v.definition.get("knowledge") or [])),
+        )
         return [(account, True) for account in {str(a or "").strip() for a in accounts} if account]
 
     async def opens(who: str, *, is_account: bool) -> bool:
@@ -638,7 +652,7 @@ async def agents_that_can_use(
                 await graph_provider.get_user_by_user_id(who, raise_on_error=True, org_id=org_id) if is_account
                 else await graph_provider.get_document(who, CollectionNames.USERS.value, raise_on_error=True)
             )
-            if not user or org_of(user) not in (None, org_id) or not is_live_identity(user):
+            if not user or org_of(user) not in (None, org_id):
                 return True
             user_id, user_key = str(user.get("userId") or ""), str(user.get("_key") or user.get("id") or "")
             if app.get("createdBy") and app["createdBy"] in (user_id, user_key):
@@ -657,17 +671,23 @@ async def agents_that_can_use(
 
 async def connector_uses(graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]]) -> object:
     """What ``agents_that_can_use`` goes by that somebody may change while it runs, to compare with ``==``: the agents that
-    name the connector (``agents``), its limit, and who was given it. Read without an access check, which admits nobody to a
-    connector that is being deleted. A change of who is in a team is not in it. A failed read raises."""
+    name the connector (``agents``), its limit, and who has a grant on it or is a member of it. Read without an access
+    check, which admits nobody to a connector that is being deleted. Two changes are not in it: who is in a team, and which
+    account of the source is linked to a person (``AUTHENTICATED_AS``). A failed read raises."""
     if not agents:
         return None
     apps = CollectionNames.APPS.value
     app = await graph_provider.get_document(connector_id, apps, raise_on_error=True) or {}
-    grants = await graph_provider.get_edges_to_node(f"{apps}/{connector_id}", CollectionNames.PERMISSION.value, raise_on_error=True)
+    given = {
+        # Only who and how: a sync that is running keeps writing its times on the edges of the members.
+        (kind, edge.get("_from") or f"{edge.get('from_collection')}/{edge.get('from_id')}", edge.get("type"), edge.get("role"))
+        for kind in (CollectionNames.PERMISSION.value, CollectionNames.USER_APP_RELATION.value)
+        for edge in await graph_provider.get_edges_to_node(f"{apps}/{connector_id}", kind, raise_on_error=True)
+    }
     return (
         {(a.get("id"), a.get("createdBy"), bool(a.get("isServiceAccount")), a.get("serviceAccountUserId")) for a in agents},
         app.get("accessLimit"),
-        {json.dumps(grant, sort_keys=True, default=str) for grant in grants},
+        given,
     )
 
 
