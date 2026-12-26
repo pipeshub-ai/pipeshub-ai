@@ -138,6 +138,8 @@ export interface AiChatTurnContext {
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
+  /** The chat is in a project, also when `project` could not be loaded; elsewhere `noSources` is ignored. */
+  inProject?: boolean;
   /** Fields the turn extension adds to the payload. */
   extraPayload?: Record<string, unknown>;
   /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
@@ -258,6 +260,11 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project, body.noSources === true);
+  applyProjectScope(
+    payload,
+    context.project,
+    body.noSources === true &&
+      (context.project !== undefined || context.inProject === true),
+  );
   return { path, payload };
 };

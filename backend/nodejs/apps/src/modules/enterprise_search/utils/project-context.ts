@@ -257,7 +257,8 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    field so plain chat mode silently ignores it.
  *
  * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
- * unconditionally after resolving (or not) a project link.
+ * unconditionally after resolving (or not) a project link. They pass `noSources` only for a chat
+ * that is in a project: elsewhere it is ignored.
  */
 export function applyProjectScope(
   aiPayload: Record<string, unknown>,
