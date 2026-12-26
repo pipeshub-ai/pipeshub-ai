@@ -13,7 +13,7 @@ this module compiles everything else, and reports which joins the fragment needs
 | scopeStamp / scopeFieldsVersion / scopeGeneration | an EXISTS on ``point_groups`` (PK probe)                    |
 | values_count_lte on a membership array           | ``cardinality(coalesce(g.<array>, '{}')) <= n`` (absent = holds) |
 | gte / lt on metadata.saidAt (memory points)      | ``p.said_at``, ``[gte, lt)``, or the payload where it is NULL (no other key takes a range) |
-| metadata.blockType, metadata.unitKind, metadata.scope, metadata.itemKind, metadata.embedEpoch (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
+| metadata.blockType, metadata.unitKind, metadata.scope, metadata.itemKind, metadata.speaker, metadata.embedEpoch (a search may require or exclude them) | an ``EXISTS`` probe of ``point_text`` by primary key |
 | any other payload key                            | ``pt.payload #>> '{a,b}'`` on ``point_text``                 |
 """
 
@@ -46,9 +46,11 @@ RANGED = {"metadata.saidAt": "p.said_at"}
 # Payload keys a search may require, as a primary-key probe of ``point_text`` (the search statements read ``points`` alone, so a
 # join would change every statement's shape; the probe exists only where the condition does).
 # ``metadata.scope`` and ``metadata.itemKind`` are a memory point's: the scope is rewritten by a payload merge when a conversation
-# moves, so it stays in the payload; the kind narrows a memory search to parts, claims or kept memories.
+# moves, so it stays in the payload; the kind narrows a memory search to parts, claims or kept memories,
+# and ``metadata.speaker`` to what the person said.
 # ``metadata.embedEpoch``: a memory search reads only the points of the collection's current epoch token.
-PROBED = frozenset({"metadata.blockType", "metadata.unitKind", "metadata.scope", "metadata.itemKind", "metadata.embedEpoch"})
+PROBED = frozenset({"metadata.blockType", "metadata.unitKind", "metadata.scope", "metadata.itemKind", "metadata.speaker",
+                    "metadata.embedEpoch"})
 # group_members.kind and the point_groups column of each membership array
 MEMBERSHIP = {
     "connectorIds": (1, "connector_ids"),
