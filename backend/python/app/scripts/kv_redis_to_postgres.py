@@ -2,6 +2,9 @@
 
     python -m app.scripts.kv_redis_to_postgres [--dry-run] [--overwrite]
 
+The app records which stores an install runs on. Where that record already names Redis, the first start on
+PostgreSQL stops and prints a code: set PIPESHUB_STORES_CHANGE to it (.env, or extraEnv in Helm) and start again.
+
 Run it once, before switching KV_STORE_TYPE from redis to postgres, so the config, credentials and
 pending-delete records the install holds are there when it starts on PostgreSQL. Nothing runs unless
 you run it. Redis is only read.

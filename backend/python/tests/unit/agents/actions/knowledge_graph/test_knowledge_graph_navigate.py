@@ -944,13 +944,9 @@ class TestNavigateRemembersRecordIds:
         assert state["known_record_ids"] == {"rec1", "child1"}
 
     @pytest.mark.asyncio
-    async def test_rows_cut_by_the_byte_cap_never_reach_a_recovery_reply(self) -> None:
-        """The fetch reply for an unknown id lists remembered records; a row the
-        25KB cap cut was never shown, so it must not be listed there."""
-        from types import SimpleNamespace
-
-        from app.agents.actions.knowledge_graph.ops.fetch import execute_fetch_record
-
+    async def test_every_row_of_a_long_page_is_shown_and_remembered(self) -> None:
+        """A page longer than 25KB is shortened, not cut: each record it counts
+        is in the text and may be read."""
         state = _make_state(enable_record_id_shortening=False)
         gp = state["graph_provider"]
         gp.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key-1"})
@@ -961,14 +957,6 @@ class TestNavigateRemembersRecordIds:
         gp.get_knowledge_hub_breadcrumbs = AsyncMock(return_value=[])
         gp.get_linked_records = AsyncMock(return_value=[])
         gp.get_record_by_id = AsyncMock(return_value=None)
-        InMemoryRecordAccess().serve(gp)
-        unknown = "deadbeef-0000-4000-8000-000000000000"
-
-        def check_access(_user_key, _org_id, node_ids=(), **_kwargs) -> AccessCheck:
-            ids = frozenset(node_id for node_id in (node_ids or ()) if node_id != unknown)
-            return AccessCheck(node_ids=ids, node_ids_in_scope=ids)
-
-        gp.check_access = AsyncMock(side_effect=check_access)
         children = []
         for i in range(200):
             item = _make_node_item(f"{i:08x}-1111-4222-8333-944445555666", f"Story {i}")
@@ -981,21 +969,9 @@ class TestNavigateRemembersRecordIds:
         ):
             ok, text = await KnowledgeGraph(state=state).navigate(node_id="rec1", limit=200)
 
-        cut = [c.id for c in children if c.id not in text]
-        assert ok is True and cut, "the listing must be long enough to be cut"
-        assert not set(cut) & state["known_record_ids"]
-
-        context = SimpleNamespace(
-            org_id="org-1", user_id="user-1", graph_provider=gp, full_records_fetched=set(),
-            tool_state=state, is_multimodal_llm=False, context_length=128_000, query="",
-            retrieval_service=None,
-        )
-        output, _ = await execute_fetch_record(
-            context=context, virtual_records={}, citation_ref_mapper=None,
-            record_ids=[unknown],
-        )
-        assert "Records returned earlier in this conversation:" in output.error
-        assert not [rid for rid in cut if rid in output.error]
+        assert ok is True
+        assert [c.id for c in children if c.id not in text] == []
+        assert {c.id for c in children} <= state["known_record_ids"]
 
     @pytest.mark.asyncio
     async def test_the_viewed_record_stays_listed_on_a_full_page(self) -> None:

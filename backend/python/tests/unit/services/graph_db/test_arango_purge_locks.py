@@ -36,6 +36,7 @@ def _provider(error: Exception) -> ArangoHTTPProvider:
     provider.__dict__["_deletion_log_ready"] = True
     provider.__dict__["_link_collections_ready"] = True
     provider.http_client.begin_transaction = AsyncMock(side_effect=error)
+    provider.http_client.has_collection = AsyncMock(return_value=True)      # asked for each edge collection a build adds
     provider._get_all_edge_collections = AsyncMock(return_value=["recordRelations", "belongsTo"])
     return provider
 
