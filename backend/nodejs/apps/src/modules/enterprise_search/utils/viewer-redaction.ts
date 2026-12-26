@@ -90,7 +90,6 @@ import {
   unlabelledAnswers,
   withoutAbsent,
   withoutWaitingLine,
-  type ReaderRow,
   type ReaderSession,
 } from '../services/conversation/privacy/visibility';
 
@@ -2896,7 +2895,7 @@ const HISTORY_CHECK_TIMEOUT_MS = 5000;
 
 /** Whose turn the page takes a row of `ownerId`'s chat for: who wrote or asked for it, else its sender, else the owner's. */
 const askerOnPage = (m: ViewerMessage, ownerId: string): string =>
-  rowAuthorOf(m as ReaderRow, messageActor(m, ownerId)) ?? ownerId;
+  rowAuthorOf(m, messageActor(m, ownerId)) ?? ownerId;
 
 /**
  * Who asked for a row, as the history sent to `viewerId`'s model takes it: whom the page takes it for, but never the
@@ -2920,7 +2919,7 @@ export const askerOf = (
           PART_AUTHOR_FIELD
         ]
   ) as string | null | undefined;
-  const named = idOfValue(senderId) ?? rowAuthorOf(m as ReaderRow, undefined);
+  const named = idOfValue(senderId) ?? rowAuthorOf(m, undefined);
   return (
     [
       idOfValue(senderId),
