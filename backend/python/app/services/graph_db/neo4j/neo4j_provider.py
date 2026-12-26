@@ -196,7 +196,7 @@ from app.modules.named_entities.graph_ops import (
     named_entity_neo4j_indexes,
 )
 from app.modules.pipeline import parser_identity
-from app.modules.retrieval.record_types import family_type_sets
+from app.modules.retrieval.record_types import CONTENT_TYPES, family_type_sets
 from app.schema.node_schema_registry import (
     JSON_ENCODED_FIELDS,
     NODE_SCHEMA_REGISTRY,
@@ -216,6 +216,7 @@ from app.services.graph_db.common.cascade_retry import (
     CONNECTOR_DELETE_BASE_SECONDS,
 )
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
+from app.services.graph_db.common.containment import containment_param
 from app.services.graph_db.common.grant_locks import lock_targets, log_reaped
 from app.services.graph_db.common.name_match import (
     cypher_file_name,
@@ -245,7 +246,6 @@ from app.services.graph_db.common.record_query_rows import (
     ORGANIZATION_EDGES,
     PERSON_EDGES,
     WALK_EDGES_PER_NODE,
-    WALK_RELATION,
     CandidateKey,
     RecordCandidates,
     WalkEdge,
@@ -1228,8 +1228,6 @@ _CREATE_TOKEN = "createToken"
 _PLAIN_PROPERTY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Set by a create-if-absent statement on the node it created, and removed again in the same statement.
 _CREATED_MARK = "createdMark"
-# A record with any of these children waits for them to be purged first.
-_CONTAINMENT_RELATIONS = ("PARENT_CHILD", "ATTACHMENT")
 # The roots of a connector's delete batches: records in the trash whose parent is
 # not in the same batch (a multi-select delete has several). Read through
 # record_connector_deleted_at, which holds only the trash, so a candidate costs one
@@ -19082,7 +19080,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "connector_id": connector_id,
             "org_id": org_id,
             "single_only": single_file_batches_only,
-            "containment": list(_CONTAINMENT_RELATIONS),
+            "containment": containment_param(),
             "skip": max(skip, 0),
             "limit": limit,
         }
@@ -19328,7 +19326,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "max_attempts": max_attempts,
             "limit": limit,
             "deleting": APP_STATUS_DELETING,
-            "containment": list(_CONTAINMENT_RELATIONS),
+            "containment": containment_param(),
         }
         rows = await self._execute_hinted(
             _purge_walk_query(_PURGE_WALK_HINT),
@@ -19427,7 +19425,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "cutoff": deleted_before,
                 "max_attempts": max_attempts,
                 "deleting": APP_STATUS_DELETING,
-                "containment": list(_CONTAINMENT_RELATIONS),
+                "containment": containment_param(),
             },
             txn_id=transaction,
         )
@@ -30598,6 +30596,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         prelude, carry = "", "rec, ref"
         if "containers" in pushed:
             expanded = []
+            params["containment"] = containment_param()
             for i, clause in enumerate(pushed["containers"]):
                 params[f"containers_{i}"] = list(clause)
                 # A record names only its own group; one in a nested group is found
@@ -30607,7 +30606,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
               MATCH (sg:RecordGroup) WHERE sg.id IN $containers_{i} AND sg.orgId = $org_id
                 AND NOT coalesce(sg.isDeleted, false)
               MATCH (sg) ((:RecordGroup)-[cr:NODE_RELATION]->(cg:RecordGroup)
-                          WHERE cr.relationshipType IN ['PARENT_CHILD', 'ATTACHMENT']
+                          WHERE cr.relationshipType IN $containment
                             AND NOT coalesce(cg.isDeleted, false)){{0,{ACCESS_WALK_MAX_DEPTH}}} (g:RecordGroup)
               RETURN $containers_{i} + collect(DISTINCT g.id) AS container_groups_{i}
             }}"""
@@ -30833,24 +30832,26 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         )
         return [CandidateKey(str(r["id"]), int(r.get("sort_ts") or 0)) for r in rows or [] if r.get("id")]
 
-    # One level of a walk: the children of the frontier it may enter, and on
-    # the first level the records a root links to as their member. Only the
-    # frontier is expanded, so a diamond or a cycle costs one read per level,
-    # never one per path as a variable-length pattern would.
+    # One level of a walk: the records the frontier contains (children and
+    # attachments) that it may enter, and on the first level the records a root
+    # links to as their member. Only the frontier is expanded, so a diamond or a
+    # cycle costs one read per level, never one per path as a variable-length
+    # pattern would. DISTINCT: a record under its parent over both relations is
+    # one edge against the walk's edge budget, not two.
     _WALK_LEVEL = f"""
         UNWIND $frontier AS pid
         MATCH (p:Record {{id: pid}})-[r:NODE_RELATION]->(c:Record)
-        WHERE p.orgId = $org_id AND r.relationshipType = '{WALK_RELATION}' AND {_WALK_CHILD_OK}
-        RETURN p.id AS parent, c.id AS id, c.connectorId AS connectorId
+        WHERE p.orgId = $org_id AND r.relationshipType IN $containment AND {_WALK_CHILD_OK}
+        RETURN DISTINCT p.id AS parent, c.id AS id, c.connectorId AS connectorId
         LIMIT $limit"""
 
     @staticmethod
     def _walk_first_level(*, root_children: bool, direction: str) -> str:
-        """The first level: the root's PARENT_CHILD children (unless ``root_children`` is off) and the records one
+        """The first level: the records the root contains (unless ``root_children`` is off) and the records one
         link hop away in ``direction``. Built from fixed fragments; ``direction`` is checked against a closed set."""
-        children = (f"""
+        children = ("""
           WITH p
-          MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType = '{WALK_RELATION}'
+          MATCH (p)-[r:NODE_RELATION]->(c:Record) WHERE r.relationshipType IN $containment
           RETURN c
           UNION""" if root_children else "")
         hop = hierarchy_fragments_for(Dialect.CYPHER).walk_link_hop("p", "c", "lk", direction)
@@ -30888,6 +30889,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 self._walk_first_level(root_children=root_children, direction=str(spec.get("link_direction") or "any"))
                 if linked else self._WALK_LEVEL,
                 parameters={"frontier": frontier, "org_id": org_id, "record_types": list(spec["record_types"]),
+                            "containment": containment_param(),
                             "links": list(spec["link_relations"]), "limit": budget - len(edges) + 1},
                 **options,
             )
@@ -30932,7 +30934,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 named.append(f"CASE WHEN {condition} THEN {{type: $ent_{i}_type, id: $ent_{i}}} END")
         entities = f"[x IN [{', '.join(named)}] WHERE x IS NOT NULL]" if named else "[]"
         row = self._record_query_row(pushdown.get("facts") or {}, entity_params)
-        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', admitted=admitted)}"
+        parents = (f", parentIds: {hierarchy_fragments_for(Dialect.CYPHER).parent_ids('rec', 'families', 'containment', 'content_types', admitted=admitted)}"
                    if (pushdown.get("facts") or {}).get("parents") else "")
         rows = await self.client.execute_query(
             f"""
@@ -30944,6 +30946,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             parameters={
                 **entity_params,
                 "families": family_type_sets(),
+                "content_types": sorted(CONTENT_TYPES),
+                "containment": containment_param(),
                 "org_id": org_id,
                 "record_ids": list(dict.fromkeys(record_ids)),
                 "person_edges": list(PERSON_EDGES),
