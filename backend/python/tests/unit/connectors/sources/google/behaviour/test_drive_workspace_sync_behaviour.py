@@ -284,6 +284,29 @@ async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_
     asked.assert_awaited_once()
 
 
+@pytest.mark.parametrize("listing", ["whole", "cut", "delegated admin's"])
+async def test_an_account_a_whole_listing_no_longer_shows_is_not_waited_for(ws: Workspace, listing: str) -> None:
+    """Alice's account was deleted before its permissionId was read. A listing that may leave people out forgets nobody."""
+    _asked_for_a_full_sync(ws)
+    alice = ws.world.users[ALICE].user_id
+    ws.records.reuse_address(CONNECTOR_ID, ALICE, alice)
+    _drive_does_not_say_who_alice_is(ws)
+    await ws.sync()
+
+    def waiting() -> list[str]:
+        return ws.sync_points.value("/unread_permission_ids")["accounts"]
+
+    assert waiting() == [alice]
+    ws.http.clear_faults()
+    ws.world.users.pop(ALICE)
+    ws.records.active_users = [u for u in ws.records.active_users if u.email != ALICE]
+    ws.world.cut_user_listing = set() if listing == "cut" else None
+    ws.world.delegated_admin = listing == "delegated admin's"
+    await ws.sync()
+
+    assert waiting() == ([] if listing == "whole" else [alice])
+
+
 async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Workspace) -> None:
     asked = _asked_for_a_full_sync(ws)
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)

@@ -1252,12 +1252,17 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 self.logger, failure, f"Could not read the Drive permission id of user {user.source_user_id} at a re-used "
                 f"address; its shares are not written until it is read: {failure}")
         await accounts.note_other_ids(ids)
-        await self._settle_unread_permission_ids(unread, {account for _, account, _ in ids})
+        whole = listing_complete and self._user_listing is not None and not self._user_listing.is_cut
+        await self._settle_unread_permission_ids(
+            unread, {account for _, account, _ in ids},
+            holders={u.source_user_id for u in users if u.email and u.source_user_id in accounts.holder_ids(u.email)}
+            if whole else None)
 
-    async def _settle_unread_permission_ids(self, unread: set[str], read: set[str]) -> None:
+    async def _settle_unread_permission_ids(self, unread: set[str], read: set[str], *, holders: set[str] | None) -> None:
         """Remember the accounts whose permission id is ``unread``. One remembered by an earlier run and ``read`` now had
         shares refused in items that run passed: the next sync is made a full one, unless this one is. A failed write
-        raises, and the account stays remembered."""
+        raises, and the account stays remembered. ``holders``: every account a whole listing shows holding a re-used
+        address, None for a listing that may leave some out; one that is no longer among them is forgotten."""
         stored = await self.user_sync_point.read_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY) or {}
         waiting = set(stored.get("accounts") or [])
         if waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
@@ -1266,7 +1271,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             ):
                 raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
         # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
-        still = unread | (waiting - read)
+        still = unread | (waiting - read if holders is None else (waiting - read) & holders)
         if self._run_report is not None:
             self._run_report.accounts_without_shares = len(still)
         if still != waiting:
