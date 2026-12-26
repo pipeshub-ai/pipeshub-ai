@@ -123,7 +123,56 @@ def test_all_python_services_are_spawned_before_any_is_waited_for() -> None:
 
 def test_no_service_uses_the_fixed_retry_window_any_more() -> None:
     text = SCRIPT.read_text()
-    assert "MAX_RETRIES=60" not in text and "MAX_RETRIES=120" not in text
+    assert "MAX_RETRIES" not in text
+
+
+def _start_nodejs(tmp_path: pathlib.Path, node: str) -> tuple[int, str]:
+    """Run the script's own start_nodejs under errexit against a stand-in node, with every sleep scaled down 20x.
+
+    The health URL answers once the stand-in has created the ``healthy`` file.
+    """
+    text = SCRIPT.read_text()
+    m = re.search(r"^start_nodejs\(\) \{\n.*?^\}\n", text, re.S | re.M)
+    assert m, "start_nodejs not found in process_monitor.sh"
+    (tmp_path / "backend").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shims = {
+        "sleep": 'exec /bin/sleep "$(awk "BEGIN{print $1/20}")"',
+        "curl": f'for last; do :; done\n[ "$last" = http://localhost:3000/api/v1/health ] && [ -e "{tmp_path}/healthy" ]',
+        "node": node,
+    }
+    for name, body in shims.items():
+        (bin_dir / name).write_text(f"#!/bin/bash\n{body}\n")
+        (bin_dir / name).chmod(0o755)
+    log = tmp_path / "log"  # a file, not a pipe: the stand-in outlives the script and would hold a pipe open
+    script = f"""
+set -e
+NODEJS_PORT=3000
+{_functions()}
+STARTUP_STALL_SECONDS=30 STARTUP_MAX_SECONDS=45 STARTUP_POLL_SECONDS=2
+{m.group(0).replace("/app/backend", str(tmp_path / "backend"))}
+start_nodejs
+"""
+    with log.open("w") as sink:
+        out = _bash(script, {"PATH": f"{bin_dir}:/usr/bin:/bin"}, stdout=sink, stderr=subprocess.STDOUT)
+    return out.returncode, log.read_text()
+
+
+def test_a_slow_node_is_waited_for_past_the_old_window(tmp_path: pathlib.Path) -> None:
+    # Busy for 10 s of real time; the old 30 tries, 2 s apart, are 3 s at this scale.
+    rc, out = _start_nodejs(
+        tmp_path,
+        f'end=$((SECONDS+10)); while [ $SECONDS -lt $end ]; do :; done\ntouch "{tmp_path}/healthy"\nexec /bin/sleep 1000',
+    )
+    assert rc == 0, out
+    assert "Node.js health check passed" in out
+
+
+def test_a_node_that_exits_is_reported_as_exited(tmp_path: pathlib.Path) -> None:
+    rc, out = _start_nodejs(tmp_path, "exit 1")
+    assert rc == 1, out
+    assert re.search(r"ERROR: Node\.js \(PID: \d+\) exited before it became healthy", out), out
 
 
 def test_a_service_that_never_answers_cannot_hold_the_wait_past_the_limit(tmp_path: pathlib.Path) -> None:
