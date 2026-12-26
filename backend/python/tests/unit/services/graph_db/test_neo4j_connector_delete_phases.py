@@ -328,12 +328,22 @@ async def test_a_batch_refused_for_memory_is_split_until_it_fits(code: str) -> N
 
 
 @pytest.mark.asyncio
-async def test_a_single_node_refused_for_memory_fails_its_batch_and_the_others_go_on() -> None:
+async def test_a_single_node_refused_for_memory_fails_its_batch_and_everything_else_goes() -> None:
+    """A retry would meet the same node first again, so what shares its batch must not wait for it."""
     p, sizes, gone = _memory_bound_provider(fits=4, heavy="r0")
     keys = [f"r{i}" for i in range(8)]
 
-    assert await p._delete_nodes_by_keys("txn", keys, "records", 4, retry_conflicts=True) == (4, 1)
-    assert sizes == [4, 2, 1, 4] and gone == {"r4", "r5", "r6", "r7"}
+    assert await p._delete_nodes_by_keys("txn", keys, "records", 4, retry_conflicts=True) == (7, 1)
+    assert sizes == [4, 2, 1, 1, 2, 4] and gone == set(keys) - {"r0"}
+
+
+@pytest.mark.asyncio
+async def test_a_server_with_no_memory_at_all_is_not_asked_for_every_node() -> None:
+    p, sizes, gone = _memory_bound_provider(fits=0)
+    keys = [f"r{i}" for i in range(500)]
+
+    assert await p._delete_nodes_by_keys("txn", keys, "records", retry_conflicts=True) == (0, 1)
+    assert gone == set() and sizes.count(1) == 10 and len(sizes) < 40
 
 
 @pytest.mark.asyncio

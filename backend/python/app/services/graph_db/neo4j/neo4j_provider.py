@@ -527,6 +527,9 @@ BLOCK_DELETE_BATCH_SIZE = 500
 NODE_DELETE_BATCH_SIZE = 500
 # A delete the server refused with one of these is split and sent again, so the refusal is not logged as a failed query.
 _DELETE_REFUSED_FOR_MEMORY = (*MEMORY_LIMIT_CODES, "Neo.TransientError.General.TransactionOutOfMemoryError")
+# Single nodes of one batch the server may refuse before the rest of the batch waits for the next delete: with that many
+# refused it has no memory for any, and each further node would be one more statement.
+_NODES_REFUSED_PER_BATCH = 10
 _BLOCK_FULLTEXT_INDEX = "block_text_org"
 
 # One node per stored taxonomy alias, so alias matches seek an index instead
@@ -15360,8 +15363,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         With ``retry_conflicts`` (auto-committed batches only) a batch that lost to a
         concurrent writer's lock (a deadlock) is run again: it rolled back whole. One the
-        server refused for memory is split in two, down to a single node; a batch whose
-        single node is refused counts as failed and the rest of it is left for a retry.
+        server refused for memory is split in two, down to a single node. A single node
+        refused fails its batch, but the rest of the batch is still deleted, up to
+        ``_NODES_REFUSED_PER_BATCH`` refused nodes: a retry meets the same node again.
         Inside an explicit transaction a refusal ends the transaction, so nothing is split.
         ``backoff_base`` sets the wait before each retry (the cascade's 50 ms by default);
         a connector delete passes ``CONNECTOR_DELETE_BASE_SECONDS``, since indexing jobs
@@ -15386,6 +15390,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             batch_num = (i // batch_size) + 1
             deleted_in_batch = 0
             pending = [batch_keys]
+            refused: Exception | None = None
+            nodes_refused = 0
 
             # A record's keys get their token in the statement that removes it.
             query = f"""
@@ -15428,6 +15434,12 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                 pending += [part[half:], part[:half]]
                                 splits += 1
                                 break
+                            if retry_conflicts and getattr(batch_error, "code", None) in _DELETE_REFUSED_FOR_MEMORY:
+                                refused = batch_error
+                                nodes_refused += 1
+                                if nodes_refused >= _NODES_REFUSED_PER_BATCH:
+                                    pending.clear()
+                                break
                             if not (retry_conflicts and attempt + 1 < CASCADE_ATTEMPTS and self.is_write_conflict(batch_error)):
                                 raise
                             if stats is not None:
@@ -15437,6 +15449,8 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                             else:
                                 await cascade_backoff(attempt, base=backoff_base)
 
+                if refused is not None:
+                    raise refused
                 if deleted_in_batch < len(batch_keys):
                     self.logger.warning(
                         f"Batch {batch_num}/{total_batches}: Only deleted {deleted_in_batch}/{len(batch_keys)} nodes from {collection}"
