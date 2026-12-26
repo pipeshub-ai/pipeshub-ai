@@ -22,6 +22,7 @@ from app.connectors.core.base.data_processor.permission_sync_gate import (
     take_limited,
 )
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync.failing_streak import MAIL_AFTER_FAILED_SYNCS
 from app.connectors.core.sync.sync_runner import drain_queued_syncs
 from app.core.org_jobs import for_each_org
 from app.utils import error_class
@@ -126,12 +127,21 @@ async def queue_limited_full_syncs(
     return not failed and not failed_orgs and not watched
 
 
+def _restores(app: dict[str, Any]) -> bool:
+    """Whether a limit on this connector goes by itself once licensed: it can sync, no full sync left it limited
+    (``sync_runner._note_access_limit_kept``), and its last syncs did not all fail."""
+    return (app.get(ConnectorStateKeys.IS_ACTIVE) is True and app.get(ConnectorStateKeys.IS_AUTHENTICATED) is not False
+            and app.get(ConnectorStateKeys.ACCESS_LIMIT_KEPT) is not True
+            and (app.get(ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW) or 0) < MAIL_AFTER_FAILED_SYNCS)
+
+
 def connector_states(apps_by_org: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
-    """What the Node notices read: each gated connector's id, org, name, type, creator, limit and sync status."""
+    """What the Node notices read: each gated connector's id, org, name, type, creator, limit and sync status, and whether
+    its limit goes by itself once licensed."""
     return {"connectors": [
         {"id": app.get("_key") or app.get("id"), "orgId": org_id, "name": app.get("name") or "",
          "type": app.get("type") or "", "createdBy": app.get("createdBy"), "accessLimit": app.get("accessLimit"),
-         "status": app.get("status")}
+         "status": app.get("status"), "restores": _restores(app)}
         for org_id, apps in apps_by_org.items() for app in apps
         if gated(app) and (app.get("_key") or app.get("id")) and app.get("status") != "DELETING"
     ]}

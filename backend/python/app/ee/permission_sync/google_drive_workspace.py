@@ -267,7 +267,8 @@ class GoogleDriveWorkspacePermissionsMixin:
             # their members and every grant made to them.
             unchanged = set(digests) - set(changed)
             self.data_entities_processor.note_kept_user_groups(
-                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged]
+                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged],
+                access_read=True,  # worked out above, and the same people as were written
             )
             if changed:
                 # Forgotten first: a write that fails part way may have stored some of them, and none may then be
@@ -1256,7 +1257,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         *,
         only: AppUser | None = None,
         skip_email: str | None = None,
-    ) -> None:
+    ) -> bool:
         """Remove the grant of each synced user the graph says can open the record (``only``: that user) who Drive
         says cannot: files.get answers 404 notFound when "the user doesn't have read access to a file, or the file
         doesn't exist" (https://developers.google.com/workspace/drive/api/guides/handle-errors#not-found). A file in
@@ -1277,15 +1278,24 @@ class GoogleDriveWorkspacePermissionsMixin:
 
         shortcut: a holder outside this deployment's synced users (an external collaborator) cannot be asked and keeps
         their grant; ask through another source if one appears. A group none of whose asked members is cut off keeps
-        its grant; ask more members if that proves too few."""
+        its grant; ask more members if that proves too few.
+
+        Returns whether every grant that stays was confirmed (but ``skip_email``'s, who just read the item): False when
+        a holder could not be asked, or when no answer shows that a group still grants the item. One of its people
+        opening it shows that only when nothing else stored here may be what opens it for them: not a grant of their
+        own, nor a group that holds fewer people. All of its people opening it shows it too."""
         synced = await self._synced_user_emails()
         by_email = {u.email.lower(): u for u in self.synced_users if u.email}
         holders = await self.data_entities_processor.get_users_with_permission_to_node(
             record.id, CollectionNames.RECORDS.value, raise_on_error=True
         )
         failure: Exception | None = None  # the first; every other holder and group is still tried
+        all_asked = True
+        opens = {(skip_email or "").lower()}  # the holders who opened the item
         for holder in holders:
             email = (holder.email or "").lower()
+            if not email or (email != (skip_email or "").lower() and not (email in synced and email in by_email)):
+                all_asked = False
             if (
                 not email
                 or email == (skip_email or "").lower()
@@ -1300,6 +1310,8 @@ class GoogleDriveWorkspacePermissionsMixin:
                     await self.data_entities_processor.delete_permission_from_record(
                         record_id=record.id, user_email=holder.email, connector_id=record.connector_id
                     )
+                else:
+                    opens.add(email)
             except Exception as e:
                 failure = failure or e
         groups = await self.data_entities_processor.get_groups_with_permission_to_node(
@@ -1307,6 +1319,28 @@ class GoogleDriveWorkspacePermissionsMixin:
         )
         answers: dict[str, bool | None] = {}
         undecided = False
+        direct = {(h.email or "").lower() for h in holders}
+        # Per group: the people who decide about it, and the others it reaches.
+        members: dict[str, tuple[set[str], set[str]]] = {}
+        for group_id in {g.source_user_group_id for g in groups if g.source_user_group_id}:
+            if _is_audience_group(group_id):
+                # An audience (a discoverable share): the people it always holds decide, those of other domains it
+                # may reach only show it is still open, as for a stored record (`_another_synced_user_can_open`).
+                own, more = (set(people) for people in self._audience_people(group_id))
+            else:
+                # A group the directory will not list cannot be asked about; its grant stays, as for a stored record
+                # whose group members cannot be read (`_another_synced_user_can_open`).
+                own, more = await self._synced_group_members(group_id) or set(), set()
+            members[group_id] = own, more
+
+        def show_it_grants(group_id: str) -> set[str]:
+            """The people whose opening the item shows that everyone in the group may open it."""
+            own, more = members[group_id]
+            shows = own - direct
+            for others in members.values():
+                if not own | more <= others[0] | others[1]:
+                    shows -= others[0] | others[1]
+            return shows
 
         async def answer(email: str) -> bool | None:
             if email not in answers:
@@ -1318,15 +1352,10 @@ class GoogleDriveWorkspacePermissionsMixin:
         for group in groups:
             group_id = group.source_user_group_id
             if not group_id:
+                all_asked = False
                 continue
-            if _is_audience_group(group_id):
-                # An audience (a discoverable share): the people it always holds decide, those of other domains it
-                # may reach only show it is still open, as for a stored record (`_another_synced_user_can_open`).
-                own, more = (set(people) for people in self._audience_people(group_id))
-            else:
-                # A group the directory will not list cannot be asked about; its grant stays, as for a stored record
-                # whose group members cannot be read (`_another_synced_user_can_open`).
-                own, more = await self._synced_group_members(group_id) or set(), set()
+            own, more = members[group_id]
+            shows = show_it_grants(group_id)
 
             def pool_of(people: set[str]) -> list[str]:
                 return sorted(e for e in people if e in by_email and e in synced and e != (skip_email or "").lower())
@@ -1343,7 +1372,7 @@ class GoogleDriveWorkspacePermissionsMixin:
                 else:
                     asked_more = [[e for e in pool_of(own) if e != only.email.lower()], pool_of(more - own)]
             else:
-                asked_more = [pool_of(own), pool_of(more - own)]
+                asked_more = [pool_of(shows), pool_of(own - shows), pool_of(more - own)]
             for pool in asked_more:
                 asked += secrets.SystemRandom().sample(pool, min(max(AUDIENCE_PROBES - len(asked) + (only is not None), 0), len(pool)))
             found = [await answer(e) for e in asked]
@@ -1355,13 +1384,20 @@ class GoogleDriveWorkspacePermissionsMixin:
                     )
                 except Exception as e:
                     failure = failure or e
-            elif found and all(f is None for f in found):
+            elif not found:
+                all_asked = False
+            elif all(f is None for f in found):
                 undecided = True  # nobody asked answered: retried, never taken as kept
+            elif not any(answers[e] for e in asked if e in shows) and not all(
+                answers.get(e) or e in opens for e in own | more
+            ):
+                all_asked = False
         if failure is not None:
             raise failure
         if undecided:
             # The item fails (and is read again by id), or the change or parked item stays listed.
             raise _RemovalUndecided(f"Whether a member of a group granted on {record.record_name} can open it is unknown")
+        return all_asked
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:
         """Note a folder that turned limited on the checkpoint at once: the user's feed checkpoint can move past
@@ -1642,9 +1678,11 @@ class GoogleDriveWorkspacePermissionsMixin:
                         # A check that fails is listed and asked again on later runs; the item is still written,
                         # so one undecided answer does not hold the reader's feed.
                         try:
-                            await self._drop_grants_of_people_who_cannot_open(
+                            if await self._drop_grants_of_people_who_cannot_open(
                                 existing_record, self._holder_sources, skip_email=user_email
-                            )
+                            ):
+                                self.data_entities_processor.note_records_grants_read(
+                                    self.connector_id, [existing_record.id])
                         except Exception as e:
                             self.logger.warning(
                                 f"Could not check who can still open {existing_record.record_name} "

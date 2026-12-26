@@ -645,6 +645,8 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
         # a read that may pass on a later run (408, 429, 5xx, a transport error);
         # full_sync_coverage() then reports the read as incomplete.
         self._kept_unread_access: bool = False
+        # Set when a sync left stored access in place of what it could not read: an access limit then stays.
+        self.kept_unread_access: bool = False
         # Stored nodes this sync kept after a lasting refusal (403), as (entity, external id):
         # a user group or role; ("project_roles", key) or ("project_issues", key) for a project
         # whose role list or issue search was refused; ("projects", ""), ("user_groups", "") and
@@ -1144,14 +1146,18 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             return
         kept = [record for record in stored
                 if record.external_record_id not in unclosed and record.parent_external_record_id not in unclosed]
-        self.data_entities_processor.note_kept_records(self.connector_id, [record.id for record in kept])
-        comments = [record for record in kept if record.record_type == RecordType.COMMENT]
-        if comments:
-            unclosed_ids = {record.id for record in stored if record.external_record_id in unclosed}
-            self.data_entities_processor.note_kept_records(self.connector_id, [
-                record_id for record_id in await self._with_their_files(comments, RecordVisibility.ALL)
-                if record_id not in unclosed_ids
-            ])
+        unclosed_ids = {record.id for record in stored if record.external_record_id in unclosed}
+        closed = (close & filed_under) - unclosed
+        # What is filed under a closed issue reads through it, so nobody reads it either.
+        for under_closed in (False, True):
+            part = [record for record in kept if (record.parent_external_record_id in closed) is under_closed]
+            comments = [record for record in part if record.record_type == RecordType.COMMENT]
+            files = await self._with_their_files(comments, RecordVisibility.ALL) if comments else []
+            self.data_entities_processor.note_kept_records(
+                self.connector_id,
+                [record.id for record in part] + [record_id for record_id in files if record_id not in unclosed_ids],
+                access_read=under_closed,
+            )
 
     def _project_access_may_be_partial(self, project_key: str) -> bool:
         """Whether this project's access list may be partial: the user list was not read in
@@ -1230,6 +1236,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
             # 4. Sync Jira users and groups (reuse the active-user list from the guard above)
             self._kept_unread_access = False
+            self.kept_unread_access = False
             self._kept_after_refusal = []
             jira_users = await self._fetch_users(active_pipeshub_users=users)
             if self._user_read_unfinished:
@@ -2506,7 +2513,7 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
 
     # Bookkeeping a full sync reads at its end; a link pass must leave it as it found it.
     _SYNC_STATE = (
-        "_kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
+        "_kept_unread_access", "kept_unread_access", "_kept_after_refusal", "_user_read_unfinished", "_user_bulk_forbidden",
         "_group_bulk_forbidden", "_app_roles_unread", "_projects_naming_unread_roles", "_app_roles_mapping",
         "_licensed_account_ids", "_app_roles_read",
     )
@@ -4866,12 +4873,15 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             new_count = 0
             edge_rebuild_count = 0
             for record, record_permissions, content_changed in batch:
+                keeps_grants = self._keeps_stored_grants(record)
                 # Version 0 is also an issue unchanged since its first sync (content_changed False), which has
                 # stored grants as much as any other: only a new issue or a promoted placeholder has none to keep.
-                if record.version == 0 and (content_changed or not self._keeps_stored_grants(record)):
+                if record.version == 0 and (content_changed or not keeps_grants):
                     to_upsert.append((record, record_permissions))
                     new_count += 1
-                elif content_changed or self._keeps_stored_grants(record):
+                elif content_changed or keeps_grants:
+                    if keeps_grants:
+                        self.kept_unread_access = True
                     # The second case is an issue whose grants are kept (holders unread): the
                     # content-update path leaves them alone, where a full sync's first write would replace them.
                     changed_records.append((record, record_permissions, content_changed))

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.core.org_context import instrument_org_methods
+from app.services.graph_db.common.app_opens import cypher_app_opens
 from app.services.permissions.errors import ViewerScopesUnavailable
 from app.services.permissions.pending import PendingUnreadable, parse
 from app.services.permissions.ports import AppFacts, ScopeNode
@@ -48,21 +49,21 @@ RETURN n.id AS id, n.connectorId AS connector, (deleted OR bad OR breaks) AS res
 # group of it declares its own readers (the batch check's declared arm). Unknown app: treated as yes.
 SPECIAL = """
 OPTIONAL MATCH (a:App {id: $app}) WHERE a.orgId = $org
-RETURN a IS NULL OR coalesce(a.permissionModel, '') = 'APP_LEVEL' OR a.type = 'KB'
+RETURN a IS NULL OR __APP_OPENS__
        OR EXISTS {
            MATCH (g:RecordGroup) WHERE g.connectorId = $app AND g.orgId = $org AND g.permissionModel = 'RECORD_GROUP_LEVEL'
        } AS special
-"""
+""".replace("__APP_OPENS__", cypher_app_opens("a"))
 
 # Whether the app opens everything (APP_LEVEL or a KB) and its connector type.
 APP = """
 OPTIONAL MATCH (a:App {id: $app}) WHERE a.orgId = $org
-RETURN a IS NOT NULL AND (coalesce(a.permissionModel, '') = 'APP_LEVEL' OR a.type = 'KB') AS opens,
+RETURN a IS NOT NULL AND __APP_OPENS__ AS opens,
        coalesce(a.type, '') AS type,
        a IS NOT NULL AND EXISTS {
            MATCH (g:RecordGroup) WHERE g.connectorId = $app AND g.orgId = $org AND g.permissionModel = 'RECORD_GROUP_LEVEL'
        } AS rgl
-"""
+""".replace("__APP_OPENS__", cypher_app_opens("a"))
 
 
 # The roots registered on the org's connectors (`permissions.pending`), as stored.

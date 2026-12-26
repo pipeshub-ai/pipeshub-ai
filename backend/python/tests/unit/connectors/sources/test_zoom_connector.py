@@ -717,7 +717,8 @@ class TestKeepMeetingsOlderThanTheReportRange:
             ("zoom-conn-1", "u1", 2, "b"),
             ("zoom-conn-1", "u1", 2, "d"),
         ]
-        processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
+        processor.note_kept_records.assert_called_once_with("zoom-conn-1", ["a", "c", "e"], access_read=True)
+        processor.note_records_grants_read.assert_called_once_with("zoom-conn-1", ["a", "c", "e"])
 
 
 # ============================================================================
@@ -876,6 +877,26 @@ class TestProcessOneMeetingAcl:
             ("host@example.com", PermissionType.OWNER),
             ("alt@example.com", PermissionType.READ),
         ])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [404, 500])
+    async def test_a_meeting_whose_detail_was_not_read_does_not_settle_its_stored_grants(self, status: int) -> None:
+        """Whom it invited may have changed before Zoom dropped it, so a stored grant is kept and not confirmed."""
+        connector = _make_connector()
+        ds = _acl_datasource(participants_ok=True)
+        ds.meeting = AsyncMock(return_value=MagicMock(success=False, data=None, message="", status_code=status))
+        connector._get_fresh_datasource = AsyncMock(return_value=ds)  # type: ignore[method-assign]
+        processor = connector.data_entities_processor
+        processor.full_sync_running = MagicMock(return_value=True)
+        processor.note_records_grants_read = MagicMock()
+        processor.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="rec-1"))
+
+        rec, _ = await connector._process_one_meeting(
+            asyncio.Semaphore(1), ZoomMeetingReport(id=123, uuid="uuid-1"), "host@example.com", "rg-1",
+        )
+
+        assert rec.adds_permissions is True, "the stored grants stay"
+        processor.note_records_grants_read.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_failed_meeting_detail_read_adds_the_grants_read(self) -> None:

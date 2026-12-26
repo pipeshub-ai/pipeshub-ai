@@ -1,7 +1,7 @@
 """A connector's access limit flips null -> CREATOR -> ORG -> null -> CREATOR in place on PostgreSQL, with the connector served
 from kg (copied, stamped and promoted) and the projection never drained after a flip (the worst case: the restamp not landed
 yet), then again drained. After each flip the access check equals the oracle on every viewer x node pair, the search access
-list names no record of a limited connector the oracle denies, and entity search reaches the limited connector exactly as its limit says.
+list names no record of a limited connector the oracle denies, and entity search reaches the limited connector as its limit says.
 (Neo4j and ArangoDB: ``tests/permissions/test_access_limit_flip.py``.)"""
 from __future__ import annotations
 

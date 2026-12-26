@@ -1914,7 +1914,8 @@ class ReposSync:
             c.note_sync_problem(f"code of project {project_path}: stored code could not be kept: {e}")
             return
         record_ids = [rid for n in nodes if (only is None or n.get("externalRecordId") in only) and (rid := n.get("id") or n.get("_key"))]
-        c.data_entities_processor.note_kept_records(c.connector_id, record_ids)
+        # Read through the project's code group, written with its members every sync: code has no grant of its own.
+        c.data_entities_processor.note_kept_records(c.connector_id, record_ids, access_read=True)
 
     async def remove_code(self, project_id: int, before_removing: Callable[[int], Awaitable[None]]) -> int:
         """The project's repository is turned off in GitLab: remove every stored file and folder and return

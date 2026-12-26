@@ -64,7 +64,8 @@ def very_deep():  # noqa: ANN201
 
 
 def edge_cases():  # noqa: ANN201
-    """A KB that opens by its type alone (no APP_LEVEL model), and a record hung under another organisation's folder."""
+    """A KB that opens by its type alone (no APP_LEVEL model), a record hung under another organisation's folder, and an app
+    limited to its creator that stores APP_LEVEL."""
     b = WorldBuilder()
     b.principal("ann")
     b.node(Node("kb2", "app", app_type="KB"))
@@ -76,8 +77,11 @@ def edge_cases():  # noqa: ANN201
     b.node(Node("orphan", "record", connector="d", rule="OPEN", parents=(Parent("foreign"),), inherits=("foreign",), belongs=("sd",)))
     b.node(Node("child", "record", connector="d", rule="OPEN", parents=(Parent("orphan"),), inherits=("orphan",), belongs=("sd",)))
     b.grant("ann", "sd")
+    b.node(Node("lim", "app", app_type="JIRA", model="APP_LEVEL", access_limit="CREATOR", created_by="ann"))
+    b.node(Node("lr", "record", connector="lim", rule="OPEN", parents=(Parent("lim"),), belongs=("lim",)))
     b.gate("ann", "kb2")
     b.gate("ann", "d")
+    b.gate("ann", "lim")
     return b.build()
 
 
@@ -161,6 +165,8 @@ async def _whole_on(layer) -> None:
         assert {ns2.id("child"), ns2.id("orphan")} <= set(found), layer.name
         found, apps = await view.closure_step(ns2.org, frozenset({ns2.id("kb")}))
         assert apps[ns2.id("kb2")].opens, (layer.name, "a KB opens by its type")
+        found, apps = await view.closure_step(ns2.org, frozenset({ns2.id("lr")}))
+        assert not apps[ns2.id("lim")].opens, (layer.name, "an app limited to its creator opened by its stored model")
     oracle = OracleLayer()
     ids = [n.id for n in world.nodes]
     for viewer in world.users():

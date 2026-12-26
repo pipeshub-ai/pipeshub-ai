@@ -1802,7 +1802,8 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                 record_ids, f"{reason}; it is in group {ticket['group_id']}, which is not synced"
             )
         if f"group_{ticket['group_id']}" == held_in_group:
-            self.data_entities_processor.note_kept_records(self.connector_id, record_ids)
+            # Just read back in the group it is stored in, and that group is what grants a ticket.
+            self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
             return True
         await self.data_entities_processor.on_new_records(await self._ticket_records(ticket))
         return True
@@ -2053,7 +2054,10 @@ class ZammadConnector(ZammadPermissionsMixin, BaseConnector):
                         self.connector_id, external_record_id, raise_on_error=True
                     )
                     if stored is not None:
-                        self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+                        # It is read through its ticket, which is written.
+                        self.data_entities_processor.note_kept_records(
+                            self.connector_id, [stored.id], access_read=True
+                        )
                         if kept is not None:
                             kept.add(external_record_id)
                     self.logger.warning(

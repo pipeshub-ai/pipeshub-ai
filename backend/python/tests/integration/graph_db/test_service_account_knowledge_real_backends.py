@@ -66,10 +66,12 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
         "drive_limited": (f"drive-limited-{run}", drive, "team", org, creator, "CREATOR"),
         "collection": (f"kb-{run}", kb, "team", org, creator),
         "other_org": (f"pg-other-{run}", pg, "team", other_org, f"other-{run}"),
+        # Linked to this org, but its orgId names the other one.
+        "other_org_linked": (f"pg-linked-{run}", pg, "team", org, f"other-{run}"),
     }
     key = {name: spec[0] for name, spec in apps.items()}
     agent_key = f"agent-{run}"
-    linked = ("pg_team", "drive_limited", "other_org")
+    linked = ("pg_team", "drive_limited", "other_org", "other_org_linked")
     try:
         for app_key, app_type, scope, app_org, created_by, *limit in apps.values():
             with for_org(app_org, job="test"):
@@ -77,7 +79,7 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                     "_key": app_org, "name": app_org, "accountType": "enterprise", "isActive": True, "createdAtTimestamp": 1,
                 }], ORGS)
                 await graph.batch_upsert_nodes([{
-                    "_key": app_key, "orgId": app_org, "name": f"Name {app_key}", "type": app_type, "appGroup": app_type,
+                    "_key": app_key, "orgId": other_org if app_key == key["other_org_linked"] else app_org, "name": f"Name {app_key}", "type": app_type, "appGroup": app_type,
                     "scope": scope, "createdBy": created_by, "isActive": True, "isConfigured": True,
                     "createdAtTimestamp": 1, "updatedAtTimestamp": 1, **({"accessLimit": limit[0]} if limit else {}),
                 }], APPS)
@@ -121,14 +123,15 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                     key["drive_limited"]: (drive, f"Name {key['drive_limited']}"),
                     # Another org's app is unresolved: neither its type nor its name crosses over.
                     key["other_org"]: ("UNKNOWN", key["other_org"]),
+                    key["other_org_linked"]: ("UNKNOWN", key["other_org_linked"]),
                 }
                 # Each source carries its connector's limit, so a viewer it refuses is not given the name.
                 assert {k["connectorId"]: k.get("accessLimit") for k in read["knowledge"]} == {
-                    key["pg_team"]: None, key["drive_limited"]: "CREATOR", key["other_org"]: None,
+                    key["pg_team"]: None, key["drive_limited"]: "CREATOR", key["other_org"]: None, key["other_org_linked"]: None,
                 }
             # The id filter reads only the org's apps among the ids asked.
             by_id = await graph.get_org_apps(
-                org, active_only=False, app_ids=[key["pg_team"], key["other_org"], f"missing-{run}"],
+                org, active_only=False, app_ids=[key["pg_team"], key["other_org"], key["other_org_linked"], f"missing-{run}"],
             )
         assert [a.get("_key") or a.get("id") for a in by_id] == [key["pg_team"]]
 
@@ -147,7 +150,7 @@ async def check_service_account_knowledge(graph: IGraphDBProvider) -> None:
                 await _assert_service_account_knowledge([key["collection"]], graph, org, creator, bound=False, licensed=_licensed)
             await _assert_service_account_knowledge([key["pg_team"], key["drive_team"], key["collection"]], graph, org, creator, bound=True, licensed=_licensed)
             # Another organisation's connector, or an id that names nothing, is refused.
-            for foreign in (key["other_org"], f"missing-{run}"):
+            for foreign in (key["other_org"], key["other_org_linked"], f"missing-{run}"):
                 with pytest.raises(InvalidRequestError, match="not found in your organization"):
                     await _assert_service_account_knowledge([key["drive_team"], foreign], graph, org, creator, bound=True, licensed=_licensed)
         # The creator reads their own sources when they run an agent themselves...

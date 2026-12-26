@@ -40,6 +40,7 @@ class _ShareConnector(_Connector):
 
 def _service(records: list[FileRecord]) -> EventService:
     graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"_key": "c1", "orgId": "org1"})
     graph.get_typed_records_batch = AsyncMock(return_value={r.id: r for r in records})
     return EventService(MagicMock(spec=logging.Logger), MagicMock(), graph)
 

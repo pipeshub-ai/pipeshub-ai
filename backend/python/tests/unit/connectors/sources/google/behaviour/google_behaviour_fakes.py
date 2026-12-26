@@ -339,6 +339,8 @@ class FakeEntitiesProcessor:
         self._accounts: dict[str, SourceAccounts] = {}
         # The record ids the running full sync wrote or noted kept; None when no full sync runs.
         self.full_sync_seen: set[str] | None = None
+        self.settled_records: set[str] = set()  # note_records_grants_read
+        self.access_limit: str | None = None
 
     def source_accounts(self, connector_id: str) -> SourceAccounts:
         """The real per-address account state, kept in memory: no address changed hands unless ``reuse_address``."""
@@ -383,9 +385,15 @@ class FakeEntitiesProcessor:
     def full_sync_running(self, connector_id: str) -> bool:
         return self.full_sync_seen is not None
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         if self.full_sync_seen is not None:
             self.full_sync_seen.update(record_ids)
+
+    async def get_access_limit(self, connector_id: str) -> str | None:
+        return self.access_limit
+
+    def note_records_grants_read(self, connector_id: str, record_ids: list[str]) -> None:
+        self.settled_records.update(record_ids)
 
     def _note_written(self, record: Record) -> None:
         if self.full_sync_seen is not None and record.id:
@@ -773,10 +781,10 @@ class FakeEntitiesProcessor:
         for user in users:
             self.app_users[user.email] = user
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         self.kept_user_groups.append(external_group_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         self.kept_user_groups.extend(g.source_user_group_id for g in groups)
 
     async def note_kept_record_group(self, connector_id: str, external_group_id: str) -> None:

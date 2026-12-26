@@ -23952,6 +23952,9 @@ components:
           description: >-
             What the connector's admin has to do, shown as an action-needed badge on the instance card. Written by
             the connector at the end of each sync and when its auth settings are saved; empty when nothing is needed.
+            Also holds access_limit_kept while accessLimit is set and the last full sync could not lift it, or
+            access_limit_held when it could not because it kept access it could not confirm; its params then count the
+            groups, places and items.
           items:
             type: object
             required: [code, severity, title, message]
@@ -46555,8 +46558,16 @@ paths:
                     properties:
                       limited:
                         type: integer
+                        description: |
+                          Limited because no key allows permission sync. For a member, also those that stay limited with a
+                          key and are not counted in `restoring`.
                       restoring:
                         type: integer
+                        description: |
+                          Still limited, but a key now allows permission sync, so the next full sync may lift the limit. It
+                          does not when it cannot read all content and access from the source. The connector is then no longer
+                          counted here, once that sync has recorded it. One that is turned off, signed out or whose last
+                          syncs all failed is not counted either.
                       items:
                         type: array
                         nullable: true
@@ -72847,8 +72858,10 @@ paths:
       description: |
         A team connector in per-user mode shows each user only what the source returns to that
         user's own account. This returns whether the caller has connected their account, without
-        the credential. Any member of the connector's organization may call it. A connector that
-        does not exist, belongs to another organization, or is not in per-user mode gets `404`.
+        the credential. A member of the connector's organization may call it, unless the
+        connector's access limit keeps them out; an organization admin may call it whatever the
+        limit. A connector that does not exist, belongs to another organization, is not in per-user
+        mode, or is limited to others (for a caller who is not an admin) gets the same `404`.
       operationId: getMyConnectorConnection
       security:
         - bearerAuth: []
@@ -72864,7 +72877,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -72917,7 +72930,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -72947,7 +72960,8 @@ paths:
       summary: Disconnect your own account from a per-user connector
       description: |
         Deletes the caller's credential and removes their access to the connector's content at
-        once. Content no other connected user can open is deleted at the next sync.
+        once. Content no other connected user can open is deleted at the next sync. A caller who has
+        connected may disconnect even when the connector's access limit now keeps them out.
       operationId: disconnectMyConnectorAccount
       security:
         - bearerAuth: []
@@ -72963,7 +72977,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73017,7 +73031,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -73322,7 +73336,7 @@ paths:
           $ref: '#/components/responses/PerUserNoEmail'
         '404':
           description: |-
-            No per-user connector with this ID in the caller's organization, or the caller has no PipesHub user record (`User not found.`).
+            No per-user connector with this ID that the caller may see in their organization, or the caller has no PipesHub user record (`User not found.`).
             Also the answer to a connected app whose knowledge limit does not name the
             connector whole.
           content:
@@ -96320,8 +96334,8 @@ paths:
             Comma-separated connector ids (at most 200). The response then holds exactly these
             connectors, active or not and whatever their strategy, in one page with
             `hasMore: false`. A connector that does not exist comes back as
-            `missing: true`, and one whose settings could not be read as
-            `unreadable: true`.
+            `missing: true`, and one whose settings could not be read, or whose
+            organization is not certain, as `unreadable: true`.
           schema:
             type: string
           example: "8f792208-6d61-4e16-9eda-5b1b62f28e8a,1c0b3a52-2f7e-4f3e-9d65-4c1e8f0b7a11"
@@ -96365,7 +96379,7 @@ paths:
                           description: Only with connectorIds. No connector has this id.
                         unreadable:
                           type: boolean
-                          description: Only with connectorIds. Its settings could not be read; sync is null.
+                          description: Only with connectorIds. Its settings could not be read, or its organization is not certain, so its schedule is to be kept as it is; sync is null or absent.
                         deleting:
                           type: boolean
                           description: Only with connectorIds. The connector is being deleted.

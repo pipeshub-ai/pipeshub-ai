@@ -156,7 +156,7 @@ async def test_the_counters_live_on_the_main_redis_and_survive_a_flush_of_the_ca
 
     before = await service.resolve_now(ORG, USER)
     assert all(":ver:" not in key for key in await entries.keys("*"))
-    assert all(":vs:" not in key for key in await main.keys("*"))
+    assert all(":vs2:" not in key for key in await main.keys("*"))
     await entries.flushall()
     assert (await service.resolve_now(ORG, USER)) == before and graph.resolves == 2  # recomputed, same version
     graph.admitted.discard("s2")
@@ -300,7 +300,7 @@ async def test_a_damaged_or_foreign_entry_is_a_miss() -> None:
     service = graph.service(cache)
     got = await service.resolve_now(ORG, USER)
     client = fakeredis.FakeAsyncRedis(server=server, decode_responses=True)
-    key = f"{cache.KEY_PREFIX}:vs:{ORG}:{USER}:{got.version}"
+    key = f"{cache.KEY_PREFIX}:vs2:{ORG}:{USER}:{got.version}"
     await client.set(key, "not json")
     await service.resolve_now(ORG, USER)
     assert graph.resolves == 2
@@ -454,7 +454,7 @@ async def test_a_lost_version_counter_never_makes_an_old_entry_current() -> None
     graph.admitted.discard("s2")  # the revoke, whose bump the lost counter takes with it
     await cache.bump(ORG)
     await client.flushall()  # failover to a replica without the counters (and without the entries, but see below)
-    await client.set(f"{cache.KEY_PREFIX}:vs:{ORG}:{USER}:{old.version}", old.to_json())  # an entry that survived
+    await client.set(f"{cache.KEY_PREFIX}:vs2:{ORG}:{USER}:{old.version}", old.to_json())  # an entry that survived
     await asyncio.sleep(0.01)  # a real failover takes longer than this
     fresh = await service.resolve_now(ORG, USER)
     assert fresh.version != old.version and "s2" not in fresh.readable_scopes

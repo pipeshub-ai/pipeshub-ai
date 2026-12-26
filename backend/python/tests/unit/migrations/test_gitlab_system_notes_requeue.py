@@ -277,6 +277,7 @@ async def test_the_event_the_migration_sends_makes_the_connector_reindex_the_rec
     assert len(kafka.events) == 1
 
     store = AsyncMock()
+    store.get_document = AsyncMock(return_value=GITLAB)
     store.get_typed_records_batch = AsyncMock(side_effect=lambda ids, **_: {r.id: r for r in records if r.id in ids})
     service = EventService(MagicMock(spec=logging.Logger), MagicMock(), store)
 

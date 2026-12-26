@@ -114,7 +114,7 @@ class TestKeepStoredCode:
         kwargs = tx.get_nodes_by_filters.await_args.kwargs
         assert kwargs["filters"] == {"connectorId": c.connector_id, "externalGroupId": f"{_PROJECT_ID}-code-repository"}
         assert kwargs["raise_on_error"] is True
-        c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["r1", "r2"])
+        c.data_entities_processor.note_kept_records.assert_called_once_with(c.connector_id, ["r1", "r2"], access_read=True)
         c.note_sync_problem.assert_not_called()
 
     async def test_failed_lookup_is_a_sync_problem(self) -> None:

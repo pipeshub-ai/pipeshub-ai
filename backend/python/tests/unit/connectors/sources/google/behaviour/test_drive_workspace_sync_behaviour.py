@@ -1039,8 +1039,23 @@ async def test_a_group_member_check_that_errors_leaves_the_item_undecided_not_ch
 
     assert (ENG, "GROUP", "READ") in ws.grants("doc"), "Dana's answer failed: not taken as either"
     ws.http.clear_faults()
-    await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB)
+    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB), "everyone was asked"
     assert (ENG, "GROUP", "READ") not in ws.grants("doc"), "asked again, Dana cannot open it"
+
+
+@pytest.mark.parametrize("gap", [None, "holder", "group"])
+async def test_the_stored_grants_count_as_settled_only_when_everyone_could_be_asked(ws: Workspace, gap: str | None) -> None:
+    """A holder outside the synced people, or a group whose members are not known, keeps a grant nobody confirmed."""
+    _folder_of_a_suspended_owner_shared_with_a_group(ws)
+    await ws.sync()
+    record = await ws.records.get_record_by_external_id(CONNECTOR_ID, "doc")
+    if gap == "holder":
+        ws.connector.synced_users = [u for u in ws.connector.synced_users if u.email != CAROL]
+    if gap == "group":
+        ws.connector._synced_group_members = AsyncMock(return_value=None)
+
+    assert await ws.connector._drop_grants_of_people_who_cannot_open(record, {}, skip_email=BOB) is (gap is None)
+    assert {CAROL, BOB} <= ws.records.perm_emails("doc") and (ENG, "GROUP", "READ") in ws.grants("doc"), "all stay"
 
 
 async def test_one_group_member_who_opens_the_item_decides_for_the_group_though_another_errors(ws: Workspace) -> None:
@@ -7020,6 +7035,90 @@ async def test_a_runner_full_sync_keeps_an_audience_file_no_listing_shows_linked
     unlinked = await _runner_full_sync(ws, delete_sync_points=True)
     assert ws.records.records["g1"].id not in unlinked
     assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+
+
+@pytest.mark.parametrize("case", ["asked", "no_limit", "unlicensed", "nobody_answers", "in_a_members_drive"])
+async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_shows(ws: Workspace, case: str) -> None:
+    """Nothing will read its sharing again, so without this the access limit could never lift."""
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    ws.records.access_limit = None if case == "no_limit" else "CREATOR"
+    if case == "unlicensed":
+        ws.records.skips_permission_writes = AsyncMock(return_value=True)
+    if case == "nobody_answers":
+        ws.http.fail("GET", "/drive/v3/files/g1", 500, "backendError")
+    connector = await ws.connector_()
+    if case == "in_a_members_drive":
+        ws.records.records["g1"].external_record_group_id = "sd"
+        connector._synced_drive_ids, connector._drive_has_member_cache = {"sd"}, {"sd": True}
+    connector.synced_users = connector.synced_users or ws.connector.synced_users
+    ws.records.begin_full_sync_run(CONNECTOR_ID)
+
+    await connector._keep_records_no_listing_may_show()
+
+    kept = ws.records.records["g1"].id
+    assert kept in ws.records.full_sync_seen, "linked whatever the answer"
+    assert ws.records.settled_records == ({kept} if case == "asked" else set())
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1"), "its audience opens it"
+
+
+@pytest.mark.parametrize("own", ["refused", "opens", "not_found", "nobody"])
+async def test_an_audience_is_confirmed_only_by_its_own_people(ws: Workspace, own: str) -> None:
+    """People of other domains it may reach never confirm it, whatever they are answered."""
+    ws.world.other_domains = {"labs.example.org": []}
+    if own != "nobody":
+        ws.world.add_user(LABS)
+        ws.records.active_users = [*ws.records.active_users, User(id="u-labs", email=LABS, is_active=True)]
+    _audience_file_in_an_unwalked_drive(ws, discoverable("domain", domain="labs.example.org"))
+    await ws.sync()
+    if own != "opens":
+        ws.world.files["g1"].perms = []
+    if own == "refused":
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled", when=lambda r: r.identity == LABS)
+    ws.connector._audience_members = {"domain-members:labs.example.org": {ALICE, "cara@example.com"}}
+    record = ws.records.records["g1"]
+
+    confirmed = await ws.connector._drop_grants_of_people_who_cannot_open(record, {})
+
+    stays = ("domain-members:labs.example.org", "GROUP", "READ") in ws.grants("g1")
+    assert (confirmed, stays) == {
+        "refused": (False, True), "opens": (True, True), "not_found": (True, False), "nobody": (False, True),
+    }[own]
+
+
+@pytest.mark.parametrize("case", ["own_grants", "smaller_group", "nothing_else", "everyone_opens"])
+async def test_a_group_is_confirmed_only_by_people_nothing_else_lets_in(ws: Workspace, case: str) -> None:
+    """More people than are asked. In the first two cases the one person only the group lets in does not answer, and
+    the others opening the item another way says nothing of the group."""
+    *others, last = people = [f"m{i}@example.com" for i in range(6)]
+    for email in people:
+        ws.world.add_user(email)
+    ws.records.active_users = [*ws.records.active_users, *(User(id=f"u-{e}", email=e, is_active=True) for e in people)]
+    ws.world.add_group("others@example.com", others)
+    ws.world.add_group("sales@example.com", people)
+    ws.world.add_drive("sd-3", "Contractors", {"ghost@example.com": "organizer"})
+    ws.world.add_item("g1", "brief.txt", parent="sd-3", perms=[
+        {"type": "user", "role": "writer", "emailAddress": BOB},
+        {"type": "group", "role": "reader", "emailAddress": "sales@example.com"},
+        *([{"type": "group", "role": "reader", "emailAddress": "others@example.com"}] if case == "smaller_group" else []),
+    ])
+    ws.world.files["g1"].perm_access = "all"
+    await ws.sync()
+    record = ws.records.records["g1"]
+    # Each person who listed the item was given a grant of their own.
+    own_grants = {"own_grants": others, "everyone_opens": people}.get(case, [])
+    for email in set(people) - set(own_grants):
+        await ws.records.delete_permission_from_record(record.id, email)
+    assert ws.records.perm_emails("g1") == {BOB, *own_grants}
+    if case in ("own_grants", "smaller_group"):
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled", when=lambda r: r.identity == last)
+
+    confirmed = await ws.connector._drop_grants_of_people_who_cannot_open(record, {})
+
+    assert confirmed is (case in ("nothing_else", "everyone_opens"))
+    assert ("sales@example.com", "GROUP", "READ") in ws.grants("g1"), "nobody said no, so nothing is taken"
 
 
 async def _runner_full_sync_with_failures(ws: Workspace) -> set[str]:

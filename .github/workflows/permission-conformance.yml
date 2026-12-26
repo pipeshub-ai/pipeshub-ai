@@ -134,7 +134,7 @@ jobs:
         # report. Shards 2 and 7 run their folder minus what the others name, so a new test file runs there.
         # scripts/test_permission_conformance_shards.py checks that every case runs exactly once; each shard checks its run against its
         # own collection, so no count is written here.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         include:
           # The graph-permissions suite ran in no workflow before; it includes the tests that a connector list never shows another
           # organization's connectors. Two of its slowest files run here, about half of it.
@@ -185,6 +185,8 @@ jobs:
               tests/permissions
               --ignore=tests/permissions/test_conformance_kh.py
               --ignore=tests/permissions/test_conformance_graph.py
+              --ignore=tests/permissions/test_access_limit_nobody_gains.py
+              --ignore=tests/permissions/test_access_limit_reach.py
               --ignore=tests/permissions/test_explain.py
               --ignore=tests/permissions/test_pinned_scope.py
             pytest_args: -p no:logging --timeout=3000
@@ -225,6 +227,13 @@ jobs:
             suite: tests.permissions
             tests: tests/permissions/test_conformance_graph.py
             k: not withdrawn
+            pytest_args: -p no:logging --timeout=3000
+          # Out of shard 7, which they took past the limit: the access limit over the generated worlds (24 and 12 min on a slow runner)
+          - shard: 15
+            suite: tests.permissions
+            tests: >-
+              tests/permissions/test_access_limit_nobody_gains.py
+              tests/permissions/test_access_limit_reach.py
             pytest_args: -p no:logging --timeout=3000
           - shard: 12
             suite: tests.permissions

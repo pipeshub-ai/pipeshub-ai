@@ -1500,10 +1500,10 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 row["id"] for row in await self.data_entities_processor.get_user_granted_records(self.connector_id, user.id)
             )
         for record_type in GRANTED_TYPES:
-            doomed = [
-                r for r in await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
-                if r.id and r.id not in held and not r.is_placeholder
-            ]
+            stored = await self.data_entities_processor.get_records_by_record_type(self.connector_id, record_type)
+            # Every connected user's pass gave and took back their own grants, and nobody else reaches the connector.
+            self.data_entities_processor.note_records_grants_read(self.connector_id, [r.id for r in stored if r.id])
+            doomed = [r for r in stored if r.id and r.id not in held and not r.is_placeholder]
             if doomed:
                 self.logger.debug("Notion per-user sync: deleting %d %s record(s) no connected user can open",
                                  len(doomed), record_type.value)
@@ -1625,7 +1625,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 else:
                     # "in_scope": readable but not listed yet (search lags), so the walk did not
                     # write it either: keep it, and keep it linked through a full sync.
-                    self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                    self._note_kept([record.id])
                     await self._note_stored_files_kept(record.external_record_id)
             if doomed:
                 self.logger.debug(
@@ -1983,7 +1983,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                     "Leaving Notion database container %s for the next sync: %s",
                     record.external_record_id, e,
                 )
-                self.data_entities_processor.note_kept_records(self.connector_id, [record.id])
+                self._note_kept([record.id])
         self.logger.info(
             "Leftover database pass: retired %d of %d container(s)",
             retired, len(leftovers),
@@ -3491,7 +3491,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
                 if is_live_record(existing):
                     self.progress.note_unchanged(kept)
                 if self.data_entities_processor.full_sync_running(self.connector_id):
-                    self.data_entities_processor.note_kept_records(self.connector_id, kept)
+                    self._note_kept(kept)
                 return None
         # Only for a page indexing will stream: not one with indexing off, nor a rechecked page
         # whose revision did not change. Full: keep the oldest, which indexing streams first.
@@ -3509,6 +3509,11 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             await self._prune_removed_files(obj_id, {f.external_record_id for f in files})
         return out
 
+    def _note_kept(self, record_ids: list[str]) -> None:
+        """Note stored records kept: a page through the workspace, a file through its page. The grants a page has in
+        per-user mode are read by each user's own pass (``_delete_records_nobody_sees``)."""
+        self.data_entities_processor.note_kept_records(self.connector_id, record_ids, access_read=True)
+
     async def _note_stored_record_kept(self, external_id: Optional[str]) -> None:
         """During a full sync, note a stored record this run leaves unwritten as kept."""
         if not external_id or not self.data_entities_processor.full_sync_running(self.connector_id):
@@ -3517,7 +3522,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             self.connector_id, external_id,
         )
         if stored is not None:
-            self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
+            self._note_kept([stored.id])
 
     async def _note_stored_files_kept(self, page_id: str) -> list[str]:
         """During a full sync, note a page's stored file records as kept: a page whose blocks are
@@ -3527,7 +3532,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             return []
         children = await self.data_entities_processor.get_records_by_parent(self.connector_id, page_id)
         kept = [c.id for c in children or [] if c.record_type == RecordType.FILE]
-        self.data_entities_processor.note_kept_records(self.connector_id, kept)
+        self._note_kept(kept)
         return kept
 
     async def _prune_removed_files(self, page_id: str, current_ids: set) -> None:

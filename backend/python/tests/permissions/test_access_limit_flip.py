@@ -1,9 +1,9 @@
 """A connector's access limit flips null -> CREATOR -> ORG -> null -> CREATOR in place, with the search access-list cache warm
 and never dropped (the worst case: an invalidation lost or still settling), on Neo4j and ArangoDB. After each flip, with no
 wait: the access check equals the oracle on every viewer x node pair, the search access list names no record of a limited connector the oracle
-denies, and entity search and the team list reach the limited connector exactly as its limit says. A tightening is seen at
-once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate. The limited steps
-make A app-level, which is read live and never cached: they run with the record-level entry of the unlimited steps warm.
+denies, and entity search and the team list reach the limited connector as its limit says. A tightening is seen at
+once because the gate is read live; the cache keeps only what a connector holds, never who passes its gate. CREATOR
+leaves A record-level, so it runs with the entry of the unlimited steps warm; an app-level step is read live and never cached.
 (PostgreSQL: ``graph_db/postgres/test_access_limit_flip_pg.py``.) Needs the throwaway stores of
 `tests/integration/graph_permissions/docker-compose.yml`."""
 
@@ -32,14 +32,17 @@ if TYPE_CHECKING:
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(1800)]
 
-# (accessLimit, permissionModel) as the processor writes them: a limit is written with APP_LEVEL, a cleared limit restores
-# the connector type's model (here record-level, no model).
-STEPS = [(None, None), ("CREATOR", "APP_LEVEL"), ("ORG", "APP_LEVEL"), (None, None), ("CREATOR", "APP_LEVEL")]
+# (accessLimit, permissionModel) as the processor writes them: CREATOR leaves the connector type's model (here record-level, no
+# model), ORG is written with APP_LEVEL and a cleared limit restores the type's model. The last step is a connector limited to
+# its creator while it was still written APP_LEVEL: no reader honours that model, before anything puts it right.
+STEPS = [(None, None), ("CREATOR", None), ("ORG", "APP_LEVEL"), (None, None), ("CREATOR", None), ("CREATOR", "APP_LEVEL")]
 
 
 def flip_world() -> World:
-    """RULE-L11: one connector A every link kind reaches, from inside and outside the org, and a connector B never limited."""
-    return next(s.final_world() for s in load_all() if s.id == "RULE-L11")
+    """RULE-L11: one connector A every link kind reaches, from inside and outside the org, and a connector B never limited.
+    A's creator holds a link to it: one without a link reads nothing of it, limited or not."""
+    world = next(s.final_world() for s in load_all() if s.id == "RULE-L11")
+    return world.with_node(replace(world.node("A"), created_by="u_uar"))
 
 
 def at_step(world: World, limit: str | None, model: str | None) -> World:
@@ -117,8 +120,8 @@ async def test_flipping_the_limit_is_seen_at_once_with_the_search_cache_warm(gra
                 world = at_step(base, limit, model)
                 graph = layer.shape(compile_world(world, prefix))
                 found += [f"{layer.name} step {i} ({limit}): {b}" for b in await step_findings(provider, world, graph, ns, team)]
-                if layer.name == "neo4j" and model == "APP_LEVEL":
-                    # A limited step reads A live (app-level): no connector-level entry is written, so none can be stale.
+                if layer.name == "neo4j" and model == "APP_LEVEL" and limit != "CREATOR":
+                    # An app-level step reads A live: no connector-level entry is written, so none can be stale.
                     assert not any(":capp:" in k for k in [*redis.strings, *redis.hashes]), \
                         f"step {i}: an app-level connector's search map was cached"
             assert not found, "\n".join(found[:40])

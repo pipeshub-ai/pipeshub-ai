@@ -27,7 +27,6 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.services.graph_db.arango import arango_http_provider
 from app.services.graph_db.arango.arango_http_provider import (
     _aql_kb_edge_role_ok,
-    _aql_limit_admits,
     aql_app_in_org,
     aql_app_not_deleting,
     aql_has_org,
@@ -36,7 +35,6 @@ from app.services.graph_db.arango.arango_http_provider import (
 from app.services.graph_db.interface.graph_db_provider import GATE_GRANTEE_SCAN_MAX
 from app.services.graph_db.neo4j import neo4j_provider
 from app.services.graph_db.neo4j.neo4j_provider import (
-    _cypher_limit_admits,
     _kb_edge_role_ok,
     cypher_app_in_org,
     cypher_app_not_deleting,
@@ -200,6 +198,15 @@ _ARANGO_GATE = arango_http_provider.ArangoHTTPProvider._kh_gate_aql
 
 
 # The gate as it read before it chose a side (main at 005182484a), frozen: a change to the gate cannot reach its own reference.
+# What an access limit does is written out here too, not asked of the live helpers, so a fault in one of them is caught.
+def _neo4j_link_counts(app: str) -> str:
+    return f"({app}.accessLimit IS NULL OR ({app}.accessLimit = 'CREATOR' AND {app}.createdBy = u.userId))"
+
+
+def _arango_link_counts(app: str) -> str:
+    return f'({app}.accessLimit == null OR ({app}.accessLimit == "CREATOR" AND {app}.createdBy != null AND {app}.createdBy == u.userId))'
+
+
 def _neo4j_gate_before(org: str = "$org_id", carry: str = "") -> str:
     keep = f"u, {carry}" if carry else "u"
     return f"""
@@ -213,22 +220,23 @@ def _neo4j_gate_before(org: str = "$org_id", carry: str = "") -> str:
         UNWIND CASE WHEN size(granteeIds) = 0 THEN [null] ELSE granteeIds END AS granteeId
         OPTIONAL MATCH (grantee:User|Group|Role|Teams|Organization {{id: granteeId}})
         OPTIONAL MATCH (grantee)-[gateRel:PERMISSION|USER_APP_RELATION]->(gatedApp:App)
-        WHERE {cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL
+        WHERE {cypher_app_in_org('gatedApp', org)} AND {_neo4j_link_counts('gatedApp')}
           AND {cypher_app_not_deleting("gatedApp")}
           AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB')
                OR {_kb_edge_role_ok('gateRel')})
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(:User)
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
-        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND {_neo4j_link_counts('kh_linkedApp')} AND {cypher_user_in_org('u', org)}
           AND {cypher_app_not_deleting("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
-        WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_user_in_org('u', org)}
           AND {cypher_app_in_org("kh_limitedApp", org)}
           AND {cypher_app_not_deleting("kh_limitedApp")}
-          AND {_cypher_limit_admits("kh_limitedApp", "u")}
+          AND kh_limitedApp.accessLimit = 'ORG'
+          AND EXISTS {{ MATCH (u)-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(o:Organization) WHERE o.id = kh_limitedApp.orgId }}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
         """
@@ -259,15 +267,19 @@ def _arango_gate_before(org: str = "@org_id") -> str:
             FOR kh_link IN {CollectionNames.AUTHENTICATED_AS.value}
                 FILTER kh_link._from == u._id
                 LET linked = DOCUMENT("{CollectionNames.APPS.value}", kh_link.connectorId)
-                FILTER linked != null AND {aql_app_in_org("linked", org)} AND linked.accessLimit == null
+                FILTER linked != null AND {aql_app_in_org("linked", org)} AND {_arango_link_counts("linked")}
                     AND {aql_app_not_deleting("linked")}
                 RETURN linked._key
         )
         LET kh_limited_apps = !kh_user_ok ? [] : (
             FOR kh_lim IN {CollectionNames.APPS.value}
-                FILTER kh_lim.accessLimit != null AND {aql_app_in_org("kh_lim", org)}
+                FILTER {aql_app_in_org("kh_lim", org)}
                     AND {aql_app_not_deleting("kh_lim")}
-                FILTER {_aql_limit_admits("kh_lim", "u")}
+                FILTER kh_lim.accessLimit == "ORG" AND kh_lim.orgId != null
+                FILTER LENGTH(FOR m IN {CollectionNames.BELONGS_TO.value}
+                    FILTER m._from == u._id AND m._to == CONCAT("{CollectionNames.ORGS.value}/", kh_lim.orgId)
+                        AND m.entityType == "ORGANIZATION" AND DOCUMENT(m._to) != null
+                    LIMIT 1 RETURN 1) > 0
                 RETURN kh_lim._key
         )
         LET kh_gated_apps = UNION_DISTINCT(kh_linked_apps, kh_limited_apps,
@@ -281,7 +293,7 @@ def _arango_gate_before(org: str = "@org_id") -> str:
                         FILTER r._from == g
                         RETURN r._to))
                     LET gated = DOCUMENT(app_handle)
-                    FILTER gated != null AND {aql_app_in_org("gated", org)} AND gated.accessLimit == null
+                    FILTER gated != null AND {aql_app_in_org("gated", org)} AND {_arango_link_counts("gated")}
                         AND {aql_app_not_deleting("gated")}
                     RETURN gated._key
         )

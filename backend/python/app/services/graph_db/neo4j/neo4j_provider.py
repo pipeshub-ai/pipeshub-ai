@@ -207,6 +207,11 @@ from app.services.featureflag.platform_settings import is_kh_scope_listing_enabl
 from app.services.graph_db import attr_rev, edge_effects
 from app.services.graph_db.attr_rev import STORE_SET_FIELDS
 from app.services.graph_db.common.active_user import cypher_active_user
+from app.services.graph_db.common.app_opens import (
+    cypher_app_level,
+    cypher_app_opens,
+    is_app_level,
+)
 from app.services.graph_db.common.app_visibility import (
     cypher_app_not_deleting,
     cypher_app_served,
@@ -286,6 +291,7 @@ from app.services.graph_db.common.utils import (
     EMAIL_NODES_MAX,
     ENTITY_CANDIDATE_SCAN_CAP,
     KB_LIST_FOLDERS_CAP,
+    NOBODYS_ORG,
     PATH_MAX_CANDIDATES,
     PERSON_ENTITY_TYPE,
     RECORD_UPDATE_DROPPED_FIELDS,
@@ -697,27 +703,40 @@ _CYPHER_APP_NON_MEMBER = (
     "CASE WHEN kh_member THEN null ELSE [elementId(r), [(kh_rq)-[kh_rh:NODE_RELATION]->(r) WHERE kh_rh.relationshipType IN "
     f"['PARENT_CHILD', 'ATTACHMENT'] | elementId(kh_rq)], {_CYPHER_APP_PLAIN}, EXISTS {{ (r)-[:BELONGS_TO]->(:RecordGroup) }}] END"
 )
-_CYPHER_APP_OPENS = "(coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')"
+_CYPHER_APP_OPENS = cypher_app_opens("app")
 
 
+
+
+def _cypher_links_count(app: str, user: str) -> str:
+    """Whether ``user``'s links to ``app`` count at the connector gate: it is not limited, or it is limited to its creator
+    and ``user`` is that creator. The limit takes everyone else out and adds nobody: a creator without a link stays out."""
+    return (f"({app}.accessLimit IS NULL"
+            f" OR ({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId))")
+
+
+def _cypher_org_limit_admits(app: str, user: str) -> str:
+    """Whether an App limited to ORG lets ``user`` through, whatever links exist: every member of the App's own org (a
+    BELONGS_TO of entityType ORGANIZATION to the Organization whose id is the App's ``orgId``, as ``get_users`` reads it)."""
+    return (f"({app}.accessLimit = '{AccessLimit.ORG.value}'"
+            f" AND EXISTS {{ MATCH ({user})-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(kh_o:Organization) WHERE kh_o.id = {app}.orgId }})")
 
 
 def _cypher_limit_admits(app: str, user: str) -> str:
-    """Whether a limited App (``accessLimit`` set) lets ``user`` through, whatever edges exist: CREATOR only the user
-    whose ``userId`` is the App's ``createdBy``, ORG every member of the App's own org (a BELONGS_TO of entityType
-    ORGANIZATION to the Organization whose id is the App's ``orgId``, as ``get_users`` reads membership). Any other
-    value, or a missing ``createdBy``, lets nobody through (a null comparison filters the row out)."""
+    """Whether the limit of a limited App (``accessLimit`` set) names ``user``: CREATOR only the user whose ``userId`` is
+    the App's ``createdBy``, ORG as ``_cypher_org_limit_admits``. Any other value, or a missing ``createdBy``, names
+    nobody (a null comparison filters the row out). It decides who is shown the connector itself; its content is behind
+    the gate, where a creator also needs a link (``_cypher_links_count``)."""
     return (f"(({app}.accessLimit = '{AccessLimit.CREATOR.value}' AND {app}.createdBy = {user}.userId)"
-            f" OR ({app}.accessLimit = '{AccessLimit.ORG.value}'"
-            f" AND EXISTS {{ MATCH ({user})-[:BELONGS_TO {{entityType: 'ORGANIZATION'}}]->(kh_o:Organization) WHERE kh_o.id = {app}.orgId }}))")
+            f" OR {_cypher_org_limit_admits(app, user)})")
 
 
 
 
 def _cypher_access_limit_keeps(app: str) -> str:
-    """Keep ``app`` unless it is limited and the limit does not admit the requesting user (``$user_id``, a userId) under the
-    request's org (``$org_id``), as the team list's limited arm (``_get_user_accessible_team_app_ids``) weighs it: on the user's own
-    node in that org (``cypher_user_in_org``), not on any node with the userId."""
+    """Keep ``app`` unless it is limited and the limit does not name the requesting user (``$user_id``, a userId) under the
+    request's org (``$org_id``), weighed on the user's own node in that org (``cypher_user_in_org``), not on any node with
+    the userId."""
     return (f"({app}.accessLimit IS NULL OR ({cypher_app_in_org(app, '$org_id')}"
             f" AND EXISTS {{ MATCH (kh_lu:User {{userId: $user_id}}) WHERE {cypher_user_in_org('kh_lu', '$org_id')}"
             f" WITH kh_lu WHERE {_cypher_limit_admits(app, 'kh_lu')} }}))")
@@ -9363,19 +9382,18 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         app_ids: list[str] | None = None,
         transaction: str | None = None,
     ) -> list[dict]:
-        """Get all apps for an organization"""
+        """Get all apps for an organization: those it links that are its own (``cypher_app_in_org``)"""
         try:
-            conditions = []
+            conditions = [cypher_app_in_org("app", "$org_id")]
             if active_only:
                 conditions.append("app.isActive = true")
             if app_type is not None:
                 conditions.append("app.type = $app_type")
             if app_ids is not None:
                 conditions.append("app.id IN $app_ids")
-            where = ("WHERE " + " AND ".join(conditions)) if conditions else ""
             query = f"""
             MATCH (o:Organization {{id: $org_id}})-[:ORG_APP_RELATION]->(app:App)
-            {where}
+            WHERE {" AND ".join(conditions)}
             RETURN app {{.*}} AS app
             """
 
@@ -9425,16 +9443,33 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         """See the interface."""
         rows = await self.client.execute_query(
             """
-            MATCH (o:Organization)-[:ORG_APP_RELATION]->(app:App)
-            WHERE app.orgId IS NULL
-            WITH app, collect(DISTINCT o.id) AS orgs
-            FOREACH (_ IN CASE WHEN size(orgs) = 1 THEN [1] ELSE [] END | SET app.orgId = orgs[0])
-            RETURN sum(CASE WHEN size(orgs) = 1 THEN 1 ELSE 0 END) AS backfilled,
-                   sum(CASE WHEN size(orgs) > 1 THEN 1 ELSE 0 END) AS ambiguous
+            OPTIONAL MATCH (own:Organization) WHERE coalesce(own.isExternal, false) = false
+            WITH collect(own.id) AS orgs
+            // The one organization there has ever been: no person and no app names another.
+            WITH CASE WHEN size(orgs) = 1 AND NOT EXISTS { MATCH (p:User) WHERE NOT coalesce(p.orgId, '') IN ['', orgs[0]] }
+                           AND NOT EXISTS { MATCH (a:App) WHERE NOT coalesce(a.orgId, '') IN ['', orgs[0]] }
+                      THEN orgs ELSE [] END AS only
+            MATCH (app:App) WHERE coalesce(app.orgId, '') = ''
+            OPTIONAL MATCH (o:Organization)-[:ORG_APP_RELATION]->(app)
+            WITH only, app, collect(DISTINCT o.id) AS linked
+            OPTIONAL MATCH (u:User {userId: app.createdBy}) WHERE coalesce(u.orgId, '') <> ''
+            WITH only, app, linked, collect(DISTINCT u.orgId) AS homes
+            WITH app, linked, size(linked) = 1 AND size(homes) = 0 AS unchecked,
+                 [org IN CASE WHEN size(linked) = 0 THEN only ELSE linked END WHERE org IN homes] AS creators
+            WITH app, unchecked, size(linked) = 1 AS single, CASE WHEN unchecked THEN linked ELSE creators END AS owners
+            FOREACH (_ IN CASE WHEN size(owners) = 1 THEN [1] ELSE [] END | SET app.orgId = owners[0])
+            // The only link says nothing here, and every read of an app without an orgId goes by it: written down as nobody's.
+            FOREACH (_ IN CASE WHEN single AND size(owners) = 0 THEN [1] ELSE [] END | SET app.orgId = $nobody)
+            RETURN sum(CASE WHEN size(owners) = 1 THEN 1 ELSE 0 END) AS backfilled,
+                   collect(CASE WHEN size(owners) <> 1 THEN app.id END) AS unowned,
+                   collect(CASE WHEN unchecked THEN app.id END) AS unchecked
             """,
+            parameters={"nobody": NOBODYS_ORG},
         )
         row = (rows or [{}])[0]
-        return {"backfilled": row.get("backfilled") or 0, "ambiguous": row.get("ambiguous") or 0}
+        unowned = row.get("unowned") or []
+        return {"backfilled": row.get("backfilled") or 0, "ambiguous": len(unowned), "unowned": unowned,
+                "unchecked": row.get("unchecked") or []}
 
     async def normalize_folder_mime_types(self, batch_size: int = 1000) -> dict:
         """See the interface. One scan, committed in batches, then a check that
@@ -11027,7 +11062,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         hop = self._kh_v3_check_hop("kh_cd", "kh_pd", "kh_hd", grant_once=probe)
         query = f"""
         MATCH (app:App {{id: $connectorId}})
-        WITH app, (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB') AS appOpensEverything
+        WITH app, {_CYPHER_APP_OPENS} AS appOpensEverything
         MATCH (dg:RecordGroup {{connectorId: $connectorId}})
         WHERE dg.permissionModel = 'RECORD_GROUP_LEVEL' AND NOT coalesce(dg.isDeleted, false)
           AND (dg.id IN $grantedIds OR app IN {self._kh_v3_reached("dg", hop, "d", child="kh_cd", parent="kh_pd", rel="kh_hd")})
@@ -11136,7 +11171,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "connectorId": connector_id,
                 "completedStatus": ProgressStatus.COMPLETED.value,
                 "orgShareTypes": list(ORG_SHARE_PERMISSION_TYPES),
-                "appLevel": PermissionModel.APP_LEVEL.value,
             }
 
             # Append time-range conditions
@@ -11192,7 +11226,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             // The seeds, read by id: the walk below them is read a level at a time (`walk_inheritance`).
             UNWIND grantedNodes + grantedApps AS seed
             WITH caller, grantedApps, collect(DISTINCT elementId(seed)) AS seeds,
-                 any(app IN grantedApps WHERE coalesce(app.permissionModel, '') = $appLevel) AS appWide
+                 any(app IN grantedApps WHERE {cypher_app_level('app')}) AS appWide
             // check_access admits a member of a group under a declaration the user reaches (its declared arm), whether or not an
             // inheritance edge leads there: a gated app that is not app-level and holds a live declared group is read for them too.
             RETURN seeds, caller.id AS userKey, appWide,
@@ -11733,10 +11767,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 WHERE u.orgId = $org_id AND __TEAM_APP_IN_ORG__
                 RETURN app
                 UNION
-                // A limited connector is reached by whom its limit admits, whatever edges exist (the gate, _kh_gate_cypher).
+                // A connector limited to the org is reached by its members, whatever edges exist (the gate, _kh_gate_cypher).
                 WITH u
                 MATCH (app:App)
-                WHERE app.accessLimit IS NOT NULL AND __APP_OF_ORG__
+                WHERE app.accessLimit = '__LIMIT_ORG__' AND __APP_OF_ORG__
                 RETURN app
             }}
             WITH u, app
@@ -11751,13 +11785,13 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
               // then a limited one for whom its limit admits.
               AND __APP_OF_ORG__ AND __TEAM_APP_IN_ORG__
               AND (app.accessLimit IS NULL OR __LIMIT_ADMITS__)
-            RETURN collect(app {{.id, .name, .type, .permissionModel}}) AS apps
+            RETURN collect(app {{.id, .name, .type, .permissionModel, .accessLimit}}) AS apps
         }}
 
         WITH u, principals, apps,
              [a IN apps
               WHERE coalesce(a.type, '') <> $kb_type
-                AND coalesce(a.permissionModel, '') <> $app_level
+                AND NOT {cypher_app_level('a')}
               | a.id] AS record_level_app_ids
 
         CALL {{
@@ -11841,7 +11875,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
 
         RETURN u.id AS user_key, apps, record_group_ids
         """.replace("__INHERIT_DEPTH__", str(CONTAINER_INHERIT_MAX_DEPTH)).replace(
-            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
+            "__KB_EDGE_OK__", _kb_edge_role_ok("kbp")).replace("__LIMIT_ORG__", AccessLimit.ORG.value).replace("__LIMIT_ADMITS__", _cypher_limit_admits("app", "u")).replace(
             "__APP_OF_ORG__", cypher_app_in_org("app", "$org_id")).replace(
             "__TEAM_APP_IN_ORG__", cypher_app_in_org("app", "$org_id"))
         rows = await self.client.execute_query(
@@ -11852,7 +11886,6 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 "source_ids": source_ids or [],
                 "exclude_app_ids": sorted(exclude_app_ids),
                 "kb_type": Connectors.KNOWLEDGE_BASE.value,
-                "app_level": PermissionModel.APP_LEVEL.value,
             },
             txn_id=transaction,
         )
@@ -12395,7 +12428,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     continue
                 user_apps_ids.append(app_id)
                 app_type_map[app_id] = app_doc.get('type', '')
-                app_permission_map[app_id] = app_doc.get('permissionModel')
+                app_permission_map[app_id] = PermissionModel.APP_LEVEL.value if is_app_level(app_doc) else None
 
             # Separate KB app IDs from regular connector IDs
             kb_app_ids_set = {aid for aid, atype in app_type_map.items() if atype == Connectors.KNOWLEDGE_BASE.value}
@@ -16290,6 +16323,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
+                AND {cypher_app_in_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 RETURN doc.id AS id
                 """
@@ -17666,10 +17700,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             raise MissingOrgContext("the org argument is required")
         try:
             # properties(): the client's result.data() turns a relationship into a (start, type, end) tuple, not its fields
-            query = """
-            MATCH (u:User {email: $user_email, orgId: $org_id})-[rel:USER_APP_RELATION]->(app:App {name: $service_type})
-            // the org's app: by orgId, or one written without it that the org links
-            WHERE app.orgId = $org_id OR ((app.orgId IS NULL OR app.orgId = "") AND EXISTS { (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(app) })
+            query = f"""
+            MATCH (u:User {{email: $user_email, orgId: $org_id}})-[rel:USER_APP_RELATION]->(app:App {{name: $service_type}})
+            // the org's app: by orgId, or one written without it that the org alone links
+            WHERE {cypher_app_in_org("app", "$org_id")}
             RETURN properties(rel) AS rel, u.id AS from_id, app.id AS to_id
             LIMIT 1
             """
@@ -17713,10 +17747,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 CollectionNames.USER_APP_RELATION.value, {"syncState": state, "lastSyncUpdate": updated_timestamp}
             )
 
-            query = """
-            MATCH (u:User {email: $user_email, orgId: $org_id})-[rel:USER_APP_RELATION]->(app:App {name: $service_type})
-            // the org's app: by orgId, or one written without it that the org links
-            WHERE app.orgId = $org_id OR ((app.orgId IS NULL OR app.orgId = "") AND EXISTS { (:Organization {id: $org_id})-[:ORG_APP_RELATION]->(app) })
+            query = f"""
+            MATCH (u:User {{email: $user_email, orgId: $org_id}})-[rel:USER_APP_RELATION]->(app:App {{name: $service_type}})
+            // the org's app: by orgId, or one written without it that the org alone links
+            WHERE {cypher_app_in_org("app", "$org_id")}
             SET rel.syncState = $state, rel.lastSyncUpdate = $updated_timestamp
             RETURN properties(rel) AS rel, u.id AS from_id, app.id AS to_id
             """
@@ -23219,6 +23253,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                 query = f"""
                 MATCH (org:Organization {{id: $org_id}})-[r:{rel_type}]->(doc:{label})
                 WHERE doc.scope = $scope
+                AND {cypher_app_in_org("doc", "$org_id")}
                 AND toLower(trim(doc.name)) = $normalized_name
                 AND {cypher_app_not_deleting("doc")}
                 {exclude_filter}
@@ -23375,20 +23410,20 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         # Cartesian product when both paths return multiple rows.
         if not org_id:
             return []
-        # A limited connector is listed for whom its limit admits, whatever edges exist (the gate, _kh_gate_cypher).
+        # As the gate (_kh_gate_cypher): the links to a connector limited to its creator count for the creator alone, and one
+        # limited to the org is listed for its members, whatever edges exist.
         # Every arm keeps the request org's apps.
         query = f"""
         MATCH (u:User {{userId: $user_id}})
         WHERE {cypher_user_in_org("u", "$org_id")} WITH u LIMIT 1
         OPTIONAL MATCH (u)-[:USER_APP_RELATION]->(a1:App {{scope: $team_scope}})
-        WHERE a1.accessLimit IS NULL AND {cypher_app_in_org('a1', '$org_id')}
+        WHERE {_cypher_links_count('a1', 'u')} AND {cypher_app_in_org('a1', '$org_id')}
         WITH u, collect(DISTINCT a1.id) AS direct_ids
         OPTIONAL MATCH (u)-[:PERMISSION {{type: 'USER'}}]->(t:Teams)-[:USER_APP_RELATION]->(a2:App {{scope: $team_scope}})
-        WHERE a2.accessLimit IS NULL AND {cypher_team_of_org('t', '$org_id')} AND {cypher_app_in_org('a2', '$org_id')}
+        WHERE {_cypher_links_count('a2', 'u')} AND {cypher_team_of_org('t', '$org_id')} AND {cypher_app_in_org('a2', '$org_id')}
         WITH u, direct_ids, collect(DISTINCT a2.id) AS team_ids
         OPTIONAL MATCH (a3:App {{scope: $team_scope}})
-        WHERE a3.accessLimit IS NOT NULL AND {cypher_app_in_org("a3", "$org_id")}
-          AND {_cypher_limit_admits("a3", "u")}
+        WHERE {cypher_app_in_org("a3", "$org_id")} AND {_cypher_org_limit_admits("a3", "u")}
         WITH direct_ids, team_ids, collect(DISTINCT a3.id) AS limited_ids
         WITH direct_ids + team_ids + limited_ids AS all_ids
         UNWIND all_ids AS app_id
@@ -23446,6 +23481,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             conditions = [
                 "doc.id IS NOT NULL",
                 f"EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(doc) }}",
+                cypher_app_in_org("doc", "$org_id"),
                 "(doc.scope = $team_scope OR doc.createdBy = $user_id)",
             ]
             params = {"org_id": org_id, "team_scope": "team", "user_id": user_id}
@@ -23484,11 +23520,9 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                     conditions.append("doc.id IN $accessible_team_ids")
                     params["accessible_team_ids"] = accessible_team_ids
             elif not is_admin:
-                # No scope: a limited team connector is listed only for whom its limit admits, as in the team list;
-                # an unlimited one stays listed as before.
-                accessible_team_ids = await self._get_user_accessible_team_app_ids(user_id, org_id, transaction)
-                conditions.append("(doc.scope <> $team_scope OR doc.accessLimit IS NULL OR doc.id IN $accessible_team_ids)")
-                params["accessible_team_ids"] = accessible_team_ids
+                # No scope: a limited team connector is listed only for whom its limit names, linked or not (the creator
+                # still manages it); an unlimited one stays listed as before.
+                conditions.append(f"(doc.scope <> $team_scope OR {_cypher_access_limit_keeps('doc')})")
 
             # Search filter
             if search:
@@ -23888,6 +23922,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             MATCH (n:{label})
             WHERE n.id IS NOT NULL
               AND EXISTS {{ MATCH (:{org_label} {{id: $org_id}})-[:{org_rel}]->(n) }}
+              AND {cypher_app_in_org("n", "$org_id")}
               AND (
                 n.scope = $team_scope OR
                 (n.scope = $personal_scope AND n.createdBy = $user_id)
@@ -24528,9 +24563,10 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         ORG_APP_RELATION is left out on purpose: the Organization holds one to
         every app on the tenant, so honouring it gates everyone into everything.
         A connector the user authenticated as another source account
-        (AUTHENTICATED_AS) is gated too: the link is its grant. An App whose
-        ``accessLimit`` is set ignores all of these and is gated for whom the
-        limit admits (``_cypher_limit_admits``).
+        (AUTHENTICATED_AS) is gated too: the link is its grant. For an App
+        limited to its creator these count for the creator alone
+        (``_cypher_links_count``); one limited to ORG ignores them and is gated
+        for the org's members (``_cypher_org_limit_admits``).
 
         A user who is not of ``org`` has no grantee and passes the gate for no App, whatever principals they were linked to.
 
@@ -24539,7 +24575,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         question goes through it.
         """
         keep = f"u, {carry}" if carry else "u"
-        gate = (f"{cypher_app_in_org('gatedApp', org)} AND gatedApp.accessLimit IS NULL AND {cypher_app_served('gatedApp')}"
+        gate = (f"{cypher_app_in_org('gatedApp', org)} AND {_cypher_links_count('gatedApp', 'u')} AND {cypher_app_served('gatedApp')}"
                 f" AND (NOT (grantee:User AND type(gateRel) = 'PERMISSION' AND gatedApp.type = 'KB') OR {_kb_edge_role_ok('gateRel')})")
         scan_max = GATE_GRANTEE_SCAN_MAX
         return f"""
@@ -24579,15 +24615,15 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         WITH {keep}, granteeIds, collect(DISTINCT gatedApp.id) AS gatedApps
         OPTIONAL MATCH (u)-[kh_link:AUTHENTICATED_AS]->(kh_gate_src:User|SourceAccount) WHERE coalesce(kh_gate_src.state, '') <> 'withdrawn'
         OPTIONAL MATCH (kh_linkedApp:App {{id: kh_link.connectorId}})
-        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND kh_linkedApp.accessLimit IS NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_app_in_org('kh_linkedApp', org)} AND {_cypher_links_count('kh_linkedApp', 'u')} AND {cypher_user_in_org('u', org)}
           AND {cypher_app_served("kh_linkedApp")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_linkedApp.id) AS kh_linkedApps
         WITH {keep}, granteeIds, gatedApps + [a IN kh_linkedApps WHERE NOT a IN gatedApps] AS gatedApps
         OPTIONAL MATCH (kh_limitedApp:App)
-        WHERE kh_limitedApp.accessLimit IS NOT NULL AND {cypher_user_in_org('u', org)}
+        WHERE {cypher_user_in_org('u', org)}
           AND {cypher_app_in_org("kh_limitedApp", org)}
           AND {cypher_app_served("kh_limitedApp")}
-          AND {_cypher_limit_admits("kh_limitedApp", "u")}
+          AND {_cypher_org_limit_admits("kh_limitedApp", "u")}
         WITH {keep}, granteeIds, gatedApps, collect(DISTINCT kh_limitedApp.id) AS kh_limitedApps
         WITH {keep}, granteeIds, gatedApps + kh_limitedApps AS gatedApps
         """
@@ -24928,7 +24964,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             f"""{self._kh_v3_connector_grants_cypher()}
             OPTIONAL MATCH (app:App {{id: $connector_id}})
             WITH kh_all, app, (app IS NOT NULL
-                               AND NOT (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')) AS kh_tops
+                               AND NOT {_CYPHER_APP_OPENS}) AS kh_tops
             CALL (kh_all, kh_tops) {{
                 UNWIND kh_all AS c
                 WITH DISTINCT c, kh_tops
@@ -25528,7 +25564,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         rows = await self._kh_query(
             f"""
             MATCH (app:App {{id: $app_id}})
-            WHERE NOT (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')
+            WHERE NOT {_CYPHER_APP_OPENS}
             // The group's records read from the group, in a subquery: with the tests on c beside the pattern, a plan scanned the org's
             // records and tested each for the group.
             {_cypher_by_id("kh_og0", "RecordGroup", "$only_group")}
@@ -25695,7 +25731,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "kh_dg", hop=self._kh_v3_granted_hop("kh_oc", "kh_op", state=state), hierarchy="IN ['PARENT_CHILD', 'ATTACHMENT']")
         query = f"""
         MATCH (app:App {{id: $app_id}})
-        WITH app, (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB') AS appOpensEverything
+        WITH app, {_CYPHER_APP_OPENS} AS appOpensEverything
         UNWIND $declared AS kh_did
         MATCH (kh_dg:RecordGroup {{id: kh_did}})
         WHERE kh_dg.id IN $proved OR kh_dg.id IN $grantedIds OR {reached}
@@ -25788,7 +25824,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         rows = await self._kh_query(
             f"""
             MATCH (app:App {{id: $app_id}})
-            WHERE NOT (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB')
+            WHERE NOT {_CYPHER_APP_OPENS}
             UNWIND $granted AS kh_gid
             {_cypher_by_id("c", "Record|RecordGroup", "kh_gid")}
             WITH app, c WHERE c.connectorId = $app_id AND c.orgId = $org_id
@@ -26248,8 +26284,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             WHERE appId IN $gatedAppIds
             MATCH (app:App {{id: appId}})
             WITH t, app,
-                 (coalesce(app.permissionModel, '') = 'APP_LEVEL'
-                  OR app.type = 'KB') AS appOpensEverything
+                 {_CYPHER_APP_OPENS} AS appOpensEverything
             WHERE t = app
                OR (appOpensEverything AND t:Record AND EXISTS {{ (t)-[:BELONGS_TO]->(app) }})
                OR {in_declared_scope('t', 't')}
@@ -26290,7 +26325,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             MATCH (kh_q)-[kh_e:NODE_RELATION]->(t)
             WHERE kh_e.relationshipType {hierarchy}
             WITH app, kh_q, collect([t, kh_e]) AS kh_kids
-            WITH app, kh_q, kh_kids, (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB') AS appOpensEverything
+            WITH app, kh_q, kh_kids, {_CYPHER_APP_OPENS} AS appOpensEverything
             // Both walks are read a level at a time from the parent (`_kh_v3_reached`), as the check's own are: no plan can start them at the
             // App or at every seed of it, nor read every route. A walk of 0 to 49 hops is the parent and what 1 to 49 reach.
             WITH app, kh_q, kh_kids, appOpensEverything,
@@ -26670,7 +26705,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
                                               child="ca", parent="pa", rel="kh_ru", top="top")
             query = f"""
             MATCH (app:App {{id: $app_id}})
-            WITH app, (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB') AS appOpensEverything
+            WITH app, {_CYPHER_APP_OPENS} AS appOpensEverything
             {_cypher_by_ids("start", "Record|RecordGroup", "$ids")}
             WITH app, appOpensEverything, start
             WHERE start.orgId = $org_id
@@ -26810,7 +26845,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         query = f"""
         MATCH (app:App {{id: $app_id}})
         WHERE {cypher_app_in_org("app", "$org_id")} AND app.id IN $gatedAppIds
-        WITH app, (coalesce(app.permissionModel, '') = 'APP_LEVEL' OR app.type = 'KB') AS appOpensEverything
+        WITH app, {_CYPHER_APP_OPENS} AS appOpensEverything
         MATCH (start:App|Record|RecordGroup {{id: $start_id}})
         WHERE start = app
            // Read a level at a time from the start, as the check's walks are: its plan cannot start at the App, nor read every route.
@@ -27472,8 +27507,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         CALL (app) {{
             MATCH (cl:Record)-[:BELONGS_TO]->(app)
             WHERE NOT {deleted("cl", state=state)}
-              AND (app.type = 'KB'
-                   OR coalesce(app.permissionModel, '') = 'APP_LEVEL')
+              AND {_CYPHER_APP_OPENS}
             RETURN collect(DISTINCT cl) AS collection
         }}
 
@@ -27918,8 +27952,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         MATCH (app:App {{id: $app_id}})
         WHERE {cypher_app_in_org("app", "$org_id")} AND app.id IN $gatedAppIds
         WITH app,
-             (coalesce(app.permissionModel, '') = 'APP_LEVEL'
-              OR app.type = 'KB') AS appOpensEverything
+             {_CYPHER_APP_OPENS} AS appOpensEverything
         {scope}
         CALL (app, start, appOpensEverything, fromApp) {{
             // Below a start the walk from the App does not reach (a seed, or one
@@ -28014,8 +28047,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         MATCH (app:App {{id: $app_id}})
         WHERE {cypher_app_in_org("app", "$org_id")} AND app.id IN $gatedAppIds
         WITH app,
-             (coalesce(app.permissionModel, '') = 'APP_LEVEL'
-              OR app.type = 'KB') AS appOpensEverything
+             {_CYPHER_APP_OPENS} AS appOpensEverything
         {scope}
         WITH app, allNodes, {"[]" if split else by_probe(self._kh_v3_undecided("app", decided="kh_u IN allNodes", order=undecided_order))} AS khUndecided
         CALL (app, allNodes) {{
@@ -28028,8 +28060,7 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
         MATCH (app:App {{id: $app_id}})
         WHERE {cypher_app_in_org("app", "$org_id")} AND app.id IN $gatedAppIds
         WITH app,
-             (coalesce(app.permissionModel, '') = 'APP_LEVEL'
-              OR app.type = 'KB') AS appOpensEverything
+             {_CYPHER_APP_OPENS} AS appOpensEverything
         {scope}
         {listing}
             """

@@ -16,7 +16,7 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_jobs import for_each_org
 from app.migrations.guarded_save import save_if_unchanged
-from app.services.graph_db.common.utils import org_id_from_app_edge
+from app.services.graph_db.common.utils import run_org_from_app_edge
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
 
@@ -113,9 +113,7 @@ async def run_s3_created_date_filter_migration(
                 connector_id = app.get("_key") or app.get("id")
                 try:
                     # Apps saved before they stored ``orgId`` have their org only on the org-app edge.
-                    org_id = app.get("orgId") or await org_id_from_app_edge(
-                        graph_provider, connector_id, raise_on_error=True
-                    )
+                    org_id = app.get("orgId") or await run_org_from_app_edge(graph_provider, connector_id)
                     if not org_id:
                         # No org owns it, so no org's settings can be read for it; it does not hold the flag back.
                         logger.warning(f"S3 created date filter migration: connector {connector_id} has no org; skipped")

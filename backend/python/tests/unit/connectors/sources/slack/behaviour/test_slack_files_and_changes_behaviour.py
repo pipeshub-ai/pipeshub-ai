@@ -298,9 +298,11 @@ class TestSharesOutsideTheWindow:
         # Not answered: left out, so their shares are dropped rather than kept on a guess.
         assert "F0NOSHARES" not in current and "F0MISSING" not in current
 
-    async def test_a_failed_lookup_leaves_the_file_out(self, workspace, store, checkpoints) -> None:
+    @pytest.mark.parametrize("error", ["internal_error", "ratelimited", "missing_scope"])
+    async def test_an_answer_that_says_nothing_of_the_file_is_no_answer(self, workspace, store, checkpoints, error: str) -> None:
         workspace.add_file("F0SHARED", "a.pdf")["shares"] = {"public": {GENERAL: [{}]}}
-        workspace.fail("files.info", SlackError("internal_error"))
+        workspace.fail("files.info", SlackError(error), times=None)
         connector, _ = await workspace_connector(store, checkpoints)
 
-        assert await connector.current_shared_groups(["F0SHARED"]) == {}
+        with pytest.raises(RuntimeError, match=error):
+            await connector.current_shared_groups(["F0SHARED"])

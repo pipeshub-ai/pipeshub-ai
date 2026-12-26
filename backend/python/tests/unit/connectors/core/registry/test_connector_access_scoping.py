@@ -130,6 +130,23 @@ class TestLegacyInstancesWithoutOrgId:
 
         assert allowed is False
 
+    @pytest.mark.parametrize("first", [ORG, OTHER_ORG])
+    async def test_a_legacy_connector_that_two_orgs_link_is_neither_ones(self, first: str) -> None:
+        """Whichever link the store answers first."""
+        orgs = [first, OTHER_ORG if first == ORG else ORG]
+        registry, _ = _registry_with_org_edges([{"_from": f"organizations/{org}"} for org in orgs])
+        legacy = _legacy_instance(scope=ConnectorScope.TEAM.value)
+
+        for org in orgs:
+            assert not await registry.belongs_to_org(legacy, org)
+            assert not await registry._can_access_connector(legacy, "admin", org, is_admin=True)
+            assert not await registry._can_delete_connector(legacy, "admin", org, is_admin=True)
+
+    async def test_two_links_from_one_org_still_name_it(self) -> None:
+        registry, _ = _registry_with_org_edges([{"from_id": ORG}, {"from_id": ORG}])
+
+        assert await registry.belongs_to_org(_legacy_instance(scope=ConnectorScope.TEAM.value), ORG)
+
     async def test_own_orgs_legacy_connector_is_still_reachable(self) -> None:
         """Neo4j edges carry a bare id, Arango edges a document handle; both count."""
         for edge in ({"from_id": ORG}, {"_from": f"organizations/{ORG}"}):

@@ -129,7 +129,7 @@ async def full_sync(
         for group, _ in groups:
             seen[GROUPS].add(group.id)
 
-    def note_kept_records(connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         seen[RECORDS].update(record_ids)
         kept.update(record_ids)
 

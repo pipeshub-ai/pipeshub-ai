@@ -131,7 +131,8 @@ class TestGetEntityAccessContext:
             "apps": [
                 {"id": "kb-1", "name": "Team KB", "type": "KB", "permissionModel": None},
                 {"id": "s3-1", "name": "S3", "type": "S3", "permissionModel": "APP_LEVEL"},
-                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "RECORD_LEVEL"},
+                # limited to its creator: the stored model is not honoured
+                {"id": "conf-1", "name": "Confluence", "type": "CONFLUENCE", "permissionModel": "APP_LEVEL", "accessLimit": "CREATOR"},
                 {"id": "drive-1", "name": "Drive", "type": "DRIVE"},
             ],
             "record_group_ids": ["space-a", ""],

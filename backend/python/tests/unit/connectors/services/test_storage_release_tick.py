@@ -40,6 +40,9 @@ class PgLikeApps:
             return next((doc for (_, k), doc in self.apps.items() if k == key), None)
         return self.apps.get((ctx.org_id, key))
 
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list[dict]:
+        return [{"from_id": current_or_system().org_id}]
+
 
 # What each release was given to delete the connector's credentials with; None keeps them.
 credentials_of: list[object] = []
@@ -95,8 +98,11 @@ async def test_a_gone_app_is_released_in_the_intents_org(released: list) -> None
 class AnyOrgApps:
     """``get_document`` as a store that ignores the bound org answers it: the app, whoever asks."""
 
-    def __init__(self, apps: dict[str, object]) -> None:
-        self.apps = apps
+    def __init__(self, apps: dict[str, object], links: tuple[str, ...] = ()) -> None:
+        self.apps, self.links = apps, links
+
+    async def get_edges_to_node(self, *_a: object, **_kw: object) -> list[dict]:
+        return [{"from_id": org} for org in self.links]
 
     async def get_document(self, key: str, collection: str, **_kw: object) -> object:
         app = self.apps.get(key)
@@ -105,13 +111,13 @@ class AnyOrgApps:
         return app
 
 
-async def tick_all(apps: dict[str, object], intents: dict[str, str]) -> tuple[str, Config, AsyncMock]:
+async def tick_all(apps: dict[str, object], intents: dict[str, str], links: tuple[str, ...] = ()) -> tuple[str, Config, AsyncMock]:
     config, finish = Config(), AsyncMock(return_value={"success": True})
     for n, (connector_id, org) in enumerate(intents.items()):
         await record_pending_storage_release(config, org_id=org, connector_id=connector_id, now_ms=NOW - GRACE_MS - 100 + n)
     lock = SimpleNamespace(try_acquire=AsyncMock(return_value=True))
     outcome = await StorageReleaseReconciler(
-        logger=MagicMock(), graph_provider=AnyOrgApps(apps), config_service=config, lock=lock, now_ms=lambda: NOW,
+        logger=MagicMock(), graph_provider=AnyOrgApps(apps, links), config_service=config, lock=lock, now_ms=lambda: NOW,
         finish_kb_delete=finish, finish_connector_delete=finish,
     ).tick()
     return outcome, config, finish
@@ -123,6 +129,15 @@ async def test_an_intent_never_finishes_or_settles_another_orgs_connector(releas
     outcome, config, finish = await tick_all({"x": app}, {"x": ORG_A})
     assert outcome == "idle" and released == [] and len(config.kv) == 1
     finish.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("links", "finished"), [((ORG_A, ORG_B), False), ((ORG_A,), True), ((), True)])
+async def test_an_intent_finishes_a_connector_that_names_no_org_only_when_no_other_org_links_it(
+    released: list, links: tuple[str, ...], finished: bool,
+) -> None:
+    outcome, _, finish = await tick_all({"x": {"_key": "x", "type": "DRIVE", "status": "DELETING"}}, {"x": ORG_A}, links)
+    assert outcome == ("deleted" if finished else "idle") and released == []
+    assert finish.await_count == int(finished)
 
 
 async def test_a_connector_that_cannot_be_read_does_not_hold_up_another_orgs_release(released: list) -> None:

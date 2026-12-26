@@ -574,7 +574,9 @@ class ZoomConnector(ZoomPermissionsMixin, BaseConnector):
             if len(page) < _STORED_MEETINGS_PAGE:
                 break
             after = page[-1].id
-        processor.note_kept_records(self.connector_id, kept)
+        processor.note_kept_records(self.connector_id, kept, access_read=True)
+        # Who took part in a meeting that is over does not change, so its grants are as good as read.
+        processor.note_records_grants_read(self.connector_id, kept)
 
     # ============================================================================
     # Utilities

@@ -929,7 +929,8 @@ class TestPerAttachmentFailure:
 
         await conn._keep_stored_records("pid", conn._issues_not_written, close=conn._issues_failed_to_build)
 
-        conn.data_entities_processor.note_kept_records.assert_called_once_with("conn-dc-gaps", ["rec-attachment_2"])
+        noted = [(c.args[1], c.kwargs["access_read"]) for c in conn.data_entities_processor.note_kept_records.call_args_list]
+        assert noted == [(["rec-attachment_2"], False), ([], True)], "kept unread; nothing under a closed issue"
 
     @pytest.mark.asyncio
     async def test_all_attachments_built_writes_them_all(self) -> None:

@@ -447,18 +447,18 @@ class FakeRecordsDb:
         if self.full_sync_seen is not None and external_id:
             self.full_sync_seen[collection].add(str(external_id))
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         self.kept.extend(record_ids)
         for record_id in record_ids:
             record = self.record_by_id(record_id)
             if record is not None:
                 self._saw("records", record.external_record_id)
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[AppUserGroup]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[AppUserGroup], *, access_read: bool = False) -> None:
         for group in groups:
             self._saw("groups", group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         if external_group_id in self.user_groups:
             self._saw("groups", external_group_id)
 

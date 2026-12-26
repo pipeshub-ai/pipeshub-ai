@@ -1,11 +1,11 @@
 """A connector with an access limit is reached only inside the request's organisation, on Neo4j and ArangoDB.
 
-The limited-app arms (the connector gate, ``get_gated_apps`` and the entity access context) admit by the limit alone, so
-they must also keep the rules every other arm keeps: a user who is not of the request org reaches no App, and an
+The arms that read a limit (the connector gate, ``get_gated_apps`` and the entity access context) must also keep the rules
+every other arm keeps: a user who is not of the request org reaches no App, and an
 unstamped App is of an org only when that org is the one linked to it.
 
 World: orgs A and B. Org A's limited apps LC (CREATOR, created by userId "c") and LO (ORG). An unstamped CREATOR app L1
-linked by ORG_APP_RELATION to A only, and an unstamped CREATOR app L2 linked to both A and B. Users, all with userId "c"
+linked by ORG_APP_RELATION to A only, and an unstamped CREATOR app L2 linked to both A and B. Every user holds a user-app link to each of them. Users, all with userId "c"
 and a BELONGS_TO to org A: UA (of org A), UB (of org B, also a BELONGS_TO to B) and UN (no orgId)."""
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from .fixture_graph import _node, app, bt
+from .fixture_graph import _node, app, bt, user_app
 from .test_kh_root_one_row_per_app import _Arango, _Neo4j
 
 if TYPE_CHECKING:
@@ -47,7 +47,8 @@ def _world() -> tuple[list[dict], list[dict]]:
         return {"type": "ORG_APP_RELATION", "from": org, "to": app_id, "props": {"createdAtTimestamp": 1}}
 
     edges = [link(OA, LC), link(OA, LO), link(OA, L1), link(OA, L2), link(OB, L2),
-             bt(UA, OA, "ORGANIZATION"), bt(UB, OB, "ORGANIZATION"), bt(UB, OA, "ORGANIZATION"), bt(UN, OA, "ORGANIZATION")]
+             bt(UA, OA, "ORGANIZATION"), bt(UB, OB, "ORGANIZATION"), bt(UB, OA, "ORGANIZATION"), bt(UN, OA, "ORGANIZATION"),
+             *(user_app(u, a) for u in (UA, UB, UN) for a in (LC, LO, L1, L2))]
     return nodes, edges
 
 

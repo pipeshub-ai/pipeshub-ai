@@ -108,13 +108,24 @@ async def test_a_share_the_source_still_lists_stays_and_the_rest_go(graph: Graph
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("connector", [object(), _Connector({}), _Connector(error=RuntimeError("rate limited"))],
-                         ids=["no_reread", "not_answered", "reread_failed"])
+@pytest.mark.parametrize("connector", [object(), _Connector({})], ids=["no_reread", "not_listed"])
 async def test_a_share_the_source_does_not_confirm_is_dropped_and_the_home_channel_kept(graph: Graph, connector: Any) -> None:  # noqa: ANN401
     assert await settle_shares_outside_window(connector, "c1", graph, FullSyncSeen(), WINDOW, _LOG) is True
 
     assert _shares(graph, "f1") == {"general"}
     assert _shares(graph, "f3") == {"general", "sales"}
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_does_not_answer_keeps_every_share_and_the_limit(graph: Graph) -> None:
+    before = set(graph.edges)
+    connector = _Connector(error=RuntimeError("rate limited"))
+    assert await settle_shares_outside_window(connector, "c1", graph, FullSyncSeen(), WINDOW, _LOG) is False
+    assert graph.edges == before
+
+    connector.error, connector.answer = None, {"F1": ["C-GEN", "C-SALES"]}
+    assert await settle_shares_outside_window(connector, "c1", graph, FullSyncSeen(), WINDOW, _LOG) is True
+    assert _shares(graph, "f1") == {"general", "sales"}, "the next full sync asks again"
 
 
 @pytest.mark.asyncio

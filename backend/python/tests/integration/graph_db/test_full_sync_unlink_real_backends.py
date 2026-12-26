@@ -973,7 +973,7 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     sync: _Sync,
 ) -> None:
     """Unlicensed: the connector is limited to its creator (alice), and the full sync writes content but leaves every
-    grant, membership and group as stored, even those the source no longer lists. Licensed again: the next full sync
+    grant, membership and group as stored, even those the source no longer lists: alice keeps what she read. Licensed again: the next full sync
     rewrites access and only then lifts the limit."""
     await sync.graph.update_node(sync.connector_id, CollectionNames.APPS.value, {"createdBy": sync.alice})
     department, members = await _department(sync)
@@ -996,13 +996,14 @@ async def test_an_unlicensed_full_sync_limits_the_connector_and_leaves_its_acces
     await asyncio.wait_for(task, timeout=60)
 
     app = await _app_doc(sync)
-    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") == "APP_LEVEL", app
+    assert app.get("accessLimit") == "CREATOR" and app.get("permissionModel") != "APP_LEVEL", app
     assert await members() == {sync.alice, sync.bob}, "memberships left as stored"
     group = await sync.graph.get_user_group_by_external_id(sync.connector_id, "dept-1")
     assert group.id in await _department_grant(sync), "the group and its grant are kept"
     assert (await sync.links(RECORDS, await sync.record_id("m1")))["grants"] == 2, "grants left as stored"
     assert await sync.record_id("m3"), "content still syncs"
-    assert await sync.can_read(sync.alice, "m3"), "the creator reads all of it"
+    assert await sync.can_read(sync.alice, "m1"), "the creator keeps what they read"
+    assert not await sync.can_read(sync.alice, "m3"), "and gains nothing: no access was copied for a new record"
     assert not await sync.can_read(sync.bob, "m1"), "nobody else does, whatever is stored"
 
     await _licence(sync, allowed=True)

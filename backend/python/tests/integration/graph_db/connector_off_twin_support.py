@@ -2,8 +2,8 @@
 
 One world per case: a user reaches two connectors, ``on`` and ``off``, the same in every field except the off state under test
 (``STATES``), each with one record the user holds a grant on. The user reaches them through one arm of the gate (``ARMS``): a
-user-app relation (``gated``), a sign-in as a source account of the connector (``linked``, AUTHENTICATED_AS), or an access limit
-that admits its creator (``limited``); each arm applies the off test itself, so each has its own twin. Every read path the product serves a record through answers for
+user-app relation (``gated``), a sign-in as a source account of the connector (``linked``, AUTHENTICATED_AS), as the creator with
+that relation under a creator limit (``limited``), or as a member under an org limit, with no link (``org-limited``); each arm applies the off test itself, so each has its own twin. Every read path the product serves a record through answers for
 both (``paths``). ``on`` is always served; ``off`` is served or hidden as the state's row says. The connector gate
 (``app.services.graph_db.common.app_visibility``) decides it: hide when off, set by an admin, hides at once; revoked credentials
 hide only after ``REVOKED_GRACE_MS``; an off for a configuration save hides only after ``CONFIG_SAVE_GRACE_MS``; a connector with no setting (made
@@ -26,7 +26,7 @@ HOUR_MS = 3_600_000
 POLICY, ADMIN_OFF, REVOKED, CONFIG_SAVE_OFF = "recordsWhenOff", "adminOffAt", "credentialsRevokedAt", "configSaveOffAt"
 MINUTE_MS = 60_000
 READY = {"vectorMembershipBackfilled": True, "vectorMembershipBackfillExhausted": False}
-ARMS = ("gated", "linked", "limited")
+ARMS = ("gated", "linked", "limited", "org-limited")
 
 
 def states(now: int) -> dict[str, tuple[dict[str, Any], bool]]:
@@ -71,12 +71,15 @@ class World:
                 await g.delete_nodes_and_edges(list(self.records.values()), CollectionNames.RECORDS.value)
                 await g.delete_nodes_and_edges(list(self.apps.values()), CollectionNames.APPS.value)
                 await g.delete_nodes_and_edges([self.user_key, *self.sources.values()], CollectionNames.USERS.value)
+                if self.arm == "org-limited":
+                    await g.delete_nodes_and_edges([self.org], CollectionNames.ORGS.value)
         cleanup.push_async_callback(remove)
         stamp = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
         assert await g.batch_upsert_nodes(
             [{"id": self.user_key, "userId": self.user_id, "orgId": self.org, "email": f"{self.user_id}@example.com",
               "fullName": "Off Twin", "isActive": True, **stamp}], collection=CollectionNames.USERS.value)
-        limit = {"accessLimit": "CREATOR", "createdBy": self.user_id} if self.arm == "limited" else {}
+        limit = {"limited": {"accessLimit": "CREATOR", "createdBy": self.user_id},
+                 "org-limited": {"accessLimit": "ORG", "permissionModel": "APP_LEVEL"}}.get(self.arm, {})
         assert await g.batch_upsert_nodes(
             [{"id": a, "orgId": self.org, "name": f"Drive {k}", "type": "Drive", "appGroup": "Google Workspace", "scope": "team",
               "isActive": True, "isAuthenticated": True, "isConfigured": True, **READY, **limit, **stamp} for k, a in self.apps.items()],
@@ -87,11 +90,16 @@ class World:
               "virtualRecordId": self.vrids[k], "indexingStatus": "COMPLETED", "isDeleted": False, "mimeType": "text/plain",
               "sourceCreatedAtTimestamp": now, "sourceLastModifiedTimestamp": now, **stamp} for k, a in self.apps.items()],
             collection=CollectionNames.RECORDS.value)
-        if self.arm == "gated":
+        if self.arm in ("gated", "limited"):
             assert await g.batch_create_edges(
                 [{"from_id": self.user_key, "from_collection": CollectionNames.USERS.value, "to_id": a, "to_collection": CollectionNames.APPS.value,
                   "syncState": "COMPLETED", "lastSyncUpdate": now, **stamp} for a in self.apps.values()],
                 collection=CollectionNames.USER_APP_RELATION.value)
+        elif self.arm == "org-limited":      # the limit names the org's members: a membership, and no link
+            assert await g.batch_upsert_nodes([{"id": self.org, "isActive": True, "accountType": "enterprise", **stamp}], collection=CollectionNames.ORGS.value)
+            assert await g.batch_create_edges(
+                [{"from_id": self.user_key, "from_collection": CollectionNames.USERS.value, "to_id": self.org, "to_collection": CollectionNames.ORGS.value,
+                  "entityType": "ORGANIZATION", **stamp}], collection=CollectionNames.BELONGS_TO.value)
         elif self.arm == "linked":
             assert await g.batch_upsert_nodes(
                 [{"id": src, "orgId": self.org, "email": f"{src}@source.example.com", "fullName": "Source account", "isActive": True, **stamp}

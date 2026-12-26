@@ -520,6 +520,8 @@ class TestDeleteRecordsNobodySees:
         connector._delete_records = AsyncMock(return_value=True)
         await connector._delete_records_nobody_sees([SimpleNamespace(id="n1")])
         connector._delete_records.assert_awaited_once_with([unheld])
+        noted = [c.args[1] for c in connector.data_entities_processor.note_records_grants_read.call_args_list]
+        assert ["r1", "r2", "r3"] in noted, "every connected user's pass settled the grants of what is stored"
 
     async def test_unlicensed_deletes_nothing(self) -> None:
         # Without a licence no grant is written, so every newly synced page would look unheld.
@@ -532,6 +534,7 @@ class TestDeleteRecordsNobodySees:
         connector._delete_records = AsyncMock(return_value=True)
         await connector._delete_records_nobody_sees([SimpleNamespace(id="n1")])
         connector._delete_records.assert_not_awaited()
+        connector.data_entities_processor.note_records_grants_read.assert_not_called()
 
 
 class TestWorkspaceGroup:

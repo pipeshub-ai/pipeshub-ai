@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import Connectors, PermissionModel
+from app.config.constants.arangodb import Connectors
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.services.graph_db.common.utils import (
     CONTAINER_INHERIT_MAX_DEPTH,
@@ -57,7 +57,6 @@ class TestGetEntityAccessContext:
             "source_ids": [],
             "exclude_app_ids": [],
             "kb_type": Connectors.KNOWLEDGE_BASE.value,
-            "app_level": PermissionModel.APP_LEVEL.value,
         }
         assert call.kwargs["txn_id"] == "txn-1"
 
@@ -94,6 +93,8 @@ class TestGetEntityAccessContext:
             "child.orgId = $org_id",
             # A hidden KB is reachable only when source_ids names it.
             "coalesce(app.isHidden, false) = false",
+            "NOT (coalesce(a.permissionModel, '') = 'APP_LEVEL' AND coalesce(a.accessLimit, '') <> 'CREATOR')",
+            ".accessLimit}",
         ):
             assert fragment in query, fragment
 

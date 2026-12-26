@@ -3209,8 +3209,15 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
 
     async def _keep_unseen_audience_records_linked(self) -> int:
         """Note kept each stored record this run did not see that is granted to an audience group, paging the stored
-        records as the stale-record cleanup does. Returns how many. A failed or unreadable page raises."""
+        records as the stale-record cleanup does. Returns how many. A failed or unreadable page raises.
+
+        While a licence access limit is on, the people each is granted to are asked too: no listing will ever read its
+        sharing again, so nothing else could confirm its grants and the limit would stay for good."""
         page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
+        processor = self.data_entities_processor
+        ask = bool(await processor.get_access_limit(self.connector_id)) and not (
+            await processor.skips_permission_writes(self.connector_id)
+        )
         kept, after_key = 0, None
         while True:
             page = await self.data_entities_processor.get_records_by_status(
@@ -3219,6 +3226,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if not isinstance(page, list):
                 raise TypeError("the stored record listing was not readable")
             batch: list[str] = []
+            read: list[str] = []
             for record in page:
                 if not record.id or record.external_record_id in self._sync_ledger.seen:
                     continue
@@ -3226,12 +3234,27 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                     record.id, CollectionNames.RECORDS.value, raise_on_error=True
                 )
                 if any(_is_audience_group(g.source_user_group_id) for g in groups):
-                    batch.append(record.id)
-            self.data_entities_processor.note_kept_records(self.connector_id, batch)
-            kept += len(batch)
+                    (read if ask and await self._unseen_grants_confirmed(record) else batch).append(record.id)
+            processor.note_kept_records(self.connector_id, batch)
+            processor.note_kept_records(self.connector_id, read, access_read=True)
+            processor.note_records_grants_read(self.connector_id, read)
+            kept += len(batch) + len(read)
             if len(page) < page_size or not getattr(page[-1], "id", None):
                 return kept
             after_key = page[-1].id
+
+    async def _unseen_grants_confirmed(self, record: Record) -> bool:
+        """Drop the grants of those Drive says cannot open this unseen file, and say whether that settled who may: not
+        when someone could not be asked, nor for a file in a drive a synced user is in (they would have listed it, so
+        a limited folder may keep the drive's members out of it)."""
+        try:
+            drive_id = record.external_record_group_id
+            if drive_id in self._synced_drive_ids and await self._drive_has_synced_member(drive_id):
+                return False
+            return await self._drop_grants_of_people_who_cannot_open(record, self._holder_sources)
+        except Exception as e:
+            self.logger.warning(f"Could not check who can still open {record.record_name} ({type(e).__name__})")
+            return False
 
     async def _unseen_records_an_audience_may_open(self, unseen: list[Record]) -> set[str]:
         """The records a complete full sync did not see that may still exist: those granted to an audience group

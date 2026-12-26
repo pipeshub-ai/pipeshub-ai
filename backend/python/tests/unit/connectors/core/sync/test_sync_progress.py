@@ -610,6 +610,15 @@ async def test_a_first_sync_is_announced_once_everything_is_searchable() -> None
     assert "1,200" in sent["message"]
 
 
+async def test_a_limited_connector_is_announced_to_its_creator_only() -> None:
+    """Nobody else can search it, so nobody else is told that it is searchable."""
+    from app.connectors.core.sync.first_sync_watch import check_first_syncs
+
+    notifications = AsyncMock()
+    assert await check_first_syncs(_watch_provider(_ready_app(accessLimit="CREATOR"), {}), notifications, _LOG) == ["c1"]
+    assert notifications.publish_notification.await_args.kwargs["recipient_user_ids"] == ["u1"]
+
+
 async def test_the_watch_reads_each_org_under_that_org() -> None:
     """The watch starts with no org bound; a store that reads one org at a time refuses any read without one."""
     from app.connectors.core.sync.first_sync_watch import check_first_syncs
