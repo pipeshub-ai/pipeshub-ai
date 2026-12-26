@@ -1,8 +1,10 @@
 import { expect } from 'chai'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
+import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import {
   configureVisibility,
+  includableRows,
   readerView,
   resetVisibility,
   type Reader,
@@ -39,7 +41,7 @@ const input = (over: object = {}) => ({ type: 'user_input', content: `${QUOTE}No
 const answer = (over: Record<string, unknown> = {}, added: object = {}): Row => {
   const parts = (over.parts as unknown[] | undefined) ?? [
     { type: 'text', content: 'NARRATION' },
-    { type: 'tool_call', toolName: 'search', status: 'completed', result: 'TOOL RESULT' },
+    { type: 'tool_call', toolName: 'knowledgegraph__search', status: 'completed', result: 'TOOL RESULT' },
     { type: 'text', content: 'THE STORY' },
     input(added),
     LAST,
@@ -50,6 +52,7 @@ const answer = (over: Record<string, unknown> = {}, added: object = {}): Row => 
     orgId: ORG,
     messageType: 'bot_response',
     requestedBy: DANA,
+    sourcesGiven: { recordIds: [], complete: true },
     content: 'quince',
     labelVer: 'v1',
     createdAt: T1,
@@ -77,9 +80,7 @@ interface Asked {
   ids?: string[]
 }
 
-const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<string, unknown>> => {
-  const session = asked.session ?? sessionOf(DANA, CAROL, BOB)
-  const deps: Partial<VisibilityDeps> = {
+const depsOf = (row: Row, asked: Asked): Partial<VisibilityDeps> => ({
     readable: async (_reader, ids) => {
       asked.ids?.push(...ids)
       if (asked.failed) throw new Error('the access service is away')
@@ -95,7 +96,25 @@ const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<st
     switchAt: async () => T0.getTime(),
     labelRule: async () => true,
     store: new VerdictStore(),
-  }
+})
+
+/** What the next answer's model is told of `row`, for a turn `who` sends: who speaks, and the words. */
+const told = async (who: string, row: Row, asked: Asked & { labelRule?: boolean } = {}): Promise<Array<[string, string]>> => {
+  const session = asked.session ?? sessionOf(DANA, CAROL, BOB)
+  const rows = await includableRows({ userId: who, orgId: ORG, ...asked.viewer }, session, [row], {
+    deps: { ...depsOf(row, asked), labelRule: async () => asked.labelRule ?? true },
+    member: true,
+    ownerId: String(session.userId),
+    unfiltered: [row],
+    // In a chat where the label rule holds, another person's answer goes only when it is replied to or restricts nobody.
+    replyTargetId: String(row._id),
+  })
+  return formatPreviousConversations(rows as never).map((turn) => [turn.role, turn.content])
+}
+
+const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<string, unknown>> => {
+  const session = asked.session ?? sessionOf(DANA, CAROL, BOB)
+  const deps = depsOf(row, asked)
   const { rows } = await readerView({ userId: who, orgId: ORG, ...asked.viewer }, session, [row], {
     deps,
     member: true,
@@ -105,6 +124,36 @@ const read = async (who: string, row: Row, asked: Asked = {}): Promise<Record<st
   return rows[0] as Record<string, unknown>
 }
 const textOf = (view: Record<string, unknown>): string => JSON.stringify(view)
+
+describe("what the next answer is told of a turn that took a message", () => {
+  afterEach(() => resetVisibility())
+  const EXCHANGE = [['bot_response', 'THE STORY'], ['user_query', 'Now say quince'], ['bot_response', 'quince']]
+  const LAST_ONLY = [['bot_response', 'quince']]
+
+  for (const labelRule of [true, false])
+    it(`another person's: the whole exchange while each source is open to who asks now, else the last reply at most (label rule: ${String(labelRule)})`, async () => {
+      expect(await told(BOB, answer({ sourcesRead: WHOLE }), { labelRule })).to.deep.equal(EXCHANGE)
+      for (const [row, asked] of [
+        [answer({ sourcesRead: WHOLE }), { opens: [] }],
+        [answer({ sourcesRead: WHOLE }), { failed: true }],
+        [answer({ sourcesRead: { ...WHOLE, complete: false } }), {}],
+        [answer({ sourcesRead: undefined }), {}],
+      ] as const)
+        expect(JSON.stringify(await told(BOB, row, { ...asked, labelRule }))).to.not.match(/STORY|Now say|QUOTED|NARRATION|TOOL/)
+    })
+
+  it("a copy of another person's answer: the replies it was copied with, while its reader can open its sources", async () => {
+    const mine = { session: sessionOf(BOB) }
+    const copy = (): Row =>
+      answer({ requestedBy: BOB, copied: true, sourcesRead: WHOLE, parts: [{ type: 'text', content: 'THE STORY' }, { ...input({ askedBy: DANA }), content: 'Now say quince' }, LAST] })
+    expect(await told(BOB, copy(), mine)).to.deep.equal(EXCHANGE)
+    expect(JSON.stringify(await told(BOB, copy(), { ...mine, opens: [] }))).to.not.match(/STORY|Now say/)
+  })
+
+  it('an answer with no added message is told as before', async () => {
+    expect(await told(BOB, answer({ sourcesRead: WHOLE, parts: [LAST] }))).to.deep.equal(LAST_ONLY)
+  })
+})
 
 describe('replies an answer gave before its last one, by reader', () => {
   afterEach(() => resetVisibility())
@@ -144,17 +193,21 @@ describe('replies an answer gave before its last one, by reader', () => {
 
   it('a list that does not say it counts every call leaves the last reply', async () => {
     const before = { recordIds: ['rec-R'], complete: true }
-    const view = await read(BOB, answer({ sourcesRead: before }))
-    expect(view.parts).to.deep.equal([LAST])
+    for (const sourcesRead of [before, { ...before, callsCounted: 'yes' }])
+      expect((await read(BOB, answer({ sourcesRead }))).parts, JSON.stringify(sourcesRead)).to.deep.equal([LAST])
   })
 
-  it('no list, an incomplete one, or one that names something nobody can check leaves the last reply', async () => {
+  it('no list leaves the last reply', async () => {
+    for (const sourcesRead of [undefined, null])
+      expect((await read(BOB, answer({ sourcesRead }))).parts, String(sourcesRead)).to.deep.equal([LAST])
+  })
+
+  // A reader who did not ask needs the answer's steps to allow it beside its label (`labelMayLack`): these lists say, or
+  // may say, that a step read more than they name, so the last reply is kept from them too.
+  it('an incomplete list, or one that names something nobody can check, leaves nothing of the answer', async () => {
     const lists: unknown[] = [
-      undefined,
-      null,
       'rec-R',
       { ...WHOLE, complete: false },
-      { ...WHOLE, callsCounted: 'yes' },
       { ...WHOLE, recordIds: undefined },
       { ...WHOLE, recordIds: ['rec-R', 7] },
       { ...WHOLE, recordIds: ['rec-R', ''] },
@@ -162,7 +215,8 @@ describe('replies an answer gave before its last one, by reader', () => {
     ]
     for (const sourcesRead of lists) {
       const view = await read(BOB, answer({ sourcesRead }), { opens: ['rec-R', 'live:1', ''] })
-      expect(view.parts, JSON.stringify(sourcesRead)).to.deep.equal([LAST])
+      expect(view.parts, JSON.stringify(sourcesRead)).to.deep.equal([])
+      expect(textOf(view), JSON.stringify(sourcesRead)).to.not.match(/quince|STORY|QUOTED|TOOL RESULT/)
     }
   })
 

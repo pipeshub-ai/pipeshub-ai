@@ -152,6 +152,7 @@ import {
   withoutSourcesRead,
 } from '../services/conversation/privacy/label';
 import { StreamRelay } from './relay-events';
+import type { CheckedRelay } from './checked-relay';
 import { createUnitOfWork } from '../../../libs/repositories/doc-store';
 import type { Tx } from '../../../libs/repositories/uow';
 import { isReplicaSet } from '../../../libs/utils/replica-set';
@@ -802,7 +803,7 @@ export const redactRunConversationFor = async (
         list: R[],
         known: Readable,
         _appConfig: AppConfig | undefined,
-        chat: { agentChat: boolean },
+        chat: { agentChat: boolean; agentKey?: string },
       ) =>
         (await redactMessagesFor(
           appConfig,
@@ -1333,8 +1334,10 @@ export const buildAIResponseMessage = (
       : {}),
     ...cutShortBy(data),
     ...(data.runOutcome !== undefined ? { runOutcome: data.runOutcome } : {}),
-    ...notFoundOf(data as unknown as Record<string, unknown>),
-    ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    ...((data as { sourceRemoved?: unknown }).sourceRemoved !== true && {
+      ...notFoundOf(data as unknown as Record<string, unknown>),
+      ...couldNotDoOf(data as unknown as Record<string, unknown>),
+    }),
     ...sourceRemovedOf(data as unknown as Record<string, unknown>),
     followUpQuestions:
       data.followUpQuestions?.map((q) => ({
@@ -1672,10 +1675,14 @@ const segmentAnswer = (segment: IMessagePart[]): string => {
  * leaves out). A durable answer that took steering messages is split where it
  * took them, so a later model sees each one after the tool calls before it,
  * as the run's own model did.
+ *
+ * `asStored`: also a copy of another person's answer, which was given its earlier replies with a whole list of sources.
+ * A durable admission checks that list itself, and gives such a chat's history as checked rows once one is lost.
  */
 export const historyTurns = (
   msg: IMessage,
   askResults: PreviousToolResult[] = [],
+  asStored = false,
 ): HistoryTurn[] => {
   if (msg.messageType === 'error' || msg.messageType === 'tool_call') {
     return [];
@@ -1684,19 +1691,18 @@ export const historyTurns = (
   if (msg.messageType !== 'bot_response' || !parts?.some(isTakenInput)) {
     return [historyTurn(msg, parts, askResults)];
   }
-  // A copy of another person's answer: what the run said earlier is that person's, and judged for each reader.
+  // A copy of another person's answer that was not judged for this reader (`askedByOther`): its last reply alone.
   if (
-    parts.some(
-      (part) =>
-        isTakenInput(part) &&
-        (part.askedBy !== undefined || part.askedByOther !== undefined),
-    )
+    !asStored &&
+    parts.some((part) => isTakenInput(part) && part.askedBy !== undefined)
   ) {
     return [
       historyTurn(msg, afterLastInput(parts) as IMessagePart[], askResults),
     ];
   }
   const turns: HistoryTurn[] = [];
+  // A removed answer gives a later one no steps, those before an added message included.
+  const removed = msg.sourceRemoved === true;
   let segment: IMessagePart[] = [];
   for (const part of parts) {
     if (!isTakenInput(part)) {
@@ -1704,7 +1710,10 @@ export const historyTurns = (
       continue;
     }
     const answered = segmentAnswer(segment);
-    if (answered !== '' || toolResultsFromParts(segment).length > 0) {
+    if (
+      !removed &&
+      (answered !== '' || toolResultsFromParts(segment).length > 0)
+    ) {
       turns.push(
         historyTurn(
           { messageType: 'bot_response', content: answered },
@@ -1782,8 +1791,9 @@ const sealOf = (
 export const sealedHistoryTurns = (
   msg: IMessage,
   askResults: PreviousToolResult[] = [],
+  asStored = false,
 ): HistoryTurn[] =>
-  historyTurns(msg, askResults).map((turn) => ({
+  historyTurns(msg, askResults, asStored).map((turn) => ({
     ...turn,
     // The row and the version of its text: the new answer's label names the earlier answers it was given by them.
     ...sealOf(
@@ -3402,6 +3412,8 @@ export const savePartialConversation = async (
     replaceMessageId?: StoredId;
     parts?: IMessagePart[];
     run?: TurnRun;
+    /** What the run had read as a service agent (`StreamedTranscript.getSourcesRead`): the reader check reads it. */
+    sourcesRead?: SourcesRead;
   },
 ): Promise<void> => {
   const run = options?.run;
@@ -3413,6 +3425,7 @@ export const savePartialConversation = async (
         contentFormat: 'MARKDOWN',
         status: 'stopped',
         ...(options?.parts?.length ? { parts: options.parts } : {}),
+        ...(options?.sourcesRead && { sourcesRead: options.sourcesRead }),
         createdAt: new Date(),
         updatedAt: new Date(),
       },
@@ -3887,6 +3900,7 @@ export const handleRegenerationStreamData = (
   run?: TurnRun,
   trackWrite?: (write: Promise<void>) => void,
   answer?: TurnAnswerHooks,
+  checked?: CheckedRelay,
 ): string => {
   const chunkStr = chunk.toString();
   let newBuffer = buffer + chunkStr;
@@ -4130,7 +4144,9 @@ export const handleRegenerationStreamData = (
     }
   }
 
-  if (filteredChunk) {
+  if (checked) {
+    checked.send(filteredChunk, relay);
+  } else if (filteredChunk) {
     res.write(filteredChunk);
     (res as typeof res & { flush?: () => void }).flush?.();
   }

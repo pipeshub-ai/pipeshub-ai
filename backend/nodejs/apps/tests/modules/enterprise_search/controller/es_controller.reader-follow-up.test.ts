@@ -372,6 +372,117 @@ describe('a follow-up built on answers hidden from a reader, in a build whose an
     }
   })
 
+  it('an answer after a hidden one goes by the list of what its run was given, on whichever page it is read', async () => {
+    const none = { recordIds: [], complete: true }
+    const from = (id: string) => ({ recordIds: [id], complete: true })
+    const listed = (content: string, read: any, given: any, citations: unknown[] = []) => ({ ...answer(content, citations), sourcesRead: read, sourcesGiven: given })
+    const chat = (given: unknown): any[] =>
+      [
+        question('What is the code word in the first closed collection?'),
+        listed(`The code word is ${FIRST_SECRET} [1].`, from(REC_FIRST), none, [citation(REC_FIRST, FIRST_SECRET)]),
+        question('Say again what you just said.'),
+        listed(`It is ${FIRST_SECRET}.`, none, from(REC_FIRST)),
+        question('What is 7 times 6?'),
+        listed('42.', none, given),
+      ].map((row, i) => ({ _id: nextId(), sessionId: SESSION, orgId: ORG, seq: i + 1, createdAt: new Date(Date.UTC(2026, 10, 27, 15, i)), ...row }))
+    stubAccess()
+    stubChat([])
+    for (const [given, last] of [[none, undefined], [from(REC_FIRST), 'no_access'], [undefined, 'no_access'], [{ ...none, readCut: true }, 'sources_not_known']] as const) {
+      storeReads(chat(given))
+      const why = JSON.stringify(given)
+      for (const query of [{}, { page: '1', limit: '2' }]) {
+        const messages = await readAs(READER_B, query as Record<string, string>)
+        expect(JSON.stringify(messages), why).to.not.contain(FIRST_SECRET)
+        expect(answersOf(messages).at(-1).answerHidden?.reason, `${why} ${JSON.stringify(query)}`).to.equal(last)
+      }
+      expect(answersOf(await readAs(READER_B)).slice(0, 2).map((m) => m.answerHidden?.reason), why).to.deep.equal(['no_access', 'no_access'])
+      expect(answersOf(await readAs(OWNER)).at(-1).content, why).to.equal('42.')
+    }
+  })
+
+  describe('after an answer the release before stored', () => {
+    const NONE = { recordIds: [], complete: true }
+    const call = (toolName: string) => ({
+      type: 'tool_call', toolCallId: `call-${toolName}`, toolName, args: '{"query":"launches"}', status: 'completed', resultPreview: 'found 3', resultSummary: 'Found 3 records',
+    })
+    const TEXT = { type: 'text', content: 'Launches go out on Tuesdays [1].' }
+    /** A turn as release 1.3.0 stored it: nothing names who asked, what the run read or what it was given. */
+    const stored = (recordId: string, said: string, over: Record<string, unknown> = {}): Record<string, unknown>[] => [
+      { messageType: 'user_query', content: 'When do launches go out?', contentFormat: 'MARKDOWN', citations: [], followUpQuestions: [], feedback: [], attachments: [], referenceData: [], tools: [], reasoning: [], parts: [], modelInfo: { chatMode: 'quick' } },
+      { messageType: 'bot_response', content: said, contentFormat: 'MARKDOWN', citations: [citation(recordId, 'Tuesdays')], confidence: 'High', followUpQuestions: [], feedback: [], attachments: [], referenceData: [], tools: [], reasoning: [], parts: [{ type: 'reasoning', content: 'Look it up.' }, call('knowledgegraph__search'), TEXT], modelInfo: { chatMode: 'quick' }, ...over },
+    ]
+    /** `old`, then `count` plain follow-ups, each told what it was given. */
+    const updated = async (absent: Record<string, unknown>, old: Record<string, unknown>[], count = 1): Promise<any[]> => {
+      const rows: any[] = []
+      const add = (row: Record<string, unknown>): void => {
+        const seq = rows.length + 1
+        rows.push({ ...absent, _id: nextId(), sessionId: SESSION, orgId: ORG, seq, createdAt: new Date(Date.UTC(2026, 10, 27, 16, seq)), ...row })
+      }
+      old.forEach(add)
+      for (let i = 0; i < count; i += 1) {
+        const sourcesGiven = await sourcesGivenBy(viewerOf(OWNER, ORG), rows, rows, { ownerId: OWNER })
+        add(question('Say that in one line.'))
+        add({ ...answer('On Tuesdays.'), parts: [TEXT], sourcesRead: NONE, sourcesGiven })
+      }
+      return rows
+    }
+    const contents = async (reader: string, query: Record<string, string> = {}) =>
+      answersOf(await readAs(reader, query)).map((m) => (m.answerHidden ? 'hidden' : m.content))
+
+    for (const [store, absent] of [
+      ['a document', {}],
+      ['a table', { label: null, provenance: null, copied: null, status: null, activityWithheld: null, sourcesRead: null, sourcesGiven: null, earlierResults: null }],
+    ] as const) {
+      it(`stays with its asker where that answer used what nothing names, and so does all after it (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        for (const tool of ['run_code', 'jira__search_issues', 'mcp_tracker__list', 'sql__execute_sql_query', 'knowledgegraph__find_records', 'internal_exploration_agent']) {
+          storeReads(await updated(absent, stored(REC_OPEN, 'On Tuesdays [1].', { parts: [call(tool), TEXT] }), 2))
+          expect(await contents(READER_C), tool).to.deep.equal(['hidden', 'hidden', 'hidden'])
+          expect(await contents(OWNER), tool).to.deep.equal(['On Tuesdays [1].', 'On Tuesdays.', 'On Tuesdays.'])
+        }
+      })
+
+      it(`stays with its asker while one older answer is hidden from the reader, on a page without it too (${store})`, async () => {
+        const code = stored(REC_OPEN, 'Six [1].', { parts: [call('run_code'), TEXT] })
+        for (const old of [[...stored(REC_FIRST, `It is ${FIRST_SECRET} [1].`), ...stored(REC_OPEN, 'On Tuesdays [1].')], [...code, ...stored(REC_OPEN, 'On Tuesdays [1].')]]) {
+          sinon.restore()
+          stubAccess()
+          stubChat([])
+          storeReads(await updated(absent, old))
+          expect((await contents(READER_B)).at(-1)).to.equal('hidden')
+          expect(await contents(READER_B, { page: '1', limit: '2' })).to.deep.equal(['hidden'])
+        }
+      })
+
+      it(`a failure or an answer that was stopped does not close what follows (${store})`, async () => {
+        const failed = [question('And now?'), { messageType: 'error', content: 'Please try again', contentFormat: 'MARKDOWN' }]
+        const thinking = { content: '', citations: [], status: 'stopped', parts: [{ type: 'reasoning', content: 'Look.' }, { type: 'text', content: '' }] }
+        for (const [what, turn] of Object.entries({ failed, stopped: stored(REC_OPEN, '', thinking) })) {
+          sinon.restore()
+          stubAccess()
+          stubChat([])
+          storeReads(await updated(absent, [...stored(REC_OPEN, 'On Tuesdays [1].'), ...turn, ...stored(REC_FIRST, 'At noon [1].')], 2))
+          for (const reader of [READER_A, READER_C]) {
+            expect((await contents(reader)).slice(-3), what).to.deep.equal(['At noon [1].', 'On Tuesdays.', 'On Tuesdays.'])
+            expect(await contents(reader, { page: '1', limit: '2' }), what).to.deep.equal(['On Tuesdays.'])
+          }
+          expect((await contents(READER_B)).slice(-3), what).to.deep.equal(['hidden', 'hidden', 'hidden'])
+        }
+      })
+
+      it(`shows to a reader who sees that answer, turn after turn (${store})`, async () => {
+        stubAccess()
+        stubChat([])
+        storeReads(await updated(absent, [...stored(REC_OPEN, 'On Tuesdays [1].'), ...stored(REC_FIRST, 'At noon [1].')], 2))
+        const all = ['On Tuesdays [1].', 'At noon [1].', 'On Tuesdays.', 'On Tuesdays.']
+        for (const reader of [OWNER, READER_A, READER_C]) expect(await contents(reader), reader).to.deep.equal(all)
+        expect(await contents(READER_A, { page: '1', limit: '2' })).to.deep.equal(['On Tuesdays.'])
+        expect(await contents(READER_B)).to.deep.equal(['On Tuesdays [1].', 'hidden', 'hidden', 'hidden'])
+      })
+    }
+  })
+
   it('stays hidden when it is on an earlier page than the answers that follow it', async () => {
     stubAccess()
     stubChat(givenChat(true))

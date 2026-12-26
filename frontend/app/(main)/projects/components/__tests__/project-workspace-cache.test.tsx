@@ -30,11 +30,17 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false, useIsBel
 vi.mock('@/lib/hooks/use-can-hover', () => ({ useCanHover: () => true }));
 vi.mock('../settings-panel', () => ({
   // Stands in for the Tools card: toggles one tool the way the real card does.
-  ProjectSettingsPanel: ({ onToolsChange, onConnectorsChange }: {
+  ProjectSettingsPanel: ({ instructionsDraft, onStartEditInstructions, onSaveInstructions, onToolsChange, onConnectorsChange }: {
+    instructionsDraft: string;
+    onStartEditInstructions: () => void;
+    onSaveInstructions: () => void;
     onToolsChange: (update: (tools: string[]) => string[]) => void;
     onConnectorsChange: (patch: object) => void;
   }) => (
     <>
+      <p>Draft: {instructionsDraft}</p>
+      <button type="button" onClick={onStartEditInstructions}>Edit instructions</button>
+      <button type="button" onClick={onSaveInstructions}>Save instructions</button>
       <button type="button" onClick={() => onToolsChange((tools) => [...tools, 'jira.search'])}>Add Jira</button>
       <button type="button" onClick={() => onToolsChange((tools) => tools.filter((tool) => tool !== 'hidden-1'))}>Untick a tool</button>
       <button
@@ -386,6 +392,43 @@ describe('a refused project change', () => {
 
       await waitFor(() => expect(h.update).toHaveBeenLastCalledWith('p1', { tools: ['slack.send', 'jira.search'] }));
     });
+  });
+
+  it('keeps instructions saved while the reload was on its way, and still shows the reloaded lists', async () => {
+    const reader = readCache();
+    await renderWorkspace();
+    h.update.mockRejectedValueOnce({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    h.update.mockResolvedValueOnce({ ...PROJECT, instructions: 'Answer in French.' });
+    let reloaded = (_: object) => {};
+    const asked = h.get.mock.calls.length;
+    h.get.mockImplementation(() => new Promise((resolve) => { reloaded = resolve; }));
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(h.get).toHaveBeenCalledTimes(asked + 1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save instructions' }));
+    await waitFor(() => expect(reader.result.current?.instructions).toBe('Answer in French.'));
+    await act(async () =>
+      reloaded({ ...PROJECT, tools: ['slack.send'], knowledgeScope: { apps: ['app-now'], kb: [] }, appliedFilters: { apps: [], kb: [] } }),
+    );
+
+    expect(reader.result.current).toMatchObject({
+      instructions: 'Answer in French.',
+      tools: ['slack.send'],
+      knowledgeScope: { apps: ['app-now'] },
+    });
+  });
+
+  it('starts an edit of the instructions from the reloaded ones', async () => {
+    h.update.mockRejectedValue({ type: 'CONFLICT', statusCode: 409, message: 'Changed.' });
+    const reader = readCache();
+    await renderWorkspace();
+    h.get.mockResolvedValue({ ...PROJECT, instructions: 'Answer in French.' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add Jira' }));
+    await waitFor(() => expect(reader.result.current?.instructions).toBe('Answer in French.'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit instructions' }));
+
+    expect(screen.getByText('Draft: Answer in French.')).toBeTruthy();
   });
 
   it('of two reloads the one asked for last stays, whichever answers first', async () => {
