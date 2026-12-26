@@ -25,6 +25,7 @@ from app.core.org_context import spawn_in_request
 from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query.attributes import resolve_row
 from app.modules.retrieval.record_query.engine import (
     WINDOW,
     ParentAdmission,
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
     from app.modules.retrieval.entity_permissions import EntityAccessContext
+    from app.modules.retrieval.record_query.attributes import AttributeBinding
     from app.modules.retrieval.record_query.evaluate import Row
     from app.modules.retrieval.record_query.model import RecordQuery, RecordQueryResult
     from app.modules.retrieval.record_query.pushdown import Pushdown
@@ -173,11 +175,13 @@ def _recall_pushdown(resolved: RecordQuery, hit_ids: list[str]) -> Pushdown:
 async def reconcile(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult, hit_ids: list[str], *,
     correlation_id: str = "", deadline_seconds: float = RECALL_DEADLINE_SECONDS, people_and_companies: bool = False,
+    attributes: AttributeBinding | None = None,
 ) -> RecallCheck:
     """``hit_ids`` (search's record ids) the engine did not match, each judged
     on what the graph holds: dropped when a fact contradicts the query,
     possible when the graph cannot tell. Only ids the access check admits are read. Without
-    ``people_and_companies`` (the request's policy) a possible match carries no person or organisation."""
+    ``people_and_companies`` (the request's policy) a possible match carries no person or organisation. ``attributes``:
+    the bound keys the query names, whose values a row is read by and carries on; its stored claims never leave here."""
     resolved = result.resolved_query
     started = time.monotonic()
     outside = [i for i in dict.fromkeys(hit_ids) if i not in result.matched_ids]
@@ -200,6 +204,7 @@ async def reconcile(
     if rows and (pushed.get("facts") or {}).get("parents"):
         # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
         await ParentAdmission(graph, context, WINDOW).settle(rows)
+    rows = [resolve_row(row, attributes) for row in rows]
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(
         graph, context.org_id, {str(r.get("connectorId") or "") for r in rows},
@@ -229,6 +234,7 @@ async def reconcile(
 async def finish_recall(
     graph: IGraphDBProvider, context: EntityAccessContext, result: RecordQueryResult,
     task: asyncio.Task[list[str] | None] | None, *, correlation_id: str = "", people_and_companies: bool = False,
+    attributes: AttributeBinding | None = None,
 ) -> RecallCheck:
     """The recall check once the engine is done: never an error for the
     whole call; a failed or late search says the check did not run."""
@@ -240,7 +246,7 @@ async def finish_recall(
             return RecallCheck(skipped="no_terms")
         return await asyncio.wait_for(
             reconcile(graph, context, result, hits, correlation_id=correlation_id,
-                      people_and_companies=people_and_companies),
+                      people_and_companies=people_and_companies, attributes=attributes),
             RECALL_DEADLINE_SECONDS,
         )
     except Exception as exc:  # a timeout too: the answer stands, the check just did not run

@@ -76,6 +76,10 @@ const READER_WRITTEN_MESSAGES: ReadonlySet<string> = new Set([
   // embedding provider for now.
   "Search can't run because the embedding model's provider is not available right now, so no results are shown. Please try again later.",
   // backend/python/app/modules/retrieval/retrieval_service.py
+  // (EMBEDDING_TIMED_OUT_MESSAGE) — the 503 when the embedding model does not
+  // answer a search query in time.
+  'The embedding model took too long to respond, so no results are shown. Please try again in a minute.',
+  // backend/python/app/modules/retrieval/retrieval_service.py
   // (EMBEDDER_LABEL_MISSING_MESSAGE) — the 503 when the search index's
   // manifest entry names no embedding model and search is refused until an
   // admin restores it (or switches back, or reindexes).
