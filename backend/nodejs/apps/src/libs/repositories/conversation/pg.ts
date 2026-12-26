@@ -3111,6 +3111,7 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
@@ -3119,7 +3120,7 @@ export class PgConversationRepository
         created_at: Date | string | null;
       }>(
         `/* pipeshub:conversation.message_position */ SELECT m.id, m.session_id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations, m.content_rev, m.created_at
           FROM conversation.chat_messages m WHERE m.org_id = $1 AND m.id = $2::text AND m.removed_at IS NULL FOR UPDATE`,
         [k.orgId, oid],
       );
@@ -3134,6 +3135,7 @@ export class PgConversationRepository
         ...(current.run_id !== null && { runId: current.run_id }),
         // A row saved without a lease names its run only in its steps: the archive keeps that run, as the Mongo store's does.
         parts: current.parts,
+        sourcesRead: current.sources_read ?? undefined,
         consent: current.consent ?? undefined,
         consentTo: current.consent_to,
       });
@@ -3230,13 +3232,14 @@ export class PgConversationRepository
         provenance: unknown;
         label_history: unknown;
         run_id: string | null;
+        sources_read: unknown;
         parts: unknown;
         consent: unknown;
         consent_to: unknown;
         citations: MessageSqlRow['citations'];
       }>(
         `/* pipeshub:conversation.retire_rows_read */ SELECT m.id, m.message_type, m.label_ver, m.provenance, m.label_history,
-            m.harness->>'runId' AS run_id, m.parts, m.consent, m.consent_to, m.citations
+            m.harness->>'runId' AS run_id, m.harness->'sourcesRead' AS sources_read, m.parts, m.consent, m.consent_to, m.citations
           FROM conversation.chat_messages m
           WHERE m.org_id = $1 AND m.session_id = $2::text AND m.id = ANY($3::text[]) AND m.removed_at IS NULL
           ORDER BY m.seq FOR UPDATE`,
@@ -3254,6 +3257,7 @@ export class PgConversationRepository
             labelHistory: row.label_history,
             ...(row.run_id !== null && { runId: row.run_id }),
             parts: row.parts,
+            sourcesRead: row.sources_read ?? undefined,
             consent: row.consent ?? undefined,
             consentTo: row.consent_to,
           },
