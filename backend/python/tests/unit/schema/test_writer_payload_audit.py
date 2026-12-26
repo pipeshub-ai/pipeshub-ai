@@ -769,6 +769,11 @@ _AUDITED_CYPHER_WRITERS = frozenset({
     # write_resolved_values: the fixed rv_* properties (attr_rev.RESOLVED_VALUE_PROPERTIES), from rows ResolvedValuesRow checks for names and
     # types, plus the matchLock flag set and removed; the record schema lists every one of them
     'write_resolved_values',
+    # mark_people_merged: sets sourceKey (a namespace key the people merge job builds from stored keys, or a merged key built from ids),
+    # and updatedAtTimestamp of person nodes; no caller document
+    'mark_people_merged',
+    # move_merged_person_relations: copies each moved entity relationship's stored properties onto its replacement; no caller document
+    'move_merged_person_relations',
     # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
     # the connector before the call; no record field
     'set_connector_declaration',

@@ -64,6 +64,9 @@ from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
+from app.connectors.core.base.data_processor import (
+    data_source_entities_processor as processor_module,
+)
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.connectors.sources.google.drive.team.user_status import UserStatusChange, UserStatusTracker
 from app.config.constants.arangodb import (
@@ -5546,17 +5549,26 @@ def test_only_an_explicit_directory_forbidden_is_a_refusal(status: int, details:
 
 
 class TestReindexExternalMembership:
-    """A reindex writes grants outside a sync, so it records their external membership itself."""
+    """A reindex writes grants outside a sync: each save that writes them is told who becomes an external member, so
+    grant and membership commit together."""
 
-    def _connector(self, memberships: set[str]) -> GoogleDriveTeamConnector:
+    def _connector(self) -> GoogleDriveTeamConnector:
         conn = _make_connector()
         conn.synced_user_emails = {"member@x.com"}
-
-        async def ensure(emails, _connector_id) -> None:
-            memberships.update(emails)
-
-        conn.data_entities_processor.on_external_app_users = AsyncMock(side_effect=ensure)
         return conn
+
+    @staticmethod
+    def _saving(members: list[str]) -> AsyncMock:
+        """A save that notes who the re-index told it becomes an external member (``members_with_grants``)."""
+
+        async def save(*args) -> None:
+            grants = args[-1] if isinstance(args[-1], list) else []
+            if grants and isinstance(grants[0], tuple):  # on_new_records: (record, permissions) pairs
+                grants = [g for _, permissions in grants for g in permissions]
+            is_external = processor_module._EXTERNAL_MEMBER.get()
+            members.extend(g.email for g in grants if is_external and is_external(g.email))
+
+        return AsyncMock(side_effect=save)
 
     @staticmethod
     def _grants() -> list[Permission]:
@@ -5591,39 +5603,27 @@ class TestReindexExternalMembership:
             await conn.reindex_records([record])
 
     @pytest.mark.asyncio
-    async def test_a_reindex_grant_written_while_the_reaper_runs_keeps_the_membership(self) -> None:
-        memberships = {"partner@other.org"}
-        conn = self._connector(memberships)
-
-        async def grant_while_reaping(_record, _permissions) -> None:
-            # A sync's reaper judged the membership before this grant committed, and dropped it.
-            memberships.discard("partner@other.org")
-
-        conn.data_entities_processor.on_updated_record_permissions = AsyncMock(side_effect=grant_while_reaping)
-        calls = MagicMock()
-        calls.attach_mock(conn.data_entities_processor.on_updated_record_permissions, "grant")
-        calls.attach_mock(conn.data_entities_processor.on_external_app_users, "member")
+    async def test_a_sharing_change_saved_by_a_reindex_brings_the_membership(self) -> None:
+        conn, members = self._connector(), []
+        conn.data_entities_processor.on_updated_record_permissions = self._saving(members)
 
         await self._reindex_sharing_change(conn, self._grants())
 
-        assert memberships == {"partner@other.org"}
-        assert [c[0] for c in calls.mock_calls] == ["grant", "member"]
-        conn.data_entities_processor.on_external_app_users.assert_awaited_once_with(
-            ["partner@other.org"], conn.connector_id
-        )
+        conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
+        assert members == ["Partner@Other.org"]
 
     @pytest.mark.asyncio
     async def test_a_grant_a_members_only_drive_keeps_on_an_unlistable_item_gets_a_membership(self) -> None:
         # The reader cannot list the item's sharing, so the stored grants stay, and the drive's limits are applied
         # to them: a group grant is split into grants for those of its people the drive keeps, here one outside
         # collaborator who is a member of the drive.
-        memberships: set[str] = set()
-        conn = self._connector(memberships)
+        conn, members = self._connector(), []
         conn._listed_shared_drive_ids = {"d1"}
         kept = Permission(email="partner@other.org", type=PermissionType.READ, entity_type=EntityType.USER)
         dep = conn.data_entities_processor
         dep.get_roles_on_record = AsyncMock(return_value=({}, {"team@x.com": "READER"}))
         dep.delete_group_permission_from_record = AsyncMock()
+        dep.add_permission_to_record = self._saving(members)
 
         async def restrict(_held) -> list[Permission]:
             return [kept]
@@ -5638,30 +5638,37 @@ class TestReindexExternalMembership:
 
         dep.add_permission_to_record.assert_awaited_once()
         dep.on_updated_record_permissions.assert_not_awaited()
-        assert memberships == {"partner@other.org"}
+        assert members == ["partner@other.org"]
 
-    @pytest.mark.asyncio
-    async def test_a_first_share_made_only_by_a_reindex_gets_a_membership_right_away(self) -> None:
-        memberships: set[str] = set()
-        conn = self._connector(memberships)
-        calls = MagicMock()
-        calls.attach_mock(conn.data_entities_processor.on_new_records, "grant")
-        calls.attach_mock(conn.data_entities_processor.on_external_app_users, "member")
-
+    async def _reindex_changed_content(self, conn) -> list[str]:
+        members: list[str] = []
+        conn.data_entities_processor.on_new_records = self._saving(members)
         with patch.object(conn, "_check_and_fetch_updated_record", new_callable=AsyncMock,
                           return_value=(MagicMock(), self._grants())):
             await conn.reindex_records([MagicMock(id="r1")])
+        conn.data_entities_processor.on_new_records.assert_awaited_once()
+        return members
 
-        assert memberships == {"partner@other.org"}
-        # Membership resolves the principal the grant created, so it comes second.
-        assert [c[0] for c in calls.mock_calls] == ["grant", "member"]
+    @pytest.mark.asyncio
+    async def test_a_first_share_saved_with_new_content_brings_the_membership(self) -> None:
+        assert await self._reindex_changed_content(self._connector()) == ["Partner@Other.org"]
+
+    @pytest.mark.asyncio
+    async def test_a_reindex_holds_back_the_people_a_cut_listing_may_have_missed(self) -> None:
+        conn = self._connector()
+        conn._held_back_domains = AsyncMock(return_value={"other.org"})
+
+        assert await self._reindex_changed_content(conn) == []
 
     @pytest.mark.asyncio
     async def test_a_reindex_that_writes_no_external_grant_writes_no_membership(self) -> None:
-        conn = self._connector(set())
+        conn, members = self._connector(), []
+        conn.data_entities_processor.on_updated_record_permissions = self._saving(members)
+
         await self._reindex_sharing_change(conn, self._grants()[1:])
+
         conn.data_entities_processor.on_updated_record_permissions.assert_awaited_once()
-        conn.data_entities_processor.on_external_app_users.assert_not_awaited()
+        assert members == []
 
 
 class TestUnlistedNeedsTheWholeDirectory:
