@@ -1382,15 +1382,17 @@ class GoogleDriveWorkspacePermissionsMixin:
             and not await self._copies_no_source_access()
         )
 
-    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None) -> None:
-        """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach.
+    async def _settle_stored_grants(self, record: Record, *, reader: str | None = None) -> bool:
+        """Replace an item's stored grants by those Drive confirms now, by asking everyone they name or reach. Returns
+        whether someone opens it (in the trash, nobody does, though its grants stay).
 
         A few of a group's people opening the item does not show that the group still grants it: the group may have been
         replaced at the source by shares to most of them. So a group keeps its grant only when every person in it was
         asked and opens the item. Otherwise it goes, and each of its people who opens the item gets a read grant of
         their own. A person's own grant stays, with its role, only when they open the item. Someone who cannot be asked
         (outside the synced users, or refused by Google) confirms nothing. ``reader`` just read the
-        item. A check that fails for another reason raises before anything is changed, so the item is checked again.
+        item. A check that fails for another reason raises before anything is changed, so the item is checked again. So
+        does an item nobody opens while someone was refused or a group's people are unknown: that is no "it is gone".
 
         shortcut: one files.get per person and item, HOLDER_CHECKS at a time, and a client kept per person for the run;
         batch them per person if a large group on many such items makes this full sync too slow."""
@@ -1416,21 +1418,30 @@ class GoogleDriveWorkspacePermissionsMixin:
         opened = {reader} & everyone
         ask = sorted(e for e in everyone - opened if e in synced and e in by_email)
 
-        async def opens(email: str) -> bool:
+        async def state_of(email: str) -> str:
             try:
-                return await self._user_can_open(record, by_email[email], self._holder_sources, trashed_opens=True)
+                return await self._file_state_for(record, by_email[email], self._holder_sources)
             except Exception as e:
                 # Refused for this person (Drive is off for them, say), or no such account: asking again answers the same.
                 if (isinstance(e, HttpError) and is_unrecognised_403(e)) or (
                     classify_access_problem(e, personal=False, impersonating_admin=False) is AccessProblem.USER_UNAVAILABLE
                 ):
-                    return False
+                    return "refused"
                 raise
 
+        states: dict[str, str] = {}
         for start in range(0, len(ask), HOLDER_CHECKS):
             batch = ask[start:start + HOLDER_CHECKS]
-            answers = await asyncio.gather(*(opens(e) for e in batch))
-            opened |= {e for e, ok in zip(batch, answers, strict=True) if ok}
+            states.update(zip(batch, await asyncio.gather(*(state_of(e) for e in batch)), strict=True))
+        opened |= {e for e, state in states.items() if state in ("open", "trashed")}
+        if not opened and not reader:
+            unknown = [
+                g for g, members in people.items()
+                if members is None or (_is_audience_group(g) and g not in self._audience_members)
+            ]
+            if unknown or "refused" in states.values():
+                raise _RemovalUndecided(f"Nobody asked said whether {record.record_name} is still there")
+            self._raise_if_cut_listing_left_out(record, everyone, None)
 
         kept_groups = {g for g, members in people.items() if members and members <= opened}
         through_groups = set().union(*(people[g] for g in kept_groups))
@@ -1443,6 +1454,7 @@ class GoogleDriveWorkspacePermissionsMixin:
         ])
         if gone := (len(group_roles) - len(kept_groups)) + len(set(person_roles) - opened):
             self.logger.debug(f"{gone} stored grant(s) on {record.record_name} were not confirmed and were removed")
+        return bool(reader) or "open" in states.values()
 
     async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:
         """Note a folder that turned limited on the checkpoint at once: the user's feed checkpoint can move past

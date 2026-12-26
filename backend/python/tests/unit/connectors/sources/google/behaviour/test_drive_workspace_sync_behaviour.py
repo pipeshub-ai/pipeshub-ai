@@ -7052,6 +7052,162 @@ async def test_a_limited_connector_asks_who_opens_an_audience_file_no_listing_sh
     assert ("workspace-members", "GROUP", "READ") in ws.grants("g1"), "its audience opens it"
 
 
+async def _limited_full_sync_drops_the_audience(ws: Workspace) -> None:
+    """The admin is in the directory and not synced, so the audience's grant gives way to the people who open g1."""
+    ws.records.access_limit = "CREATOR"
+    kept = ws.records.records["g1"].id
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g1" in ws.records.records and kept not in unlinked, "people can still open it"
+    assert kept in ws.records.settled_records
+    assert ALICE in ws.records.perm_emails("g1") and "GROUP" not in {g[1] for g in ws.grants("g1")}
+
+
+async def _audience_file_settled(ws: Workspace) -> None:
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    await _limited_full_sync_drops_the_audience(ws)
+
+
+@pytest.mark.parametrize("limited", [True, False])
+async def test_a_file_settled_by_asking_outlives_the_next_full_syncs(ws: Workspace, limited: bool) -> None:
+    """No listing names it and no audience group is left on it: only the people granted it tell that it exists."""
+    await _audience_file_settled(ws)
+    ws.records.access_limit = "CREATOR" if limited else None
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+        assert ALICE in ws.records.perm_emails("g1")
+
+
+async def test_an_ordinary_full_sync_keeps_a_file_settled_by_asking(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    _read_everything_in_full_next_run(ws)
+    await ws.sync()
+    assert "g1" in ws.records.records
+
+
+@pytest.mark.parametrize("limited", [True, False])
+@pytest.mark.parametrize("gone", ["deleted", "unshared", "trashed"])
+async def test_a_file_settled_by_asking_goes_when_nobody_can_open_it(ws: Workspace, gone: str, limited: bool) -> None:
+    await _audience_file_settled(ws)
+    if gone == "deleted":
+        ws.world.delete("g1")
+    elif gone == "trashed":
+        ws.world.trash("g1")
+    else:
+        ws.world.files["g1"].perms = []
+    ws.records.access_limit = "CREATOR" if limited else None
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "g1" not in ws.records.records
+
+
+@pytest.mark.parametrize(("status", "reason"), [(500, "backendError"), (403, "driveServiceDisabled")])
+async def test_a_settled_file_nobody_answers_for_is_kept_and_holds_the_limit(ws: Workspace, status: int, reason: str) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    ws.records.settled_records.clear()
+    ws.http.fail("GET", "/drive/v3/files/g1", status, reason)
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+    assert ws.grants("g1") == before
+    assert ws.records.records["g1"].id not in ws.records.settled_records, "so its stored grants hold the access limit"
+
+
+@pytest.mark.parametrize("limited", [True, False])
+@pytest.mark.parametrize("other", ["opens", "refused", "rate_limited"])
+async def test_one_holders_not_found_speaks_for_that_holder_alone(ws: Workspace, other: str, limited: bool) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    assert {ALICE, BOB} <= ws.records.perm_emails("g1")
+    ws.http.fail("GET", "/drive/v3/files/g1", 404, "notFound", when=lambda r: r.identity == BOB)
+    if other != "opens":
+        reason = {"refused": "insufficientFilePermissions", "rate_limited": "userRateLimitExceeded"}[other]
+        ws.http.fail("GET", "/drive/v3/files/g1", 403, reason, when=lambda r: r.identity != BOB)
+    ws.records.access_limit = "CREATOR" if limited else None
+    ws.records.settled_records.clear()
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    record = ws.records.records["g1"]
+    assert record.id not in unlinked
+    assert ws.grants("g1") == ({g for g in before if g[0] != BOB} if other == "opens" else before)
+    assert (record.id in ws.records.settled_records) is (limited and other == "opens")
+
+
+@pytest.mark.parametrize("listed", [True, False])
+async def test_only_an_owners_listing_read_to_its_end_answers_for_their_file(ws: Workspace, listed: bool) -> None:
+    _audience_file_bob_loses(ws)
+    ws.world.add_item("mine", "mine.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    assert ALICE in ws.connector._listed_to_end
+    ws.connector._listed_to_end = {ALICE} if listed else {BOB}
+    assert await ws.connector._only_asking_shows(ws.records.records["mine"]) is not listed
+
+
+async def test_a_run_whose_listing_stopped_removes_and_unlinks_nothing(ws: Workspace) -> None:
+    await _audience_file_settled(ws)
+    before = ws.grants("g1")
+    ws.http.fail("GET", "/drive/v3/files", 500, "backendError", when=lambda r: r.identity == ALICE)
+    assert await _runner_full_sync_with_failures(ws) == set()
+    assert ws.incomplete and "a" in ws.records.records
+    assert "g1" in ws.records.records and ws.grants("g1") == before
+
+
+async def test_an_audience_file_everyone_is_refused_keeps_its_grants_and_holds_the_limit(ws: Workspace) -> None:
+    """A refusal is no "gone": without grants the cleanup would take the file for deleted."""
+    _audience_file_bob_loses(ws)
+    await ws.sync()
+    ws.world.unshare("g1", BOB)
+    await ws.sync()
+    ws.records.access_limit = "CREATOR"
+    ws.http.fail("GET", "/drive/v3/files/g1", 403, "driveServiceDisabled")
+
+    unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+
+    assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+    assert ws.records.records["g1"].id not in ws.records.settled_records
+
+
+async def test_an_unseen_file_in_a_synced_owners_drive_is_removed_without_asking(ws: Workspace) -> None:
+    """Its owner's listing is the answer, so a cleanup costs no call per file."""
+    _audience_file_bob_loses(ws)
+    ws.world.add_item("mine", "mine.txt", parent="root-alice", owner=ALICE, perms=[reader(BOB)])
+    await ws.sync()
+    ws.world.delete("mine")
+    ws.http.requests.clear()
+    await _runner_full_sync(ws, delete_sync_points=True)
+    assert "mine" not in ws.records.records
+    assert not [r for r in ws.http.requests if r.path == "/drive/v3/files/mine"]
+
+
+async def test_a_file_settled_while_someone_listed_it_outlives_their_access(ws: Workspace) -> None:
+    """A suspended owner's file Bob lists and cannot read the sharing of: the audience's grant gives way to those who
+    open it, and once Bob loses it no listing names it."""
+    owner = "olga@example.com"
+    ws.world.add_user(owner)
+    ws.records.active_users = [*ws.records.active_users, User(id="u-olga", email=owner, is_active=True)]
+    for name in ("a", "b", "c", "d", "e"):
+        ws.world.add_item(name, f"{name}.txt", parent="root-alice", owner=ALICE)
+    ws.world.add_item("g1", "brief.txt", parent=f"root-{owner.split('@')[0]}", owner=owner, perms=[reader(BOB), discoverable("anyone")])
+    ws.world.files["g1"].perm_access = "sharers"
+    await ws.sync()
+    assert ("workspace-members", "GROUP", "READ") in ws.grants("g1")
+    ws.world.users[owner].suspended = True
+    ws.records.active_users = [u for u in ws.records.active_users if u.email != owner]
+    await _limited_full_sync_drops_the_audience(ws)
+
+    ws.world.unshare("g1", BOB)
+    for _ in range(2):
+        unlinked = await _runner_full_sync(ws, delete_sync_points=True)
+        assert "g1" in ws.records.records and ws.records.records["g1"].id not in unlinked
+        assert ALICE in ws.records.perm_emails("g1")
+
+
 def _file_shared_with_sales(ws: Workspace, people: list[str], *more: dict[str, Any], outside: tuple[str, ...] = ()) -> None:
     """A file in a shared drive no synced user is in, shared with Bob and a group of ``people`` and ``outside``, who are
     not in the directory."""
