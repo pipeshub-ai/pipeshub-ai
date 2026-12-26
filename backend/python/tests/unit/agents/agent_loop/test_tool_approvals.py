@@ -1614,6 +1614,21 @@ class TestApprovalDecisionLines:
         assert first.decision_code == second.decision_code == "rules_unavailable"
         assert len([r for r in caplog.records if r.getMessage() == "tool_approval.rules_unavailable"]) == 1
 
+    @pytest.mark.parametrize("answer", ["allow", "block"])
+    async def test_dont_ask_again_keeps_a_block_set_meanwhile(self, answer: str) -> None:
+        store, mcp = _Store(), _Server()
+        await _ask(store, mcp)
+        pending = approvals.PendingCall.model_validate(store.pending()[0])
+        context = _context(store)
+        await approvals._rules_for(context, "mcp", "inst-1")  # what the request read, before the person's edit
+        meanwhile = {"delete_issue": "block", **({"create_issue": "block"} if answer == "allow" else {})}
+        await approvals.save_own_rules(store, ToolRules(tools=meanwhile), user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+
+        assert await approvals._remember(context, pending, answer) == ("block_kept" if answer == "allow" else "saved")  # type: ignore[arg-type]
+
+        kept = await approvals.load_own_rules(store, user_id="user-1", instance_id="inst-1")  # type: ignore[arg-type]
+        assert kept.tools == {"delete_issue": "block", "create_issue": "block"}
+
     async def test_what_came_of_dont_ask_again(self, caplog: pytest.LogCaptureFixture) -> None:
         store, mcp = _Store(), _Server()
         await _ask(store, mcp)

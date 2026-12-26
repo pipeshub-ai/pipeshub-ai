@@ -111,6 +111,13 @@ class TestDontAskAgain:
         await _answer(store, approval["approvalId"], "allow", owned=False)
         assert _saved_rules(store) == {}
 
+    async def test_the_user_hears_that_a_block_was_not_saved(self) -> None:
+        store = _Store()
+        approval = await _ask(store)
+        with patch.object(approvals, "_remember", new=AsyncMock(return_value="failed")):
+            await _answer(store, approval["approvalId"], "deny", owned=True)
+        assert "couldn't be saved" in str(store.values)
+
 
 class TestTheLoaderKnowsWhichAreOwn:
     def test_from_the_mark_the_server_put_on_the_sign_in(self) -> None:
