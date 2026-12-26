@@ -2388,6 +2388,18 @@ eval "$(grep -E '^CA_BUNDLE_PY=' "$INNER_INSTALLER")"
   printf 'services: {parsing: {image: x}}\n' >"$d/flow.yml"
   BASE_COMPOSE_FILES=(-f "$d/flow.yml") SAVED_COMPOSE_FILE=""
   check "a file that cannot be judged is pointed out" "$(warn_if_parsing_only_in_compose_file)" "Cannot tell whether ${d}/flow.yml"
+  for yaml in 'include:\n  - other.yml\nservices:\n  app:\n    image: x\n' \
+    'services:\n  ? parsing\n  : {image: x}\n' \
+    'x-a: &a\n  parsing:\n    image: x\nservices:\n  <<: *a\n' \
+    'x-a: &a\n  services:\n    parsing:\n      image: x\n<<: *a\n'; do
+    # shellcheck disable=SC2059  # the YAML carries its own line breaks
+    printf "$yaml" >"$d/indirect.yml"
+    status=0; parsing_in_file "$d/indirect.yml" || status=$?
+    check_exact "parsing cannot be ruled out in: ${yaml//\\n/ }" "$status" "2"
+  done
+  printf 'services:\n  app:\n    <<: *hardened\n    image: x\n' >"$d/merge.yml"
+  status=0; parsing_in_file "$d/merge.yml" || status=$?
+  check_exact "a merge key inside a service is no reason to warn" "$status" "1"
   unset BASE_COMPOSE_FILES COMPOSE_FILES SAVED_COMPOSE_FILE
   BASE_COMPOSE_FILES=(-f "$COMPOSE_DIR/docker-compose.yml" -f "$COMPOSE_DIR/docker-compose.parsing.yml")
   write_ca_compose_file "$d/compose.ca.yml"
