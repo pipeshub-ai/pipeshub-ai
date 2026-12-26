@@ -29,6 +29,11 @@ export const INBOX_DEFAULT_LIMIT = 30;
 export const INBOX_MAX_LIMIT = 50;
 /** Asks one source lists at most; an Inbox with more shows the newest. */
 export const WAITING_PER_SOURCE = 50;
+/** The sources whose items are what a run asks its person. */
+const ASKED_BY_RUNS: ReadonlySet<InboxWaitingSource['name']> = new Set([
+  'approvals',
+  'questions',
+]);
 
 export interface InboxFeedQuery {
   view: InboxView;
@@ -151,7 +156,7 @@ export class InboxFeedService {
 
   /** The person's working jobs; null when this server cannot count them now (the client then shows none). */
   private async working(viewer: InboxViewer): Promise<number | null> {
-    if (this.deps.workingJobs === undefined) return null;
+    if (this.deps.workingJobs === undefined || viewer.withoutRuns) return null;
     try {
       return await this.deps.workingJobs(viewer.orgId, viewer.userId);
     } catch {
@@ -169,7 +174,7 @@ export class InboxFeedService {
       await this.deps.notices.apply(viewer, action, selection)
     ).map((id) => `n:${id}`);
     const counts = await this.counts(viewer);
-    if (changed.length > 0) this.deps.publisher?.publish(viewer.userId, counts);
+    if (changed.length > 0) this.push(viewer, counts);
     return { changed, counts };
   }
 
@@ -182,7 +187,7 @@ export class InboxFeedService {
       await this.deps.notices.removeArchived(viewer, selection)
     ).map((id) => `n:${id}`);
     const counts = await this.counts(viewer);
-    if (changed.length > 0) this.deps.publisher?.publish(viewer.userId, counts);
+    if (changed.length > 0) this.push(viewer, counts);
     return { changed, counts };
   }
 
@@ -235,9 +240,15 @@ export class InboxFeedService {
     }
     const result =
       prefs ?? (await store.preferences(viewer.orgId, viewer.userId));
-    if (patch.pause !== undefined)
-      this.deps.publisher?.publish(viewer.userId, await this.counts(viewer));
+    if (patch.pause !== undefined) this.push(viewer, await this.counts(viewer));
     return result;
+  }
+
+  /** Tells the person's open sessions their counts: all of them, also when the token that made the change sees fewer. */
+  private push(viewer: InboxViewer, counts: InboxCounts): void {
+    // Not waited for: it counts again, and it never rejects.
+    if (viewer.withoutRuns) void this.announce(viewer.orgId, viewer.userId);
+    else this.deps.publisher?.publish(viewer.userId, counts);
   }
 
   /** The announcements counting now, by `orgId:userId`: true when another was asked for while it counted. */
@@ -292,14 +303,17 @@ export class InboxFeedService {
     items: InboxItem[];
     partial: Array<InboxWaitingSource['name']>;
   }> {
+    const sources = viewer.withoutRuns
+      ? this.deps.waiting.filter((source) => !ASKED_BY_RUNS.has(source.name))
+      : this.deps.waiting;
     const answers = await Promise.allSettled(
-      this.deps.waiting.map((source) =>
+      sources.map((source) =>
         source.waiting(viewer, WAITING_PER_SOURCE, purpose),
       ),
     );
     const items: InboxItem[] = [];
     const partial: Array<InboxWaitingSource['name']> = [];
-    this.deps.waiting.forEach((source, index) => {
+    sources.forEach((source, index) => {
       const answer = answers[index];
       if (answer?.status === 'fulfilled') items.push(...answer.value);
       else partial.push(source.name);

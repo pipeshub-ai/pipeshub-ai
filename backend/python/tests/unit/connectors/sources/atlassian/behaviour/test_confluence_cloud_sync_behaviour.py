@@ -52,12 +52,17 @@ from app.connectors.sources.atlassian.confluence_cloud.connector import (
     V1_EXPANSION_DEFAULT_LIMIT,
     ConfluenceConnector,
 )
+from app.connectors.sources.atlassian.confluence_cloud.declaration import (
+    CONFLUENCE_CONTENT_STATE_SINCE,
+    confluence_declaration,
+)
 from app.connectors.sources.atlassian.core.oauth import AtlassianScope
 from app.connectors.sources.atlassian.core.quota import (
     AtlassianQuotaExhausted,
     QuotaAwarePolicy,
 )
 from app.ee.permission_sync.confluence_cloud import read_restriction_fingerprint
+from app.models import content_state
 from app.models.entities import (
     AppUser,
     CommentRecord,
@@ -3851,3 +3856,160 @@ class TestRefusedSiteListing:
         with pytest.raises(ReconnectRequiredError):
             await self._run(db, checkpoints)
         service.note_access_token_accepted.assert_not_called()
+
+
+class TestContentState:
+    """The space listing says which stored pages are archived: the content search never returns one, so the page sync
+    cannot. The state is written from the listing the removal check reads anyway, on every sync."""
+
+    @pytest.fixture(autouse=True)
+    def _writes_content_state(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(content_state, "CONTENT_STATE_WRITE", True)
+
+    async def _two_pages_synced(self, api, db, checkpoints, search) -> ConfluenceConnector:
+        search.folders = []
+        search.blogposts = []
+        search.by_cursor = {None: search_page([v1_page("10"), v1_page("11")])}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        api.on("GET", f"{V2}/spaces/77/blogposts", in_space())
+        connector, _ = await ready_connector(db, checkpoints)
+        await connector._sync_spaces_content([ENG])
+        search.by_cursor = {None: search_page([])}
+        return connector
+
+    @staticmethod
+    def _state(db, external_id: str) -> str | None:
+        return db.content_states.get(db.records[external_id].id)
+
+    async def test_an_archived_page_is_stored_as_archived_with_no_extra_source_call(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        assert (self._state(db, "10"), self._state(db, "11")) == ("current", "current")
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+
+        db.content_state_writes.clear()
+        api.requests.clear()
+        await connector._sync_spaces_content([ENG])
+        with_states = sorted((r.method, r.url.path) for r in api.requests)
+
+        assert (self._state(db, "10"), self._state(db, "11")) == ("current", "archived")
+        assert db.content_state_writes == [{db.records["11"].id: "archived"}], (
+            "one write for the space's pages, of the changed state only"
+        )
+        assert "11" in db.records, "an archived page stays stored"
+        content_state.CONTENT_STATE_WRITE = False
+        api.requests.clear()
+        await connector._sync_spaces_content([ENG])
+        assert sorted((r.method, r.url.path) for r in api.requests) == with_states, "no source call is added"
+
+    async def test_a_page_restored_to_current_flips_back(self, api, db, checkpoints, search) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        await connector._sync_spaces_content([ENG])
+        assert self._state(db, "11") == "archived"
+
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        await connector._sync_spaces_content([ENG])
+
+        assert self._state(db, "11") == "current"
+
+    async def test_a_page_brought_back_after_access_returns_is_stated_in_the_same_sync(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records
+
+        search.indexed = {"10": v1_page("10"), "11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        db.content_state_writes.clear()
+        api.requests.clear()
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records
+        assert self._state(db, "11") == "current", "the page synced back is stated by the same sync"
+        assert db.content_state_writes == [{db.records["11"].id: "current"}], "still one write for the space's pages"
+        assert sum(r.url.path.endswith("/spaces/77/pages") for r in api.requests) == 1, "the listing is read once"
+
+    async def test_a_listing_read_short_writes_nothing_and_holds_the_checkpoint(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        db.content_state_writes.clear()
+        # The first page says more follow; the next one fails.
+        api.on("GET", f"{V2}/spaces/77/pages", [
+            in_space("10", "11", archived=("11",), cursor="c2"),
+            json_response({"message": "boom"}, status=500),
+        ])
+
+        await connector._sync_spaces_content([ENG])
+
+        assert [w for w in db.content_state_writes if w] == []
+        assert self._state(db, "11") == "current"
+        assert any("couldn't check or remove" in p for p in connector._sync_problems)
+
+    async def test_a_failed_write_holds_the_checkpoint_and_the_next_sync_writes_it(
+        self, api, db, checkpoints, search
+    ) -> None:
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        key = next(k for k in checkpoints.sync_points if k.endswith(PAGES_CHECKPOINT))
+        checkpoints.sync_points[key]["last_sync_time"] = OLD_CHECKPOINT
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+        db.fail_content_states = True
+
+        await connector._sync_spaces_content([ENG])
+        assert checkpoints.values_for(PAGES_CHECKPOINT)["last_sync_time"] == OLD_CHECKPOINT
+
+        db.fail_content_states = False
+        await connector._sync_spaces_content([ENG])
+        assert self._state(db, "11") == "archived"
+
+    async def test_nothing_is_written_or_declared_while_the_release_switch_is_off(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(content_state, "CONTENT_STATE_WRITE", False)
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11", archived=("11",)))
+
+        await connector._sync_spaces_content([ENG])
+
+        assert db.content_states == {}
+        assert connector.connector_declaration() is None
+
+
+    async def test_with_the_switch_off_a_page_brought_back_adds_no_read_that_could_hold_the_checkpoint(
+        self, api, db, checkpoints, search, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(content_state, "CONTENT_STATE_WRITE", False)
+        connector = await self._two_pages_synced(api, db, checkpoints, search)
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10"))
+        await connector._sync_spaces_content([ENG])
+        assert "11" not in db.records
+
+        search.indexed = {"10": v1_page("10"), "11": v1_page("11")}
+        api.on("GET", f"{V2}/spaces/77/pages", in_space("10", "11"))
+        connector._sync_problems = []
+        # Every batch lookup fails; the listing's own lookup falls back to one read per item.
+        monkeypatch.setattr(db, "get_records_by_external_ids", AsyncMock(side_effect=RuntimeError("database unavailable")))
+
+        await connector._sync_spaces_content([ENG])
+
+        assert "11" in db.records
+        assert not any("couldn't check or remove" in p for p in connector._sync_problems), (
+            "a step that writes nothing while the switch is off fails no sync and holds no checkpoint"
+        )
+
+
+def test_the_declaration_names_content_state_from_the_version_that_first_writes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(content_state, "CONTENT_STATE_WRITE", True)
+    declaration = confluence_declaration()
+    assert declaration is not None
+    declaration.validate()
+    for record_type in (RecordType.CONFLUENCE_PAGE, RecordType.CONFLUENCE_BLOGPOST):
+        field = declaration.record_type(record_type.value).field("content_state")
+        assert field is not None and field.since == CONFLUENCE_CONTENT_STATE_SINCE
+        assert [s.id for s in field.derived_from] == ["status"]

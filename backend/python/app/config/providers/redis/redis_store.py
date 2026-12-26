@@ -478,7 +478,7 @@ class RedisDistributedKeyValueStore(KeyValueStore[T], Generic[T]):
         logger.debug("Getting all keys from Redis")
 
         try:
-            pattern = f"{self._key_namespace_prefix}{self.key_prefix}*"
+            pattern = _GLOB_SPECIAL.sub(r"\\\1", f"{self._key_namespace_prefix}{self.key_prefix}") + "*"
             keys = []
 
             async for key in self._get_client().scan_iter(match=pattern, count=_SCAN_COUNT):

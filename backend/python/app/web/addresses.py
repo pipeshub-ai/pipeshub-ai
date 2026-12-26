@@ -10,7 +10,8 @@ run from outside the model, verbatim:
   author's, chosen before the run read anything private, so following one carries nothing the run read. On a durable
   run the session's journal keeps them (the provenance ledger's web pages and the links journaled beside them,
   ``bind_session``), so a resumed or later turn keeps them too. At most ``MAX_PAGE_LINKS`` links are kept per page or
-  search and ``MAX_SESSION_LINKS`` per session, first seen first; a link past either has to be searched for;
+  search and ``MAX_SESSION_LINKS`` per session, first seen first; a link past either, or longer than
+  ``MAX_LINK_CHARS``, has to be searched for;
 * a record's or connector item's own link the platform showed the model (the citation ref mapper);
 * the person's own words: the message, their earlier messages in the conversation, a message they sent while the run
   worked, and the text of files they attached (``note_user_text``). A child run's goal is its parent model's, never
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
     from harness_core.kernel.core.messages import ToolCall
 
 __all__ = [
+    "MAX_LINK_CHARS",
     "MAX_PAGE_LINKS",
     "MAX_SESSION_LINKS",
     "WEB_ADDRESSES_KEY",
@@ -63,6 +65,8 @@ _TRAILING: Final = ".,;:!?*_~"
 # keeps the first links it met, so the set and its journal stay small.
 MAX_PAGE_LINKS: Final = 200
 MAX_SESSION_LINKS: Final = 5_000
+# The longest link, and the longest page address beside it, the run's journal holds (``webLinks``).
+MAX_LINK_CHARS: Final = 2_048
 _MAX_TEXT_CHARS: Final = 2_000_000
 
 
@@ -84,6 +88,11 @@ def address_key(url: str) -> str | None:
     if len(path) > 1 and path.endswith("/"):
         path = path[:-1]
     return f"{scheme}://{netloc}{path}" + (f"?{parts.query}" if parts.query else "")
+
+
+def _recordable(url: str) -> bool:
+    """Whether the run's journal can hold ``url``: short enough, and text it can encode."""
+    return len(url) <= MAX_LINK_CHARS and not any("\ud800" <= c <= "\udfff" for c in url)
 
 
 def _trimmed(found: str) -> str:
@@ -173,14 +182,14 @@ class WebAddresses:
         kept: list[str] = []
         for url in links:
             key = address_key(url)
-            if key is None or key in self._links:
+            if key is None or key in self._links or not _recordable(url):
                 continue
             if len(self._links) >= MAX_SESSION_LINKS:
                 break
             self._links.add(key)
             kept.append(url)
         if kept:
-            self.recorded.append({"page": page, "links": kept})
+            self.recorded.append({"page": page if _recordable(page) else "", "links": kept})
 
     def bind_session(self, given: Callable[[], Iterable[str]]) -> None:
         """What the session's journal recorded as given (its web pages and their links), read at each check."""

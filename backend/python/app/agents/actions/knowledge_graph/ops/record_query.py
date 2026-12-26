@@ -50,7 +50,7 @@ from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_
 from app.agents.agent_loop.protocol.run_usage import llm_usage_reporter
 from app.exceptions.fastapi_responses import Status
 from app.models.work_state import StateCategory
-from app.modules.agents.privacy.ledger import note_shown
+from app.modules.agents.privacy.ledger import note_shown, note_unnamed
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.pipeline.first_use import classify_on_first_use_later
 from app.modules.retrieval.entity_permissions import (
@@ -73,8 +73,11 @@ from app.modules.retrieval.record_query.engine import (
     NO_PERSON_ID,
     SELF_ID,
     QueryNotRunnable,
+    is_archived,
+    leaves_out_archived,
     row_view,
     run_record_query,
+    split_archived,
     without_people,
 )
 from app.modules.retrieval.record_query.evaluate import (
@@ -108,6 +111,7 @@ from app.modules.retrieval.record_query.policy import (
     ROLE_NOT_WRITTEN,
     STOPPED_BEFORE_ANY_MSG,
     TOP_GROUPS_CAPPED,
+    archived_not_listed,
 )
 from app.modules.retrieval.record_query.recall import (
     MAX_POSSIBLE_SHOWN,
@@ -144,7 +148,7 @@ from app.utils.record_access import knowledge_user_id_of
 from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Awaitable, Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
     from app.modules.retrieval.entity_permissions import EntityAccessContext
@@ -352,6 +356,8 @@ async def execute_find_records(
     query.anchor_time(anchor)
     if query.text is not None and not query.where and not sources:
         return await _text_only(state, query)
+    # Every answer from here on may tell of records it does not list: totals, groups, values, who a name is.
+    note_unnamed(state)
     _resolve_ids(query, state)
     by_id = _names_by_id(conditions)
     qid = uuid.uuid4().hex[:12]
@@ -645,13 +651,24 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
     except RuntimeError:
         outcome = TextOutcome(TextStep.DID_NOT_RUN, reason="failed")
     else:
-        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid)
-    records = await _records_by_id(state, context, outcome.ranked)
+        keep = _phrase_holders_shown(state, context) if leaves_out_archived(query) else None
+        outcome = await run_text_step(query.text, None, searcher, limit=_ranked_limit(query), correlation_id=qid,
+                                      keep_holders=keep)
+    try:
+        records = await _records_by_id(state, context, outcome.ranked)
+    except Exception:  # without the rows the archived ones cannot be told apart, so nothing is listed
+        logger.warning("find_records text rows: read failed", exc_info=True)
+        return False, LOOKUP_FAILED_MSG
     # The policy the main query applies: a request without people and companies shows neither, whichever path ran.
     people = knowledge_graph_policy_in(state).people_and_companies
-    rows = [row_view(records[i] if people else without_people(records[i]), context.app_names)
-            for i in outcome.ranked if i in records]
+    # Left out as the counted route leaves them out, after ranking so the order is search's.
+    listed, archived = split_archived(query, [records[i] for i in outcome.ranked if i in records])
+    if archived:
+        result.notes.append(archived_not_listed([str(r.get("recordType") or "") for r in archived]))
+    rows = [row_view(r if people else without_people(r), context.app_names) for r in listed]
     _keep_outcome(result, outcome, rows)
+    if outcome.contains:
+        note_unnamed(state)  # how many records hold a phrase, those not listed too
     if rows:
         remember_record_ids(state, [r["record_id"] for r in rows], names={r["record_id"]: r.get("title") or "" for r in rows})
         note_retrieved_by(state, "search", graph_record_refs([{"_key": r["record_id"]} for r in rows]))
@@ -664,20 +681,31 @@ async def _text_only(state: ChatState, query: RecordQuery) -> tuple[bool, str]:
 
 async def _records_by_id(state: ChatState, context: EntityAccessContext, ids: list[str]) -> dict[str, dict[str, Any]]:
     """The rows of records search returned, read as the record query reads rows. The search checked them, and they
-    pass the access check again here: a record fact is read only with its proof. A failed check raises."""
+    pass the access check again here: a record fact is read only with its proof. A failed check or read raises: a
+    record listed without its row could be one the answer leaves out."""
     if not ids:
         return {}
     proof = await admit(state["graph_provider"], context, ids)
     if not proof.ids:
         return {}
-    try:
-        rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
-    except Exception:  # the ranking stands without rows; they are listed by id
-        logger.warning("find_records text rows: read failed", exc_info=True)
-        # Only the records the check admitted now: one whose grant left since the search is never listed.
-        admitted = set(proof.ids)
-        return {i: {"_key": i} for i in ids if i in admitted}
+    rows = await state["graph_provider"].get_record_query_rows(context.org_id, admitted=proof, pushdown={})
     return {str(r["_key"]): r for r in rows}
+
+
+def _phrase_holders_shown(state: ChatState, context: EntityAccessContext) -> Callable[[set[str]], Awaitable[set[str]]]:
+    """For a phrase counted over the user's scope: of the virtual records holding it, those held by a live record the user
+    can open that the answer does not leave out as archived. A text whose only readable holders are archived is not counted,
+    as the ranking does not list them."""
+    graph = state["graph_provider"]
+
+    async def keep(virtual_record_ids: set[str]) -> set[str]:
+        holders = await graph.get_virtual_record_holders(sorted(virtual_record_ids), context.org_id)
+        ids = sorted({str(h["id"]) for held in holders.values() for h in held if not h.get("isDeleted")})
+        rows = await _records_by_id(state, context, ids)
+        shown = {i for i, row in rows.items() if not is_archived(row)}
+        return {v for v, held in holders.items() if any(str(h["id"]) in shown for h in held)}
+
+    return keep
 
 
 def _asks_for_caller(query: RecordQuery) -> bool:
@@ -926,6 +954,7 @@ async def resolve_person_names(
         except Exception as exc:
             raise EntityAccessError("person lookup failed") from exc
         if len(shown) > 1:
+            note_unnamed(state)
             return people_op._ambiguous(asked, [group for group, _ in shown], again=_AGAIN, ids_hint=_IDS_HINT), {}
         if not shown and any(id(c) in required for c in conds):
             return people_op._no_match(state, asked, context), {}
@@ -1208,7 +1237,7 @@ def render_text_only(
     cite_refs: Mapping[str, str] | None = None, scope_note: str = "",
 ) -> str:
     lines = [scope_note] if scope_note else []
-    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener))
+    return "\n".join(lines + _text_lines(query, result, cite_refs or {}, shortener) + result.notes)
 
 
 def _recall_lines(

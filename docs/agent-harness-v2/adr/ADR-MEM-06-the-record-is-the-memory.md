@@ -1049,7 +1049,36 @@ E11's pre-run push of the person's earlier words (the memory packet, `harness_co
   model's window (a fixed 1,500 tokens); the answer's reference set for passages (a harness answer is shown only to its
   asker under strict labels, which is the only mode on main).
 
+E12's search tool for the person's earlier words, as `recall_memories` (memory v2 B2; `harness_core/memories/passage_recall.py`), under the packet's switch:
+
+- **The same gated search, asked by the model.** In a run that has the packet, `recall_memories` searches the passages
+  as the packet does (Node's `packet` path, with `via: tool` on its log line) besides the kept notes, and reorders the
+  gated passages, at most 50, with the reranker the org's search would use. Only that choice is taken, none of search's
+  floors or cuts; a mode that cannot be read means no rerank, never the hosted service. A hosted reranker gets a
+  person's passages only where the admin's `ENABLE_SEARCH_RERANK` already sends org documents to it, and the flag's
+  text says so. The name and `query` are kept (E12: a renamed pinned tool fails closed).
+- **Dates the model writes.** `said_from`/`said_to`, calendar dates, either alone, in the person's zone (else UTC, which
+  the answer names); the tool says when they could not be applied (kept notes, or a run without passages). A passage
+  said outside them is marked. No relative phrase is resolved by code.
+- **No loops.** An identical query answered in full is told it was searched; a search that finds only what the run was
+  given (by earlier calls or a packet note) says so; at most 5 calls an attempt. An answer that could not check every
+  section is never remembered as answered. "Nothing found" needs every section complete; else "could not be checked".
+- **Not built:** an agentic loop or a second pass (slice E); a budget relative to the window (a fixed 2,000 tokens);
+  the count of calls across a retried attempt.
+
 ## Deviations
+
+- **`recall_memories` journals the passages' words** (B2), against E13 and ADR-MEM-05 D11, which want tool-result
+  events of memory to hold references. No tool-result note exists in the kernel (it would be a new fold version), and
+  the kept-note recall already journals text. Bounds: the gate runs on every call; each passage's reference
+  (`passage:<contentKey>:<start>-<end>`, at most about 100 characters) is noted in the call's `skillLabels` with the
+  person's own-words label, so the session reads private for the flow rule and a redaction can find every journal
+  holding a copy without scanning text. Through `skillLabels`, the reference also joins the turn label's `memories`,
+  where the reader check finds no kept memory by that id and reads it as erased: the answer is shown to its asker and
+  to no other reader, which is the strict-labels behaviour a harness answer already has. Limit: erasing the source
+  conversation leaves the copy in this run's journal until this conversation or the person is erased. Upgrade trigger
+  and release gate: `HARNESS_MEMORY_PACKET` stays off by default until tool results are references or an erasure
+  redacts journaled recall results by those references.
 
 - The reference set rides the turn label as its own field rather than beside it. Labels already join the turns a
   run saw on main, which is the reference set E4 describes for a one-person conversation; record sources and

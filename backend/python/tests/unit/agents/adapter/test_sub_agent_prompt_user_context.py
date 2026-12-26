@@ -62,3 +62,10 @@ def test_sub_agent_prompt_has_no_demo_note_without_the_demo() -> None:
     jira = {"displayName": "Engineering Jira", "type": "JIRA", "connectorId": "jira-1"}
     context = make_context(send_user_info=True, agent_knowledge=[jira])
     assert "Acme Corp" not in build_sub_agent_prompt("research", context)
+
+
+def test_a_sub_agent_reports_every_value_when_sources_disagree() -> None:
+    """A sub-agent's report is all the parent sees, so a value it drops cannot
+    reach the answer: it must keep each differing value with its source."""
+    prompt = " ".join(build_sub_agent_prompt("knowledge", None).split())
+    assert "give different values for the same item, report each with its source" in prompt
