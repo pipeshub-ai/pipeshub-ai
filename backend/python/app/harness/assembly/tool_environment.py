@@ -243,6 +243,10 @@ def _narrow_mcp(
         names = granted.get(str(server.get("instanceId")))
         if not names:
             continue
+        if server.get("allTools") is True:
+            # The approved tools of a server saved with all of its tools: the saved list may lack them.
+            kept.extend(_granted_mcp_tools([server], granted))
+            continue
         tools = [t for t in server.get("tools") or [] if t.get("name") in names]
         if tools:
             kept.append({**server, "tools": tools})
@@ -260,6 +264,20 @@ def _masked_tools(server: dict[str, Any]) -> tuple[tuple[str, str], ...]:
             if t.get("name")
         )
     )
+
+
+def _whole_server_stand_ins(
+    server: dict[str, Any], attached: list[dict[str, Any]], carried: dict[str, str] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """What an unconnected server granted whole is listed as, so a call still leads to its connect request: the tools a
+    child's carried pin names, else those the agent was saved with, else one named ``connect``. Its real list is read
+    once it is connected."""
+    from app.agents.mcp.service import mcp_tool_full_name
+
+    if carried:
+        return tuple(sorted((mcp_tool_full_name(server, name), name) for name in carried))
+    saved = next((s for s in attached if s.get("instanceId") == server.get("instanceId")), server)
+    return _masked_tools(saved) or ((mcp_tool_full_name(server, "connect"), "connect"),)
 
 
 def _attachment(attachment: Attachment) -> dict[str, str]:
@@ -687,7 +705,10 @@ async def _agent_environment(
         for server in (s for s in mcp_servers if s not in ready):
             name = server.get("displayName") or server.get("name") or str(server.get("instanceId"))
             _admit_without(run, server, name, "mcp_server_config_missing")
-            unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, _masked_tools(server)))
+            tools = _masked_tools(server) or _whole_server_stand_ins(
+                server, (agent or {}).get("mcpServers") or [], run.mcp_carried_pins.get(str(server.get("instanceId"))),
+            )
+            unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, tools))
         mcp_servers = ready
 
     filters, agent_knowledge = await _turn_scope(
@@ -705,9 +726,15 @@ async def _agent_environment(
     # As chat_stream: a limited connector the caller cannot open is named by its id on the prompt, and gets no config
     # (its sync filters' labels would name it). shortcut: a durable run carries no request role, so an org admin is
     # weighed as a member here and sees the id; read the role into RunContext if admins need the names.
-    from app.modules.agents.knowledge_scope import hide_limited_names
+    from app.modules.agents.knowledge_scope import (
+        hide_closed_own_collections,
+        hide_limited_names,
+    )
 
     hidden = await hide_limited_names(graph, agent_knowledge, run.actor_id, run.org_id, logger, is_admin=False)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), agent_knowledge)], user_info["_key"], run.org_id, logger,
+    )
     connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId") and k["connectorId"] not in hidden]
     web_search_config = (
         await resolve_web_search(config_service, logger, provider=web_provider)

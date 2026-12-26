@@ -125,6 +125,10 @@ class ScopeGenerationError(RuntimeError):
     """The connector's structure generation could not be written: the stamps cannot be called current."""
 
 
+class ScopeConnectorGone(ScopeGenerationError):
+    """The connector whose generation should move has no document."""
+
+
 class ScopeGenerationConflict(ScopeGenerationError):
     """Another transaction wrote the connector's generation first (an ArangoDB write-write conflict). The store reports it as
     transient, so the whole block is run again, which rereads the generation."""
@@ -158,7 +162,7 @@ async def bump_generation_in(tx_store: Any, connector_id: str, roots: Collection
             raise ScopeGenerationConflict(f"another writer moved the structure generation of {connector_id} first") from exc
         raise
     if new is None:
-        raise ScopeGenerationError(f"could not bump the structure generation of {connector_id}: no such connector")
+        raise ScopeConnectorGone(f"could not bump the structure generation of {connector_id}: no such connector")
     return new
 
 
