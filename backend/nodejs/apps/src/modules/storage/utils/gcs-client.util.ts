@@ -446,6 +446,8 @@ async function metadataServerMayBeThere(): Promise<boolean> {
   const base = /^https?:\/\//.test(host) ? host : `http://${host}`;
   try {
     const url = new URL(`${base}/computeMetadata/v1/instance`);
+    // Node would send a user and password in the address to a host not yet known to be a metadata server.
+    if (url.username !== '' || url.password !== '') return false;
     const transport = url.protocol === 'https:' ? https : http;
     return await new Promise<boolean>((resolve) => {
       transport

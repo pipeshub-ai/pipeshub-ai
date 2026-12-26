@@ -59,9 +59,11 @@ _VECTOR = [0.1] * 8
 
 
 @pytest.fixture(autouse=True)
-def _no_metadata_server(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_metadata_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A failed Google lookup asks the metadata server: here there is none, whatever machine the tests run on."""
     monkeypatch.setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))  # nor this machine's gcloud credentials
+    monkeypatch.delenv("NO_GCE_CHECK", raising=False)
 
 
 class _AzureIdentity:

@@ -982,6 +982,21 @@ describe('Google Cloud Storage calls that are not answered', () => {
     })
   })
 
+  it('sends no user and password written into the metadata address', async () => {
+    const authorizations: (string | undefined)[] = []
+    handle = (request, response) => {
+      authorizations.push(request.headers.authorization)
+      response.writeHead(503)
+      response.end()
+    }
+
+    await withMetadataHost(`http://user:secret@${here()}`, async () => {
+      expect(await check()).to.equal('noIdentity')
+    })
+
+    expect(authorizations.filter((value) => value !== undefined)).to.deep.equal([])
+  })
+
   it('does not ask a proxy whether there is a metadata server', async function () {
     this.timeout(60_000)
     // Every request this server gets came through the proxy setting: a process of its own, as Node reads it at start.

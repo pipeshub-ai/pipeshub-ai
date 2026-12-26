@@ -266,10 +266,20 @@ def _metadata_host_has_a_scheme() -> bool:
     return "://" in os.environ.get("GCE_METADATA_HOST", "")
 
 
+def _metadata_server_is_asked() -> bool:
+    """Whether google-auth gets as far as the metadata server. A key file named in the environment, or the credentials
+    file of the gcloud command, comes first, and one that cannot be used ends the search there."""
+    from google.auth import _cloud_sdk
+
+    return (
+        not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        and os.environ.get("NO_GCE_CHECK") != "true"
+        and not os.path.isfile(_cloud_sdk.get_application_default_credentials_path())
+    )
+
+
 def _metadata_host_is_to_blame() -> bool:
-    """Only where the metadata server was the way in: not with a key file named, or with the check turned off."""
-    by_metadata = not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") and os.environ.get("NO_GCE_CHECK") != "true"
-    return by_metadata and _metadata_host_has_a_scheme()
+    return _metadata_server_is_asked() and _metadata_host_has_a_scheme()
 
 
 def _look_up_google_credentials(found: Future) -> None:
@@ -282,8 +292,8 @@ def _look_up_google_credentials(found: Future) -> None:
         except DefaultCredentialsError as e:
             if _metadata_host_is_to_blame():
                 raise CloudIdentityError(GOOGLE_METADATA_HOST_WITH_SCHEME) from e
-            # A key file named in the environment that cannot be used is a setting to fix, not a busy server.
-            if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") and _metadata_server_may_be_there():
+            # A credentials file that cannot be used is a setting to fix, not a busy server.
+            if _metadata_server_is_asked() and _metadata_server_may_be_there():
                 raise CloudIdentityUnavailableError(GOOGLE_METADATA_BUSY, HTTPStatus.SERVICE_UNAVAILABLE) from e
             raise
         # Found by address, which the host setting does not change, so every token request would then fail.

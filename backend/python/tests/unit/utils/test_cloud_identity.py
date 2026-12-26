@@ -32,14 +32,17 @@ from app.utils.cloud_identity import CloudIdentityError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
+    from pathlib import Path
 
 ENDPOINT = "https://res.openai.azure.com/"
 
 
 @pytest.fixture(autouse=True)
-def _no_metadata_server(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_metadata_server(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A failed Google lookup asks the metadata server: here there is none, whatever machine the tests run on."""
     monkeypatch.setenv("GCE_METADATA_HOST", "127.0.0.1:1")
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(tmp_path))  # nor this machine's gcloud credentials
+    monkeypatch.delenv("NO_GCE_CHECK", raising=False)
 
 
 class FakeCredential:
@@ -598,6 +601,23 @@ def test_an_earlier_identity_failure_is_not_the_reason_for_an_unrelated_one() ->
         except KeyError as e:
             assert classify_exception(e)[1] != classify_exception(CloudIdentityError("x"))[1]
             assert health._cloud_identity_problem(e) is None
+
+
+@pytest.mark.parametrize("metadata_host", ["http://metadata", None])
+def test_a_broken_gcloud_credentials_file_is_not_blamed_on_the_metadata_server(
+    metadata_host: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """google-auth reads that file first and stops at one it cannot use, so the metadata server was never asked."""
+    (tmp_path / "application_default_credentials.json").write_text("{ not json")
+    monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+    if metadata_host:
+        monkeypatch.setenv("GCE_METADATA_HOST", metadata_host)
+    monkeypatch.setattr(cloud_identity, "_metadata_server_may_be_there", lambda: True)
+
+    with pytest.raises((CloudIdentityError, cloud_identity.CloudIdentityUnavailableError)) as failed:
+        cloud_identity.google_application_default_credentials()
+
+    assert str(failed.value) == cloud_identity.NO_GOOGLE_IDENTITY
 
 
 def test_a_busy_metadata_server_message_names_what_to_check() -> None:
