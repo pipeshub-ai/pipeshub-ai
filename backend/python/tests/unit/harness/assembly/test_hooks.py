@@ -61,6 +61,8 @@ async def test_hk1_the_durable_registry_is_the_legacy_registry_minus_what_is_not
         "auto_compact", "legacy_flow_guard", "loop_compaction", "sliding_window", "deterministic_compact",
         "artifact_compaction", "tool_result_clearing", "synthesis_guard", "report_context_reduction",
     )
+    # The durable kernel words its own wrap-up (kernel/durable/wrap.py).
+    unjournaled += ("warn_before_deadline",)
     expected = {
         event: [name for name in names if not any(cut in name for cut in unjournaled)]
         for event, names in legacy.items()

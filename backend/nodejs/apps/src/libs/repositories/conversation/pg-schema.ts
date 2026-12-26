@@ -110,6 +110,7 @@ export function shapeHarnessFields(m: unknown): Obj | null {
     'sourceRemoved',
     'earlierResults',
     'sourcesRead',
+    'sourcesGiven',
   ]);
   const v = isObj(m) ? m : {};
   if (Array.isArray(v.filesPutBy))
