@@ -1,3 +1,4 @@
+import { getActivityRepository } from '../../../../src/libs/repositories/activity';
 import { getCredentialRepository } from '../../../../src/libs/repositories/credential';
 import { onPlatformEvent } from '../../../../src/libs/platform-events';
 import 'reflect-metadata';
@@ -1778,6 +1779,23 @@ describe('UserAccountController', () => {
         expect(error).to.be.instanceOf(BadRequestError);
         expect((error as BadRequestError).message).to.include('Old and new password cannot be same');
       }
+    });
+
+    it('ends the earlier sessions of an emailed reset even when the lock cannot be lifted', async () => {
+      const credentials = getCredentialRepository();
+      sinon.stub(credentials, 'find').resolves({ isBlocked: true, hashedPassword: await bcrypt.hash('OldPass1!', 4) } as any);
+      sinon.stub(credentials, 'savePassword').resolves();
+      const lifted = sinon.stub(credentials, 'clearBlock').rejects(new Error('store down'));
+      const recorded = sinon.stub(getActivityRepository(), 'record').resolves();
+      let failure: unknown;
+      try {
+        await controller.updatePassword('u1', 'o1', 'NewValidPass1!', '127.0.0.1', undefined, undefined, true);
+      } catch (error) {
+        failure = error;
+      }
+      expect((failure as Error).message).to.equal('store down');
+      expect(recorded.calledOnce).to.be.true;
+      expect(recorded.calledBefore(lifted)).to.be.true;
     });
 
     it('should successfully update password when credentials exist with different password', async () => {
@@ -3943,7 +3961,7 @@ describe('UserAccountController', () => {
       });
 
       stubGoogleIdTokenCheck().resolves({
-        getPayload: () => ({ email: 'other@test.com' }),
+        getPayload: () => ({ email: 'other@test.com', email_verified: true }),
       } as any);
 
       try {
@@ -3963,7 +3981,7 @@ describe('UserAccountController', () => {
       });
 
       stubGoogleIdTokenCheck().resolves({
-        getPayload: () => ({ email: 'test@test.com' }),
+        getPayload: () => ({ email: 'test@test.com', email_verified: true }),
       } as any);
       sinon.stub(UserActivities, 'create').resolves({} as any);
 

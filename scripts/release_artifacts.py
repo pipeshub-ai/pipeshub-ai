@@ -147,20 +147,40 @@ def _preflight_command() -> int:
 VERSION_LABEL = "org.opencontainers.image.version"
 CAPABILITIES_LABEL = "ai.pipeshub.capabilities"
 _CHART_CAPABILITIES = re.compile(r'^image:\n(?:(?:[ #].*)?\n)*?  capabilities:[ \t]*"([^"]*)"', re.M)
-# What `auto` stands for in the chart (pipeshub-ai.imageCan in templates/_helpers.tpl). The chart adds secret-key-file
-# only for a release after 1.3; every image built from this tree reads the file, so it is always asked for here.
-AUTO_CAPABILITIES = frozenset({"sandbox-broker", "agent-harness", "secret-key-file"})
+
+
+# What `auto` stands for, in the helper that reads it: every name it adds to the list, a release's own included.
+_AUTO_START = re.compile(r'\{\{-? *if has "auto" \$caps *-?\}\}')
+_STATEMENT = re.compile(r"\{\{-?\s*(.*?)\s*-?\}\}", re.S)
+# The statements that block may hold. Any other one stops the release: a name it adds would go unchecked.
+_AUTO_ADDS = re.compile(r'\$caps = (?:concat \$caps \(list((?: "[a-z0-9-]+")+)\)|append \$caps( "[a-z0-9-]+"))')
+_AUTO_CONDITION = re.compile(r'if include "[\w.-]+" \.root|end')
+
+
+def _auto_capabilities(repo: Path) -> set[str]:
+    found = _AUTO_START.search((repo / CHART / "templates" / "_helpers.tpl").read_text(encoding="utf-8"))
+    names: set[str] = set()
+    depth = 1       # inside the block, up to its own `end`; an `if` within it has one too
+    for statement in _STATEMENT.findall(found.string, found.end()) if found else []:
+        depth += statement.startswith("if ") - (statement == "end")
+        if not depth:
+            break
+        if _AUTO_ADDS.fullmatch(statement):
+            names |= set(re.findall(r'"([^"]+)"', statement))
+        elif not _AUTO_CONDITION.fullmatch(statement):
+            raise SystemExit(f"::error::release_artifacts.py cannot read what image.capabilities=auto adds in _helpers.tpl: {statement}")
+    if not names:
+        raise SystemExit("::error::the chart's _helpers.tpl does not say what image.capabilities=auto stands for")
+    return names
 
 
 def chart_capabilities(repo: Path = REPO) -> set[str]:
-    """What the chart's default `image.capabilities` says the image it runs can do, with `auto` spelled out."""
+    """What the chart's default `image.capabilities` says the release it runs can do."""
     found = _CHART_CAPABILITIES.search((repo / CHART / "values.yaml").read_text(encoding="utf-8"))
     names = {name.strip() for name in found[1].split(",") if name.strip()} if found else set()
     if not names:
         raise SystemExit("::error::the chart's values.yaml has no default image.capabilities to check the image against")
-    if "auto" in names:
-        names = (names - {"auto"}) | AUTO_CAPABILITIES
-    return names
+    return names - {"auto"} | _auto_capabilities(repo) if "auto" in names else names
 
 
 def image_label_problems(labels: object, version: str, repo: Path = REPO) -> list[str]:

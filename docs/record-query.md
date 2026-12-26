@@ -348,6 +348,34 @@ need named entities on (`KnowledgeGraphPolicy.named_entities`).
   the deadline or the ceiling before any record was admitted is
   `stopped_before_any`: the answer states no number and no "exact" (it
   would otherwise tell a restricted asker "none" as a fact).
+- Archived content: a query that names `content_state` nowhere (a
+  condition, the grouping, the aggregate or `describe`) leaves records stored
+  as `archived` out of rows, totals and groups, as their source does.
+  The split runs after the access check, over admitted records, so
+  `archived_not_counted` and its fixed line (`policy.ARCHIVED_NOT_COUNTED`,
+  "2 archived pages are not counted; add describe: ["content_state"] to
+  include them") count only archived records the asker can open that matched
+  the rest of the query. The line names `describe`, not a condition: a
+  `content_state` condition leaves out every record with no stored state.
+  An approximate answer gives the line with no number. A record with no
+  stored state is not stated: counted as before, and unknown (neither a match
+  nor a miss) under a `content_state` value condition; `missing` stays a
+  fact. The rule is one predicate on the stored `contentState`
+  (`engine.split_archived`), whatever the connector, applied on every path
+  that lists records: the count, the recall check (an archived hit is never
+  a possible match) and text alone (archived hits leave the ranking after it
+  is made, with a line that has no number; a phrase counted over the whole
+  scope counts only texts a live, readable, not archived record holds, so
+  its "at least" stays a lower bound; when those rows cannot be read nothing
+  is listed and the call says it failed). Search ranking does not read it,
+  and `content_state` is never a recall search word. Confluence Cloud writes
+  the state from the space listing its removal check reads on every sync,
+  after it has synced back
+  any page the account can see again (bounded batches of the states that
+  changed, no extra source call), and declares the field, both
+  behind the release switch `content_state.CONTENT_STATE_WRITE` (off in the
+  release whose record schema first accepts the field). The conditions for
+  turning it on are listed beside that constant.
 - `not_exact`: fixed lines that withhold "exact" from a total that is not
   approximate (a hierarchy zero the source has not confirmed, a membership
   awaiting a re-sync).
@@ -481,10 +509,23 @@ deleted record, is never returned.
 
 With a `walk` key, the candidates are only the records walked from its
 roots: one hop over `link_relations` (record links, either direction), then
-PARENT_CHILD children into `record_types`, one level past `depth`, at most
+the records they contain (`CONTAINMENT_RELATIONS` in
+`graph_db/common/containment.py`: PARENT_CHILD children and ATTACHMENT files,
+bound as a query parameter) into `record_types`, one level past `depth`, at most
 `scan_cap` records. The walk itself comes back as `RecordCandidates.walk`,
-`WalkEdge(id, parent_id, connector_id)` for every edge between walked
-records, with `walk_capped` when the cap stopped it. Neo4j walks level by
+`WalkEdge(id, parent_id, connector_id)` for every (record, parent) pair
+between walked records, one for a pair joined by both relations, with
+`walk_capped` when the cap stopped it. With several roots, the
+edges to a root that another may reach are among them; roots do not count
+against the cap. With several roots or links, what the walk reads is bounded
+too, at `WALK_EDGES_PER_NODE` for each record of the cap: Neo4j counts edges
+(from one root as well), ArangoDB each start's visit to a record, with the
+roots added to the cap. A walk that met this bound is called capped though
+every record may be there. The walk of `parent` over a tree that fits the cap
+does not meet it on ArangoDB, nor on Neo4j while no more parents are named
+than the cap allows records. ArangoDB reads at most `WALK_PARENTS_PER_RECORD`
+parents of each walked record, and a walk with a record that has more is
+called capped too. Neo4j walks level by
 level, never a variable-length path (a diamond costs one read per level);
 ArangoDB runs one breadth-first traversal with PRUNE. Neither decides
 access: the engine prunes the walk.
@@ -693,7 +734,9 @@ one declared twice, fails at load.
 - An added condition is written `{"<name>": value}` in the top-level
   `where` list, at most once, and parsed by the extension's model. Before
   the scan the engine asks the extension to resolve it, handing it a reader
-  that returns rows only of records the user can open. It resolves to the
+  that returns rows only of records the user can open, in the apps the
+  request reads. The engine reads each root of the walk that the
+  extension did not read, and drops the roots with no row. It resolves to the
   record query's own conditions (pushed down and evaluated as if written)
   and/or a `Walk(root_ids, record_types, depth, link_relations,
   link_direction, root_children, max_nodes)`, or to nothing, which reads
@@ -704,8 +747,13 @@ one declared twice, fails at load.
 - A walk is decided strictly: every walked record goes through the access
   check, and `prune_walk` keeps only records reached from a root through
   records the user can open, within the depth. A record reached only below
-  one the user cannot open never counts, and nothing about it is said. One
-  walking condition per query.
+  one the user cannot open never counts, and nothing about it is said. The
+  answer for several roots is the union of the answers for each root alone:
+  a root below another root counts, and a root reached only from itself, by
+  a cycle, does not. (With `root_children` off this holds one level down:
+  deeper, the walk does not enter the PARENT_CHILD children of a root that
+  another root reached.) When records form a cycle, the remark that more lies
+  deeper can be missing; the count is right. One walking condition per query.
 - The extension's `summary` line (what it counted, whether the depth or the
   cap stopped it) is rendered after the conditions; none for a condition
   that resolved to nothing.
@@ -729,22 +777,31 @@ onboarding page" in one call, combined with any other condition, sort or
 group. The bullets below are for a folder, page or other content root; on a
 work record (an epic, a project, a sprint) see Hierarchy below.
 
-- **What it walks.** PARENT_CHILD edges between records, the edges
-  connectors already write for containment: Drive, OneDrive, SharePoint, Box
-  and Dropbox folders, Confluence and Notion page trees, knowledge-base
-  folders, a mail's attachments. No new edge, index or schema.
+- **What it walks.** The containment edges between records connectors
+  already write: PARENT_CHILD (Drive, OneDrive, SharePoint, Box and Dropbox
+  folders, Confluence and Notion page trees, knowledge-base folders) and
+  ATTACHMENT (a page's, a mail's or a message's attached files). So a page
+  with two attachments and one sub-page holds three records at depth 1, and
+  an attachment of the sub-page is at depth 2. A record reached over both
+  edges, or by two paths, counts once, at its shallowest depth. Images
+  inlined in a page body are not records and are not counted. No new edge,
+  index or schema.
 - **What counts as inside.** Content only: files and folders, web, Confluence
   and SharePoint pages, SharePoint lists and libraries, Notion databases,
   links and code files (the content family, `record_types.CONTENT_TYPES`).
   A comment, message, ticket, pull request or any other record below a page
   is not inside it, and the walk does not pass through one.
 - **Permissions.** The root is read through the access check: one the user
-  cannot open reads as an id that names nothing, and no walk starts. The
+  cannot open reads as an id that names nothing, and no walk starts. So does
+  one of an app the request leaves out (out of the asker's reach, or filtered
+  out); a debug line, `record_query.record_app_not_read`, names it. The
   engine prunes the walk at every record the user cannot open, so a
   sub-folder they cannot open hides everything within it, even files they
   could open on their own; such a file still answers any query that does not
-  ask for `inside`. The condition only narrows a query: it never widens what
-  a user sees.
+  ask for `inside`. The filter by app decides which records count, not which
+  ones the way passes through: a record of a left-out app on the way is
+  neither counted nor named, and what lies below it still counts. The
+  condition only narrows a query: it never widens what a user sees.
 - **Cost.** One bounded read per level on Neo4j, one breadth-first traversal
   with PRUNE on ArangoDB, at most `scan_cap` records, then the access check
   in windows. A capped or timed-out walk says it is approximate.
@@ -791,15 +848,20 @@ connector ids only (`context.app_ids`). A failed read fails the query: read
 as "undeclared", an outage would change which mechanism answers. Until
 connectors write declarations every connector reads as undeclared.
 
-**The `parent` field** (`Store.PARENT`): the record's one PARENT_CHILD parent
-of its own family, read with the row as ids only (`parentIds`, at most
+**The `parent` field** (`Store.PARENT`): the record that contains it over the
+same relations the walk follows (a child's parent, an attachment's page or
+mail) and that `inside` would reach it from: a parent of its own family, or,
+for a content record, a parent of no family (a mail, a message). A ticket's
+attached file has no parent, as `inside` on the ticket does not count it. Read
+with the row as ids only (`parentIds`, each parent once, at most
 `PARENTS_PER_ROW`), then admitted. A parent the asker cannot open reads as no
 parent. The recall check admits a possible match's parent the same way, and
 the record index never stores the field: one index document serves every
 asker.
 
 - `{"field": "parent", "in": [ids]}` runs as `inside` at depth 1 over those
-  ids: one walk, so the two always answer the same. It goes in the top-level
+  ids: one walk, so the two always answer the same. Naming a story beside its
+  epic counts the story too, as the epic's child. It goes in the top-level
   `where` list, and only one condition per query walks the hierarchy.
 - `{"field": "parent", "missing": true}` is records with no parent the asker
   can open.
@@ -813,9 +875,11 @@ asker.
 **Zero guards.** `linked_to` a record with no links the asker can open but
 with sub-items adds "it has N sub-items you can open: use inside"; `inside`
 a record with no sub-items but with links adds the reverse pointer. N counts
-admitted records only (from the depth-1 walk, under its cap, else "at
-least N"), and no line is said when it is 0, so a hidden record never
-changes the answer.
+only admitted records of the apps the request reads (from the depth-1 walk,
+under its cap, else "at least N"), and no line is said when it is 0, so a
+hidden record never changes the answer. A read that fails for a pointer costs
+the pointer, never the finished answer (`record_query.pointer_not_read` in the
+log); a read that fails before the count is finished fails the query.
 
 **Depth.** A walk deeper than one level always carries one fixed sentence,
 "counts sub-items reachable through records you can open", whether or not
@@ -916,7 +980,7 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -976,7 +1040,10 @@ with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
   record id or virtual record id only, and a candidate is a row the access
   check already admitted, so nothing the user cannot open is sent. The
   whole prompt is held under `INPUT_TOKEN_BUDGET` (5,000 estimated tokens)
-  by cutting the longest passages first.
+  by cutting the longest passages first; where the known fields alone leave
+  a candidate nothing to quote from, the last candidates are not sent and
+  stay unclear. An enum option is given by its label, and by its id where
+  another option shares the label or no candidate holds the option.
 - **Model**: the `query`-role model at low effort, picked as
   `search_by_entities`' name check picks it (`get_llm_for_role`, which
   falls back to the default model when the role is unassigned); the chat's
@@ -1079,7 +1146,20 @@ after the engine, on the first page only).
   such a record is not handed to first-use classification.
 - **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
   search that times out, fails or answers partially leaves the ranking
-  out and says so; the total stands.
+  out and says so; the total stands. The question's dense embed gets 2 of
+  them (`TEXT_EMBED_WAIT_SECONDS`, passed as `search_with_filters`'s
+  `dense_wait_seconds`). Past that, the same search runs its sparse leg alone
+  (same filter and access check, the sparse vector computed in the query
+  process) and the step is `words_only`: the answer says the order matches
+  words, not meaning (`WORDS_ONLY_RANKING` in `record_query/policy.py`), and
+  it is never reported as a ranking by meaning. The wait also ends 1 second
+  before the deadline (`TEXT_SEARCH_RESERVE_SECONDS`), however long the count
+  and the scope read took, and a second search of the same question does not
+  wait again. Ending the wait frees this search, not the embedding server: an
+  encode the server already started runs to its end there. A store that keeps no sparse
+  vectors (OpenSearch, Redis, a pgvector collection made without them), or a
+  question with no word the sparse index
+  keeps, leaves the ranking out (`did_not_run`, reason `timeout`).
 - **Text alone** (no `where`, no sources) ranks the records the user can open and is
   not a count; grouping, aggregates other than count, `describe` and
   `cursor` are refused with it. The ranking keeps to the conversation's

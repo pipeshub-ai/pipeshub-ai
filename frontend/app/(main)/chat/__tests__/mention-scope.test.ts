@@ -112,7 +112,7 @@ describe('a source both picked for the chat and named with @', () => {
     const asked = buildStreamChatRequestForSlot(slotId, 'q', question(['a1', 'r1']));
     expect(asked?.appliedFilters?.apps).toEqual([expect.objectContaining({ id: 'a1', mentioned: true, picked: true })]);
     // Only named: for that question alone.
-    expect(asked?.appliedFilters?.records?.[0]).not.toHaveProperty('picked');
+    expect(asked?.appliedFilters?.records?.[0]).toMatchObject({ mentioned: true, picked: false });
     const next = reopenAfter(asked?.appliedFilters);
     expect(next?.filters.apps).toEqual(['a1']);
     expect(next?.filters.records ?? []).toEqual([]);
@@ -134,7 +134,7 @@ describe('a source both picked for the chat and named with @', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { threadAgentId: 'ops-quokka' });
     const asked = buildStreamChatRequestForSlot(slotId, 'q', question(['a1']));
-    expect(asked?.appliedFilters?.apps[0]).not.toHaveProperty('picked');
+    expect(asked?.appliedFilters?.apps[0]).toMatchObject({ mentioned: true, picked: false });
     useChatStore.getState().setAgentKnowledgeScope({ apps: ['a1'], kb: [] });
     const narrowed = buildStreamChatRequestForSlot(slotId, 'q', question(['a1']));
     expect(narrowed?.appliedFilters?.apps[0]).toMatchObject({ mentioned: true, picked: true });

@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import logging
+import time
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -14,6 +15,7 @@ from app.modules.transformers.image_description import (
     DEFAULT_MAX_IMAGES_PER_RECORD,
     MAX_IMAGES_ENV_VAR,
 )
+from app.utils.env_config import env_positive_int
 from app.utils.env_utils import env_int
 from app.utils.image_utils import (
     INDEX_IMAGE_LONG_EDGE_PX,
@@ -54,6 +56,11 @@ VALID_IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp','.svg']
 # serve any amount. downscale_to_limits fits accepted images to each model.
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _IMAGE_FETCH_LIMITS = PublicFetchLimits(max_bytes=_MAX_IMAGE_BYTES, timeout_s=10.0)
+# One call's remote images, refused and failed ones included. The fetch's own timeout is for each read, so a server that
+# sends a byte at a time would hold it open: the whole fetch has a limit, and all of them together.
+_MAX_REMOTE_IMAGES = env_positive_int("INDEX_MAX_REMOTE_IMAGES", 500)
+_IMAGE_FETCH_DEADLINE_S = 30.0
+_REMOTE_IMAGES_DEADLINE_S = 300.0
 _MAX_PARALLEL_IMAGE_FETCHES = 4
 # Image-route types a vision model refuses as a data URI (GIF, BMP, TIFF): read with Pillow and sent as PNG.
 _READ_AS_PNG = frozenset(
@@ -267,8 +274,10 @@ class ImageParser:
         logger: logging.Logger | None = None,
         *,
         allow_remote_fetch: bool,
+        deadline_s: float | None = None,
     ) -> str | None:
         log = logger or _logger
+        deadline_s = _IMAGE_FETCH_DEADLINE_S if deadline_s is None else deadline_s
         try:
 
             # Check if already a base64 data URL
@@ -293,7 +302,10 @@ class ImageParser:
                 return None
 
             try:
-                response = await fetcher.get(url, _IMAGE_FETCH_LIMITS)
+                response = await asyncio.wait_for(fetcher.get(url, _IMAGE_FETCH_LIMITS), deadline_s)
+            except TimeoutError:
+                log.warning(f"Image not received within {deadline_s:.0f} s: {redact_url(url)}")
+                return None
             except UnsafeUrlError as e:
                 log.warning(f"Skipping image on a non-public address: {redact_url(url)} ({error_text(e)})")
                 return None
@@ -352,6 +364,8 @@ class ImageParser:
         A base64 data URL is not fetched. Every image is shrunk to what
         indexing keeps (``fit_image_for_index``), and once this call's images
         reach ``INDEX_RECORD_IMAGE_BYTES`` the rest are not fetched (None).
+        Each remote URL is fetched once, up to ``_MAX_REMOTE_IMAGES`` of them and
+        for ``_REMOTE_IMAGES_DEADLINE_S`` in all.
         SVG images are skipped and None is appended instead.
 
         Args:
@@ -370,28 +384,49 @@ class ImageParser:
         slots = asyncio.Semaphore(_MAX_PARALLEL_IMAGE_FETCHES)
         # Downloads overlap; decoding does not: each holds a photo's pixels.
         fitting = asyncio.Lock()
-        kept = skipped = 0
+        kept = skipped = remote = refused = 0
+        stop_at = time.monotonic() + _REMOTE_IMAGES_DEADLINE_S
 
         async def fetch(url: str) -> str | None:
-            nonlocal kept, skipped
+            nonlocal kept, skipped, remote, refused
             async with slots:
                 if kept >= INDEX_RECORD_IMAGE_BYTES:
                     skipped += 1
                     return None
+                left = _IMAGE_FETCH_DEADLINE_S
+                if allow_remote_fetch and not url.startswith("data:"):
+                    left = min(left, stop_at - time.monotonic())
+                    if remote >= _MAX_REMOTE_IMAGES or left <= 0:
+                        refused += 1
+                        return None
+                    remote += 1
                 uri = await ImageParser._fetch_single_url(
-                    fetcher, url, logger=logger, allow_remote_fetch=allow_remote_fetch
+                    fetcher, url, logger=logger, allow_remote_fetch=allow_remote_fetch, deadline_s=left
                 )
                 if uri is None:
                     return None
                 async with fitting:
                     uri = await asyncio.to_thread(fit_image_for_index, uri)
-                kept += len(uri)
+                kept += len(uri)  # once: what each position holds is counted below, in the document's order
                 return uri
 
-        base64_images = list(await asyncio.gather(*(fetch(url) for url in urls)))
+        distinct = list(dict.fromkeys(urls))
+        fetched = dict(zip(distinct, await asyncio.gather(*(fetch(url) for url in distinct)), strict=True))
+        # Every position holds its own copy of the data further on, so a repeated image is counted each time.
+        base64_images: list[str | None] = []
+        held = 0
+        for url in urls:
+            uri = fetched[url]
+            if uri is not None and held >= INDEX_RECORD_IMAGE_BYTES:
+                skipped += 1
+                uri = None
+            held += len(uri or "")
+            base64_images.append(uri)
+        if refused:
+            (logger or _logger).warning("%d remote image(s) not fetched: one document's limit is reached", refused)
         if skipped:
             (logger or _logger).info(
-                "Image budget of %d MB reached; %d image(s) not fetched",
+                "Image budget of %d MB reached; %d image(s) left out",
                 INDEX_RECORD_IMAGE_BYTES // (1024 * 1024), skipped,
             )
         return base64_images

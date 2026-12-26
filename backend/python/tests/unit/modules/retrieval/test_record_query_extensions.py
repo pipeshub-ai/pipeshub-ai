@@ -437,6 +437,62 @@ async def test_postgresql_refuses_an_inside_walk_and_never_offers_find_records()
 
 
 
+class _Names:
+    """A condition that reads some records and walks from others: what it did not read, the engine reads."""
+
+    name = "names"
+    model = InsideValue
+    description = ""
+
+    def __init__(self, reads: list[str], walks_from: list[str]) -> None:
+        self.reads, self.walks_from = reads, tuple(walks_from)
+
+    async def resolve(self, value: InsideValue, ctx: extensions.ResolveContext) -> Resolution:
+        if self.reads:
+            await ctx.read_rows(self.reads)
+        return Resolution(walk=Walk(self.walks_from, CONTENT_RECORD_TYPES, value.depth))
+
+    def record_ids(self, value: InsideValue) -> list[str]:
+        return [value.id]
+
+    def with_record_ids(self, value: InsideValue, ids: list[str]) -> InsideValue:
+        return value.model_copy(update={"id": ids[0]})
+
+    def summary(self, value: InsideValue, resolution: Resolution, walk: extensions.WalkSummary | None) -> None:
+        return None
+
+
+@pytest.mark.parametrize(("reads", "asked"), [
+    ([], [["Legal", "Board", "Shared", "Finance"]]),
+    (["Legal"], [["Legal"], ["Board", "Shared", "Finance"]]),
+    (["Board", "Shared"], [["Board", "Shared"], ["Legal", "Finance"]]),
+    (["Finance", "Shared", "Board", "Legal"], [["Finance", "Shared", "Board", "Legal"]]),
+], ids=["reads none", "reads one", "reads the two it may not name", "reads all"])
+async def test_a_walk_starts_only_at_roots_that_were_read_whoever_read_them(
+    monkeypatch: pytest.MonkeyPatch, may_open: set[str], reads: list[str], asked: list[list[str]],
+) -> None:
+    may_open.discard("Board")
+    drive = Drive()
+    drive.rows["Shared"]["connectorId"] = "another app"
+    checked: list[list[str]] = []
+    admitted = access_module.admitted_node_ids
+
+    async def noted(provider: object, context: object, keys: Any) -> frozenset[str]:  # noqa: ANN401
+        checked.append(list(keys))
+        return await admitted(provider, context, checked[-1])
+
+    monkeypatch.setattr(access_module, "admitted_node_ids", noted)
+    monkeypatch.setattr(edition_config, "record_query_extensions", ("x:NAMES",))
+    names = _Names(reads, ["Legal", "Board", "Shared", "Finance"])
+    monkeypatch.setattr(extensions, "_load", lambda path: RecordQueryExtension(conditions=(names,)))
+    extensions.registry.cache_clear()
+    query = RecordQuery.model_validate({"where": [{"names": {"id": "Legal", "depth": 1}}], "limit": 50})
+    ids, _, _ = await found(query, drive)
+    assert drive.walks[0]["ids"] == ["Legal", "Finance"]
+    assert ids == {"Legal/MSA.pdf", "Legal/2026", "Legal/Handbook", "Shared/Q3 plan.xlsx"}
+    assert checked[:len(asked)] == asked and not any("Board" in keys for keys in checked[len(asked):])
+
+
 class _Pages:
     """A condition for the hook's ``count_where``: what lies inside a folder, with
     its line naming how many of the matched records are pages."""

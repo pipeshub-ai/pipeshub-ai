@@ -439,6 +439,13 @@ export interface WorkspacePrincipal {
    * parent's pin) works under the same isolation, so it never reaches the session's workspace its root cannot.
    */
   pinnedRoot?: boolean;
+  /**
+   * The run, or the root run of its tree, leaves out answers its actor can't open now (`HarnessRun.historyWithheld`):
+   * it reaches none of the files earlier runs wrote, theirs included, as those may hold what was left out.
+   */
+  historyWithheld?: boolean;
+  /** With `historyWithheld`: names what that run leaves out, and so its workspace (`withheldWorkspaceId`). */
+  withheldKey?: string;
 }
 
 /** `PINNED_HISTORY_FEATURE` (`run-spec.ts`), named here so this module stays free of the spec's imports. */
@@ -471,22 +478,77 @@ export const principalWorkspaceId = (principal: WorkspacePrincipal): string =>
     : sessionWorkspaceId(principal.sessionId);
 
 /**
+ * The workspace of a run that leaves out answers its actor can't open now: one beside their own, the same while the
+ * same is left out (`withheldKey`), so the files of those turns stay together and none of an earlier turn is in it.
+ * Named as a fork, which a run's spec can pin.
+ */
+export const withheldWorkspaceId = (
+  principal: WorkspacePrincipal,
+  key: string,
+): string => `${ownWorkspaceId(principal)}${FORK}withheld-${key}`;
+
+/** A skill bundle under `root`, stored at its digest: files of a skill, never of a run. */
+const isSkillBundle = (root: string, workspaceId: string): boolean => {
+  const skills = `${root}:skills:`;
+  return (
+    workspaceId.startsWith(skills) &&
+    /^[0-9a-f]{64}$/.test(workspaceId.slice(skills.length))
+  );
+};
+
+/**
+ * The workspace a chat's owner sees in it: the session's, or their own beside it where the chat was somebody else's first
+ * (`own`: the owner), which is the one their runs write (`runAudience`).
+ */
+export const ownersWorkspaceId = (scope: {
+  sessionId: string;
+  own?: string;
+}): string =>
+  scope.own === undefined
+    ? sessionWorkspaceId(scope.sessionId)
+    : ownWorkspaceId({ sessionId: scope.sessionId, actorId: scope.own });
+
+/**
  * Whether the workspace is the principal's own or one under it, such as a
  * fork (Python: `workspace_of_principal`). A person's own workspace beside the
  * session's is theirs whatever their role; the owner's tree is also the
- * session's, less every other person's, except for a pinned run.
+ * session's, less every other person's, except for a pinned run. A run that leaves answers out reaches one workspace
+ * and its children's forks of it, which their record tells from any other fork (`mayBeWithheldFork`).
  */
 export const workspaceOfPrincipal = (
   principal: WorkspacePrincipal,
   workspaceId: string,
 ): boolean => {
   const own = ownWorkspaceId(principal);
+  if (principal.historyWithheld === true) {
+    // Its own, and the skills it runs with, where an ordinary turn reads them.
+    return (
+      (principal.withheldKey !== undefined &&
+        workspaceId ===
+          withheldWorkspaceId(principal, principal.withheldKey)) ||
+      isSkillBundle(own, workspaceId) ||
+      (principal.sessionRole !== 'collaborator' &&
+        isSkillBundle(sessionWorkspaceId(principal.sessionId), workspaceId))
+    );
+  }
   if (workspaceId === own || workspaceId.startsWith(`${own}:`)) return true;
   if (worksInOwn(principal)) return false;
   const root = sessionWorkspaceId(principal.sessionId);
   if (workspaceId !== root && !workspaceId.startsWith(`${root}:`)) return false;
   return !workspaceId.startsWith(`${root}${PRINCIPAL}`);
 };
+
+/**
+ * Whether the id can be a child's fork of the workspace a run that leaves answers out works in. The id alone can't say
+ * so, being flat under its person's whatever it was forked from; one named for what another run left out never is.
+ */
+export const mayBeWithheldFork = (
+  principal: WorkspacePrincipal,
+  workspaceId: string,
+): boolean =>
+  principal.historyWithheld === true &&
+  workspaceId.startsWith(`${ownWorkspaceId(principal)}${FORK}`) &&
+  !workspaceId.startsWith(withheldWorkspaceId(principal, ''));
 
 /** The principal workspace a workspace or any of its forks belongs to (Python: `fork_root`). */
 const forkRoot = (workspaceId: string): string =>
@@ -504,8 +566,9 @@ export const childForkId = (sessionId: string, childRunId: string): string =>
  * What a run may write (P6.4): a root run any workspace of its principal; a
  * child neither its principal's own workspace nor another run's fork, so it
  * writes its files only on its own fork, and `seed`s (a `seed` commit at base
- * revision 0) only its session's skill bundles. Which principal's workspaces a
- * run reaches at all is `workspaceOfPrincipal`'s (OWD-16).
+ * revision 0) only skill bundles, the session's or its principal's own. Which
+ * principal's workspaces a run reaches at all is `workspaceOfPrincipal`'s
+ * (OWD-16).
  */
 export function workspaceWritableBy(
   run: WorkspacePrincipal & { runId: string; parent?: unknown },
@@ -514,11 +577,11 @@ export function workspaceWritableBy(
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
   // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
-  const skills = `${sessionWorkspaceId(run.sessionId)}:skills:`;
   if (
     seed &&
-    workspaceId.startsWith(skills) &&
-    /^[0-9a-f]{64}$/.test(workspaceId.slice(skills.length))
+    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some((root) =>
+      isSkillBundle(root, workspaceId),
+    )
   )
     return true;
   // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of

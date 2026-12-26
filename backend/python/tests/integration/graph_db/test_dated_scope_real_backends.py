@@ -32,6 +32,7 @@ _DOC_COLLECTIONS = (
 )
 _EDGE_COLLECTIONS = (
     "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
+    "nodeRelations",  # the walk takes a child only when a hierarchy edge leads to it
 )
 _NEO4J_LABELS = {"users": "User", "records": "Record"}
 

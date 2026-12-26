@@ -1061,6 +1061,7 @@ export class MongoDocumentRepository implements DocumentRepository {
             [
               'v.s3.url',
               'v.azureBlob.url',
+              'v.gcs.url',
               'v.local.localPath',
               'v.local.url',
             ].map((path) => ({ 'v.version': n, [path]: storedAt[n] })),
@@ -1073,6 +1074,7 @@ export class MongoDocumentRepository implements DocumentRepository {
         $unset: {
           'versionHistory.$[v].s3': '',
           'versionHistory.$[v].azureBlob': '',
+          'versionHistory.$[v].gcs': '',
           'versionHistory.$[v].local': '',
         },
         $set: { 'versionHistory.$[v].prunedAt': prunedAt },

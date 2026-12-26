@@ -102,6 +102,7 @@ if TYPE_CHECKING:
         TurnShaper,
         WrapUpPort,
     )
+    from harness_core.kernel.durable.wrap import WrapRules
     from harness_core.models.policy import ModelPolicyConfig
     from harness_core.priority import PreemptRequests
     from harness_core.security.labels import SourceLedger
@@ -187,6 +188,8 @@ class AssembledRuntime:
     child_result: ChildResultShaper | None = None
     # The context compiler (P4.1/P4.2); unset, requests are assembled by ``shaper`` as before.
     context: ContextCompiler | None = None
+    # With ``context`` unset, the model's window ``shaper`` cuts by.
+    window_tokens: int | None = None
     # What summarises for the person's ``/compact`` when ``context`` is unset (SLASH2 C2).
     compactor: ContextCompiler | None = None
     auto_compact: bool = False
@@ -194,6 +197,8 @@ class AssembledRuntime:
     model_policy: ModelPolicyConfig | None = None
     # The run's wrap-up reserve (BUDGETEND): what its answer-only turn after the spending limit may spend.
     wrap_up: WrapUpPort | None = None
+    # What the wrap-up window and the save round need to know about the run.
+    wrap: WrapRules | None = None
     secrets: CallSecrets = NO_SECRETS
     # Wraps the worker's live sink for this attempt (a product's additions to its frames); unset, frames go as sampled.
     live: Callable[[LiveSinkPort], LiveSinkPort] | None = None
@@ -364,10 +369,12 @@ class RunDriver:
                 child_result=runtime.child_result,
                 child_workspaces=self.child_workspaces,
                 context=runtime.context,
+                window_tokens=runtime.window_tokens,
                 compactor=runtime.compactor,
                 auto_compact=runtime.auto_compact,
                 model_policy=runtime.model_policy,
                 wrap_up=runtime.wrap_up,
+                wrap=runtime.wrap,
                 secrets=runtime.secrets,
                 reconciler=(
                     TimedReconciler(runtime.reconcile_hooks, self.clock, self.sleep, log=log)

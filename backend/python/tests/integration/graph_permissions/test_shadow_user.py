@@ -18,6 +18,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from tests.integration.real_graph import org_document
 
 from .fixture_graph import _node, app, authenticated_as, bt, nr, perm, rec, rg, user_app
 from .loaders import load_into_arango, load_into_neo4j
@@ -215,8 +216,9 @@ async def test_a_chat_attachment_opens_by_the_users_own_grant_and_not_by_a_sourc
     principal, and gives nothing without a link."""
     await unlinked.batch_upsert_nodes([{"id": CREATOR, "orgId": ORG, "connectorId": LINKED, "sourceUserId": "s1", "state": "listed",
                                         "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], "sourceAccounts")
-    await unlinked.batch_create_edges([{"_from": f"sourceAccounts/{CREATOR}", "_to": "records/shu-att-namesake", "type": "USER",
-                                        "role": "OWNER", "createdAtTimestamp": 1}], "permission")
+    async with org_document(unlinked, ORG):  # ArangoDB's lock for a grant into a node outside every App
+        await unlinked.batch_create_edges([{"_from": f"sourceAccounts/{CREATOR}", "_to": "records/shu-att-namesake", "type": "USER",
+                                            "role": "OWNER", "createdAtTimestamp": 1}], "permission")
     admitted = (await unlinked.check_access(CREATOR, ORG, node_ids=["shu-att-own", "shu-att-namesake"])).node_ids
     assert set(admitted) == {"shu-att-own"}
 
