@@ -16,6 +16,9 @@ ranks the matches by relevance to ``text.about`` and tests each of ``text.phrase
   only then is the count complete, else it is "at least". A record counts when any of its chunks holds the phrase, every copy of a
   shared text counted. Whether a lookup was full is decided before the access check, so it is read only from narrowed lookups:
   with no filter the count is always "at least".
+* **Words only when meaning is late.** The question's dense embed gets ``TEXT_EMBED_WAIT_SECONDS``; past it the same search runs
+  its sparse leg alone (same filter, same access check) and the ranking is ``words_only``, labelled so and never read as one by
+  meaning. A store with no sparse leg leaves the ranking undone (``did_not_run``, reason ``timeout``).
 * **Nothing here fails the call.** A search that answered partially, failed or ran past ``TEXT_DEADLINE_SECONDS`` leaves the
   ranking undone (``did_not_run``) and the exact total stands.
 
@@ -36,6 +39,7 @@ from typing import TYPE_CHECKING, Protocol
 from app.core.org_context import spawn_in_request
 from app.modules.retrieval.lexical_search import LexicalSearchUnavailableError
 from app.modules.retrieval.record_query.model import PhraseCount
+from app.modules.retrieval.record_query.policy import TextStep
 from app.utils.exact_text_index import STOP_WORDS, _word_specificity
 
 if TYPE_CHECKING:
@@ -47,18 +51,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 TEXT_DEADLINE_SECONDS = 4.0
+# How long the question's dense embed may take inside the deadline. Past it the search runs its sparse leg alone (``WORDS_ONLY``),
+# leaving the rest of the deadline for the access check and the search; a store with no sparse leg leaves the ranking undone.
+TEXT_EMBED_WAIT_SECONDS = 2.0
 # Lookups one phrase may take inside the matches. A phrase whose rarest word is in a few percent of the matches' chunks completes
 # in a handful; one made of common words does not complete at any bound worth paying for, and is reported as "at least".
 MAX_PHRASE_LOOKUPS = 32
 # Passages of the user's scope searched when the matches are too many to rank inside: the most one search leg fuses.
 TOP_PASSAGES_DEPTH = 300
 _WORD = re.compile(r"\w+")
-
-
-class TextStep(StrEnum):
-    RAN = "ran"
-    DID_NOT_RUN = "did_not_run"
-    NARROW_TO_RANK = "narrow_to_rank"
 
 
 class RankedWithin(StrEnum):
@@ -81,10 +82,12 @@ class Match:
 class Hits:
     """One relevance search: ``(record id, virtual record id)`` best first, and ``state``: ``ok``, ``degraded`` (the store answered
     from part of its search), ``refused`` (more points than the store scans exactly), ``busy`` (the store could not count or scan
-    exactly in its budget) or ``failed``."""
+    exactly in its budget), ``timeout`` (the question's dense vector did not come in time and the store has no sparse leg to rank
+    by) or ``failed``. ``words_only``: the dense vector did not come in time and the search ranked by its sparse leg alone."""
 
     pairs: list[tuple[str, str]]
     state: str = "ok"
+    words_only: bool = False
 
 
 class ScopeLookupRefused(Exception):
@@ -94,7 +97,8 @@ class ScopeLookupRefused(Exception):
 
 class TextSearcher(Protocol):
     """The searches the step makes, all within the user's scope and permissions. ``lexical`` with no virtual records
-    raises ``ScopeLookupRefused`` when the turn's people or dates cannot hold it."""
+    raises ``ScopeLookupRefused`` when the turn's people or dates cannot hold it. ``hybrid`` gives the question's dense embed
+    ``TEXT_EMBED_WAIT_SECONDS``."""
 
     def exact_cap(self) -> int: ...
 
@@ -238,6 +242,11 @@ def _ranked(hits: Hits, first_copy: dict[str, str] | None, limit: int) -> list[s
     return out
 
 
+def _ranking(hits: Hits, ranked: list[str], within: RankedWithin) -> TextOutcome:
+    """A ranking that ran, labelled by the legs that made it: a ranking by words alone is never one by meaning."""
+    return TextOutcome(TextStep.WORDS_ONLY if hits.words_only else TextStep.RAN, ranked=ranked, ranked_within=within)
+
+
 async def _rank(
     about: str, vrids: list[str] | None, first_copy: dict[str, str] | None, searcher: TextSearcher, *, inside: bool, limit: int,
 ) -> TextOutcome:
@@ -245,13 +254,13 @@ async def _rank(
         hits = await searcher.hybrid(about, None, exact=False, limit=limit)
         if hits.state != "ok":
             return TextOutcome(TextStep.DID_NOT_RUN, reason=hits.state)
-        return TextOutcome(ranked=_ranked(hits, None, limit), ranked_within=RankedWithin.SCOPE)
+        return _ranking(hits, _ranked(hits, None, limit), RankedWithin.SCOPE)
     if inside:
         if not vrids:
             return TextOutcome(ranked_within=RankedWithin.FILTER)
         hits = await searcher.hybrid(about, vrids, exact=True, limit=limit)
         if hits.state == "ok":
-            return TextOutcome(ranked=_ranked(hits, first_copy, limit), ranked_within=RankedWithin.FILTER)
+            return _ranking(hits, _ranked(hits, first_copy, limit), RankedWithin.FILTER)
         if hits.state != "refused":
             return TextOutcome(TextStep.DID_NOT_RUN, reason=hits.state)
     hits = await searcher.hybrid(about, None, exact=False, limit=TOP_PASSAGES_DEPTH)
@@ -260,7 +269,7 @@ async def _rank(
     ranked = _ranked(hits, first_copy, limit)
     if not ranked:
         return TextOutcome(TextStep.NARROW_TO_RANK)
-    return TextOutcome(ranked=ranked, ranked_within=RankedWithin.TOP_PASSAGES)
+    return _ranking(hits, ranked, RankedWithin.TOP_PASSAGES)
 
 
 async def _busy() -> TextOutcome:
@@ -350,7 +359,7 @@ async def run_text_step(
 
 
 __all__ = [
-    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin",
+    "MAX_PHRASE_LOOKUPS", "TEXT_DEADLINE_SECONDS", "TEXT_EMBED_WAIT_SECONDS", "TOP_PASSAGES_DEPTH", "Hits", "Match", "RankedWithin",
     "ScopeLookupRefused", "TextOutcome",
     "TextSearcher", "TextStep", "run_text_step",
 ]

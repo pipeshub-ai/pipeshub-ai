@@ -20,7 +20,8 @@ from app.modules.retrieval.degraded_notice import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-_FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete", STORAGE_INCOMPLETE_FLAG)
+# ``sparseOnly``: one part ranked by its words alone, so the merged ranking is never read as one by meaning.
+_FLAGS = ("searchIncomplete", "searchDegraded", "narrowingIncomplete", STORAGE_INCOMPLETE_FLAG, "sparseOnly")
 _NOTHING_FOUND = frozenset({Status.EMPTY_RESPONSE.value, Status.ACCESSIBLE_RECORDS_NOT_FOUND.value})
 
 

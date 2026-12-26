@@ -69,6 +69,7 @@ from app.services.vector_db.pgvector.errors import (
     PgVectorUnsupportedError,
     SearchBusy,
     SpaceMismatch,
+    SparseLegUnavailable,
     classify_pg_search_error,
 )
 from app.services.vector_db.pgvector.placement import OwnLeafPolicy, PlacementPolicy
@@ -684,6 +685,8 @@ class PgVectorService(IVectorDBService):
             raise ValueError("a sparse query's indices and values must have the same length")        # as Qdrant refuses it; [] and [] is the empty query
         sparse = req.sparse_query if req.sparse_query is not None and req.sparse_query.indices and coll.sparse_enabled else None
         if req.dense_query is None and sparse is None:
+            if req.sparse_query is not None and req.sparse_query.indices:
+                raise SparseLegUnavailable(f"collection '{coll.name}' keeps no sparse vectors")
             return []
         if sparse is not None:
             lexical.terms_of(sparse)           # a malformed lexical query is refused before either leg runs

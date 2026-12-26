@@ -577,6 +577,25 @@ async def test_the_legs_are_fused_by_reciprocal_rank_and_a_lexical_only_request_
 
 
 @pytest.mark.asyncio
+async def test_a_words_only_request_to_a_collection_without_sparse_vectors_is_refused_not_empty(searcher, lexical_rows) -> None:
+    """A collection created with sparse vectors off cannot rank by words: an empty answer would read as "no passage holds them"."""
+    from app.services.vector_db.models import HybridSearchRequest, SparseVector
+    from app.services.vector_db.pgvector.catalog import CollectionRow
+    from app.services.vector_db.pgvector.errors import SparseLegUnavailable
+
+    svc, calls = searcher
+    svc._catalog.require_collection = AsyncMock(return_value=CollectionRow(7, "records", False, False, "v", "ready"))
+    words_only = HybridSearchRequest(dense_query=None, sparse_query=SparseVector([7], [1.0]), filter=request().filter, limit=10)
+    with pytest.raises(SparseLegUnavailable):
+        await svc.query_nearest_points("records", [words_only])
+    assert lexical_rows.asked == [] and not calls.dense
+    # With a dense query the collection still answers from its dense leg, as before.
+    assert await svc.query_nearest_points("records", [request(limit=10, sparse_query=SparseVector([7], [1.0]))]) != [[]]
+    neither = HybridSearchRequest(dense_query=None, sparse_query=SparseVector([], []), filter=request().filter, limit=10)
+    assert await svc.query_nearest_points("records", [neither]) == [[]]
+
+
+@pytest.mark.asyncio
 async def test_a_failing_leg_cancels_the_other_instead_of_leaving_it_running(searcher, monkeypatch) -> None:
     from app.services.vector_db.models import SparseVector
     from app.services.vector_db.pgvector import dense, lexical

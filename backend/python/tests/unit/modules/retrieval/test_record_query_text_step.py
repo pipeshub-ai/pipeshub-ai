@@ -35,6 +35,7 @@ class Fake:
     lookup_limit: int = 3
     hybrid_state: str = "ok"
     exact_state: str | None = None
+    words_only: bool = False
     lookup_degraded: bool = False
     slow: float = 0.0
     calls: list[tuple] = field(default_factory=list)
@@ -53,7 +54,7 @@ class Fake:
         if state != "ok":
             return Hits([], state)
         keep = [v for v in self.order if vrids is None or v in vrids]
-        return Hits([(self.owner.get(v, f"rec-{v}"), v) for v in keep][:limit])
+        return Hits([(self.owner.get(v, f"rec-{v}"), v) for v in keep][:limit], words_only=self.words_only)
 
     async def lexical(self, word: str, vrids: list[str] | None) -> LexicalSearchResult:
         self.calls.append(("lexical", word, None if vrids is None else tuple(vrids)))
@@ -120,6 +121,33 @@ async def test_a_partial_or_failed_search_is_no_ranking(state: str) -> None:
     fake = Fake(chunks={"a": ["x"]}, order=["a"], hybrid_state=state)
     out = await _run(fake, _matches("a"))
     assert (out.step, out.ranked, out.reason) == (ts.TextStep.DID_NOT_RUN, [], state)
+
+
+# ---- the question's meaning came too late: words only ----
+
+@pytest.mark.parametrize(("cap", "matches", "within"), [
+    (100, ("a", "b"), ts.RankedWithin.FILTER),
+    (1, ("a", "b"), ts.RankedWithin.TOP_PASSAGES),
+    (100, None, ts.RankedWithin.SCOPE),
+])
+async def test_a_search_ranked_by_its_words_alone_is_a_words_only_ranking_not_did_not_run(
+    cap: int, matches: tuple[str, ...] | None, within: ts.RankedWithin,
+) -> None:
+    fake = Fake(chunks={"a": ["x"], "b": ["y"]}, order=["b", "a"], cap=cap, words_only=True)
+    out = await _run(fake, None if matches is None else _matches(*matches))
+    assert (out.step, out.ranked_within, out.reason) == (ts.TextStep.WORDS_ONLY, within, None)
+    assert out.ranked == (["rec-b", "rec-a"] if matches is None else ["r1", "r0"])
+
+
+async def test_a_store_with_no_sparse_leg_keeps_did_not_run_when_the_meaning_is_late() -> None:
+    fake = Fake(chunks={"a": ["x"]}, order=["a"], hybrid_state="timeout")
+    out = await _run(fake, _matches("a"))
+    assert (out.step, out.ranked, out.reason) == (ts.TextStep.DID_NOT_RUN, [], "timeout")
+
+
+async def test_a_words_only_search_with_no_match_among_its_top_passages_still_asks_to_narrow() -> None:
+    fake = Fake(chunks={"a": ["x"] * 3}, order=["elsewhere"], cap=1, words_only=True)
+    assert (await _run(fake, _matches("a"))).step is ts.TextStep.NARROW_TO_RANK
 
 
 async def test_past_the_deadline_the_step_did_not_run_and_the_call_still_answers() -> None:
