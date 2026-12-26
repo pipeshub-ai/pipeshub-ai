@@ -17,6 +17,7 @@ import {
 import { SetupRequiredError } from '../../../../src/libs/errors/setup-required.error'
 import { extractModelInfo } from '../../../../src/modules/enterprise_search/utils/utils'
 import { FAIL_FAST_CACHE_TIMEOUT_MS } from '../../../../src/libs/services/cache/fail-fast-cache'
+import { Logger } from '../../../../src/libs/services/logger.service'
 import { settlesAt } from '../../../helpers/settles-at'
 import type { KeyValueStoreService } from '../../../../src/libs/services/keyValueStore.service'
 
@@ -147,10 +148,17 @@ describe('enterprise_search/utils/default-chat-model', () => {
 
     it('lets the chat through within 250 ms when the settings store hangs (Redis paused)', async () => {
       sinon.stub(configUtil, 'readStoredAiModelsConfig').returns(new Promise(() => undefined))
+      const warn = sinon.stub(Logger.prototype, 'warn')
 
       const body = await settlesAt(FAIL_FAST_CACHE_TIMEOUT_MS, () => run({ query: 'hi' }))
 
       expect(body).to.deep.equal({ query: 'hi' })
+      // A slow store reads as `timeout` in the log, not as a fault of our own code.
+      sinon.assert.calledWith(
+        warn,
+        'Could not read the default chat model; the AI backend will choose it',
+        { error_class: 'timeout' },
+      )
     })
 
     it('refuses a chat with SETUP_REQUIRED when the org has no chat model', async () => {

@@ -11,6 +11,7 @@ import {
   runWithRequestContext,
   newSystemRoot,
 } from '../../../libs/context/request-context';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { CrawlingSchedulerService } from './crawling_service';
 import { crawlingQueuePrefix, crawlingRedisProvider } from './crawling_queue';
@@ -273,9 +274,11 @@ export class ConnectorScheduleSweepService {
         ),
       );
     } catch (error) {
-      this.logger.error('Connector schedule sweep aborted; nothing changed', {
-        error,
-      });
+      const errorClass = classifyError(error);
+      this.logger[levelFor(errorClass)](
+        'Connector schedule sweep aborted; nothing changed',
+        { error_class: errorClass, error },
+      );
       summary.aborted = true;
       return finish();
     }
