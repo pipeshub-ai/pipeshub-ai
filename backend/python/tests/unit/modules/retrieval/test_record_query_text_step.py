@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
@@ -430,27 +430,42 @@ async def test_matches_already_filtered_never_ask_for_holders() -> None:
 
 # ---- the embed's wait and the step's deadline ----
 
-async def test_time_spent_counting_the_matches_comes_off_the_embeds_wait_not_the_searches() -> None:
+@dataclass
+class Timed(Fake):
+    """A store whose count and searches take time, on a clock only they move."""
+
+    now: float = 1000.0
+    count_takes: float = 0.25
+    search_takes: float = 0.5
+
+    async def count_points(self, vrids: list[str]) -> int:
+        self.now += self.count_takes
+        return await super().count_points(vrids)
+
+    async def hybrid(self, query: str, vrids: list[str] | None, *, exact: bool, limit: int, dense_by: float | None = None) -> Hits:
+        hits = await super().hybrid(query, vrids, exact=exact, limit=limit, dense_by=dense_by)
+        self.now += self.search_takes
+        return hits
+
+
+async def test_time_spent_counting_the_matches_comes_off_the_embeds_wait_not_the_searches(monkeypatch: pytest.MonkeyPatch) -> None:
     """The count and the scope read come before the embed. Its wait ends early enough to search, or a ranking by words runs out
     of the deadline and the answer says the text step did not run."""
-    began = time.monotonic()
-    fake = Fake(chunks={"a": ["x"]}, order=["a"])
+    fake = Timed(chunks={"a": ["x"]}, order=["a"])
+    monkeypatch.setattr(ts, "time", SimpleNamespace(monotonic=lambda: fake.now))
     await _run(fake, _matches("a"))
-    (dense_by,) = fake.dense_bys
-    ended = time.monotonic()
-    assert dense_by is not None
-    left = ts.TEXT_DEADLINE_SECONDS - ts.TEXT_SEARCH_RESERVE_SECONDS
-    assert began + left <= dense_by <= ended + left
+    assert fake.dense_bys == [pytest.approx(1000.0 + ts.TEXT_DEADLINE_SECONDS - ts.TEXT_SEARCH_RESERVE_SECONDS)]
     assert ts.TEXT_EMBED_WAIT_SECONDS + ts.TEXT_SEARCH_RESERVE_SECONDS < ts.TEXT_DEADLINE_SECONDS
 
 
-async def test_the_search_after_an_exact_refusal_does_not_wait_for_the_embed_a_second_time() -> None:
+async def test_the_search_after_an_exact_refusal_does_not_wait_for_the_embed_a_second_time(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two waits of 2 s are the whole deadline: the second search of the same question keeps the first one's end."""
-    fake = Fake(chunks={"a": ["x"]}, order=["a"], exact_state="refused", words_only=True)
-    began = time.monotonic()
+    fake = Timed(chunks={"a": ["x"]}, order=["a"], exact_state="refused", words_only=True)
+    monkeypatch.setattr(ts, "time", SimpleNamespace(monotonic=lambda: fake.now))
     out = await _run(fake, _matches("a"))
-    ended = time.monotonic()
     first, second = fake.dense_bys
     assert out.step is ts.TextStep.WORDS_ONLY
-    assert first is not None and second is not None and second < first
-    assert second <= ended + ts.TEXT_EMBED_WAIT_SECONDS and second >= began + ts.TEXT_EMBED_WAIT_SECONDS
+    first_wait_ends = 1000.0 + fake.count_takes + ts.TEXT_EMBED_WAIT_SECONDS
+    # A wait begun again after the refusal would end `search_takes` later, still before the step's own limit.
+    assert first_wait_ends + fake.search_takes < first
+    assert second == pytest.approx(first_wait_ends)

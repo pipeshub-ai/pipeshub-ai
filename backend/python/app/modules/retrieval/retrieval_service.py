@@ -4466,8 +4466,12 @@ class RetrievalService:
         cache: QueryEmbeddingCache[float] | None = getattr(self, "_query_embeddings", None)
         instructed = [instruct_query(dense_embeddings, query) for query in queries]
 
+        # Read once: whether to wait and what to search with are answered by the same read, or a vector that expired in between
+        # would be fetched after the wait for it was dropped.
+        held = {text: cache.get(org_id, config_hash, text) for text in instructed} if cache is not None else {}
+
         async def embed(text: str) -> list[float]:
-            if cache is not None and (cached := cache.get(org_id, config_hash, text)) is not None:
+            if (cached := held.get(text)) is not None:
                 return cached
             vector = await asyncio.wait_for(await_with_retry(
                 # A provider 429 pauses the key for the fleet; this search keeps retrying it for a bounded window.
@@ -4486,7 +4490,7 @@ class RetrievalService:
         dense_tasks = [embed(text) for text in instructed]
         supports_sparse = self._capabilities.supports_sparse_vectors
         wait = plan.dense_wait if plan is not None else None
-        if wait is not None and cache is not None and all(cache.get(org_id, config_hash, text) is not None for text in instructed):
+        if wait is not None and all(held.get(text) is not None for text in instructed):
             wait = None                     # nothing to wait for
         if wait is not None and plan is not None and plan.dense_by is not None:
             wait = min(wait, plan.dense_by - time.monotonic())

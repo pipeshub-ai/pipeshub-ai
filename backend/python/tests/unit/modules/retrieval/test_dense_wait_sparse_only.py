@@ -16,6 +16,7 @@ from app.exceptions.fastapi_responses import Status
 from app.modules.retrieval import retrieval_service as rs
 from app.modules.retrieval.lexical_search import LexicalSearchUnavailableError
 from app.modules.retrieval.narrowing_chunks import join_flags, merge_chunk_responses
+from app.modules.retrieval.query_embedding_cache import QueryEmbeddingCache
 from app.modules.retrieval.record_query.text_step import (
     TEXT_DEADLINE_SECONDS,
     TEXT_EMBED_WAIT_SECONDS,
@@ -292,11 +293,24 @@ async def test_the_wait_ends_at_the_callers_moment_and_a_cached_vector_needs_non
     past = _QueryPlan(dense_wait=TEXT_EMBED_WAIT_SECONDS, dense_by=time.monotonic() - 1)
     await _search(service, clock, past, advance=0.0)                   # no two seconds: the caller's moment has passed
     assert past.sparse_only
-    service._query_embeddings.put("org-1", getattr(service, "_cached_embedding_config_hash", None), "checkout latency", DENSE)
+    # The real get_embedding_model_instance sets the hash; without one the cache keeps nothing.
+    service._cached_embedding_config_hash = "cfg"
+    service._query_embeddings = QueryEmbeddingCache(ttl_seconds=60, max_entries=10)
+    service._query_embeddings.put("org-1", "cfg", "checkout latency", DENSE)
     cached = _QueryPlan(dense_wait=TEXT_EMBED_WAIT_SECONDS, dense_by=time.monotonic() - 1)
     with patch.object(rs, "instruct_query", side_effect=lambda _model, query: query):
         await _search(service, clock, cached, advance=0.0)
     assert not cached.sparse_only and _sent(mock_vector_db_service)[0].dense_query == DENSE
+
+
+async def test_a_cached_vector_that_expires_while_it_is_used_is_not_fetched_without_a_wait(
+    retrieval_service, mock_vector_db_service, clock: FakeClock,
+) -> None:
+    service = _service(retrieval_service, mock_vector_db_service, clock, takes=30.0, capabilities=_QDRANT_CAPABILITIES)
+    service._query_embeddings = MagicMock(get=MagicMock(side_effect=[DENSE, None, None]))
+    plan = _QueryPlan(dense_wait=TEXT_EMBED_WAIT_SECONDS)
+    await _search(service, clock, plan, advance=0.0)
+    assert not plan.sparse_only and _sent(mock_vector_db_service)[0].dense_query == DENSE
 
 
 async def test_when_no_collection_can_rank_by_words_the_ranking_is_late_not_a_server_error(
