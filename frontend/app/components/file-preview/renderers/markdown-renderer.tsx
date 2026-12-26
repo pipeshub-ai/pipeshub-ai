@@ -17,16 +17,9 @@ import { useTextHighlighter } from '../use-text-highlighter';
 /**
  * A previewed file is untrusted content like an agent answer, so it starts from the same base: pipeline
  * classes only, filtered inline styles, and only `<img src>` and `<a href>` carrying a URL (data: and blob:
- * images included; SafeMarkdownImage decides which ones load). README-style anchors may also choose their
- * target; align, id, width and height come with the base.
+ * images included; SafeMarkdownImage decides which ones load). Align, id, width and height come with the base.
  */
-export const MARKDOWN_PREVIEW_SANITIZE_SCHEMA: Schema = {
-  ...ANSWER_HTML_SCHEMA,
-  attributes: {
-    ...ANSWER_HTML_SCHEMA.attributes,
-    a: [...(ANSWER_HTML_SCHEMA.attributes?.['a'] ?? []), 'target', 'rel'],
-  },
-};
+export const MARKDOWN_PREVIEW_SANITIZE_SCHEMA: Schema = ANSWER_HTML_SCHEMA;
 
 interface MarkdownRendererProps {
   fileUrl: string;
@@ -256,13 +249,13 @@ export function MarkdownRenderer({ fileUrl, fileName: _fileName, citations, acti
             p: ({ node: _node, ...props }) => (
               <p style={{ marginBottom: 'var(--space-3)', lineHeight: 1.6, color: 'var(--slate-11)' }} {...props} />
             ),
-            a: ({ node: _node, href, target, rel, ...props }) => (
+            // The file does not choose the window: one it names would get hold of this tab and could send it elsewhere.
+            a: ({ node: _node, href, ...props }) => (
               <a
                 href={href}
-                target={target}
-                rel={target === '_blank' ? 'noopener noreferrer' : rel}
                 style={{ color: 'var(--accent-11)', textDecoration: 'underline' }}
                 {...props}
+                {...(/^(?:https?:)?\/\//i.test(href ?? '') ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
               />
             ),
             code: ({ node: _node, inline, ...props }: React.ComponentPropsWithoutRef<'code'> & { node?: unknown; inline?: boolean }) =>

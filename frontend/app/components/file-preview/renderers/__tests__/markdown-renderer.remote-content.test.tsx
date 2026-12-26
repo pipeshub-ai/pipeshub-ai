@@ -27,6 +27,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('MarkdownRenderer — a link in a previewed file gets no hold of this tab', () => {
+  it.each([
+    '<a href="https://other.example/" target="docs">x</a>',
+    '<a href="https://other.example/" target="_blank" rel="opener">x</a>',
+    '<a href="//other.example/" target="docs" rel="opener">x</a>',
+    '[x](https://other.example/)',
+  ])('opens %s in a tab of its own without an opener', async (link) => {
+    const { container } = await renderFile(`Before\n\n${link}\n\nAfter`);
+    const anchor = container.querySelector('a')!;
+    expect([anchor.getAttribute('target'), anchor.getAttribute('rel')]).toEqual(['_blank', 'noopener noreferrer']);
+  });
+
+  it('keeps a link inside the file in this tab', async () => {
+    const { container } = await renderFile('Before\n\n<a href="#part" target="docs">x</a>\n\nAfter');
+    expect(container.querySelector('a')!.hasAttribute('target')).toBe(false);
+  });
+});
+
 describe('MarkdownRenderer — a previewed file loads no outside image on its own', () => {
   it.each([
     `<picture><source srcset="${PIXEL}"><img src="/api/v1/knowledgeBase/stream/record/r1"></picture>`,

@@ -36,7 +36,9 @@ import {
   type OAuthDeepLink,
 } from './deep-link';
 import { classifyWindowOpen, isAppUrl, isExternalWebUrl } from './navigation';
+import { mayGrant } from './permissions';
 import { resolveStaticExportPath } from './static-export';
+import { proxyStream, type StreamStartPayload } from './stream-proxy';
 import { SessionVault } from './session-vault';
 
 // Directory where `next build` (static export) output lands after electron:copy
@@ -201,14 +203,6 @@ function createWindow(): void {
   });
 }
 
-interface StreamStartPayload {
-  streamId: string;
-  url: string;
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string | Uint8Array;
-}
-
 interface ConnectorIdPayload {
   connectorId?: string;
 }
@@ -248,20 +242,27 @@ app.whenReady().then(() => {
     callback({ responseHeaders: headers });
   });
 
-  // Mic / camera for chat voice (MediaRecorder + getUserMedia)
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    if (permission === 'media') {
-      if (process.platform === 'darwin') {
-        void systemPreferences.askForMediaAccess('microphone').then((granted) => {
-          callback(granted);
-        });
-        return;
-      }
-      callback(true);
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    const media = 'mediaTypes' in details ? details.mediaTypes : undefined;
+    if (!mayGrant({ permission, requestingUrl: details.requestingUrl, isMainFrame: details.isMainFrame, media }, SCHEME)) {
+      callback(false);
+      return;
+    }
+    // Voice input: macOS asks the person itself.
+    if (permission === 'media' && process.platform === 'darwin') {
+      void systemPreferences.askForMediaAccess('microphone').then(callback);
       return;
     }
     callback(true);
   });
+  // What a page is told without asking (`navigator.permissions`, device lists): the same answer.
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin, details) =>
+    mayGrant({
+      permission,
+      requestingUrl: details.requestingUrl ?? requestingOrigin,
+      isMainFrame: details.isMainFrame,
+      media: details.mediaType ? [details.mediaType] : undefined,
+    }, SCHEME));
 
   localSyncManager = new LocalSyncManager({
     app,
@@ -468,57 +469,10 @@ app.whenReady().then(() => {
   const activeStreams = new Map<string, AbortController>();
 
   ipcMain.handle('stream/start', async (event: IpcMainInvokeEvent, payload: StreamStartPayload) => {
-    const { streamId, url, method, headers, body } = payload || ({} as StreamStartPayload);
-    if (!streamId || !url) return;
-
-    const controller = new AbortController();
-    activeStreams.set(streamId, controller);
-
     const wc = event.sender;
-    const send = (channel: string, data: unknown) => {
+    await proxyStream(payload, activeStreams, (channel, data) => {
       if (!wc.isDestroyed()) wc.send(channel, data);
-    };
-
-    try {
-      const response = await net.fetch(url, {
-        method: method || 'GET',
-        headers: headers || {},
-        body: body != null ? body : undefined,
-        signal: controller.signal,
-      });
-
-      send('stream/headers', {
-        streamId,
-        status: response.status,
-        statusText: response.statusText,
-        ok: response.ok,
-        headers: Object.fromEntries(response.headers.entries()),
-      });
-
-      if (!response.body) {
-        send('stream/end', { streamId });
-        activeStreams.delete(streamId);
-        return;
-      }
-
-      const reader = response.body.getReader();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        // `value` is a Uint8Array — transferable over IPC as a plain buffer.
-        send('stream/chunk', { streamId, chunk: value });
-      }
-      send('stream/end', { streamId });
-    } catch (err) {
-      const isAbort = err instanceof Error && (err.name === 'AbortError' || controller.signal.aborted);
-      send('stream/error', {
-        streamId,
-        name: isAbort ? 'AbortError' : (err instanceof Error ? err.name : 'Error'),
-        message: err instanceof Error ? err.message : 'Stream request failed',
-      });
-    } finally {
-      activeStreams.delete(streamId);
-    }
+    }, (url, init) => net.fetch(url, init));
   });
 
   // The renderer cannot open a browser window itself — setWindowOpenHandler
