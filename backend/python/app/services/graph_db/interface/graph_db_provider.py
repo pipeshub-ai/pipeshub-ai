@@ -203,6 +203,9 @@ class AccessCheck:
     node_ids: frozenset[str] = frozenset()
     #: Each accessible virtual record id, with the record to cite for it.
     records_by_vrid: dict[str, str] = field(default_factory=dict)
+    #: Every admitted record per accessible virtual record id, in id order, for callers that need a
+    #: specific copy. Same filters as ``records_by_vrid``; its first id is the one cited there.
+    all_records_by_vrid: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The accessible asked nodes that every given scope admits (all of
     #: ``node_ids`` when no scope was given).
     node_ids_in_scope: frozenset[str] = frozenset()
@@ -9669,6 +9672,7 @@ class IGraphDBProvider(ABC):
                 )
             raise PermissionVerificationUnavailableError() from exc
         records_by_vrid: dict[str, str] = {}
+        admitted_by_vrid: dict[str, set[str]] = {}
         for row in rows:
             vrid, record_id = row.get("vrid"), row.get("id")
             if vrid not in asked_vrids or not record_id or row.get("isPlaceholder"):
@@ -9680,12 +9684,14 @@ class IGraphDBProvider(ABC):
                 continue
             if not all(scope.admits(row) for scope in scopes):
                 continue
+            admitted_by_vrid.setdefault(vrid, set()).add(record_id)
             keep_smallest(records_by_vrid, vrid, record_id)
         accessible_nodes = [row for row in rows if row.get("id") in asked_nodes]
         undecided_vrids = {row["vrid"] for row in asked_rows if row["id"] in undecided and row.get("vrid") in asked_vrids}
         return AccessCheck(
             node_ids=frozenset(row["id"] for row in accessible_nodes),
             records_by_vrid=records_by_vrid,
+            all_records_by_vrid={vrid: tuple(sorted(ids)) for vrid, ids in admitted_by_vrid.items()},
             node_ids_in_scope=frozenset(
                 row["id"] for row in accessible_nodes
                 if all(scope.admits(row) for scope in scopes)

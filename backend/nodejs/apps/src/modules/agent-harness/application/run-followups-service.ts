@@ -1,9 +1,13 @@
 import { HarnessNotFoundError } from '../domain/errors';
 import {
+  answerChoiceRecordIds,
   Followup,
   followupsOf,
   MAX_FOLLOWUPS_WAIT_MS,
+  readableFollowups,
 } from '../domain/followups';
+import { RecordReadAccess } from '../ports/record-access';
+import { CheckedSource, sourceKey } from '../projection/citation-source';
 import { SessionExecutionScope } from '../ports/chat-session-repository';
 import { LiveBus, LiveBusSubscription } from '../ports/live-bus';
 import { ActivityFrame } from '../projection/activity';
@@ -34,6 +38,11 @@ export interface RunFollowupsDependencies {
   executions: RunReader;
   /** The activity bus, whose `followups` frame wakes a waiting read; absent: the store is polled. */
   bus: LiveBus<ActivityFrame> | null;
+  /**
+   * Which records the reader may read now, for the options of a block of answer choices that name one. Absent: no
+   * option that names a record is shown (fail closed).
+   */
+  recordAccess?: RecordReadAccess;
   timers?: FollowupTimers;
   logger?: HarnessLogger;
 }
@@ -58,21 +67,80 @@ export class RunFollowupsService {
     runId: string,
     waitMs: number,
     signal?: AbortSignal,
+    /** The reader's own bearer credential: the record check is made as them. */
+    authorization?: string,
   ): Promise<Followup[]> {
     const { run, access } = await this.deps.runs.streamAccess(scope, runId);
     if (access.audience !== 'owner') throw new HarnessNotFoundError();
     const stored = run.followups ?? [];
     const settled = run.status === 'failed' || run.status === 'cancelled';
-    if (stored.length > 0 || settled || waitMs <= 0) return stored;
-    return new FollowupsWait(
-      this.deps,
-      this.timers,
-      this.logger,
-      run.orgId,
-      runId,
-      Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
-      signal,
-    ).result;
+    const found =
+      stored.length > 0 || settled || waitMs <= 0
+        ? stored
+        : await new FollowupsWait(
+            this.deps,
+            this.timers,
+            this.logger,
+            run.orgId,
+            runId,
+            Math.min(waitMs, MAX_FOLLOWUPS_WAIT_MS),
+            signal,
+          ).result;
+    return this.asRead(found, run.orgId, runId, authorization);
+  }
+
+  /**
+   * The items as this reader sees them: a block of choices keeps only the options whose record the reader can read
+   * (checked now, with their own credential) and goes when none is left. A check that cannot answer shows no option
+   * that names a record.
+   */
+  private async asRead(
+    items: Followup[],
+    orgId: string,
+    runId: string,
+    authorization: string | undefined,
+  ): Promise<Followup[]> {
+    const named = answerChoiceRecordIds(items);
+    const readable = new Set<string>();
+    if (named.length > 0) {
+      const sources: CheckedSource[] = [...new Set(named)].map((recordId) => ({
+        kind: 'indexed',
+        recordId,
+      }));
+      try {
+        if (
+          this.deps.recordAccess === undefined ||
+          authorization === undefined
+        ) {
+          throw new Error('no record check');
+        }
+        const decided = await this.deps.recordAccess.decide({
+          authorization,
+          sources,
+        });
+        for (const source of sources) {
+          if (
+            source.kind === 'indexed' &&
+            decided.get(sourceKey(source)) === 'readable'
+          ) {
+            readable.add(source.recordId);
+          }
+        }
+      } catch (error) {
+        this.logger.warn(
+          'followups.choices_unchecked',
+          harnessLogMeta('followups.choices_unchecked', {
+            orgId,
+            runId,
+            errorType: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+      }
+    }
+    return readableFollowups(items, {
+      owner: true,
+      readable: (recordId) => readable.has(recordId),
+    });
   }
 }
 

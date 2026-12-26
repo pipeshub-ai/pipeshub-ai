@@ -7,6 +7,7 @@ import {
   historyTurns,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import { IMessage, IMessagePart } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 import { answersOnlyTurns } from '../../../../src/modules/enterprise_search/utils/earlier-turns'
 import { asHistory } from '../../../../src/libs/repositories/agent-harness/history-source/mongo'
 import { projectHistoryTurns, withoutSandboxCommands } from '../../../../src/modules/agent-harness/domain/session-audience'
@@ -46,9 +47,22 @@ const askRowsForTurn = (messages: IMessage[], botIndex: number): OracleToolResul
   return messages[botIndex - 1]?.messageType === 'tool_call' ? askRows(messages[botIndex - 1]) : []
 }
 
+/** A question call's own preview, when it holds the whole card (`{questions: [...]}`). */
+const previewCard = (part: IMessagePart): string | undefined => {
+  if (!part.toolName?.includes('ask_user_question') || !part.resultPreview) return undefined
+  try {
+    const value = JSON.parse(part.resultPreview) as { questions?: unknown }
+    return Array.isArray(value?.questions) ? part.resultPreview : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * `formatPreviousConversations` before T3 (with main's #3592 ask_user_question
- * rows), the oracle for every message without steering.
+ * rows), the oracle for every message without steering. Since replies are
+ * matched to their card by ids, a question call's row carries the card itself
+ * as its result: the saved one, else the call's own preview when it is whole.
  */
 const turnsBeforeT3 = (messages: IMessage[]) =>
   messages
@@ -71,18 +85,23 @@ const turnsBeforeT3 = (messages: IMessage[]) =>
                   tool_id: part.toolCallId,
                   tool_name: part.toolName,
                   ...(args && { args }),
-                  result: part.resultSummary || part.resultPreview || '',
+                  result: previewCard(part) ?? (part.resultSummary || part.resultPreview || ''),
                   ...(part.resultSummary && { result_summary: part.resultSummary }),
                   status: part.status === 'failed' ? 'error' : 'success',
                   ...(part.artifactId && { artifact_id: part.artifactId }),
                 }
               })
           : []
+      const saved = msg.messageType === 'bot_response' ? askRowsForTurn(messages, index) : []
+      const lastAsk = partResults.map((row) => row.tool_name?.includes('ask_user_question') === true).lastIndexOf(true)
       const toolResults =
-        msg.messageType === 'bot_response' &&
-        !partResults.some((row) => row.tool_name?.includes('ask_user_question'))
-          ? [...partResults, ...askRowsForTurn(messages, index)]
-          : partResults
+        msg.messageType !== 'bot_response'
+          ? partResults
+          : lastAsk < 0
+            ? [...partResults, ...saved]
+            : partResults.map((row, i) =>
+                i === lastAsk && saved.length > 0 ? { ...row, result: saved[saved.length - 1]?.result } : row,
+              )
       return {
         content: msg.content,
         role: msg.messageType,
@@ -170,7 +189,7 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
       const { messages } = JSON.parse(fs.readFileSync(path.join(GOLDEN_DIR, file), 'utf8')) as {
         messages: IMessage[]
       }
-      const turns = formatPreviousConversations(messages) as unknown as Array<Record<string, unknown>>
+      const turns = formatPreviousConversations(messages, NO_RECORD_OPTIONS) as unknown as Array<Record<string, unknown>>
       expect(turns.map(withoutSeal), file).to.deep.equal(beforeT3(messages))
       const rows = new Set(messages.map((m) => String((m as { _id?: unknown })._id)))
       for (const turn of turns.filter((t) => '_ref' in t)) expect(rows.has(String(turn._ref)), `${file}: a sealed row`).to.equal(true)
@@ -189,12 +208,13 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
       { messageType: 'feedback', content: 'thumbs' },
       answer([tool('c', { status: 'failed', resultSummary: undefined, artifactId: 'art-1' })]),
     ]
-    expect(formatPreviousConversations(messages)).to.deep.equal(beforeT3(messages))
+    expect(formatPreviousConversations(messages, NO_RECORD_OPTIONS)).to.deep.equal(beforeT3(messages))
   })
 
   it('a message taken after a tool call is a user turn between the tool calls before and after it', () => {
     const turns = historyTurns(
       answer([{ type: 'text', content: '' }, tool('a'), input('Add Q4 too', 1), { type: 'text', content: '' }, tool('b'), { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart]),
+      NO_RECORD_OPTIONS,
     )
     expect(turns.map((t) => [t.role, t.content, (t.tool_results ?? []).map((r) => r.tool_id)])).to.deep.equal([
       ['bot_response', '', ['a']],
@@ -213,6 +233,7 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
         input('Only this year', 2),
         { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart,
       ]),
+      NO_RECORD_OPTIONS,
     )
     expect(turns.map((t) => [t.role, t.content])).to.deep.equal([
       ['bot_response', 'You get 25 days.'],
@@ -224,7 +245,7 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
   })
 
   it('a message taken before the first model call, or two at one boundary, are consecutive user turns', () => {
-    const turns = historyTurns(answer([input('first', 1), input('second', 2), { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart]))
+    const turns = historyTurns(answer([input('first', 1), input('second', 2), { type: 'text', content: 'The final answer.', isFinal: true } as IMessagePart]), NO_RECORD_OPTIONS)
     expect(turns.map((t) => [t.role, t.content])).to.deep.equal([
       ['user_query', 'first'],
       ['user_query', 'second'],
@@ -234,7 +255,7 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
 
   it('a message the run never took is left out; the rest of the answer is unchanged', () => {
     const parts = [tool('a'), input('taken', 1), tool('b'), input('untaken', 2, false)]
-    const turns = historyTurns(answer(parts, { referenceData: [{ name: 'Doc', key: 'k' }] as never }))
+    const turns = historyTurns(answer(parts, { referenceData: [{ name: 'Doc', key: 'k' }] as never }), NO_RECORD_OPTIONS)
     expect(turns.map((t) => t.content)).to.not.include('untaken')
     const last = turns[turns.length - 1]!
     expect(last.referenceData).to.deep.equal([{ name: 'Doc', key: 'k' }])
@@ -245,7 +266,7 @@ describe('history turns: a durable answer steered while it ran (MG-3b)', () => {
   for (const [scenario, text] of Object.entries(STEERED_SCENARIOS)) {
     it(`${scenario}: the saved conversation continues on legacy with the message where the run took it`, async () => {
       const { run, store } = await persistedRun(scenario)
-      const history = formatPreviousConversations(store.messagesOf(run.sessionId) as unknown as IMessage[])
+      const history = formatPreviousConversations(store.messagesOf(run.sessionId) as unknown as IMessage[], NO_RECORD_OPTIONS)
       const roles = history.map((turn) => turn.role)
       expect(roles[0]).to.equal('user_query')
       const at = history.findIndex((turn) => turn.content === text)
@@ -276,7 +297,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
   const removedTurn = (turns: ReadonlyArray<Record<string, unknown>>) => turns.find((t) => t['status'] === 'source_removed')
 
   it('classic, follow-up, regenerate and non-streaming chat (formatPreviousConversations): a marked turn with no content', () => {
-    const turns = formatPreviousConversations([asked, removed(), ...next])
+    const turns = formatPreviousConversations([asked, removed(), ...next], NO_RECORD_OPTIONS)
     expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
       ['user_query', 'What do the 2027 bands say?', undefined],
       ['bot_response', '', 'source_removed'],
@@ -288,7 +309,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
   })
 
   it('is marked over a stopped status, and never sends text that reached the row', () => {
-    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }))
+    const turns = historyTurns(removed({ status: 'stopped', content: 'Band 3 starts at' }), NO_RECORD_OPTIONS)
     expect(turns).to.deep.equal([{ content: '', role: 'bot_response', status: 'source_removed' }])
   })
 
@@ -301,6 +322,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
           { type: 'text', content: '', isFinal: true },
         ] as IMessagePart[],
       }),
+      NO_RECORD_OPTIONS,
     )
     expect(turns.map((t) => [t.role, t.content, t.status])).to.deep.equal([
       ['user_query', 'and Q3?', undefined],
@@ -309,7 +331,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
   })
 
   it('a row the reader check withheld keeps its mark', () => {
-    const turns = formatPreviousConversations([asked, removed({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Partial<IMessage>)])
+    const turns = formatPreviousConversations([asked, removed({ answerHidden: { redacted: true, reason: 'no_longer_accessible' } } as Partial<IMessage>)], NO_RECORD_OPTIONS)
     expect(removedTurn(turns)).to.include({ content: '', status: 'source_removed' })
   })
 
@@ -321,7 +343,7 @@ describe('history turns: an answer removed because a file it used was deleted', 
   })
 
   it('an answer no redaction removed carries no mark', () => {
-    expect(formatPreviousConversations([asked, ...next]).some((t) => t.status === 'source_removed')).to.equal(false)
-    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage)[0]).to.not.have.property('status')
+    expect(formatPreviousConversations([asked, ...next], NO_RECORD_OPTIONS).some((t) => t.status === 'source_removed')).to.equal(false)
+    expect(historyTurns({ messageType: 'bot_response', content: 'a', sourceRemoved: { scope: 'whole' } } as unknown as IMessage, NO_RECORD_OPTIONS)[0]).to.not.have.property('status')
   })
 })

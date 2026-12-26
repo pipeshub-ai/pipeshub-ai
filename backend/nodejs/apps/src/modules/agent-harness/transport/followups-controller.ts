@@ -118,6 +118,7 @@ export class RunFollowupsController {
         req.params['runId'] as string,
         waitMs,
         left.signal,
+        req.headers.authorization,
       );
       if (left.signal.aborted) return;
       res.setHeader('Cache-Control', 'no-store');

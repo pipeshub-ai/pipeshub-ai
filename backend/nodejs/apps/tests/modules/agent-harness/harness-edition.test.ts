@@ -178,6 +178,7 @@ describe('harness edition extension point', () => {
         orgPolicyLayers: null,
         rolloutStops: null,
         orgApprovalRules: null,
+        chosenRecordIds: null,
       });
       expect(Object.isFrozen(noopHarnessEdition)).to.equal(true);
     });

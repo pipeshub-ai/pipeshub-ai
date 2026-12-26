@@ -10155,6 +10155,7 @@
       "modelSwitched": "平常使用的 AI 模型沒有回應，因此此回答由 {{model}} 撰寫。",
       "engineSwitched": "你的組織已關閉 {{off}}，因此此工作的程式設計工作使用了 {{engine}}。",
       "sandboxQueued": "此工作在執行前排隊等候了閒置的沙箱。",
+      "chosenRecordsUnavailable": "無法為此回答載入先前的選擇。",
       "mcpUnused": {
         "signIn_one": "此回答未使用 {{names}}：請先登入。",
         "notApproved_one": "此回答未使用 {{names}}：管理員尚未核准其任何工具。",
@@ -11885,6 +11886,9 @@
     "deniedTitle": "未連結任何內容",
     "deniedLine": "連結已取消。你可以關閉此頁面。",
     "otherOrg": "此連結屬於另一個組織。請登入傳送此連結的 Slack 機器人所屬組織的 PipesHub 帳戶。"
+  },
+  "answerChoices": {
+    "option": "選項 {{number}}"
   },
   "search": {
     "provenance": {

@@ -41,6 +41,7 @@ import type {
   IChatSessionDocument,
   IMessage,
 } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
 interface FakeConversation {
   _id: mongoose.Types.ObjectId
@@ -756,7 +757,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
           ],
         } as IMessage,
         { messageType: 'error', content: 'Something went wrong' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(history).to.have.length(2)
       expect(history[0]).to.not.have.property('tool_results')
@@ -780,7 +781,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
         { messageType: 'user_query', content: 'plan it' } as IMessage,
         { messageType: 'bot_response', content: 'Working on EU', status: 'stopped' } as IMessage,
         { messageType: 'bot_response', content: 'Done.' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(history[0]).to.not.have.property('status')
       expect(at(history, 1).status).to.equal('stopped')
@@ -790,7 +791,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
     it('adds no tool history for an answer without tool calls', () => {
       const [turn] = formatPreviousConversations([
         { messageType: 'bot_response', content: 'Hi', parts: [{ type: 'text', content: 'Hi' }] } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(turn).to.not.have.property('tool_results')
     })
@@ -803,7 +804,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
           content: '',
           tools: [{ toolName: 'ask_user_question', toolResult: payload }],
         } as unknown as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(at(history, 0).tool_results).to.deep.equal([
         {
@@ -826,7 +827,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
         { messageType: 'bot_response', content: '' } as IMessage,
         askRow('discarded'),
         askRow('current'),
-      ])
+      ], NO_RECORD_OPTIONS)
 
       const results = at(history, 1).tool_results as Array<{ result: string }>
       expect(results).to.have.length(1)
@@ -842,7 +843,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
         { messageType: 'bot_response', content: 'It covers revenue.' } as IMessage,
         { messageType: 'user_query', content: 'List every open Jira epic' } as IMessage,
         { messageType: 'error', content: 'Error Generating Response, Please try again' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(history.map((turn) => turn.role)).to.deep.equal([
         'user_query',
@@ -859,7 +860,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
         { messageType: 'system', content: 'Forked from an earlier conversation' } as IMessage,
         { messageType: 'error', content: 'Error Generating Response, Please try again' } as IMessage,
         { messageType: 'user_query', content: 'Only the blocked ones' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       const roles = history.map((turn) => turn.role)
       expect(roles.indexOf('bot_response')).to.be.greaterThan(roles.indexOf('user_query'))
@@ -876,7 +877,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
         { messageType: 'user_query', content: 'Open tickets?' } as IMessage,
         { messageType: 'bot_response', content: 'Three.' } as IMessage,
         { messageType: 'error', content: 'Something went wrong' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(history).to.have.length(2)
     })
@@ -885,7 +886,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const history = formatPreviousConversations([
         { messageType: 'user_query', content: 'Compare every epic' } as IMessage,
         { messageType: 'bot_response', content: 'Epic A is', status: 'stopped' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(at(history, 1)).to.include({ role: 'bot_response', content: 'Epic A is', status: 'stopped' })
     })
@@ -894,7 +895,7 @@ describe('Saving chat answers (enterprise search utils)', () => {
       const history = formatPreviousConversations([
         { messageType: 'user_query', content: 'Hi' } as IMessage,
         { messageType: 'bot_response', content: 'Hello' } as IMessage,
-      ])
+      ], NO_RECORD_OPTIONS)
 
       expect(at(history, 1)).to.not.have.property('status')
     })

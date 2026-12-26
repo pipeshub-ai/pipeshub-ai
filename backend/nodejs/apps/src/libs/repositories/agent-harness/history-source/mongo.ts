@@ -8,6 +8,10 @@ import {
   sealedHistoryTurns,
 } from '../../../../modules/enterprise_search/utils/utils';
 import {
+  type CardOptionAccess,
+  NO_RECORD_OPTIONS,
+} from '../../../utils/card-options-access';
+import {
   idOf,
   rowAuthorOf,
   type ReaderRow,
@@ -32,15 +36,21 @@ import {
 /**
  * A message as history: its `previousConversations` entries as they travel
  * (JSON), each sealed with its row and version as the legacy stream seals it,
- * so the ledger digests what a model is sent.
+ * so the ledger digests what a model is sent. No reader check runs
+ * here (the import is read in a transaction, journaled, and read again by later
+ * runs, after any check would be stale), so no card option that names a record
+ * is imported: it fails closed. Another `access` is passed only to check a card
+ * reply's ids against the card as stored (`STORED_CARD_OPTIONS`), never for a
+ * history that is imported or sent.
  */
 export const asHistory = (
   message: IMessage & { seq: number },
+  access: CardOptionAccess = NO_RECORD_OPTIONS,
 ): HistoryMessage => ({
   seq: message.seq,
-  turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<
-    Record<string, unknown>
-  >,
+  turns: JSON.parse(
+    JSON.stringify(sealedHistoryTurns(message, access)),
+  ) as Array<Record<string, unknown>>,
   provenance: messageProvenance(message),
 });
 
@@ -54,8 +64,9 @@ export const asHistory = (
 export const asStoredHistory = (
   message: IMessage & { seq: number },
   ownerId: string | undefined,
+  access?: CardOptionAccess,
 ): HistoryMessage => {
-  const history = asHistory(message);
+  const history = asHistory(message, access);
   const row = message as unknown as ReaderRow;
   const writer =
     idOf(row.senderId) ??
@@ -97,7 +108,7 @@ export function messageProvenance(message: IMessage): TurnLabel | null {
 export const historyLabel = (messages: IMessage[]): TurnLabel =>
   joinLabels(
     messages
-      .filter((message) => historyTurns(message).length > 0)
+      .filter((message) => historyTurns(message, NO_RECORD_OPTIONS).length > 0)
       .map(messageProvenance),
   );
 
@@ -148,6 +159,7 @@ export class HarnessHistorySource implements HistorySource<Tx> {
     ref: ConversationRef & { ownerId?: string; neverHandedOver?: boolean },
     txHandle: Tx | ClientSession,
     accounted?: AccountedConversation,
+    access?: CardOptionAccess,
   ): Promise<ConversationHistory> {
     const tx = asMongoTx(txHandle);
     const row = accounted === undefined ? await ledgerRow(ref, tx) : null;
@@ -165,7 +177,9 @@ export class HarnessHistorySource implements HistorySource<Tx> {
       tx,
     )) as Array<IMessage & { seq: number }>;
     return {
-      messages: messages.map((message) => asStoredHistory(message, ownerId)),
+      messages: messages.map((message) =>
+        asStoredHistory(message, ownerId, access),
+      ),
       lastSeq: known.lastSeq,
       ledger: known.ledger,
     };
@@ -197,6 +211,7 @@ export const harnessLedgerAfter = (
   nextSeq: number,
   rows: ReadonlyArray<IMessage & { seq: number }>,
 ): HistoryLedger | null =>
+  // Not `.map(asHistory)`: the index would be taken as `access`.
   accountedLedger(
     ledger,
     nextSeq,

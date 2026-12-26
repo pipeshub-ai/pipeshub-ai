@@ -133,6 +133,9 @@ describe('schema-gated claims: the rule (P1b RU-2)', () => {
             'mcp_carried_pins',
             // No run admitted before it pinned how its earlier turns are given.
             'answers_only_history',
+            'chosen_records',
+            'answer_choices',
+            'card_answers',
             'pinned_history',
             // No run admitted before it pinned memory as unavailable.
             'memory_unavailable',

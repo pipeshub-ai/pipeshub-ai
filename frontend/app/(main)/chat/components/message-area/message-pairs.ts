@@ -1,3 +1,4 @@
+import { answerChoicesOf, type AnswerChoicesBlock } from '../../answer-choices';
 import type {
   AppliedFilters,
   AskUserQuestionAnswer,
@@ -68,6 +69,8 @@ export interface MessagePair {
   sourceRemoved?: boolean;
   /** R32REPO-FU-1: the saved message's "could not do" fact. */
   limits?: unknown;
+  /** Choices the server saved under this answer, resolved for this reader (ids and a label). */
+  answerChoices?: AnswerChoicesBlock;
   /** The server's error code and details when this reply is a failed run (live turns only). */
   streamError?: ChatStreamErrorInfo;
   /** The server withheld this answer (a record it used is no longer readable, or access was not confirmed). */
@@ -105,6 +108,7 @@ type AssistantCustom = {
   notFound?: unknown;
   sourceRemoved?: boolean;
   limits?: unknown;
+  answerChoices?: unknown;
   streamError?: ChatStreamErrorInfo;
   copied?: boolean;
   answerHidden?: ConversationMessage['answerHidden'];
@@ -294,6 +298,7 @@ export function buildMessagePairs(
         notFound: metadata?.notFound,
         sourceRemoved: metadata?.sourceRemoved,
         limits: metadata?.limits,
+        ...(answerChoicesOf(metadata?.answerChoices) ? { answerChoices: answerChoicesOf(metadata?.answerChoices)! } : {}),
         streamError: metadata?.streamError,
         answerHidden: metadata?.answerHidden,
         unavailableTools: metadata?.unavailableTools,

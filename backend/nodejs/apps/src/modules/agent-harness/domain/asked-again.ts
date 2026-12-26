@@ -36,10 +36,15 @@ export function turnAskedAgain(
           ...(keptFiles?.length ? { filesPutBy: keptFiles } : {}),
         };
   const expanded = command.regenerate?.query;
+  // A card reply's ids are the stored ones too: checked again against the cards as stored now.
+  const { cardAnswers: _browserAnswers, ...asSent } = command.input;
   return {
     turn: { ...question, chatMode: command.input.model.chatMode },
     input: {
-      ...command.input,
+      ...asSent,
+      ...(question.answers !== undefined
+        ? { cardAnswers: question.answers }
+        : {}),
       // A `/review` message keeps only what was typed: the route expanded it again (LC2FIX), from the stored words.
       query:
         keepsTypedOnly(question.command) &&

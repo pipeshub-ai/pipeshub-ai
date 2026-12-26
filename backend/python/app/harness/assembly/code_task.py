@@ -495,6 +495,46 @@ class CombinedDelegation:
         return [schema for part in self._parts for schema in part.schemas()]
 
 
+class ReadOnlyDelegation:
+    """A re-answer from a pick of answer choices may only read. The kernel plans a delegating call before the read-only
+    tool guard would see it, so every one is refused here: no engine or sub-agent child is started, and none could
+    carry the restriction on."""
+
+    def __init__(self, inner: DelegationTools, refusal: str) -> None:
+        self._inner = inner
+        self._refusal = refusal
+
+    def delegates(self, call: ToolCall) -> bool:
+        return self._inner.delegates(call)
+
+    def decide(self, call: Delegated, view: DelegationView) -> Decision:
+        return Refuse(self._refusal)
+
+    async def outcome(
+        self,
+        call: ToolCall,
+        document: JsonValue,
+        *,
+        workspace: ChildMergeReport | None = None,
+    ) -> DelegatedOutcome:
+        return await self._inner.outcome(call, document, workspace=workspace)
+
+    def effect(self, name: str) -> ToolEffect:
+        return self._inner.effect(name)
+
+    def schemas(self) -> list[ToolSchema]:
+        return self._inner.schemas()
+
+
+def read_only_for_a_pick(run: RunContext, delegation: DelegationTools | None) -> DelegationTools | None:
+    """``delegation`` as a pick's re-answer may use it: every delegating call refused (fail closed)."""
+    if run.answer_choice is None or delegation is None:
+        return delegation
+    from app.agents.agent_loop.answer_choices import READ_ONLY_REFUSAL
+
+    return ReadOnlyDelegation(delegation, READ_ONLY_REFUSAL)
+
+
 def offers_code_task(run: RunContext) -> bool:
     """Whether the run's loop may hand off: its spec pins an engine authority and it is not itself a sub-agent."""
     return run.code_task and run.sub_agent is None

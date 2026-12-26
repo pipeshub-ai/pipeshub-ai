@@ -1092,6 +1092,7 @@ export function loadHistoricalMessages(
           delete prevCustomRest.limits;
           // Whether this reader may see the answer is the reply's own: a hidden card says nothing of it, nor a shown one.
           delete prevCustomRest.answerHidden;
+          delete prevCustomRest.answerChoices;
           const prevParts = Array.isArray(prevCustomRest.persistedParts)
             ? (prevCustomRest.persistedParts as MessagePart[])
             : [];
@@ -1113,6 +1114,7 @@ export function loadHistoricalMessages(
                 ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
                 ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
                 ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+                ...(msg.answerChoices !== undefined ? { answerChoices: msg.answerChoices } : {}),
                 ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
                 ...(msg.limits !== undefined ? { limits: msg.limits } : {}),
@@ -1146,6 +1148,7 @@ export function loadHistoricalMessages(
             ...(msg.truncatedBy ? { truncatedBy: msg.truncatedBy } : {}),
             ...(msg.budgetScope ? { budgetScope: msg.budgetScope } : {}),
             ...(msg.notFound !== undefined ? { notFound: msg.notFound } : {}),
+            ...(msg.answerChoices !== undefined ? { answerChoices: msg.answerChoices } : {}),
             ...(msg.sourceRemoved !== undefined ? { sourceRemoved: msg.sourceRemoved } : {}),
             ...(msg.answerHidden ? { answerHidden: msg.answerHidden } : {}),
             ...(capturedPayload

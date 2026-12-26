@@ -4,11 +4,19 @@ import { asMongoSession } from '../durable-transaction/mongo';
 import type { Tx } from '../../uow';
 import { canonicalJson } from '../../../../modules/agent-harness/contracts/canonical-json';
 import { admittedRunKind } from '../../../../modules/agent-harness/domain/run-kind';
+import { answerChoiceUsed } from '../../../../modules/agent-harness/domain/followups';
 import {
   AnsweredRun,
   answeredRunFrom,
 } from '../../../../modules/agent-harness/domain/answered-run';
 import mongoose, { ClientSession, Types } from 'mongoose';
+import {
+  historyOpenCardReply,
+  idsMayAnswerACard,
+  STORED_CARD_OPTIONS,
+  storedHistoryCardReply,
+} from '../../../utils/card-options-access';
+import { runHistoryTurns, withCheckedCardAnswers } from './history-turns';
 import {
   DURABLE_TRANSACTION_OPTIONS,
   durableCommits,
@@ -75,16 +83,12 @@ import {
 import type { TurnRole } from '../../../../modules/agent-harness/domain/session-roles';
 import {
   MAX_OWN_RUNS,
-  projectHistoryTurns,
   writtenByOthers,
   withoutSandboxCommands,
   RunAudience,
   runAudience,
 } from '../../../../modules/agent-harness/domain/session-audience';
-import {
-  answersOnlyTurns,
-  givesEarlierResults,
-} from '../../../../modules/enterprise_search/utils/earlier-turns';
+import { givesEarlierResults } from '../../../../modules/enterprise_search/utils/earlier-turns';
 import {
   LabelledTurn,
   MAX_VISIBLE_RUNS,
@@ -376,7 +380,9 @@ export class MongoRunAdmissionStore
               command.nextRunId !== undefined ||
               command.regenerate !== undefined ||
               command.pinnedHistory !== undefined ||
-              command.input.sandboxCommand !== undefined
+              command.input.sandboxCommand !== undefined ||
+              // A re-answer from a pick runs as its own run: steered, its pick would be lost.
+              command.input.answerChoice !== undefined
             ) {
               throw new HarnessConflictError(
                 'RUN_ACTIVE',
@@ -417,9 +423,33 @@ export class MongoRunAdmissionStore
           }
           if (command.steerOnly === true) throw noRunToSteer();
         }
+        const answerChoice = command.input.answerChoice;
+        if (answerChoice !== undefined) {
+          // Marked in this transaction: a refusal below takes it back, and a retry under the same key replays above.
+          const marked = await AgentRunModel.updateOne(
+            {
+              orgId: command.orgId,
+              sessionId,
+              actorId: command.actorId,
+              status: 'completed',
+              answerChoicePicked: { $exists: false },
+              followups: {
+                $elemMatch: {
+                  kind: 'answer_choices',
+                  id: answerChoice.blockId,
+                },
+              },
+            },
+            { $set: { answerChoicePicked: answerChoice.blockId } },
+            { session: mongoSession },
+          );
+          if (marked.modifiedCount !== 1) throw answerChoiceUsed();
+        }
         // A refusal throws and aborts the transaction: nothing is written.
         await this.enforceQuotas(command, hold, now, mongoSession);
         let audience: RunAudience | null = null;
+        // The history as stored, options of records included: read only to check a card reply's ids.
+        let cardTurns: Array<Record<string, unknown>> | undefined;
         // Present once a run was admitted here; it also says what the
         // session's stream holds that this run will fold (SS1).
         const sessionCounter =
@@ -471,9 +501,6 @@ export class MongoRunAdmissionStore
             mongoTx(mongoSession),
             accounted,
           );
-          previousConversations = withoutSandboxCommands(
-            history.messages.flatMap((m) => m.turns),
-          );
           audience = await this.audienceOf(
             command,
             role,
@@ -486,19 +513,32 @@ export class MongoRunAdmissionStore
             ),
             mongoSession,
           );
-          if (audience !== null && command.pinnedHistory === undefined) {
-            previousConversations = projectHistoryTurns(
-              previousConversations,
-              principalRefFor(command.actorId),
-              audience.ownerRef,
+          const sender =
+            audience === null
+              ? null
+              : {
+                  senderRef: principalRefFor(command.actorId),
+                  ownerRef: audience.ownerRef,
+                };
+          const { readByOthers } = binding as SessionBinding;
+          previousConversations = runHistoryTurns(
+            history,
+            sender,
+            readByOthers,
+          );
+          // The run's history withholds every option that names a record, so a reply's ids are checked against the
+          // cards as stored, in the turns this person's history holds.
+          if (input.cardAnswers !== undefined) {
+            cardTurns = runHistoryTurns(
+              await this.history.read(
+                ref,
+                mongoTx(mongoSession),
+                accounted,
+                STORED_CARD_OPTIONS,
+              ),
+              sender,
+              readByOthers,
             );
-          }
-          // In a chat others read, the earlier answers' text only; the worker gives the journal's turns the same way.
-          if (
-            (binding as SessionBinding).readByOthers &&
-            command.pinnedHistory === undefined
-          ) {
-            previousConversations = answersOnlyTurns(previousConversations);
           }
           // A v1 run has no journal to import into (v1 is failed on claim).
           if (command.harnessMajor === 2) {
@@ -514,6 +554,38 @@ export class MongoRunAdmissionStore
             };
           }
         }
+
+        // A card reply's option ids count only as far as they check against the cards this person's history showed:
+        // the run gets those, the user's message keeps them, and ids the client made up reach neither.
+        const sentCardAnswers = input.cardAnswers;
+        ({ input, turn } = withCheckedCardAnswers(
+          input,
+          turn,
+          cardTurns ?? [],
+          idsMayAnswerACard(
+            input.query,
+            historyOpenCardReply(previousConversations, input.query, now),
+          ),
+        ));
+        // After a card of records the reply is stored, and read by the run, as its ids say it: never a client's text.
+        const replyText = storedHistoryCardReply(
+          cardTurns ?? previousConversations,
+          input.query,
+          sentCardAnswers,
+          input.cardAnswers,
+        );
+        if (replyText !== input.query) {
+          input = { ...input, query: replyText };
+          turn = { ...turn, query: replyText };
+        }
+        // Text typed after a card is the card's answer or a request of its own as of now, the run's admission: kept with
+        // the message, so every later read agrees with the run (which decides it as of the same time).
+        const open = historyOpenCardReply(
+          previousConversations,
+          input.query,
+          now,
+        );
+        if (open !== undefined) turn = { ...turn, openCardReply: open };
 
         // The host chose the earlier turns this run's model is given: exactly those, as it shaped them, in a new
         // conversation too. An existing session's history is still read above, so its journal imports what it holds.

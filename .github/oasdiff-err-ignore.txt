@@ -220,6 +220,16 @@ POST /conversations/{sessionId}/runs added the new `provider` enum value to the 
 POST /conversations/{sessionId}/runs added the new `secret_blocked` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 POST /conversations/{sessionId}/runs added the new `stall` enum value to the `admission/run/truncatedBy` response property for the response status `202`
 
+# followups: a run may add one block of answer choices (AgentHarnessAnswerChoices) after its
+# suggested questions, so the list holds up to four items and an item is one of two shapes. The
+# change is intended and additive: a client must skip an item kind it does not know.
+POST /agent-harness/internal/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+POST /agent-harness/internal/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+GET /agents/{agentKey}/conversations/{sessionId}/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
+GET /conversations/{sessionId}/runs/{runId}/followups the `followups` response property's maxItems was increased from `3` to `4` for the response status `200`
+GET /conversations/{sessionId}/runs/{runId}/followups added `#/components/schemas/AgentHarnessFollowup, #/components/schemas/AgentHarnessAnswerChoices` to the `followups/items/` response property `oneOf` list for the response status `200`
+
 # A project's source is sent with an empty name when the reader can't open it (ProjectShownAppliedFilterNode).
 POST /projects the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `201` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)
 PATCH /projects/{projectId} the `project/appliedFilters/apps/items/name` response property's minLength was unset from `1` for the response status `200` (shared schema: `ProjectShownAppliedFilterNode`, also at `project/appliedFilters/kb/items/name`, `project/appliedFilters/recordGroups/items/name` and 1 more)

@@ -6,6 +6,7 @@ import {
   formatPreviousConversations,
 } from '../../../../src/modules/enterprise_search/utils/utils'
 import type { IAIModel, IMessage } from '../../../../src/modules/enterprise_search/types/conversation.interfaces'
+import { NO_RECORD_OPTIONS } from '../../../../src/libs/utils/card-options-access'
 
 const request: IAIModel = {
   modelKey: 'k-default',
@@ -69,7 +70,7 @@ describe('Answered model persistence', () => {
       },
       { messageType: 'bot_response', content: 'b' },
     ] as unknown as IMessage[]
-    const rows = formatPreviousConversations(messages)
+    const rows = formatPreviousConversations(messages, NO_RECORD_OPTIONS)
     expect(rows[1]).to.include({ modelKey: 'k-other', modelName: 'model-b', reasoningEffort: 'high', modelNote: 'n' })
     expect(rows[2]).to.not.have.property('modelKey')
   })

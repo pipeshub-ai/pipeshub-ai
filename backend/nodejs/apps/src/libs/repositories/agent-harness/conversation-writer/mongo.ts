@@ -17,7 +17,10 @@ import {
   getMessages,
   REGENERATE_TAIL_MESSAGES,
   RunFailureFields,
+  turnCardOf,
+  withTurnCard,
 } from '../../../../modules/enterprise_search/utils/utils';
+import { storedCardForm } from '../../../utils/card-options-access';
 import {
   getConversationRepository,
   type DurableRows,
@@ -101,6 +104,11 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
           typeof buildUserQueryMessage
         >[3],
         turn.command,
+        turn.openCardReply !== undefined
+          ? { openCardReply: turn.openCardReply }
+          : undefined,
+        undefined,
+        turn.answers,
       ),
       ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       _id: messageId,
@@ -198,6 +206,8 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
       >,
       ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      // Asked again, a card reply keeps the option ids it was checked and saved with.
+      ...(question.answers?.length ? { answers: question.answers } : {}),
     };
   }
 
@@ -237,7 +247,11 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         messageType: 'tool_call',
         content: '',
         tools: [
-          { toolName: 'ask_user_question', toolResult: question.toolData },
+          {
+            toolName: 'ask_user_question',
+            // Stored with no text taken from a record.
+            toolResult: storedCardForm(question.toolData),
+          },
         ],
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -296,7 +310,14 @@ export class HarnessConversationWriter implements ConversationWriter<Tx> {
         build: (citations) =>
           [
             ...questions,
-            answerOf(run, data, citations, modelInfo, label),
+            answerOf(
+              run,
+              data,
+              citations,
+              modelInfo,
+              label,
+              turnCardOf(questions),
+            ),
           ] as unknown as NewMessage[],
       },
       {
@@ -367,11 +388,12 @@ const answerOf = (
   citations: ReadonlyArray<{ _id: string }>,
   modelInfo: IAIModel | undefined,
   label: TurnLabel | undefined,
+  card: unknown,
 ): IMessage => {
-  const answer = buildAIResponseMessage(
-    { data, statusCode: 200 },
-    citations,
-    modelInfo,
+  // The card the turn asked goes on its answer too, so the answer read alone still has it.
+  const answer = withTurnCard(
+    buildAIResponseMessage({ data, statusCode: 200 }, citations, modelInfo),
+    card,
   );
   // An answer classified as a failure is stored as an `error` answer and carries its run too (LC2FIX).
   if (answer.messageType === 'bot_response' || answer.messageType === 'error') {

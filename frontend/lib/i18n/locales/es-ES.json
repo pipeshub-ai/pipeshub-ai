@@ -10338,6 +10338,7 @@
       "modelSwitched": "El modelo de IA habitual no respondía, así que esta respuesta se escribió con {{model}}.",
       "engineSwitched": "{{off}} está desactivado en tu organización, así que el trabajo de programación de esta tarea usó {{engine}}.",
       "sandboxQueued": "Esta tarea esperó en una cola a que hubiera un entorno aislado libre antes de ejecutarse.",
+      "chosenRecordsUnavailable": "No se pudo cargar una elección anterior para esta respuesta.",
       "mcpUnused": {
         "signIn_one": "{{names}} no se usó en esta respuesta: inicia sesión en él primero.",
         "signIn_other": "{{names}} no se usaron en esta respuesta: inicia sesión en ellos primero.",
@@ -12181,6 +12182,9 @@
     "deniedTitle": "No se vinculó nada",
     "deniedLine": "El enlace está cancelado. Puedes cerrar esta página.",
     "otherOrg": "Este enlace es de otra organización. Inicia sesión con la cuenta de PipesHub de la organización cuyo bot de Slack lo envió."
+  },
+  "answerChoices": {
+    "option": "Opción {{number}}"
   },
   "search": {
     "provenance": {

@@ -19,7 +19,10 @@ import {
   buildUserQueryMessage,
   classifiedFailureChange,
   REGENERATE_TAIL_MESSAGES,
+  turnCardOf,
+  withTurnCard,
 } from '../../../../modules/enterprise_search/utils/utils';
+import { storedCardForm } from '../../../utils/card-options-access';
 import { CONVERSATION_STATUS } from '../../../../modules/enterprise_search/constants/constants';
 import { NotFoundError } from '../../../errors/http.errors';
 import type { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
@@ -83,6 +86,11 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
           typeof buildUserQueryMessage
         >[3],
         turn.command,
+        turn.openCardReply !== undefined
+          ? { openCardReply: turn.openCardReply }
+          : undefined,
+        undefined,
+        turn.answers,
       ),
       ...(turn.filesPutBy ? { filesPutBy: turn.filesPutBy } : {}),
       ...(turn.senderId !== undefined ? { senderId: turn.senderId } : {}),
@@ -177,6 +185,8 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       >,
       ...(filesPutBy ? { filesPutBy } : {}),
       ...(question.command ? { command: question.command } : {}),
+      // Asked again, a card reply keeps the option ids it was checked and saved with.
+      ...(question.answers?.length ? { answers: question.answers } : {}),
     };
   }
 
@@ -224,7 +234,11 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
         messageType: 'tool_call',
         content: '',
         tools: [
-          { toolName: 'ask_user_question', toolResult: question.toolData },
+          {
+            toolName: 'ask_user_question',
+            // Stored with no text taken from a record.
+            toolResult: storedCardForm(question.toolData),
+          },
         ],
         createdAt: new Date(),
         updatedAt: new Date(),
@@ -270,10 +284,10 @@ export class PgHarnessConversationWriter implements ConversationWriter<Tx> {
       })),
       tx,
     );
-    const answer = buildAIResponseMessage(
-      { data, statusCode: 200 },
-      citations,
-      modelInfo,
+    // The card the turn asked goes on its answer too, so the answer read alone still has it.
+    const answer = withTurnCard(
+      buildAIResponseMessage({ data, statusCode: 200 }, citations, modelInfo),
+      turnCardOf(questions),
     );
     // An answer classified as a failure is stored as an `error` answer and carries its run too (LC2FIX).
     if (

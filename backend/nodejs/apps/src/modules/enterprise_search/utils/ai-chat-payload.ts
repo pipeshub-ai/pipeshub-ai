@@ -3,6 +3,7 @@ import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
 import { applyProjectScope, asksNoSources } from './project-context';
 import { filtersWithRecordIds } from './stored-scope';
+import { chosenAnswerChoiceOf } from './answer-choice-turn';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -192,6 +193,38 @@ const assignToolApprovalToPayload = (
   }
 };
 
+/**
+ * The option ids a card reply picked (`answers`), on every path: the assistant's and an agent's chats both show
+ * cards. Python checks them against the card it saved before it uses them.
+ */
+const assignCardAnswersToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  if (Array.isArray(body.answers) && body.answers.length > 0) {
+    payload.answers = body.answers;
+  }
+  // Whether text typed after a card answers it, as the server decided when it stored the message (`keptCardReply`).
+  if (typeof body.openCardReply === 'boolean') {
+    payload.openCardReply = body.openCardReply;
+  }
+};
+
+/**
+ * A pick from an answer-choices block, as the server resolved it from the saved block (`answerChoiceTurn`): the AI
+ * service gets the original question from the saved history in place of the client's text, and the pick, which makes
+ * the turn a read-only re-answer.
+ */
+const assignAnswerChoiceToPayload = (
+  payload: Record<string, unknown>,
+  body: Record<string, unknown>,
+): void => {
+  const choice = chosenAnswerChoiceOf(body);
+  if (choice === undefined) return;
+  payload.query = choice.question;
+  payload.answerChoice = { blockId: choice.blockId, options: choice.options };
+};
+
 export const buildAiChatRequest = (
   target: ChatTarget,
   body: Record<string, unknown>,
@@ -220,6 +253,11 @@ export const buildAiChatRequest = (
   assignKeywordSearchBudgetToPayload(payload, body);
   assignTurnDatesToPayload(payload, body);
   assignCodeVectorScopeToPayload(payload, body);
+  assignAnswerChoiceToPayload(payload, body);
+  // A pick's own ids are the server's to use (above); they are not a card's answers.
+  if (payload.answerChoice === undefined) {
+    assignCardAnswersToPayload(payload, body);
+  }
 
   let path: string;
   if (target.kind === 'agent') {
