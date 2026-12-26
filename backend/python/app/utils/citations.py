@@ -233,9 +233,9 @@ def carry_request_refs(text: str, ref_to_url: Mapping[str, str] | None, mint: Ca
 
 def _label_of_split_group(label: str, targets: list[str]) -> str:
     """The label for the links a group of sources is split into. The number of any of them only says "source": beside
-    another of the group it would read as a figure of the sentence (``is_citation_label``)."""
+    another of the group it would read as a figure of the sentence (``is_citation_label``). A lone source keeps its."""
     words = label.strip()
-    return "source" if words and words in {ref_number(target) for target in targets} else label
+    return "source" if len(targets) > 1 and words and words in {ref_number(target) for target in targets} else label
 
 
 def _expand_multi_ref_links(text: str) -> str:

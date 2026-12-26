@@ -33,6 +33,7 @@ _DOC_COLLECTIONS = (
 # userAppRelation and orgAppRelation: the connector gate and the role walk read them, even where no edge is seeded.
 _EDGE_COLLECTIONS = (
     "permission", "belongsTo", "inheritPermissions", "authenticatedAs", "userAppRelation", "orgAppRelation",
+    "nodeRelations",  # the walk takes a child only when a hierarchy edge leads to it
 )
 _NEO4J_LABELS = {"users": "User", "records": "Record", "apps": "App"}
 _NEO4J_EDGES = {"permission": "PERMISSION", "belongsTo": "BELONGS_TO"}

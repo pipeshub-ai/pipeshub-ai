@@ -174,7 +174,7 @@ describe('docstore-migrate source preparation', () => {
     const doc = prepareSource(m, { _id: I, orgId: O, userId: U, name: 'Launch', aclVersion: 3 }, rep) as R
     expect(doc).to.include({ name: 'Launch' }).and.not.have.property('aclVersion')
     expect(rep.applied.get('dropped aclVersion')).to.equal(1)
-    const store = new PgProjectRepository({} as never)
+    const store = new PgProjectRepository()
     expect(store.refusesAclVersions).to.equal(true)
     expect(await refused(store.bumpAclVersion())).to.contain('Access versions are not kept')
   })

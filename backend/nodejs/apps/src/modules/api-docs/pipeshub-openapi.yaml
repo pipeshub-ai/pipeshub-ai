@@ -67214,8 +67214,10 @@ paths:
             caller can open; one that is not and one that does not exist are refused
             in the same words. What the agent already has is kept. On a service-account
             agent, a source it has that the caller can't open can be kept, limited to fewer
-            of the same folders, record groups and records, or removed; any other limit is
-            refused, in the same words for a source that no longer exists.
+            of the same folders, record groups and records, or removed. One it has without a
+            limit can be limited to folders, record groups and records of that source that
+            the caller can open. Any other limit is refused, in the same words for a source
+            that no longer exists.
           content:
             application/json:
               schema:
