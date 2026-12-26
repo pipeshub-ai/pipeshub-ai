@@ -45,6 +45,7 @@ if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
 from app.config.constants.arangodb import CollectionNames, ProgressStatus  # noqa: E402
+from app.connectors.core.constants import SyncRunOutcome  # noqa: E402
 from app.connectors.sources.microsoft.common.outlook_constants import (  # noqa: E402
     OutlookDefaults,
     OutlookSyncConfig,
@@ -122,6 +123,10 @@ _INDEXING_UNSETTLED = frozenset(
 # The B2 sync can read the seed group's members before Graph drops S from them.
 _MEMBERSHIP_RESYNCS = 3
 _MEMBERSHIP_RESYNC_WAIT_SEC = 30
+
+# Graph can go on listing a folder deleted for good a moment ago and answer 404 for its mail.
+_PARTIAL_RESYNCS = 2
+_PARTIAL_RESYNC_WAIT_SEC = 60
 
 
 # --------------------------------------------------------------------------- shared helpers
@@ -222,14 +227,33 @@ class Ctx:
         return await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
 
     async def filter_sync(self, description: str, sync_values: dict[str, Any], indexing: dict[str, Any]) -> int:
-        """Change filters (which forces a full sync) and wait for that sync."""
+        """Change filters (which forces a full sync) and wait for that sync.
+
+        A run that could not read a folder ends ``partial`` and by design takes nothing away, so what the filters now
+        leave out keeps its grants until a full sync reads everything: that sync is the one to check.
+        """
         def _trigger() -> None:
             self.client.update_connector_filters_sync_safe(
                 self.cid,
                 filters={"sync": sync_filters(**sync_values)["sync"], "indexing": {"values": indexing}},
             )
 
-        return await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
+        count = await run_sync_and_wait(self.client, self.graph, self.cid, _trigger, description=description)
+
+        async def read_in_part() -> bool:
+            return self.client.get_connector(self.cid).get("lastSyncOutcome") == SyncRunOutcome.PARTIAL.value
+
+        async def full_resync(attempt: int) -> None:
+            nonlocal count
+            count = await run_sync_and_wait(
+                self.client, self.graph, self.cid, lambda: self.client.resync_connector(self.cid, full_sync=True),
+                description=f"{description}, full sync again {attempt}",
+            )
+
+        await resync_while(
+            read_in_part, full_resync, attempts=_PARTIAL_RESYNCS, wait_sec=_PARTIAL_RESYNC_WAIT_SEC, description=description,
+        )
+        return count
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")

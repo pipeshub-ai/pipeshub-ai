@@ -10,7 +10,9 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.agents.agent_loop.prompt_cache.principal import cache_principal
 from app.agents.chat_modes.prefetch import PrefetchResult
+from app.ai_mode.cache_params import cache_scope_line
 from app.utils.chat_helpers import CitationRefMapper, build_block_web_url
 
 FRONTEND = "https://app.example.com"
@@ -85,7 +87,14 @@ _VOLATILE = [
 ]
 
 
+def asker_scope_line() -> str:
+    """The line that opens the system prompt of a turn asked by ``user-1`` of ``org-1``, the caller of the tests' request."""
+    return cache_scope_line("org-1", cache_principal({"userId": "user-1"}))
+
+
 def stable(text: str) -> str:
+    # Its id follows from the deployment's SECRET_KEY. Only the asker's own line is renamed: any other stays as it was sent.
+    text = text.replace(asker_scope_line().strip(), "<cache-scope id=ASKER/>")
     for pattern, replacement in _VOLATILE:
         text = pattern.sub(replacement, text)
     return text
