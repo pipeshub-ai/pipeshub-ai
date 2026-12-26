@@ -133,6 +133,11 @@ _ENGLISH_WORDS = frozenset(
     "the and of for to are were been by with from this that these it not have you your our they their if can shall any please"
     " after before until".split()
 )
+# A small word right before a date counts as one of these words too: there it is no part of a name. Not "9 am 07/03/2026", and
+# not "al" (Mobile, AL).
+_BEFORE_DATE = re.compile(
+    r"(?<!\d)(?<!\d )\b(?:il|dal|entro|fino|le|du|avant|el|del|antes|am|ab|vom|bis|em|op|od|do|dnia)\s+(?=\d{1,2}[/-]\d{1,2}[/-]\d)"
+)
 _TOLD_BY_SCRIPT = frozenset({"ar", "bn", "hi", "ru", "ur"})  # day-first languages no name in Latin letters is taken for
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
@@ -181,7 +186,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
         return False
     if language in _TOLD_BY_SCRIPT:
         return True
-    if sum(word in _DAY_FIRST_WORDS for word in words) <= sum(word in _ENGLISH_WORDS for word in words):
+    own = sum(word in _DAY_FIRST_WORDS for word in words) + len(_BEFORE_DATE.findall(sample.casefold()))
+    if own <= sum(word in _ENGLISH_WORDS for word in words):
         return False
     each = [language_confidences(word) for word in [w for w in dict.fromkeys(words) if len(w) > 2][:_WORDS_READ]]
     return sum(word.get(language, 0) > word.get("en", 0) for word in each) > _WORDS_OF_LANGUAGE * len(each)

@@ -52,12 +52,17 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     (["vincenzo della valle interview 07/03/2026"], False),
     (["auf wiedersehen party 07/03/2026"], False),  # a title in another language
     (["entre nous boutique opens 07/03/2026"], False),
+    (["standup 9 am 07/03/2026 san francisco"], False),  # "am" is German only when no hour is before it
+    (["mobile al 07/03/2026 pensacola 07/04/2026"], False),
     (["Please forward the fattura and the contratto to our Milan team before 07/03/2026."], False),
     (["san diego padres tickets 07/03/2026 costa mesa clinic visit santa barbara wine tour rio de janeiro flight"], False),
     (["계약 시작일은 07/03/2026 입니다. 양 당사자가 서명합니다."], False),  # a language the detector does not know
     (["Il contratto decorre dal 07/03/2026."], True),  # one short sentence is enough
     (["il pagamento della fattura scade il 07/03/2026"], True),
     (["Le contrat commence le 07/03/2026."], True),
+    (["Veuillez répondre avant le 07/03/2026."], True),  # told by the word before the date
+    (["Il treno parte il 07/03/2026 a mezzogiorno."], True),
+    (["Der Zug fährt am 07/03/2026 um zwölf."], True),
     (["La data di inizio è il 07/03/2026."], True),
     (["Wir informieren Sie, dass der Dienst ab dem 07/03/2026 wegen Wartung unterbrochen wird."], True),
     (["Het contract begint op 07/03/2026 en duurt twaalf maanden."], True),
@@ -110,6 +115,8 @@ def test_a_day_first_document_reads_each_date(surface: str, day: str) -> None:
     ("Los Angeles office opens 07/03/2026 for visitors.", "2026-07-03"),
     ("The vendor sent contratto, fattura and pagamento on 07/03/2026.", "2026-07-03"),
     ("Le contrat commence le 07/03/2026.", "2026-03-07"),
+    ("Veuillez répondre avant le 07/03/2026.", "2026-03-07"),
+    ("El tren sale el 07/03/2026 al mediodía.", "2026-03-07"),
     ("La data di inizio è il 07/03/2026.", "2026-03-07"),
     ("Nous vous informons que le service sera interrompu à partir du 07/03/2026 pour maintenance.", "2026-03-07"),
     ("Estimado cliente, le recordamos que debe responder antes del 07/03/2026. Un saludo", "2026-03-07"),
