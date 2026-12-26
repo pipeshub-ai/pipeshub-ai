@@ -3165,6 +3165,7 @@ class TestUpdateAgent:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({"knowledge": [{"connectorId": "google_drive", "filters": {}}]})
         request.body = AsyncMock(return_value=body.encode())
 
@@ -3336,6 +3337,7 @@ class TestCreateAgentWithToolsetsAndKnowledge:
         services["graph_provider"].get_org_apps = AsyncMock(return_value=[{"_key": "google_drive"}])
 
         request = MagicMock()
+        request.state.user = {"userId": "u1", "orgId": "o1"}
         body = json.dumps({
             "name": "Agent With Tools",
             "models": [{"modelKey": "mk1", "modelName": "mn1", "isReasoning": True}],
