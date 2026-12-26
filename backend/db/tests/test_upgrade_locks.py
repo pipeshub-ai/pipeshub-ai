@@ -1,6 +1,8 @@
 """The lock-time harness's own arithmetic (tests/upgrade_locks.py): hold intervals from pg_locks samples, probe stalls and the gate.
 No PostgreSQL needed."""
 import subprocess
+import time
+import types
 from unittest import mock
 
 import pytest
@@ -201,3 +203,29 @@ def test_measure_starts_an_application_session_only_beside_a_load(monkeypatch, l
     res = ul.measure(("127.0.0.1", 1), None, None, "realistic", load, 0, 60)
     assert res["rc"] == 0
     assert made == ([] if load == "stopped" else [*ul.PROBES, "rowlock"])
+
+
+def test_the_wall_ceiling_compares_the_unrounded_wall_time(monkeypatch):
+    _no_server(monkeypatch)
+    monkeypatch.setattr(ul, "bootstrap", lambda *a: None)
+    offset, real = [0.0], time.perf_counter
+    monkeypatch.setattr(ul, "time", types.SimpleNamespace(**{**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")},
+                                                             "perf_counter": lambda: real() + offset[0]}))
+
+    def slow_migrate(*a):
+        offset[0] += 60.004                     # 4 ms over: rounded to two decimals it reads 60.0
+        return subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(ul, "migrate", slow_migrate)
+    res = ul.measure(("127.0.0.1", 1), None, None, "realistic", "stopped", 0, 60)
+    assert res["wall_s"] > 60
+    assert "migrate wall time at most 60 s with the app stopped" in failed(gate(swap(res)))
+
+
+@pytest.mark.parametrize("argv", [["--runs", "0"], ["--shapes", "rows1m", "--loads", "none"],
+                                  ["--shapes", "realistic,rows1m", "--loads", "none,rowlock"]])
+def test_main_refuses_a_selection_that_measures_nothing_for_a_shape(monkeypatch, argv):
+    _no_server(monkeypatch)
+    monkeypatch.setattr(ul, "build_base", lambda *a: pytest.fail("a base was built for a selection that measures nothing"))
+    with pytest.raises(SystemExit) as e:
+        ul.main(["--pg", "127.0.0.1:1", *argv])
+    assert e.value.code == 2
