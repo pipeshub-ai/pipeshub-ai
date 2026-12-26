@@ -1223,6 +1223,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         await accounts.ensure_loaded([u.email for u in users if u.email])
         ids: list[tuple[str, str, str]] = []
         unread: set[str] = set()
+        noted: set[str] = set()     # not read again now, but noted by an earlier run
         for user in users:
             if not user.email or not is_active_account(user) or user.source_user_id not in accounts.holder_ids(user.email):
                 continue
@@ -1232,8 +1233,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
                 if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
                     # An account Drive refuses has no Drive to share with now; not a part this run failed to read.
                     self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
-                    if not accounts.other_id(user.email, user.source_user_id):
-                        unread.add(user.source_user_id)
+                    (noted if accounts.other_id(user.email, user.source_user_id) else unread).add(user.source_user_id)
                     continue
                 failure = e
             except Exception as e:
@@ -1246,6 +1246,7 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
             if accounts.other_id(user.email, user.source_user_id):
                 self.logger.warning("Could not read the Drive permission id of user %s again; the noted one stays: %s",
                                     user.source_user_id, failure)
+                noted.add(user.source_user_id)
                 continue
             unread.add(user.source_user_id)
             log_skipped_part(
@@ -1255,22 +1256,28 @@ class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnect
         listing = self._user_listing
         whole = listing_complete and listing is not None and not listing.is_cut and not listing.lost_rows
         await self._settle_unread_permission_ids(
-            unread, {account for _, account, _ in ids},
+            unread, noted | {account for _, account, _ in ids},
             holders={u.source_user_id for u in users if u.email and u.source_user_id in accounts.holder_ids(u.email)}
             if whole else None)
 
     async def _settle_unread_permission_ids(self, unread: set[str], read: set[str], *, holders: set[str] | None) -> None:
-        """Remember the accounts whose permission id is ``unread``. One remembered by an earlier run and ``read`` now had
-        shares refused in items that run passed: the next sync is made a full one, unless this one is. A failed write
-        raises, and the account stays remembered. ``holders``: every account a whole listing shows holding a re-used
-        address, None for a listing that may leave some out; one that is no longer among them is forgotten."""
+        """Remember the accounts whose permission id is ``unread``. One remembered by an earlier run had shares refused in
+        items that run passed: once its id is known (``read``: read now, or noted by a run that could not ask for the full
+        sync), the next sync is made a full one, unless this one is. A failed write raises, and the account stays
+        remembered. ``holders``: every account a whole listing shows holding a re-used address, None for a listing that
+        may leave some out; one that is no longer among them is forgotten."""
         stored = await self.user_sync_point.read_sync_point(UNREAD_PERMISSION_IDS_SYNC_POINT_KEY) or {}
         waiting = set(stored.get("accounts") or [])
-        if waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True:
-            if not await self.data_store_provider.graph_provider.update_node(
+        if self._run_report is not None:
+            # Before the request below, whose failure ends the run with every one of them still waiting.
+            self._run_report.accounts_without_shares = len(unread | waiting)
+        if (
+            waiting & read and self.data_entities_processor.full_sync_running(self.connector_id) is not True
+            and not await self.data_store_provider.graph_provider.update_node(
                 self.connector_id, CollectionNames.APPS.value, {ConnectorStateKeys.PENDING_FULL_SYNC: True},
-            ):
-                raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
+            )
+        ):
+            raise RuntimeError("Could not ask for the full sync that writes the shares refused earlier")
         # One this run did not ask for (suspended, or left out of a cut listing) may come back: it stays remembered.
         still = unread | (waiting - read if holders is None else (waiting - read) & holders)
         if self._run_report is not None:

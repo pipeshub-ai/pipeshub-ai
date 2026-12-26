@@ -37,6 +37,7 @@ from app.connectors.sources.google.common.connector_google_exceptions import (
 from app.connectors.sources.google.drive.team.connector import GoogleDriveTeamConnector
 from app.models.entities import User
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import logged_line
 
 CONNECTOR_ID = "drive-workspace-1"
 ADMIN = "admin@example.com"
@@ -265,7 +266,7 @@ async def test_a_permission_id_drive_did_not_give_does_not_stop_the_run_and_its_
         await ws.sync()
 
     assert {p.email for p in ws.records.permissions["mine"]} == {BOB}
-    assert "The shares of 1 account(s) at a re-used address were left out" in caplog.text
+    logged_line(caplog.records, logging.WARNING, "The shares of 1 account(s) at a re-used address were left out")
     assert ("Could not read the Drive permission id" in caplog.text) == (status == 500)
     await ws.sync()
     asked.assert_not_awaited()          # still unread: a full sync would write nothing more
@@ -325,7 +326,11 @@ async def test_a_full_sync_that_reads_the_permission_id_asks_for_no_other(ws: Wo
     asked.assert_not_awaited()
 
 
-async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(ws: Workspace) -> None:
+@pytest.mark.parametrize("answers_again", [True, False])
+async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_run(
+    ws: Workspace, caplog: pytest.LogCaptureFixture, *, answers_again: bool,
+) -> None:
+    """The next run knows Alice's permission id, from Drive or, when Drive fails again, from the run that noted it."""
     asked = _asked_for_a_full_sync(ws)
     asked.side_effect = [False, True]
     ws.records.reuse_address(CONNECTOR_ID, ALICE, ws.world.users[ALICE].user_id)
@@ -333,11 +338,16 @@ async def test_a_full_sync_that_could_not_be_asked_for_is_asked_for_by_the_next_
     await ws.sync()
     ws.http.clear_faults()
 
-    with pytest.raises(RuntimeError, match="full sync"):
+    caplog.clear()
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="full sync"):
         await ws.sync()
+    logged_line(caplog.records, logging.WARNING, "The shares of 1 account(s) at a re-used address were left out")
+    if not answers_again:
+        _drive_does_not_say_who_alice_is(ws)
     await ws.sync()
 
     assert asked.await_count == 2
+    assert ws.sync_points.value("/unread_permission_ids")["accounts"] == []
 
 
 async def test_a_permission_id_noted_before_stays_good_when_drive_does_not_answer_again(ws: Workspace) -> None:
