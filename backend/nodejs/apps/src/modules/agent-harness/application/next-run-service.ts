@@ -3,6 +3,7 @@ import {
   HarnessConflictError,
   HarnessNotFoundError,
   HarnessQuotaExceededError,
+  HistoryMovedError,
   HistoryUncheckedError,
 } from '../domain/errors';
 import {
@@ -191,6 +192,8 @@ export class NextRunService {
       } catch (error) {
         // The control plane changed under the pin: an outage, so it keeps its place for the sweeper.
         if (error instanceof PinStale) throw error;
+        // An answer landed since its history was checked: it keeps its place too, and is checked again.
+        if (error instanceof HistoryMovedError) throw error;
         // Someone else's run started first: this one keeps its place.
         if (
           error instanceof HarnessConflictError &&

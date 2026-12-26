@@ -38,6 +38,7 @@ import type { OwnRunViews } from './own-answers';
 import { ObjectRead, ObjectWrite } from './workspace-object-resealer';
 import {
   RestoredWorkspaceVersion,
+  SessionWorkspaceViewer,
   UploadedWorkspaceFiles,
   WorkspaceService,
   WorkspaceVersions,
@@ -275,7 +276,7 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     request: WorkspaceUpload,
   ): Promise<WorkspaceUploadResult> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     if (this.writer === undefined) {
       throw new Error('Session workspace objects are not configured');
     }
@@ -308,7 +309,7 @@ export class SessionWorkspaceService {
         'An upload names the same path twice',
       );
     }
-    const head = await this.workspaces.sessionFiles(scope);
+    const head = await this.workspaces.sessionFiles(at);
     const existing = filesOf(head);
     const replaced = paths.filter((path) => existing.has(path));
     // On a moved head the store decides: a retry of this upload answers its revision, anything else conflicts.
@@ -340,8 +341,7 @@ export class SessionWorkspaceService {
       );
     }
     const uploaded = await this.workspaces.upload({
-      orgId: scope.orgId,
-      sessionId: scope.sessionId,
+      ...at,
       actorId: scope.actorId,
       baseRevision: request.baseRevision,
       idempotencyKey: request.idempotencyKey,
@@ -354,8 +354,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     page: { limit?: number; before?: number },
   ): Promise<WorkspaceVersions> {
-    await this.owner(scope);
-    return this.workspaces.versions(scope, {
+    const at = await this.owner(scope);
+    return this.workspaces.versions(at, {
       limit: Math.min(page.limit ?? DEFAULT_VERSIONS_PAGE, MAX_VERSIONS_PAGE),
       ...(page.before !== undefined ? { before: page.before } : {}),
     });
@@ -365,10 +365,9 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     request: { revision: number; baseRevision: number; idempotencyKey: string },
   ): Promise<RestoredWorkspaceVersion> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     return this.workspaces.restore({
-      orgId: scope.orgId,
-      sessionId: scope.sessionId,
+      ...at,
       actorId: scope.actorId,
       ...request,
     });
@@ -383,11 +382,11 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     which: WorkspaceDiffScope,
   ): Promise<WorkspaceDiff> {
-    await this.owner(scope);
-    const head = await this.workspaces.sessionFiles(scope);
+    const at = await this.owner(scope);
+    const head = await this.workspaces.sessionFiles(at);
     const range =
       which === 'turn'
-        ? await this.workspaces.lastTurn(scope)
+        ? await this.workspaces.lastTurn(at)
         : { from: 0, to: head.revision };
     const base = {
       workspaceId: head.workspaceId,
@@ -405,14 +404,14 @@ export class SessionWorkspaceService {
       };
     }
     const [before, after] = await Promise.all([
-      this.workspaces.sessionFiles(scope, range.from),
+      this.workspaces.sessionFiles(at, range.from),
       range.to === head.revision
         ? head
-        : this.workspaces.sessionFiles(scope, range.to),
+        : this.workspaces.sessionFiles(at, range.to),
     ]);
     const a = filesOf(before);
     const b = filesOf(after);
-    const withheld = await this.withheld(scope, head.revision);
+    const withheld = await this.withheld(at, head.revision);
     const paths = changedPaths(a, b).filter(
       (path) =>
         !isStorageRecordPath(path) &&
@@ -471,8 +470,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceFileList> {
-    await this.owner(scope);
-    const view = await this.shownFiles(scope, query.revision);
+    const at = await this.owner(scope);
+    const view = await this.shownFiles(at, query.revision);
     const found = filesUnder(view, query.prefix);
     const references = (await this.references(scope, view)).filter((ref) =>
       under(ref.path, query.prefix),
@@ -533,9 +532,9 @@ export class SessionWorkspaceService {
       download?: boolean;
     },
   ): Promise<WorkspaceFileContent> {
-    await this.owner(scope);
+    const at = await this.owner(scope);
     const path = normalizeWorkspacePath(query.path);
-    const view = await this.shownFiles(scope, query.revision);
+    const view = await this.shownFiles(at, query.revision);
     const entry = personFiles(view).find((f) => f.path === path);
     if (entry === undefined || this.objects === undefined) {
       throw pathNotFound(query.path);
@@ -574,8 +573,8 @@ export class SessionWorkspaceService {
     scope: SessionExecutionScope,
     query: { revision?: number; prefix?: string },
   ): Promise<WorkspaceArchive> {
-    await this.owner(scope);
-    const view = await this.shownFiles(scope, query.revision);
+    const at = await this.owner(scope);
+    const view = await this.shownFiles(at, query.revision);
     // SEC-FS-02: a path saved before the portable rules, that a reader on another system would place outside the
     // folder it unpacks into, stays out of the zip.
     const under = filesUnder(view, query.prefix).filter(portable);
@@ -655,11 +654,11 @@ export class SessionWorkspaceService {
 
   /** A revision's files without those a run wrote whose answer the chat hides from the owner. */
   async shownFiles(
-    scope: SessionExecutionScope,
+    at: SessionWorkspaceViewer,
     revision?: number,
   ): Promise<WorkspaceManifestView> {
-    const view = await this.workspaces.sessionFiles(scope, revision);
-    const withheld = await this.withheld(scope, view.revision);
+    const view = await this.workspaces.sessionFiles(at, revision);
+    const withheld = await this.withheld(at, view.revision);
     return withheld.size === 0
       ? view
       : {
@@ -679,7 +678,7 @@ export class SessionWorkspaceService {
    * file moved, copied or restored later does not come back.
    */
   private async withheld(
-    scope: SessionExecutionScope,
+    at: SessionWorkspaceViewer,
     revision: number,
   ): Promise<ReadonlySet<string>> {
     if (this.ownRuns === undefined || revision === 0) return new Set();
@@ -690,7 +689,7 @@ export class SessionWorkspaceService {
     }> = [];
     let before: number | undefined = revision + 1;
     while (before !== undefined) {
-      const page: WorkspaceVersions = await this.workspaces.versions(scope, {
+      const page: WorkspaceVersions = await this.workspaces.versions(at, {
         limit: MAX_VERSIONS_PAGE,
         before,
       });
@@ -708,16 +707,16 @@ export class SessionWorkspaceService {
           : page.versions[page.versions.length - 1]?.revision;
     }
     const hidden = await this.ownRuns.filesHidden(
-      scope.orgId,
+      at.orgId,
       [...new Set(written.map((row) => row.runId))],
-      scope.actorId,
+      at.actorId,
     );
     const hashes = new Set<string>();
     for (const row of written) {
       if (!hidden.has(row.runId)) continue;
       const [after, was] = await Promise.all([
-        this.workspaces.sessionFiles(scope, row.revision),
-        this.workspaces.sessionFiles(scope, row.parent ?? 0),
+        this.workspaces.sessionFiles(at, row.revision),
+        this.workspaces.sessionFiles(at, row.parent ?? 0),
       ]);
       const had = new Set(was.files.map((entry) => entry.contentHash));
       for (const entry of after.files)
@@ -726,8 +725,17 @@ export class SessionWorkspaceService {
     return hashes;
   }
 
-  private async owner(scope: SessionExecutionScope): Promise<void> {
+  /** The workspace the chat's owner sees in it; anyone else gets 404. */
+  private async owner(
+    scope: SessionExecutionScope,
+  ): Promise<SessionWorkspaceViewer> {
     const access = await this.sessions.findStreamAccess(scope);
     if (access?.audience !== 'owner') throw new HarnessNotFoundError();
+    return {
+      orgId: scope.orgId,
+      sessionId: scope.sessionId,
+      actorId: scope.actorId,
+      ...(access.takenOver === true ? { own: scope.actorId } : {}),
+    };
   }
 }

@@ -26,7 +26,7 @@ from .ops.results import dedupe_append_tool_records
 from .views import _compact_date
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from app.modules.agents.qna.chat_state import ChatState
 
@@ -69,9 +69,14 @@ async def cite_listed_records(
     graph_provider: Any,  # noqa: ANN401
     org_id: str,
     facts: Mapping[str, str],
+    shown: Callable[[Mapping[str, str]], Mapping[str, str]] | None = None,
 ) -> dict[str, str]:
     """Give each record in *facts* (Record ID -> what the listing says about it)
     a Citation ID. Returns Record ID -> Citation ID.
+
+    A listing that may shorten what it shows passes *shown*: it is called with
+    the Citation IDs, once they are known, and returns the facts as the listing
+    then printed them, which the citations quote instead.
 
     Only ever called with records the listing already checked the user may
     open. Returns nothing when the records cannot be loaded; the listing is
@@ -125,5 +130,10 @@ async def cite_listed_records(
     # A record listed again keeps one copy that quotes every listing: its Citation
     # ID is the same, and the answer may cite what either listing said (an amount
     # one matched, the entity another connected it to).
+    refs = {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
+    if shown is not None:
+        for rid, text in shown(refs).items():
+            if rid in listed:
+                listed[rid][LISTED_FACTS_KEY] = text
     state["tool_records"] = dedupe_append_tool_records(state.get("tool_records"), list(listed.values()))
-    return {rid: ref_mapper.get_or_create_ref(urls[rid]) for rid in listed}
+    return refs

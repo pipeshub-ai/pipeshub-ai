@@ -122,7 +122,7 @@ ALLOWED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         SHAPED,
         ('m.web_url', 'm.web_url'),
     ),
-    ('agents/actions/knowledge_graph/views.py', '_row_line'): (
+    ('agents/actions/knowledge_graph/views.py', '_row_parts'): (
         SHAPED,
         ('row.web_url', 'row.web_url'),
     ),

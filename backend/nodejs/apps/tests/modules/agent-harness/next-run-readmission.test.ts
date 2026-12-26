@@ -7,6 +7,8 @@
  * store, the real admission service and the drain as composition wires it.
  */
 import { expect } from 'chai';
+import sinon from 'sinon';
+import { HistoryMovedError } from '../../../src/modules/agent-harness/domain/errors';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import { InMemoryExecutionStore } from '../../../src/modules/agent-harness/adapters/in-memory-execution-store';
@@ -203,6 +205,20 @@ describe('CPS next-run re-admission: a drained message is admitted as its sender
     expect(await store.get(org, other.runId)).to.not.equal(null);
     senderHistory = undefined;
     expect(await drains().drain(org, held.sessionId)).to.equal('admitted');
+  });
+
+  it('an answer that lands as a waiting message starts keeps it waiting, and is checked before it does', async () => {
+    const { sessionId, runId } = await aliceQueuedBehindBob();
+    const admit = sinon.stub(store, 'admit').rejects(new HistoryMovedError());
+    let refused: unknown;
+    await drains().drain(org, sessionId).catch((error: unknown) => {
+      refused = error;
+    });
+    admit.restore();
+    expect(refused).to.be.instanceOf(HistoryMovedError);
+    expect(refusedWith()).to.equal(undefined);
+    expect(await store.get(org, runId)).to.equal(null);
+    expect(await drains().drain(org, sessionId)).to.equal('admitted');
   });
 
   it('FUQ1-1: a message drained after the run it waited behind ended on a question is held to that run’s gates and cap', async () => {

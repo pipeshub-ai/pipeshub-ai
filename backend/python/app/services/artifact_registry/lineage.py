@@ -193,30 +193,31 @@ class LineageTracker:
         owner can open now, or that are published to them: any other is no access they had to lose, unless they could
         open it when the run started (`opened_record_ids`) and the record is still there. Of what a service agent's run
         took in, only those, which the owner brought to the chat, and what the owner of each artifact had to be able to
-        open. With it, whether what the versions it took in were made from could be read."""
+        open. With it, whether every version it took in was found and says what it was made from."""
         as_agent = provenance.read_as_agent
         could_open = frozenset(provenance.opened_record_ids)
         given = {*could_open, *(() if as_agent else provenance.given_record_ids)}
         pins = {(pin.artifact_id, pin.version) for pin in provenance.input_artifacts}
         all_read = not pins
         try:
-            for entry, agent_made in await _read(lambda: self._entries_of(org_id, pins)):
+            entries = await _read(lambda: self._entries_of(org_id, pins))
+            for entry, agent_made in entries.values():
                 given |= owner_sources(entry, agent_made=agent_made) if as_agent else every_source(entry)
-            all_read = True
+            all_read = all(pin in entries and entries[pin][0].source_record_ids is not None for pin in pins)
             if not given:
-                return frozenset(), True
+                return frozenset(), all_read
             edges = await _read(lambda: self._graph_provider.get_edges_to_node(
                 f"{_RECORDS}/{artifact_id}", CollectionNames.PERMISSION.value, raise_on_error=True,
             ))
             owner = next((_endpoint(e, "from") for e in edges if e.get("role") == "OWNER"), None)
             if owner is None:
-                return frozenset(given), True
+                return frozenset(given), all_read
             check = await _read(lambda: self._graph_provider.check_access(owner, org_id, node_ids=sorted(given)))
             opened = frozenset(check.node_ids) & given
             closed = given - opened
             opened |= await _read(lambda: self._published_to(owner, org_id, closed))
             unread = could_open - opened
-            return opened | await _read(lambda: self._live_records(org_id, unread)), True
+            return opened | await _read(lambda: self._live_records(org_id, unread)), all_read
         except Exception:
             # The rest of the entry is still written: without it the version would say nothing of what it read.
             logger.warning("artifacts.provenance_given_unchecked artifactId=%s", artifact_id, exc_info=True)
@@ -248,28 +249,31 @@ class LineageTracker:
             str(doc.get("_key") or doc.get("id") or "") for doc in docs if org_of(doc) == org_id and is_live_record(doc)
         }
 
-    async def _entries_of(self, org_id: str, pins: set[tuple[str, int]]) -> list[tuple[ArtifactProvenance, bool]]:
-        """The entries of the artifact versions `pins` names in this org, each with whether a service agent made it."""
+    async def _entries_of(
+        self, org_id: str, pins: set[tuple[str, int]],
+    ) -> dict[tuple[str, int], tuple[ArtifactProvenance, bool]]:
+        """The entries of the artifact versions `pins` names in this org, each with whether a service agent made it. A
+        version without one is left out."""
         if not pins:
-            return []
+            return {}
         docs = await self._graph_provider.get_nodes_by_field_in(
             _ARTIFACTS, "id", sorted({aid for aid, _ in pins}), raise_on_error=True,
         )
-        found: list[tuple[ArtifactProvenance, bool]] = []
+        found: dict[tuple[str, int], tuple[ArtifactProvenance, bool]] = {}
         for doc in docs:
             aid = str(doc.get("_key") or doc.get("id") or "")
             if org_of(doc) == org_id:
-                found += [
-                    (entry, doc.get("serviceAgentRun") is True)
+                found |= {
+                    (aid, entry.version): (entry, doc.get("serviceAgentRun") is True)
                     for entry in parse_provenance(aid, doc.get("provenance")) if (aid, entry.version) in pins
-                ]
+                }
         return found
 
     async def opened_sources(self, actor: Actor, pins: Iterable[tuple[str, int]]) -> frozenset[str]:
         """The records the artifact versions `pins` names were made from that `actor` can open now, or that are
         published to them: what is made from the file closes with either. I/O errors propagate."""
         entries = await self._entries_of(actor.org_id, set(pins))
-        sources = sorted({rid for entry, _ in entries for rid in every_source(entry)})
+        sources = sorted({rid for entry, _ in entries.values() for rid in every_source(entry)})
         if not sources:
             return frozenset()
         from app.services.record_content.authorizer import TieredRecordAuthorizer

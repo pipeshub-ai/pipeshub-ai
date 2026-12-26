@@ -1,6 +1,7 @@
 """DELETE /api/v1/artifacts/{id} and DELETE /api/v1/artifacts/conversations/{id}:
 status codes, scopes, and that nothing is deleted on a refused request."""
 
+import copy
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
@@ -20,6 +21,9 @@ from app.modules.authz.chat_content_access import NoChatContentAccess
 from app.services.artifact_registry.access import ARTIFACT_SHARE_GRANT
 from app.services.artifact_registry.models import Actor
 from app.services.artifact_registry.registry import ArtifactRegistryService
+from app.services.janitor.node_call import NodeCallError
+from app.utils.user_messages import DATABASE_UNREACHABLE
+from tests.support.shared_chats import SharedChats
 from tests.unit.services.artifact_registry.fakes import (
     FakeBlobStore,
     FakeGraphProvider,
@@ -233,6 +237,50 @@ class TestDeleteForConversation:
         assert response.json() == {"deleted": 0, "kept": 1}
         assert theirs in graph.nodes[RECORDS]
 
+    async def test_someone_elses_file_in_more_chats_than_are_looked_through_is_kept(
+        self, client, graph, blob, session, monkeypatch,
+    ) -> None:
+        theirs = await _create(graph, blob, "theirs.png")
+        _share(graph, theirs)
+        del graph.edges[CollectionNames.PERMISSION.value][-1]["grantedVia"]
+        session["user"] = dict(READER_SESSION)
+        chats = SharedChats(monkeypatch)
+        chats.undecided = {theirs}
+        edges = copy.deepcopy(graph.edges)
+
+        response = client.delete("/api/v1/artifacts/conversations/conv-1")
+
+        assert (response.status_code, response.json()) == (200, {"deleted": 0, "kept": 1})
+        assert chats.asked == []
+        assert theirs in graph.nodes[RECORDS]
+        assert (graph.edges, blob.purge_calls) == (edges, [])
+        # Asked for by itself, the same file still can't be decided.
+        assert client.delete(f"/api/v1/artifacts/{theirs}").status_code == 503
+
+    async def test_the_callers_own_file_goes_however_many_chats_hold_it(self, client, graph, blob, monkeypatch) -> None:
+        mine = await _create(graph, blob)
+        _share(graph, mine)
+        SharedChats(monkeypatch).undecided = {mine}
+
+        assert client.delete("/api/v1/artifacts/conversations/conv-1").json() == {"deleted": 1, "kept": 0}
+        assert mine not in graph.nodes[RECORDS]
+
+    async def test_a_failed_read_of_who_owns_a_file_is_503_and_nothing_is_deleted(self, client, graph, blob) -> None:
+        mine = [await _create(graph, blob, name) for name in ("a.png", "b.png")]
+        read = graph.get_edge
+
+        async def second_fails(**kwargs: object) -> dict | None:
+            if kwargs["to_id"] == mine[1]:
+                raise TimeoutError
+            return await read(**kwargs)
+
+        graph.get_edge = second_fails
+        response = client.delete("/api/v1/artifacts/conversations/conv-1")
+
+        assert (response.status_code, response.headers["Retry-After"]) == (503, "5")
+        assert set(mine) <= set(graph.nodes[RECORDS])
+        assert blob.purge_calls == []
+
     async def test_storage_failure_is_503(self, client, graph, blob) -> None:
         await _create(graph, blob)
         blob.purge_error = aiohttp.ClientError("storage 503")
@@ -248,6 +296,33 @@ class TestDeleteForConversation:
         session["user"] = {"userId": "ghost", "orgId": "org-1"}
 
         assert client.delete("/api/v1/artifacts/conversations/conv-1").status_code == 404
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("DELETE", "/api/v1/artifacts/{id}"),
+    ("GET", "/api/v1/artifacts/{id}/permissions"),
+    ("POST", "/api/v1/artifacts/{id}/permissions"),
+    ("DELETE", "/api/v1/artifacts/{id}/permissions"),
+])
+async def test_a_reader_whose_chat_could_not_be_checked_is_told_to_try_again(
+    client, graph, blob, session, monkeypatch, method, path,
+) -> None:
+    artifact_id = await _create(graph, blob)
+    _share(graph, artifact_id)
+    del graph.edges[CollectionNames.PERMISSION.value][-1]["grantedVia"]  # theirs through a chat alone
+    session["user"] = dict(READER_SESSION)
+    chats = SharedChats(monkeypatch)
+    chats.failure = NodeCallError("Node answered 500")
+    edges = copy.deepcopy(graph.edges)
+
+    body = {"userIds": ["user-1"]} if path.endswith("permissions") and method != "GET" else None
+    response = client.request(method, path.format(id=artifact_id), json=body)
+
+    assert len(chats.asked) == 1
+    assert (response.status_code, response.json()) == (503, {"detail": DATABASE_UNREACHABLE})
+    assert response.headers["Retry-After"] == "5"
+    assert artifact_id in graph.nodes[RECORDS]
+    assert (graph.edges, blob.purge_calls) == (edges, [])
 
 
 class TestTokens:
