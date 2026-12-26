@@ -12,7 +12,10 @@ import weakref
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from app.connectors.core.base.token_service.oauth_service import OAuthProvider
 
 from app.config.configuration_service import (
     NO_CHANGE,
@@ -25,6 +28,10 @@ from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     RefreshConfigError,
     RefreshTokenInvalidError,
+)
+from app.connectors.core.base.token_service.refresh_store import (
+    cancel_and_wait,
+    finish_before_cancel,
 )
 from app.connectors.core.constants import (
     AuthFieldKeys,
@@ -291,15 +298,10 @@ class TokenRefreshService:
 
         # The first scan and the loops too, not only the per-connector refreshes: `_running` is read
         # only at a loop's next turn, so one asleep or mid-scan would run on after stop() returns.
-        for task in self._background_tasks:
-            task.cancel()
+        tasks = [*self._background_tasks, *self._refresh_tasks.values()]
         self._background_tasks.clear()
-
-        # Cancel all refresh tasks
-        for task in self._refresh_tasks.values():
-            task.cancel()
-
         self._refresh_tasks.clear()
+        await cancel_and_wait(tasks, self.logger)
         self._scheduled_at.clear()
         self.logger.info("Token refresh service stopped")
 
@@ -1306,13 +1308,9 @@ class TokenRefreshService:
         )
 
         try:
-            # The only write is the guarded one below: the provider's own would recreate a deleted config.
-            new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
-            if _TEST_DELAY_SECONDS > 0:
-                await asyncio.sleep(_TEST_DELAY_SECONDS)
-
-            await lock.ensure_held()
-            stored = await self._persist_refreshed_credentials(connector_id, config_key, new_token, config.get('credentials'))
+            new_token, stored = await finish_before_cancel(
+                self._exchange_and_save(connector_id, config_key, oauth_provider, refresh_token, config.get('credentials'), lock)
+            )
             if stored is not new_token:
                 attempt.reason = "superseded"
 
@@ -1320,6 +1318,23 @@ class TokenRefreshService:
             return stored
         finally:
             await oauth_provider.close()
+
+    async def _exchange_and_save(
+        self,
+        connector_id: str,
+        config_key: str,
+        oauth_provider: "OAuthProvider",
+        refresh_token: str,
+        read_credentials: dict | None,
+        lock: HeldLock,
+    ) -> tuple[OAuthToken, OAuthToken]:
+        """The token the provider issued, and the one in force once it was saved."""
+        # The only write is the guarded one below: the provider's own would recreate a deleted config.
+        new_token = await oauth_provider.refresh_access_token(refresh_token, persist=False)
+        if _TEST_DELAY_SECONDS > 0:
+            await asyncio.sleep(_TEST_DELAY_SECONDS)
+        await lock.ensure_held()
+        return new_token, await self._persist_refreshed_credentials(connector_id, config_key, new_token, read_credentials)
 
     async def _connector_writable(self, connector_id: str) -> bool:
         """The connector exists and is not being deleted. A graph that cannot answer raises."""

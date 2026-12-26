@@ -2,16 +2,59 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import asyncio
+import contextlib
+import logging
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from app.config.configuration_service import (
     NO_CHANGE,
     ConfigurationService,
     update_config_changed,
 )
+from app.core.org_context import spawn_in_request
+from app.utils.logging_fields import log_event
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine, Iterable
+
+T = TypeVar("T")
+
+# How long stop() waits for the refreshes it cancelled. A token request usually ends within a second; the process is killed
+# 40 s after its SIGTERM (``DRAIN_WAIT_S`` in ``process_monitor.sh``), and two services stop one after the other.
+STOP_WAIT_SECONDS = 10.0
+
+
+async def finish_before_cancel(exchange_and_save: Coroutine[Any, Any, T]) -> T:
+    """Run a token exchange together with the save of what it returned. A caller cancelled meanwhile is cancelled only once
+    both have ended.
+
+    A provider that rotates refresh tokens has spent the old one when it answers, so stopping between the two loses the
+    sign-in. The caller keeps its locks until then, so nobody else spends the old token either."""
+    task = spawn_in_request(exchange_and_save)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        if not task.cancelled():
+            task.exception()  # retrieved: the caller is leaving, and the save logged why it failed
+        raise
+
+
+async def cancel_and_wait(tasks: Iterable[asyncio.Task], logger: logging.Logger) -> None:
+    """Cancel a stopping service's tasks and give one that is exchanging a token ``STOP_WAIT_SECONDS`` to save it: what is
+    still running when the event loop closes is cut off where it stands."""
+    cancelled = [task for task in tasks if task is not asyncio.current_task()]
+    for task in cancelled:
+        task.cancel()
+    running = {task for task in cancelled if not task.done()}
+    if not running:
+        return
+    _, unfinished = await asyncio.wait(running, timeout=STOP_WAIT_SECONDS)
+    if unfinished:
+        log_event(logger, "credential_refresh.stop_timeout", level=logging.WARNING, count=len(unfinished))
 
 
 def stored_refresh_token(record: dict[str, Any]) -> str | None:
