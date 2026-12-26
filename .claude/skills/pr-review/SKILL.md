@@ -68,6 +68,7 @@ Does the code do what the PR claims? Trace the happy path and the failure paths.
 - Functions over ~50 lines or with more than 3 levels of nesting usually hide a missing abstraction.
 - Dead code, commented-out blocks and TODOs without an owner should go.
 - Comments follow the rule in `AGENTS.md`: only the why the code cannot say.
+- Module guides: for each changed folder, read its `AGENTS.md` and its parents' (see "Module guides" in the root `AGENTS.md`). Flag a change that breaks a rule there, and a change that makes the guide wrong (a renamed file or symbol, a changed rule or step) without updating it in the same PR.
 
 ### 7. Extensibility
 
@@ -84,6 +85,8 @@ Does the code do what the PR claims? Trace the happy path and the failure paths.
 ### 9. Tests (brief)
 
 Name at most one or two test cases most likely to catch regressions, usually the happy path plus the failure mode the PR fixes.
+
+A PR that deletes a test file or test functions must name the test that replaces each (docs/test-plan/06-ci-and-execution.md §3 rule 5); flag one that does not. CI's `--base` test-inventory report lists the losses in the job summary, which this review does not see, so read them from the diff.
 
 ## Output
 

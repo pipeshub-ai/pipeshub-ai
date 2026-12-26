@@ -10,7 +10,7 @@ vi.mock('@/app/(main)/workspace/profile/api', () => ({
 }));
 
 import { useInitializeUserProfile } from '../use-initialize-user-profile';
-import { useUserStore } from '@/lib/store/user-store';
+import { selectNeedsFullName, useUserStore } from '@/lib/store/user-store';
 
 function answer(user: unknown, groups: unknown) {
   get.mockImplementation((url: string) => {
@@ -91,6 +91,37 @@ describe('useInitializeUserProfile isAdmin', () => {
   it('treats a user record without a role and no admin group as a member', async () => {
     answer({ fullName: 'A' }, [{ type: 'everyone' }]);
     expect(await resolvedIsAdmin()).toBe(false);
+  });
+});
+
+describe('useInitializeUserProfile name', () => {
+  const needsName = () => selectNeedsFullName(useUserStore.getState());
+
+  it('asks for a name only when the server answered without one', async () => {
+    answer(new Error('timeout'), new Error('timeout'));
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(false);
+
+    answer({ role: 'member' }, []);
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(true);
+
+    answer({ role: 'member', fullName: 'Ada' }, []);
+    await resolvedIsAdmin();
+    expect(needsName()).toBe(false);
+  });
+
+  it('keeps the known name and email when a later request fails, but not another person\'s', async () => {
+    answer({ role: 'member', fullName: 'Ada', email: 'ada@example.com' }, []);
+    await resolvedIsAdmin();
+    answer(new Error('timeout'), new Error('timeout'));
+    await resolvedIsAdmin();
+    expect(useUserStore.getState().profile).toMatchObject({ fullName: 'Ada', email: 'ada@example.com', isAdmin: null });
+
+    tokenUserId = 'u2';
+    await resolvedIsAdmin();
+    expect(useUserStore.getState().profile).toMatchObject({ userId: 'u2', email: null });
+    expect(useUserStore.getState().profile?.fullName).toBeUndefined();
   });
 });
 

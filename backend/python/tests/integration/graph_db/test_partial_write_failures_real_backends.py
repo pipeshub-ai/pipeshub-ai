@@ -67,7 +67,7 @@ is given a value that both stores refuse to write. Each test checks its setup
 took, that the write failed for the reason given, and that the same write
 succeeds once nothing is in its way.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_partial_write_failures_real_backends.py -m integration
 
@@ -109,7 +109,9 @@ from app.connectors.core.base.data_store import (
     graph_data_store as graph_data_store_module,
 )
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
+from app.connectors.sources.localKB.upload_grant import GrantedDocument
 from app.core.org_context import OrgContext, bind
 from app.models.entities import (
     AppRole,
@@ -123,26 +125,29 @@ from app.models.entities import (
 )
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
-from app.services.messaging.kafka.handlers import entity as entity_handler_module
 from app.services.messaging.kafka.handlers.entity import EntityEventService
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
 
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 
-pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
+pytestmark = [pytest.mark.integration, pytest.mark.timeout(300), pytest.mark.usefixtures("hard_delete_by_default")]
 
 logger = logging.getLogger("partial-write-failures-it")
 
 NEO4J_LOCK_TIMEOUT = "LockAcquisitionTimeout"
 ARANGO_CONFLICT = "1200"
+# The real check, for a test that needs retry_on_deadlock's rerun: the world fixture turns it off.
+_IS_RETRYABLE = graph_data_store_module._is_retryable
 
 
 @dataclass
@@ -201,7 +206,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         except Exception as exc:
             backend_unavailable(request.param, exc)
         cleanup.push_async_callback(graph.disconnect)
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = f"org-pw-{suffix}"
         processor.messaging_producer = MagicMock(
             send_message=AsyncMock(),
@@ -748,6 +753,37 @@ async def test_a_users_own_grants_go_from_many_records_and_nothing_else_does(wor
         assert await _readers(w, record.id, alice, bob) == {alice}
 
 
+async def test_every_grant_on_records_goes_whoever_holds_it_and_what_they_inherit_stays(world: _World) -> None:
+    """remove_grants_from_records deletes every permission edge on the records themselves, a user's and a group's alike, a
+    batch at a time, in the store's own edge shape; the record still inherits its drive's grant, and another record keeps
+    its own."""
+    w = world
+    alice, alice_email = await _add_user(w, "alice")
+    bob, bob_email = await _add_user(w, "bob")
+    carol, carol_email = await _add_user(w, "carol")
+    await _add_app(w, alice, bob, carol)
+    drive = _Target("record_group", w)
+    await drive.sync(alice_email)
+    team = _Target("user_group", w)
+    await team.sync(carol_email)
+    records = [_file(w, f"doc{i}", drive) for i in range(3)]
+    kept = _file(w, "kept", drive)
+    for record in (*records, kept):
+        await w.processor.on_updated_record_permissions(record, _grants(bob_email))
+        await _share_with(w, team, record)
+        assert await _readers(w, record.id, alice, bob, carol) == {alice, bob, carol}
+
+    removed = await w.processor.remove_grants_from_records([r.id for r in records], w.connector_id, batch=2)
+
+    assert removed == 6
+    for record in records:
+        assert await _sources(w, record.id, CollectionNames.RECORDS.value) == set()
+        assert await _links(w, record.id, drive) == BELONGS_AND_INHERITS
+        assert await _readers(w, record.id, alice, bob, carol) == {alice}
+    assert await _sources(w, kept.id, CollectionNames.RECORDS.value) == {bob, team.node.id}
+    assert await w.processor.remove_grants_from_records([r.id for r in records], w.connector_id) == 0
+
+
 async def _share_with(w: _World, target: _Target, record: FileRecord) -> None:
     """Let the user group or app role read the record."""
     entity_type = EntityType.GROUP if target.kind == "user_group" else EntityType.ROLE
@@ -973,7 +1009,8 @@ async def test_a_failed_permission_upgrade_keeps_the_old_permission(world: _Worl
 
     def upgrade(permission: Permission) -> Awaitable[object]:
         return w.processor.upsert_permission_edge(
-            alice, CollectionNames.USERS.value, record.id, CollectionNames.RECORDS.value, permission
+            alice, CollectionNames.USERS.value, record.id, CollectionNames.RECORDS.value, permission,
+            connector_id=record.connector_id,
         )
 
     # Neither store can write this edge: both refuse a map for createdAtTimestamp, which the
@@ -1053,7 +1090,7 @@ async def _kb_tree(w: _World) -> _KbTree:
     async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
         return w.processor
 
-    service = KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb)
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock(), processor_for_kb=processor_for_kb), w.org_id)
     created = await service.create_knowledge_base(user_id=owner, org_id=w.org_id, name="Handbook")
     assert created.get("success") is True, created
     kb_id = created["id"]
@@ -1147,11 +1184,11 @@ async def _failed_kb_move(
     causes: list[str] = []
     write = w.processor.on_records_moved
 
-    async def recording(moves: list) -> None:
+    async def recording(moves: list, **options: object) -> None:
         if before_write:
             await before_write()
         try:
-            await write(moves)
+            await write(moves, **options)
         except Exception as exc:
             causes.append(str(exc))
             raise
@@ -1273,6 +1310,58 @@ async def test_a_kb_move_into_a_folder_deleted_on_the_way_moves_nothing(world: _
 
 
 
+async def move_into_each_other(
+    service: KnowledgeBaseService, processor: DataSourceEntitiesProcessor, kb_id: str, user_id: str, a: str, b: str
+) -> list[dict]:
+    """Move *a* into *b* and *b* into *a*; neither is written before both have passed the service's first checks."""
+    both_checked = asyncio.Barrier(2)
+    write = processor.on_records_moved
+
+    async def together(moves: list, **options: object) -> None:
+        async with asyncio.timeout(30):
+            await both_checked.wait()
+        await write(moves, **options)
+
+    processor.on_records_moved = together
+    try:
+        return await asyncio.gather(
+            service.move_record(kb_id, a, b, user_id), service.move_record(kb_id, b, a, user_id)
+        )
+    finally:
+        processor.on_records_moved = write
+
+
+async def test_two_folders_moved_into_each_other_at_once_make_no_cycle(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world
+    # The second move's lock of the app document meets the first's. ArangoDB fails it at once with a conflict
+    # instead of waiting, and on_records_moved runs again, as in the service: the rerun sees the first move.
+    monkeypatch.setattr(graph_data_store_module, "_is_retryable", _IS_RETRYABLE)
+    kb = await _kb_tree(w)
+
+    answers = await move_into_each_other(kb.service, w.processor, kb.kb_id, kb.owner, kb.old, kb.new)
+
+    assert sorted(a.get("code", 200) for a in answers) == [200, 400], answers
+    refused = next(a for a in answers if a.get("code") == 400)
+    assert "circular reference" in refused["reason"], answers
+    # One folder is still at the root, the other in it.
+    assert sorted([await _parents(w, kb.old), await _parents(w, kb.new)]) in (
+        sorted([[kb.kb_id], [kb.old]]), sorted([[kb.kb_id], [kb.new]])
+    )
+
+
+async def test_a_name_taken_in_the_folder_while_the_move_is_under_way_is_refused(world: _World) -> None:
+    w = world
+    kb = await _kb_tree(w)
+
+    async def same_name_arrives() -> None:
+        made = await kb.service.create_nested_folder(kb.kb_id, kb.new, "Reports", kb.owner, w.org_id)
+        assert made.get("success") is True, made
+        w.ids.add(made["id"])
+
+    await _failed_kb_move(w, kb, kb.new, code=409, before_write=same_name_arrives)
+    assert await _parents(w, kb.reports) == [kb.old]
+
+
 def _in_trash(folder: str, action: str) -> str:
     return f"'{folder}' is in Recently deleted, so you can't {action}. Restore it first, or choose another folder."
 
@@ -1372,8 +1461,9 @@ async def test_a_folder_in_the_trash_takes_no_new_folder_and_no_upload(
     upload_refused = {"code": 409, "reason": _in_trash("New", "upload files to it")}
     checked = await kb.service.validate_folder_for_upload(kb.kb_id, kb.new, kb.owner, w.org_id)
     assert checked["valid"] is False and {k: checked[k] for k in upload_refused} == upload_refused, checked
-    files = [{"filePath": "q4.pdf", "record": {"recordName": "q4.pdf"}, "fileRecord": {"name": "q4.pdf"}}]
-    uploaded = await kb.service.upload_records_to_folder(kb.kb_id, kb.new, kb.owner, w.org_id, files)
+    files = [{"filePath": "q4.pdf", "record": {"_key": "q4", "recordName": "q4.pdf"}, "fileRecord": {"name": "q4.pdf"}}]
+    granted = {"q4": GrantedDocument("q4-doc", "application/pdf", "pdf")}
+    uploaded = await kb.service.upload_records_to_folder(kb.kb_id, kb.new, kb.owner, w.org_id, files, granted)
     assert uploaded["success"] is False and {k: uploaded[k] for k in upload_refused} == upload_refused, uploaded
 
     assert await _children(w, kb.new) == in_trash
@@ -1430,6 +1520,22 @@ async def _add_org(w: _World) -> None:
         collection=CollectionNames.ORGS.value,
     )
     w.ids.add(w.org_id)
+
+
+async def _add_org_app(w: _World) -> None:
+    """The connector as an app the org has: an agent may attach only knowledge its org has."""
+    now = get_epoch_timestamp_in_ms()
+    await w.graph.batch_upsert_nodes(
+        [{"id": w.connector_id, "name": "Drive", "type": "Drive", "appGroup": "Google Workspace",
+          "scope": "team", "isActive": True, "orgId": w.org_id, "createdAtTimestamp": now,
+          "updatedAtTimestamp": now}],
+        collection=CollectionNames.APPS.value,
+    )
+    await w.graph.batch_create_edges(
+        [{"from_id": w.org_id, "from_collection": CollectionNames.ORGS.value, "to_id": w.connector_id,
+          "to_collection": CollectionNames.APPS.value, "createdAtTimestamp": now}],
+        collection=CollectionNames.ORG_APP_RELATION.value,
+    )
 
 
 def _holding_org(w: _World) -> contextlib.AbstractAsyncContextManager[None]:
@@ -1502,7 +1608,7 @@ async def test_a_failed_knowledge_base_create_leaves_no_knowledge_base(world: _W
     w = world
     await _add_org(w)
     owner, _ = await _add_user(w, "owner")
-    service = KnowledgeBaseService(logger, w.graph, MagicMock())
+    service = bound_to_org(KnowledgeBaseService(logger, w.graph, MagicMock()), w.org_id)
 
     hold, _expected = _holding_org_app_link(w)
     async with hold:
@@ -1532,7 +1638,7 @@ async def test_with_create_transactions_off_a_failed_knowledge_base_create_leave
         await _add_org(w)
         owner, _ = await _add_user(w, "owner")
         async with _holding_org(w):
-            result = await KnowledgeBaseService(logger, graph, MagicMock()).create_knowledge_base(
+            result = await bound_to_org(KnowledgeBaseService(logger, graph, MagicMock()), w.org_id).create_knowledge_base(
                 user_id=owner, org_id=w.org_id, name="Handbook",
             )
         assert result.get("success") is False, result
@@ -1557,7 +1663,7 @@ async def test_a_failed_default_knowledge_base_create_leaves_no_knowledge_base(
     await _add_org(w)
     user_key, _ = await _add_user(w, "newcomer")
     service = _entity_service(w)
-    monkeypatch.setattr(entity_handler_module.ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
+    monkeypatch.setattr(ConnectorFactory, "create_and_start_sync", AsyncMock(return_value=None))
 
     hold, expected = _holding_org_app_link(w)
     async with hold:
@@ -1665,17 +1771,22 @@ async def test_a_failed_agent_create_leaves_no_agent(world: _World) -> None:
     """The agent node and its owner edge used to commit before the org's edge failed."""
     w = world
     await _add_org(w)
+    await _add_org_app(w)
     owner, _ = await _add_user(w, "owner")
     body = {"name": "Helper", "shareWithOrg": True, "knowledge": [{"connectorId": w.connector_id}]}
 
     # The org's READER edge is the agent's third write, after the node and the owner's edge.
     hold = _holding_org(w) if w.neo4j else _arango_unique(w, CollectionNames.PERMISSION.value, ["_to"])
+    # The auth middleware binds the caller's org; this calls the route directly.
+    caller_org = OrgContext(w.org_id, owner, "user", "jwt", "req-test")
     async with hold:
-        assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
+        with bind(caller_org):
+            assert await _route_failure(lambda: create_agent(_route_request(w, owner, body))) == 500
 
     assert await _agents_by(w, owner) == []
 
-    response = await create_agent(_route_request(w, owner, body))
+    with bind(caller_org):
+        response = await create_agent(_route_request(w, owner, body))
     assert response.status_code == 200
     (agent,) = await _agents_by(w, owner)
     assert await _sources(w, agent.get("id") or agent["_key"], CollectionNames.AGENT_INSTANCES.value) == {

@@ -29,8 +29,7 @@ from app.migrations.all_team_migration import run_all_team_migration
 from app.modules.indexing import named_entity_completion
 from app.modules.transformers.blob_storage import StorageDocumentNotFoundError
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
-
-from .test_legacy_migrations import orgs as orgs
+from tests.support.config_double import bridge_cas_class
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Coroutine
@@ -46,6 +45,7 @@ async def unbound(coro: Coroutine[Any, Any, Any]) -> Any:  # noqa: ANN401
     return await asyncio.create_task(coro, context=contextvars.Context())
 
 
+@bridge_cas_class
 class _KV:
     """The configuration store, in memory."""
 
@@ -57,6 +57,13 @@ class _KV:
 
     async def set_config(self, key: str, value: object, **_kw: object) -> bool:
         self.values[key] = value
+        return True
+
+    async def compare_and_set_config(self, key, expected, new) -> bool:
+        # The connector processor keeps per-connector state by compare-and-set (SourceAccounts).
+        if await self.get_config(key) != expected:
+            return False
+        await self.set_config(key, new)
         return True
 
     async def delete_config(self, key: str) -> bool:

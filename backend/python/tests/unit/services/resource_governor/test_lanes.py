@@ -429,7 +429,7 @@ class TestStartTogether:
         args = {"dir": str(lane_dir), "lanes": 4, "mem_limit": 10 * GIB, "mem_raw": GIB, "stop_after": 0.1}
         try:
             # The blip has no "dir", so it dies before it reports ready.
-            with pytest.raises(json.JSONDecodeError):
+            with pytest.raises(AssertionError, match="printed nothing"):
                 start_together("admit", args, 2, blip={"seconds": 0.1})
             assert len(started) == 3
             assert all(proc.poll() is not None for proc in started)

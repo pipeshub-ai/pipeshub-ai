@@ -24,6 +24,8 @@ from typing_extensions import override
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 # ---------------------------------------------------------------------------
 # Enums
@@ -360,9 +362,11 @@ class ClickUpClient(IClient):
                                     or client_secret
                                 )
                                 break
+                    except SecretUnavailable:
+                        raise
                     except Exception as e:
                         logger.warning(
-                            f"Failed to fetch shared OAuth config: {e}"
+                            f"Failed to fetch shared OAuth config: {error_text(e)}"
                         )
 
                 if not access_token:
@@ -401,7 +405,7 @@ class ClickUpClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build ClickUp client from services: {str(e)}"
+                f"Failed to build ClickUp client from services: {error_text(e)}"
             )
             raise
 
@@ -471,9 +475,11 @@ class ClickUpClient(IClient):
                                 or client_secret
                             )
                             break
+                except SecretUnavailable:
+                    raise
                 except Exception as e:
                     logger.warning(
-                        f"Failed to fetch shared OAuth config: {e}"
+                        f"Failed to fetch shared OAuth config: {error_text(e)}"
                     )
 
             oauth_cfg = ClickUpOAuthConfig(
@@ -486,7 +492,7 @@ class ClickUpClient(IClient):
 
         except Exception as e:
             logger.error(
-                f"Failed to build ClickUp client from toolset: {str(e)}"
+                f"Failed to build ClickUp client from toolset: {error_text(e)}"
             )
             raise
 
@@ -508,7 +514,7 @@ class ClickUpClient(IClient):
                 )
             return cast(dict[str, Any], raw)
         except Exception as e:
-            logger.error(f"Failed to get ClickUp connector config: {e}")
+            logger.error(f"Failed to get ClickUp connector config: {error_text(e)}")
             raise ValueError(
                 f"Failed to get ClickUp connector configuration "
                 f"for instance {connector_instance_id}"

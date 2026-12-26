@@ -5,7 +5,21 @@ import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-bu
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
 const addToast = vi.hoisted(() => vi.fn());
-vi.mock('@/lib/api', () => ({ apiClient: api, streamSSERequest: vi.fn() }));
+const router = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn(), back: vi.fn(), refresh: vi.fn() }));
+vi.mock('@/lib/api', () => ({
+  apiClient: api,
+  sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
+  streamSSERequest: vi.fn(),
+}));
+// The Plan section shows once the plan is known; these tests follow its link from a Community install.
+vi.mock('@/app/(main)/workspace/license/use-current-plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/app/(main)/workspace/license/use-current-plan')>()),
+  useCurrentPlan: () => 'community',
+}));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => router,
+}));
 vi.mock('@/lib/store/toast-store', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/store/toast-store')>()),
   useToastStore: (select: (s: { addToast: typeof addToast }) => unknown) => select({ addToast }),
@@ -14,10 +28,15 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
-// The general page's extra cards as this repository binds them, whatever `@/config` a build supplies.
+// The general page's extra cards and Edition section as this repository binds them, whatever `@/config` a build
+// supplies. The page alone otherwise: the edition's form settings and extras are empty here. What an edition puts in
+// them has its own tests.
 vi.mock('@/config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/config')>()),
   GeneralSettingsExtras: (await import('../components/general-settings-extras')).GeneralSettingsExtras,
+  WorkspaceEditionSection: (await import('../edition-section')).WorkspaceEditionSection,
+  GeneralPageExtras: () => null,
+  useGeneralPageSettings: (await import('../general-page-settings')).useNoGeneralPageSettings,
 }));
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => <div>loading</div> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
@@ -39,6 +58,7 @@ import { useUserStore } from '@/lib/store/user-store';
 import { useFeatureFlagsStore, type AgentHarnessRollout } from '@/lib/store/feature-flags-store';
 import { HARNESS_ORG_ANSWERS, SURFACES_SHOWN } from '@/lib/store/__tests__/harness-org-answers';
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { toast } from '@/lib/store/toast-store';
 
 const ORG = {
   _id: 'o1',
@@ -48,15 +68,11 @@ const ORG = {
   permanentAddress: { addressLine1: '1 Main St', city: 'Springfield', state: 'IL', postCode: '62701', country: 'US' },
 };
 let org = ORG;
-let metrics: Promise<{ data: unknown }> | null = null;
 
 function answerReads() {
   api.get.mockImplementation(async (url: string) => {
     if (url === '/api/v1/org') return { status: 200, data: org };
     if (url === '/api/v1/org/logo') return { status: 204, data: new Blob([]) };
-    if (url === '/api/v1/configurationManager/metricsCollection') {
-      return metrics ?? { status: 200, data: { enableMetricCollection: 'false' } };
-    }
     throw new Error(`unexpected GET ${url}`);
   });
 }
@@ -87,7 +103,6 @@ describe('General settings page', () => {
     clearSessionCache();
     useGeneralStore.getState().reset();
     org = ORG;
-    metrics = null;
     answerReads();
     api.put.mockResolvedValue({ data: {} });
     URL.createObjectURL = vi.fn(() => 'blob:preview');
@@ -126,52 +141,42 @@ describe('General settings page', () => {
     expect(form().displayName).toBe('Acme');
     expect(calls('/api/v1/org')).toBe(1);
     expect(calls('/api/v1/org/logo')).toBe(1);
-    expect(calls('/api/v1/configurationManager/metricsCollection')).toBe(1);
   });
 
-  it('never asks a member for the metrics setting', async () => {
+  it('with nothing added by the edition, an admin gets the form and a save sends the org fields alone', async () => {
+    await renderPage();
+
+    expect(screen.getByDisplayValue('Acme Inc')).toBeTruthy();
+    expect(screen.queryByRole('switch')).toBeNull();
+    // The version section reads the build info on every install; nothing else beyond the org's fields.
+    expect(api.get.mock.calls.map(([url]) => url).sort()).toEqual(['/api/v1/build-info', '/api/v1/org', '/api/v1/org/logo']);
+    // Nothing is unsaved yet: the save bar is put away.
+    expect(screen.getByRole('button', { name: /save/i }).closest('[inert]')).not.toBeNull();
+
+    act(() => useGeneralStore.getState().setField('displayName', 'Acme Labs'));
+    org = { ...ORG, shortName: 'Acme Labs' };
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(calls('/api/v1/org')).toBe(2));
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.put).toHaveBeenCalledWith('/api/v1/org/', {
+      registeredName: 'Acme Inc',
+      shortName: 'Acme Labs',
+      contactEmail: 'admin@acme.test',
+      permanentAddress: { addressLine1: '1 Main St', country: 'US', state: 'IL', city: 'Springfield', postCode: '62701' },
+    });
+    expect(useGeneralStore.getState().isDirty()).toBe(false);
+  });
+
+  it('a member gets the read-only page', async () => {
     signedIn(false);
 
     await renderPage();
 
     expect(screen.getByDisplayValue('Acme Inc')).toBeTruthy();
-    expect(calls('/api/v1/configurationManager/metricsCollection')).toBe(0);
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
   });
 
-  it("waits for an admin's metrics setting before showing the form", async () => {
-    let finish: (value: { data: unknown }) => void = () => undefined;
-    metrics = new Promise((resolve) => { finish = resolve; });
-    renderInTheme(<GeneralPage />);
-    await waitFor(() => expect(calls('/api/v1/configurationManager/metricsCollection')).toBe(1));
-    expect(useGeneralStore.getState().isLoading).toBe(true);
-
-    await act(async () => {
-      finish({ data: { enableMetricCollection: 'true' } });
-    });
-
-    await waitFor(() => expect(useGeneralStore.getState().isLoading).toBe(false));
-    expect(form().dataCollection).toBe(true);
-  });
-
-  it('saving the name and the data-collection switch together keeps the new values and raises no load error', async () => {
-    await renderPage();
-    act(() => {
-      useGeneralStore.getState().setField('displayName', 'Acme Labs');
-      useGeneralStore.getState().setField('dataCollection', true);
-    });
-    org = { ...ORG, shortName: 'Acme Labs' };
-    // The metrics reread after the toggle fails: it must not undo the switch or toast a load error.
-    metrics = Promise.reject(new Error('down'));
-    metrics.catch(() => undefined);
-
-    fireEvent.click(screen.getByRole('button', { name: /save/i }));
-
-    await waitFor(() => expect(calls('/api/v1/configurationManager/metricsCollection')).toBe(2));
-    await waitFor(() => expect(calls('/api/v1/org')).toBe(2));
-    expect(form()).toMatchObject({ displayName: 'Acme Labs', dataCollection: true });
-    expect(useGeneralStore.getState().isDirty()).toBe(false);
-    expect(addToast).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.loadError' }));
-  });
 
   it('uploading a logo keeps unsaved edits and shows the stored logo', async () => {
     await renderPage();
@@ -193,6 +198,7 @@ describe('General settings page', () => {
   });
 
   it('a failed upload goes back to the saved logo and shows the error', async () => {
+    const errorToast = vi.spyOn(toast, 'error');
     await renderPage();
     api.put.mockRejectedValueOnce(new Error('too large'));
 
@@ -202,7 +208,7 @@ describe('General settings page', () => {
     });
 
     await waitFor(() =>
-      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.logoUploadError' })),
+      expect(errorToast).toHaveBeenCalledWith('workspace.general.toasts.logoUploadError', expect.anything()),
     );
     expect(screen.getByTestId('logo').getAttribute('data-src')).toBe('');
   });
@@ -218,14 +224,9 @@ describe('General settings page', () => {
 
     expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.loadError' }));
-    // The save bar stays rendered but hidden, out of the tab order, and Save does nothing.
-    const save = screen.getByRole('button', { name: /save/i });
-    expect(save.closest('[inert]')).not.toBeNull();
-    fireEvent.click(save);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(api.put).not.toHaveBeenCalled();
+    // The failure stands in place of the form, so there is nothing to save.
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /try again|tryAgain/i })).toBeTruthy();
   });
 
   it('an org read that failed before this visit is retried: the form fills and no load error shows', async () => {
@@ -248,12 +249,57 @@ describe('General settings page', () => {
   it('a logo that cannot be read leaves the page usable', async () => {
     api.get.mockImplementation(async (url: string) => {
       if (url === '/api/v1/org/logo') throw new Error('down');
-      return url === '/api/v1/org' ? { status: 200, data: org } : { status: 200, data: { enableMetricCollection: 'false' } };
+      return { status: 200, data: org };
     });
 
     await renderPage();
 
     expect(form().displayName).toBe('Acme');
     expect(screen.getByTestId('logo').getAttribute('data-src')).toBe('');
+  });
+
+  describe('the Edition link, with the form edited', () => {
+    const editionLink = () => screen.getByRole('link', { name: 'workspace.enterprise.seePlans' });
+
+    it('asks before leaving, and goes on to the Enterprise page once the edits are discarded', async () => {
+      await renderPage();
+      await screen.findByDisplayValue('Acme Inc');
+      act(() => useGeneralStore.getState().setField('city', 'Shelbyville'));
+
+      fireEvent.click(editionLink());
+
+      expect(router.push).not.toHaveBeenCalled();
+      fireEvent.click(await screen.findByRole('button', { name: 'workspace.general.discardDialog.confirm' }));
+      expect(form().city).toBe('Springfield');
+      expect(router.push.mock.calls[0][0].replace(/\/$/, '')).toBe('/workspace/enterprise');
+    });
+
+    it('stays, with the edits kept, when the admin continues editing', async () => {
+      await renderPage();
+      await screen.findByDisplayValue('Acme Inc');
+      act(() => useGeneralStore.getState().setField('city', 'Shelbyville'));
+
+      fireEvent.click(editionLink());
+      fireEvent.click(await screen.findByRole('button', { name: 'workspace.general.discardDialog.cancel' }));
+
+      expect(form().city).toBe('Shelbyville');
+      expect(router.push).not.toHaveBeenCalled();
+      // A later Discard from the save bar only discards: the link it was opened for is forgotten.
+      act(() => useGeneralStore.getState().setDiscardDialogOpen(true));
+      fireEvent.click(await screen.findByRole('button', { name: 'workspace.general.discardDialog.confirm' }));
+      expect(router.push).not.toHaveBeenCalled();
+    });
+
+    it('leaves without asking when nothing is edited', async () => {
+      await renderPage();
+      await screen.findByDisplayValue('Acme Inc');
+
+      const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+      editionLink().dispatchEvent(event);
+
+      expect(screen.queryByRole('button', { name: 'workspace.general.discardDialog.confirm' })).toBeNull();
+      // next/link handles the click itself; the page did not stop it.
+      expect(router.push).not.toHaveBeenCalled();
+    });
   });
 });

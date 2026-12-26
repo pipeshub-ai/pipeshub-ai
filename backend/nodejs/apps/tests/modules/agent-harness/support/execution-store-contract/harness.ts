@@ -86,6 +86,11 @@ export interface ContractBackend {
   deletePayload(orgId: string, ref: string): Promise<void>;
   /** Clears shared state; the sweeper is global, so cases must not see each other. */
   reset?(): Promise<void>;
+  /**
+   * Clears the run's stored class and rank, as a run admitted before priority classes existed. Every backend the
+   * contract runs on has it: the priority cases fail without it.
+   */
+  unrank?(orgId: string, runId: string): Promise<void>;
   /** Child admission and lookups (P6.1). */
   childRuns?: ChildRunStore;
   /** The ledger the child store opens children's accounts in (P6.5). */

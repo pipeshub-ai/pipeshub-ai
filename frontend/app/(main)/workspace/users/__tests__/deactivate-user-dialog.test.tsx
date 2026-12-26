@@ -37,7 +37,7 @@ describe('Deactivate and reactivate a member', () => {
     renderDialog('deactivate', onConfirm);
     expect(screen.getByText('Deactivate Max Muster?')).toBeTruthy();
     expect(screen.getByText(/any work an agent is doing for them stops now/)).toBeTruthy();
-    expect(screen.getByText('Their schedules and triggers are paused.')).toBeTruthy();
+    expect(screen.getByText('Their schedules and triggers are paused, and their personal connectors are turned off.')).toBeTruthy();
     expect(screen.getByText(/access tokens are revoked/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
     expect(onConfirm).toHaveBeenCalledTimes(1);
@@ -46,7 +46,7 @@ describe('Deactivate and reactivate a member', () => {
   it('DEACT-UI-2: reactivating says nothing restarts and schedules stay paused', () => {
     renderDialog('reactivate');
     expect(screen.getByText('Reactivate Max Muster?')).toBeTruthy();
-    expect(screen.getByText(/Nothing that was stopped restarts: their schedules stay paused/)).toBeTruthy();
+    expect(screen.getByText(/Nothing that was stopped restarts: their schedules stay paused and their personal connectors stay off/)).toBeTruthy();
     expect(screen.getByText('They need to create new access tokens.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Reactivate' })).toBeTruthy();
   });

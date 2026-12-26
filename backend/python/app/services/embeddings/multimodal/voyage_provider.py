@@ -22,6 +22,7 @@ from app.services.llm_gateway.embedding_gateway import (
     get_embedding_gateway,
 )
 from app.services.llm_gateway.wire import refused_by_allowance
+from app.utils.error_class import failure_reason
 
 _CONCURRENCY_LIMIT = 5
 _DEFAULT_BATCH_SIZE = 7
@@ -37,6 +38,11 @@ class VoyageMultimodalProvider(IMultimodalEmbeddingProvider):
     @property
     def provider_name(self) -> str:
         return "voyage"
+
+    @property
+    def announces_model_calls(self) -> bool:
+        # Images go through the configured embeddings client, which the model factory wraps.
+        return True
 
     async def embed_images(self, image_base64s: list[str]) -> list[ImageEmbeddingResult]:
         batch_size = getattr(self.dense_embeddings, "batch_size", _DEFAULT_BATCH_SIZE)
@@ -69,10 +75,11 @@ class VoyageMultimodalProvider(IMultimodalEmbeddingProvider):
                 except Exception as e:
                     if refused_by_allowance(e):
                         raise  # the job's send allowance is spent: not one image's failure
+                    reason = failure_reason(e)
                     if self.logger:
-                        self.logger.warning(f"Voyage batch {batch_start} failed: {e}")
+                        self.logger.warning(f"Voyage batch {batch_start} failed: {reason}")
                     return [
-                        ImageEmbeddingResult(index=batch_start + i, error=str(e))
+                        ImageEmbeddingResult(index=batch_start + i, error=reason)
                         for i in range(len(batch_imgs))
                     ]
 

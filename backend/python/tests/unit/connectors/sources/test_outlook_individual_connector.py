@@ -1657,6 +1657,7 @@ class TestCoverageBoostBranches:
 
         # api failure
         connector.creator_email = "u@test.com"
+        connector._get_fresh_graph_client = AsyncMock(return_value=connector.external_outlook_client)
         connector.external_outlook_client.me_list_mail_folders = AsyncMock(
             return_value=MagicMock(success=False, error="fail", data=None)
         )
@@ -1692,9 +1693,10 @@ class TestCoverageBoostBranches:
     async def test_get_folder_options_exception_path(self, connector):
         connector.external_outlook_client = MagicMock()
         connector.creator_email = "u@test.com"
+        connector._get_fresh_graph_client = AsyncMock(return_value=connector.external_outlook_client)
         connector.external_outlook_client.me_list_mail_folders = AsyncMock(side_effect=Exception("boom"))
-        resp = await connector._get_folder_options(page=1, limit=20, search=None)
-        assert resp.success is False
+        with pytest.raises(Exception, match="boom"):
+            await connector._get_folder_options(page=1, limit=20, search=None)
 
 
 class TestCoverageBoostDeltaAndFolders:

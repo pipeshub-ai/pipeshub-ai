@@ -15,6 +15,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../../src/libs/errors/http.errors'
+import { withTokenOrg } from '../../../helpers/request-org-context'
 
 type Row = Record<string, any>
 type Filter = Record<string, unknown>
@@ -162,7 +163,7 @@ describe('StorageController artifact sets', () => {
       }),
     }
     const logger = { info: sinon.stub(), error: sinon.stub(), warn: sinon.stub(), debug: sinon.stub() }
-    controller = new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, kv as any)
+    controller = withTokenOrg(new StorageController({ endpoint: 'http://localhost:3000' } as any, logger as any, kv as any))
     adapter = {
       signObjectUrl: sinon.stub().callsFake(async (key: string, opts: { method: string }) => ({
         url: `https://signed.example/${key}?method=${opts.method}`,

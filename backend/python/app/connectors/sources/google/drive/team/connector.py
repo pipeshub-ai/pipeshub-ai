@@ -4,8 +4,6 @@ import hashlib
 import json
 import logging
 import secrets
-import shutil
-import tempfile
 import uuid
 from enum import Enum
 from contextvars import ContextVar
@@ -13,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from logging import Logger
-from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, AsyncGenerator, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
@@ -37,8 +35,8 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorInitError,
 )
+from app.connectors.core.base.connector.source_user_listing import SourceUserListing
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
-    PERMISSION_HIERARCHY,
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
@@ -74,6 +72,7 @@ from app.connectors.core.registry.filters import (
     load_connector_filters,
 )
 from app.connectors.sources.google.common.apps import GoogleDriveTeamApp
+from app.connectors.sources.google.common.directory_listing import partial_directory_reason
 from app.connectors.core.base.source_metadata import (
     HELD_DRIVE_METADATA,
     DriveMetadata,
@@ -126,7 +125,7 @@ from app.connectors.sources.google.drive.utils.drive_shortcuts import (
 from app.connectors.sources.google.common.connector_google_exceptions import (
     GoogleDriveError,
 )
-from app.connectors.sources.google.drive.utils.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
+from app.connectors.core.base.sync_point.checkpoint_hold import MAX_HELD_RUNS, hold_again, released
 from app.connectors.sources.google.drive.utils.drive_run_report import (
     DriveRunReport,
     message_for_connection_failure,
@@ -144,7 +143,6 @@ from app.connectors.sources.google.drive.team.drive_access import (
     DrivePermissionBatch,
     grants_to_store,
     is_drive_organizer,
-    item_inherits_parent,
     permission_is_direct,
 )
 from app.connectors.sources.google.drive.utils.folder_filter_utils import (
@@ -176,9 +174,25 @@ from app.connectors.sources.google.drive.utils.folder_filter_utils import (
     sharing_refused,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
+from app.ee.permission_sync.google_drive_workspace import (
+    ALL_MEMBERS_GROUP_ID,
+    AUDIENCE_PROBES,
+    DOMAIN_MEMBERS_GROUP_PREFIX,
+    DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX,
+    FILTER_CLEANUP_PAGE_SIZE,
+    STAND_IN_CLEANED_DRIVES,
+    STAND_IN_CLEANUP_SYNC_POINT_KEY,
+    GoogleDriveWorkspacePermissionsMixin,
+    _add_reach_candidate,
+    _email_domain,
+    _EmptyPermissionList,
+    _failed_items,
+    _is_audience_group,
+    _RemovalUndecided,
+    _sole_domain_share,
+)
 from app.models.entities import (
     AppUser,
-    AppUserGroup,
     FileRecord,
     Record,
     RecordGroup,
@@ -194,11 +208,14 @@ from app.sources.external.google.admin.admin import GoogleAdminDataSource
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf, safe_conversion_input
+from app.utils.temp_sweep import CONVERSION_PREFIX, owned_mkdtemp, remove_owned
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 
@@ -226,38 +243,12 @@ FOREIGN_SHARED_DRIVES_SYNC_POINT_KEY = "foreign_shared_drives"
 FOREIGN_SHARED_DRIVE_DESCRIPTION = "Shared Drive of another organization"
 FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY = "foreign_limited_subtrees"
 FOREIGN_DRIVE_PAGE_SIZE = 500
-DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX = "shared_drive_restrictions_"
-# Stored beside the member groups' digests: the drive's direct members, whom a members-only drive's grants depend on.
-DRIVE_DIRECT_MEMBERS_MARK = "drive-members"
 # On a user's shared drive sync point whose token a relist dropped: the changes that token would still have reported
 # are lost, so once that user's listing of the drive is complete, a stored item it did not see is checked as removed.
 DRIVE_RELISTED = "relisted_without_token"
 DRIVE_RESTRICTION_FLAGS = ("driveMembersOnly", "domainUsersOnly")
 # Set once a full read has written the audience grants (discoverable domain and "anyone" shares).
 DISCOVERABLE_SHARES_SYNC_POINT_KEY = "discoverable_shares_read"
-# Groups holding the enabled people a discoverable share is open to: everyone ("anyone" shares), and one per
-# verified domain (domain shares). Ids have no "@", so they are never mistaken for a Workspace group.
-ALL_MEMBERS_GROUP_ID = "workspace-members"
-DOMAIN_MEMBERS_GROUP_PREFIX = "domain-members:"
-# Google's answers, per verified domain D and each other verified domain E, to whether a share with D reaches the
-# people of E, and how long one is trusted before it is asked again.
-DOMAIN_REACH_SYNC_POINT_PREFIX = "domain_share_reach_"
-DOMAIN_REACH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
-# A check that learns nothing keeps the last answer; a yes not answered again for this long reaches D's own people only.
-DOMAIN_REACH_KEEP_MAX_MS = 30 * 24 * 60 * 60 * 1000
-# Files kept per domain to ask that with, and at most this many with the same owners.
-REACH_CANDIDATES = 6
-REACH_CANDIDATES_PER_OWNER = 2
-# The membership digests of the audience groups as last written, so an unchanged group is not written again.
-AUDIENCE_DIGESTS_SYNC_POINT_KEY = "audience_group_digests"
-# All of them are written again once the last full write is this old: an edge removed in the store, not at the source
-# (a person removed and added back), comes back.
-AUDIENCE_REWRITE_MAX_AGE_MS = 24 * 60 * 60 * 1000
-# People of an audience asked whether they can still open a file. Everyone in an audience has the same access, so
-# a clean "no" from each of them shows the share is gone; more than one allows for a person who cannot use Drive.
-AUDIENCE_PROBES = 3
-# Set when a drive's items were synced under assumed restrictions: the next answer that has them lists it in full.
-DRIVE_RESTRICTIONS_ASSUMED = "assumed"
 # On a user's checkpoint: read the files shared with them again before the token moves on (a drive's limits changed).
 RESEED_SHARED_WITH_ME = "reseed_shared_with_me"
 # On a checkpoint: items its listing failed to read, read again by id on later runs until each one succeeds, so a
@@ -272,42 +263,35 @@ FEED_FAILED_ITEMS = "feed_failed_items"
 # run ahead of that run's new ones, so the change feed never starts over for them. The first key holds the first part
 # and the count of parts ("parts"); the others are "<key>_part<n>".
 FEED_FAILED_QUEUE_SYNC_POINT_PREFIX = "feed_failed_queue_"
-# On the connector's checkpoint: stored My Drive items whose permission list came back empty, with the runs in a
-# row it did, as JSON text of {file id: runs}. After MAX_HELD_RUNS their grants are cut down to what is proven.
-EMPTY_LIST_RUNS_SYNC_POINT_KEY = "empty_permission_list_runs"
 # Removed files whose check stayed undecided for MAX_UNRECOGNISED_403_RUNS runs, as "fileId:driveId", per user and per
 # user and shared drive, on keys of their own: re-reading a feed in full deletes its checkpoint, never these. Each is
 # kept and checked again on later runs until a clean answer settles it, without holding anything. None is ever dropped
 # unsettled: a list holds MAX_UNDECIDED_REMOVALS entries per key and goes on to "<key>_part<n>" keys, n from 1, their
 # count kept as UNDECIDED_PARTS on the first key. A run checks one part again, the parts in turn (UNDECIDED_NEXT_PART).
 UNDECIDED_REMOVALS_SYNC_POINT_PREFIX = "undecided_removals_"
-# Per user: items below a folder they lost whose check of their own access failed, asked again on later runs. Not an
-# undecided removal: nothing reported these items removed, so they are never settled as one.
-# Items whose sharing nobody synced can read again and whose holders' check failed, asked again on later runs.
-HOLDER_RECHECK_SYNC_POINT_KEY = "drive_holder_recheck"
 UNDECIDED_REMOVALS = "entries"
 MAX_UNDECIDED_REMOVALS = MAX_FAILED_ITEMS
 UNDECIDED_PARTS = "parts"
 UNDECIDED_NEXT_PART = "next_part"
 # Every undecided list's first key, so a full sync's cleanup spares their files whoever is synced (`keys`).
 UNDECIDED_REMOVAL_KEYS_SYNC_POINT_KEY = "undecided_removal_keys"
-# On the connector's checkpoint: the shared drives every member has listed again once, so no grant an earlier
-# version gave a reader of an item to stand in for their membership is left on the items they can see.
-STAND_IN_CLEANUP_SYNC_POINT_KEY = "stand_in_grants_cleared"
-STAND_IN_CLEANED_DRIVES = "drives"
 # On the connector's checkpoint: folders that turned limited whose stored descendants still need checking for
 # members the limit cuts out, as JSON text of [{"drive", "folder", "after": last record id checked}] (a graph store
 # may not hold a list of objects as a property).
 LIMITED_SUBTREES_SYNC_POINT_KEY = "limited_subtrees_pending"
-# Descendants checked per run; the rest wait for the next run.
-LIMITED_SUBTREE_MAX_CHECKS = 2000
 # The list of the unseen audience files a full sync's cleanup could not decide, tied to no user (no source user id is
 # "kept"): every run checks them again, as those of a user no longer in the directory.
 UNDECIDED_KEPT_KEY = f"{UNDECIDED_REMOVALS_SYNC_POINT_PREFIX}kept"
 # Records noted kept through a full sync per call.
 KEPT_RECORDS_BATCH = 100
-# The ids of the items that failed in the listing this task is reading (each user's sync runs in its own task).
-_failed_items: ContextVar[set[str] | None] = ContextVar("drive_failed_items", default=None)
+# The grants the reindex this task runs has written (None outside a reindex): its outside collaborators need app
+# membership from it, as a sync gives them theirs.
+_reindex_grants: ContextVar[list[Permission] | None] = ContextVar("drive_reindex_grants", default=None)
+
+
+def _note_grants(permissions: Iterable[Permission]) -> None:
+    if (granted := _reindex_grants.get()) is not None:
+        granted.extend(permissions)
 class _Withdrawal(Enum):
     """What applying a deletion or removal did, recorded for the user's sync only from that outcome (never before
     it): `_record_withdrawal`."""
@@ -354,54 +338,6 @@ def _record_withdrawal(file_id: str | None, outcome: "_Withdrawal | None", *, fo
         w.unsettled.add(file_id)
     elif outcome is _Withdrawal.KEPT:
         w.kept.add(file_id)
-FILTER_CLEANUP_PAGE_SIZE = 500
-
-
-
-def _failure_summary(error: Exception) -> str:
-    """What a failed source call said, safe to log: the HTTP status and Drive's reasons, never the request."""
-    if isinstance(error, HttpError):
-        reasons = ", ".join(sorted(drive_error_reasons(error))) or "no reason given"
-        return f"HTTP {error.resp.status}: {reasons}"
-    return type(error).__name__
-
-
-def _is_audience_group(group_id: str | None) -> bool:
-    return bool(group_id) and (group_id == ALL_MEMBERS_GROUP_ID or group_id.startswith(DOMAIN_MEMBERS_GROUP_PREFIX))
-
-
-def _email_domain(email: str | None) -> str:
-    return (email or "").lower().rpartition("@")[2]
-
-
-def _sole_domain_share(permissions: list[dict]) -> tuple[str, list[str]] | None:
-    """(domain, owner emails) when a file's only permissions are its owners and one discoverable domain share: then
-    a person of another domain can open it only if that share reaches them. None otherwise."""
-    live = [p for p in permissions if not p.get("deleted")]
-    owners = [p for p in live if p.get("role") == "owner"]
-    shares = [p for p in live if p.get("role") != "owner"]
-    if not owners or any(p.get("type") != "user" or not p.get("emailAddress") for p in owners) or len(shares) != 1:
-        return None
-    share = shares[0]
-    if share.get("type") != "domain" or share.get("allowFileDiscovery") is not True or not share.get("domain"):
-        return None
-    return share["domain"].lower(), [p["emailAddress"].lower() for p in owners]
-
-
-def _add_reach_candidate(candidates: list[dict], candidate: dict) -> None:
-    if (
-        len(candidates) < REACH_CANDIDATES
-        and all(c["file_id"] != candidate["file_id"] for c in candidates)
-        and sum(c["owners"] == candidate["owners"] for c in candidates) < REACH_CANDIDATES_PER_OWNER
-    ):
-        candidates.append(candidate)
-
-
-def _role_rank(permission: Permission | None, stored_role: str | None = None) -> int:
-    """How much a grant (or, without one, a stored role) allows, to keep a person's highest."""
-    return PERMISSION_HIERARCHY.get(permission.type.value if permission else stored_role or "", 0)
-
-
 def _delegated_scopes() -> list[str]:
     """Every scope this connector's delegated tokens ask for: Drive as each user, the directory as the admin.
     A domain-wide delegation grant missing any of them makes Google refuse the whole token request."""
@@ -410,14 +346,6 @@ def _delegated_scopes() -> list[str]:
 
 class _ItemReadFailed(Exception):
     """An item's permissions could not be read: it is neither changed nor unchanged."""
-
-
-class _EmptyPermissionList(RuntimeError):
-    """A permission list with no entries where the item must have some: not an answer for it."""
-
-
-class _RemovalUndecided(RuntimeError):
-    """Whether anyone but the user who lost a file can still open it is not known yet."""
 
 
 class _Settled(Enum):
@@ -567,7 +495,7 @@ class _Settled(Enum):
     )\
     .build_decorator()
 
-class GoogleDriveTeamConnector(BaseConnector):
+class GoogleDriveTeamConnector(GoogleDriveWorkspacePermissionsMixin, BaseConnector):
     def __init__(
         self,
         logger: Logger,
@@ -602,10 +530,13 @@ class GoogleDriveTeamConnector(BaseConnector):
         self.user_sync_point = _create_sync_point(SyncDataPointType.USERS)
         self.user_group_sync_point = _create_sync_point(SyncDataPointType.GROUPS)
         self.connector_id = connector_id
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
 
         # Batch processing configuration
         self.batch_size = 100
         self._sync_ledger = FullSyncLedger()
+        # The My Drive root of every user this run syncs: only its owner can read one (see _sweep_placeholder_records).
+        self._my_drive_root_ids: set[str] = set()
         # Guards the read-modify-write of the undecided lists' key index across concurrent user tasks.
         self._undecided_keys_lock = asyncio.Lock()
         # The undecided lists this run checked again; the rest are checked after every user's run.
@@ -733,10 +664,16 @@ class GoogleDriveTeamConnector(BaseConnector):
         self._returning_emails: set[str] = set()
         # Whether this run's user listing was cut (an empty page before its end); see _sync_users.
         self._listing_cut = False
+        # This sync's user listing: each user's primary email and aliases (but the admin's aliases: a creator using
+        # one is the admin), so a creator the directory lists is never linked to the admin.
+        self._user_listing: SourceUserListing | None = None
 
         # Store synced users for use in batch processing
         self.synced_users: List[AppUser] = []
         self.synced_user_emails: set[str] = set() # to filter out non workspace emails during shared drive file share processing
+        # This run's listing: each listed address's Directory id, and the domains of everyone listed (aliases included).
+        self._listed_ids: dict[str, str] = {}
+        self._listed_domains: set[str] = set()
         # Audience groups written by the last user listing; a discoverable share grants only these.
         self._audience_groups: set[str] = set()
         self._audience_loaded = False
@@ -860,6 +797,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Record which source account this connector is authenticated as, so a creator whose
         PipesHub email differs still resolves that account's permissions for this connector.
         The service account acts as the configured admin, so that admin is the account."""
+        # First: a read below that fails must not keep a link this sync's listing rules out.
+        await self.drop_authenticator_link_if_listed(self._user_listing)
         admin_email = (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail")
         if not self.admin_data_source or not admin_email:
             return
@@ -870,7 +809,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         except Exception as e:
             self.logger.debug("Could not read the Google Workspace admin %s: %s", admin_email, e)
             return
-        await self.register_authenticated_source_user(email, source_user_id)
+        await self.register_authenticated_source_user(email, source_user_id, listing=self._user_listing)
 
     # The sync's source metadata reads, prepared once per sync (``source_metadata``).
     _drive_metadata: DriveMetadata = HELD_DRIVE_METADATA
@@ -906,6 +845,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         the connector's owners in words they can act on (DriveRunReport).
         """
         self._sync_ledger = FullSyncLedger()
+        self._my_drive_root_ids = set()
         self._run_report = self._new_run_report()
         try:
             await self._run_sync_steps()
@@ -922,6 +862,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         await self._run_report.finish(complete=complete)
         if not complete:
             raise incomplete_run_error(self._sync_ledger)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A run that left part of Drive unread must not have the links of what it did not see removed. Items it
@@ -952,160 +894,166 @@ class GoogleDriveTeamConnector(BaseConnector):
         )
 
     async def _run_sync_steps(self) -> None:
-        try:
-            self.logger.info("Starting Google Drive enterprise connector sync")
-            self._shortcut_cache = {}
-            await self._refresh_drive_metadata()
+        # Needs nothing below, so a run that fails early still removes a link it should not keep.
+        await self.drop_authenticator_link_if_listed()
 
-            # Load sync and indexing filters
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "drive", self.connector_id, self.logger
+        self.logger.info("Starting Google Drive enterprise connector sync")
+        self._shortcut_cache = {}
+        await self._refresh_drive_metadata()
+
+        # Load sync and indexing filters
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "drive", self.connector_id, self.logger
+        )
+
+        # Reset the folder scope on every run so filter edits, folder moves and new
+        # subfolders at the source are re-resolved rather than served from last run.
+        folder_ids_filter = self.sync_filters.get_value(SyncFilterKey.FOLDER_IDS)
+        self._folder_seed_ids = set(folder_ids_filter or ())
+        self._expanded_folder_ids = set()
+        self._blocked_folder_ids = set()
+        self._unseen_folder_ids = set()
+        self._tracked_folder_ids = set(self._folder_seed_ids)
+        self._folder_probe_403s = {}
+        self._folders_probed = set()
+        self._synced_drive_ids = set()
+        self._kept_drives_noted = set()
+        self._drive_has_member_cache = {}
+        self._drive_member_emails = {}
+        self._drive_managers = {}
+        self._manager_sources = {}
+        self._manager_reads = {}
+        self._manager_read_locks = {}
+        self._upgrade_drives = set()
+        self._limited_subtrees = {}
+        self._empty_list_runs = None
+        self._empty_list_counted = set()
+        self._empty_list_readers = {}
+        self._drive_members_unread = set()
+        self._drive_acls = {}
+        self._drive_sharers_unread = set()
+        self._drive_restrictions = {}
+        self._assumed_restrictions = set()
+        self._drive_principals = {}
+        self._parent_grant_cache = {}
+        self._grant_emails_this_run = {}
+        self._group_people = {}
+        self._warned_groups = set()
+        self._hidden_groups = {}
+        self._group_digests = {}
+        self._account_domains = None
+        self._audience_groups = set()
+        self._audience_loaded = False
+        self._audience_members = {}
+        self._reach_candidates = {}
+        self._run_started_at = get_epoch_timestamp_in_ms()
+        self._refreshed_folders = set()
+        self._holders_checked = set()
+        self._holder_sources = {}
+        self._relist_checked = set()
+        self._group_members_cache = {}
+        self._deployment_emails = None
+        self._foreign_drives_written = set()
+        self._foreign_limited_folders = set()
+        self._leaver_cleanup_failed = set()
+        self._foreign_drive_confirmed = {}
+        self._admin_drive_names = {}
+        self._external_emails = set()
+        self._undecided_visited = set()
+        self._undecided_file_ids = set()
+        if self._folder_seed_ids:
+            self.logger.info(
+                f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
             )
 
-            # Reset the folder scope on every run so filter edits, folder moves and new
-            # subfolders at the source are re-resolved rather than served from last run.
-            folder_ids_filter = self.sync_filters.get_value(SyncFilterKey.FOLDER_IDS)
-            self._folder_seed_ids = set(folder_ids_filter or ())
-            self._expanded_folder_ids = set()
-            self._blocked_folder_ids = set()
-            self._unseen_folder_ids = set()
-            self._tracked_folder_ids = set(self._folder_seed_ids)
-            self._folder_probe_403s = {}
-            self._folders_probed = set()
-            self._synced_drive_ids = set()
-            self._kept_drives_noted = set()
-            self._drive_has_member_cache = {}
-            self._drive_member_emails = {}
-            self._drive_managers = {}
-            self._manager_sources = {}
-            self._manager_reads = {}
-            self._manager_read_locks = {}
-            self._upgrade_drives = set()
-            self._limited_subtrees = {}
-            self._empty_list_runs = None
-            self._empty_list_counted = set()
-            self._empty_list_readers = {}
-            self._drive_members_unread = set()
-            self._drive_acls = {}
-            self._drive_sharers_unread = set()
-            self._drive_restrictions = {}
-            self._assumed_restrictions = set()
-            self._drive_principals = {}
-            self._parent_grant_cache = {}
-            self._grant_emails_this_run = {}
-            self._group_people = {}
-            self._warned_groups = set()
-            self._hidden_groups = {}
-            self._group_digests = {}
-            self._account_domains = None
-            self._audience_groups = set()
-            self._audience_loaded = False
-            self._audience_members = {}
-            self._reach_candidates = {}
-            self._run_started_at = get_epoch_timestamp_in_ms()
-            self._refreshed_folders = set()
-            self._holders_checked = set()
-            self._holder_sources = {}
-            self._relist_checked = set()
-            self._group_members_cache = {}
-            self._deployment_emails = None
-            self._foreign_drives_written = set()
-            self._foreign_limited_folders = set()
-            self._leaver_cleanup_failed = set()
-            self._foreign_drive_confirmed = {}
-            self._admin_drive_names = {}
-            self._external_emails = set()
-            self._undecided_visited = set()
-            self._undecided_file_ids = set()
-            if self._folder_seed_ids:
-                self.logger.info(
-                    f"📁 Folder filter active with {len(self._folder_seed_ids)} seed folder(s)"
-                )
-
-            await self._register_authenticated_identity()
-
-            # Step 1: Sync users
-            self.logger.info("Syncing users...")
+        # Step 1: Sync users
+        self.logger.info("Syncing users...")
+        async with self.removing_listed_authenticator_link_on_failure():
             await self._sync_users()
+        await self._register_authenticated_identity()
 
-            # Step 2: Sync user groups and their members
-            self.logger.info("Syncing user groups...")
-            await self._sync_user_groups()
+        # Step 2: Sync user groups and their members
+        self.logger.info("Syncing user groups...")
+        await self._sync_user_groups()
 
-            # Step 3: Sync record groups (drives) for users
-            self.logger.info("Syncing record groups...")
-            all_drives = await self._sync_record_groups()
-            self._synced_drive_ids = {
-                drive_id for drive in all_drives if (drive_id := drive.get("id"))
-            }
-            await self._restore_returning_users()
-            await self._list_drives_again_once()
+        # Step 3: Sync record groups (drives) for users
+        self.logger.info("Syncing record groups...")
+        all_drives = await self._sync_record_groups()
+        self._synced_drive_ids = {
+            drive_id for drive in all_drives if (drive_id := drive.get("id"))
+        }
+        await self._restore_returning_users()
+        await self._list_drives_again_once()
 
-            # Step 4: Settle the folder filter scope across all users before any of
-            # them syncs files, so nobody filters against a half-resolved scope
-            if self._folder_seed_ids:
-                self.logger.info("Resolving folder filter scope...")
-                await self._resolve_folder_scope_across_users(
-                    await self._get_users_to_sync(self.synced_users)
-                )
-
-            # Step 5: Process user drives in batches (includes personal drive and shared drives)
-            self.logger.info("Processing user drives in batches...")
-            # Use users synced in Step 1
-            await self._process_users_in_batches(self.synced_users)
-            await self._clear_cut_out_grants_below_limited_folders()
-            await self._recheck_unvisited_undecided_removals()
-            try:
-                await self._recheck_parked_holders()
-            except Exception as e:
-                self.logger.warning(f"The items to check again could not be read ({type(e).__name__}); next run")
-            if self._reach_candidates and len(self._account_domains or ()) > 1:
-                # Files read this run can ask Google how far a domain share reaches, now or when it is asked again
-                # (so they are kept); the groups follow its answer.
-                await self._write_audience_groups()
-            if self._folder_seed_ids and self._unresolved_filter_folders():
-                # Files under a selected folder nobody could list fail the folder
-                # filter without being seen, so cleanup would read them as deleted.
-                self._sync_ledger.note_incomplete()
-            await self._keep_records_no_listing_may_show()
-            self._sync_ledger.see_kept_ancestors()
-            await reconcile_unseen_records(
-                self.data_entities_processor,
-                self.connector_id,
-                self._sync_ledger,
-                self.logger,
-                keep=self._unseen_records_an_audience_may_open,
+        # Step 4: Settle the folder filter scope across all users before any of
+        # them syncs files, so nobody filters against a half-resolved scope
+        if self._folder_seed_ids:
+            self.logger.info("Resolving folder filter scope...")
+            await self._resolve_folder_scope_across_users(
+                await self._get_users_to_sync(self.synced_users)
             )
 
-            # Step 6: Remove what changed sync filters now leave out
-            await self._remove_records_outside_filters()
-
-            # Step 7: Grant external collaborators app membership. Runs after the file
-            # steps because it resolves principals rather than creating them, so every
-            # permission edge from step 5 must already be committed.
-            await self._flush_external_app_users()
-
-            # Step 8: drop membership for collaborators whose shares were revoked at the
-            # source, or whose only shared files step 6 removed. Runs after step 7 so an
-            # edge created moments ago is judged against the permissions this run wrote.
-            await self._reap_external_app_users()
-
-            self.logger.info("Google Drive enterprise connector sync completed successfully")
-
+        # Step 5: Process user drives in batches (includes personal drive and shared drives)
+        self.logger.info("Processing user drives in batches...")
+        # Use users synced in Step 1
+        await self._process_users_in_batches(self.synced_users)
+        await self._clear_cut_out_grants_below_limited_folders()
+        await self._recheck_unvisited_undecided_removals()
+        try:
+            await self._recheck_parked_holders()
         except Exception as e:
-            self.logger.error(f"❌ Error in Google Drive enterprise connector run: {e}", exc_info=True)
-            raise
+            self.logger.warning(f"The items to check again could not be read ({type(e).__name__}); next run")
+        if self._reach_candidates and len(self._account_domains or ()) > 1:
+            # Files read this run can ask Google how far a domain share reaches, now or when it is asked again
+            # (so they are kept); the groups follow its answer.
+            await self._write_audience_groups()
+        if self._folder_seed_ids and self._unresolved_filter_folders():
+            # Files under a selected folder nobody could list fail the folder
+            # filter without being seen, so cleanup would read them as deleted.
+            self._sync_ledger.note_incomplete(
+                "no active user has an account in this Google Workspace" if self._run_report is not None and self._run_report.nobody_to_sync
+                else "a selected folder could not be listed by any synced user"
+            )
+        await self._keep_records_no_listing_may_show()
+        self._sync_ledger.see_kept_ancestors()
+        await reconcile_unseen_records(
+            self.data_entities_processor,
+            self.connector_id,
+            self._sync_ledger,
+            self.logger,
+            keep=self._unseen_records_an_audience_may_open,
+        )
+
+        # Step 6: Remove what changed sync filters now leave out
+        await self._remove_records_outside_filters()
+
+        # Step 7: Grant external collaborators app membership. Runs after the file
+        # steps because it resolves principals rather than creating them, so every
+        # permission edge from step 5 must already be committed.
+        await self._flush_external_app_users()
+
+        # Step 8: drop membership for collaborators whose shares were revoked at the
+        # source, or whose only shared files step 6 removed. Runs after step 7 so an
+        # edge created moments ago is judged against the permissions this run wrote.
+        await self._reap_external_app_users()
+
+        self.logger.info("Google Drive enterprise connector sync completed successfully")
 
     async def _sync_users(self) -> None:
         """Sync all users from Google Workspace Admin API."""
+        # The directory lists suspended and archived users too.
+        listing = self._user_listing = SourceUserListing(includes_inactive=True)
         try:
             if not self.admin_data_source:
-                self.logger.error("Admin data source not initialized. Call init() first.")
+                self.logger.debug("Admin data source not initialized. Call init() first.")
                 raise ValueError("Admin data source not initialized")
 
             self.logger.info("Fetching all users from Google Workspace Admin API...")
             all_users: List[AppUser] = []
             alias_domains: dict[str, set[str]] = {}
+            admin_address = (
+                (((self.config or {}).get("credentials") or {}).get("auth") or {}).get("adminEmail") or ""
+            ).strip().lower()
             page_token: Optional[str] = None
             listing_complete = True
             ambiguous_end = False
@@ -1142,7 +1090,9 @@ class GoogleDriveTeamConnector(BaseConnector):
                             email = user.get("primaryEmail") or user.get("email", "")
                             if not email:
                                 self.logger.warning(f"Skipping user without email: {user.get('id')}")
+                                listing.add_row(None, user.get("id"))
                                 continue
+                            listing.add_row(email, user.get("id"))
 
                             # Get full name
                             name_info = user.get("name", {})
@@ -1183,12 +1133,21 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 source_created_at=source_created_at
                             )
                             all_users.append(app_user)
-                            alias_domains[email.lower()] = {
-                                _email_domain(a) for a in [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
-                            }
+                            raw_aliases = [*(user.get("aliases") or []), *(user.get("nonEditableAliases") or [])]
+                            row_addresses = {a.strip().lower() for a in raw_aliases if isinstance(a, str) and a.strip()}
+                            alias_domains[email.lower()] = {_email_domain(a) for a in row_addresses}
+                            if any(not (isinstance(a, str) and a.strip()) for a in raw_aliases):
+                                # An alias it could not read may be the authenticator's address.
+                                listing.row_failed("a user alias that is not an address")
+                            # An alias of the source account itself means the creator is that account's owner.
+                            if admin_address not in {email.strip().lower(), *row_addresses}:
+                                for alias in row_addresses:
+                                    listing.add_row(alias, user.get("id"))
 
                         except Exception as e:
-                            self.logger.error(f"Error processing user {user.get('id', 'unknown')}: {e}", exc_info=True)
+                            log_skipped_part(self.logger, e, f"Error processing user {user.get('id', 'unknown')}: {e}")
+                            # The creator's own row may be the one lost, which would make them look unlisted.
+                            listing.row_failed(str(e))
                             continue
 
                     # Check for next page
@@ -1196,10 +1155,10 @@ class GoogleDriveTeamConnector(BaseConnector):
                     if not page_token:
                         break
 
-                    self.logger.info(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
+                    self.logger.debug(f"Fetched {len(users_data)} users (total so far: {len(all_users)})")
 
                 except Exception as e:
-                    self.logger.error(f"Error fetching users page: {e}", exc_info=True)
+                    self.logger.debug(f"Error fetching users page: {e}", exc_info=True)
                     raise
 
             if ambiguous_end and listing_complete:
@@ -1212,6 +1171,12 @@ class GoogleDriveTeamConnector(BaseConnector):
             else:
                 await self._user_status.forget_fingerprint()
             self._listing_cut = not listing_complete
+            if not listing_complete:
+                listing.cut("the user listing may be cut (an empty page before its end)")
+            elif partial := await partial_directory_reason(self.admin_data_source, admin_address, self.logger):
+                listing.cut(partial)
+            else:
+                listing.finish()
             if self._listing_cut:
                 self.logger.warning(
                     "The user listing may be cut (an empty page before its end); no account's status is changed on this run"
@@ -1222,6 +1187,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 self.logger.warning("No users found in Google Workspace")
                 self.synced_users = []
                 self.synced_user_emails = set()
+                self._listed_ids, self._listed_domains = {}, set()
                 if self._listing_cut:
                     await self._hold_back_on_cut_listing(all_users)
                 return
@@ -1237,18 +1203,87 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.synced_users = all_users
             self.synced_user_emails = {user.email.lower() for user in all_users if user.email}
             self._alias_domains = alias_domains
+            self._listed_ids = {u.email.lower(): u.source_user_id for u in all_users if u.email and u.source_user_id}
+            self._listed_domains = {_email_domain(e) for e in self._listed_ids} | {
+                d for domains in alias_domains.values() for d in domains}
+            # Before the permission ids, whose read can stop the run: an account the listing shows unable to sign in
+            # loses its access on this run either way.
             if listing_complete:
                 await self._apply_user_status(all_users)
             else:
                 await self._hold_back_on_cut_listing(all_users)
+            await self._note_holder_permission_ids(all_users, listing_complete=listing_complete)
             # Also on a cut listing: a person it leaves out is only left out of the groups until a complete one.
             await self._write_audience_groups()
 
             self.logger.info(f"✅ Successfully synced {len(all_users)} users")
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing users: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing users: {e}", exc_info=True)
             raise
+
+    async def _note_holder_permission_ids(self, users: list[AppUser], *, listing_complete: bool) -> None:
+        """A Drive grant names its grantee by permissionId, not by the Directory id users are listed with. For an
+        address another account held before, note the permissionId of each account holding it now, so its own grants
+        are written and an earlier account's are not. About.user is "The authenticated user"
+        (https://developers.google.com/workspace/drive/api/reference/rest/v3/about) and User.permissionId is "The
+        user's ID as visible in Permission resources"
+        (https://developers.google.com/workspace/drive/api/reference/rest/v3/User).
+
+        Raises when a holder's id could not be read just now: its shares would be refused while this run's items and
+        their sync points move past them, so the run stops before any item is synced and the next one reads it again."""
+        accounts = self.source_accounts
+        if listing_complete:
+            # The listing is done: an address it handed to a new account is judged now, not at the first grant write,
+            # so that account is among the holders below and its first shares are already written under its id.
+            await accounts.settle()
+        if await self._copies_no_source_access():
+            # No grant is read or written in this mode, so no permission id is needed and an unread one must not stop
+            # the run.
+            return
+        await accounts.ensure_loaded([u.email for u in users if u.email])
+        ids: list[tuple[str, str, str]] = []
+        unread: list[str] = []
+        for user in users:
+            if not user.email or not is_active_account(user) or user.source_user_id not in accounts.holder_ids(user.email):
+                continue
+            try:
+                about = await (await self._build_user_drive_data_source(user)).about_get(fields="user(permissionId)")
+            except HttpError as e:
+                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
+                    # An account Drive refuses has no Drive to share with; its grants stay refused (fail closed).
+                    self.logger.warning("Drive refused the permission id of user %s: %s", user.source_user_id, e)
+                    continue
+                self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
+                unread.append(user.source_user_id)
+                continue
+            except Exception as e:
+                self.logger.warning("Could not read the Drive permission id of user %s: %s", user.source_user_id, e)
+                unread.append(user.source_user_id)
+                continue
+            if permission_id := (about.get("user") or {}).get("permissionId"):
+                ids.append((user.email, user.source_user_id, permission_id))
+            else:
+                unread.append(user.source_user_id)
+        await accounts.note_other_ids(ids)
+        if unread:
+            raise RuntimeError(f"The Drive permission id of {len(unread)} account(s) at a re-used address could not be "
+                               f"read; their shares are not written this run: {', '.join(sorted(unread))}")
+
+    def _is_unlisted(self, email: str) -> bool:
+        """Outside the Workspace: not listed, and not in a domain of anyone listed. False until a complete listing was
+        read this run, so a cut or missing listing never takes a Workspace user for an outsider. A delegated admin's
+        listing that leaves part of the directory out (``partial_directory_reason``) is cut too."""
+        listing = getattr(self, "_user_listing", None)
+        if not getattr(self, "_listed_ids", None) or self._listing_cut or (listing is not None and listing.is_cut):
+            return False
+        address = email.lower()
+        return address not in self._listed_ids and _email_domain(address) not in self._listed_domains
+
+    def _listed_id(self, email: str | None) -> str | None:
+        # A grant built for a listed account (the syncing user, a group member, an owner) names it by the Directory id
+        # users are listed with, so the account holding a re-used address now gets it.
+        return getattr(self, "_listed_ids", {}).get(email.lower()) if email else None
 
     async def _hold_back_on_cut_listing(self, listed: list[AppUser]) -> None:
         """What a cut user listing may be used for: narrowing only. Accounts it shows as unable to sign in lose their
@@ -1276,332 +1311,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         self._returning_emails = change.restore
         for email in sorted(change.withdraw):
             removed = await self.data_entities_processor.remove_user_access_to_connector(self.connector_id, email)
-            self.logger.info(f"{email} can no longer sign in to Google Workspace; removed {removed} grant(s)")
-
-    async def _write_audience_groups(self) -> None:
-        """The groups a discoverable share grants: every enabled person ("anyone" shares), and one group per domain
-        (domain shares) holding the enabled people whose address is on that domain, and those of each other domain
-        that Google has shown a share with it reaches (`_domain_reach`).
-
-        Groups, not an organization grant, because an organization grant also reaches guests and accounts
-        that cannot sign in. A domain whose people are all gone is written empty, so no one keeps its access, and
-        a change in Google's answer changes who is in the groups, not the grants on each file. A group whose people
-        are the same as when it was last written is not written again, until AUDIENCE_REWRITE_MAX_AGE_MS has passed
-        since all of them were.
-        """
-        enabled = [u for u in self.synced_users if u.is_active and not self._is_inactive_email(u.email)]
-        by_domain: dict[str, list[AppUser]] = {}
-        for user in enabled:
-            by_domain.setdefault(_email_domain(user.email), []).append(user)
-        domains_read = True
-        try:
-            domains = await self._workspace_domains()
-        except Exception as e:
-            self.logger.warning(f"Workspace domains could not be read; the domain groups only narrow this run: {e}")
-            domains, domains_read = set(), False
-        try:
-            reach = await self._domain_reach(domains, enabled)
-        except Exception as e:
-            self.logger.warning(f"Could not settle how far domain shares reach; each reaches its own domain only: {e}")
-            reach = {}
-        audiences = {ALL_MEMBERS_GROUP_ID: ("Workspace members", enabled)}
-        audiences.update({
-            DOMAIN_MEMBERS_GROUP_PREFIX + d: (
-                f"Members of {d}", [u for e in sorted({d, *reach.get(d, ())}) for u in by_domain.get(e, [])]
-            )
-            for d in set(by_domain) | domains
-        })
-        # The domains whose people each group may hold (None: everyone).
-        allowed: dict[str, set[str] | None] = {ALL_MEMBERS_GROUP_ID: None}
-        allowed.update({DOMAIN_MEMBERS_GROUP_PREFIX + d: {d, *reach.get(d, ())} for d in set(by_domain) | domains})
-        try:
-            stored_groups = {}
-            all_stored = await self.data_entities_processor.get_all_user_groups(self.connector_id, raise_on_error=True)
-            for stored in all_stored:
-                gone = stored.source_user_group_id or ""
-                stored_groups[gone] = stored
-                if gone.startswith(DOMAIN_MEMBERS_GROUP_PREFIX) and gone not in audiences:
-                    audiences[gone] = (stored.name, [])
-                    allowed[gone] = set()  # no longer a verified domain: nobody
-            if not domains_read:
-                # Unknown is not empty: who a domain's group reaches cannot be worked out without the domains, so
-                # each keeps its stored people, less those who cannot sign in, until they are read.
-                allowed.update({g: None for g in audiences if g.startswith(DOMAIN_MEMBERS_GROUP_PREFIX)})
-                self._sync_ledger.note_incomplete()
-            if self._listing_cut or not domains_read:
-                await self._write_audience_groups_on_cut_listing(audiences, allowed, stored_groups)
-                self._audience_groups = set(audiences)
-                self._audience_loaded = True
-                return
-            digests: dict[str, str] = {}
-            for group_id, (_, members) in audiences.items():
-                people = {f"{(u.email or '').lower()}|{u.source_user_id}" for u in members}
-                digests[group_id] = f"{group_id}|{self._people_digest(people)}"
-            try:
-                saved = await self.drive_delta_sync_point.read_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY) or {}
-            except Exception as e:
-                self.logger.warning(f"Could not read which discoverable-share groups are up to date; writing them all: {e}")
-                saved = {}
-            now = get_epoch_timestamp_in_ms()
-            full = now - int(saved.get("written_at") or 0) >= AUDIENCE_REWRITE_MAX_AGE_MS
-            written = set() if full else set(saved.get("digests") or [])
-            changed = sorted(g for g, digest in digests.items() if digest not in written or g not in stored_groups)
-            # Not written, so a full sync in progress must be told they are kept, or the unlink after it removes
-            # their members and every grant made to them.
-            unchanged = set(digests) - set(changed)
-            self.data_entities_processor.note_kept_user_groups(
-                self.connector_id, [g for g in all_stored if g.source_user_group_id in unchanged]
-            )
-            if changed:
-                # Forgotten first: a write that fails part way may have stored some of them, and none may then be
-                # skipped as unchanged while the store holds other people than they should.
-                await self.drive_delta_sync_point.update_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY, {
-                    "digests": sorted(written - {e for e in written if e.rpartition("|")[0] in changed}),
-                })
-                await self.data_entities_processor.on_new_user_groups([
-                    (
-                        AppUserGroup(
-                            source_user_group_id=group_id,
-                            app_name=self.connector_name,
-                            connector_id=self.connector_id,
-                            name=audiences[group_id][0],
-                            description="Enabled people a discoverable share is open to",
-                        ),
-                        audiences[group_id][1],
-                    )
-                    for group_id in changed
-                ])
-                await self.drive_delta_sync_point.update_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY, {
-                    "digests": sorted(digests.values()),
-                    "written_at": now if full else int(saved.get("written_at") or 0),
-                })
-        except Exception as e:
-            # Like a group that failed in the listing: the stored groups stay as they were, grants are still
-            # written to them, and the run is reported incomplete so the write is tried again.
-            self._sync_ledger.note_incomplete()
-            self.logger.error(f"Error writing the discoverable-share groups; the stored ones are kept: {e}", exc_info=True)
-            return
-        self._audience_groups = set(audiences)
-        self._audience_members = {g: {(u.email or "").lower() for u in members} for g, (_, members) in audiences.items()}
-        self._audience_loaded = True
-
-    async def _write_audience_groups_on_cut_listing(
-        self, audiences: dict[str, tuple[str, list[AppUser]]], allowed: dict[str, set[str] | None], stored_groups: dict
-    ) -> None:
-        """A cut user listing, or one read without the verified domains, may only narrow: a person it leaves out (or
-        a domain group's person whose reach cannot be worked out) is unknown and keeps their place. Each group
-        keeps its stored people, less those the listing shows unable to sign in and those on a domain the group may no
-        longer hold (a narrower answer from Google applies at once), plus the listed people it should hold. Each group is
-        then written in full again on the next complete listing."""
-        # Forgotten first, so that write is not skipped as unchanged.
-        await self.drive_delta_sync_point.update_sync_point(AUDIENCE_DIGESTS_SYNC_POINT_KEY, {"digests": [], "written_at": 0})
-        self._audience_members = {}
-        for group_id, (name, listed) in audiences.items():
-            domains = allowed.get(group_id)
-            held: set[str] = set()
-            if group_id in stored_groups:
-                for user in await self.data_entities_processor.get_users_with_permission_to_node(
-                    stored_groups[group_id].id, CollectionNames.GROUPS.value, raise_on_error=True
-                ):
-                    email = (user.email or "").lower()
-                    if not email:
-                        continue
-                    if self._is_inactive_email(email) or (domains is not None and _email_domain(email) not in domains):
-                        await self.data_entities_processor.on_user_group_member_removed(group_id, email, self.connector_id)
-                    else:
-                        held.add(email)
-            await self.data_entities_processor.on_new_user_groups([(
-                AppUserGroup(
-                    source_user_group_id=group_id,
-                    app_name=self.connector_name,
-                    connector_id=self.connector_id,
-                    name=name,
-                    description="Enabled people a discoverable share is open to",
-                ),
-                listed,
-            )], replace_members=False)
-            self._audience_members[group_id] = held | {(u.email or "").lower() for u in listed}
-
-    async def _domain_reach(self, domains: set[str], enabled: list[AppUser]) -> dict[str, set[str]]:
-        """For each verified domain D, the other verified domains whose people Google has shown a share with D reaches.
-
-        Google documents only that a domain permission refers to its domain, not whether it reaches the account's
-        other domains, so each pair of domains is asked on its own (`_reach_pair`): one answer says nothing of
-        another. A yes counts only once a later run, asking other people, says yes too; a no counts at once. An answer
-        is kept with the domains it was asked for, until it is DOMAIN_REACH_MAX_AGE_MS old or the domains change; a
-        pair without one is asked again on the next run that has a file to ask with. Until then the share reaches D's
-        own people only. A check that learns nothing (an error, or no file or person to ask) leaves the stored answer
-        as it is and asks again next run, but a yes not answered again within DOMAIN_REACH_KEEP_MAX_MS is dropped.
-        """
-        if len(domains) < 2:
-            return {}
-        now = get_epoch_timestamp_in_ms()
-        # Stamped with the run's start, so "from an earlier run" is exact: two runs never start in the same millisecond,
-        # but one may start in the millisecond the last one wrote its answers.
-        stamp = self._run_started_at or now
-        reach: dict[str, set[str]] = {}
-        for domain in sorted(domains):
-            key = f"{DOMAIN_REACH_SYNC_POINT_PREFIX}{domain}"
-            stored = await self.drive_delta_sync_point.read_sync_point(key) or {}
-            # JSON text: the graph stores refuse nested maps.
-            state = json.loads(stored.get("state") or "{}") if stored.get("domains") == sorted(domains) else {}
-            answers: dict[str, list] = state.get("answers") or {}
-            found = self._reach_candidates.get(domain) or []
-            candidates: list[dict] = list(state.get("candidates") or [])
-            for candidate in found:
-                _add_reach_candidate(candidates, candidate)
-            ordered: list[dict] | None = None
-            for other in sorted(domains - {domain}):
-                # [answer, when asked, the people who last said yes, when they did]
-                covered, checked_at, yes_by, yes_at = answers.get(other) or [None, 0, [], 0]
-                if now - int(checked_at) >= DOMAIN_REACH_MAX_AGE_MS or (
-                    covered is None and (int(checked_at) < self._run_started_at or found)
-                ):
-                    if ordered is None:
-                        ordered, candidates = await self._reach_candidates_in_order(domain, candidates, enabled)
-                    result, people = await self._reach_pair(domain, other, ordered, enabled, set(yes_by))
-                    if result:
-                        # Someone who can briefly share each file with the person asked could make one run say yes.
-                        confirmed = bool(yes_at) and int(yes_at) < self._run_started_at and not people & set(yes_by)
-                        covered = True if confirmed else None
-                        answers[other] = [covered, stamp, sorted(people), stamp]
-                    elif result is False:
-                        covered = False
-                        answers[other] = [False, stamp, [], 0]
-                    elif covered is None:
-                        answers[other] = [None, stamp, yes_by, yes_at]
-                    elif covered and now - int(checked_at) >= DOMAIN_REACH_KEEP_MAX_MS:
-                        covered = None
-                        answers[other] = [None, stamp, [], 0]
-                        self.logger.warning(
-                            f"Could not check again for {DOMAIN_REACH_KEEP_MAX_MS // 86_400_000} days whether a share "
-                            f"with {domain} reaches the people of {other}; it reaches {domain} only until it is"
-                        )
-                    # Otherwise nothing was learned: the stored answer stands and is asked again next run.
-                    if result is not None:
-                        self.logger.info(
-                            f"A share with {domain} {'does not reach' if result is False else 'reaches'} the people of "
-                            f"{other}{'' if result is False or covered else '; asked again next run, of other people'}"
-                        )
-                if covered:
-                    reach.setdefault(domain, set()).add(other)
-            if ordered is not None or candidates != list(state.get("candidates") or []):
-                await self.drive_delta_sync_point.update_sync_point(key, {
-                    "domains": sorted(domains), "state": json.dumps({"answers": answers, "candidates": candidates}),
-                })
-        return reach
-
-    async def _owner_view(self, source: GoogleDriveDataSource, file_id: str) -> tuple[str, tuple | None, list[str]] | None:
-        """A My Drive file as its owner reads it now: a digest of everything the check depends on (its folder and
-        every permission), its sole domain share as (domain, owners), and its folders. None in a shared drive or with
-        more permissions than one page holds."""
-        meta = await source.files_get(fileId=file_id, fields="id, driveId, parents, trashed", supportsAllDrives=True)
-        listed = await source.permissions_list(
-            fileId=file_id, supportsAllDrives=True, pageSize=100,
-            fields="nextPageToken, permissions(id, type, role, domain, emailAddress, deleted, allowFileDiscovery)",
-        )
-        if meta.get("driveId") or meta.get("trashed") or listed.get("nextPageToken"):
-            return None
-        permissions = listed.get("permissions") or []
-        sole = _sole_domain_share(permissions)
-        parents = sorted(meta.get("parents") or [])
-        state = json.dumps([parents, sorted(json.dumps(p, sort_keys=True) for p in permissions)])
-        return hashlib.sha256(state.encode()).hexdigest()[:16], (sole[0], sorted(sole[1])) if sole else None, parents
-
-    async def _reach_candidates_in_order(
-        self, domain: str, candidates: list[dict], enabled: list[AppUser]
-    ) -> tuple[list[dict], list[dict]]:
-        """The candidates to ask with: still shared with the domain alone, outside a shared drive, and looking as
-        they did on an earlier run, those at the top of the owner's My Drive first. And the candidates to keep, with
-        how each looks now; only those found no longer fit to ask with (deleted, in the trash, shared otherwise) are
-        left out, and one that could not be read for another reason is kept."""
-        ranked: list[tuple[bool, dict]] = []
-        keep: list[dict] = []
-        for candidate in candidates:
-            owner = next((u for u in enabled if (u.email or "").lower() in candidate["owners"]), None)
-            if owner is None:
-                continue
-            try:
-                source = await self._build_user_drive_data_source(owner)
-                view = await self._owner_view(source, candidate["file_id"])
-                if view is None or view[1] != (domain, candidate["owners"]):
-                    continue
-                root = (await source.files_get(fileId="root", fields="id")).get("id")
-            except Exception as e:
-                if isinstance(e, HttpError) and e.resp.status == HttpStatusCode.NOT_FOUND.value:
-                    continue  # deleted, or no longer the owner's: it makes room for another file
-                self.logger.warning(f"Could not read file {candidate['file_id']} to check how far a share with {domain} reaches: {e}")
-                keep.append(candidate)
-                continue
-            if candidate.get("view") != view[0]:
-                # New, or changed since: asked with only once a later run finds it the same.
-                keep.append({**candidate, "view": view[0], "seen_at": self._run_started_at or get_epoch_timestamp_in_ms()})
-                continue
-            keep.append(candidate)
-            if int(candidate.get("seen_at") or 0) < self._run_started_at:
-                ranked.append((root not in view[2], candidate))
-        return [c for _, c in sorted(ranked, key=lambda r: r[0])], keep
-
-    async def _reach_pair(
-        self, domain: str, other: str, ordered: list[dict], enabled: list[AppUser], exclude: set[str]
-    ) -> tuple[bool | None, set[str]]:
-        """Whether a share with `domain` reaches the people of `other`, asking no one in `exclude`: no as soon as a
-        file says so, yes only once files of two different owners say so, as one owner can open a single file to the
-        person being asked. None (unknown) otherwise. With the people who said yes."""
-        covered_by: list[set[str]] = []
-        people: set[str] = set()
-        for candidate in ordered:
-            answer, person = await self._probe_domain_reach(candidate, domain, other, enabled, exclude)
-            if answer is False:
-                return False, set()
-            if answer and all(owners.isdisjoint(candidate["owners"]) for owners in covered_by):
-                covered_by.append(set(candidate["owners"]))
-                people.add(person)
-                if len(covered_by) == 2:
-                    return True, people
-        return None, set()
-
-    async def _probe_domain_reach(
-        self, candidate: dict, domain: str, other: str, enabled: list[AppUser], exclude: set[str]
-    ) -> tuple[bool | None, str]:
-        """Open a My Drive file whose only permissions are its owners and one discoverable share with `domain`, as an
-        enabled person of `other` with no address on `domain` and not in `exclude`, picked at random each time: found
-        means the share reaches them, "not found" that it does not. The owner reads the file before and after, and it
-        must look as it did on the earlier run and the same both times, or a share or move made in between could
-        answer. None (unknown) for anything else: no such file or person any more, a change, or another error. With
-        the person asked."""
-        file_id, owners = candidate["file_id"], candidate["owners"]
-        owner = next((u for u in enabled if (u.email or "").lower() in owners), None)
-        people = [
-            u for u in enabled
-            if _email_domain(u.email) == other and (u.email or "").lower() not in owners
-            and (u.email or "").lower() not in exclude
-            and domain not in self._alias_domains.get((u.email or "").lower(), set())
-        ]
-        if owner is None or not people:
-            return None, ""
-        person = secrets.choice(people)
-        email = (person.email or "").lower()
-        try:
-            owner_source = await self._build_user_drive_data_source(owner)
-            before = await self._owner_view(owner_source, file_id)
-            if before is None or before[1] != (domain, owners) or before[0] != candidate.get("view"):
-                return None, email
-            source = await self._build_user_drive_data_source(person)
-            try:
-                await source.files_get(fileId=file_id, fields="id", supportsAllDrives=True)
-                answer = True
-            except HttpError as e:
-                if e.resp.status != HttpStatusCode.NOT_FOUND.value:
-                    raise
-                answer = False
-            if await self._owner_view(owner_source, file_id) != before:
-                self.logger.info(f"File {file_id} changed while checking how far a share with {domain} reaches; asked again later")
-                return None, email
-        except Exception as e:
-            self.logger.warning(f"Could not check how far a share with {domain} reaches with file {file_id}: {e}")
-            return None, email
-        return answer, email
+            self.logger.debug(f"{email} can no longer sign in to Google Workspace; removed {removed} grant(s)")
 
     async def _load_audience_groups(self) -> None:
         """The audience groups the store holds, when this process has not written them (a reindex or a failed
@@ -1647,7 +1357,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             ]
             for key in keys:
                 await self.drive_delta_sync_point.delete_sync_point(key)
-            self.logger.info(f"{user.email}: their Drive is read in full this run")
+            self.logger.debug(f"{user.email}: their Drive is read in full this run")
         if read_all:
             # Without a checkpoint a user's read starts over until it completes, so marking it now is enough.
             await self.drive_delta_sync_point.update_sync_point(
@@ -1660,30 +1370,32 @@ class GoogleDriveTeamConnector(BaseConnector):
         inactive = getattr(self, "_inactive_emails", ())
         return bool(email) and email.lower() in inactive
 
-    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
-        """Note a user grant whose email is outside this Workspace domain.
+    def _external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> Optional[str]:
+        """The normalized email of a user grant outside this Workspace domain, else None.
 
         Guarded on a non-empty membership set: an empty one means user sync produced
         nothing, and treating the whole domain as external would flag every member.
         """
-        if entity_type != EntityType.USER or not email:
-            return
-        if not self.synced_user_emails:
-            return
+        if entity_type != EntityType.USER or not email or not self.synced_user_emails:
+            return None
         normalized = email.lower()
-        if normalized not in self.synced_user_emails:
-            self._external_emails.add(normalized)
+        return None if normalized in self.synced_user_emails else normalized
 
-    async def _flush_external_app_users(self) -> None:
-        """Hand accumulated external collaborators to the processor for app membership.
+    def _track_external_collaborator(self, entity_type: EntityType, email: Optional[str]) -> None:
+        """Note a user grant whose email is outside this Workspace domain."""
+        if external := self._external_collaborator(entity_type, email):
+            self._external_emails.add(external)
+
+    async def _flush_external_app_users(self, emails: Optional[Iterable[str]] = None) -> None:
+        """Hand external collaborators (by default, those this sync accumulated) to the processor for app membership.
 
         Non-fatal: a sync that indexed every record should not be reported as failed
         because a visibility edge could not be written. The next run re-derives the set
         from source permissions and retries.
         """
-        if not self._external_emails:
+        emails = list(self._external_emails if emails is None else emails)
+        if not emails:
             return
-        emails = list(self._external_emails)
         if self._listing_cut:
             # A person missing from a cut listing looks external: those on a domain of the listed people, of the last
             # complete listing, or verified for the Workspace (an alias domain with no listed account) are held back
@@ -1706,9 +1418,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                 "✅ Granted app membership to %d external collaborator(s)", len(emails)
             )
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to grant app membership to external collaborators: {e}",
-                exc_info=True,
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to grant app membership to external collaborators: {e}",
             )
 
     async def _reap_external_app_users(self) -> None:
@@ -1721,122 +1432,9 @@ class GoogleDriveTeamConnector(BaseConnector):
         try:
             await self.data_entities_processor.reap_external_app_users(self.connector_id)
         except Exception as e:
-            self.logger.error(
-                f"❌ Failed to reap stale external app relations: {e}", exc_info=True
+            log_skipped_part(
+                self.logger, e, f"❌ Failed to reap stale external app relations: {e}"
             )
-
-    async def _sync_user_groups(self) -> None:
-        """Sync user groups and their members from Google Workspace Admin API."""
-        try:
-            if not self.admin_data_source:
-                self.logger.error("Admin data source not initialized. Call init() first.")
-                raise ValueError("Admin data source not initialized")
-
-            self.logger.info("Fetching all groups from Google Workspace Admin API...")
-            page_token: Optional[str] = None
-            total_groups_processed = 0
-            listed_group_ids: set[str] = set()
-
-            while True:
-                try:
-                    # Fetch groups with pagination
-                    result = await self.admin_data_source.groups_list(
-                        customer="my_customer",
-                        orderBy="email",
-                        pageToken=page_token,
-                        maxResults=200  # Maximum allowed by Google Admin API
-                    )
-
-                    groups_data = result.get("groups", [])
-
-                    # Process each group
-                    for group in groups_data:
-                        if group.get("email"):
-                            listed_group_ids.add(group["email"].lower())
-                        try:
-                            await self._process_group(group)
-                            total_groups_processed += 1
-                        except Exception as e:
-                            # The group keeps its stored members, and the run is not a complete read.
-                            self._sync_ledger.note_incomplete()
-                            self.logger.error(
-                                f"Error processing group {group.get('id', 'unknown')}: {e}",
-                                exc_info=True
-                            )
-                            continue
-
-                    # Check for next page
-                    page_token = result.get("nextPageToken")
-                    if not page_token:
-                        break
-
-                    self.logger.info(f"Processed {len(groups_data)} groups (total so far: {total_groups_processed})")
-
-                except Exception as e:
-                    self.logger.error(f"Error fetching groups page: {e}", exc_info=True)
-                    raise
-
-            self.logger.info(f"✅ Successfully synced {total_groups_processed} user groups")
-            await self._remove_deleted_groups(listed_group_ids)
-
-        except Exception as e:
-            self.logger.error(f"❌ Error syncing user groups: {e}", exc_info=True)
-            raise
-
-    async def _remove_deleted_groups(self, listed_group_ids: set[str]) -> None:
-        """Delete the stored groups a complete listing no longer has, once the directory confirms each is gone.
-
-        A deleted Workspace group keeps its members in PipesHub otherwise, and with them every grant made to
-        the group. The directory documents no error answers for members.list
-        (https://developers.google.com/workspace/admin/directory/reference/rest/v1/members/list), so its "not
-        found" is confirmed with groups.get for that exact group. A group members.list answers for is written
-        with the membership it lists now (none when the answer is empty), read the way a listed group's is; a
-        group whose members cannot all be read, or whose answer is neither, is kept as stored for the next run.
-        """
-        stored = await self.data_entities_processor.get_all_user_groups(self.connector_id, raise_on_error=True)
-        kept: list[AppUserGroup] = []
-        for group in stored:
-            group_id = (group.source_user_group_id or "").lower()
-            if not group_id or "@" not in group_id or group_id in listed_group_ids:
-                continue
-            state = await self._unlisted_group_state(group_id)
-            if state in ("empty", "members"):
-                if not await self._write_unlisted_group(group, state):
-                    kept.append(group)
-                continue
-            if state != "gone":
-                kept.append(group)
-                continue
-            self.logger.info(f"Group {group_id} was deleted in Google Workspace; removing it and its access")
-            await self.data_entities_processor.on_user_group_deleted(group.source_user_group_id, self.connector_id)
-        # A kept group was not rewritten this run, so the full sync's unlink would otherwise drop its members.
-        self.data_entities_processor.note_kept_user_groups(self.connector_id, kept)
-
-    async def _unlisted_group_state(self, group_id: str) -> str:
-        """What the directory says of a group missing from the listing: "gone" only when members.list and
-        groups.get both answer 404, "empty" when members.list answers that it has no members, "members" when it
-        lists members, else "kept"."""
-        try:
-            answer = await self.admin_data_source.members_list(groupKey=group_id, maxResults=1)
-        except HttpError as e:
-            if e.resp.status != HttpStatusCode.NOT_FOUND.value:
-                self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {e}")
-                return "kept"
-            try:
-                await self.admin_data_source.groups_get(groupKey=group_id)
-            except HttpError as again:
-                if again.resp.status != HttpStatusCode.NOT_FOUND.value:
-                    self.logger.warning(f"Could not confirm that group {group_id} was deleted; keeping it: {again}")
-                    return "kept"
-                return "gone"
-            self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
-            return "kept"
-        if self._is_empty_members_answer(answer):
-            return "empty"
-        if isinstance(answer, dict) and isinstance(answer.get("members"), list) and answer["members"]:
-            return "members"
-        self.logger.warning(f"Group {group_id} is missing from the listing but still exists; keeping it")
-        return "kept"
 
     @staticmethod
     def _is_empty_members_answer(answer: object) -> bool:
@@ -1848,144 +1446,6 @@ class GoogleDriveTeamConnector(BaseConnector):
         if "members" in answer:
             return answer["members"] == []
         return answer.get("kind") == "admin#directory#members"
-
-    async def _write_unlisted_group(self, group: AppUserGroup, state: str) -> bool:
-        """Write a stored group the listing left out with the membership the directory gives it now ("empty":
-        none; "members": every page read, nested members included), so a user who left it loses the access
-        granted to it. False when the members cannot all be read, or the write fails (the run is then
-        incomplete); the group is then kept as stored."""
-        group_id = group.source_user_group_id
-        app_users: list[AppUser] = []
-        if state == "members":
-            try:
-                app_users = await self._group_app_users(group_id, conclusive=True)
-            except Exception as e:
-                self.logger.warning(f"Could not read all members of group {group_id}; keeping it as stored: {e}")
-                return False
-        try:
-            await self.data_entities_processor.on_new_user_groups([(group, app_users)])
-        except Exception as e:
-            self._sync_ledger.note_incomplete()
-            self.logger.error(f"Could not write the members of group {group_id}: {e}", exc_info=True)
-            return False
-        self.logger.info(f"Group {group_id} is missing from the listing; wrote its {len(app_users)} current members")
-        return True
-
-    async def _process_group(self, group: Dict) -> None:
-        """
-        Process a single group: fetch members and create AppUserGroup with AppUser objects.
-
-        Args:
-            group: Group dictionary from Google Admin API
-        """
-        try:
-            group_id = group.get("email")
-            if not group_id:
-                self.logger.warning("Skipping group without ID")
-                return
-
-            # Create AppUserGroup object
-            group_name = group.get("name", "")
-            if not group_name:
-                group_name = group.get("email", group_id)
-
-            # Convert creation time to epoch milliseconds
-            source_created_at = None
-            creation_time = group.get("creationTime")
-            if creation_time:
-                try:
-                    source_created_at = parse_timestamp(creation_time)
-                except Exception as e:
-                    self.logger.warning(f"Failed to parse creation time for group {group_id}: {e}")
-
-            user_group = AppUserGroup(
-                source_user_group_id=group_id,
-                app_name=self.connector_name,
-                connector_id=self.connector_id,
-                name=group_name,
-                description=group.get("description"),
-                source_created_at=source_created_at
-            )
-
-            self.logger.debug(f"Fetching members for group: {group.get('name', group_id)}")
-            app_users = await self._group_app_users(group_id)
-
-            # Stored even with no direct user members: a group of groups still needs its
-            # node, or a file shared with it gets no grant edge and a synced user who
-            # reaches it through a nested group is never asked before a delete.
-            await self.data_entities_processor.on_new_user_groups([(user_group, app_users)])
-            self.logger.debug(f"Processed group '{group_name}' with {len(app_users)} direct user members")
-
-        except Exception as e:
-            self.logger.error(f"Error processing group {group.get('id', 'unknown')}: {e}", exc_info=True)
-            raise
-
-    async def _group_app_users(self, group_id: str, *, conclusive: bool = False) -> list[AppUser]:
-        """The group's users as the directory lists them now, every page and nested group read; raises when
-        any page cannot be read, so a partial membership is never taken as the whole. With conclusive, it also
-        raises when a page is neither a members list nor the directory's empty answer, or when a member stands
-        for a whole domain (CUSTOMER), whose users the directory does not list."""
-        # Drive gives the members of a nested group the outer group's access, so the group's users are
-        # read with their nested memberships, not only its direct members.
-        members = await self._fetch_group_members(group_id, include_derived=True, conclusive=conclusive)
-        if conclusive and any(str(m.get("type", "")).upper() == "CUSTOMER" for m in members):
-            raise ValueError(f"group {group_id} holds every user of a domain; its users are not listed")
-
-        # Filter to only include user members (skip groups and customers), each once: a user can be a
-        # member directly and through a nested group.
-        seen_emails: set[str] = set()
-        user_members = []
-        for m in members:
-            email_key = (m.get("email") or "").lower()
-            if m.get("type") == "USER" and email_key not in seen_emails and not self._is_inactive_email(email_key):
-                seen_emails.add(email_key)
-                user_members.append(m)
-
-        # Create AppUser objects for each member
-        app_users: List[AppUser] = []
-        for member in user_members:
-            try:
-                member_email = member.get("email", "")
-                if not member_email:
-                    self.logger.warning(f"Skipping member without email: {member.get('id')}")
-                    continue
-
-                # For group members, we may not have full user details
-                # Use email as fallback for full_name if not available
-                member_id = member.get("id", "")
-
-                # Try to find user in synced users list for full details
-                full_name = member_email  # Default to email
-                source_created_at_user = None
-
-                # Look up user in synced users if available
-                if self.synced_users:
-                    for synced_user in self.synced_users:
-                        if synced_user.source_user_id == member_id or synced_user.email.lower() == member_email.lower():
-                            full_name = synced_user.full_name
-                            source_created_at_user = synced_user.source_created_at
-                            break
-
-                app_user = AppUser(
-                    app_name=self.connector_name,
-                    connector_id=self.connector_id,
-                    source_user_id=member_id,
-                    email=member_email,
-                    full_name=full_name,
-                    source_created_at=source_created_at_user
-                )
-                app_users.append(app_user)
-
-                # Directory API reports an out-of-domain member as type USER (its
-                # EXTERNAL type is documented "not currently used"), so external
-                # members arrive through the same filter as everyone else and are
-                # only distinguishable against the synced workspace set.
-                self._track_external_collaborator(EntityType.USER, member_email)
-
-            except Exception as e:
-                self.logger.error(f"Error processing group member {member.get('id', 'unknown')}: {e}", exc_info=True)
-                continue
-        return app_users
 
     async def _fetch_group_members(
         self, group_id: str, *, include_derived: bool = False, conclusive: bool = False
@@ -2115,6 +1575,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         saw_permission_details = False
         raw_grants: list[dict] = []
         individually_shared_emails: set[str] = set()
+        unlisted: list[tuple[str, str]] = []
         page_token: Optional[str] = None
         anyone_with_link_permission_type: Optional[PermissionType] = None
         source_entries = 0
@@ -2233,6 +1694,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                             organizer_permissions.append(permission)
 
                         self._track_external_collaborator(entity_type, email)
+                        if entity_type == EntityType.USER and email and external_id and self._is_unlisted(email):
+                            unlisted.append((email, external_id))
 
                         # A "file"-type entry means this user was granted access on an item, as
                         # opposed to Shared Drive membership ("member"); inherited ones were
@@ -2248,9 +1711,8 @@ class GoogleDriveTeamConnector(BaseConnector):
 
                     except Exception as e:
                         resource_type = "drive" if is_drive else "file"
-                        self.logger.error(
-                            f"Error processing permission {perm_data.get('id', 'unknown')} for {resource_type} {resource_id}: {e}",
-                            exc_info=True
+                        log_skipped_part(
+                            self.logger, e, f"Error processing permission {perm_data.get('id', 'unknown')} for {resource_type} {resource_id}: {e}"
                         )
                         continue
 
@@ -2263,7 +1725,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 # For drives, always raise the error
                 if is_drive:
                     resource_type = "drive"
-                    self.logger.error(f"Error fetching permissions for {resource_type} {resource_id}: {http_error}", exc_info=True)
+                    self.logger.debug(f"Error fetching permissions for {resource_type} {resource_id}: {http_error}", exc_info=True)
                     raise
 
                 # A refusal that lasts (this user may open the file but not read its sharing) leaves the
@@ -2275,22 +1737,30 @@ class GoogleDriveTeamConnector(BaseConnector):
                     # A user who can only see a limited-access folder has no content access, and the grant would
                     # pass to its children.
                     if user_email and not (inherited_permissions_disabled and not can_list_children):
-                        self.logger.info(
+                        self.logger.debug(
                             f"Added single user permission for file {resource_id}: {user_email}"
                         )
                         return (
-                            await restrict([Permission(email=user_email, type=PermissionType.READ, entity_type=EntityType.USER)]),
+                            await restrict([Permission(
+                                email=user_email, external_id=self._listed_id(user_email), type=PermissionType.READ,
+                                entity_type=EntityType.USER,
+                            )]),
                             True,
                             [],
                         )
                     return ([], True, [])
-                self.logger.error(f"Error fetching permissions for file {resource_id}: {http_error}")
+                self.logger.debug(f"Error fetching permissions for file {resource_id}: {http_error}")
                 raise
             except Exception as e:
                 resource_type = "drive" if is_drive else "file"
-                self.logger.error(f"Error fetching permissions for {resource_type} {resource_id}: {e}")
+                self.logger.debug(f"Error fetching permissions for {resource_type} {resource_id}: {e}")
                 raise
 
+        # Someone outside the Workspace is never listed; the share names them by permissionId ("a unique identifier
+        # for the grantee", https://developers.google.com/workspace/drive/api/reference/rest/v3/permissions), so their
+        # address passing to another Google account is caught before this item's grants are written.
+        if unlisted and not await self.source_accounts.before_grants(unlisted):
+            raise RuntimeError("The stored users could not be read; the item's grants are not written this run")
         # A successful but empty ACL means this user cannot enumerate permissions: a
         # viewer on a shared drive item gets 200 with an empty list rather than the 403
         # handled above. Record the access they demonstrably have instead of leaving a
@@ -2310,13 +1780,14 @@ class GoogleDriveTeamConnector(BaseConnector):
         if not permissions and inherited_permissions_disabled and not can_list_children:
             return ([], True, [])
         if not permissions and user_email:
-            self.logger.info(
+            self.logger.debug(
                 f"Empty permission list for file {resource_id}; "
                 f"falling back to read access for {user_email}"
             )
             return (
                 await restrict([Permission(
                     email=user_email,
+                    external_id=self._listed_id(user_email),
                     type=anyone_with_link_permission_type or PermissionType.READ,
                     entity_type=EntityType.USER,
                 )]),
@@ -2346,6 +1817,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         ):
             stored = [*stored, Permission(
                 email=user_email,
+                external_id=self._listed_id(user_email),
                 type=anyone_with_link_permission_type,
                 entity_type=EntityType.USER,
             )]
@@ -2360,100 +1832,6 @@ class GoogleDriveTeamConnector(BaseConnector):
             False,
             [e for e in individually_shared_emails if allowed_email(e)],
         )
-
-    async def _permissions_as_owner(
-        self, file_id: str, metadata: dict, user_email: str | None, *, limited_access: bool
-    ) -> tuple[list[Permission], bool, list[str]] | None:
-        """A My Drive item's list read as its owner, for a reader who got an empty one: the owner can always read
-        its sharing ("Can access detailed file permissions", owner: Yes,
-        https://developers.google.com/workspace/drive/api/guides/ref-roles). None when the owner is the reader, is
-        not an active user of this Workspace, or cannot be asked."""
-        owner = next(
-            (o.get("emailAddress", "").lower() for o in metadata.get("owners") or [] if o.get("emailAddress")), ""
-        )
-        by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
-        if not owner or owner == (user_email or "").lower() or owner not in by_email:
-            return None
-        source = await self._build_user_drive_data_source(by_email[owner])
-        try:
-            read = await self._fetch_permissions(
-                file_id, is_drive=False, user_email=user_email, drive_data_source=source,
-                inherited_permissions_disabled=limited_access, can_share=True, item_is_stored=True,
-            )
-        except _EmptyPermissionList:
-            return None
-        except HttpError as e:
-            if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                return None
-            raise
-        return None if read[1] else read
-
-    async def _proven_grants_after_held_runs(
-        self, file_id: str, metadata: dict, user_email: str | None
-    ) -> tuple[list[Permission], bool, list[str]] | None:
-        """Count a run in which a stored My Drive item's list came back empty (once per run). After MAX_HELD_RUNS
-        such runs its list is what can be proven, its owner and the reader who opened it, so a grant removed
-        meanwhile does not stay for good. None until then: the item fails and keeps what is stored."""
-        async with self._empty_list_lock:
-            runs = await self._load_empty_list_runs()
-            if file_id not in self._empty_list_counted:
-                self._empty_list_counted.add(file_id)
-                runs[file_id] = runs.get(file_id, 0) + 1
-                await self._save_empty_list_runs(runs)
-            if runs.get(file_id, 0) < MAX_HELD_RUNS:
-                return None
-        # A suspended owner keeps no grant: their access was taken off when they were suspended.
-        proven = [
-            Permission(email=o["emailAddress"], type=PermissionType.OWNER, entity_type=EntityType.USER)
-            for o in metadata.get("owners") or []
-            if o.get("emailAddress") and not self._is_inactive_email(o["emailAddress"])
-        ]
-        # Every reader who opened it this run, not only this one: each read replaces the stored list.
-        readers = self._empty_list_readers.setdefault(file_id, set())
-        # A limited folder its reader cannot list the children of shows them its name, not its content
-        # (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access): no grant.
-        metadata_only = bool(metadata.get("inheritedPermissionsDisabled")) and not (
-            (metadata.get("capabilities") or {}).get("canListChildren")
-        )
-        if user_email and not metadata_only:
-            readers.add(user_email.lower())
-        owners = {(p.email or "").lower() for p in proven}
-        proven += [
-            Permission(email=email, type=PermissionType.READ, entity_type=EntityType.USER)
-            for email in sorted(readers - owners)
-        ]
-        self.logger.warning(
-            f"The permission list of {file_id} came back empty {MAX_HELD_RUNS} runs in a row; only its owner and its "
-            "reader keep access until a list can be read"
-        )
-        # Read again by id next run, until a real list is read; not a failure, so the feed moves on.
-        if (failed := _failed_items.get()) is not None:
-            failed.add(file_id)
-        return DrivePermissionBatch(proven, saw_permission_details=False), False, []
-
-    async def _load_empty_list_runs(self) -> dict[str, int]:
-        if self._empty_list_runs is None:
-            stored = await self.drive_delta_sync_point.read_sync_point(EMPTY_LIST_RUNS_SYNC_POINT_KEY) or {}
-            try:
-                runs = json.loads(stored.get("runs") or "{}")
-            except ValueError:
-                runs = {}
-            self._empty_list_runs = {str(k): int(v) for k, v in runs.items()} if isinstance(runs, dict) else {}
-        return self._empty_list_runs
-
-    async def _save_empty_list_runs(self, runs: dict[str, int]) -> None:
-        await self.drive_delta_sync_point.update_sync_point(
-            EMPTY_LIST_RUNS_SYNC_POINT_KEY, {"runs": json.dumps(runs, sort_keys=True)}
-        )
-
-    async def _forget_empty_list_runs(self, file_id: str) -> None:
-        async with self._empty_list_lock:
-            # A later empty list in this run counts again, from nothing.
-            self._empty_list_counted.discard(file_id)
-            self._empty_list_readers.pop(file_id, None)
-            runs = await self._load_empty_list_runs()
-            if runs.pop(file_id, None) is not None:
-                await self._save_empty_list_runs(runs)
 
     async def _drive_restrictions_of(self, drive_id: str) -> dict[str, bool]:
         """The restrictions of one of this domain's shared drives. A drive whose listing carried none is asked
@@ -2558,7 +1936,9 @@ class GoogleDriveTeamConnector(BaseConnector):
                 for email in passing:
                     if (email, p.type.value) not in seen:
                         seen.add((email, p.type.value))
-                        out.append(Permission(email=email, type=p.type, entity_type=EntityType.USER))
+                        out.append(Permission(
+                            email=email, external_id=self._listed_id(email), type=p.type, entity_type=EntityType.USER,
+                        ))
             return out
 
         return restrict, email_ok
@@ -2601,134 +1981,6 @@ class GoogleDriveTeamConnector(BaseConnector):
                 users |= members
             self._drive_principals[drive_id] = (users, groups)
         return self._drive_principals[drive_id]
-
-    async def _reconcile_drive_restrictions(self, drive: dict) -> None:
-        """A drive whose restrictions differ from the ones its items were last synced under is listed again in
-        full for every user: a change feed reports no change on an item whose share a restriction now cuts
-        or restores. The new restrictions are remembered only once that is done, so a failure repeats it.
-
-        Assumed restrictions (an answer without them) are never saved. The first run that assumes them reads the
-        drive again under them, so they reach every item, and marks it; later runs that still assume them keep the
-        tokens. The first answer that has them lists the drive again because of the mark."""
-        drive_id = drive.get("id")
-        if not drive_id:
-            return
-        if isinstance(drive.get("restrictions"), dict):
-            self._drive_restrictions[drive_id] = self._restriction_flags(drive["restrictions"])
-        now = await self._drive_restrictions_of(drive_id)
-        key = f"{DRIVE_RESTRICTIONS_SYNC_POINT_PREFIX}{drive_id}"
-        stored = await self.drive_delta_sync_point.read_sync_point(key)
-        assumed = bool((stored or {}).get(DRIVE_RESTRICTIONS_ASSUMED))
-        if drive_id in self._assumed_restrictions:
-            if not assumed:
-                await self._read_drive_again(drive_id, reseed=True)
-                # Marked only once the tokens are gone, so a failure in between reads it again next run.
-                await self.drive_delta_sync_point.update_sync_point(key, {DRIVE_RESTRICTIONS_ASSUMED: True})
-            return
-        hidden = [str(g) for g in ((stored or {}).get("hidden_groups") or [])]
-        seen = dict(str(e).rpartition("|")[::2] for e in ((stored or {}).get("group_hashes") or []))
-        relist = assumed or now != self._restriction_flags(stored)
-        for group in hidden:
-            if relist:
-                break
-            # Relist only when it can help: a group hidden earlier can be read now.
-            relist = await self._group_member_emails(group) is not None
-        # The limits changed or a hidden group can be read: a file shared out of the drive with someone who is not a
-        # member reaches them only through their own shared-with-me listing, which no change feed reports again.
-        reseed = relist
-        # Who is a member at all: a person who leaves a members-only drive keeps no access through a share of their
-        # own ("Whether access to items inside this shared drive is restricted to its members",
-        # https://developers.google.com/workspace/drive/api/reference/rest/v3/drives), and the drive's change log
-        # records only "removal of a member", not its items
-        # (https://developers.google.com/workspace/drive/api/guides/about-changes). The member list read here, users
-        # and member groups, is the one remembered, so a change after it is caught by the next run; a drive without a
-        # remembered list (written before it was kept) is read again once.
-        membership = None
-        if now.get("driveMembersOnly"):
-            users, groups = await self._drive_direct_members(drive_id)
-            membership = self._people_digest(users | {f"group:{g}" for g in groups})
-            relist = relist or seen.get(DRIVE_DIRECT_MEMBERS_MARK) != membership
-        for group, digest in seen.items():
-            if relist:
-                break
-            if group == DRIVE_DIRECT_MEMBERS_MARK:
-                continue
-            # The grants written for the drive depend on who is in these groups. One that cannot be read now has
-            # changed too: the relist hides it, and it is then remembered as hidden, so this happens once.
-            people = await self._group_member_emails(group)
-            relist = people is None or self._people_digest(people) != digest
-        if not relist:
-            self._hidden_groups[drive_id] = set(hidden)
-            self._group_digests[drive_id] = seen
-            return
-        await self._read_drive_again(drive_id, reseed=reseed)
-        if any(now.values()) and not await self._drive_has_synced_member(drive_id):
-            # Nobody synced lists the drive again, so its stored items get the new limits here; a failure raises
-            # before the new restrictions are saved, so the next run tries again.
-            await self._apply_limits_to_stored_items(drive_id)
-        digests = {DRIVE_DIRECT_MEMBERS_MARK: membership} if membership else {}
-        await self.drive_delta_sync_point.update_sync_point(
-            key,
-            {
-                **now, "hidden_groups": [], "group_hashes": [f"{g}|{d}" for g, d in digests.items()],
-                DRIVE_RESTRICTIONS_ASSUMED: False,
-            },
-        )
-        self._hidden_groups[drive_id] = set()
-        self._group_digests[drive_id] = digests
-
-    async def _apply_limits_to_stored_items(self, drive_id: str) -> None:
-        """Apply a shared drive's limits to the stored grants of each of its items (`_drop_grants_the_drive_keeps_out`),
-        for a drive no synced user lists again."""
-        after: str | None = None
-        while True:
-            page = await self.data_entities_processor.get_records_in_record_group(
-                self.connector_id, drive_id, limit=FILTER_CLEANUP_PAGE_SIZE, after_key=after
-            )
-            for record in page:
-                if not record.is_placeholder:
-                    await self._drop_grants_the_drive_keeps_out(record, drive_id)
-            if len(page) < FILTER_CLEANUP_PAGE_SIZE:
-                break
-            after = page[-1].id
-
-    async def _drop_grants_the_drive_keeps_out(self, record: Record, drive_id: str | None) -> None:
-        """An item whose sharing the reader cannot see keeps its stored grants, but its drive's limits still apply to
-        them, as `_restriction_filter` applies them to a list read in full: a person the drive keeps out loses their
-        grant, and a group or audience it keeps out loses its grant, a group being replaced by grants for those of its
-        people who pass, each with the group's stored role."""
-        if not drive_id or drive_id not in self._listed_shared_drive_ids:
-            return
-        if not any((await self._drive_restrictions_of(drive_id)).values()):
-            return
-        restrict, may_stay = await self._restriction_filter(drive_id, is_drive=False)
-        user_roles, group_roles = await self.data_entities_processor.get_roles_on_record(record.id)
-        for email in list(user_roles):
-            if not may_stay(email):
-                await self.data_entities_processor.delete_principal_permission_from_record(
-                    record.id, email, self.connector_id
-                )
-                del user_roles[email]
-        held = [
-            Permission(external_id=group_id, email=group_id, type=PermissionType(role), entity_type=EntityType.GROUP)
-            for group_id, role in group_roles.items()
-        ]
-        kept = await restrict(held)
-        kept_groups = {p.external_id for p in kept if p.entity_type == EntityType.GROUP}
-        # A person has one edge and a grant replaces it, so each gets only their highest role from the split groups,
-        # and only when it is above the role they already hold.
-        best: dict[str, Permission] = {}
-        for p in kept:
-            email = (p.email or "").lower()
-            if p.entity_type != EntityType.GROUP and _role_rank(p) > _role_rank(best.get(email), user_roles.get(email)):
-                best[email] = p
-        if best:
-            await self.data_entities_processor.add_permission_to_record(record, list(best.values()))
-        for group in held:
-            if group.external_id not in kept_groups:
-                await self.data_entities_processor.delete_group_permission_from_record(
-                    record.id, group.external_id, self.connector_id
-                )
 
     @staticmethod
     def _track_failed_items() -> set[str]:
@@ -2971,7 +2223,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.debug(f"Fetching permissions for drive '{drive_name}' ({drive_id})")
             permissions = await self._drive_acl(drive_id)
 
-            self.logger.info(
+            self.logger.debug(
                 f"Fetched {len(permissions)} permissions for drive '{drive_name}'"
             )
 
@@ -2998,10 +2250,10 @@ class GoogleDriveTeamConnector(BaseConnector):
 
             # Submit to processor
             await self.data_entities_processor.on_new_record_groups([(record_group, permissions)])
-            self.logger.info(f"Successfully synced record group '{drive_name}' ({drive_id})")
+            self.logger.debug(f"Successfully synced record group '{drive_name}' ({drive_id})")
 
         except Exception as e:
-            self.logger.error(
+            self.logger.debug(
                 f"Error creating record group for drive '{drive.get('name', 'unknown')}' ({drive.get('id', 'unknown')}): {e}",
                 exc_info=True
             )
@@ -3033,10 +2285,10 @@ class GoogleDriveTeamConnector(BaseConnector):
                 if not page_token:
                     break
 
-                self.logger.info(f"Fetched {len(drives_data)} shared drives (total so far: {len(all_drives)})")
+                self.logger.debug(f"Fetched {len(drives_data)} shared drives (total so far: {len(all_drives)})")
 
             except Exception as e:
-                self.logger.error(f"Error fetching shared drives page: {e}", exc_info=True)
+                self.logger.debug(f"Error fetching shared drives page: {e}", exc_info=True)
                 raise
 
         self.logger.info(f"Fetched {len(all_drives)} total shared drives")
@@ -3063,7 +2315,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         """
         try:
             if not self.drive_data_source:
-                self.logger.error("Drive data source not initialized. Call init() first.")
+                self.logger.debug("Drive data source not initialized. Call init() first.")
                 raise ValueError("Drive data source not initialized")
 
             # Step 1: Sync shared drives
@@ -3079,9 +2331,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                     await self._create_and_sync_shared_drive_record_group(drive)
                 except Exception as e:
                     self._sync_ledger.note_incomplete()
-                    self.logger.error(
-                        f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Failed to sync shared drive '{drive.get('name', 'unknown')}': {e}"
                     )
                     continue
 
@@ -3098,9 +2349,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                     self._sync_ledger.note_incomplete()
                     if self._run_report is not None and self._run_report.note_user_failure(e, user.email):
                         continue
-                    self.logger.error(
-                        f"Failed to create 'My Drive' record group for user {user.email}: {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Failed to create 'My Drive' record group for user {user.email}: {e}"
                     )
                     continue
 
@@ -3111,7 +2361,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             return all_drives
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing record groups: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error syncing record groups: {e}", exc_info=True)
             raise
 
     async def _remove_deleted_shared_drives(self, synced_drive_ids: list[str]) -> None:
@@ -3134,7 +2384,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             if not await self._shared_drive_is_gone(drive_id):
                 not_removed.append(drive_id)
                 continue
-            self.logger.info(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
+            self.logger.debug(f"Shared drive {drive_id} is no longer in Workspace; removing its records")
             if not await delete_shared_drive_records(
                 self.data_entities_processor, self.connector_id, drive_id, self.logger
             ):
@@ -3239,6 +2489,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                     detail=f"Failed to get drive ID for user {user.email}"
                 )
+            self._my_drive_root_ids.add(drive_id)
 
             # Create a record group for user's personal drive
             my_drive_record_group = RecordGroup(
@@ -3264,9 +2515,10 @@ class GoogleDriveTeamConnector(BaseConnector):
                 is_internal=True,
             )
 
-            # Create owner permission for the user
+            # Both groups are this account's own, so the grant names it by its Directory id.
             owner_permission = Permission(
                 email=user.email,
+                external_id=user.source_user_id,
                 type=PermissionType.OWNER,
                 entity_type=EntityType.USER
             )
@@ -3331,7 +2583,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 await self._handle_record_updates(update)
                 continue
             elif update.is_updated:
-                self.logger.info(f"📝 Record updated: {record.record_name}")
+                self.logger.debug(f"📝 Record updated: {record.record_name}")
                 await self._handle_record_updates(update)
                 continue
             else:
@@ -3344,7 +2596,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
                 # Process in batches
                 if batch_count >= self.batch_size:
-                    self.logger.info(
+                    self.logger.debug(
                         f"💾 Processing batch of {len(batch_records)} records from {context_name}"
                     )
                     await self._flush_batch(batch_records)
@@ -3407,7 +2659,9 @@ class GoogleDriveTeamConnector(BaseConnector):
         True when any share is still open to someone. False when a read finds the file in the trash (for everyone),
         or when every share answered a definite "cannot open" (not found, a known refusal). Otherwise None: a share
         could not be decided (a failed read, an unlistable group, an audience nobody answered for), which is never
-        taken as "nobody can"."""
+        taken as "nobody can". Unlicensed, the file's shares were not read, so it is None too."""
+        if await self._copies_no_source_access():
+            return None
         by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
         synced = await self._synced_user_emails()
         sources: dict[str, GoogleDriveDataSource] = {}
@@ -3516,7 +2770,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             Tuple of (empty batch_records, zero batch_count)
         """
         if batch_records:
-            self.logger.info(
+            self.logger.debug(
                 f"💾 Processing final batch of {len(batch_records)} records from {context_name}"
             )
             await self._flush_batch(batch_records)
@@ -3564,16 +2818,14 @@ class GoogleDriveTeamConnector(BaseConnector):
                     return True  # Break and continue to next drive
 
             # For other HttpErrors, log and break
-            self.logger.error(
-                f"Error fetching {error_type} page from drive '{drive_name}': {error}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, error, f"Error fetching {error_type} page from drive '{drive_name}': {error}"
             )
             return True  # Break and continue to next drive
         else:
             # For other exceptions, log and break
-            self.logger.error(
-                f"Error fetching {error_type} page from drive '{drive_name}': {error}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, error, f"Error fetching {error_type} page from drive '{drive_name}': {error}"
             )
             return True  # Break and continue to next drive
 
@@ -3634,7 +2886,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 self.data_entities_processor, self.connector_id, file_id, tracked_folder_ids
             )
         ):
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Folder {file_name} entered folder-filter scope; fetching descendants"
             )
             async for child_batch in fetch_folder_children(
@@ -3691,7 +2943,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 if not item.get("driveId") and pass_folder_filter(item, tracked_folder_ids)
             )
         if items:
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Folder {file_metadata.get('name')} changed; re-reading the {len(items)} item(s) under it"
             )
         return items
@@ -3716,7 +2968,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             return
 
         if existing_record.mime_type in FOLDER_MIME_TYPES:
-            self.logger.info(
+            self.logger.debug(
                 "📁 Folder %s exited folder-filter scope; deleting folder and descendants",
                 existing_record.record_name,
             )
@@ -3724,13 +2976,13 @@ class GoogleDriveTeamConnector(BaseConnector):
                 [existing_record.id], self.connector_id, include_trashed_roots=True
             )
             total_deleted = len((result or {}).get("deleted_records") or [])
-            self.logger.info(
+            self.logger.debug(
                 "Deleted folder %s and %d descendant(s)",
                 existing_record.record_name,
                 max(total_deleted - 1, 0),
             )
         else:
-            self.logger.info(
+            self.logger.debug(
                 "File %s exited folder-filter scope; deleting record",
                 existing_record.record_name,
             )
@@ -3774,202 +3026,6 @@ class GoogleDriveTeamConnector(BaseConnector):
             await self._drop_reporters_grant(record, user, owner_sources, drive_id)
             raise
 
-    async def _drop_reporters_grant(
-        self,
-        record: Record,
-        user: AppUser | None,
-        sources: dict[str, GoogleDriveDataSource],
-        drive_id: str | None,
-    ) -> None:
-        """The user who reported a file removed can no longer open it, whatever the others can: their own grant goes
-        now. A failure raises, so the change is held and the grant is removed when it is read again, also when the
-        file itself is kept. A user no longer in the directory lost every direct grant then (`_apply_user_status`).
-
-        A My Drive item stores its folders' grants as its own, and Drive promises a change entry for each item below a
-        changed one only in a shared drive ("When permissions change on a shared drive or an item inside a shared
-        drive, ... The change log records a separate entry for the modified item and for each affected descendant",
-        https://developers.google.com/workspace/drive/api/guides/about-changes#syncing_permissions_and_capabilities).
-        So for a My Drive item, and each stored item below a My Drive folder, this user is asked whether they can still
-        open it (`_drop_grants_of_people_who_cannot_open`). An item whose check fails is listed with the other parked
-        items and asked about again on later runs, for all its holders and groups (`_recheck_parked_holders`), so the
-        retry needs neither this user still synced nor still in the groups; the others, and the change, go on."""
-        if user is None:
-            return
-        await self.data_entities_processor.delete_permission_from_record(
-            record_id=record.id, user_email=user.email, connector_id=record.connector_id
-        )
-        if drive_id:
-            return
-        items, pending, seen = [record], [record.external_record_id], set()
-        while pending and record.mime_type in FOLDER_MIME_TYPES:
-            parent_id = pending.pop()
-            if parent_id in seen:
-                continue
-            seen.add(parent_id)
-            # Trashed ones too: restored, they would come back still granting this user.
-            for child in await self.data_entities_processor.get_records_by_parent(
-                self.connector_id, parent_id, visibility=RecordVisibility.ALL
-            ):
-                if child.mime_type in FOLDER_MIME_TYPES:
-                    pending.append(child.external_record_id)
-                items.append(child)
-        for item in items:
-            try:
-                await self._drop_grants_of_people_who_cannot_open(item, sources, only=user)
-            except Exception as e:
-                self.logger.warning(
-                    f"Could not tell whether a user removed from {record.record_name} can still open "
-                    f"{item.record_name} ({_failure_summary(e)}); it is checked again on later runs"
-                )
-                await self._park_holder_recheck(item.external_record_id, None)
-
-    async def _park_holder_recheck(self, file_id: str, reader_email: str | None) -> None:
-        """List an item whose holders' check failed (see `_process_drive_item` and `_drop_reporters_grant`), with the
-        reader the check left out, so the retry asks the same people. A failed write raises, so the item or the change
-        that found it fails and is read again.
-
-        shortcut: one list for the connector, read and rewritten whole; split it if it ever holds many thousands."""
-        items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
-        entry = f"{file_id}:{(reader_email or '').lower()}"  # Drive ids never contain ":"
-        if entry not in items:
-            await self.drive_delta_sync_point.update_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY, {"items": sorted([*items, entry])})
-
-    async def _recheck_parked_holders(self) -> None:
-        """Ask again about each item `_park_holder_recheck` listed: every holder and group but the reader the first
-        try left out (an item below a lost folder leaves out nobody). One that is gone or answered leaves the list; one
-        whose check fails again stays. Nothing here holds a checkpoint."""
-        items = [str(x) for x in ((await self.drive_delta_sync_point.read_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY) or {}).get("items") or [])]
-        left: list[str] = []
-        for entry in items:
-            file_id, _, reader_email = entry.partition(":")
-            try:
-                record = await self.data_entities_processor.get_record_by_external_id(
-                    connector_id=self.connector_id, external_record_id=file_id
-                )
-                if record is not None:
-                    await self._drop_grants_of_people_who_cannot_open(
-                        record, self._holder_sources, skip_email=reader_email or None
-                    )
-            except Exception as e:
-                self.logger.warning(f"Still not known who can open item {file_id}: {_failure_summary(e)}")
-                left.append(entry)
-        if left != items:
-            await self.drive_delta_sync_point.update_sync_point(HOLDER_RECHECK_SYNC_POINT_KEY, {"items": left})
-
-    async def _drop_grants_of_people_who_cannot_open(
-        self,
-        record: Record,
-        sources: dict[str, GoogleDriveDataSource],
-        *,
-        only: AppUser | None = None,
-        skip_email: str | None = None,
-    ) -> None:
-        """Remove the grant of each synced user the graph says can open the record (``only``: that user) who Drive
-        says cannot: files.get answers 404 notFound when "the user doesn't have read access to a file, or the file
-        doesn't exist" (https://developers.google.com/workspace/drive/api/guides/handle-errors#not-found). A file in
-        the trash still opens: "other users can still access the file in the owner's trash until it's permanently
-        deleted" (`trashed`, https://developers.google.com/workspace/drive/api/reference/rest/v3/files).
-
-        A group's grant goes when one of its members gets that 404: a group permission grants "members of a specific
-        group" (https://developers.google.com/workspace/drive/api/guides/manage-sharing), so a member who cannot open
-        the item shows the group no longer grants it. Members who can open it another way keep their own grants. An
-        audience grant (a discoverable share) is checked the same way: the people it always holds decide, and those of
-        other domains it may reach only show it is still open.
-        With ``only`` the groups asked about are that user's, and when that user still opens the item (perhaps through a
-        share of their own) up to AUDIENCE_PROBES of the group's other members are asked too; otherwise up to
-        AUDIENCE_PROBES members of each group, picked at random. A refusal or other error on a member's check decides
-        nothing: a group whose asked members all failed to answer is undecided. Every holder and group is tried; then
-        the first failure, or an undecided group, raises, so the item, change or parked item is read again rather than
-        taken as kept. A group the directory will not list keeps its grant.
-
-        shortcut: a holder outside this deployment's synced users (an external collaborator) cannot be asked and keeps
-        their grant; ask through another source if one appears. A group none of whose asked members is cut off keeps
-        its grant; ask more members if that proves too few."""
-        synced = await self._synced_user_emails()
-        by_email = {u.email.lower(): u for u in self.synced_users if u.email}
-        holders = await self.data_entities_processor.get_users_with_permission_to_node(
-            record.id, CollectionNames.RECORDS.value, raise_on_error=True
-        )
-        failure: Exception | None = None  # the first; every other holder and group is still tried
-        for holder in holders:
-            email = (holder.email or "").lower()
-            if (
-                not email
-                or email == (skip_email or "").lower()
-                or (only is not None and email != only.email.lower())
-                or email not in synced
-                or email not in by_email
-            ):
-                continue
-            try:
-                if not await self._user_can_open(record, by_email[email], sources, trashed_opens=True):
-                    self.logger.info(f"Removing a grant on {record.record_name}: its holder can no longer open it")
-                    await self.data_entities_processor.delete_permission_from_record(
-                        record_id=record.id, user_email=holder.email, connector_id=record.connector_id
-                    )
-            except Exception as e:
-                failure = failure or e
-        groups = await self.data_entities_processor.get_groups_with_permission_to_node(
-            record.id, CollectionNames.RECORDS.value, raise_on_error=True
-        )
-        answers: dict[str, bool | None] = {}
-        undecided = False
-
-        async def answer(email: str) -> bool | None:
-            if email not in answers:
-                answers[email] = await self._audience_member_can_open(
-                    record, by_email[email], sources, trashed_opens=True
-                )
-            return answers[email]
-
-        for group in groups:
-            group_id = group.source_user_group_id
-            if not group_id:
-                continue
-            if _is_audience_group(group_id):
-                # An audience (a discoverable share): the people it always holds decide, those of other domains it
-                # may reach only show it is still open, as for a stored record (`_another_synced_user_can_open`).
-                own, more = (set(people) for people in self._audience_people(group_id))
-            else:
-                # A group the directory will not list cannot be asked about; its grant stays, as for a stored record
-                # whose group members cannot be read (`_another_synced_user_can_open`).
-                own, more = await self._synced_group_members(group_id) or set(), set()
-
-            def pool_of(people: set[str]) -> list[str]:
-                return sorted(e for e in people if e in by_email and e in synced and e != (skip_email or "").lower())
-
-            asked: list[str] = []
-            if only is not None:
-                if only.email.lower() not in own:
-                    continue
-                asked.append(only.email.lower())
-                # The reporting user still opening it may be through a share of their own: the group's other
-                # people answer for the group then.
-                if await answer(only.email.lower()) is not True:
-                    asked_more: list[list[str]] = []
-                else:
-                    asked_more = [[e for e in pool_of(own) if e != only.email.lower()], pool_of(more - own)]
-            else:
-                asked_more = [pool_of(own), pool_of(more - own)]
-            for pool in asked_more:
-                asked += secrets.SystemRandom().sample(pool, min(max(AUDIENCE_PROBES - len(asked) + (only is not None), 0), len(pool)))
-            found = [await answer(e) for e in asked]
-            if any(answers[e] is False for e in asked if e in own):
-                self.logger.info(f"Removing a group's grant on {record.record_name}: a member can no longer open it")
-                try:
-                    await self.data_entities_processor.delete_group_permission_from_record(
-                        record.id, group_id, record.connector_id
-                    )
-                except Exception as e:
-                    failure = failure or e
-            elif found and all(f is None for f in found):
-                undecided = True  # nobody asked answered: retried, never taken as kept
-        if failure is not None:
-            raise failure
-        if undecided:
-            # The item fails (and is read again by id), or the change or parked item stays listed.
-            raise _RemovalUndecided(f"Whether a member of a group granted on {record.record_name} can open it is unknown")
-
     async def _decide_removed_change(
         self, record: Record, user: AppUser | None, owner_sources: dict[str, GoogleDriveDataSource], drive_id: str | None
     ) -> _Withdrawal | None:
@@ -3997,7 +3053,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         # access intact, and stale access is the worse way to be wrong here.
         if user is None:
             return None
-        self.logger.info(f"Removing permission from record {record.record_name} for user {user.email}")
+        self.logger.debug(f"Removing permission from record {record.record_name} for user {user.email}")
         await self._drop_reporters_grant(record, user, owner_sources, drive_id)
         return _Withdrawal.LOST
 
@@ -4039,8 +3095,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                     f"(attempt {runs} of {MAX_UNRECOGNISED_403_RUNS})."
                 )
                 return e
-            self.logger.error(
-                f"Removing only {user.email}'s access to file {file_id}: Google Drive has refused "
+            log_skipped_part(
+                self.logger, e, f"Removing only {user.email}'s access to file {file_id}: Google Drive has refused "
                 f"the check with no reason this connector recognises (HTTP 403) on {MAX_UNRECOGNISED_403_RUNS} "
                 "runs in a row. The file stays indexed for anyone else who has access, so "
                 f"{user.email}'s other changes can sync. A file still in the trash is removed by a "
@@ -4302,7 +3358,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             if await self._another_synced_user_can_open(record, user, {}, unknown_is_undecided=True):
                 return _Settled.KEPT
         except _RemovalUndecided as e:
-            self.logger.info(f"Whether anyone else can open file {file_id} is still not settled: {e}")
+            self.logger.debug(f"Whether anyone else can open file {file_id} is still not settled: {e}")
             return _Settled.UNDECIDED
         await self._delete_record_tree(record)
         return _Settled.REMOVED
@@ -4437,13 +3493,13 @@ class GoogleDriveTeamConnector(BaseConnector):
                     raise
                 if metadata.get("trashed"):
                     return False
-                self.logger.info(f"Keeping {item.record_name}: {candidate.email} can still open it")
+                self.logger.debug(f"Keeping {item.record_name}: {candidate.email} can still open it")
                 opened_by[item.external_record_id] = candidate.email.lower()
                 return True
             if drive_id in self._drive_members_unread:
                 # Unknown is not empty: a member of that group may still open it. Kept, as for a group grant whose
                 # members cannot be read, so a refusal that does not clear does not hold the drive's changes.
-                self.logger.info(f"Keeping {item.record_name}: a member group of its drive could not be read")
+                self.logger.debug(f"Keeping {item.record_name}: a member group of its drive could not be read")
                 await self._drop_reporters_grant(item, user, sources, drive_id)
                 unknown = True
                 return True
@@ -4484,64 +3540,15 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Once per shared drive, every member lists it from the start. An earlier version gave a reader an item's
         permission list did not name a grant of their own on it, standing in for their drive membership, and that
         grant outlasted a limit or a removal from the drive. Read again, each item gets its exact list, and the
-        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders)."""
+        limited folders found are checked below (_clear_cut_out_grants_below_limited_folders). Not while unlicensed:
+        that cleanup is skipped, so the drives would be listed in full on every run; the first licensed run does it."""
+        if await self._copies_no_source_access():
+            return
         marker = await self.drive_delta_sync_point.read_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY) or {}
         done = set(marker.get(STAND_IN_CLEANED_DRIVES) or [])
         for drive_id in sorted(self._synced_drive_ids - done):
             await self._read_drive_again(drive_id, reseed=False)
             self._upgrade_drives.add(drive_id)
-
-    async def _clear_cut_out_grants_below_limited_folders(self) -> None:
-        """For every folder that turned limited, this run or an earlier one not finished, settle the grants its
-        stored descendants hold for members of the drive, who now reach them only if a grant names them: a limit cuts
-        the members' access through the drive, and a grant of a member's own could have stood in for it.
-
-        First, at once and for the whole subtree, the members' own grants on the descendants go, in batches on the
-        store (Managers', who keep access through limits, stay). Then each descendant's list is read as a member who
-        can read sharing, and the members it names directly get their grants back, at most
-        LIMITED_SUBTREE_MAX_CHECKS descendants a run: until a descendant is read, a member it names directly cannot
-        open it here (a short under-admit, never an over-admit). The rest, and a folder whose step failed, wait on
-        the checkpoint for the next run."""
-        pending = await self._load_limited_pending()
-        left: list[dict[str, object]] = []
-        budget = [LIMITED_SUBTREE_MAX_CHECKS]  # spent in place, so a check that raises still counts
-        children_by_drive: dict[str, dict[str, list[Record]]] = {}
-        for (drive_id, folder_id), state in sorted(pending.items(), key=lambda kv: kv[0]):
-            if self._shared_drives_listed and drive_id not in self._listed_shared_drive_ids:
-                # A listing can come back short, so only a drive confirmed gone, or one with no record group (another
-                # organization's, which an earlier version queued), is dropped. One that still exists is settled.
-                group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
-                exists = await self._shared_drive_exists(drive_id) if group is not None else False
-                if exists is False:
-                    self.logger.info(f"Shared drive {drive_id} is gone or not this Workspace's; folder {folder_id} is dropped")
-                    continue
-                if exists is None:  # unknown this run: kept, and its members are not read
-                    if state.get("stripped"):  # grants to give back are waiting on it
-                        self._sync_ledger.note_incomplete()
-                    left.append({"drive": drive_id, "folder": folder_id, **state})
-                    continue
-            try:
-                if drive_id not in children_by_drive:
-                    children_by_drive[drive_id] = await self._stored_children_of_drive(drive_id)
-                done = await self._clear_cut_out_grants_below(
-                    drive_id, folder_id, state, budget, children_by_drive[drive_id]
-                )
-            except Exception as e:
-                self.logger.warning(
-                    f"The items below limited folder {folder_id} could not be settled ({type(e).__name__}: {e}); "
-                    "they are settled next run"
-                )
-                self._sync_ledger.note_incomplete()
-                done = False
-            if not done:  # kept with the progress made, whether or not it raised
-                left.append({"drive": drive_id, "folder": folder_id, **state})
-        if pending:
-            async with self._limited_pending_lock:
-                await self._save_limited_pending(left)
-        if self._upgrade_drives:
-            marker = await self.drive_delta_sync_point.read_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY) or {}
-            done = sorted(set(marker.get(STAND_IN_CLEANED_DRIVES) or []) | self._upgrade_drives)
-            await self.drive_delta_sync_point.update_sync_point(STAND_IN_CLEANUP_SYNC_POINT_KEY, {STAND_IN_CLEANED_DRIVES: done})
 
     async def _load_limited_pending(self) -> dict[tuple[str, str], dict[str, object]]:
         """The folders waiting for their descendants to be settled: whether their members' own grants were taken
@@ -4565,113 +3572,6 @@ class GoogleDriveTeamConnector(BaseConnector):
         await self.drive_delta_sync_point.update_sync_point(
             LIMITED_SUBTREES_SYNC_POINT_KEY, {"pending": json.dumps(entries, sort_keys=True)}
         )
-
-    async def _queue_limited_subtree(self, drive_id: str, folder_id: str) -> None:
-        """Note a folder that turned limited on the checkpoint at once: the user's feed checkpoint can move past
-        the change before the run settles the folder's descendants, and nothing would report it again. A folder
-        already waiting starts over: it turned limited again."""
-        async with self._limited_pending_lock:
-            pending = await self._load_limited_pending()
-            pending[(drive_id, folder_id)] = {"after": None, "stripped": False, "retry": []}
-            await self._save_limited_pending(
-                [{"drive": d, "folder": f, **state} for (d, f), state in sorted(pending.items(), key=lambda kv: kv[0])]
-            )
-
-    async def _stored_children_of_drive(self, drive_id: str) -> dict[str, list[Record]]:
-        """The stored records of a shared drive by their parent's external id. A failed read raises."""
-        children: dict[str, list[Record]] = {}
-        group = await self.data_entities_processor.get_record_group_by_external_id(self.connector_id, drive_id)
-        if group is None or not getattr(group, "id", None):
-            return children
-        page_after: str | None = None
-        page_size = drive_full_sync_reconciler.RECONCILE_PAGE_SIZE
-        while True:
-            page = await self.data_entities_processor.get_records_by_status(
-                self.connector_id, None, limit=page_size, record_group_id=group.id, after_key=page_after
-            )
-            if not isinstance(page, list):
-                raise TypeError("the stored record listing was not readable")
-            for record in page:
-                if record.parent_external_record_id:
-                    children.setdefault(record.parent_external_record_id, []).append(record)
-            if len(page) < page_size or not getattr(page[-1], "id", None):
-                return children
-            page_after = page[-1].id
-
-    async def _clear_cut_out_grants_below(
-        self, drive_id: str, folder_id: str, state: dict[str, object], budget: list[int],
-        children: dict[str, list[Record]],
-    ) -> bool:
-        """Settle the stored descendants of one limited folder, recording progress in `state` and spending `budget`
-        as it goes, so a failure keeps both. Returns whether it is finished. A failed read raises."""
-        below: list[Record] = []
-        todo, seen = [folder_id], {folder_id}
-        while todo:
-            for child in children.get(todo.pop(), ()):
-                if child.external_record_id not in seen:
-                    seen.add(child.external_record_id)
-                    below.append(child)
-                    todo.append(child.external_record_id)
-        members = set(await self._drive_member_email_list(drive_id))
-        managers = set(await self._drive_manager_emails(drive_id))
-        if drive_id in self._drive_members_unread or drive_id in self._drive_sharers_unread:
-            # Unknown, not empty: anyone could be a member or a Manager through the group, so nothing is decided.
-            raise RuntimeError(f"A member group of shared drive {drive_id} could not be listed")
-        cut = members - managers
-        below.sort(key=lambda r: r.id)
-        if not state.get("stripped"):
-            await self.data_entities_processor.remove_user_grants_from_records(
-                [r.id for r in below if r.id], cut, self.connector_id
-            )
-            state.update(after=None, stripped=True, retry=[])
-        read_as = {"inherited_permissions_disabled": False, "inherits_from_drive": True, "item_drive_id": drive_id}
-
-        async def give_back(record: Record) -> bool:
-            """Give back the direct grants the descendant's list names. False when its read failed: it waits in
-            the retry list, and the descendants after it are still read.
-
-            shortcut: with no Manager to list it, nothing is given back, so a member's own share below the folder
-            (a writer's too) is lost; asking each member as themselves cannot tell their own share from a group's or
-            the folder's, and a user grant written from that would outlast those. An active Manager avoids it."""
-            try:
-                # Raises when someone who can read sharing got no list: nothing is decided from it.
-                managed = await self._permissions_as_drive_manager(record.external_record_id, drive_id, None, read_as)
-                # No one can read it: a member reaches it through the drive only (decision for such drives).
-                named = [
-                    p for p in (managed[0] if managed is not None else ())
-                    if p.entity_type == EntityType.USER and (p.email or "").lower() in cut
-                ]
-                if named:
-                    await self.data_entities_processor.add_permission_to_record(record, named)
-            except Exception as e:
-                self.logger.warning(
-                    f"The grants of {record.external_record_id} below limited folder {folder_id} could not be given "
-                    f"back yet ({type(e).__name__}: {e}); it is read again next run"
-                )
-                self._sync_ledger.note_incomplete()
-                return False
-            return True
-
-        by_id = {r.id: r for r in below}
-        retry = [i for i in state.get("retry") or [] if i in by_id]  # one no longer stored is not read
-        state["retry"] = retry
-        for record_id in list(retry):
-            if budget[0] <= 0:
-                return False
-            budget[0] -= 1
-            if await give_back(by_id[record_id]):
-                retry.remove(record_id)
-        for record in below:
-            after = state.get("after")
-            if after is not None and record.id <= after:
-                continue
-            if budget[0] <= 0:
-                return False
-            budget[0] -= 1
-            if not await give_back(record):
-                retry.append(record.id)
-            state["after"] = record.id
-        return not retry
 
     async def _is_drive_member(self, drive_id: str, email: str) -> bool:
         """Whether the person is a member of the shared drive. Raises when they are not on its member list but a
@@ -4699,128 +3599,11 @@ class GoogleDriveTeamConnector(BaseConnector):
             self._drive_member_emails[drive_id] = members
         return self._drive_member_emails[drive_id]
 
-    async def _drive_role_of(self, drive_id: str, email: str) -> str | None:
-        """The highest role (a PermissionType value) a shared drive's member list gives a person, directly or through
-        a member group; None when it names them nowhere. A member group the directory cannot list adds nothing."""
-        email, best = email.lower(), None
-        for permission in await self._drive_acl(drive_id):
-            if permission.entity_type == EntityType.USER:
-                named = (permission.email or "").lower() == email
-            elif permission.entity_type == EntityType.GROUP and permission.external_id:
-                named = email in (await self._group_member_emails(permission.external_id) or ())
-            else:
-                named = False
-            if named and PERMISSION_HIERARCHY.get(permission.type.value, 0) > PERMISSION_HIERARCHY.get(best or "", 0):
-                best = permission.type.value
-        return best
-
     async def _drive_acl(self, drive_id: str) -> list[Permission]:
         """A shared drive's member list, read once a run (as the admin) for every use of it."""
         if drive_id not in self._drive_acls:
             self._drive_acls[drive_id] = (await self._fetch_permissions(drive_id, is_drive=True))[0]
         return self._drive_acls[drive_id]
-
-    async def _drive_members_by_role(self, drive_id: str) -> tuple[list[str], list[str]]:
-        """Active Workspace users who are a shared drive's Managers, and those who are its Content managers or
-        Contributors, directly or through a member group, this run. Not only those this deployment syncs: reading an
-        item's sharing as one syncs nothing of theirs. A member group the directory cannot list adds nobody."""
-        if drive_id not in self._drive_managers:
-            by_type: dict[PermissionType, list[str]] = {PermissionType.OWNER: [], PermissionType.WRITE: []}
-            for permission in await self._drive_acl(drive_id):
-                if permission.type not in by_type:
-                    continue
-                if permission.entity_type == EntityType.USER and permission.email:
-                    by_type[permission.type].append(permission.email.lower())
-                elif permission.entity_type == EntityType.GROUP and permission.external_id:
-                    people = await self._group_member_emails(permission.external_id)
-                    if people is None:  # unknown, not empty: who can read sharing is not known
-                        self._drive_sharers_unread.add(drive_id)
-                    by_type[permission.type].extend(sorted(people or ()))
-            active = {u.email.lower() for u in self.synced_users if u.email and u.is_active}
-            managers = [e for e in dict.fromkeys(by_type[PermissionType.OWNER]) if e in active]
-            writers = [e for e in dict.fromkeys(by_type[PermissionType.WRITE]) if e in active and e not in managers]
-            self._drive_managers[drive_id] = (managers, writers)
-            if not managers and not writers:
-                self.logger.warning(
-                    f"Shared drive {drive_id} has no active member who can read its items' sharing, so its members "
-                    "reach them through the drive only. Adding an active Manager to the drive restores exact sharing"
-                )
-        return self._drive_managers[drive_id]
-
-    async def _drive_manager_emails(self, drive_id: str) -> list[str]:
-        """Active Workspace users who are Managers of a shared drive; they keep access through limited folders."""
-        return (await self._drive_members_by_role(drive_id))[0]
-
-    async def _drive_sharing_readers(self, drive_id: str) -> list[str]:
-        """Who can read a shared drive item's sharing, Managers first: "Can access detailed file permissions" is Yes
-        for Managers, Content managers and Contributors, No for Commenters and Viewers
-        (https://developers.google.com/workspace/drive/api/guides/ref-roles). Only Managers keep access through a
-        limited folder (https://developers.google.com/workspace/drive/api/guides/limited-expansive-access), so a
-        Content manager or Contributor a limit cuts out is passed over when their read is refused."""
-        managers, writers = await self._drive_members_by_role(drive_id)
-        return [*managers, *writers]
-
-    async def _permissions_as_drive_manager(
-        self, file_id: str, drive_id: str, user_email: str | None, read_as: dict
-    ) -> tuple[list[Permission], bool, list[str]] | None:
-        """The item's permission list read as a member of its shared drive who can read sharing (Managers first,
-        then Content managers and Contributors), for a reader who cannot. None when none could read it: the
-        reader's own grant is all that is known then.
-
-        `user_email` stays the reader, so a link share still grants the reader as their own full read would. The
-        list is the same for every member of the drive, so it is read once per item and run for all of them, the
-        members' syncs that run side by side included."""
-        member = (user_email or "").lower() in await self._drive_member_email_list(drive_id)
-        key = (file_id, None if member else (user_email or "").lower())
-        async with self._manager_read_locks.setdefault(key, asyncio.Lock()):
-            if key not in self._manager_reads:
-                self._manager_reads[key] = await self._read_as_drive_manager(file_id, drive_id, user_email, read_as)
-        read = self._manager_reads[key]
-        if read is None:
-            return None
-        permissions, is_fallback, shared = read
-        return DrivePermissionBatch(
-            list(permissions),
-            saw_permission_details=getattr(permissions, "saw_permission_details", False),
-            user_grants=getattr(permissions, "user_grants", None),
-            grant_details_seen=getattr(permissions, "grant_details_seen", False),
-            allowed_email=getattr(permissions, "allowed_email", None),
-        ), is_fallback, list(shared)
-
-    async def _read_as_drive_manager(
-        self, file_id: str, drive_id: str, user_email: str | None, read_as: dict
-    ) -> tuple[list[Permission], bool, list[str]] | None:
-        by_email = {u.email.lower(): u for u in self.synced_users if u.email and u.is_active}
-        tried, unanswered = 0, False
-        for email in await self._drive_sharing_readers(drive_id):
-            if email == (user_email or "").lower() or email not in by_email:
-                continue
-            if tried >= MAX_IMPERSONATION_CANDIDATES:
-                break
-            tried += 1
-            source = self._manager_sources.get(email)
-            if source is None:
-                source = self._manager_sources[email] = await self._build_user_drive_data_source(by_email[email])
-            try:
-                # can_share: an empty list from one who can read sharing is not an answer; the next is asked.
-                read = await self._fetch_permissions(
-                    file_id, is_drive=False, user_email=user_email, drive_data_source=source, can_share=True, **read_as
-                )
-            except _EmptyPermissionList:
-                unanswered = True
-                continue
-            except HttpError as e:
-                if e.resp.status == HttpStatusCode.NOT_FOUND.value or is_permission_denied_403(e):
-                    continue
-                raise
-            if not read[1]:
-                return read
-        if unanswered:
-            # One who can read sharing got no entries, which is not a list: nothing is decided from it.
-            raise _EmptyPermissionList(f"No one who can read the sharing of {file_id} got a list")
-        if drive_id in self._drive_sharers_unread:
-            raise RuntimeError(f"Who can read the sharing of shared drive {drive_id} is unknown: a group was not listed")
-        return None
 
     async def _removal_candidates(self, record: Record, user: AppUser | None, drive_id: str) -> list[AppUser]:
         """Synced users who could still open a file a drive feed reported removed: the reporting user, the
@@ -4892,7 +3675,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             # A 403 with no reason, or one not known here, may clear, so it is not a refusal.
             if e.resp.status != HttpStatusCode.NOT_FOUND.value and not is_directory_refusal_403(e):
                 raise
-            self.logger.info(f"The directory could not list the members of {group_email}: {e}")
+            self.logger.debug(f"The directory could not list the members of a group (HTTP {e.resp.status})")
             found = None
             self._group_people[group_email] = None
         else:
@@ -4900,7 +3683,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 # "CUSTOMER: The member represents all users in a domain", with no email returned
                 # (https://developers.google.com/workspace/admin/directory/reference/rest/v1/members): who it holds is
                 # not listed here, so the group is unknown, as one the directory refuses to list.
-                self.logger.info(f"Group {group_email} holds every user of a domain; its people are not listed")
+                self.logger.debug(f"Group {group_email} holds every user of a domain; its people are not listed")
                 found = None
                 self._group_people[group_email] = None
             else:
@@ -4960,7 +3743,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             if members is None:
                 if unknown_is_undecided:
                     raise _RemovalUndecided(f"The members of a group that can open {record.record_name} are unread")
-                self.logger.info(
+                self.logger.debug(
                     f"Keeping {record.record_name}: the members of {group.source_user_group_id}, "
                     "which can open it, could not be read"
                 )
@@ -5115,7 +3898,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             if e.resp.status == HttpStatusCode.NOT_FOUND.value:
                 return True
             if is_permission_denied_403(e):
-                self.logger.info(
+                self.logger.debug(
                     f"{owner.email} can no longer open {record.record_name}; keeping the record"
                 )
                 return False
@@ -5161,7 +3944,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def _delete_record_tree(self, record: Record) -> None:
         """Delete a record; a folder takes the records under it along."""
-        self.logger.info("Deleting record: %s", record.record_name)
+        self.logger.debug("Deleting record: %s", record.record_name)
         if record.mime_type in FOLDER_MIME_TYPES:
             await self.data_entities_processor.on_records_deleted_cascade(
                 [record.id], self.connector_id, include_trashed_roots=True
@@ -5302,15 +4085,14 @@ class GoogleDriveTeamConnector(BaseConnector):
                     break
                 excluded_folders = kept
         except Exception as e:
-            self.logger.error(
-                f"Could not finish removing files outside the sync filters: {e}. "
+            log_skipped_part(
+                self.logger, e, f"Could not finish removing files outside the sync filters: {e}. "
                 "This is tried again next run.",
-                exc_info=True,
             )
             return
 
         if removed:
-            self.logger.info(f"Removed {removed} records the sync filters now leave out")
+            self.logger.debug(f"Removed {removed} records the sync filters now leave out")
         if failed:
             self.logger.warning(
                 f"{failed} records outside the sync filters could not be removed; retrying next run"
@@ -5390,7 +4172,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 self._blocked_folder_ids | expansion.blocked
             ) - self._expanded_folder_ids
 
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Expanded {len(expansion.expanded)} folder(s) into "
                 f"{len(expansion.tracked)} tracked folder(s); "
                 f"{len(self._tracked_folder_ids)} tracked in total, "
@@ -5667,11 +4449,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             in_its_shared_drive = bool(item_shared_drive_id) and (
                 file_record.external_record_group_id == item_shared_drive_id
             )
-            # Moved into this shared drive from another one. A My Drive item shared with this user is filed under no
-            # group on a grantee's pass (above), which is not a move.
-            moved_between_drives = bool(item_shared_drive_id) and existing_record is not None and (
-                existing_record.external_record_group_id not in (None, item_shared_drive_id)
-            )
+            moved_between_drives = self._moved_between_drives(metadata, existing_record)
             if (
                 (is_shared_with_me or item_shared_drive_id)
                 and existing_record is not None
@@ -5701,224 +4479,18 @@ class GoogleDriveTeamConnector(BaseConnector):
                 metadata_changed = True
 
             # Handle Permissions - fetch new permissions
-            new_permissions = []
             old_permissions = []
-            individually_shared_emails: List[str] = []
-
-            try:
-                # Fetch permissions for this file using the provided drive_data_source
-                # If drive_data_source is provided, use it; otherwise fall back to service account
-                limited_access = bool(metadata.get("inheritedPermissionsDisabled"))
-                item_drive_id = metadata.get("driveId")
-                if (
-                    limited_access and item_drive_id and existing_record is not None
-                    # Another organization's drive is not the admin's to list, as in the reader's read below.
-                    and item_drive_id in self._listed_shared_drive_ids
-                    and metadata.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value
-                    and file_id not in self._limited_subtrees.get(item_drive_id, ())
-                    and (
-                        item_drive_id in self._upgrade_drives
-                        or await self.data_entities_processor.inheritance_when_unreadable(
-                            CollectionNames.RECORDS.value, existing_record.id
-                        )
-                    )
-                ):
-                    # It turned limited (it still inherits as stored): the changes feed reports it alone, so what
-                    # its descendants hold for members it now cuts out is checked once the run has written it.
-                    self._limited_subtrees.setdefault(item_drive_id, set()).add(file_id)
-                    await self._queue_limited_subtree(item_drive_id, file_id)
-                elif (
-                    # Another organization's folder that turned limited: no Manager of it lists the members it now
-                    # cuts out, so each member's own grant below it is checked with Google once the run is written.
-                    # Its stored inheritance cannot tell (a folder only Viewers wrote has none), so the folders known
-                    # to be limited are stored: one newly limited is queued, before its inheritance changes, so a run
-                    # that stops first leaves the check to the next one; a failed save fails the item.
-                    item_drive_id and existing_record is not None
-                    and item_drive_id not in self._listed_shared_drive_ids
-                    and metadata.get("mimeType") == MimeTypes.GOOGLE_DRIVE_FOLDER.value
-                    and await self._note_foreign_folder_limited(item_drive_id, str(file_id), limited=limited_access)
-                ):
-                    self._foreign_limited_folders.add((item_drive_id, str(file_id)))
-                read_as = {
-                    "inherited_permissions_disabled": limited_access,
-                    "inherits_from_drive": not item_drive_id or file_record.external_record_group_id == item_drive_id,
-                    "item_drive_id": item_drive_id,
-                }
-                # Another organization's item whose folder is hidden from this reader and not known: it is taken off
-                # the drive's group below, so the grants stored keep its Managers, who reach it through the drive.
-                keep_managers = bool(
-                    item_drive_id and item_drive_id not in self._listed_shared_drive_ids
-                    and not metadata.get("parents") and not file_record.parent_external_record_id
-                ) and await self._admin_sees_drive(item_drive_id) is False
-                try:
-                    new_permissions, is_fallback_permissions, individually_shared_emails = await self._fetch_permissions(
-                        file_id,
-                        keep_managers=keep_managers,
-                        is_drive=False,
-                        user_email=user_email,
-                        drive_data_source=drive_data_source,
-                        can_list_children=bool((metadata.get("capabilities") or {}).get("canListChildren")),
-                        can_share=bool((metadata.get("capabilities") or {}).get("canShare")),
-                        item_is_stored=existing_record is not None,
-                        **read_as,
-                    )
-                    list_read = True
-                except _EmptyPermissionList:
-                    if item_drive_id:
-                        raise
-                    read = await self._permissions_as_owner(file_id, metadata, user_email, limited_access=limited_access)
-                    list_read = read is not None
-                    if read is None:
-                        read = await self._proven_grants_after_held_runs(file_id, metadata, user_email)
-                    if read is None:
-                        raise
-                    new_permissions, is_fallback_permissions, individually_shared_emails = read
-                if list_read and not is_fallback_permissions:  # a new item may have been counted too
-                    await self._forget_empty_list_runs(file_id)
-                member_reads_through_drive = keeps_own_grant = False
-                # A drive this Workspace does not hold is not the admin's to list: its reader's own result stands.
-                in_scope = bool(item_drive_id) and item_drive_id in self._listed_shared_drive_ids
-                reader_lists = bool((metadata.get("capabilities") or {}).get("canShare")) or (
-                    in_scope and (user_email or "").lower() in await self._drive_sharing_readers(item_drive_id)
-                )
-                if in_scope and (is_fallback_permissions or not reader_lists):
-                    # Commenters and Viewers "can't access detailed file permissions", so whatever list they get is
-                    # not the item's (https://developers.google.com/workspace/drive/api/guides/ref-roles); a member
-                    # who can read sharing reads it instead.
-                    managed = await self._permissions_as_drive_manager(file_id, item_drive_id, user_email, read_as)
-                    if managed is not None:
-                        new_permissions, is_fallback_permissions, individually_shared_emails = managed
-                    elif not is_fallback_permissions:
-                        # Nobody can read it: only the reader's own access is known.
-                        restrict = (await self._restriction_filter(item_drive_id, is_drive=False))[0]
-                        own = [Permission(email=user_email, type=PermissionType.READ, entity_type=EntityType.USER)]
-                        new_permissions = await restrict(own) if user_email else []
-                        is_fallback_permissions, individually_shared_emails = True, []
-                    # A stored item whose folder in this drive is not known (moved in, or stored without one, and this
-                    # reader is not shown `parents`) is not hung off the drive: that could skip a limited folder above.
-                    # The reader's own grant is their access until a read shows where it sits.
-                    starts_at_unknown_place = (
-                        existing_record is not None and not metadata.get("parents")
-                        and (
-                            moved_between_drives
-                            or (
-                                not existing_record.parent_external_record_id
-                                and not await self.data_entities_processor.inheritance_when_unreadable(
-                                    CollectionNames.RECORDS.value, existing_record.id
-                                )
-                            )
-                        )
-                    )
-                    if managed is None and not starts_at_unknown_place and read_as["inherits_from_drive"] and user_email and (
-                        await self._is_drive_member(item_drive_id, user_email)
-                    ):
-                        # No Manager can list it: a member reaches it from the drive through the folders above, as in
-                        # Drive, so a limited folder cuts them out; a grant of their own would outlast that. One who
-                        # edits it while the drive makes them less than a writer holds a share of their own (or a
-                        # group's) that gives more than the drive: their stored grant stays.
-                        # shortcut: a member cut out by a limited folder whose own grant on this item is no more than
-                        # their drive role loses it here, and a folder turning limited takes every member's own grant
-                        # below it whatever its role (`_clear_cut_out_grants_below`), since only a Manager can list
-                        # them; an active Manager on the drive avoids both.
-                        new_permissions, member_reads_through_drive = [], True
-                        keeps_own_grant = bool((metadata.get("capabilities") or {}).get("canEdit")) and (
-                            PERMISSION_HIERARCHY.get(await self._drive_role_of(item_drive_id, user_email) or "", 0)
-                            < PERMISSION_HIERARCHY[PermissionType.WRITE.value]
-                        )
-                if is_fallback_permissions:
-                    permissions_changed = False
-                    if limited_access:
-                        # Its own metadata says it inherits nothing, whatever the list held. Its stored grants stay:
-                        # on a shared drive item they are its own (what it inherits is not stored on it), and a writer
-                        # may have just written them.
-                        file_record.inherit_permissions = False
-                        if existing_record is not None:
-                            await self.data_entities_processor.stop_inheriting_permissions(
-                                existing_record.id, self.connector_id
-                            )
-                    elif member_reads_through_drive:
-                        file_record.inherit_permissions = True
-                    elif moved_between_drives:
-                        # What it inherited in the old drive says nothing of the new one.
-                        file_record.inherit_permissions = False
-                    else:
-                        file_record.inherit_permissions = await self.data_entities_processor.inheritance_when_unreadable(
-                            CollectionNames.RECORDS.value, existing_record.id if existing_record else None
-                        )
-                    if existing_record is not None:
-                        if new_permissions:
-                            # The reader's own grant is a read grant whatever their role: it never lowers a role they
-                            # hold, such as one a group's split gave them (`_drop_grants_the_drive_keeps_out`).
-                            held = (await self.data_entities_processor.get_roles_on_record(existing_record.id))[0]
-                            if raising := [
-                                p for p in new_permissions
-                                if _role_rank(p) > _role_rank(None, held.get((p.email or "").lower()))
-                            ]:
-                                await self.data_entities_processor.add_permission_to_record(existing_record, raising)
-                        elif user_email and member_reads_through_drive and not keeps_own_grant:
-                            # They reach it from the drive (a grant of their own, from an earlier sync, would outlast a
-                            # limited folder): their own stored grant goes, everyone else's stays.
-                            await self.data_entities_processor.delete_permission_from_record(
-                                existing_record.id, user_email, self.connector_id
-                            )
-                        await self._drop_grants_the_drive_keeps_out(existing_record, item_drive_id)
-                        if (
-                            not item_drive_id
-                            and not owner_emails & await self._synced_user_emails()
-                            and existing_record.id not in self._holders_checked
-                        ):
-                            # Nobody synced can read this item's sharing again (its owner is suspended or not synced),
-                            # so the grants stored from an earlier read are never replaced: each is checked instead.
-                            # A check that fails is listed and asked again on later runs; the item is still written,
-                            # so one undecided answer does not hold the reader's feed.
-                            try:
-                                await self._drop_grants_of_people_who_cannot_open(
-                                    existing_record, self._holder_sources, skip_email=user_email
-                                )
-                            except Exception as e:
-                                self.logger.warning(
-                                    f"Could not check who can still open {existing_record.record_name} "
-                                    f"({_failure_summary(e)}); it is checked again on later runs"
-                                )
-                                await self._park_holder_recheck(file_id, user_email)
-                            self._holders_checked.add(existing_record.id)
-                        # Written as a metadata update, never as a new record: in a full sync the first write of
-                        # a new record replaces its stored grants with the list given, and this user's single
-                        # grant is not the file's list. A reader reaching the file first removed everyone else.
-                        is_updated = True
-                        metadata_changed = True
-                else:
-                    permissions_changed = True
-                    file_record.inherit_permissions = item_inherits_parent(
-                        saw_permission_details=bool(getattr(new_permissions, "saw_permission_details", False)),
-                        inherited_permissions_disabled=limited_access,
-                        is_fallback=False,
-                    )
-                    if (
-                        file_record.inherit_permissions and item_drive_id and not in_scope
-                        and not metadata.get("parents") and not file_record.parent_external_record_id
-                    ):
-                        # Its folder is hidden from this reader and not known: hung off the drive's group it could
-                        # skip a limited folder above. They open it through a grant on the item itself, stored here
-                        # with the drive's Managers (keep_managers).
-                        # Whose drive it is decides that, so an item whose drive is not known yet is not written.
-                        seen_by_admin = await self._admin_sees_drive(item_drive_id)
-                        if seen_by_admin is None:
-                            raise _ItemReadFailed(f"the standing of shared drive {item_drive_id} is not known")
-                        if seen_by_admin is False:
-                            file_record.inherit_permissions = False
-                    if existing_record:
-                        is_updated = True
-
-            except Exception as e:
-                # Not written without its grants: the caller counts the item as failed and holds the checkpoint.
-                self.logger.warning(
-                    f"Failed to fetch permissions for file {file_id} ({metadata.get('name', 'unknown')}): {e}"
-                )
-                raise
+            (
+                new_permissions, individually_shared_emails, permissions_changed, access_updated, access_metadata_changed,
+            ) = await self._read_item_access(
+                file_id, metadata, file_record, existing_record, user_email, drive_data_source, owner_emails
+            )
+            is_updated = is_updated or access_updated
+            metadata_changed = metadata_changed or access_metadata_changed
 
             await self._set_people_from_grants(
-                file_record, metadata, None if is_fallback_permissions else new_permissions,
+                # permissions_changed: the grants are the item's whole list (not a fallback read).
+                file_record, metadata, new_permissions if permissions_changed else None,
                 user_email, drive_data_source,
             )
 
@@ -5960,7 +4532,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             )
 
         except Exception as ex:
-            self.logger.error(f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}", exc_info=True)
+            log_skipped_part(self.logger, ex, f"Error processing Google Drive file {metadata.get('id', 'unknown')}: {ex}")
             self._sync_ledger.fail_item(metadata.get("id"))
             if (failed := _failed_items.get()) is not None and metadata.get("id"):
                 failed.add(str(metadata["id"]))
@@ -6002,7 +4574,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             for group_id in sorted(from_above):
                 await self.data_entities_processor.delete_group_permission_from_record(existing.id, group_id, self.connector_id)
         except Exception as e:
-            self.logger.error(f"Could not stop the inheritance of unreadable limited item {file_id}: {e}")
+            log_skipped_part(self.logger, e, f"Could not stop the inheritance of unreadable limited item {file_id}: {e}")
 
     async def _process_drive_items_generator(
         self,
@@ -6069,7 +4641,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     yield (record_update.record, record_update.new_permissions or [], record_update)
                 await asyncio.sleep(0)
             except Exception as e:
-                self.logger.error(f"Error processing item in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing item in generator: {e}")
                 continue
 
     async def _handle_record_updates(self, record_update: RecordUpdate) -> None:
@@ -6087,21 +4659,22 @@ class GoogleDriveTeamConnector(BaseConnector):
                     return
                 await self._delete_record_tree(existing_record)
             elif record_update.is_new:
-                self.logger.info(f"New record detected: {record_update.record.record_name}")
+                self.logger.debug(f"New record detected: {record_update.record.record_name}")
             elif record_update.is_updated:
                 if record_update.metadata_changed:
-                    self.logger.info(f"Metadata changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Metadata changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_metadata_update(record_update.record)
 
                 if record_update.permissions_changed:
-                    self.logger.info(f"Permissions changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Permissions changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_updated_record_permissions(
                         record_update.record,
                         record_update.new_permissions
                     )
+                    _note_grants(record_update.new_permissions or [])
 
                 if record_update.content_changed:
-                    self.logger.info(f"Content changed for record: {record_update.record.record_name}")
+                    self.logger.debug(f"Content changed for record: {record_update.record.record_name}")
                     await self.data_entities_processor.on_record_content_update(record_update.record)
 
         except Exception as e:
@@ -6131,6 +4704,11 @@ class GoogleDriveTeamConnector(BaseConnector):
         On a full sync under the folder filter, ancestors an earlier sweep already made
         real are walked too: the listing skips them, so unless they are rewritten here
         the stale-record cleanup deletes them and the selected folders lose their path.
+
+        A stub with no record group is tried by every user, except another user's My Drive
+        root: only its owner can read it, and the owner's own drive ids include it. Every
+        other such stub is read by every user, because Drive answers 404 to a caller who
+        cannot see a file, so one user's 404 says nothing about the next user.
         """
         if not synced_drive_ids:
             return
@@ -6156,8 +4734,11 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         # get_placeholder_records scopes by the internal record group key, but a
         # connector only knows external Drive ids, hence the client-side narrowing.
+        other_roots = self._my_drive_root_ids - synced_drive_ids
         seeds_by_drive: Dict[str, List[Record]] = {}
         for seed in seeds:
+            if not seed.external_record_group_id and seed.external_record_id in other_roots:
+                continue
             # A stub above a shared-with-me item has no record group; it is reached, if at
             # all, through this user's own view, and _process_drive_item files it correctly.
             group_id = seed.external_record_group_id or personal_drive_id
@@ -6173,6 +4754,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 is_shared_drive=group_id != personal_drive_id,
                 seeds=group_seeds,
                 rewrite_real_ancestors=rewrite_real_ancestors,
+                skip_groupless_ids=other_roots,
             )
 
     async def _relink_seeds_with_new_parents(
@@ -6238,6 +4820,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         *,
         is_shared_drive: bool,
         rewrite_real_ancestors: bool = False,
+        skip_groupless_ids: frozenset[str] | set[str] = frozenset(),
     ) -> None:
         """Walk one record group's stubs up to their real ancestors.
 
@@ -6253,9 +4836,12 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         Reconciliation is keyed by external id and idempotent, so an interrupted sweep
         is completed by the next sync's sweep. With ``rewrite_real_ancestors``, real
-        ancestors this run has not listed are walked as well.
+        ancestors this run has not listed are walked as well. Group-less stubs in
+        ``skip_groupless_ids`` (other users' My Drive roots) are not walked.
         """
         def needs_backfill(record: Record) -> bool:
+            if not record.external_record_group_id and record.external_record_id in skip_groupless_ids:
+                return False
             if record.is_placeholder:
                 return True
             return rewrite_real_ancestors and record.external_record_id not in self._sync_ledger.seen
@@ -6269,7 +4855,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         total = 0
         while frontier:
-            self.logger.info(
+            self.logger.debug(
                 f"📁 Placeholder sweep: backfilling {len(frontier)} ancestor(s) in drive {drive_id}"
             )
             metadata_by_id = await fetch_ancestor_metadata(
@@ -6432,7 +5018,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         """
         try:
             _withdrawals.set(_SyncWithdrawals(user.email.lower()))  # its own task: other users' syncs keep theirs
-            self.logger.info(f"Starting Google Drive sync for user {user.email}")
+            self.logger.debug(f"Starting Google Drive sync for user {user.email}")
 
             # 1-2. Create a Drive data source impersonating this user
             user_drive_data_source = await self._build_user_drive_data_source(user)
@@ -6444,7 +5030,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             user_about.get('user', {}).get('emailAddress')
 
             if not user_permission_id:
-                self.logger.error(f"Failed to get user permissionId for {user.email}")
+                self.logger.warning(f"Failed to get user permissionId for {user.email}")
                 self._sync_ledger.note_incomplete()
                 return
 
@@ -6511,7 +5097,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 synced_drive_ids={drive_id} | synced_shared_drive_ids,
             )
 
-            self.logger.info(f"Completed Google Drive sync for user {user.email}")
+            self.logger.debug(f"Completed Google Drive sync for user {user.email}")
 
         except Exception:
             # The batch that ran this user decides how to report it: once per run for a setup problem.
@@ -6552,8 +5138,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
         page_token = sync_point.get("pageToken") if sync_point else None
 
-        self.logger.info(f"Sync point key: {sync_point_key}")
-        self.logger.info(f"Page token: {page_token[:20] if page_token else 'None'}...")
+        self.logger.debug(f"Sync point key: {sync_point_key}")
+        self.logger.debug(f"Page token: {page_token[:20] if page_token else 'None'}...")
 
         batch_records = []
         batch_count = 0
@@ -6572,18 +5158,18 @@ class GoogleDriveTeamConnector(BaseConnector):
         # 6. If pageToken doesn't exist (full sync)
         if not page_token:
             self._sync_ledger.note_full_listing()
-            self.logger.info(f"🆕 Starting full sync for user {user.email}")
+            self.logger.debug(f"🆕 Starting full sync for user {user.email}")
 
             # Get start page token for future incremental syncs
             start_token_response = await user_drive_data_source.changes_get_start_page_token()
             start_page_token = start_token_response.get("startPageToken")
 
             if not start_page_token:
-                self.logger.error(f"Failed to get start page token for user {user.email}")
+                self.logger.warning(f"Failed to get start page token for user {user.email}")
                 self._sync_ledger.note_incomplete()
                 return
 
-            self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+            self.logger.debug(f"📋 Start page token: {start_page_token[:20]}...")
 
             # Fetch all files with pagination using files_list
             current_page_token = None
@@ -6610,7 +5196,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     list_params["pageToken"] = current_page_token
 
                 # Fetch files
-                self.logger.info(f"📥 Fetching files page (token: {current_page_token[:20] if current_page_token else 'initial'}...)")
+                self.logger.debug(f"📥 Fetching files page (token: {current_page_token[:20] if current_page_token else 'initial'}...)")
                 files_response = await user_drive_data_source.files_list(**list_params)
 
                 # A shared drive item is synced by sync_shared_drives or sync_shared_with_me;
@@ -6700,12 +5286,12 @@ class GoogleDriveTeamConnector(BaseConnector):
             )
             await self._trim_feed_queue(user, rest)
 
-            self.logger.info(f"✅ Full sync completed for user {user.email}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
+            self.logger.info(f"✅ Full sync completed for user {user.source_user_id}. Processed {total_files} files. Saved page token: {start_page_token[:20]}...")
 
         # 7. If pageToken exists (incremental sync)
         else:
             self._sync_ledger.note_incremental()
-            self.logger.info(f"🔄 Starting incremental sync for user {user.email}")
+            self.logger.debug(f"🔄 Starting incremental sync for user {user.email}")
 
             current_page_token = page_token
             total_changes = 0
@@ -6763,7 +5349,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 }
 
                 # Fetch changes
-                self.logger.info(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
+                self.logger.debug(f"📥 Fetching changes page (token: {current_page_token[:20]}...)")
                 changes_response = await user_drive_data_source.changes_list(**changes_params)
 
                 changes = changes_response.get("changes", [])
@@ -6862,11 +5448,11 @@ class GoogleDriveTeamConnector(BaseConnector):
                 if next_page_token:
                     # More pages to fetch
                     current_page_token = next_page_token
-                    self.logger.info(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
+                    self.logger.debug(f"📄 More pages available, continuing with token: {current_page_token[:20]}...")
                 elif new_start_page_token:
                     # Sync complete, save the new start token for next sync
                     current_page_token = new_start_page_token
-                    self.logger.info(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
+                    self.logger.debug(f"✅ Sync complete, new start token: {current_page_token[:20]}...")
                     break
                 else:
                     self.logger.warning("⚠️ No nextPageToken or newStartPageToken found")
@@ -6949,17 +5535,17 @@ class GoogleDriveTeamConnector(BaseConnector):
 
             # Update sync point with latest page token
             if current_page_token and current_page_token != page_token:
-                self.logger.info(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
+                self.logger.debug(f"💾 Updating sync point from {page_token[:20]}... to {current_page_token[:20]}...")
                 checkpoint: dict[str, object] = {"pageToken": current_page_token, **reseeded, **released(sync_point)}
                 # Counts at the limit were kept until now, so a replay gave up again at once.
                 if held_removals.folder_ids():
                     checkpoint[HELD_REMOVED_CHANGES] = []
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, checkpoint)
-                self.logger.info(f"✅ Incremental sync completed for user {user.email}. Processed {total_changes} changes.")
+                self.logger.info(f"✅ Incremental sync completed for user {user.source_user_id}. Processed {total_changes} changes.")
             elif reseeded:
                 await self.drive_delta_sync_point.update_sync_point(sync_point_key, reseeded)
             else:
-                self.logger.info("Sync point not updated (token unchanged)")
+                self.logger.debug("Sync point not updated (token unchanged)")
             await self._trim_feed_queue(user, rest)
 
     async def _process_shared_with_me_items(
@@ -7039,7 +5625,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             if not folder_id or item.get("mimeType") != folder_mime:
                 continue
 
-            self.logger.info(f"Shared folder {item.get('name')}; fetching descendants")
+            self.logger.debug(f"Shared folder {item.get('name')}; fetching descendants")
 
             # drive_scoped=False keeps the walk on the user corpus: corpora=drive needs
             # membership of the shared drive, which is exactly what this path lacks.
@@ -7089,12 +5675,12 @@ class GoogleDriveTeamConnector(BaseConnector):
                 # etc.) must not be swallowed: the sync-point save below would then
                 # permanently skip this folder's descendants since incremental sync
                 # never replays them.
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list children of shared folder {folder_id}: {e}"
                 )
                 raise
             except Exception as e:
-                self.logger.error(
+                self.logger.warning(
                     f"Failed to list children of shared folder {folder_id}: {e}"
                 )
                 raise
@@ -7144,7 +5730,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         if walk is None:
             walk = DrivePageWalk()
         seen_page_tokens: set[str] = set()
-        self.logger.info(f"Syncing shared with me items for user {user.email}")
+        self.logger.debug(f"Syncing shared with me items for user {user.email}")
 
         context_name = f"shared with me for user {user.email}"
         batch_records: List = []
@@ -7172,7 +5758,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 seen_page_tokens.add(current_page_token)
                 list_params["pageToken"] = current_page_token
 
-            self.logger.info(
+            self.logger.debug(
                 f"📥 Fetching shared with me page for {user.email} "
                 f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
             )
@@ -7234,7 +5820,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         if walk.incomplete:
             self._sync_ledger.note_incomplete()
 
-        self.logger.info(
+        self.logger.debug(
             f"✅ Synced {total_files} shared with me item(s) for user {user.email}"
         )
 
@@ -7248,6 +5834,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         records, with its group's grants revoked: deleting them would also take files someone still reaches
         through a share of their own, and their change feed would never report those files again.
         """
+        if await self._copies_no_source_access():
+            return
         try:
             await self._load_listed_shared_drives()
         except _ItemReadFailed as e:
@@ -7325,6 +5913,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Once a run, after every user's pass: the members of a foreign drive one of whose limited folders was opened
         again read it from the start next run, which gives back their own grants below it. A drive with a member a
         cut user listing left out stays listed for the next run."""
+        if await self._copies_no_source_access():
+            return
         async with self._foreign_limited_lock:
             stored = await self.drive_delta_sync_point.read_sync_point(FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY) or {}
             reopened = json.loads(stored.get("reopened") or "[]")
@@ -7350,6 +5940,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         """Once a run, after every write: for each foreign drive's folder that turned limited (this run's, and any a
         failed check left), remove a member's own grant on it or below it when Google, asked as them, says they no
         longer open that file. A share of their own keeps it. A check that fails is kept and tried again next run."""
+        if await self._copies_no_source_access():
+            return
         async with self._foreign_limited_lock:
             stored = await self.drive_delta_sync_point.read_sync_point(FOREIGN_LIMITED_SUBTREES_SYNC_POINT_KEY) or {}
             raw = stored.get("folders") or "[]"
@@ -7429,6 +6021,8 @@ class GoogleDriveTeamConnector(BaseConnector):
         Each user's sync only removes that user. Someone who stops being synced never lists the drive again, and
         when nobody is synced no user's sync runs at all, so their grants would stay.
         """
+        if await self._copies_no_source_access():
+            return
         if self._listing_cut:
             return
         try:
@@ -7749,7 +6343,10 @@ class GoogleDriveTeamConnector(BaseConnector):
             connector_id=self.connector_id,
             group_type=RecordGroupType.DRIVE,
         )
-        grants = [Permission(email=m, type=PermissionType.READ, entity_type=EntityType.USER) for m in entry["members"]]
+        grants = [
+            Permission(email=m, external_id=self._listed_id(m), type=PermissionType.READ, entity_type=EntityType.USER)
+            for m in entry["members"]
+        ]
         await self.data_entities_processor.on_new_record_groups([(group, grants)])
 
     async def _list_user_shared_drives(
@@ -7805,7 +6402,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         Returns:
             The ids of the shared drives this user reached, for the placeholder sweep.
         """
-        self.logger.info(f"Syncing shared drives for user {user.email}")
+        self.logger.debug(f"Syncing shared drives for user {user.email}")
         synced_drive_ids: set = set()
         try:
             if user_drives is None:
@@ -7814,9 +6411,9 @@ class GoogleDriveTeamConnector(BaseConnector):
             all_user_drives = [d for d in user_drives if self._pass_drive_ids_filter(d.get("id", ""))]
 
             if not all_user_drives:
-                self.logger.info(f"No shared drives found for user {user.email}")
+                self.logger.debug(f"No shared drives found for user {user.email}")
             else:
-                self.logger.info(f"Found {len(all_user_drives)} shared drives for user {user.email}")
+                self.logger.debug(f"Found {len(all_user_drives)} shared drives for user {user.email}")
 
                 # Process each shared drive
                 for drive in all_user_drives:
@@ -7829,7 +6426,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
                     await self._note_kept_shared_drive(drive_id)
                     try:
-                        self.logger.info(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                        self.logger.debug(f"Syncing shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
 
                         # Generate sync point key for this specific user-drive pair
                         sync_point_key = generate_record_sync_point_key(
@@ -7842,8 +6439,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                         sync_point = await self.drive_delta_sync_point.read_sync_point(sync_point_key)
                         page_token = sync_point.get("pageToken") if sync_point else None
 
-                        self.logger.info(f"Sync point key: {sync_point_key}")
-                        self.logger.info(f"Page token: {page_token[:20] if page_token else 'None'}...")
+                        self.logger.debug(f"Sync point key: {sync_point_key}")
+                        self.logger.debug(f"Page token: {page_token[:20] if page_token else 'None'}...")
 
                         batch_records = []
                         batch_count = 0
@@ -7865,7 +6462,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                         # If pageToken doesn't exist (full sync)
                         if not page_token:
                             self._sync_ledger.note_full_listing()
-                            self.logger.info(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🆕 Starting full sync for shared drive '{drive_name}' for user {user.email}")
 
                             # Get start page token for future incremental syncs (with driveId)
                             start_token_response = await user_drive_data_source.changes_get_start_page_token(
@@ -7875,11 +6472,11 @@ class GoogleDriveTeamConnector(BaseConnector):
                             start_page_token = start_token_response.get("startPageToken")
 
                             if not start_page_token:
-                                self.logger.error(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
+                                self.logger.warning(f"Failed to get start page token for shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}")
                                 self._sync_ledger.note_skipped_drive()
                                 continue
 
-                            self.logger.info(f"📋 Start page token: {start_page_token[:20]}...")
+                            self.logger.debug(f"📋 Start page token: {start_page_token[:20]}...")
 
                             # Fetch all files with pagination using files_list
                             current_page_token = None
@@ -7910,7 +6507,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                         list_params["pageToken"] = current_page_token
 
                                     # Fetch files from shared drive
-                                    self.logger.info(
+                                    self.logger.debug(
                                         f"📥 Fetching files page from drive '{drive_name}' for user {user.email} "
                                         f"(token: {current_page_token[:20] if current_page_token else 'initial'}...)"
                                     )
@@ -7995,7 +6592,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                  FAILED_ITEMS: sorted(drive_failed), DRIVE_RELISTED: False}
                             )
 
-                            self.logger.info(
+                            self.logger.debug(
                                 f"✅ Full sync completed for shared drive '{drive_name}' for user {user.email}. "
                                 f"Processed {total_files} files. Saved page token: {start_page_token[:20]}..."
                             )
@@ -8003,7 +6600,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                         # If pageToken exists (incremental sync)
                         else:
                             self._sync_ledger.note_incremental()
-                            self.logger.info(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.email}")
+                            self.logger.debug(f"🔄 Starting incremental sync for shared drive '{drive_name}' for user {user.email}")
 
                             current_page_token = page_token
                             total_changes = 0
@@ -8047,7 +6644,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                     }
 
                                     # Fetch changes
-                                    self.logger.info(
+                                    self.logger.debug(
                                         f"📥 Fetching changes page from drive '{drive_name}' for user {user.email} "
                                         f"(token: {current_page_token[:20]}...)"
                                     )
@@ -8122,14 +6719,14 @@ class GoogleDriveTeamConnector(BaseConnector):
                                     if next_page_token:
                                         # More pages to fetch
                                         current_page_token = next_page_token
-                                        self.logger.info(
+                                        self.logger.debug(
                                             f"📄 More pages available for drive '{drive_name}', "
                                             f"continuing with token: {current_page_token[:20]}..."
                                         )
                                     elif new_start_page_token:
                                         # Sync complete, save the new start token for next sync
                                         current_page_token = new_start_page_token
-                                        self.logger.info(
+                                        self.logger.debug(
                                             f"✅ Sync complete for drive '{drive_name}', "
                                             f"new start token: {current_page_token[:20]}..."
                                         )
@@ -8179,7 +6776,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                             elif not await self._keep_failed_items(sync_point_key, drive_failed):
                                 pass  # too many to keep by id: the drive is listed in full again
                             elif current_page_token and current_page_token != page_token:
-                                self.logger.info(
+                                self.logger.debug(
                                     f"💾 Updating sync point for drive '{drive_name}' "
                                     f"from {page_token[:20]}... to {current_page_token[:20]}..."
                                 )
@@ -8190,7 +6787,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                      # Counts at the limit were kept until now, so a replay gave up again at once.
                                      **({HELD_REMOVED_CHANGES: []} if drive_held.folder_ids() else {})}
                                 )
-                                self.logger.info(
+                                self.logger.debug(
                                     f"✅ Incremental sync completed for shared drive '{drive_name}' for user {user.email}. "
                                     f"Processed {total_changes} changes."
                                 )
@@ -8199,7 +6796,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                                     await self.drive_delta_sync_point.update_sync_point(
                                         sync_point_key, {FAILED_ITEMS: sorted(drive_failed)}
                                     )
-                                self.logger.info(f"Sync point not updated for drive '{drive_name}'")
+                                self.logger.debug(f"Sync point not updated for drive '{drive_name}'")
 
                         synced_drive_ids.add(drive_id)
 
@@ -8219,17 +6816,16 @@ class GoogleDriveTeamConnector(BaseConnector):
                                 f"Skipping this drive."
                             )
                         else:
-                            self.logger.error(
-                                f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}: {e}",
-                                exc_info=True
+                            log_skipped_part(
+                                self.logger, e, f"❌ Error syncing files from shared drive '{drive_name}' (ID: {drive_id}) for user {user.email}: {e}"
                             )
                         # Continue processing other drives
                         continue
 
-                self.logger.info(f"✅ Completed syncing shared drives for user {user.email}")
+                self.logger.debug(f"✅ Completed syncing shared drives for user {user.email}")
 
         except Exception as e:
-            self.logger.error(f"❌ Error syncing shared drives for user {user.email}: {e}", exc_info=True)
+            log_skipped_part(self.logger, e, f"❌ Error syncing shared drives for user {user.email}: {e}")
             self._sync_ledger.note_incomplete()
             # Don't raise - continue with user sync completion
 
@@ -8245,10 +6841,17 @@ class GoogleDriveTeamConnector(BaseConnector):
         active_user_emails = {active_user.email.lower() for active_user in all_active_users}
 
         # A suspended or archived account cannot be impersonated, and reads nothing at the source.
-        return [
+        matching = [
             user for user in users
             if user.email and user.email.lower() in active_user_emails and user.is_active is not False
         ]
+        # No active users at all is a read that failed: whoever set the connector up is one. A cut listing may
+        # leave out the one account that matches.
+        if self._run_report is not None:  # also called outside a run
+            self._run_report.note_nobody_to_sync(
+                nobody=bool(users and active_user_emails) and not matching and not self._listing_cut
+            )
+        return matching
 
     async def _process_users_in_batches(self, users: List[AppUser]) -> None:
         """
@@ -8263,6 +6866,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.info(f"Processing {len(users_to_sync)} active users out of {len(users)} total users")
 
             # Process users in concurrent batches
+            self.progress.set_units("user", 0, len(users_to_sync))
             for i in range(0, len(users_to_sync), self.max_concurrent_batches):
                 batch = users_to_sync[i:i + self.max_concurrent_batches]
 
@@ -8281,8 +6885,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                     if self._run_report is not None and self._run_report.note_user_failure(result, user.email):
                         continue
                     other_failures += 1
-                    self.logger.error(
-                        f"❌ Error in Google Drive sync for user {user.email}: {result}", exc_info=result
+                    log_skipped_part(
+                        self.logger, result, f"❌ Error in Google Drive sync for user {user.email}: {result}"
                     )
                 if failed:
                     # A user whose sync raised was not fully listed; stale-record
@@ -8290,6 +6894,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     self._sync_ledger.note_incomplete()
                 if other_failures:
                     self.logger.warning(f"{other_failures} user sync(s) in this batch failed")
+                self.progress.advance_units("user", len(batch))
 
                 # Small delay between batches to prevent overwhelming the API
                 await asyncio.sleep(1)
@@ -8314,7 +6919,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             self.logger.info("Completed processing all user batches")
 
         except Exception as e:
-            self.logger.error(f"❌ Error processing users in batches: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error processing users in batches: {e}", exc_info=True)
             raise
 
     async def test_connection_and_access(self) -> bool:
@@ -8337,6 +6942,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                                                      client_id=self._service_account_client_id())
             if message:
                 raise ConnectorInitError(message) from e
+            if is_source_outage(e):
+                raise
             return False
         if not (about or {}).get("user"):
             self.logger.error("❌ Google Drive connection test returned no account")
@@ -8483,7 +7090,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         impersonation fallback loop) can tell a real impersonation apart from a
         failed one and correctly try the next candidate.
         """
-        self.logger.info(f"Using user impersonation for user: {user_email}")
+        self.logger.debug(f"Using user impersonation for user: {user_email}")
         user_drive_client = await GoogleClient.build_from_services(
             service_name="drive",
             logger=self.logger,
@@ -8493,7 +7100,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             user_email=user_email,  # Impersonate this user
             connector_instance_id=self.connector_id
         )
-        self.logger.info(f"User-specific client created for {user_email}")
+        self.logger.debug(f"User-specific client created for {user_email}")
         return user_drive_client.get_client()
 
     async def _get_drive_service_for_user(self, user_email: Optional[str] = None) -> object:
@@ -8513,7 +7120,7 @@ class GoogleDriveTeamConnector(BaseConnector):
 
         if not self.drive_client:
             raise connector_not_ready(self.display_name)
-        self.logger.info("Using service account drive client")
+        self.logger.debug("Using service account drive client")
         return self.drive_client.get_client()
 
     async def _group_member_candidates(self, record: Record) -> list[User]:
@@ -8611,7 +7218,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                     status_code=HttpStatusCode.BAD_REQUEST.value,
                     detail="File ID not found in record"
                 )
-            self.logger.info(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Drive file: {file_id}, convertTo: {convertTo}")
 
             # If the caller already told us exactly who to impersonate, try that first —
             # no need to search permission holders. resolve_explicit_user raises if a
@@ -8650,7 +7257,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 lambda service: self._get_file_metadata_from_drive(file_id, service),
             )
             if resolved_email:
-                self.logger.info(f"Streaming Drive file {file_id} as {resolved_email}")
+                self.logger.debug(f"Streaming Drive file {file_id} as {resolved_email}")
             if (
                 self.drive_data_source
                 and drive_service is self.drive_data_source.client
@@ -8712,8 +7319,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                 )
 
             if wants_pdf:
-                self.logger.info(f"Converting file to PDF: {file_name}")
-                directory = tempfile.mkdtemp()
+                self.logger.debug(f"Converting file to PDF: {file_name}")
+                directory = owned_mkdtemp(CONVERSION_PREFIX, pin_while_alive=False)
                 try:
                     input_path = safe_conversion_input(directory, resolve_extension(file_metadata) or "bin")
                     try:
@@ -8741,8 +7348,8 @@ class GoogleDriveTeamConnector(BaseConnector):
                             )
                         raise
                     pdf_path = await self._convert_to_pdf(input_path, directory)
-                except Exception:
-                    shutil.rmtree(directory, ignore_errors=True)
+                except BaseException:  # cancellation too: a client that went away
+                    remove_owned(directory)
                     raise
 
                 async def file_iterator() -> AsyncGenerator[bytes, None]:
@@ -8751,7 +7358,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                             while chunk := await asyncio.to_thread(pdf_file.read, 1024 * 1024):
                                 yield chunk
                     finally:
-                        shutil.rmtree(directory, ignore_errors=True)
+                        remove_owned(directory)
 
                 return create_stream_record_response(
                     file_iterator(),
@@ -8790,15 +7397,18 @@ class GoogleDriveTeamConnector(BaseConnector):
 
     async def reindex_records(self, records: List[Record]) -> None:
         """Reindex records for Google Drive enterprise."""
+        # Every grant this reindex writes, on whichever path: see _note_grants.
+        granted: list[Permission] = []
+        token = _reindex_grants.set(granted)
         try:
             # Folder sharing may have changed since an earlier call cached it.
             self._parent_grant_cache = {}
             self._grant_emails_this_run = {}
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(records)} Google Drive enterprise records")
+            self.logger.debug(f"Starting reindex for {len(records)} Google Drive enterprise records")
 
             if not self.drive_data_source:
                 self.logger.error("Drive data source not initialized. Call init() first.")
@@ -8820,7 +7430,7 @@ class GoogleDriveTeamConnector(BaseConnector):
                 except _ItemReadFailed:
                     unreadable.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             if unreadable:
@@ -8834,15 +7444,23 @@ class GoogleDriveTeamConnector(BaseConnector):
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                _note_grants(p for _, permissions in updated_records for p in permissions)
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
+            # After the grants are committed: membership resolves the principals they created. Now, not at the next
+            # sync, whose reaper may also have judged a membership while these grants were being written.
+            await self._flush_external_app_users(
+                {e for p in granted if (e := self._external_collaborator(p.entity_type, p.email))}
+            )
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Google Drive enterprise reindex: {e}", exc_info=True)
             raise
+        finally:
+            _reindex_grants.reset(token)
 
     async def _check_and_fetch_updated_record(
         self, org_id: str, record: Record
@@ -8951,7 +7569,7 @@ class GoogleDriveTeamConnector(BaseConnector):
             # not queued again, so a reindex of unchanged files did nothing. Sharing or a rename is applied
             # here, and the record is then re-queued like any unchanged one.
             if record_update.content_changed:
-                self.logger.info(f"Record {file_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {file_id} has changed at source. Updating.")
                 return (record_update.record, record_update.new_permissions)
             if record_update.is_updated:
                 await self._handle_record_updates(record_update)
@@ -8961,7 +7579,7 @@ class GoogleDriveTeamConnector(BaseConnector):
         except _ItemReadFailed:
             raise
         except Exception as e:
-            self.logger.error(f"Error checking Google Drive enterprise record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Drive enterprise record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

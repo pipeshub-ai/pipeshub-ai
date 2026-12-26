@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -16,12 +17,15 @@ from fastapi import HTTPException
 from starlette.datastructures import QueryParams
 
 from app.agents import toolset_store
-from app.api.middlewares.caller_role import CallerRoleStatus
-from app.api.routes import toolsets
+from app.api.middlewares.caller_role import CallerRole, CallerRoleStatus
+from app.api.routes import toolset_resolvers, toolsets
 from app.api.routes.toolset_resolvers import (
     get_oauth_credentials_for_toolset,
     get_toolset_by_id,
 )
+from app.config.configuration_service import ConfigStoreUnavailable
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.env_flags import CONTROL_PLANE_CREDENTIALS
 from app.utils.url_fetcher import FetchError
 from tests.support.bound_org import bind_test_org
 from tests.unit.api.routes.mcp_route_fakes import FakeConfigService
@@ -109,7 +113,7 @@ def _as(store: FakeConfigService, user_id: str, body: dict[str, Any] | None = No
 
 class _RecordDeleteAnswersFalse(FakeConfigService):
     """Deleting alice-jira's record answers False: ``removed`` says whether it really went (etcd: a delete
-    retried after its answer was lost); ``unreadable`` fails the read-back that checks."""
+    retried after its answer was lost); ``unreadable`` fails the read-back that checks, after the delete."""
 
     RECORD = USER_PATH.format("u-alice", "alice-jira")
 
@@ -127,7 +131,9 @@ class _RecordDeleteAnswersFalse(FakeConfigService):
 
     async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *,  # noqa: ANN401
                          raise_on_error: bool = False, keep_in_cache: bool = True) -> Any:  # noqa: ANN401
-        if key == self.RECORD and raise_on_error and self.unreadable:
+        # Only the read-back after the delete: the owner's own record is read (raising) before it, and a real service
+        # answers an unreachable store as ConfigStoreUnavailable, a ConnectionError.
+        if key == self.RECORD and raise_on_error and self.unreadable and self.RECORD in self.deletes:
             raise ConnectionError("store down")
         return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error, keep_in_cache=keep_in_cache)
 
@@ -143,9 +149,20 @@ def _roles() -> Iterator[None]:
     async def _is_admin(user_id: str, *_args: object, **_kwargs: object) -> bool:
         return user_id == "admin-1"
 
-    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin), \
-         patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.VALID))):
+    with patch.object(toolsets, "_check_user_is_admin", new=_is_admin):
         yield
+
+
+_REAL_CHECK_USER_IS_ADMIN = toolsets._check_user_is_admin
+
+
+@contextmanager
+def _node_answers(status: CallerRoleStatus) -> Iterator[AsyncMock]:
+    """The real admin check, with Node's answer about an administrator's token faked."""
+    lookup = AsyncMock(return_value=CallerRole(status, "admin"))
+    with patch.object(toolsets, "_check_user_is_admin", new=_REAL_CHECK_USER_IS_ADMIN), \
+         patch.object(toolset_resolvers, "fetch_caller_role", new=lookup):
+        yield lookup
 
 
 @pytest.fixture(autouse=True)
@@ -274,11 +291,30 @@ class TestAMemberAddsTheirOwn:
         # Someone else's name is free: nobody else sees it.
         await toolsets.create_toolset_instance(_as(store, "u-carol", _jira("alice-jira")), config_service=store)
 
-    async def test_an_unconfirmed_role_creates_nothing(self) -> None:
+    async def test_no_answer_from_node_creates_nothing(self) -> None:
+        """Read as "member", an administrator's new instance would become personal for good."""
         store = _store()
-        with patch.object(toolsets, "fetch_caller_role", new=AsyncMock(return_value=MagicMock(status=CallerRoleStatus.UNKNOWN))):
-            assert await _status(toolsets.create_toolset_instance(_as(store, "u-carol", _jira()), config_service=store)) == 503
+        with _node_answers(CallerRoleStatus.UNKNOWN):
+            assert await _status(toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)) == 503
         assert store.writes == []
+
+    async def test_a_token_node_refuses_gets_a_personal_instance_after_one_lookup(self) -> None:
+        store = _store()
+        with _node_answers(CallerRoleStatus.REJECTED) as lookup:
+            created = await toolsets.create_toolset_instance(_as(store, "admin-1", _jira()), config_service=store)
+
+        assert created["instance"]["scope"] == "personal"
+        lookup.assert_awaited_once()
+
+
+async def test_a_listing_that_fails_deletes_nothing() -> None:
+    # Read as "no sign-ins", the instance would go and its sign-ins would stay.
+    store = _store()
+    alice = store.data[USER_PATH.format("u-alice", "alice-jira")]
+    with patch.object(store, "list_keys_in_directory", side_effect=ConfigStoreUnavailable("/services/toolsets/", read=True)), \
+         pytest.raises(ConfigStoreUnavailable):
+        await toolset_store.delete_personal_instance(store, alice)
+    assert store.deletes == []
 
 
 async def _my_toolsets(store: FakeConfigService, user_id: str, scope: str | None = None) -> list[dict[str, Any]]:
@@ -376,13 +412,18 @@ class TestTheOwnerManagesIt:
         assert await _status(toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)) == 500
         assert RULES_PATH.format("alice-jira") in store.data
 
-    async def test_deleting_it_when_the_check_cannot_read_raises_and_keeps_its_rules(self) -> None:
+    async def test_deleting_it_when_the_check_cannot_read_is_503_and_keeps_its_rules(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv(CONTROL_PLANE_CREDENTIALS, raising=False)
         store = _RecordDeleteAnswersFalse(
             _store(**{RULES_PATH.format("alice-jira"): {"tools": {}}}), removed=False, unreadable=True,
         )
 
-        with pytest.raises(ConnectionError):
+        with pytest.raises(HTTPException) as exc:
             await toolsets.delete_toolset_instance("alice-jira", _as(store, "u-alice"), config_service=store)
+        assert exc.value.status_code == 503
+        assert exc.value.headers == {"Retry-After": "5"}
         assert RULES_PATH.format("alice-jira") in store.data
 
     async def test_a_new_one_is_found_by_its_id_without_listing_anyones(self) -> None:
@@ -528,6 +569,23 @@ class TestCleanup:
         assert not [key for key in store.data if "alice" in key]
         assert USER_PATH.format("u-bob", "bob-jira") in store.data
         assert CRED_PATH.format("bob-jira", "u-bob") in store.data
+
+    async def test_a_deleted_users_unreadable_instance_goes_too(self) -> None:
+        """One unreadable record never stops the cleanup, and is deleted itself: its path names its owner."""
+        store = _store(**{CRED_PATH.format("alice-gmail", "u-alice"): {"isAuthenticated": True}})
+        unreadable = USER_PATH.format("u-alice", "alice-gmail")
+        real_get = store.get_config
+
+        async def get_config(key: str, *args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            if key == unreadable:
+                raise SecretUnavailable(key, "tag_failure")
+            return await real_get(key, *args, **kwargs)
+
+        store.get_config = get_config  # type: ignore[method-assign]
+        assert await toolset_store.remove_user_personal_instances(store, "org-1", "u-alice") == 2  # type: ignore[arg-type]
+
+        assert not [key for key in store.data if "alice" in key]
+        assert USER_PATH.format("u-bob", "bob-jira") in store.data
 
     async def test_a_deleted_orgs_all_go(self) -> None:
         store = _store()

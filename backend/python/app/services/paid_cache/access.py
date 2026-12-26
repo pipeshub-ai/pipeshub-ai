@@ -5,13 +5,15 @@ handler binds from the verified envelope (and the parsing service from its verif
 a request body. A call with no such context (a chat upload, a query) has no key, so it computes as before.
 """
 
+import asyncio
+import contextlib
 import logging
 import threading
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from app.core.org_context import spawn_detached
+from app.core.org_context import for_org, spawn_detached
 from app.services.model_identity.call_context import peek_call_context
 from app.services.paid_cache.cache import (
     NotCached,
@@ -71,15 +73,26 @@ def ambient_identity() -> tuple[str, str] | None:
 
 async def _redis_locks_of(config_service: "ConfigurationService") -> RedisLocks:
     """Locks on a client of the messaging provider, keyed under the ``<ns>:`` of its ``REDIS_KEY_NAMESPACE``."""
+    from app.services.redis.advisory import ADVISORY_OPTIONS, Outage
     from app.services.redis.config import ClientOptions, RedisConnectionConfig
     from app.services.redis.connection_provider_factory import get_redis_provider
 
     provider = get_redis_provider(RedisConnectionConfig.from_redis_config(await config_service.get_redis_config()))
-    return RedisLocks(provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace)
+    return RedisLocks(
+        provider.create_client(ClientOptions(decode_responses=True)), provider.key_namespace,
+        advisory=provider.create_client(ADVISORY_OPTIONS), outage=Outage(logging.getLogger(__name__), "Paid-result delete markers"),
+    )
 
 
 def _redis_locks(config_service: "ConfigurationService", logger: logging.Logger) -> Any:  # noqa: ANN401 - a JSON value, model response or caller callable of any shape
+    from app.services.redis.advisory import (
+        ADVISORY_SETUP_TIMEOUT_SECONDS,
+        Outage,
+        RedisAdvisoryDown,
+    )
+
     clients: LoopLocal[Any] = LoopLocal(lambda: {})
+    outage = Outage(logger, "Paid-result locks and delete markers")
     fallback = InProcessLocks()
     fallback.degraded = True
 
@@ -88,11 +101,17 @@ def _redis_locks(config_service: "ConfigurationService", logger: logging.Logger)
         locks = holder.get("locks")
         if locks is None:
             try:
-                locks = await _redis_locks_of(config_service)
+                outage.check()      # a failed set-up is remembered: the next calls do not each wait on the configuration store
+                # Its address is read from the configuration store, which may be on this Redis and the standard client: bounded too.
+                locks = await asyncio.wait_for(_redis_locks_of(config_service), ADVISORY_SETUP_TIMEOUT_SECONDS)
+            except RedisAdvisoryDown:
+                return fallback
             except Exception as exc:
-                logger.warning("Paid-result locks use this process only: Redis unavailable (%s)", type(exc).__name__)
+                outage.failed(exc)
+                logger.debug("Paid-result locks use this process only: Redis unavailable (%s)", type(exc).__name__)
                 return fallback
             holder["locks"] = locks
+            outage.ok()      # the set-up works again: the other loops of this configuration service use Redis again too
         return locks  # type: ignore[no-any-return]
 
     return backend
@@ -160,6 +179,20 @@ def set_ambient_cache(cache: "PaidResultCache | NullPaidResultCache | None") -> 
 T = TypeVar("T")
 
 
+#: Awaited with the call's kind before the site's ``call()`` runs, on every call that reaches the provider (a miss, and a
+#: call with no cache at all). The trusted core binds it to count the grant's spend; nothing else sets it.
+_miss_hook: ContextVar[Callable[[str], Awaitable[None]] | None] = ContextVar("paid_cache_miss_hook", default=None)
+
+
+@contextlib.contextmanager
+def bound_miss_hook(hook: Callable[[str], Awaitable[None]]) -> Iterator[None]:
+    token = _miss_hook.set(hook)
+    try:
+        yield
+    finally:
+        _miss_hook.reset(token)
+
+
 async def cached_model_call(
     kind: str,
     *,
@@ -180,6 +213,14 @@ async def cached_model_call(
     record in flight, or no cache, this is just ``call()``. ``config_service`` names the storage the cache
     uses; without it the ambient cache (``remember_cache``) is used.
     """
+    hook = _miss_hook.get()
+    if hook is not None:
+        paid_call = call
+
+        async def call() -> T | None:
+            await hook(kind)
+            return await paid_call()
+
     cache = paid_cache_for(config_service) if config_service is not None else ambient_cache()
     key = None if cache is None else cache_key(
         kind, llm=llm, prompt=template_text_of(template), input_digest=sha256_hex(rendered), params=params,
@@ -287,6 +328,8 @@ async def abandon_run(
 
 async def _sweep(cache: PaidResultCache, run: RunScope, log: logging.Logger) -> None:
     try:
-        await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
+        # Detached, so no org is bound here: the store's reads are this org's and are made inside its scope.
+        with for_org(run.org_id, job="paid_cache_sweep"):
+            await sweep_record(cache.store, run.org_id, run.record_id, logger=log)
     except Exception as exc:
         log.warning("Paid-result sweep failed for record %s (%s); the next revision retries it", run.record_id, type(exc).__name__)

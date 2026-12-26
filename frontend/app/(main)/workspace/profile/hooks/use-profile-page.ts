@@ -9,7 +9,7 @@ import { logoutFromWorkspaceMenu } from '@/config';
 import { useProfileStore, isProfileFormDirty } from '../store';
 import { ProfileApi } from '../api';
 import { getUserIdFromToken, getUserEmailFromToken } from '@/lib/utils/jwt';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api';
 import { SWR_NS, SWR_POLICY } from '@/lib/api/swr-cache';
 import { USER_ROLES } from '../../constants';
 
@@ -110,13 +110,13 @@ export function useProfilePage() {
         });
         setProfileLoaded(true);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
-        addToast({
-          variant: 'error',
-          title: t('workspace.profile.toasts.loadError'),
-          description: t('workspace.profile.toasts.loadErrorDescription'),
-        });
+        toastApiFailure(
+          err,
+          t('workspace.profile.toasts.loadError'),
+          t('workspace.profile.toasts.loadErrorDescription')
+        );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -153,12 +153,12 @@ export function useProfilePage() {
         title: t('workspace.profile.toasts.saveSuccess'),
         description: t('workspace.profile.toasts.saveSuccessDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.profile.toasts.saveError'),
-        description: t('workspace.profile.toasts.saveErrorDescription'),
-      });
+    } catch (err: unknown) {
+      toastApiFailure(
+        err,
+        t('workspace.profile.toasts.saveError'),
+        t('workspace.profile.toasts.saveErrorDescription')
+      );
     }
   }, [profileLoaded, form, userId, validate, markSaved, addToast]);
 
@@ -195,13 +195,13 @@ export function useProfilePage() {
       setTimeout(() => {
         logoutFromWorkspaceMenu();
       }, 1500);
-    } catch {
+    } catch (err: unknown) {
       setSetPasswordDialogOpen(false);
-      addToast({
-        variant: 'error',
-        title: t('workspace.profile.toasts.passwordSetupEmailError'),
-        description: t('workspace.profile.toasts.passwordSetupEmailErrorDescription'),
-      });
+      toastApiFailure(
+        err,
+        t('workspace.profile.toasts.passwordSetupEmailError'),
+        t('workspace.profile.toasts.passwordSetupEmailErrorDescription')
+      );
     } finally {
       setSettingPassword(false);
     }
@@ -257,12 +257,11 @@ export function useProfilePage() {
         });
       } catch (err: unknown) {
         setStoreAvatarUrl(previousUrl);
-        const errMessage = isProcessedError(err) ? err.message : undefined;
-        addToast({
-          variant: 'error',
-          title: t('workspace.profile.toasts.avatarUploadError'),
-          description: errMessage || t('workspace.profile.toasts.avatarUploadErrorDescription'),
-        });
+        toastApiFailure(
+          err,
+          t('workspace.profile.toasts.avatarUploadError'),
+          t('workspace.profile.toasts.avatarUploadErrorDescription')
+        );
       } finally {
         setAvatarUploading(false);
       }
@@ -284,12 +283,11 @@ export function useProfilePage() {
         description: t('workspace.profile.toasts.avatarRemovedDescription'),
       });
     } catch (err: unknown) {
-      const errMessage = isProcessedError(err) ? err.message : undefined;
-      addToast({
-        variant: 'error',
-        title: t('workspace.profile.toasts.avatarRemoveError'),
-        description: errMessage || t('workspace.profile.toasts.avatarRemoveErrorDescription'),
-      });
+      toastApiFailure(
+        err,
+        t('workspace.profile.toasts.avatarRemoveError'),
+        t('workspace.profile.toasts.avatarRemoveErrorDescription')
+      );
     } finally {
       setAvatarUploading(false);
     }

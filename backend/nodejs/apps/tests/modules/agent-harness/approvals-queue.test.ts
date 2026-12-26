@@ -152,6 +152,8 @@ function world(runs: HarnessRun[] = RUNS, reach: ApprovalQueueReach = ORG_WIDE) 
   const interactions = new SessionInteractionService({
     executions: {
       get: async (orgId: string, runId: string) => runs.find((r) => r.orgId === orgId && r.runId === runId) ?? null,
+      // 8f: none of these asks is one approving can't make run.
+      notApprovableAsks: async () => new Map(),
     } as never,
     interactions: {
       resolve: async (command: unknown) => {

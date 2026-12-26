@@ -11,6 +11,7 @@ import time
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Generic, TypeVar
 
 from app.web.deadline import Deadline
@@ -91,6 +92,20 @@ class InFlight:
         return held[key]
 
 
+class _SatOut(Exception):
+    """A source skipped because it began cooling while this search waited for it. Its cooldown stands as it was:
+    recording the skip as a failure would restart the cooldown and add the skip note again to the error it repeats."""
+
+    def __init__(self, error: WebError) -> None:
+        super().__init__(error.message)
+        self.error = error
+
+
+def _attempt(deadline: Deadline, attempt_s: float, *, last: bool) -> Deadline:
+    """The time a source gets from now: ``attempt_s``, or whatever is left for the last source tried."""
+    return deadline if last else Deadline(min(deadline.expires_at, deadline.clock() + attempt_s), deadline.clock)
+
+
 def _skipped(source: Source, error: WebError) -> WebError:
     """What a source cooling since this search began answers, without being asked again."""
     skipped = type(error)(f"{error.message} (moments ago; not asked again)", source=source.id, status=error.status)
@@ -134,7 +149,8 @@ async def run_chain(
     """``call`` each source in turn until one returns. Each gets ``attempt_s`` at most, except the
     last one tried, which gets whatever time is left. Sources cooling down are skipped, unless
     every source is. With ``in_flight``, a source that limits its concurrent calls (``max_in_flight``)
-    is waited for within its attempt's time, and skipped if it started cooling while this search waited."""
+    is waited for at most its attempt's time, then given that time in full, and skipped if it started cooling
+    while this search waited."""
     clock = deadline.clock
     fresh = [s for s in sources if not cooldowns.cooling(s.cooldown_key)]
     # Every source cooling: they are all tried anyway, so a cooldown never empties the chain.
@@ -144,24 +160,27 @@ async def run_chain(
     for index, source in enumerate(ready):
         if deadline.expired:
             break
-        last = index == len(ready) - 1
-        step = deadline if last else Deadline(min(deadline.expires_at, clock() + attempt_s), clock)
+        step = partial(_attempt, deadline, attempt_s, last=index == len(ready) - 1)
         started = clock()
         try:
             try:
                 value = await _call(source, step, call, cooldowns, in_flight, recheck=bool(fresh))
-            except WebError:
+            except (WebError, _SatOut):
                 raise
             except Exception as e:
                 # A source's bug (an answer shaped unlike anything it expects) costs that source,
                 # not the whole search: the next one is still tried.
                 logger.warning("Web source %s failed unexpectedly", source.id, exc_info=True)
                 raise UpstreamError(f"{source.id} failed unexpectedly", source=source.id) from e
-        except WebError as e:
-            cooldowns.failed(source.cooldown_key, e)
-            attempts.append(Attempt(source.id, e.error_type, clock() - started))
-            errors.append(e)
-            if e.ends_chain:
+        except (WebError, _SatOut) as raised:
+            if isinstance(raised, _SatOut):
+                error = raised.error
+            else:
+                error = raised
+                cooldowns.failed(source.cooldown_key, error)
+            attempts.append(Attempt(source.id, error.error_type, clock() - started))
+            errors.append(error)
+            if error.ends_chain:
                 break
             continue
         cooldowns.answered(source.cooldown_key)
@@ -174,7 +193,7 @@ async def run_chain(
 
 async def _call(
     source: S,
-    step: Deadline,
+    step: Callable[[], Deadline],
     call: Callable[[S, Deadline], Awaitable[T]],
     cooldowns: Cooldowns,
     in_flight: InFlight | None,
@@ -183,17 +202,18 @@ async def _call(
 ) -> T:
     limit = getattr(source, "max_in_flight", None)
     if in_flight is None or not isinstance(limit, int) or limit < 1:
-        return await call(source, step)
+        return await call(source, step())
     slot = in_flight.slot(source.cooldown_key, limit)
     try:
-        async with asyncio.timeout(max(step.remaining(), 0.0)):
+        async with asyncio.timeout(step().remaining()):
             await slot.acquire()
     except TimeoutError:
         raise TimedOut(f"{source.id} was busy with other searches", source=source.id) from None
     try:
         why = cooldowns.why(source.cooldown_key) if recheck else None
         if why is not None:
-            raise _skipped(source, why)
-        return await call(source, step)
+            raise _SatOut(_skipped(source, why))
+        # Counted from now: a search that waited its turn behind others still gets its full time.
+        return await call(source, step())
     finally:
         slot.release()

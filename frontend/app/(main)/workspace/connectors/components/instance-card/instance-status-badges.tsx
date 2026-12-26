@@ -13,6 +13,7 @@ import {
 } from './instance-status';
 import type { ConnectorConfig, ConnectorInstance } from '../../types';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
+import { useUserStore, selectRefreshedIsAdmin } from '@/lib/store/user-store';
 
 const SYNC_VALUE_COLOR: Record<
   NonNullable<ReturnType<typeof deriveInstanceSyncOperation>>['badgeColor'],
@@ -26,8 +27,6 @@ const SYNC_VALUE_COLOR: Record<
 const ROW_LABEL_STYLE: React.CSSProperties = {
   color: 'var(--gray-11)',
   flexShrink: 0,
-  textTransform: 'uppercase',
-  letterSpacing: '0.04px',
   lineHeight: '16px',
 };
 
@@ -46,6 +45,7 @@ const SETUP_I18N: Record<InstanceSetupStatusKey, string> = {
   needs_authentication: 'workspace.connectors.instanceStatus.setup.needsAuth',
   action_needed: 'workspace.connectors.instanceStatus.setup.actionNeeded',
   desktop_offline: 'workspace.connectors.instanceStatus.setup.desktopOffline',
+  not_tried: 'workspace.connectors.instanceStatus.setup.notTried',
   ready: 'workspace.connectors.instanceStatus.setup.ready',
 };
 
@@ -54,6 +54,7 @@ const SETUP_TOOLTIP_I18N: Record<InstanceSetupStatusKey, string> = {
   needs_authentication: 'workspace.connectors.instanceStatus.setup.needsAuthTooltip',
   action_needed: 'workspace.connectors.instanceStatus.setup.actionNeededTooltip',
   desktop_offline: 'workspace.connectors.instanceStatus.setup.desktopOfflineTooltip',
+  not_tried: 'workspace.connectors.instanceStatus.setup.notTriedTooltip',
   ready: 'workspace.connectors.instanceStatus.setup.readyTooltip',
 };
 
@@ -195,6 +196,43 @@ export function InstanceActionNeededBadge({
           <MaterialIcon name="priority_high" size={14} />
           {label}
         </button>
+      </Badge>
+    </Tooltip>
+  );
+}
+
+/** Header badge of a limited instance (accessLimit set), for an admin: members never see one they cannot open. */
+export function InstanceLimitedBadge({ instance }: { instance: ConnectorInstance }) {
+  const { t } = useTranslation();
+  const isAdmin = useUserStore(selectRefreshedIsAdmin);
+  if (isAdmin !== true || instance.accessLimit == null) return null;
+
+  return (
+    <Tooltip content={t('workspace.connectors.instanceStatus.limitedTooltip')}>
+      <Badge color="gray" variant="soft" size="1" tabIndex={0} style={{ flexShrink: 0, minHeight: 24 }}>
+        <MaterialIcon name="lock" size={14} />
+        {t('workspace.connectors.instanceStatus.limited')}
+      </Badge>
+    </Tooltip>
+  );
+}
+
+/** Header badge of an instance being removed: the card's other actions are off until it is gone. */
+export function InstanceRemovingBadge({ describedBy }: { describedBy?: string }) {
+  const { t } = useTranslation();
+  const label = t(SYNC_I18N.deleting, { defaultValue: SYNC_LABEL_DEFAULTS.deleting });
+  return (
+    <Tooltip content={t('workspace.connectors.instanceCard.removing')}>
+      <Badge
+        color="red"
+        variant="soft"
+        size="1"
+        role="status"
+        aria-describedby={describedBy}
+        style={{ flexShrink: 0, minHeight: 24 }}
+      >
+        <MaterialIcon name="delete" size={14} />
+        {label}
       </Badge>
     </Tooltip>
   );

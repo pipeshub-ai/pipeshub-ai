@@ -126,6 +126,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         setError(null);
       } catch (err) {
         console.error('Error loading text file:', err);
+        // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
         setError(err instanceof Error ? err.message : 'Failed to load file');
       } finally {
         setIsLoading(false);
@@ -252,7 +253,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         backgroundColor: 'var(--slate-2)',
         padding: 'var(--space-4)',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       <Box
         ref={containerRef}
@@ -267,6 +268,7 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
         {isCode ? (
           <SyntaxHighlighter
             language={language}
+            className="keep-scrollbar"
             style={isDark ? vscDarkPlus : vs}
             showLineNumbers
             wrapLines
@@ -287,6 +289,9 @@ export function TextRenderer({ fileUrl, fileName, fileType: _fileType, citations
               fontSize: '14px',
               lineHeight: '1.5',
               whiteSpace: 'pre-wrap',
+              // Each line runs in the direction of its own first letter, so Arabic or Hebrew starts at the right.
+              unicodeBidi: 'plaintext',
+              textAlign: 'start',
               wordBreak: 'break-word',
               color: 'var(--slate-12)',
             }}

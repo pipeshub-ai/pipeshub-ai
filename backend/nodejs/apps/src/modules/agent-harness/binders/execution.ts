@@ -1,21 +1,21 @@
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
-import { claimFloorEvery } from '../config';
+import { claimFloorEvery, recordCitedMemorySource } from '../config';
 import { HttpEngineAvailability } from '../adapters/http/http-engine-availability';
 import { createExecutionStore } from '../../../libs/repositories/agent-harness/execution';
 import type { ApproverNoticeOutbox } from '../ports/approval-links';
 import type { Tx } from '../../../libs/repositories/uow';
 import { createMemoryStore } from '../../../libs/repositories/agent-harness/memory';
 import { createWorkerFeatureSightings } from '../../../libs/repositories/agent-harness/worker-feature-sightings';
-import { prometheusChatPathMetrics } from '../adapters/telemetry/chat-path-metrics';
+import { prometheusChatPathMetrics } from '../adapters/observability/chat-path-metrics';
 import { createRunState } from '../../../libs/repositories/agent-harness/run-state';
 import {
   HarnessLocalMetrics,
   LocalMetrics,
 } from '../application/harness-local-metrics';
-import { metricsBackend } from '../../../libs/services/telemetry/metrics-backend';
-import { prometheusWorkerFeatureMetrics } from '../adapters/telemetry/worker-feature-metrics';
+import { opsMetrics } from '../../../libs/metrics';
+import { prometheusWorkerFeatureMetrics } from '../adapters/observability/worker-feature-metrics';
 import { HarnessCapabilityService } from '../application/capability-service';
 import {
   childEngineAuthority,
@@ -34,20 +34,25 @@ import {
 import { ModelAccessService } from '../application/model-access-service';
 import { NextRunService } from '../application/next-run-service';
 import { SharedCitationService } from '../application/shared-citations';
+import { MemoryServeGate } from '../application/memory-serve-gate';
+import { MemoryPacketService } from '../application/memory-packet';
+import type { MemoryPartServices } from './memory-parts';
+import { envFlag } from '../../../libs/utils/env-flags';
+import { PersonalAgentConsent } from '../application/memory-agent-consent';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
 import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
 import { EngineProfileCeilings } from '../ports/engine-profiles';
 import type { ExecutionStore } from '../ports/execution-store';
-import {
-  AGENT_HARNESS_MEMORY_SETTINGS,
-  MemoryEraser,
-  MemorySettings,
-  MemoryStore,
-} from '../ports/memory-store';
-import { PERSONAL_MEMORY } from '../domain/memory';
+import { MemoryEraser, MemoryStore } from '../ports/memory-store';
 import { Logger } from '../../../libs/services/logger.service';
-import { boundOrNull, HarnessBinder, HarnessBindingContext } from './context';
+import {
+  boundOrNull,
+  HarnessBinder,
+  HarnessBindingContext,
+  memorySettingsOf,
+} from './context';
 import { harnessLogMeta } from '../application/harness-log';
 import { AGENT_HARNESS_CHILD_PINNING } from './control-plane-pin';
 import type { ChildPinning } from '../application/admission/child-pinning';
@@ -65,6 +70,9 @@ import {
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_MEMORY_STORE,
+  AGENT_HARNESS_MEMORY_SERVE_GATE,
+  AGENT_HARNESS_MEMORY_PACKET,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_MODEL_ACCESS,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_SHARED_CITATIONS,
@@ -80,6 +88,8 @@ import {
 const brokerImages = (
   authority: () => HarnessAuthority,
   dependencies: HarnessBindingContext['dependencies'],
+  logger: Logger | undefined,
+  reader: string,
 ): EngineImageSource | null =>
   dependencies.sandboxBrokerEndpoint === undefined
     ? null
@@ -87,7 +97,7 @@ const brokerImages = (
         dependencies.sandboxBrokerEndpoint,
         () => authority().workerCredential(),
         fetch,
-        { ttlMs: 0 },
+        { ttlMs: 0, reader, ...(logger !== undefined ? { logger } : {}) },
       );
 
 export const bindExecutionStore: HarnessBinder = ({
@@ -101,7 +111,7 @@ export const bindExecutionStore: HarnessBinder = ({
     // C9.04: the merged metrics route's own part: Node's harness families and the run store read at scrape time.
     container.bind<LocalMetrics>(AGENT_HARNESS_LOCAL_METRICS).toConstantValue(
       new HarnessLocalMetrics({
-        registry: () => metricsBackend.serialize(),
+        registry: () => opsMetrics.serialize(),
         runs: createRunState(),
         // Resolved at each scrape: the operator controls are bound by a later binder.
         controls: () =>
@@ -165,6 +175,7 @@ export const bindChildRuns: HarnessBinder = ({
             AGENT_HARNESS_EXECUTION_STORE,
           ),
           children: childRuns,
+          inputs: journal.runInput,
           journals: journal.service,
           logger,
           workspaces: boundOrNull<WorkspaceService>(
@@ -203,6 +214,8 @@ export const bindChildRuns: HarnessBinder = ({
             () =>
               context.container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
             dependencies,
+            logger,
+            'child_runs',
           ),
           engineAccess: context.container.isBound(AGENT_HARNESS_MODEL_ACCESS)
             ? (subject) =>
@@ -239,6 +252,8 @@ export const bindExecution: HarnessBinder = (context) => {
     engineImages: brokerImages(
       () => container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY),
       dependencies,
+      logger,
+      'execution',
     ),
     budgets: context.budgets,
     claimFloorEvery: claimFloorEvery(),
@@ -312,12 +327,10 @@ function bindMemories(
       container,
       AGENT_HARNESS_MEMORY_SERVICE_FACTORY,
     ) ?? ((options) => new MemoryService(options));
+  const settings = memorySettingsOf(container);
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: boundOrNull<MemorySettings>(
-      container,
-      AGENT_HARNESS_MEMORY_SETTINGS,
-    ) ?? { read: () => Promise.resolve(PERSONAL_MEMORY) },
+    settings,
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
@@ -325,7 +338,18 @@ function bindMemories(
     ...(dependencies.memory.choices !== undefined
       ? { choices: dependencies.memory.choices }
       : {}),
+    // A run's forget is made only from its person's approval journaled in the run (ADR-MEM-04 D3).
+    journal: executions,
+    // A run's memory search acts as its person, as a schedule's firing does (ADR-MEM-03 D3).
+    ...(dependencies.schedules?.actors !== undefined
+      ? { actors: dependencies.schedules.actors }
+      : {}),
     logger,
+  });
+  // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.
+  recordCitedMemorySource({
+    memories: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
+    memoryOn: async (orgId) => (await memories.policy(orgId)).mode !== 'off',
   });
   // A run's end settles the memories it proposed with its turn label (P7.3).
   executions.onRunLabelled((run, label) => {
@@ -338,6 +362,63 @@ function bindMemories(
   container
     .bind<MemoryService>(AGENT_HARNESS_MEMORIES)
     .toConstantValue(memories);
+  const { choices, optIns } = dependencies.memory;
+  if (choices !== undefined && optIns !== undefined) {
+    container
+      .bind<MemoryServeGate>(AGENT_HARNESS_MEMORY_SERVE_GATE)
+      .toConstantValue(
+        new MemoryServeGate({
+          // Read when the gate is called, so the repository's store is the one chosen at start-up.
+          conversations: {
+            currentPartVersions: (orgId, messageIds) =>
+              getConversationRepository().currentPartVersions(
+                orgId,
+                messageIds,
+              ),
+          },
+          settings,
+          personal: choices,
+          consent: new PersonalAgentConsent(optIns),
+          labels: container.get<SharedCitationService>(
+            AGENT_HARNESS_SHARED_CITATIONS,
+          ),
+          logger,
+        }),
+      );
+    // Memory v2 B1: the pre-run packet, off by default until its pollution gate is measured (ADR-MEM-06 E11).
+    const actors = dependencies.schedules?.actors;
+    if (
+      envFlag('HARNESS_MEMORY_PACKET') &&
+      dependencies.memoryParts !== undefined &&
+      actors !== undefined
+    ) {
+      container
+        .bind<MemoryPacketService>(AGENT_HARNESS_MEMORY_PACKET)
+        .toDynamicValue(() => {
+          const parts = container.get<MemoryPartServices>(
+            AGENT_HARNESS_MEMORY_PARTS,
+          );
+          return new MemoryPacketService({
+            runs: executionStore,
+            registry: parts.registry,
+            conversations: {
+              currentPartVersions: (orgId, messageIds) =>
+                getConversationRepository().currentPartVersions(
+                  orgId,
+                  messageIds,
+                ),
+            },
+            feed: parts.feed,
+            gate: container.get<MemoryServeGate>(
+              AGENT_HARNESS_MEMORY_SERVE_GATE,
+            ),
+            actors,
+            ...(logger !== undefined ? { logger } : {}),
+          });
+        })
+        .inSingletonScope();
+    }
+  }
 }
 
 function sessionSharedLookup(

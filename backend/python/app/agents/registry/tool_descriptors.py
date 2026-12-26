@@ -24,6 +24,7 @@ PARAMETER_CONSTRAINTS: Mapping[str, str] = {
     "items": "items",
     "properties": "properties",
     "requiredProperties": "required_properties",
+    "maxItems": "max_items",
 }
 
 

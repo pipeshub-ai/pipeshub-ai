@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest_asyncio
@@ -15,6 +16,7 @@ from app.services.vector_db.models import (
     VectorPoint,
 )
 from tests.support.in_memory_vector_db import InMemoryVectorDBService
+from tests.support.log_capture import failure_line
 from tests.support.vector_db import make_collection_registry
 
 A, B, VRID, COLL = "a" * 24, "b" * 24, "vr-1", "records"
@@ -158,12 +160,30 @@ async def test_the_store_keeps_blocks_groups_the_summary_and_the_residue(db) -> 
     assert _ids(db) == {"blk", "grp", "sum", "res"}
 
 
-async def test_a_failing_sweep_does_not_fail_the_indexed_record(db) -> None:
+async def test_a_failing_sweep_does_not_fail_the_indexed_record(db, caplog) -> None:
     store = _store(db)
-    db.scroll = AsyncMock(side_effect=RuntimeError("store down"))
+    store.logger = logging.getLogger("test.stray_sweep")
+    db.scroll = AsyncMock(side_effect=RuntimeError("store down sentinel-7f3a"))
     record = _record(["b1"])
-    await store._sweep_stray_points(record, record.block_containers)  # does not raise
-    store.logger.warning.assert_called_once()
+    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
+        await store._sweep_stray_points(record, record.block_containers)  # does not raise
+    fields = failure_line(caplog.records, "stray_sweep.failed", "internal", logging.WARNING, "sentinel-7f3a", handler="_sweep_stray_points")
+    assert fields["virtual_record_id"] == VRID
+
+
+async def test_a_sweep_that_cannot_read_the_record_deletes_nothing(db, caplog) -> None:
+    await db.upsert_points(COLL, [_point("old", "b-old")])
+    store = _store(db)
+    store.logger = logging.getLogger("test.stray_sweep")
+    store._run_superseded = AsyncMock(side_effect=RuntimeError("graph down sentinel-7f3a"))
+    record = _record(["b1"])
+    with caplog.at_level(logging.DEBUG, logger=store.logger.name):
+        assert await store._sweep_stray_points(record, record.block_containers) is None
+    assert _ids(db) == {"old"}
+    fields = failure_line(
+        caplog.records, "stray_sweep.record_read_failed", "internal", logging.WARNING, "sentinel-7f3a", handler="_sweep_stray_points",
+    )
+    assert fields["virtual_record_id"] == VRID
 
 
 async def test_the_sweep_can_be_switched_off(db, monkeypatch) -> None:

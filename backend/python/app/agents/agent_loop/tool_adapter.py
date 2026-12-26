@@ -13,6 +13,7 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.core.exceptions import RunAborted
 from app.agent_loop_lib.tools.base import (
     _PYTHON_TYPES,
     ParameterType,
@@ -29,6 +30,7 @@ from app.agent_loop_lib.tools.decorators import (
     required_argument_names,
 )
 from app.agent_loop_lib.tools.errors import ToolValidationError
+from app.agents.agent_loop.public_error import PUBLIC_ERROR_KEY
 from app.modules.agents.context.tool_descriptions import _extract_parameters_from_schema
 from app.modules.agents.context.tool_result_extractor import ToolResultExtractor
 from app.modules.agents.qna.helpers import clean_tool_result
@@ -441,7 +443,23 @@ def _to_tool_output(result: Any) -> ToolOutput:  # noqa: ANN401
         _, content = content
     if success:
         return ToolOutput(success=True, data=content)
+    if (reason := _public_reason(result)) is not None:
+        return ToolOutput(success=False, error=_stringify(content), error_code="invalid_call", public_reason=reason)
     return ToolOutput(success=False, error=_stringify(content))
+
+
+def _public_reason(result: Any) -> str | None:  # noqa: ANN401
+    """The error of a result the tool marked with ``public_error`` (read before cleaning drops the ``_`` key)."""
+    if isinstance(result, tuple) and len(result) == 2:
+        result = result[1]
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    if isinstance(result, dict) and result.get(PUBLIC_ERROR_KEY) is True and isinstance(result.get("error"), str):
+        return result["error"]
+    return None
 
 
 def _stringify(payload: Any) -> str:  # noqa: ANN401
@@ -762,6 +780,8 @@ class PipesHubStructuredToolAdapter(Tool):
                 result = await coroutine(**kwargs)
             else:
                 result = self._structured_tool.func(**kwargs)
+        except RunAborted:
+            raise
         except Exception as exc:
             # The executor logs it once, with its stack.
             return ToolOutput(success=False, error=str(exc), cause=exc, end_fields={"reason": "exception"})

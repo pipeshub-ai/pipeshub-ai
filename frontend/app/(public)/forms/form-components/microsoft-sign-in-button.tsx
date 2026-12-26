@@ -1,8 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   buildDesktopRedirectUri,
+  DesktopOAuthError,
   desktopOAuthErrorMessage,
   exchangeOAuthTokenViaMain,
   isElectron,
@@ -10,6 +12,7 @@ import {
 } from '@/lib/electron';
 import { makeDesktopState } from '@/lib/auth/desktop-oauth';
 import ProviderButton from './provider-button';
+import { microsoftSignInErrorMessage } from './microsoft-error-message';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
@@ -134,6 +137,7 @@ export default function MicrosoftSignInButton({
   authLoading = false,
   primary,
 }: MicrosoftSignInButtonProps) {
+  const { t } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const popupRef = useRef<Window | null>(null);
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -188,19 +192,17 @@ export default function MicrosoftSignInButton({
           setIsLoading(false);
         } catch (err) {
           resetFlow();
-          onError(
-            err instanceof Error ? err.message : 'Token exchange failed.',
-          );
+          onError(microsoftSignInErrorMessage(err, t('auth.toasts.microsoftSignInFailed')));
         }
       } else if (event.data?.type === 'MICROSOFT_AUTH_ERROR') {
         resetFlow();
-        onError(event.data.error || 'Microsoft sign-in failed.');
+        onError(microsoftSignInErrorMessage(event.data.error, t('auth.toasts.microsoftSignInFailed')));
       }
     };
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [authority, clientId, disposePopupOnly, resetFlow, onSuccess, onError]);
+  }, [authority, clientId, disposePopupOnly, resetFlow, onSuccess, onError, t]);
 
   // Abandon an in-flight desktop sign-in if the button goes away.
   useEffect(() => () => desktopCancelRef.current?.(), []);
@@ -276,7 +278,11 @@ export default function MicrosoftSignInButton({
         } catch (err) {
           desktopCancelRef.current = null;
           resetFlow();
-          const message = desktopOAuthErrorMessage(err, 'Microsoft');
+          // Microsoft's own refusal carries AADSTS codes and trace ids; the app's reasons are already sentences.
+          const fromMicrosoft = !(err instanceof DesktopOAuthError) || err.reason === 'provider-error';
+          const message = fromMicrosoft
+            ? microsoftSignInErrorMessage(err, t('auth.toasts.microsoftSignInFailed'))
+            : desktopOAuthErrorMessage(err, 'Microsoft');
           if (message) onError(message);
         }
         return;

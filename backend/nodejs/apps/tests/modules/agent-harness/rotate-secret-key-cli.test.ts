@@ -1,6 +1,9 @@
 /** ADR-KEY-01: the operator command's arguments, exit codes and output (KC-1..KC-6), and its Python step (KC-7..KC-9). */
 import { expect } from 'chai';
 import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   parseRotateArgs,
   rotationRing,
@@ -218,6 +221,47 @@ describe('ADR-KEY-01: rotate-secret-key-cli', () => {
       expect(((await failed.run(context(false)).catch((e: Error) => e)) as Error).message).to.equal(
         'the sync point step failed: GraphQueryError',
       );
+    });
+
+    it('KC-12: the sync point step alone runs with the connectors login, where the deployment has one', async () => {
+      const seen: (Record<string, string> | undefined)[] = [];
+      const runner: RunProcess = async (command) => {
+        seen.push(command.env);
+        return { code: 0, stdout: '{"current":0,"draining":0,"moved":0,"previous":0,"total":0,"unreadable":0}\n' };
+      };
+      const python = { executable: 'python', cwd: '/app/python' };
+      const before = process.env['PG_CORE_CONNECTORS_URL'];
+      try {
+        process.env['PG_CORE_CONNECTORS_URL'] = 'postgresql://connectors@db/app';
+        await new SyncPointRekeyStep(python, runner).run(context(false));
+        await new EgressStateRekeyStep(python, runner).run(context(false));
+        delete process.env['PG_CORE_CONNECTORS_URL'];
+        await new SyncPointRekeyStep(python, runner).run(context(false));
+      } finally {
+        if (before === undefined) delete process.env['PG_CORE_CONNECTORS_URL'];
+        else process.env['PG_CORE_CONNECTORS_URL'] = before;
+      }
+      expect(seen).to.deep.equal([
+        { PG_CORE_URL: 'postgresql://connectors@db/app', PG_RUNTIME_SERVICE: 'connectors' },
+        undefined,
+        undefined,
+      ]);
+    });
+
+    it('KC-13: the real runner sets the command\'s environment over its own', async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'rekey-env-'));
+      try {
+        const executable = join(dir, 'python');
+        writeFileSync(
+          executable,
+          '#!/bin/sh\necho "{\\"current\\":0,\\"draining\\":0,\\"moved\\":0,\\"previous\\":0,\\"total\\":$REKEY_TEST_TOTAL,\\"unreadable\\":0}"\n',
+          { mode: 0o755 },
+        );
+        const step = new EgressStateRekeyStep({ executable, cwd: dir, env: { REKEY_TEST_TOTAL: '7' } });
+        expect((await step.run(context(false))).total).to.equal(7);
+      } finally {
+        rmSync(dir, { recursive: true });
+      }
     });
 
     it('KC-9: the real runner starts a process and returns its stdout and exit code', async () => {

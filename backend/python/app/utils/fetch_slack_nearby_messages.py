@@ -17,7 +17,6 @@ import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
@@ -27,7 +26,9 @@ from app.core.org_context import org_of
 from app.harness.knowledge.read_gate import RecordReadGate
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+from app.utils.time_conversion import resolve_zone
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -95,13 +96,12 @@ def _parse_iso_timestamp(timestamp: str, timezone_name: str | None = None) -> da
     if dt.tzinfo is None:
         tz_name = (timezone_name or "").strip()
         if tz_name:
-            try:
-                dt = dt.replace(tzinfo=ZoneInfo(tz_name))
-            except ZoneInfoNotFoundError as e:
+            zone = resolve_zone(tz_name)
+            if zone is None:
                 raise SlackTimestampError(
-                    f"Unknown timezone '{timezone_name}'. Use an IANA name like "
-                    f"'America/New_York' or 'UTC'."
-                ) from e
+                    "Unknown timezone. Use an IANA name like 'America/New_York' or 'UTC'."
+                )
+            dt = dt.replace(tzinfo=zone)
         else:
             dt = dt.replace(tzinfo=timezone.utc)
     return dt
@@ -247,7 +247,7 @@ async def _resolve_user_display_names(
         try:
             resp = await data_source.users_info(user=uid)
         except Exception as e:
-            logger.debug("users.info(%s) failed: %s", uid, e)
+            logger.debug("users.info(%s) failed: %s", uid, error_text(e))
             continue
         if not resp.success or not resp.data:
             continue
@@ -318,14 +318,14 @@ async def _resolve_slack_workspace_info(
                 workspace_domain = team.get("domain") or workspace_domain
                 team_id = team.get("id") or team_id
     except Exception as e:
-        logger.debug("team.info failed for weburl building: %s", e)
+        logger.debug("team.info failed for weburl building: %s", error_text(e))
     if not team_id:
         try:
             resp = await data_source.auth_test()
             if resp.success and isinstance(resp.data, dict):
                 team_id = resp.data.get("team_id") or team_id
         except Exception as e:
-            logger.debug("auth.test failed for weburl building: %s", e)
+            logger.debug("auth.test failed for weburl building: %s", error_text(e))
     return workspace_domain, team_id
 
 
@@ -466,7 +466,7 @@ async def _user_can_read_channel(
     from app.utils.chat_helpers import accessible_node_ids
     from app.utils.fetch_slack_thread import resolve_user_key, user_can_access_node
 
-    user_key = await resolve_user_key(graph_provider, user_id)
+    user_key = await resolve_user_key(graph_provider, user_id, org_id)
     if not user_key:
         return False
     try:
@@ -477,7 +477,7 @@ async def _user_can_read_channel(
     except Exception as e:
         logger.warning(
             "Channel lookup failed for connector %s channel %s: %s",
-            connector_id, channel_id, e,
+            connector_id, channel_id, error_text(e),
         )
         return False
     if not record_group:
@@ -494,11 +494,23 @@ async def _user_can_read_channel(
         return False
     if rg_id not in await accessible_node_ids(graph_provider, {rg_id}, user_id or "", org_id):
         return False
-    if scope_state is None:
-        return True
-    from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+    if scope_state is not None:
+        from app.agents.actions.knowledge_graph.ops.scope import ids_within_scope
+        from app.agents.actions.knowledge_graph.ops.turn_people import (
+            turn_people_clauses,
+        )
 
-    return rg_id in await ids_within_scope(scope_state, graph_provider, user_key, org_id, [rg_id])
+        if turn_people_clauses(scope_state) is not None:
+            # The messages read next come live from Slack, not from records the turn's people can be checked
+            # against: under people none are read, as for a channel outside the turn.
+            return False
+        if rg_id not in await ids_within_scope(scope_state, graph_provider, user_key, org_id, [rg_id]):
+            return False
+    from app.modules.agents.privacy.ledger import note_shown
+
+    # The live messages read next are the channel's: whoever may open the channel may see them.
+    note_shown(nodes=[rg_id])
+    return True
 
 
 async def _fetch_nearby_messages_impl(
@@ -578,7 +590,7 @@ async def _fetch_nearby_messages_impl(
         logger.error(
             "Failed to build Slack client for connector %s: %s",
             effective_connector_id,
-            e,
+            error_text(e),
         )
         return FetchSlackNearbyMessagesError(
             error=f"Failed to connect to Slack: {e}",

@@ -1,15 +1,16 @@
 'use client';
 
 import { asArray } from '@/lib/utils/safe';
+import { isSafeRedirectUrl } from '@/lib/utils/safe-redirect-url';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios, { AxiosError, isAxiosError } from 'axios';
+import axios from 'axios';
 import { Box, Button, Checkbox, Flex, Separator, Text } from '@radix-ui/themes';
 import type { CheckedState } from '@radix-ui/react-checkbox';
 import { useTranslation } from 'react-i18next';
 
 import { apiClient } from '@/lib/api';
-import { extractApiErrorMessage, isProcessedError, processError } from '@/lib/api/api-error';
+import { apiErrorBody, oauthErrorMessage } from '@/lib/api/caught-api-error';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
 import { touchTarget } from '@/app/components/ui/responsive';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -20,6 +21,7 @@ import { LoadingButton } from '@/app/components/ui/loading-button';
 import { KnowledgeLimitNotice } from '@/app/components/knowledge-limit/knowledge-limit-summary';
 import type { KnowledgeLimit } from '@/app/components/knowledge-limit/knowledge-limit';
 import { OAuthConnectionOutcome } from '@/app/(public)/oauth/components/oauth-connection-outcome';
+import { Fold } from '@/app/components/ui/fold';
 
 const OAUTH_AUTHORIZE_PATH = '/oauth/authorize';
 const AUTHORIZE_API = '/api/v1/oauth2/authorize';
@@ -89,49 +91,14 @@ function extractOAuthErrorCode(data: unknown): string | null {
   return null;
 }
 
-/** apiClient rejects with a ProcessedError; the server's body is on its originalError. */
-function unwrapApiError(err: unknown): unknown {
-  return isProcessedError(err) && err.originalError ? err.originalError : err;
-}
-
-/** Extract the best human-readable message from an error, preferring error_description. */
-function errorMessageFromUnknown(raw: unknown): string {
-  const err = unwrapApiError(raw);
-  if (isAxiosError(err)) {
-    const data = err.response?.data;
-    // Prefer error_description (OAuth-style) over the generic error code
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'error_description' in data &&
-      typeof (data as { error_description?: string }).error_description === 'string' &&
-      (data as { error_description: string }).error_description.trim()
-    ) {
-      return (data as { error_description: string }).error_description;
-    }
-    const fromBody = extractApiErrorMessage(data);
-    if (fromBody) return fromBody;
-    const processed = processError(err as AxiosError);
-    return processed.message;
-  }
-  if (err instanceof Error) return err.message;
-  return 'An error occurred';
-}
-
 /** Extract the OAuth error code from an error, if present. */
 function errorCodeFromUnknown(raw: unknown): string | null {
-  const err = unwrapApiError(raw);
-  if (isAxiosError(err)) {
-    return extractOAuthErrorCode(err.response?.data);
-  }
-  return null;
+  return extractOAuthErrorCode(apiErrorBody(raw));
 }
 
 /** The workspace that owns the app, sent when this tab's workspace is a different one. */
 function appOrgIdFromUnknown(raw: unknown): string | null {
-  const err = unwrapApiError(raw);
-  if (!isAxiosError(err)) return null;
-  const data = err.response?.data;
+  const data = apiErrorBody(raw);
   if (
     typeof data === 'object' &&
     data !== null &&
@@ -247,6 +214,8 @@ export function OAuthAuthorizeView() {
           if (redirectError) {
             setErrorCode(redirectError.code);
             setError(redirectError.description);
+          } else if (!isSafeRedirectUrl(data.redirectUrl)) {
+            setError(t('oauthConsent.noRedirect'));
           } else {
             window.location.href = data.redirectUrl;
           }
@@ -284,7 +253,7 @@ export function OAuthAuthorizeView() {
         }
         const code = errorCodeFromUnknown(err);
         if (code) setErrorCode(code);
-        setError(errorMessageFromUnknown(err));
+        setError(oauthErrorMessage(err, t('common.errorOccurred')));
       } finally {
         if (!cancelled && !retrying) setLoading(false);
       }
@@ -364,13 +333,13 @@ export function OAuthAuthorizeView() {
         { suppressErrorToast: true }
       );
 
-      if (data.redirectUrl) {
+      if (data.redirectUrl && isSafeRedirectUrl(data.redirectUrl)) {
         setOutcome({ type: 'success', redirectUrl: data.redirectUrl, consent });
         return;
       }
       setOutcome({ type: 'error', message: t('oauthConsent.noRedirect') });
     } catch (err) {
-      setOutcome({ type: 'error', message: errorMessageFromUnknown(err) });
+      setOutcome({ type: 'error', message: oauthErrorMessage(err, t('common.errorOccurred')) });
     } finally {
       setSubmitting(false);
     }
@@ -770,7 +739,7 @@ export function OAuthAuthorizeView() {
                       </span>
                     </button>
                   </Flex>
-                  {open ? (
+                  <Fold open={open}>
                     <Flex id={bodyId} direction="column" gap="2" mt="3">
                       {items.map((scopeItem) => (
                         <Text as="label" key={scopeItem.name} style={{ cursor: 'pointer' }}>
@@ -801,7 +770,7 @@ export function OAuthAuthorizeView() {
                         </Text>
                       ))}
                     </Flex>
-                  ) : null}
+                  </Fold>
                 </Box>
               );
             })}
@@ -863,7 +832,8 @@ export function OAuthAuthorizeView() {
 
           <Text size="2" color="gray">
             {t('oauthConsent.legalNotice', { appName })}
-            {consentData.app.privacyPolicyUrl ? (
+            {consentData.app.privacyPolicyUrl &&
+            isSafeRedirectUrl(consentData.app.privacyPolicyUrl) ? (
               <>
                 {' '}
                 <a

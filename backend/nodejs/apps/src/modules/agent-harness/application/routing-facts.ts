@@ -74,6 +74,7 @@ export class RoutingFactsReader {
     return {
       durable: placement.durable,
       projectId: placement.inProject ? (placement.projectId ?? null) : null,
+      ...(placement.unanswered === true ? { unanswered: true as const } : {}),
     };
   }
 }

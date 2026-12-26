@@ -31,6 +31,8 @@ from app.services.llm_gateway.embedding_gateway import (
     get_embedding_gateway,
 )
 from app.services.llm_gateway.wire import refused_by_allowance
+from app.utils.aimodels import vetted_model_configuration
+from app.utils.error_class import failure_reason
 
 _CONCURRENCY_LIMIT = 10
 
@@ -58,18 +60,26 @@ def cohere_image_input_type(model_name: str | None) -> str:
 def _install_wire_hooks(client: object) -> None:
     """Count this client's requests in the wire scope of a gateway attempt (a client built outside the model factories has
     no hooks of its own)."""
+    from app.ai_mode.guard import install_ai_mode_guards
     from app.services.llm_gateway import wire
 
     for http in wire.find_http_clients(client):
         wire.install_wire_hook(http)
+    install_ai_mode_guards(client, "embedding", "cohere", None)
 
 
 class CohereMultimodalProvider(IMultimodalEmbeddingProvider):
     def __init__(
-        self, api_key: str | None, model_name: str | None, logger: logging.Logger | None = None,
+        self,
+        api_key: str | None,
+        model_name: str | None,
+        logger: logging.Logger | None = None,
         sdk_retries: int | None = None,
+        *,
+        allow_ambient: bool = False,
     ) -> None:
-        self.api_key = api_key
+        # When refused, the SDK must not read a key from the server environment.
+        self.api_key = api_key if allow_ambient else vetted_model_configuration("cohere", {"apiKey": api_key})["apiKey"]
         self.sdk_retries = sdk_retries
         self.model_name = model_name
         self.logger = logger
@@ -120,15 +130,18 @@ class CohereMultimodalProvider(IMultimodalEmbeddingProvider):
                 except Exception as e:
                     if refused_by_allowance(e):
                         raise  # the job's send allowance is spent: not one image's failure
+                    reason = failure_reason(e)
                     if self.logger:
                         # An oversized image is an expected per-image skip;
                         # anything else (auth, rate limit, network) is not and
                         # must not disappear into the result object unlogged.
                         if "image size must be at most" in str(e):
-                            self.logger.warning(f"Skipping image {i}: {e}")
+                            self.logger.warning(
+                                f"Skipping image {i} (over Cohere's image size limit): {reason}"
+                            )
                         else:
-                            self.logger.warning(f"Cohere embed failed for index {i}: {e}")
-                    return ImageEmbeddingResult(index=i, error=str(e))
+                            self.logger.warning(f"Cohere embed failed for index {i}: {reason}")
+                    return ImageEmbeddingResult(index=i, error=reason)
 
         return await gather_or_cancel(
             [embed_single(i, b64) for i, b64 in enumerate(image_base64s)]

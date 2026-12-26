@@ -30,6 +30,7 @@ from app.connectors.core.base.user_access_invites import (
     send_connect_request,
 )
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas
 
 _DAY = 24 * 60 * 60 * 1000
 _MOD = "app.connectors.sources.notion.connector"
@@ -39,13 +40,21 @@ if TYPE_CHECKING:
     from app.models.entities import User
 
 
+CONFIG_C1 = "/services/connectors/c1/config"
+
+
 class _Store:
     """An in-memory configuration store with the calls the per-user code makes."""
 
     def __init__(self) -> None:
         self.data: dict[str, object] = {}
+        bridge_cas(self)  # these keys are written with update_config; the double keeps what it saved
+        # A connection saved for a connector whose config is gone undoes itself; c1's is there unless deleted.
+        self.connector_deleted = False
 
     async def get_config(self, key, *args, **kwargs) -> dict | None:
+        if key.endswith(CONFIG_C1) and not self.connector_deleted:
+            return self.data.get(key, {})
         return self.data.get(key)
 
     async def set_config(self, key, value, **kwargs) -> bool:
@@ -130,6 +139,17 @@ class TestRemovalAcrossProcesses:
         assert await user_access.save_connection(store, "c1", stale) is False
         assert await user_access.get_connection(store, "c1", "u1") is None
 
+    async def test_a_connection_written_back_after_the_connector_delete_undoes_itself(self) -> None:
+        """A refresh that read the connection before the delete saves it after: no credential may outlive the connector."""
+        store = _Store()
+        stale = user_access.UserConnection(user_id="u1", email="a@acme.com", token="t", source_user_id="n1",
+                                           source_email="a@acme.com", workspace_id="ws", connected_at=100)
+        assert await user_access.save_connection(store, "c1", stale) is True
+        assert await delete_all_connections(store, "c1") is True
+        store.connector_deleted = True
+        assert await user_access.save_connection(store, "c1", stale) is False
+        assert user_access.connection_path("c1", "u1") not in store.data
+
     async def test_connecting_again_after_a_removal_is_kept(self) -> None:
         store = _Store()
         await user_access.mark_removed(store, "c1", "u1", now_ms=200)
@@ -150,10 +170,12 @@ class TestRemovalAcrossProcesses:
         calls = {"n": 0}
 
         async def get_config(key: str, *a: object, **kw: object) -> object:
-            # The stale writer read the marker; another process connects before its cleanup runs.
-            if key == user_access.connection_path("c1", "u1") and calls["n"] == 0:
+            # The stale writer read the marker; another process connects before its cleanup runs. The first read of
+            # the key is the write's own (update_config reads before it writes), the second is the cleanup's.
+            if key == user_access.connection_path("c1", "u1"):
                 calls["n"] += 1
-                await store.set_config(key, fresh.to_dict())
+                if calls["n"] == 2:
+                    await store.set_config(key, fresh.to_dict())
             return await real_get(key, *a, **kw)
 
         store.get_config = get_config
@@ -858,7 +880,7 @@ class TestSyncReminders:
             await user_access.save_invite(store, "c1", invite)
         await user_access.save_connection(store, "c1", _connection("wait", status=STATUS_REVOKED))
         connector.data_entities_processor.get_user_by_user_id.side_effect = (
-            lambda uid: SimpleNamespace(email=f"{uid}@acme.com", is_active=True))
+            lambda uid, *, org_id: SimpleNamespace(email=f"{uid}@acme.com", is_active=True) if org_id == "org-1" else None)
         connector._ask_to_connect = AsyncMock(return_value=True)
         with patch(f"{_MOD}.get_epoch_timestamp_in_ms", return_value=now):
             await connector._send_due_reminders({"conn"})

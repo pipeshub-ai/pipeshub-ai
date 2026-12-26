@@ -8,15 +8,22 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import { Box, Flex, Text, Badge, Button } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useToastStore } from '@/lib/store/toast-store';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
 import {
   FormField,
+  LabeledTextArea,
+  LabeledTextField,
   SearchableCheckboxDropdown,
   AvatarCell,
+  useFormValidation,
 } from '@/app/(main)/workspace/components';
+import {
+  workspaceDescriptionProblem,
+  workspaceNameProblem,
+} from '@/app/(main)/workspace/name-rules';
 import type { CheckboxOption } from '@/app/(main)/workspace/components';
 import { usePaginatedUserOptions } from '@/app/(main)/workspace/hooks/use-paginated-user-options';
 import { TeamsApi } from '@/app/(main)/workspace/teams/api';
@@ -130,7 +137,11 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
         .filter((o): o is CheckboxOption => Boolean(o));
     }, [selectedUserIds, userOptions, selectedUserCache]);
 
-    const isFormValid = teamName.trim().length > 0;
+    const validation = useFormValidation<'name' | 'description'>({
+      name: workspaceNameProblem(teamName, t),
+      description: workspaceDescriptionProblem(teamDescription, t),
+    });
+    const isFormValid = validation.isValid;
 
     // Mirror reactive state upward for external footer wiring
     useEffect(() => {
@@ -145,9 +156,8 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
       setSelectedUserIds((prev) => prev.filter((id) => id !== userId));
     }, []);
 
-    // Lock a newly-selected user's role to the current defaultRole so later
-    // default-role changes don't silently retarget them. Only "Apply to all"
-    // re-applies the default to users already picked.
+    // A newly-selected user takes the role last chosen under "Apply to all"
+    // (Reader at first); a later per-person change stays theirs.
     const handleSelectionChange = useCallback(
       (ids: string[]) => {
         const prevSet = new Set(selectedUserIds);
@@ -166,15 +176,16 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
       [defaultRole, selectedUserIds]
     );
 
-    const applyRoleToAll = useCallback(() => {
+    const applyRoleToAll = useCallback((role: TeamMemberRole) => {
+      setDefaultRole(role);
       setMemberRoles((prev) => {
         const next: Record<string, TeamMemberRole> = { ...prev };
         selectedUserIds.forEach((id) => {
-          next[id] = defaultRole;
+          next[id] = role;
         });
         return next;
       });
-    }, [selectedUserIds, defaultRole]);
+    }, [selectedUserIds]);
 
     const handleSubmit = useCallback(async () => {
       if (!isFormValid || isSubmitting) return;
@@ -204,21 +215,29 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
 
         onCreated(newTeam);
       } catch (error) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.teams.create.errorGeneric', 'Failed to create team'),
-          description: getUserFacingErrorMessage(
-            error,
-            t('workspace.teams.create.errorDescription', 'Could not create the team. Please try again.')
-          ),
-          duration: 5000,
-        });
+        // A reason the server pinned to a field shows on that field, not as a toast.
+        const onField = validation.applyServerErrors(fieldErrorsOf(error), [
+          'name',
+          'description',
+        ]);
+        if (!onField) {
+          addToast({
+            variant: 'error',
+            title: t('workspace.teams.create.errorGeneric', 'Failed to create team'),
+            description: getUserFacingErrorMessage(
+              error,
+              t('workspace.teams.create.errorDescription', 'Could not create the team. Please try again.')
+            ),
+            duration: 5000,
+          });
+        }
       } finally {
         setIsSubmitting(false);
       }
     }, [
       isFormValid,
       isSubmitting,
+      validation.applyServerErrors,
       teamName,
       teamDescription,
       selectedUserIds,
@@ -244,123 +263,52 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
         }}
       >
         {/* Team Name */}
-        <FormField label={t('workspace.teams.create.nameLabel', 'Team Name')}>
-          {(control) => (
-            <input
-              {...control}
-              type="text"
-              value={teamName}
-              onChange={(e) => setTeamName(e.target.value)}
-              placeholder={t(
-                'workspace.teams.create.namePlaceholder',
-                'e.g. Product Engineering'
-              )}
-              style={{
-                width: '100%',
-                height: 'var(--space-8)',
-                padding: '6px 8px',
-                backgroundColor: 'var(--color-surface)',
-                border: '1px solid var(--slate-a5)',
-                borderRadius: 'var(--radius-2)',
-                fontSize: 14,
-                lineHeight: '20px',
-                fontFamily: 'var(--default-font-family)',
-                color: 'var(--slate-12)',
-                outline: 'none',
-                boxSizing: 'border-box',
-              }}
-              onFocus={(e) => {
-                e.currentTarget.style.border = '2px solid var(--accent-8)';
-                e.currentTarget.style.padding = '5px 7px';
-              }}
-              onBlur={(e) => {
-                e.currentTarget.style.border = '1px solid var(--slate-a5)';
-                e.currentTarget.style.padding = '6px 8px';
-              }}
-            />
-          )}
+        <FormField
+          label={t('workspace.teams.create.nameLabel', 'Team Name')}
+          required
+          error={validation.errorFor('name')}
+        >
+          <LabeledTextField
+            value={teamName}
+            onChange={(e) => {
+              setTeamName(e.target.value);
+              validation.clearServerError('name');
+            }}
+            onBlur={() => validation.touch('name')}
+            placeholder={t(
+              'workspace.teams.create.namePlaceholder',
+              'e.g. Product Engineering'
+            )}
+          />
         </FormField>
 
         {/* Team Description */}
         <FormField
           label={t('workspace.teams.create.descriptionLabel', 'Team Description')}
+          optional
+          error={validation.errorFor('description')}
         >
-          {(control) => (
-            <textarea
-              {...control}
-              value={teamDescription}
-              onChange={(e) => setTeamDescription(e.target.value)}
-              placeholder={t(
-                'workspace.teams.create.descriptionPlaceholder',
-                'Describe the purpose of this team'
-              )}
-              rows={4}
-              style={{
-                width: '100%',
-                minHeight: 88,
-                padding: 'var(--space-2)',
-                backgroundColor: 'var(--color-surface)',
-                border: '1px solid var(--slate-a5)',
-                borderRadius: 'var(--radius-2)',
-                fontSize: 14,
-                lineHeight: '20px',
-                fontFamily: 'var(--default-font-family)',
-                color: 'var(--slate-12)',
-                outline: 'none',
-                boxSizing: 'border-box',
-                resize: 'vertical',
-              }}
-              onFocus={(e) => {
-                e.currentTarget.style.border = '2px solid var(--accent-8)';
-                e.currentTarget.style.padding = '7px';
-              }}
-              onBlur={(e) => {
-                e.currentTarget.style.border = '1px solid var(--slate-a5)';
-                e.currentTarget.style.padding = '8px';
-              }}
-            />
-          )}
+          <LabeledTextArea
+            value={teamDescription}
+            onChange={(e) => {
+              setTeamDescription(e.target.value);
+              validation.clearServerError('description');
+            }}
+            onBlur={() => validation.touch('description')}
+            placeholder={t(
+              'workspace.teams.create.descriptionPlaceholder',
+              'Describe the purpose of this team'
+            )}
+            rows={4}
+            style={{ minHeight: 88 }}
+          />
         </FormField>
 
-        {/* Add Members */}
+        {/* Add Members: search to add; the people chosen are listed once, below, each with a role */}
         <Flex direction="column" gap="2">
-          <Flex align="center" justify="between">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.teams.create.addUsersLabel', 'Add Members')}
-            </Text>
-            <Badge variant="soft" color="gray" size="1">
-              {t('workspace.common.selected', {
-                count: selectedUserIds.length,
-                defaultValue: '{{count}} Selected',
-              })}
-            </Badge>
-          </Flex>
-
-          {/* Compact inline: Default Role + Apply to all — sits above the
-              search so the dropdown expansion doesn't push these controls
-              out of view. */}
-          <Flex align="center" justify="between" gap="2" wrap="wrap">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('workspace.teams.create.roleLabel', 'Default Role')}
-            </Text>
-            <Flex align="center" gap="2">
-              <RoleDropdownMenu
-                role={defaultRole}
-                onRoleChange={(r) => setDefaultRole(r as TeamMemberRole)}
-                labels={TEAM_ROLE_LABELS}
-              />
-              <Button
-                variant="outline"
-                color="gray"
-                size="1"
-                onClick={applyRoleToAll}
-                disabled={selectedUserIds.length === 0}
-              >
-                {t('workspace.teams.create.applyToAll', 'Apply to all')}
-              </Button>
-            </Flex>
-          </Flex>
-
+          <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.teams.create.addUsersLabel', 'Add Members')}
+          </Text>
           <SearchableCheckboxDropdown
             options={userOptions}
             selectedIds={selectedUserIds}
@@ -371,6 +319,7 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
             )}
             emptyText={t('workspace.common.noUsersAvailable', 'No users available')}
             showAvatar
+            hideChips
             onSearch={handleUserSearch}
             onLoadMore={handleUserLoadMore}
             isLoadingMore={userFilterLoading}
@@ -378,19 +327,41 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
           />
         </Flex>
 
-        {/* Selected members with per-row role (compact) */}
         {selectedUsersOrdered.length > 0 && (
-          <Flex direction="column" gap="2">
-            <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.teams.create.memberRoles', 'Member Roles')}
-            </Text>
+          <Flex
+            direction="column"
+            style={{ border: '1px solid var(--olive-3)', borderRadius: 'var(--radius-2)', overflow: 'hidden' }}
+          >
+            {/* One role for everyone, set from the list's own header: it also becomes the role of people added next. */}
+            <Flex
+              align="center"
+              justify="between"
+              gap="2"
+              style={{ padding: '6px 8px 6px 12px', backgroundColor: 'var(--olive-3)' }}
+            >
+              <Text size="1" weight="medium" style={{ color: 'var(--slate-11)' }}>
+                {t('workspace.common.selected', {
+                  count: selectedUserIds.length,
+                  defaultValue: '{{count}} Selected',
+                })}
+              </Text>
+              <Flex align="center" gap="2">
+                <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                  {t('workspace.teams.create.applyToAll', 'Apply to all')}
+                </Text>
+                <RoleDropdownMenu
+                  role={defaultRole}
+                  onRoleChange={(r) => applyRoleToAll(r as TeamMemberRole)}
+                  labels={TEAM_ROLE_LABELS}
+                />
+              </Flex>
+            </Flex>
             <Flex
               direction="column"
-              gap="1"
               className="team-member-scroll-area"
-              style={{ maxHeight: 220, overflowY: 'auto', paddingRight: 4 }}
+              style={{ maxHeight: 260, overflowY: 'auto' }}
             >
-              {selectedUsersOrdered.map((user) => {
+              {selectedUsersOrdered.map((user, i) => {
                 const currentRole = memberRoles[user.id] ?? defaultRole;
                 return (
                   <Flex
@@ -398,7 +369,10 @@ export const CreateTeamForm = forwardRef<CreateTeamFormHandle, CreateTeamFormPro
                     align="center"
                     justify="between"
                     gap="2"
-                    style={{ padding: '2px 0' }}
+                    style={{
+                      padding: '8px 8px 8px 12px',
+                      borderTop: i === 0 ? undefined : '1px solid var(--olive-3)',
+                    }}
                   >
                     <Box style={{ flex: 1, minWidth: 0 }}>
                       <AvatarCell

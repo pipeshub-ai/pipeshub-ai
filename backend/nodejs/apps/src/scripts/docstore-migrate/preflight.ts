@@ -230,7 +230,7 @@ export async function preflight(
         red.push({
           check: 'change_streams',
           message:
-            'MongoDB is a standalone server: the online path needs a replica set (change streams). Use the offline cut (scripts/migrate-to-postgres.sh)',
+            'MongoDB is a standalone server: the online path needs a replica set (change streams). The bundled MongoDB runs as replica set rs0 once ./install.sh has converted its volume; for a standalone external server, use the offline cut (scripts/migrate-to-postgres.sh --offline)',
         });
     }
   } catch (e) {
@@ -247,7 +247,7 @@ export async function preflight(
     if (clients.length > 0)
       (opts.allowClients ? yellow : red).push({
         check: 'app_running',
-        message: `the application is still connected to MongoDB: ${describeClients(clients)}. Stop it before the copy (scripts/migrate-to-postgres.sh does); a preflight run only reads, but the cut itself refuses while it is connected`,
+        message: `the application is still connected to MongoDB: ${describeClients(clients)}. Stop it before the copy (scripts/migrate-to-postgres.sh --offline does); a preflight run only reads, but the cut itself refuses while it is connected`,
         data: clients.length,
       });
   } catch (e) {
@@ -293,6 +293,21 @@ export async function preflight(
         message: why,
         data: { name, n: counts.get(name) },
       });
+  // A create that failed partway on a single MongoDB server (repositories/org/mongo.ts createWithAdmin) can leave its hidden
+  // organisation row: never copy it as an organisation.
+  const orgMapping = MAPPINGS.find((m) => m.collection === 'org');
+  const failedCreates =
+    orgMapping && (counts.get('org') ?? 0) > 0
+      ? await sourceDb(rt, orgMapping)
+          .collection('org')
+          .countDocuments({ pendingCreate: true })
+      : 0;
+  if (failedCreates > 0)
+    red.push({
+      check: 'failed_org_create',
+      message: `${String(failedCreates)} org documents are organisations whose create failed partway (pendingCreate): remove each one and the rows that carry its id, then run preflight again`,
+      data: { n: failedCreates },
+    });
   const heldFields = new Map<string, number>();
   for (const m of MAPPINGS)
     for (const h of m.held ?? [])
@@ -327,9 +342,8 @@ export async function preflight(
     say(`census ${m.collection} (${String(total)})`);
     const db = sourceDb(rt, m);
     // a custom mapping (the slug counters) keys its rows by something other than `_id`, so the id's type does not matter there
-    const nonObjectIds = m.custom
-      ? []
-      : await nonObjectIdSample(db, m.collection);
+    const nonObjectIds =
+      m.custom || m.stringId ? [] : await nonObjectIdSample(db, m.collection);
     if (nonObjectIds.length)
       red.push({
         check: 'id_shape',

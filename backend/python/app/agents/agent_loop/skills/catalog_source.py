@@ -5,7 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from app.agents.agent_loop.skills.builtin_seeder import BuiltinSkillSeeder
+from app.agents.agent_loop.skills.builtin_seeder import (
+    BuiltinSkillSeeder,
+    builtin_pack_roots,
+)
 from app.control_plane.catalog.items import Display, ReleaseItem, SkillBundleDescriptor
 from harness_core.skills import skill_bundle_manifest
 
@@ -44,4 +47,4 @@ class SkillPacksCatalogSource:
 
 
 def release_source() -> SkillPacksCatalogSource:
-    return SkillPacksCatalogSource(BuiltinSkillSeeder(str(BUILTIN_PACKS_ROOT)))
+    return SkillPacksCatalogSource(BuiltinSkillSeeder(builtin_pack_roots(str(BUILTIN_PACKS_ROOT))))

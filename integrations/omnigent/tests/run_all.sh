@@ -48,6 +48,8 @@ echo
 LIVE_ARGS=()
 [[ "$SKIP_CHAT" -eq 1 ]] && LIVE_ARGS+=(--skip-chat)
 [[ "$SKIP_DOWNLOAD" -eq 1 ]] && LIVE_ARGS+=(--skip-download)
+# LIVE_QUERY: a search that matches your indexed data (default "bug bash").
+[[ -n "${LIVE_QUERY:-}" ]] && LIVE_ARGS+=(--query "$LIVE_QUERY")
 
 echo "== Live: live_mcp_tools.py =="
 set +e

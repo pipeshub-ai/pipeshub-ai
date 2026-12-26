@@ -3,7 +3,7 @@
  * icon font ready on <html> once the browser reports it loaded, and marks both when the browser has no font API.
  */
 import React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { IconFontScript } from '../icon-font-script';
 
@@ -17,19 +17,32 @@ function run(fonts: unknown) {
 }
 
 function fakeFonts(faces: Face[]) {
-  const listeners: Array<() => void> = [];
-  return {
+  const listeners: Array<{ type: string; fn: () => void }> = [];
+  let settle = () => {};
+  const fonts = {
     faces,
     forEach: (fn: (face: Face) => void) => faces.forEach(fn),
-    addEventListener: (_type: string, fn: () => void) => listeners.push(fn),
+    addEventListener: (type: string, fn: () => void) => listeners.push({ type, fn }),
     ready: new Promise<void>(() => undefined),
-    fire: () => listeners.forEach((fn) => fn()),
+    fire: (type = 'loadingdone') => listeners.filter((l) => l.type === type).forEach((l) => l.fn()),
+    // As the browser does: while fonts load, `ready` is a new promise that settles once they have.
+    startLoading: () => {
+      fonts.ready = new Promise<void>((resolve) => (settle = resolve));
+      fonts.fire('loading');
+    },
+    settle: () => settle(),
   };
+  return fonts;
 }
 
 const classes = () => [...document.documentElement.classList].filter((c) => c.startsWith('icons-')).sort();
 
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   document.documentElement.classList.remove('icons-outlined-ready', 'icons-filled-ready');
 });
 
@@ -44,6 +57,25 @@ describe('IconFontScript', () => {
     expect(classes()).toEqual(['icons-filled-ready']);
     fonts.faces[0]!.status = 'loaded';
     fonts.fire();
+    expect(classes()).toEqual(['icons-filled-ready', 'icons-outlined-ready']);
+  });
+
+  it('marks a font ready once `ready` settles after a `loading` event, with no `loadingdone` (WebKit)', async () => {
+    const fonts = fakeFonts([{ family: 'Material Symbols Outlined', status: 'unloaded' }]);
+    run(fonts);
+    fonts.startLoading();
+    fonts.faces[0]!.status = 'loaded';
+    fonts.settle();
+    await Promise.resolve();
+    expect(classes()).toEqual(['icons-outlined-ready']);
+  });
+
+  it('marks both ready after 3 s when a font never reports loaded, so icons never stay invisible', () => {
+    const fonts = fakeFonts([{ family: 'Material Symbols Outlined', status: 'loading' }]);
+    run(fonts);
+    vi.advanceTimersByTime(2999);
+    expect(classes()).toEqual([]);
+    vi.advanceTimersByTime(1);
     expect(classes()).toEqual(['icons-filled-ready', 'icons-outlined-ready']);
   });
 

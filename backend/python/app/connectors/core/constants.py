@@ -33,6 +33,7 @@ class AuthFieldKeys:
     CLIENT_SECRET = "clientSecret"
     CLIENT_SECRET_ALT = "client_secret"
     INSTANCE_URL = "instanceUrl"
+    INSTANCE_URL_ALT = "instance_url"
     LOGIN_URL = "loginUrl"
     HAS_ADMIN_CONSENT = "hasAdminConsent"
     AUTHORIZE_URL = "authorizeUrl"
@@ -110,6 +111,8 @@ class SyncRunOutcome(str, Enum):
     """How the last sync run ended, stored on the app doc as ``lastSyncOutcome``."""
 
     SUCCEEDED = "succeeded"
+    # Ran to the end, but did not read all of the source, or a full sync could not remove what is gone there.
+    PARTIAL = "partial"
     FAILED = "failed"
     STOPPED = "stopped"
     SKIPPED = "skipped"
@@ -122,7 +125,18 @@ class ConnectorStateKeys:
     IS_ACTIVE = "isActive"
     # Counts sync toggles; each appEnabled/appDisabled event a toggle sends carries the count it took.
     TOGGLE_SEQ = "toggleSeq"
+    # The toggleSeq of the last turn-on whose appEnabled was published, written once the publish returned. A turn-on
+    # retried while that one's publish is still out sees it lower than toggleSeq, and leaves the off markers alone.
+    HANDED_OFF_SEQ = "handedOffSeq"
+    # When a switch-off for revoked credentials turned the connector off and its appDisabled event and owner notice are still
+    # owed. Written with isActive false, removed once both are out; the refresh scan delivers one older than its lease.
+    SWITCH_OFF_NOTICE_PENDING_AT = "switchOffNoticePendingAt"
     PENDING_FULL_SYNC = "pendingFullSync"
+    # When a filter save narrowed what the connector syncs; the next full sync may delete more than usual.
+    SCOPE_CHANGED_AT = "scopeChangedAt"
+    # When a filter save changed what is indexed; records indexed before it may be de-indexed.
+    INDEXING_FILTERS_CHANGED_AT = "indexingFiltersChangedAt"
+    LAST_FULL_SYNC_DELETE_AT = "lastFullSyncDeleteAt"
     VECTOR_MEMBERSHIP_BACKFILLED = "vectorMembershipBackfilled"
     VECTOR_MEMBERSHIP_BACKFILL_AFTER_KEY = "vectorMembershipBackfillAfterKey"
     VECTOR_MEMBERSHIP_BACKFILL_FAILURES = "vectorMembershipBackfillFailures"
@@ -130,13 +144,29 @@ class ConnectorStateKeys:
     VECTOR_MEMBERSHIP_BACKFILL_VRIDS = "vectorMembershipBackfillVrids"
     VECTOR_MEMBERSHIP_BACKFILL_EXHAUSTED = "vectorMembershipBackfillExhausted"
     ROOT_MEMBERSHIP_REQUESTED = "rootMembershipRequested"
+    # The version-time runner: how far its one-time scan for records from before version times got, that it finished,
+    # and that the connector has owed no version time since (a record written later is still read).
+    VERSION_TIME_MARK_AFTER_KEY = "versionTimeMarkAfterKey"
+    VERSION_TIME_MARK_DONE = "versionTimeMarkDone"
+    VERSION_TIME_BACKFILLED = "versionTimeBackfilled"
     PENDING_RESYNC = "pendingResync"
     LAST_SYNC_STARTED_AT = "lastSyncStartedAtTimestamp"
     LAST_SYNC_FINISHED_AT = "lastSyncFinishedAtTimestamp"
     USER_LINK_STARTED_AT = "userLinkStartedAtTimestamp"
     LAST_SYNC_OUTCOME = "lastSyncOutcome"
     LAST_SYNC_SUMMARY = "lastSyncSummary"
+    # Failed runs in a row; a succeeded run sets 0, a stopped or skipped one leaves it.
+    FAILED_SYNCS_IN_A_ROW = "failedSyncsInARow"
     ACTION_ITEMS = "actionItems"
+    # app.connectors.core.sync.sync_progress: the running sync's live view, the
+    # last runs, and why the last one failed. JSON text, so every graph store holds them.
+    SYNC_PROGRESS = "syncProgress"
+    SYNC_RUNS = "syncRuns"
+    LAST_SYNC_ERROR = "lastSyncError"
+    # Set when a connector's first sync starts and cleared once that content is
+    # searchable (app.connectors.core.sync.first_sync_watch).
+    AWAITING_FIRST_SYNC = "awaitingFirstSync"
+    READY_AT = "readyAtTimestamp"
     UPDATED_AT_TIMESTAMP = "updatedAtTimestamp"
     UPDATED_BY = "updatedBy"
     CREATED_AT_TIMESTAMP = "createdAtTimestamp"
@@ -150,6 +180,17 @@ CONNECTOR_EMAIL_IDENTITY_INFO = (
     "This connector identifies users by email. Each person should sign in to the platform "
     "with the same address they use in the connected app, so only their own data and access "
     "rules apply. Different emails can mean missing content."
+)
+
+
+# GitLab hides a member's email from most tokens, and a member it cannot match by email gets no
+# access, so the GitLab connector says when it can see one.
+CONNECTOR_GITLAB_EMAIL_IDENTITY_INFO = (
+    CONNECTOR_EMAIL_IDENTITY_INFO + " GitLab shares a member's email address only when the "
+    "token belongs to an instance administrator (self-managed GitLab), when the member is an "
+    "enterprise user of your GitLab.com top-level group and the token has the Owner role on that "
+    "group, or when the member has set a public email on their GitLab profile. Members whose "
+    "address GitLab does not share are skipped and cannot see content from this connector."
 )
 
 

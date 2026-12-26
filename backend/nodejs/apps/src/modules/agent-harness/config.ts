@@ -1,8 +1,9 @@
+import type { MemoryStore } from './ports/memory-store';
 import { envFlag } from '../../libs/utils/env-flags';
 import { hardenedProfile } from '../../libs/utils/security-profile';
 import { offeringFromEnv } from './application/model-access-service';
 import type { FlowSettings } from './domain/deployment-policy';
-import { waitForPersonMs } from './domain/execution';
+import { approvalWaitMs, waitForPersonMs } from './domain/execution';
 import { DEFAULT_CLAIM_FLOOR_EVERY } from './domain/priority-class';
 export type AgentHarnessEnvironment = Readonly<
   Record<string, string | undefined>
@@ -15,6 +16,8 @@ export interface JournalCapability {
     | 'majority'
     | 'standalone'
     | 'arbiter'
+    /** A data member that cannot vote or be elected, and fewer than three that can: no spare vote. */
+    | 'passive_member'
     | 'majority_unavailable'
     | 'probe_failed'
     | 'preparation_failed'
@@ -49,7 +52,9 @@ export const recordCapabilitySettlement = (
  * Whether the document store has multi-document transactions: a MongoDB replica set (`REPLICA_SET_AVAILABLE`), or
  * PostgreSQL (`DOC_STORE=postgres`), where every unit of work is one.
  */
-const transactionsAvailable = (env: AgentHarnessEnvironment): boolean =>
+export const transactionsAvailable = (
+  env: AgentHarnessEnvironment = process.env,
+): boolean =>
   envFlag('REPLICA_SET_AVAILABLE', env) ||
   (env['DOC_STORE'] ?? '').trim().toLowerCase() === 'postgres';
 
@@ -80,6 +85,32 @@ export const recordOrgHarnessReader = (
   orgHarnessReader = reader;
 };
 
+// Recorded once at composition (Labs `ENABLE_SCHEDULED_RUNS`); null until then.
+let orgSchedulesReader: OrgHarnessReader | null = null;
+
+export const recordOrgSchedulesReader = (
+  reader: OrgHarnessReader | null,
+): void => {
+  orgSchedulesReader = reader;
+};
+
+/**
+ * Whether the org has scheduling (ADR-SCH-02 D1): Labs `ENABLE_SCHEDULED_RUNS` alone, on every install, whatever its
+ * harness. `false` without an org, without a reader, or when the setting cannot be read (fail closed). Read where it
+ * is used, never cached across a request.
+ */
+export async function orgSchedulesOn(
+  orgId: string | null | undefined,
+  reader: OrgHarnessReader | null = orgSchedulesReader,
+): Promise<boolean> {
+  if (!orgId || reader === null) return false;
+  try {
+    return await reader(orgId);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * `false` with the switch off, without an org, before a reader is recorded, or when the org's settings cannot be
  * read: the org then gets what a release without the harness does.
@@ -88,15 +119,43 @@ export async function orgHarnessOn(
   orgId: string | null | undefined,
   env: AgentHarnessEnvironment = process.env,
 ): Promise<boolean> {
-  if (!agentHarnessSwitchedOn(env) || !orgId || orgHarnessReader === null) {
-    return false;
-  }
-  try {
-    return await orgHarnessReader(orgId);
-  } catch {
-    return false;
-  }
+  if (!agentHarnessSwitchedOn(env) || !orgId) return false;
+  return (await orgHarnessLabsFlag(orgId).catch(() => null)) ?? false;
 }
+
+/**
+ * The org's Labs Agent harness switch alone: null before a reader is recorded, and a rejection when the setting
+ * cannot be read, so a caller can tell "off" from "unknown" (the engine setup check, the harness namespace).
+ */
+export async function orgHarnessLabsFlag(
+  orgId: string,
+): Promise<boolean | null> {
+  return orgHarnessReader === null ? null : orgHarnessReader(orgId);
+}
+
+/**
+ * MEM-V2-CIT-3b: what the citation checks need of memory, recorded where memories bind: memory's citation reads and
+ * whether an org's memory is on. Null until then, and the checks run for no org.
+ */
+export interface CitedMemorySource {
+  memories: Pick<MemoryStore, 'citing' | 'citationsByIds'>;
+  memoryOn: (orgId: string) => Promise<boolean>;
+}
+
+let citedMemorySource: CitedMemorySource | null = null;
+
+export const recordCitedMemorySource = (
+  source: CitedMemorySource | null,
+): void => {
+  citedMemorySource = source;
+};
+
+export const citedMemorySourceOf = (): CitedMemorySource | null =>
+  citedMemorySource;
+
+/** Whether the org turned its harness off; one whose switch cannot be read did not. */
+export const orgHarnessTurnedOff = async (orgId: string): Promise<boolean> =>
+  (await orgHarnessLabsFlag(orgId).catch(() => null)) === false;
 
 /** Told when an org's harness turns on from a Labs save; recorded by the harness's background services. */
 export type OrgHarnessTurnedOn = (orgId: string) => void;
@@ -246,6 +305,8 @@ export const JOURNAL_DETAIL: Readonly<
     'MongoDB runs as a single server, not a replica set, so durable agent runs cannot be stored safely. Chat uses the standard path. Run MongoDB as a replica set to turn them on.',
   arbiter:
     'MongoDB has an arbiter, so a write can be confirmed by one data member alone and lost on failover. Durable agent runs stay off and chat uses the standard path. Use three data-bearing members and no arbiter (on Helm: values-cloud.yaml or values-eks.yaml).',
+  passive_member:
+    'MongoDB has a data member that cannot be elected (priority 0) and fewer than three that can, so one member down may leave no primary. Durable agent runs stay off and chat uses the standard path. On the primary, give that member a vote and priority 1 (rs.reconfig). A member that is still joining shows this for about a minute.',
   majority_unavailable:
     'MongoDB did not confirm a test write on a majority of its members. Durable agent runs stay off until it does: check that most replica-set members are up.',
   probe_failed:
@@ -303,12 +364,13 @@ export const agentHarnessHealth = (
  * The harness settings a typo must stop at startup, before anything is served
  * (CPD-0, R2 CP0): the offering, which the model-access composition would
  * otherwise refuse only once the container is built, and how long a run waits
- * for a person (FIX-P1-F3), which a store would refuse only at a run's first
- * approval.
+ * for a person (FIX-P1-F3) or for an approval (APPROVAL-DEADLINE), which a store
+ * would refuse only at a run's first approval.
  */
 export function validateAgentHarnessEnvironment(
   env: AgentHarnessEnvironment = process.env,
 ): void {
   offeringFromEnv(env);
   waitForPersonMs(env);
+  approvalWaitMs(env);
 }

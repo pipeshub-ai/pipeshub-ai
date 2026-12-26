@@ -3,7 +3,7 @@
 MinIO and PostgreSQL run in every integration stack (no outside account), so
 the cleanup suite can create, sync and delete real connectors of two types. The
 defaults are the ones connectors/minio/conftest.py and connectors/postgres/conftest.py
-use, matching deployment/docker-compose/docker-compose.integration.*.yml.
+use, matching deployment/docker-compose/integration/docker-compose.integration.*.yml.
 """
 
 from __future__ import annotations

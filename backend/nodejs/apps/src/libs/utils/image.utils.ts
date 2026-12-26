@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { withCause } from '../errors/base.error';
 import { BadRequestError } from '../errors/http.errors';
 
 // libvips picks a decoder from the bytes, ignoring the MIME type the client
@@ -79,6 +80,22 @@ export function assertRasterImage(
     throw new BadRequestError(message);
   }
   return format;
+}
+
+/** Runs a decode of an uploaded image. A file that cannot be read is the sender's to replace, so it is a 400. */
+export async function decodeUploadedImage<T>(
+  decode: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await decode();
+  } catch (error) {
+    throw withCause(
+      new BadRequestError(
+        "This image can't be read. It may be damaged or incomplete. Save it again, or choose another image.",
+      ),
+      error,
+    );
+  }
 }
 
 export interface UploadedImageFile {

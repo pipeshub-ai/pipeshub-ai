@@ -26,11 +26,16 @@ vi.mock('@/chat/utils/fetch-models-for-context', () => ({
   fetchModelsForContext: () => Promise.resolve(),
 }));
 
+const checks = vi.hoisted(() => ({ running: null as Promise<void> | null }));
+vi.mock('@/chat/utils/check-sources', () => ({ checkSources: () => null, sourceChecksDone: () => checks.running }));
+
 const search = vi.hoisted(() => vi.fn());
 vi.mock('@/chat/api', () => ({ ChatApi: { search: (...args: unknown[]) => search(...args) } }));
 
+import { restoreAppliedFilters } from '@/chat/utils/restore-applied-filters';
 import { ChatInputWrapper } from '../chat-input-wrapper';
 import { useChatStore } from '@/chat/store';
+import { useToastStore } from '@/lib/store/toast-store';
 import { ErrorType } from '@/lib/api/api-error';
 
 beforeEach(() => {
@@ -66,6 +71,25 @@ describe('ChatInputWrapper search', () => {
     search.mockReset();
     useChatStore.getState().reset();
     useChatStore.getState().setMode('search');
+  });
+
+  it('searches as before and says the attached files were not used', async () => {
+    search.mockResolvedValue({ searchId: 's1', searchResponse: { searchResults: [] } });
+    useToastStore.setState({ toasts: [] });
+    render(<ChatInputWrapper />);
+    const sendFiles = captured.props?.onSend as (m: string, a?: unknown[]) => Promise<void | boolean>;
+    const files = [{ recordId: 'rec-1' }];
+
+    await expect(sendFiles('alpha', files)).resolves.toBeUndefined();
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(useToastStore.getState().toasts.map((x) => x.title)).toContain(
+      "Search doesn't use attachments, so your files weren't included.",
+    );
+
+    useToastStore.setState({ toasts: [] });
+    await expect(sendFiles('beta')).resolves.toBeUndefined();
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(useToastStore.getState().toasts).toEqual([]);
   });
 
   it('drops a search that was closed while it ran', async () => {
@@ -136,5 +160,176 @@ describe('ChatInputWrapper search', () => {
     await send('alpha');
 
     expect(useChatStore.getState().searchError).toBe("We couldn't check which documents you have access to just now, so no results are shown. Please try again in a minute.");
+  });
+});
+
+// A search run inside a project once reached the whole org. It must send the project's id and the project's own
+// sources (or the narrowing picked in this chat), as a chat question in the project does.
+describe('ChatInputWrapper search inside a project', () => {
+  type Send = (message: string) => Promise<void>;
+  const send = (q: string) => (captured.props?.onSend as Send)(q);
+  const APP = '0b9f8d4e-1111-4a2b-9c3d-000000000001';
+  const KB = '0b9f8d4e-2222-4a2b-9c3d-000000000002';
+  const GROUP = '0b9f8d4e-3333-4a2b-9c3d-000000000003';
+  const ELSEWHERE = '0b9f8d4e-4444-4a2b-9c3d-000000000004';
+  const PROJECT_ID = '66f0c1a2b3c4d5e6f7a8b9c0';
+
+  beforeEach(() => {
+    search.mockReset();
+    search.mockResolvedValue({ searchId: 's1', searchResponse: { searchResults: [] } });
+    useChatStore.getState().reset();
+    useChatStore.getState().setMode('search');
+    // A source picked outside the project stays in the global filters; the project's search must not send it.
+    useChatStore.setState((s) => ({ settings: { ...s.settings, filters: { apps: [ELSEWHERE], kb: [] } } }));
+    useChatStore.setState({
+      projectScope: {
+        projectId: PROJECT_ID,
+        connectors: [],
+        knowledgeCollectionRows: [],
+        knowledgeDefaults: { apps: [APP], kb: [KB], recordGroups: [GROUP] },
+        linkedKnowledgeBaseId: 'linked-kb',
+        toolGroups: [],
+        mcpGroups: [],
+        toolCatalogFullNames: [],
+      },
+      projectKnowledgeScope: null,
+    });
+  });
+
+  afterEach(() => {
+    useChatStore.setState({ projectScope: null, projectKnowledgeScope: null });
+  });
+
+  it("sends the project's id and no source when nothing is narrowed: the server searches the whole project", async () => {
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    expect(search).toHaveBeenCalledTimes(1);
+    const [body] = search.mock.calls[0];
+    expect(body).toMatchObject({ query: 'GRANITE-5528', projectId: PROJECT_ID });
+    expect(body.filters).toEqual({ apps: [], kb: [] });
+  });
+
+  it('sends the narrowing picked in this chat, not the whole project', async () => {
+    useChatStore.setState({ projectKnowledgeScope: { apps: [], kb: [KB] } });
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    const [body] = search.mock.calls[0];
+    expect(body.projectId).toBe(PROJECT_ID);
+    expect(body.filters).toEqual({ apps: [], kb: [KB] });
+  });
+
+  it('outside a project, sends the composer filters and no project, as before', async () => {
+    useChatStore.setState({ projectScope: null });
+    render(<ChatInputWrapper />);
+
+    await send('GRANITE-5528');
+
+    const [body] = search.mock.calls[0];
+    expect(body).not.toHaveProperty('projectId');
+    expect(body.filters).toEqual({ apps: [ELSEWHERE], kb: [] });
+  });
+});
+
+describe("ChatInputWrapper with a picked source the person can't open any more", () => {
+  type Send = (message: string) => Promise<void | boolean>;
+  const closed = { name: '', nodeType: 'app', connector: 'KB', unavailable: true };
+  const pick = (apps: string[]) => useChatStore.getState().setFilters({ apps, kb: [] });
+
+  beforeEach(() => {
+    search.mockReset().mockResolvedValue({ searchId: 's1', searchResponse: { searchResults: [] } });
+    useToastStore.setState({ toasts: [] });
+    useChatStore.getState().reset();
+    useChatStore.setState({ collectionMetaCache: { lost: closed } });
+  });
+
+  it.each(['chat', 'search'] as const)('keeps the question in the box and says why when nothing else is picked (%s)', async (mode) => {
+    useChatStore.getState().setMode(mode);
+    pick(['lost']);
+    render(<ChatInputWrapper />);
+
+    await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+    expect(search).not.toHaveBeenCalled();
+    expect(useChatStore.getState().activeSlotId).toBeNull();
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
+
+  it('searches in the others', async () => {
+    useChatStore.getState().setMode('search');
+    pick(['lost', 'open']);
+    render(<ChatInputWrapper />);
+
+    await (captured.props?.onSend as Send)('alpha');
+    expect(search.mock.calls[0][0].filters).toMatchObject({ apps: ['open'] });
+  });
+
+  describe('after a reload of a chat limited to a source that was deleted since', () => {
+    const node = (id: string) => ({ id, name: id, nodeType: 'app', connector: 'KB' });
+    const reload = (...others: string[]) => {
+      useChatStore.setState({ collectionMetaCache: {} });
+      restoreAppliedFilters({ apps: [{ ...node('gone'), deleted: true }, ...others.map(node)], kb: [] }, false);
+    };
+
+    it.each(['chat', 'search'] as const)('sends nothing and says why (%s)', async (mode) => {
+      useChatStore.getState().setMode(mode);
+      reload();
+      render(<ChatInputWrapper />);
+
+      await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+      expect(search).not.toHaveBeenCalled();
+      expect(useChatStore.getState().activeSlotId).toBeNull();
+      expect(useToastStore.getState().toasts).toHaveLength(1);
+    });
+
+    it('searches in the open one only', async () => {
+      useChatStore.getState().setMode('search');
+      reload('open');
+      render(<ChatInputWrapper />);
+
+      await (captured.props?.onSend as Send)('alpha');
+      expect(search.mock.calls[0][0].filters.apps).toEqual(['open']);
+    });
+  });
+
+  it.each([
+    ['another chat', () => useChatStore.setState({ activeSlotId: useChatStore.getState().createSlot('conv-2') })],
+    ["an agent's new chat", () => window.history.replaceState(null, '', '/chat/?agentId=agent-9')],
+  ])('asks nothing in %s opened while it waited, and says so', async (_label, open) => {
+    useChatStore.getState().setMode('search');
+    pick(['open']);
+    checks.running = Promise.resolve().then(open);
+    render(<ChatInputWrapper />);
+
+    try {
+      await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+      expect(search).not.toHaveBeenCalled();
+      expect(useToastStore.getState().toasts).toHaveLength(1);
+    } finally {
+      window.history.replaceState(null, '', '/');
+      checks.running = null;
+    }
+  });
+
+  it('waits for a check still running before it decides', async () => {
+    useChatStore.setState({ collectionMetaCache: {} });
+    useChatStore.getState().setMode('search');
+    pick(['late']);
+    checks.running = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        useChatStore.getState().setCollectionMetaCache({ late: closed });
+        resolve();
+      }, 5);
+    });
+    render(<ChatInputWrapper />);
+
+    try {
+      await expect((captured.props?.onSend as Send)('alpha')).resolves.toBe(false);
+      expect(search).not.toHaveBeenCalled();
+    } finally {
+      checks.running = null;
+    }
   });
 });

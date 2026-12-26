@@ -16,6 +16,7 @@ Focuses on:
 - on_new_app_users error path
 """
 
+import logging
 import uuid
 from typing import Never
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -41,6 +42,12 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     RecordGroupWithPermissions,
     UserGroupWithMembers,
 )
+from app.connectors.core.sync.sync_progress import (
+    ChangeKind,
+    SyncProgress,
+    reset_current_sync_progress,
+    set_current_sync_progress,
+)
 from app.models.entities import (
     AppRole,
     AppUser,
@@ -51,6 +58,7 @@ from app.models.entities import (
     PullRequestRecord,
     Record,
     RecordGroup,
+    RecordGroupType,
     RecordType,
     RelatedExternalRecord,
     SQLTableRecord,
@@ -71,6 +79,7 @@ def _make_processor():
     logger = MagicMock()
     data_store_provider = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = "org-1"
     proc.messaging_producer = AsyncMock()
@@ -118,6 +127,8 @@ def _make_record(**overrides):
 def _make_tx_store():
     """Create a fully mocked transaction store."""
     tx_store = AsyncMock()
+    tx_store.replace_record_refs = AsyncMock(return_value=[])
+    tx_store.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
     tx_store.get_record_by_external_id = AsyncMock(return_value=None)
     tx_store.batch_upsert_records = AsyncMock()
     tx_store.batch_create_edges = AsyncMock()
@@ -228,53 +239,6 @@ class TestPlaceholdersAreRestricted:
         else:
             tx_store.remove_user_access_to_connector.assert_not_awaited()
             assert order == ["link"]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("open_already", [True, False])
-    async def test_the_org_team_is_let_in_only_after_unlinked_users_lose_their_grants(self, open_already: bool) -> None:
-        """Every call removes the grants left on users the connector does not link, the gate open or not, in one
-        statement that checks the link (a user linked meanwhile keeps theirs), then lets the All team through and says
-        whether the edge is there."""
-        proc, tx_store = _make_processor(), _make_tx_store()
-        proc.org_id = "org-1"
-        calls: list[tuple] = []
-        edges = {("org-1", "conn-1")} if open_already else set()
-        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(side_effect=lambda c: calls.append(("drop", c)))
-
-        async def ensure_team_app_edge(connector_id: str, org_id: str) -> None:
-            calls.append(("open", org_id))
-            edges.add((org_id, connector_id))
-
-        tx_store.ensure_team_app_edge = AsyncMock(side_effect=ensure_team_app_edge)
-        tx_store.get_edge = AsyncMock(side_effect=lambda f, fc, t, tc, c, **k: {"_key": "e"} if ("org-1", t) in edges else None)
-        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
-
-        assert await proc.open_app_to_org_team("conn-1") is True
-        assert calls == [("drop", "conn-1"), ("open", "org-1")]
-        assert edges == {("org-1", "conn-1")}
-
-    @pytest.mark.asyncio
-    async def test_an_org_without_its_all_team_is_not_reported_open(self) -> None:
-        """The store writes no edge when the All team is missing, without an error: the caller must not save a
-        confirmation for a gate that is not open."""
-        proc, tx_store = _make_processor(), _make_tx_store()
-        proc.org_id = "org-1"
-        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(return_value=0)
-        tx_store.ensure_team_app_edge = AsyncMock()
-        tx_store.get_edge = AsyncMock(return_value=None)
-        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
-        assert await proc.open_app_to_org_team("conn-1") is False
-
-    @pytest.mark.asyncio
-    async def test_a_failed_cleanup_leaves_the_org_team_out(self) -> None:
-        proc, tx_store = _make_processor(), _make_tx_store()
-        proc.org_id = "org-1"
-        tx_store.remove_unlinked_user_access_to_connector = AsyncMock(side_effect=ConnectionError("graph unavailable"))
-        tx_store.ensure_team_app_edge = AsyncMock()
-        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
-        with pytest.raises(ConnectionError):
-            await proc.open_app_to_org_team("conn-1")
-        tx_store.ensure_team_app_edge.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_withdraw_drops_the_access_cache_when_a_later_delete_fails(self) -> None:
@@ -1084,6 +1048,24 @@ class TestOnNewRecordGroupsAdvanced:
 # etc.) surfaces here, in the existing_record_group-found branch -- not
 # through update_record_group_name at all.
 # ===========================================================================
+
+
+class TestOnNewRecordGroupsKeepsAStoredAccessOnlyFlag:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "written", "kept"), [(True, False, True), (False, True, True), (False, False, False)])
+    async def test_a_sync_can_set_the_flag_but_not_clear_one_that_was_stored(self, stored, written, kept) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        existing_rg = MagicMock()
+        existing_rg.id = "rg-1"
+        existing_rg.name = "Repo"
+        existing_rg.access_only = stored
+        tx_store.get_record_group_by_external_id.return_value = existing_rg
+        rg = RecordGroup(external_group_id="ext-g1", name="Repo", group_type="DRIVE", connector_name=ConnectorsEnum.GOOGLE_MAIL,
+                         connector_id="conn-1", access_only=written)
+        await proc.on_new_record_groups([(rg, [])])
+        assert tx_store.batch_upsert_record_groups.await_args.args[0][0].access_only is kept
 
 
 class TestOnNewRecordGroupsMovesBlobsOnRename:
@@ -2025,7 +2007,7 @@ class TestUpsertPermissionEdge:
         proc, tx_store = self._proc_with({"role": "READER"})
         perm = Permission(type=PermissionType.WRITE, entity_type=EntityType.USER.value)
 
-        old = await proc.upsert_permission_edge("user-1", "users", "rec-1", "records", perm)
+        old = await proc.upsert_permission_edge("user-1", "users", "rec-1", "records", perm, connector_id="c1")
 
         assert old == {"role": "READER"}
         tx_store.delete_edge.assert_not_awaited()
@@ -2038,7 +2020,7 @@ class TestUpsertPermissionEdge:
         proc, tx_store = self._proc_with({"role": "OWNER"})
         perm = Permission(type=PermissionType.READ, entity_type=EntityType.USER.value)
 
-        old = await proc.upsert_permission_edge("user-1", "users", "rec-1", "records", perm, upgrade_only=True)
+        old = await proc.upsert_permission_edge("user-1", "users", "rec-1", "records", perm, upgrade_only=True, connector_id="c1")
 
         assert old == {"role": "OWNER"}
         tx_store.batch_create_edges.assert_not_awaited()
@@ -2539,7 +2521,7 @@ class TestHandleRecordGroupKeptForTheTrash:
         proc, tx_store = _make_processor(), _make_tx_store()
         tx_store.get_record_group_by_external_id.return_value = self._found(kept=True)
         tx_store.take_back_kept_record_group = AsyncMock(return_value=False)
-        record = _make_record(external_record_group_id="ext-g")
+        record = _make_record(external_record_group_id="ext-g", record_group_type=RecordGroupType.DRIVE)
 
         group_id = await proc._handle_record_group(record, tx_store)
 
@@ -2565,14 +2547,15 @@ class TestHandleRecordGroupKeptForTheTrash:
 class TestDeleteGroupOrganizationEdges:
     @pytest.mark.asyncio
     async def test_edge_deleted_successfully(self):
-        """Logs info when edge deleted."""
+        """A deleted edge is a per-item line: DEBUG."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.delete_edge.return_value = True
 
         await proc._delete_group_organization_edges(tx_store, "grp-1")
 
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        proc.logger.info.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_edge_not_found(self):
@@ -2666,7 +2649,7 @@ class TestDeletePermissionFromRecord:
             collection="permission",
         )
         tx_store.delete_edge.assert_not_awaited()
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
 
     @pytest.mark.asyncio
     async def test_a_failed_delete_is_raised(self) -> None:
@@ -3213,6 +3196,21 @@ class TestOnUpdatedRecordPermissionsAdditional:
         )
 
     @pytest.mark.asyncio
+    async def test_a_record_whose_group_is_not_stored_does_not_inherit_from_a_parent_of_another_group(self) -> None:
+        """The same rule as _handle_parent_record: with the record's group not
+        stored, a parent the source puts in another group lends it no audience."""
+        proc, tx_store, record = self._nested(inherit=True)
+        parent = _make_record(external_record_id="ext-parent", external_record_group_id="ext-a", record_group_id="rg-a")
+        parent.id = "parent-1"
+        tx_store.get_record_by_external_id.return_value = parent
+        record.external_record_group_id = "ext-b"
+
+        await proc.on_updated_record_permissions(record, [])
+
+        tx_store.create_inherit_permissions_relation_record.assert_not_called()
+        tx_store.delete_inherit_permissions_relation_record.assert_awaited_once_with("rec-1", "parent-1")
+
+    @pytest.mark.asyncio
     async def test_no_belongs_to_edges_runs_process_record(self):
         """Runs _process_record when no BELONGS_TO edges exist."""
         proc = _make_processor()
@@ -3230,7 +3228,8 @@ class TestOnUpdatedRecordPermissionsAdditional:
         await proc.on_updated_record_permissions(record, [])
 
         # _process_record was called (it calls batch_upsert_records)
-        proc.logger.info.assert_called()
+        proc.logger.debug.assert_called()
+        tx_store.batch_upsert_records.assert_awaited()
 
 
 # ===========================================================================
@@ -3887,6 +3886,20 @@ class TestGetUsers:
         tx_store.get_users.assert_awaited_once_with("org-1", active=True, raise_on_error=False)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("raise_on_error", [False, True])
+    async def test_get_all_users_reads_the_inactive_ones_too(self, raise_on_error: bool) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+        mock_users = [User(email="on@test.com"), User(email="off@test.com")]
+        tx_store.get_users.return_value = mock_users
+
+        result = await proc.get_all_users(raise_on_error=raise_on_error)
+
+        assert result == mock_users
+        tx_store.get_users.assert_awaited_once_with("org-1", active=False, raise_on_error=raise_on_error)
+
+    @pytest.mark.asyncio
     async def test_get_all_app_users(self):
         """Returns app users for a connector."""
         proc = _make_processor()
@@ -4257,6 +4270,7 @@ class TestProcessRecordSQLTypes:
         existing = MagicMock()
         existing.id = "existing-id"
         existing.weburl = "https://existing-url.com/page"
+        existing.hide_weburl = False
         existing.external_revision_id = "rev-old"
         existing.record_group_id = None
         tx_store.get_record_by_external_id.return_value = existing
@@ -4269,6 +4283,30 @@ class TestProcessRecordSQLTypes:
 
         assert result is not None
         assert result.weburl == "https://existing-url.com/page"
+
+    @pytest.mark.asyncio
+    async def test_a_stored_link_carried_over_keeps_its_stored_visibility(self) -> None:
+        """A record sent without a link takes the stored one, hidden if the stored record hides it."""
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+
+        existing = MagicMock()
+        existing.id = "existing-id"
+        existing.weburl = "https://console.example.com/bucket/item.pdf"
+        existing.hide_weburl = True
+        existing.external_revision_id = "rev-old"
+        existing.record_group_id = None
+        tx_store.get_record_by_external_id.return_value = existing
+
+        record = _make_record()
+        record.weburl = ""
+        record.external_revision_id = "rev-new"
+
+        result, _ = await proc._process_record(record, [], tx_store)
+
+        assert result is not None
+        assert result.weburl == "https://console.example.com/bucket/item.pdf"
+        assert result.hide_weburl is True
 
     @pytest.mark.asyncio
     async def test_existing_record_weburl_updated_when_incoming_set(self):
@@ -4956,19 +4994,32 @@ class TestResolvePrincipal:
 
     @pytest.mark.asyncio
     async def test_falls_back_to_existing_person(self):
+        """The grant writer takes the person through the upsert (its lock, held to the commit), which finds it and changes nothing."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.get_user_by_email.return_value = None
         tx_store.get_person_by_email = AsyncMock(
             return_value=Person(id="person-9", email="out@x.io")
         )
-        tx_store.upsert_person_by_email = AsyncMock()
+        tx_store.upsert_person_by_email = AsyncMock(return_value="person-9")
 
         assert await proc._resolve_principal("out@x.io", tx_store) == (
             "person-9", CollectionNames.PEOPLE.value
         )
-        tx_store.upsert_person_by_email.assert_not_awaited()
+        tx_store.upsert_person_by_email.assert_awaited_once()
+        assert tx_store.upsert_person_by_email.await_args.args[0].email == "out@x.io"
         tx_store.get_person_by_email.assert_awaited_once_with("out@x.io", proc.org_id, raise_on_error=True)
+
+    @pytest.mark.asyncio
+    async def test_an_existing_person_found_without_create_is_only_read(self) -> None:
+        proc = _make_processor()
+        tx_store = _make_tx_store()
+        tx_store.get_user_by_email.return_value = None
+        tx_store.get_person_by_email = AsyncMock(return_value=Person(id="person-9", email="out@x.io"))
+        tx_store.upsert_person_by_email = AsyncMock()
+
+        assert await proc._resolve_principal("out@x.io", tx_store, create_if_missing=False) == ("person-9", CollectionNames.PEOPLE.value)
+        tx_store.upsert_person_by_email.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_returns_surviving_id_not_local_uuid(self):
@@ -5310,24 +5361,32 @@ class TestOnRecordContentUpdate:
         assert call_args[0][1]["eventType"] == "updateRecord"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize(("content_changed", "revision", "published"), [
-        (False, "r1", False), (False, "r2", True), (True, "r1", True)],
+    @pytest.mark.parametrize(("content_changed", "revision", "published", "counted"), [
+        (False, "r1", False, ChangeKind.UNCHANGED), (False, "r2", True, ChangeKind.CHANGED),
+        (True, "r1", True, ChangeKind.CHANGED)],
         ids=["said_unchanged_and_unchanged", "said_unchanged_but_new_revision", "callers_that_do_not_say"])
     async def test_a_write_said_to_leave_content_alone_publishes_only_when_the_save_asks_for_indexing(
-        self, content_changed: bool, revision: str, published: bool,
+        self, content_changed: bool, revision: str, published: bool, counted: ChangeKind,
     ) -> None:
         """A write only to keep an indexed record's grants keeps its outcome and sends no event, as on_new_records;
-        a new revision re-queues it whatever the caller said. Callers that do not say still publish."""
+        a new revision re-queues it whatever the caller said. Callers that do not say still publish. The running
+        sync counts the record the same way: unchanged only when the caller said so and the revision agrees."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         stored = _make_record(external_revision_id="r1", indexing_status=ProgressStatus.COMPLETED.value)
         tx_store.get_record_by_external_id = AsyncMock(return_value=stored)
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
 
-        await proc.on_record_content_update(_make_record(external_revision_id=revision), content_changed=content_changed)
+        progress = SyncProgress(connector_id="conn-1", run_id="run-1", full=False)
+        token = set_current_sync_progress(progress)
+        try:
+            await proc.on_record_content_update(_make_record(external_revision_id=revision), content_changed=content_changed)
+        finally:
+            reset_current_sync_progress(token)
 
         events = [c.args[1]["eventType"] for c in proc.messaging_producer.send_message.call_args_list]
         assert events == (["updateRecord"] if published else [])
+        assert progress.counts()[counted.value] == 1 and progress.counts()["found"] == 1
 
     @pytest.mark.asyncio
     async def test_skips_auto_index_off(self):
@@ -5480,6 +5539,163 @@ class TestOnRecordsDetachedFromParent:
         await proc.on_records_detached_from_parent([])
 
         proc.data_store_provider.transaction.assert_not_called()
+
+
+def _tree_record(key: str, ext: str, parent_ext: str | None, *, deleted: bool = False, group: str = "rg-1") -> MagicMock:
+    return MagicMock(
+        id=key, external_record_id=ext, parent_external_record_id=parent_ext, record_group_id=group,
+        is_deleted=deleted, is_placeholder=False,
+    )
+
+
+class TestDetachLiveChildrenOfTrashed:
+    """A live child holds its trashed parent from the purge; detaching re-points it
+    the way a hard delete of the parent would."""
+
+    @staticmethod
+    def _store(*, parent_doc: dict | None, above: dict[str, MagicMock], live: list[MagicMock]) -> MagicMock:
+        tx_store = _make_tx_store()
+        tx_store.get_record_by_key = AsyncMock(return_value=parent_doc)
+        tx_store.get_record_by_external_id = AsyncMock(
+            side_effect=lambda connector_id, external_id: above.get(external_id)
+        )
+        tx_store.get_records_by_parent = AsyncMock(return_value=live)
+        tx_store.batch_update_nodes = AsyncMock(return_value=True)
+        # c-1 inherited from the trashed parent.
+        tx_store.get_edge = AsyncMock(side_effect=lambda frm, *_: {"_from": frm} if frm == "c-1" else None)
+        tx_store.create_inherit_permissions_relation_record = AsyncMock()
+        tx_store.delete_inherit_permissions_relation_record = AsyncMock()
+        return tx_store
+
+    @staticmethod
+    def _trashed_parent(parent_ext: str | None = "ext-grand") -> dict:
+        return {
+            "_key": "p-1", "orgId": "org-1", "connectorId": "conn-1", "externalRecordId": "ext-p",
+            "externalParentId": parent_ext, "recordGroupId": "rg-1", "isDeleted": True,
+        }
+
+    @staticmethod
+    def _hierarchy(tx_store) -> list[tuple[str, str]]:
+        return [
+            (e["from_id"], e["to_id"])
+            for c in tx_store.batch_create_edges.await_args_list
+            if c.kwargs.get("collection") == CollectionNames.NODE_RELATIONS.value
+            for e in c.args[0]
+        ]
+
+    @pytest.mark.asyncio
+    async def test_live_children_go_under_the_nearest_live_ancestor(self) -> None:
+        proc = _make_processor()
+        proc.org_id = ""  # the purge runs it org-agnostic: the org comes from the parent
+        live = [_tree_record("c-1", "ext-c1", "ext-p"), _tree_record("c-2", "ext-c2", "ext-p")]
+        above = {
+            "ext-grand": _tree_record("g-1", "ext-grand", "ext-top", deleted=True),
+            "ext-top": _tree_record("t-1", "ext-top", None),
+        }
+        tx_store = self._store(parent_doc=self._trashed_parent(), above=above, live=live)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()) as notify:
+            out = await proc.detach_live_children_of_trashed(["p-1", "p-1"])
+
+        assert out == {"parents": 1, "children": 2}
+        tx_store.get_records_by_parent.assert_awaited_once_with(
+            "conn-1", "ext-p", visibility=RecordVisibility.LIVE,
+        )
+        assert [c.args for c in tx_store.delete_edge.await_args_list] == [
+            ("p-1", CollectionNames.RECORDS.value, cid, CollectionNames.RECORDS.value, CollectionNames.NODE_RELATIONS.value)
+            for cid in ("c-1", "c-2")
+        ]
+        assert self._hierarchy(tx_store) == [("t-1", "c-1"), ("t-1", "c-2")]
+        tx_store.create_inherit_permissions_relation_record.assert_awaited_once_with("c-1", "t-1")
+        assert tx_store.batch_update_nodes.await_args_list[-1].args[0] == [
+            {"id": "c-1", "externalParentId": "ext-top"}, {"id": "c-2", "externalParentId": "ext-top"},
+        ]
+        notify.assert_awaited_once_with("conn-1", "org-1")
+
+    @pytest.mark.asyncio
+    async def test_with_every_ancestor_trashed_children_fall_back_to_their_group(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None, deleted=True)}
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(), above=above, live=[_tree_record("c-1", "ext-c1", "ext-p")],
+        )
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 1, "children": 1}
+
+        assert self._hierarchy(tx_store) == [("rg-1", "c-1")]
+        tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with("c-1", "rg-1")
+        tx_store.batch_update_nodes.assert_awaited_once_with(
+            [{"id": "c-1", "externalParentId": None}], CollectionNames.RECORDS.value,
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_knowledge_base_item_with_every_folder_above_trashed_goes_to_the_root(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None, deleted=True)}
+        child = _tree_record("c-1", "ext-c1", "ext-p", group=None)
+        child.origin = OriginTypes.UPLOAD
+        tx_store = self._store(parent_doc=self._trashed_parent(), above=above, live=[child])
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 1, "children": 1}
+
+        # Under the knowledge base's app, as its root items are; it inherits from the app already.
+        assert self._hierarchy(tx_store) == [("conn-1", "c-1")]
+        edge = tx_store.batch_create_edges.await_args.args[0][0]
+        assert edge["from_collection"] == CollectionNames.APPS.value
+        tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_child_with_its_own_acl_inherits_nothing_new(self) -> None:
+        proc = _make_processor()
+        above = {"ext-grand": _tree_record("g-1", "ext-grand", None)}
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(), above=above, live=[_tree_record("c-2", "ext-c2", "ext-p")],
+        )
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()):
+            await proc.detach_live_children_of_trashed(["p-1"])
+
+        assert self._hierarchy(tx_store) == [("g-1", "c-2")]
+        tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("parent_doc", [
+        None,
+        {"_key": "p-1", "connectorId": "conn-1", "externalRecordId": "ext-p", "isDeleted": False},
+        {"_key": "p-1", "connectorId": "conn-1", "isDeleted": True},
+    ], ids=["gone", "restored", "no-external-id"])
+    async def test_a_parent_that_is_not_trashed_is_left_alone(self, parent_doc: dict | None) -> None:
+        proc = _make_processor()
+        tx_store = self._store(parent_doc=parent_doc, above={}, live=[_tree_record("c-1", "ext-c1", "ext-p")])
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with patch(f"{DataSourceEntitiesProcessor.__module__}.notify_kb_records_changed", AsyncMock()) as notify:
+            assert await proc.detach_live_children_of_trashed(["p-1"]) == {"parents": 0, "children": 0}
+
+        tx_store.get_records_by_parent.assert_not_awaited()
+        tx_store.delete_edge.assert_not_awaited()
+        tx_store.batch_update_nodes.assert_not_awaited()
+        notify.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_parent_link_write_raises(self) -> None:
+        proc = _make_processor()
+        tx_store = self._store(
+            parent_doc=self._trashed_parent(None), above={}, live=[_tree_record("c-1", "ext-c1", "ext-p")],
+        )
+        tx_store.batch_update_nodes = AsyncMock(return_value=False)
+        proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
+
+        with pytest.raises(RuntimeError):
+            await proc.detach_live_children_of_trashed(["p-1"])
 
 
 class TestOnRecordsAttachedToParent:
@@ -5696,9 +5912,8 @@ class TestOnRecordMetadataUpdateAndDelete:
         assert proc.messaging_producer.send_message.await_args[0][1]["eventType"] == "deleteRecord"
 
     @pytest.mark.asyncio
-    async def test_record_deleted_removes_a_record_in_the_trash(self) -> None:
-        """The single-record delete skips a trashed record, and a removal scan
-        must still delete one the source no longer has."""
+    async def test_record_deleted_leaves_a_record_in_the_trash_for_the_purge(self) -> None:
+        """Also with the trash turned off: that changes new deletes only."""
         proc = _make_processor()
         tx_store = _make_tx_store()
         tx_store.get_record_by_key = AsyncMock(return_value={
@@ -5707,11 +5922,9 @@ class TestOnRecordMetadataUpdateAndDelete:
         proc.data_store_provider.transaction.return_value = _make_ctx(tx_store)
         proc.on_records_deleted_cascade = AsyncMock(return_value={"success": True})
 
-        await proc.on_record_deleted("rec-1")
+        assert await proc.on_record_deleted("rec-1") is True, "the caller keeps its file"
 
-        proc.on_records_deleted_cascade.assert_awaited_once_with(
-            ["rec-1"], "conn-1", cascade_children=False, include_trashed_roots=True,
-        )
+        proc.on_records_deleted_cascade.assert_not_awaited()
         tx_store.delete_single_record.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -6277,6 +6490,8 @@ class TestGetUserAndAppHelpers:
 from app.config.constants.arangodb import Connectors as _EP_Connectors, MimeTypes as _EP_MimeTypes, OriginTypes as _EP_OriginTypes
 from app.models.entities import MessageRecord as _MessageRecord
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 
 def _make_message_record_ep(**overrides):
     base = dict(
@@ -6729,7 +6944,7 @@ class TestOnRecordsMovedReindex:
 
         assert new_record.version == 7
 
-    async def test_pure_rename_preserves_source_timestamps_when_unset(self) -> None:
+    async def test_pure_rename_preserves_source_timestamps_mode(self) -> None:
         """Null source timestamps on the move payload keep stored Git times."""
         tx_store = _make_tx_store()
         shared_sha = "sha-identical"
@@ -8586,6 +8801,98 @@ class TestBatchLookups:
         assert await lookups.get_record_group_by_external_id(connector_id="c", external_id="P1") is created
 
     @pytest.mark.asyncio
+    async def test_a_member_looked_up_by_source_id_is_asked_once_found_or_not(self) -> None:
+        # No user is written inside on_new_records, so a miss stays a miss for the batch.
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        member = MagicMock(id="u-1")
+        store.get_user_by_source_id = AsyncMock(side_effect=lambda source_id, *_a, **_k: member if source_id == "s-1" else None)
+        lookups = _BatchLookups(store)
+
+        for _ in range(3):
+            assert await lookups.get_user_by_source_id("s-1", "c", raise_on_error=True) is member
+            assert await lookups.get_user_by_source_id("s-2", "c", raise_on_error=True) is None
+
+        assert store.get_user_by_source_id.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_person_is_kept_once_found_and_asked_again_while_missing(self) -> None:
+        # A missing person is created right after the miss; the next record has to find it.
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        person = MagicMock(id="p-1")
+        store.get_person_by_source_key = AsyncMock(side_effect=[None, person, AssertionError("kept")])
+        store.get_person_by_email = AsyncMock(side_effect=[person, AssertionError("kept")])
+        lookups = _BatchLookups(store)
+
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is None
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is person
+        assert await lookups.get_person_by_source_key("c:s-1", "org") is person
+        assert await lookups.get_person_by_email("a@x.com", "org", raise_on_error=True) is person
+        assert await lookups.get_person_by_email("a@x.com", "org", raise_on_error=True) is person
+
+    @staticmethod
+    def _prefetched(stored_external: dict, stored_keys: list[str]):  # noqa: ANN205
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        store.get_records_by_external_ids = AsyncMock(return_value=stored_external)
+        store.get_nodes_by_field_in = AsyncMock(return_value=[{"_key": k} for k in stored_keys])
+        store.get_record_by_external_id = AsyncMock(return_value=MagicMock(id="from-store"))
+        store.get_record_by_key = AsyncMock(return_value={"_key": "from-store"})
+        return store, _BatchLookups(store)
+
+    @staticmethod
+    def _rec(key: str, external_id: str) -> MagicMock:
+        return MagicMock(id=key, connector_id="c", external_record_id=external_id)
+
+    @pytest.mark.asyncio
+    async def test_a_record_the_batch_read_as_missing_is_not_looked_up_again(self) -> None:
+        store, lookups = self._prefetched({"x1": MagicMock(id="k1")}, ["k1"])
+        await lookups.prefetch_records([self._rec("k1", "x1"), self._rec("k2", "x2")])
+
+        store.get_records_by_external_ids.assert_awaited_once_with("c", ["x1", "x2"])
+        assert await lookups.get_record_by_external_id(connector_id="c", external_id="x2") is None
+        assert await lookups.get_record_by_key("k2", raise_on_error=True) is None
+        # A stored one is still read from the store, at the visibility the caller asks.
+        assert (await lookups.get_record_by_external_id(connector_id="c", external_id="x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1", raise_on_error=True) == {"_key": "from-store"}
+        assert store.get_record_by_external_id.await_count == 1
+        assert store.get_record_by_key.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_upserting_a_missing_record_makes_it_looked_up_again(self) -> None:
+        store, lookups = self._prefetched({}, [])
+        await lookups.prefetch_records([self._rec("k1", "x1"), self._rec("k2", "x2")])
+
+        await lookups.batch_upsert_records([self._rec("k1", "x1")])
+
+        assert (await lookups.get_record_by_external_id("c", "x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1") == {"_key": "from-store"}
+        assert await lookups.get_record_by_external_id("c", "x2") is None   # still missing
+
+    @pytest.mark.asyncio
+    async def test_edge_writes_keep_the_misses_and_any_other_write_forgets_them(self) -> None:
+        store, lookups = self._prefetched({}, [])
+        await lookups.prefetch_records([self._rec("k1", "x1")])
+
+        await lookups.batch_create_edges([], collection="permission")
+        assert await lookups.get_record_by_external_id("c", "x1") is None
+
+        # A write that may store records without naming them (here a generic node upsert).
+        await lookups.batch_upsert_nodes([{"id": "k1", "externalRecordId": "x1"}], "records")
+        assert (await lookups.get_record_by_external_id("c", "x1")).id == "from-store"
+        assert await lookups.get_record_by_key("k1") == {"_key": "from-store"}
+
+    @pytest.mark.asyncio
     async def test_record_lookups_and_writes_go_to_the_store_every_time(self) -> None:
         from app.connectors.core.base.data_processor.data_source_entities_processor import (
             _BatchLookups,
@@ -8622,6 +8929,137 @@ class TestBatchLookups:
 
         assert tx_store.get_record_group_by_external_id.await_count == 1
         assert tx_store.link_record_to_group.await_count == 4
+
+
+class TestHeldEntityRelationWrites:
+    """Where a failed write fails the transaction, a slice's entity-relations replaces go to the store as one."""
+
+    @staticmethod
+    def _lookups(defers: bool = True):  # noqa: ANN205
+        from app.connectors.core.base.data_processor.data_source_entities_processor import (
+            _BatchLookups,
+        )
+
+        store = _make_tx_store()
+        store.graph_provider = MagicMock(defers_writes=defers)
+        store.replace_record_entity_relations = AsyncMock()
+        store.replace_records_entity_relations = AsyncMock()
+        store.get_person_by_source_key = AsyncMock(return_value=None)
+        store.get_record_people = AsyncMock(return_value=[])
+        return store, _BatchLookups(store)
+
+    @pytest.mark.asyncio
+    async def test_replaces_of_one_shape_are_sent_together_at_the_flush(self) -> None:
+        store, lookups = self._lookups()
+        await lookups.replace_record_entity_relations("r1", ["users", "person"], "INFERRED", [{"e": 1}], keep_edge_types=["X"])
+        await lookups.get_person_by_source_key("c:s", "org")       # cannot see the held edges: nothing is sent
+        await lookups.replace_record_entity_relations("r2", ["users", "person"], "INFERRED", [], keep_edge_types=["X"])
+        store.replace_records_entity_relations.assert_not_awaited()
+
+        await lookups.flush()
+        await lookups.flush()
+
+        store.replace_records_entity_relations.assert_awaited_once_with(
+            {"r1": [{"e": 1}], "r2": []}, ["users", "person"], "INFERRED", keep_edge_types=frozenset({"X"}),
+        )
+        store.replace_record_entity_relations.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_may_see_them_sends_the_held_writes_first(self) -> None:
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.replace_records_entity_relations.side_effect = lambda *a, **k: order.append("flush")
+        store.get_record_people.side_effect = lambda *a, **k: order.append("read")
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [])
+
+        await lookups.get_record_people("r1", "org")
+
+        assert order == ["flush", "read"]
+
+    @pytest.mark.asyncio
+    async def test_a_second_replace_of_a_record_or_another_shape_sends_the_first(self) -> None:
+        store, lookups = self._lookups()
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [{"e": 1}])
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [{"e": 2}])
+        await lookups.replace_record_entity_relations("r2", ["users"], "EXTRACTED", [])
+        await lookups.flush()
+
+        sent = [c.args[0] for c in store.replace_records_entity_relations.await_args_list]
+        assert sent == [{"r1": [{"e": 1}]}, {"r1": [{"e": 2}]}, {"r2": []}]
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_retries_one_record_gets_each_replace_at_once(self) -> None:
+        store, lookups = self._lookups(defers=False)
+        await lookups.replace_record_entity_relations("r1", ["users"], "INFERRED", [], keep_edge_types=["X"])
+
+        store.replace_record_entity_relations.assert_awaited_once_with("r1", ["users"], "INFERRED", [], keep_edge_types=["X"])
+        await lookups.flush()
+        store.replace_records_entity_relations.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_record_to_record_edges_are_sent_per_collection_at_the_flush(self) -> None:
+        store, lookups = self._lookups()
+        store.batch_create_edges = AsyncMock(return_value=True)
+        await lookups.create_record_relation("p1", "c1", "PARENT_CHILD")
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+        await lookups.link_record_to_group("c1", "g1", inherit=False)      # touches no held edge: nothing is sent
+        await lookups.create_record_relation("p1", "c2", "ATTACHMENT")
+        store.batch_create_edges.assert_not_awaited()
+
+        await lookups.flush()
+
+        sent = {c.kwargs["collection"]: c.args[0] for c in store.batch_create_edges.await_args_list}
+        assert [(e["from_id"], e["to_id"], e["relationshipType"]) for e in sent["nodeRelations"]] == [
+            ("p1", "c1", "PARENT_CHILD"), ("p1", "c2", "ATTACHMENT")]
+        assert [(e["from_id"], e["to_id"]) for e in sent["inheritPermissions"]] == [("c1", "p1")]
+        store.create_record_relation.assert_not_awaited()
+        store.create_inherit_permissions_relation_record.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_removing_an_inherit_edge_sends_the_held_one_first(self) -> None:
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.batch_create_edges = AsyncMock(side_effect=lambda *a, **k: order.append("create"))
+        store.delete_inherit_permissions_relation_record = AsyncMock(side_effect=lambda *a, **k: order.append("delete"))
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+
+        await lookups.delete_inherit_permissions_relation_record("c1", "p1")
+
+        assert order == ["create", "delete"]
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_retries_one_record_gets_each_edge_at_once(self) -> None:
+        store, lookups = self._lookups(defers=False)
+        await lookups.create_record_relation("p1", "c1", "PARENT_CHILD")
+        await lookups.create_inherit_permissions_relation_record("c1", "p1")
+        store.create_record_relation.assert_awaited_once_with("p1", "c1", "PARENT_CHILD")
+        store.create_inherit_permissions_relation_record.assert_awaited_once_with("c1", "p1")
+
+    @pytest.mark.asyncio
+    async def test_a_moved_record_path_is_built_after_its_held_parent_edge(self) -> None:
+        """The new storage path walks the stored parent edges: the edge to the new parent goes to the store first."""
+        store, lookups = self._lookups()
+        order: list[str] = []
+        store.batch_create_edges = AsyncMock(side_effect=lambda *a, **k: order.append("edges"))
+        await lookups.create_record_relation("new-parent", "rec1", "PARENT_CHILD")
+        proc = _make_processor()
+        cleanup = AsyncMock()
+        cleanup.build_record_path = AsyncMock(side_effect=lambda *a, **k: order.append("path") or "records/c/new-parent/a.txt")
+        proc._get_storage_cleanup = MagicMock(return_value=cleanup)
+        existing = _make_record(id="rec1", record_name="a.txt")
+        existing.parent_external_record_id = "old-parent"
+        record = _make_record(id="rec1", record_name="a.txt")
+        record.parent_external_record_id = "new-parent"
+
+        await proc._handle_updated_record(record, existing, lookups, old_path="records/c/old-parent/a.txt")
+
+        assert order[:2] == ["edges", "path"]
+
+    @pytest.mark.asyncio
+    async def test_a_held_replace_still_refuses_what_the_store_refuses(self) -> None:
+        _store, lookups = self._lookups()
+        with pytest.raises(ValueError):
+            await lookups.replace_record_entity_relations("r1", [], "INFERRED", [])
 
 
 class TestStaleGroupEdgesOfARecordWithANewExternalId:
@@ -8850,6 +9288,24 @@ class TestOnRecordsMovedGroupChanged:
             "org-1", "records/conn-1/GroupOld/same.txt", "records/conn-1/GroupNew/same.txt"
         )
 
+    async def test_a_move_to_a_group_that_is_not_stored_leaves_the_old_group(self) -> None:
+        """No group to join (_handle_record_group returns None for an unstored,
+        untyped group), but the old group's membership and access must go."""
+        old_record = _make_old_record(record_id="rec-1", external_revision_id="sha-1")
+        old_record.record_group_id = "group-old"
+        new_record = _make_code_record(record_id="fresh-uuid", external_revision_id="sha-1")
+        new_record.external_record_group_id = "ext-unstored"
+        new_record.shared_with_me_record_group_ids = []
+
+        tx_store = _make_tx_store()
+        proc = _setup_proc_for_moved(tx_store, old_record=old_record)
+
+        await proc.on_records_moved([("/ns/-/blob/HEAD/same.txt", new_record, [])])
+
+        proc._link_record_to_group.assert_awaited_once()
+        args = proc._link_record_to_group.await_args.args
+        assert args[1] is None and args[3] is old_record
+
     async def test_same_group_name_and_parent_unchanged_computes_no_move(self) -> None:
         """Sanity counterpart: name, parent, and group all unchanged -> no
         move-tree call at all."""
@@ -9065,6 +9521,54 @@ class TestParentRecordInAnotherGroup:
         tx_store.create_inherit_permissions_relation_record_group.assert_awaited_once_with(stub.id, "rg-b")
         assert _hierarchy_edges(tx_store) == [("rg-b", stub.id)]
         tx_store.delete_edge.assert_awaited_once_with(*_group_to_record_edge("rg-b", "story-1"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("epic_group", "inherits"), [("ext-a", False), ("ext-b", True)])
+    async def test_a_record_whose_group_is_not_stored_inherits_only_from_a_parent_of_its_source_group(
+        self, epic_group: str, inherits: bool
+    ) -> None:
+        """The story's project is not stored and the story names no group type, so
+        it is in no group: an epic of another project still lends it no audience."""
+        proc = _make_processor()
+        epic = self._epic(record_group_id="rg-a" if epic_group == "ext-a" else None, external_record_group_id=epic_group)
+        tx_store = self._store({"ext-epic": epic})
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+
+        await proc._process_record(self._story(record_group_type=None), [], tx_store)
+
+        tx_store.batch_upsert_record_groups.assert_not_awaited()
+        tx_store.create_record_relation.assert_awaited_once_with(
+            "epic-1", "story-1", RecordRelations.PARENT_CHILD.value
+        )
+        if inherits:
+            tx_store.create_inherit_permissions_relation_record.assert_awaited_once_with("story-1", "epic-1")
+        else:
+            tx_store.create_inherit_permissions_relation_record.assert_not_awaited()
+            tx_store.delete_inherit_permissions_relation_record.assert_awaited_once_with("story-1", "epic-1")
+        tx_store.create_inherit_permissions_relation_record_group.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_record_moved_to_a_group_that_is_not_stored_leaves_its_old_group(self) -> None:
+        """Stored in project A, the story now names project B, which is not stored
+        and has no type to store it with: it leaves A now, not on its next write."""
+        proc = _make_processor()
+        stored = self._story(record_group_id="rg-a")
+        stored.external_record_group_id = "ext-a"
+        stored.parent_external_record_id = None
+        tx_store = self._store({"ext-story": stored})
+        tx_store.get_record_group_by_external_id = AsyncMock(return_value=None)
+        incoming = self._story(record_group_type=None, record_group_id="rg-a")
+        incoming.parent_external_record_id = None
+
+        await proc._process_record(incoming, [], tx_store)
+
+        tx_store.link_record_to_group.assert_awaited_once()
+        args, kwargs = tx_store.link_record_to_group.await_args
+        assert args[1] is None and kwargs["leaving_group_id"] == "rg-a"
+        tx_store.delete_inherit_permissions_relation_record_group.assert_awaited_once_with("story-1", "rg-a")
+        tx_store.delete_edge.assert_awaited_once_with(*_group_to_record_edge("rg-a", "story-1"))
+        written = [r for call in tx_store.batch_upsert_records.await_args_list for r in call.args[0]]
+        assert written and all(r.record_group_id is None for r in written)
 
     @pytest.mark.asyncio
     async def test_a_link_stub_without_a_group_joins_its_childs_group(self) -> None:
@@ -9516,10 +10020,13 @@ class TestMovesAgainstTheTransactionCache:
                 created_at=1, parsing_status=None, extraction_status=None,
                 processing_started_at=None, reason=None, is_vlm_ocr_processed=False,
                 md5_hash=None, size_in_bytes=None, storage_document_id=None,
-                parent_external_record_id=None,
+                parent_external_record_id=None, record_group_id=None,
+                link_keys_digest=None, link_refs_digest=None,
             )
             for rid, ext in rows.items()
         }
+        graph.replace_record_refs = AsyncMock(return_value=[])
+        graph.attach_link_keys = AsyncMock(return_value={"keys": [], "holders": []})
 
         async def get_record_by_external_id(connector_id, external_id, transaction=None, visibility=None):
             for row in graph.rows.values():
@@ -9563,3 +10070,49 @@ class TestMovesAgainstTheTransactionCache:
 
         survivors = {rid: row.external_record_id for rid, row in graph.rows.items()}
         assert survivors == {"X": "log.2", "Y": "log.1"}
+
+
+def _store(*, transient: bool, tx_store: object) -> MagicMock:
+    """A data store that reports its failures as transient (a lost race) or not, as the decorator and the boundary read them."""
+    from app.connectors.core.base.data_store.data_store import DataStoreProvider
+    store = MagicMock(spec=DataStoreProvider)
+    store.is_transient_error = MagicMock(return_value=transient)
+    store.transaction = MagicMock(return_value=_make_ctx(tx_store))
+    return store
+
+
+class TestReapExternalAppUsersBoundary:
+    """The reaper is cleanup: a race lost to concurrent writers on its last attempt reaps nothing, returns 0 and logs one warning (no driver text, no
+    error record), so the sync that called it carries on. Any other failure still raises and logs as before."""
+
+    @staticmethod
+    def _proc(error: Exception, *, transient: bool) -> tuple[DataSourceEntitiesProcessor, AsyncMock]:
+        proc = _make_processor()
+        proc.logger = logging.getLogger("reap-boundary-test")
+        tx_store = _make_tx_store()
+        tx_store.reap_stale_external_app_relations = AsyncMock(side_effect=error)
+        proc.data_store_provider = _store(transient=transient, tx_store=tx_store)
+        return proc, tx_store.reap_stale_external_app_relations
+
+    @pytest.mark.asyncio
+    async def test_a_conflict_that_outlasts_the_retries_reaps_nothing_with_one_warning(self, monkeypatch, caplog) -> None:
+        from app.connectors.core.base.data_store import graph_data_store
+        monkeypatch.setattr(graph_data_store, "_retry_delay", lambda _attempt: 0)
+        proc, reap = self._proc(RuntimeError("Query failed: [1200] write-write conflict on key secret-key"), transient=True)
+        with caplog.at_level(logging.WARNING):
+            assert await proc.reap_external_app_users("conn-1") == 0
+        assert reap.await_count > 1      # retried first
+        ours = [r for r in caplog.records if r.name == "reap-boundary-test"]
+        assert [r.levelno for r in caplog.records if r.levelno >= logging.ERROR] == []
+        assert [r.levelno for r in ours] == [logging.WARNING] * reap.await_count      # one per attempt: the retries' warnings, then the skip
+        assert "secret-key" not in ours[-1].getMessage() and "not reaped" in ours[-1].getMessage()
+
+    @pytest.mark.asyncio
+    async def test_any_other_failure_still_raises_and_logs_an_error(self, monkeypatch, caplog) -> None:
+        from app.connectors.core.base.data_store import graph_data_store
+        monkeypatch.setattr(graph_data_store, "_retry_delay", lambda _attempt: 0)
+        proc, reap = self._proc(RuntimeError("db down"), transient=False)
+        with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="db down"):
+            await proc.reap_external_app_users("conn-1")
+        assert reap.await_count == 1
+        assert [r.levelno for r in caplog.records if r.name == "reap-boundary-test"] == [logging.ERROR]

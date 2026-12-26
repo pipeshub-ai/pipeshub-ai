@@ -5,7 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SSEGetOptions } from '@/lib/api/streaming';
-import { StreamError } from '@/lib/api/stream-errors';
+import { sessionExpiredError, StreamError } from '@/lib/api/stream-errors';
+import { i18n } from '@/lib/i18n';
 import type {
   ActivityCommand,
   ActivityEvent,
@@ -238,9 +239,9 @@ describe('FU-7: engine action chips', () => {
 describe('the run the panel shows', () => {
   const answer = (custom: Record<string, unknown>) => ({ role: 'assistant' as const, id: 'm', content: [], metadata: { custom } });
   const slot = (patch: Partial<ChatSlot> = {}) =>
-    ({ convId: 'conv-1', threadAgentId: null, durableRun: null, lastDurableRun: null, messages: [], isOwner: true, ...patch }) as Pick<
+    ({ convId: 'conv-1', threadAgentId: null, durableRun: null, lastDurableRun: null, messages: [], isOwner: true, durable: true, ...patch }) as Pick<
       ChatSlot,
-      'convId' | 'threadAgentId' | 'durableRun' | 'lastDurableRun' | 'messages' | 'isOwner'
+      'convId' | 'threadAgentId' | 'durableRun' | 'lastDurableRun' | 'messages' | 'isOwner' | 'durable'
     >;
   const enginePart: MessagePart = { type: 'engine_task', taskId: 'run-engine', runId: 'run-engine', frames: [] };
 
@@ -259,6 +260,8 @@ describe('the run the panel shows', () => {
     const older = [answer({ durableRunId: 'older' }), { role: 'user', id: 'u', content: [] }, answer({})] as ChatSlot['messages'];
     expect(latestAnswerRunId(older)).toBeNull();
     expect(activityRunId(slot())).toBeNull();
+    // Today's loop saves its run id too: in a chat not on the harness the saved id names no harness run.
+    expect(activityRunId(slot({ durable: false, messages: [answer({ durableRunId: 'legacy' })] as ChatSlot['messages'] }))).toBeNull();
   });
 
   it('none from saved messages in someone else\'s conversation (D-5)', () => {
@@ -311,6 +314,23 @@ describe('the activity stream client', () => {
     await run.done;
     expect(sse.calls).toHaveLength(1);
     expect(run.connections).toEqual(['connecting', 'unavailable']);
+  });
+
+  it('a session that could not be refreshed is "unavailable", without retrying, in any language', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await i18n.changeLanguage('de-DE');
+    try {
+      sse.plan.push((o) => o.onError(sessionExpiredError()));
+      const run = await follow();
+      await vi.advanceTimersByTimeAsync(5_000);
+      run.controller.abort();
+      await run.done;
+      expect(sse.calls).toHaveLength(1);
+      expect(run.connections).toEqual(['connecting', 'unavailable']);
+    } finally {
+      await i18n.changeLanguage('en-US');
+    }
   });
 
   it('stops when aborted (the panel closed)', async () => {

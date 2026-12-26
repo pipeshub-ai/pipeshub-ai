@@ -37,6 +37,9 @@ def _genai_uses_httpx(model: Any) -> bool:  # noqa: ANN401
 
 def sdk_retries(model: Any) -> int:  # noqa: ANN401
     """Retries (repeats after the first request) one request of ``model`` may get from its SDK."""
+    from app.services.llm_gateway.embed_rate import unwrap_embeddings
+
+    model = unwrap_embeddings(model)  # a remote embeddings client sits under the rate-limit wrapper
     name = type(model).__name__
     # OpenAI-protocol chat and embeddings clients (OpenAI, Azure, xAI, Together, ...).
     openai_paths = ("root_client.max_retries", "root_async_client.max_retries", "client._client.max_retries",

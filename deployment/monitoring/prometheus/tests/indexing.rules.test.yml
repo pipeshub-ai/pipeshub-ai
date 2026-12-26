@@ -1,0 +1,92 @@
+# promtool test rules: MembershipSyncTokenUnpublished fires after 5 minutes of refused bumps and clears when they stop
+# (deployment/docker-compose/tests/indexing_alert_rules_test.sh runs it).
+rule_files:
+  - ../indexing.rules.yml
+evaluation_interval: 1m
+
+tests:
+  - name: refused bumps for more than five minutes
+    interval: 1m
+    input_series:
+      - series: 'pipeshub_membership_seq_bump_failed_total{instance="idx:8091", job="pipeshub-indexing"}'
+        values: '0 0 1 2 3 4 5 6 7 8 9 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MembershipSyncTokenUnpublished
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: MembershipSyncTokenUnpublished
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "idx:8091", job: pipeshub-indexing}
+            exp_annotations:
+              summary: "Membership token bumps are being refused"
+              description: "The indexing service could not publish a membership token bump on idx:8091 for 5 minutes. Each refused bump writes a new value to the graph document membershipRefusedMark (syncPoints, id membership-refused-mark), so first-index records in flight resync their membership instead of skipping it; pipeshub_membership_refused_mark_total with result=\"failed\" counts the writes that did not land either. Check that the coordination store accepts writes (Redis at its maxmemory with noeviction, a read-only replica, a read-only database)."
+      - eval_time: 40m
+        alertname: MembershipSyncTokenUnpublished
+        exp_alerts: []
+
+  - name: no refused bumps
+    interval: 1m
+    input_series:
+      - series: 'pipeshub_membership_seq_bump_failed_total{instance="idx:8091", job="pipeshub-indexing"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: MembershipSyncTokenUnpublished
+        exp_alerts: []
+
+  # The series as the operators' exporter serves them (names and labels of ops_exporter.SERIES), job of monitoring/prometheus/indexing.scrape.yml.
+  - name: a refused bump that also failed to write the mark
+    interval: 1m
+    input_series:
+      - series: 'pipeshub_membership_refused_mark_total{instance="pipeshub-ai:9091", job="pipeshub-indexing", result="written"}'
+        values: '0 1 2 3 3 3 3 3'
+      - series: 'pipeshub_membership_refused_mark_total{instance="pipeshub-ai:9091", job="pipeshub-indexing", result="failed"}'
+        values: '0 0 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MembershipRefusedMarkNotWritten
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MembershipRefusedMarkNotWritten
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "pipeshub-ai:9091", job: pipeshub-indexing, result: failed}
+            exp_annotations:
+              summary: "A refused membership bump left no mark"
+              description: "On pipeshub-ai:9091 a membership token bump was refused and the write of the refused mark (graph document membership-refused-mark, syncPoints) failed too. Records indexed for the first time in that window may have skipped a membership resync they needed. Set VECTOR_MEMBERSHIP_RESYNC_SKIP=off until the coordination store and the graph accept writes, then re-run the vector membership backfill for the connectors that changed in that window."
+      - eval_time: 30m
+        alertname: MembershipRefusedMarkNotWritten
+        exp_alerts: []
+
+  - name: the bump alert on the exporter's own series name
+    interval: 1m
+    input_series:
+      - series: 'pipeshub_membership_seq_bump_failed_total{instance="pipeshub-ai:9091", job="pipeshub-indexing"}'
+        values: '0 1 2 3 4 5 6 7 8 9 10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MembershipSyncTokenUnpublished
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: "pipeshub-ai:9091", job: pipeshub-indexing}
+            exp_annotations:
+              summary: "Membership token bumps are being refused"
+              description: "The indexing service could not publish a membership token bump on pipeshub-ai:9091 for 5 minutes. Each refused bump writes a new value to the graph document membershipRefusedMark (syncPoints, id membership-refused-mark), so first-index records in flight resync their membership instead of skipping it; pipeshub_membership_refused_mark_total with result=\"failed\" counts the writes that did not land either. Check that the coordination store accepts writes (Redis at its maxmemory with noeviction, a read-only replica, a read-only database)."
+
+  # No baseline sample before the first failure would make increase() zero; the exporter serves every series from 0, so a failure that
+  # appears once after healthy scrapes and then stays is a rise.
+  - name: one refused mark write failure after healthy scrapes, then quiet
+    interval: 1m
+    input_series:
+      - series: 'pipeshub_membership_refused_mark_total{instance="pipeshub-ai:9091", job="pipeshub-indexing", result="failed"}'
+        values: '0 0 0 0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MembershipRefusedMarkNotWritten
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: MembershipRefusedMarkNotWritten
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: "pipeshub-ai:9091", job: pipeshub-indexing, result: failed}
+            exp_annotations:
+              summary: "A refused membership bump left no mark"
+              description: "On pipeshub-ai:9091 a membership token bump was refused and the write of the refused mark (graph document membership-refused-mark, syncPoints) failed too. Records indexed for the first time in that window may have skipped a membership resync they needed. Set VECTOR_MEMBERSHIP_RESYNC_SKIP=off until the coordination store and the graph accept writes, then re-run the vector membership backfill for the connectors that changed in that window."

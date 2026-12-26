@@ -10,6 +10,7 @@
  */
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
+import { rankForRequest } from './memory-ranking';
 import type { TurnLabel } from './turn-labels';
 
 export const MEMORY_SCOPES = ['user', 'session', 'agent'] as const;
@@ -25,6 +26,11 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
  */
 export const MEMORY_STATUSES = ['pending', 'proposed', 'accepted'] as const;
 export type MemoryStatus = (typeof MEMORY_STATUSES)[number];
+/** What a review still decides. */
+export const UNACCEPTED_STATUSES = [
+  'pending',
+  'proposed',
+] as const satisfies readonly MemoryStatus[];
 
 export type MemoryOrigin = 'model' | 'user';
 
@@ -39,12 +45,36 @@ export const GOVERNED_MEMORY_FEATURE = 'governed_memory';
 export const MAX_MEMORY_CHARS = RELEASE_DEFAULTS.memory.maxChars;
 /** Memories one admission pins; the renderer bounds the text again. */
 export const MAX_RECALLED_MEMORIES = 20;
-/** Candidates one admission checks, newest first; older ones are not recalled. */
+/** Candidates one admission checks, in recall order (ADR-MEM-03 D1); the rest are not recalled. */
 export const MAX_RECALL_CANDIDATES = 50;
+/** Matches one memory search checks the labels of (ADR-MEM-03 D3), best first. */
+export const MAX_SEARCH_CANDIDATES = 20;
+/** Memories one search answers. */
+export const MAX_SEARCHED_MEMORIES = 10;
 /** Proposals one run may make; more are refused. */
 export const MAX_PROPOSALS_PER_RUN = 10;
 /** A user's list answers at most this many. */
 export const MAX_MEMORY_LIST = 200;
+
+/**
+ * A citation a memory rests on: the same object an answer's citation is (the shared citation schema, design 3.12),
+ * embedded in the memory row. Memory finds its citations of a record through its own index (`MemoryStore.citing`);
+ * whether each still holds is its verification row, never a field here.
+ */
+export interface MemoryCitation {
+  citationId: string;
+  recordId: string;
+  [field: string]: unknown;
+}
+
+/** Memories one `citing` read answers at most. */
+export const MAX_CITING_MEMORIES = 500;
+
+/** How many memories a `citing` page answers: none below 1, at most `MAX_CITING_MEMORIES`. */
+export const citingLimit = (limit: number): number =>
+  Number.isNaN(limit)
+    ? 0
+    : Math.max(0, Math.min(Math.floor(limit), MAX_CITING_MEMORIES));
 
 export interface MemoryEntry {
   memoryId: string;
@@ -79,7 +109,71 @@ export interface MemoryEntry {
    * recalled or listed as current.
    */
   supersededBy?: string | null;
+  /**
+   * Why a correction that would have been kept waits for review instead. `target_changed`: the memory it
+   * corrects was replaced or deleted meanwhile, so it replaces nothing until its owner decides.
+   */
+  settleReason?: MemorySettleReason | null;
+  /** With `target_changed`: the version current when it settled; null when the memory it corrected is gone. */
+  currentHead?: string | null;
+  /** What the memory rests on; absent on memories stored before citations existed. */
+  citations?: MemoryCitation[];
 }
+
+export type MemorySettleReason = 'target_changed';
+
+/** What `MemoryStore.update` requires of the stored memory; nothing is written otherwise. */
+export interface MemoryPrecondition {
+  status?: MemoryStatus;
+  /** Only while no accepted correction replaced it (`supersededBy` null). */
+  current?: true;
+  /**
+   * Its review state as read: null, not held; otherwise held (`target_changed`) naming this version, null for none.
+   * An edit checked against one card must not land once the memory is held again, accepted or names another version.
+   */
+  held?: { currentHead: string | null } | null;
+}
+
+/** What `MemoryStore.updateCorrection` requires of the correction: its status and, when given, its review state. */
+export type CorrectionPrecondition = Pick<MemoryPrecondition, 'held'> & {
+  status: MemoryStatus;
+};
+
+/** `updateCorrection`'s `expected` as one shape: a bare status is `{ status }`. */
+export const correctionPreconditionOf = (
+  expected: MemoryStatus | CorrectionPrecondition,
+): CorrectionPrecondition =>
+  typeof expected === 'string' ? { status: expected } : expected;
+
+/** The `held` precondition that `entry` meets now. */
+export const heldOf = (entry: MemoryEntry): MemoryPrecondition['held'] =>
+  entry.settleReason === 'target_changed'
+    ? { currentHead: entry.currentHead ?? null }
+    : null;
+
+/** Whether `entry` meets the `held` precondition: absent, any review state does. */
+export const meetsHeld = (
+  entry: MemoryEntry,
+  held: MemoryPrecondition['held'],
+): boolean => {
+  if (held === undefined) return true;
+  const now = heldOf(entry);
+  return now === null || held === null
+    ? now === held
+    : now?.currentHead === held.currentHead;
+};
+
+/** `MemoryStore.update`'s `expected` as one shape: a bare status is `{ status }`. */
+export const preconditionOf = (
+  expected: MemoryStatus | MemoryPrecondition | undefined,
+): MemoryPrecondition =>
+  typeof expected === 'string' ? { status: expected } : (expected ?? {});
+
+/** The fields a `MemoryStore` write sets: an undefined one is left as stored. */
+export const definedOf = <T extends object>(change: T): Partial<T> =>
+  Object.fromEntries(
+    Object.entries(change).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
 
 /** Whether `entry` is the current version of what it says: not replaced by an accepted correction. */
 export const isCurrent = (entry: MemoryEntry): boolean =>
@@ -203,9 +297,34 @@ export interface RecallSubject {
 /**
  * The memories a run may be given, before the label check: accepted, complete
  * label, not superseded by a correction, and the actor's own (user; session in this conversation) or this
- * agent's when the policy allows agent memory. Newest first, bounded.
+ * agent's when the policy allows agent memory. Ranked for the request (ADR-MEM-03 D1: standing preferences, then
+ * what `query` matches, then newest first) over every eligible memory, then bounded to the first
+ * MAX_RECALL_CANDIDATES and the first MAX_RECALLED_MEMORIES a shared pin keeps.
  */
 export function recallCandidates(
+  entries: readonly MemoryEntry[],
+  subject: RecallSubject,
+  policy: MemoryPolicy,
+  query = '',
+): MemoryEntry[] {
+  const ranked = rankForRequest(
+    currentRecallable(entries, subject, policy),
+    query,
+  );
+  // The admission store decides whether the audience is shared, and the shared pin drops every `user` memory: the
+  // window also keeps the best that a shared pin can hold, or personal memories crowd the conversation's out.
+  let shareable = 0;
+  return ranked.filter((entry, rank) => {
+    const kept =
+      rank < MAX_RECALL_CANDIDATES ||
+      (entry.scope !== 'user' && shareable < MAX_RECALLED_MEMORIES);
+    if (entry.scope !== 'user') shareable += 1;
+    return kept;
+  });
+}
+
+/** Every memory `subject`'s run may be given or find before the label check, newest first and unbounded. */
+export function currentRecallable(
   entries: readonly MemoryEntry[],
   subject: RecallSubject,
   policy: MemoryPolicy,
@@ -219,8 +338,7 @@ export function recallCandidates(
         isCurrent(entry) &&
         recallableFor(entry, subject, policy),
     )
-    .sort(newestFirst)
-    .slice(0, MAX_RECALL_CANDIDATES);
+    .sort(newestFirst);
 }
 
 /** Whether `entry` belongs to what `subject`'s run may be given (owner and scope only). */
@@ -272,12 +390,23 @@ export interface MemoryAdmission {
 export interface MemoryPin {
   recalled: string[];
   writeScopes: MemoryScope[];
+  /** The policy or the person's switch could not be read at admission: memory is unavailable for the run. */
+  unavailable?: true;
 }
 
+/** What a worker must support to take a run whose memory could not be checked (it tells the model, and its tools). */
+export const MEMORY_UNAVAILABLE_FEATURE = 'memory_unavailable' as const;
+
+/** Both pins of a run admitted while memory could not be checked: nothing recalled, nothing written, and it says so. */
+export const unavailableMemoryPins = (): MemoryPins => ({
+  personal: { recalled: [], writeScopes: [], unavailable: true },
+  shared: { recalled: [], writeScopes: [], unavailable: true },
+});
+
 /**
- * The pin for the run's context. In a shared context (SS2) the actor's
- * personal memories stay out (ARCHITECTURE 4.9) and their writes go to the
- * conversation. Null when there is nothing to pin.
+ * The pin for the run's context. `shared`: a shared context (SS2), or a chat anyone besides its owner reads now (shared
+ * with someone, or open to its project), as the history rule decides it. There the actor's personal memories stay out
+ * (ARCHITECTURE 4.9) and their writes go to the conversation. Null when there is nothing to pin.
  */
 export function memoryPin(
   admission: MemoryAdmission | undefined,
@@ -296,6 +425,26 @@ export function memoryPin(
   const write = MEMORY_SCOPES.filter((scope) => scopes.has(scope));
   if (recalled.length === 0 && write.length === 0) return null;
   return { recalled, writeScopes: write };
+}
+
+/**
+ * The run's pin for each audience its context may turn out to have. Whether a context is shared is read inside the
+ * admission store's transaction (it can change up to the commit), so the memory module decides both pins and the
+ * store keeps the one for the audience it reads; it never computes one.
+ */
+export interface MemoryPins {
+  personal: MemoryPin | null;
+  shared: MemoryPin | null;
+}
+
+export function memoryPins(
+  admission: MemoryAdmission | undefined,
+): MemoryPins | undefined {
+  if (admission === undefined) return undefined;
+  return {
+    personal: memoryPin(admission, false),
+    shared: memoryPin(admission, true),
+  };
 }
 
 export const newestFirst = (a: MemoryEntry, b: MemoryEntry): number => {
@@ -319,6 +468,8 @@ export interface MemoryView {
   createdAt: number;
   updatedAt: number;
   reviewedAt: number | null;
+  /** Present when a correction waits because what it corrected changed; `currentMemoryId` null: deleted. */
+  targetChanged?: { currentMemoryId: string | null };
 }
 
 export const memoryView = (entry: MemoryEntry): MemoryView => ({
@@ -335,6 +486,9 @@ export const memoryView = (entry: MemoryEntry): MemoryView => ({
   createdAt: entry.createdAt,
   updatedAt: entry.updatedAt,
   reviewedAt: entry.reviewedAt,
+  ...(entry.settleReason === 'target_changed'
+    ? { targetChanged: { currentMemoryId: entry.currentHead ?? null } }
+    : {}),
 });
 
 /** A label accepted by a person for content whose provenance is unknown (REPORT 6.5.1: an approval declassifies). */

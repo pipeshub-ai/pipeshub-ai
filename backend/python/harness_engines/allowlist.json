@@ -1,5 +1,5 @@
 {
-  "_comment": "Release data (PROJECT-PLAN rule 8): the engine versions a deployment may run, each pinned by the sha256 of the binary inside its image. The registry refuses any other version or digest; the image build (deployment/sandbox-images/<engine>/build.sh) verifies the release asset and the binary against this file. A new version is a reviewed change here, after its licence scan and its candidate gate (build.sh --candidate; E9 \"Admitting a new engine version\"). An engine may list several versions side by side (C14.01), each its own entry with its own image: the first entry of a kind is the version new conversations start on; a conversation keeps the version it started on while that version stays listed and its org allows it, and an org admin may turn any version off (`kind@version` in the org ceiling's engines). Every engine's release default profile is contracts/harness/core/policy/release.json (`engineProfile`); an org ceiling, the agent and the request may only narrow it (E4a).",
+  "_comment": "Release data (PROJECT-PLAN rule 8): the engine versions a deployment may run, each pinned by the sha256 of the binary inside its image. The registry refuses any other version or digest; the image build (deployment/sandbox-images/<engine>/build.sh) verifies the release asset and the binary against this file. A new version is a reviewed change here, after its licence scan and its candidate gate (build.sh --candidate; E9 \"Admitting a new engine version\"). An engine may list several versions side by side (C14.01), each its own entry with its own binaryDigest and its own image (no two versions of a kind share one, and every version of a kind has one supply): the first entry of a kind is the version new conversations start on, except that for an admin-supplied engine (supply: admin) every entry is a tested version it accepts and new conversations start on the first one whose image the server has (CC-VERSIONS); a conversation keeps the version it started on while that version stays listed and its org allows it, and an org admin may turn any version off (`kind@version` in the org ceiling's engines). Every engine's release default profile is contracts/harness/core/policy/release.json (`engineProfile`); an org ceiling, the agent and the request may only narrow it (E4a).",
   "engines": [
     {
       "kind": "opencode",
@@ -37,7 +37,7 @@
       }
     },
     {
-      "_comment": "Claude Code is proprietary (D29): PipesHub never ships it. The customer's admin supplies the binary and builds the image with deployment/sandbox-images/claude-code/build.sh --binary PATH; the build and every run refuse any other digest. Tested version: 2.1.319, admitted 2026-11-14 (R50-CC319, owner-approved) after the 2.1.294 binary was lost to a prune of the shared Docker host; replaces 2.1.294 (admitted 2026-10-09 by CC1).",
+      "_comment": "Claude Code is proprietary (D29): PipesHub never ships it. The customer's admin supplies the binary and builds the image with ./install.sh --add-claude-code [PATH] (or deployment/sandbox-images/claude-code/build.sh --binary PATH --version VERSION); the build and every run refuse any other digest. Each tested version it accepts is its own entry here, newest first, with its own binaryDigest (the sha256 of Anthropic's linux-x64 claude binary of that version, taken from the binary the candidate gate ran) and its own images (pxh-claude-code-tools:VERSION-ph7, pxh-claude-code:VERSION); a version is added only after its candidate gate (engine-build.sh claude_code --candidate VERSION --digest sha256:HEX --binary PATH), never with a digest from anywhere else. Tested version: 2.1.319, admitted 2026-11-14 (R50-CC319, owner-approved) after the 2.1.294 binary was lost to a prune of the shared Docker host; replaces 2.1.294 (admitted 2026-10-09 by CC1).",
       "kind": "claude_code",
       "version": "2.1.319",
       "binaryDigest": "sha256:dabafec82ca1319fa43d8be36a10fc61b1d11821cb98ad5df04ad95e199b8eed",
@@ -122,16 +122,16 @@
       }
     },
     {
-      "_comment": "DeepSeek Harness's own ACP server (`dsh --profile acp`) driven by the generic ACP driver (WP-105, C2.43): DeepSeek's MIT npm release (@deepseek-ai/dsh; the registry tarball, whose npm integrity is sha512-ijR9UEVYkG15Q/Q79JzvzLBzQOQfc63VLr9n6flpwHPhr5IKn2UxthnSoto/P9l7qGd7pPvI1Ra6TW7LH3oKpg==; its entry point lib/bin.js is the pinned binary). dsh is a Node program over some 650 packages, so the image installs the exact tree of the pinned lock (asset.lock: every package's integrity in it, npm ci without install scripts). A developer preview (an rc): its model traffic reaches only the model gateway's chat-completions wire; DeepSeek's account, keys, telemetry and its own control plane are off. Runs only where its profile in acp_agents.json is installed (signed, or the dev override on a dev or test install); an admin then enables it per organization by naming it in the engine profile. Never an org default.",
+      "_comment": "DeepSeek Harness's own ACP server (`dsh --profile acp`) driven by the generic ACP driver (WP-105, C2.43): DeepSeek's MIT npm release (@deepseek-ai/dsh; the registry tarball, whose npm integrity is sha512-ijR9UEVYkG15Q/Q79JzvzLBzQOQfc63VLr9n6flpwHPhr5IKn2UxthnSoto/P9l7qGd7pPvI1Ra6TW7LH3oKpg==; its entry point lib/bin.js is the pinned binary). dsh is a Node program over some 600 packages, so the image installs the exact tree of the pinned lock (asset.lock: every package's integrity in it, npm ci without install scripts). A developer preview (an rc): its model traffic reaches only the model gateway's chat-completions wire; DeepSeek's account, keys, telemetry and its own control plane are off. Runs only where its profile in acp_agents.json is installed (signed, or the dev override on a dev or test install); an admin then enables it per organization by naming it in the engine profile. Never an org default.",
       "kind": "acp-dsh",
       "version": "0.2.2-rc.1",
       "name": "DeepSeek Harness",
       "binaryDigest": "sha256:b6640801a5a65aae9f53ca21bcce3b2ea28bd9e9554c939c1ff7c4448d91fa18",
-      "image": "pxh-dsh-tools:0.2.2-rc.1-ph7",
+      "image": "pxh-dsh-tools:0.2.2-rc.1-l3-ph7",
       "variants": {
-        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image.",
-        "engine": "pxh-dsh:0.2.2-rc.1",
-        "tools": "pxh-dsh-tools:0.2.2-rc.1-ph7"
+        "_comment": "As the native engines' (E0b): every run uses the tools image; the engine-only image is built for the tools layer's licence scan and is not a run image. The -l<N> in the tags (now -l3) is the dependency lock's revision: change it whenever asset.lock changes, so a host never runs an image built from an earlier lock under the same tag.",
+        "engine": "pxh-dsh:0.2.2-rc.1-l3",
+        "tools": "pxh-dsh-tools:0.2.2-rc.1-l3-ph7"
       },
       "asset": {
         "name": "dsh-0.2.2-rc.1.tgz",
@@ -140,7 +140,7 @@
         "member": "package/lib/bin.js",
         "tree": true,
         "lock": "engine/package-lock.json",
-        "lockSha256": "d4d2bbb7665d3b7de1ce92bec6f42d117289a12f9f6639e6ce5e008507f19190"
+        "lockSha256": "34c75383d065fcda16b290983b8715c473d9d9096db7b3073f8abff2b33ccb28"
       }
     }
   ]

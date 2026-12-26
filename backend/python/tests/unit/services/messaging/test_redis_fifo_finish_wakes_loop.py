@@ -284,3 +284,15 @@ class TestWaitForFinish:
         assert fifo.sleep.await_count == 0  # waits on the finish event, not a timer
         assert event_was_set == [False] * 5  # cleared before each look
         assert fifo.reads == []
+
+
+class TestNewLanes:
+    async def test_the_fifo_loop_reads_a_lane_producers_opened_after_it_started(self) -> None:
+        """Producers route to assigned lanes whatever the consumer's scheduler: a lane an org opened past the configured
+        count (laneCount 10 > 8 lanes) is read by the FIFO loop too, without a restart."""
+        fifo = _Fifo(LANES, ceiling=64, reads=1, finish_soon=False)
+        fifo.consumer.redis.hget = AsyncMock(return_value="10")
+        with patch.dict("os.environ", {"FAIR_SCHEDULING_LANE_COUNT": "8"}):
+            await fifo.run()
+        assert {f"{BASE}.8", f"{BASE}.9"} <= set(fifo.consumer.config.topics)
+        assert {f"{BASE}.8", f"{BASE}.9"} <= set(fifo.reads[0][0])

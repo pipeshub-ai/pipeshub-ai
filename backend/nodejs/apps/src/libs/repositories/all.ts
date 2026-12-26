@@ -1,8 +1,8 @@
 import { DocStoreNotReady, mongoFallbacks } from './store-select';
 import { Logger } from '../services/logger.service';
 import { getActivityRepository } from './activity';
-import { getAgentCallRepository } from './agent-call-event';
 import { getConnectorsConfigRepository } from './connectors-config';
+import { getCitationVerificationReader } from './citation-verification';
 import { getConversationRepository } from './conversation';
 import { getCredentialRepository } from './credential';
 import { getDelegationRepository } from './delegation';
@@ -16,10 +16,12 @@ import { getOAuthAppRepository } from './oauth-app';
 import { getOAuthTokenRepository } from './oauth-token';
 import { getOrgRepository } from './org';
 import { getOrgAuthConfigRepository } from './org-auth-config';
+import { getOrgEraseRepository } from './org-erase';
 import { getOrgMetricsJobRepository } from './org-metrics-job';
 import { getOutboxRepository } from './outbox';
 import { getPictureRepository } from './picture';
 import { getProjectRepository } from './project';
+import { getPromptRepository } from './prompt';
 import { getResetLinkRepository } from './reset-link';
 import { getSemanticSearchRepository } from './semantic-search';
 import { getSessionFamilyRepository } from './session-family';
@@ -30,8 +32,8 @@ import { getUserRepository } from './user';
 /** Every repository, by directory. A test keeps this list equal to the directories. */
 export const REPOSITORIES: Record<string, () => unknown> = {
   activity: getActivityRepository,
-  'agent-call-event': getAgentCallRepository,
   'connectors-config': getConnectorsConfigRepository,
+  'citation-verification': getCitationVerificationReader,
   conversation: getConversationRepository,
   credential: getCredentialRepository,
   delegation: getDelegationRepository,
@@ -45,10 +47,13 @@ export const REPOSITORIES: Record<string, () => unknown> = {
   'oauth-token': getOAuthTokenRepository,
   org: getOrgRepository,
   'org-auth-config': getOrgAuthConfigRepository,
+  // MongoDB only for now: null on PostgreSQL, where the org purge does not run.
+  'org-erase': getOrgEraseRepository,
   'org-metrics-job': getOrgMetricsJobRepository,
   outbox: getOutboxRepository,
   picture: getPictureRepository,
   project: getProjectRepository,
+  prompt: getPromptRepository,
   'reset-link': getResetLinkRepository,
   'semantic-search': getSemanticSearchRepository,
   'session-family': getSessionFamilyRepository,

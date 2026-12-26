@@ -14,6 +14,8 @@ export interface RunOutcome {
   missing?: string;
   sources: number;
   kept: boolean;
+  /** Its answer stands although the file it owes is not written (ADR-RUN-03 D6). */
+  answered?: true;
   opening: boolean;
   servers?: string[];
   stop?: { scope?: string; reason?: string };
@@ -49,6 +51,7 @@ export function runOutcome(value: unknown): RunOutcome | null {
     ...(missing ? { missing } : {}),
     sources: typeof v.sources === 'number' && Number.isInteger(v.sources) && v.sources > 0 ? v.sources : 0,
     kept: v.kept === true,
+    ...(v.answered === true ? { answered: true as const } : {}),
     opening: v.opening === true,
     ...(servers.length > 0 ? { servers } : {}),
     ...(v.stop !== null && typeof v.stop === 'object' ? { stop: v.stop as RunOutcome['stop'] } : {}),

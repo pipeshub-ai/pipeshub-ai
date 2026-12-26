@@ -61,11 +61,11 @@ def legacy_capability_reader(
     async def skill_digest(tenant: str, name: str, version: str) -> str | None:
         """The digest admission pins; None leaves the skill out of the run: no valid content, or an imported skill
         not signed or approved at it (ADR-SEC-01 D3), which the skills page shows as waiting for review."""
-        ref = SkillRef(name=name, version=version)
-        digest = await skills.content_digest(tenant, ref)
-        files = await skills.files(tenant, ref) if digest is not None else None
-        if digest is None or files is None:
+        # One read: the trust check is over the very files the digest names.
+        read = await skills.content_with_digest(tenant, SkillRef(name=name, version=version))
+        if read is None or read[0] is None:
             return None
+        digest, files = read
         try:
             await trust.check(tenant, name, digest, files)
         except SkillUntrusted:
@@ -112,7 +112,7 @@ async def user_teams(
     """
     org_id = service_token_org(claims)
     try:
-        user = await graph.get_user_by_user_id(userId, raise_on_error=True)
+        user = await graph.get_user_by_user_id(userId, raise_on_error=True, org_id=org_id)
         teams = [] if user is None else await graph.get_user_team_roles(user["_key"], org_id)
     except Exception as exc:
         _log.warning("control_plane.membership_read_failed", orgId=org_id, reasonCode="membership_unavailable",

@@ -14,23 +14,24 @@ Covers:
 - _handle_delete: missing ids, success, graph fails with revert, config delete fail, kafka fail
 """
 
-import logging
 import asyncio
+import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.config.constants.arangodb import CollectionNames
+from app.connectors.core.base.connector.connector_service import connector_sync_lock
+from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.sync.sync_coordinator import LocalSyncCoordinator
 from app.connectors.core.sync.task_manager import reindex_task_manager
 from app.connectors.services import event_service as event_service_module
 from app.connectors.services.event_service import EventService, evict_cached_connector
 from app.exceptions.non_retryable import NonRetryableError
-
-from app.config.constants.arangodb import CollectionNames
-from app.connectors.core.constants import ConnectorStateKeys
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.utils.logger import log_record_fields
-from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.coordinator_stub import (
     at_capacity,
     current,
@@ -39,6 +40,13 @@ from tests.unit.connectors.services.coordinator_stub import (
     installed_stub,
     spawned,
 )
+from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
+
+
+@pytest.fixture(autouse=True)
+def _one_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keys these tests can name: each delete request's entry is stored as ``r``."""
+    monkeypatch.setattr("app.connectors.services.connector_intents.uuid4", lambda: SimpleNamespace(hex="r"))
 
 
 # ---------------------------------------------------------------------------
@@ -68,7 +76,8 @@ def mock_graph_provider():
 @pytest.fixture
 def mock_container():
     container = MagicMock()
-    container.config_service.return_value = AsyncMock()
+    # update_config goes through the double's own set_config, so a test that makes set_config fail sees it.
+    container.config_service.return_value = bridge_cas(AsyncMock())
     container.messaging_producer = AsyncMock()
     container.messaging_producer.send_message = AsyncMock()
     return container
@@ -1419,6 +1428,7 @@ class TestHandleReindex:
         # A short batch ends the walk without a second fetch.
         assert service.graph_provider.get_records_by_status.await_count == 1
 
+
     @pytest.mark.asyncio
     async def test_run_reindex_stops_as_a_failure_when_a_page_cannot_be_read(self, service):
         """A failed page must not look like "reached the end".
@@ -1534,6 +1544,18 @@ class TestHandleDelete:
             assert service.graph_provider.batch_upsert_nodes.await_count >= 1
 
     @pytest.mark.asyncio
+    async def test_a_delete_event_naming_another_org_changes_nothing(self, service) -> None:
+        service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING", "orgId": "org2"})
+        service.graph_provider.delete_connector_instance = AsyncMock()
+        with current_coordinator() as coordinator:
+            result = await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1", "previousIsActive": True})
+        assert result is False
+        service.graph_provider.delete_connector_instance.assert_not_awaited()
+        service.graph_provider.batch_upsert_nodes.assert_not_awaited()
+        service.app_container.config_service().set_config.assert_not_called()
+        coordinator.cancel_and_wait.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_a_delete_that_stopped_part_way_stays_deleting(self, service) -> None:
         """Part of the connector and its grants are gone: reverting the status would show an active connector nobody can open."""
         service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
@@ -1564,7 +1586,7 @@ class TestHandleDelete:
 
     async def _delete_gone(self, service, pre_read: dict | None) -> tuple[bool, AsyncMock]:
         """The cascade's answer is lost and the connector then reads as gone; *pre_read* is the app read before it."""
-        service.graph_provider.get_document = AsyncMock(side_effect=[pre_read, None])
+        service.graph_provider.get_document = AsyncMock(side_effect=[pre_read, None, None])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "reply lost"})
         with current_coordinator() as mock_stm, patch.object(
             event_service_module, "free_lane_of_deleted_connector", new_callable=AsyncMock,
@@ -1600,7 +1622,7 @@ class TestHandleDelete:
 
     @pytest.mark.asyncio
     async def test_a_failed_pre_read_still_cleans_a_gone_connector(self, service) -> None:
-        service.graph_provider.get_document = AsyncMock(side_effect=[ConnectionError("store down"), None])
+        service.graph_provider.get_document = AsyncMock(side_effect=[ConnectionError("store down"), None, None, None])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": False, "error": "reply lost"})
         with current_coordinator() as mock_stm, patch.object(event_service_module, "free_lane_of_deleted_connector", new_callable=AsyncMock):
             mock_stm.cancel_sync = AsyncMock()
@@ -1608,6 +1630,31 @@ class TestHandleDelete:
         calls = service.app_container.messaging_producer.send_message.await_args_list
         assert [(c.kwargs["topic"], c.kwargs["message"]["eventType"]) for c in calls] == [
             ("record-events", "deleteConnectorEmbeddings"), ("record-events", "deleteConnectorEntities")]
+
+    @pytest.mark.asyncio
+    async def test_an_id_only_another_org_holds_changes_nothing_where_reads_are_scoped_by_org(self, service) -> None:
+        from app.core.org_context import current_or_system, for_org
+
+        async def scoped(*_a: object, **_kw: object) -> dict | None:
+            return {"_key": "c1", "orgId": "org2"} if current_or_system().kind == "system" else None
+
+        service.graph_provider.get_document = AsyncMock(side_effect=scoped)
+        service.graph_provider.delete_connector_instance = AsyncMock()
+        with current_coordinator() as coordinator, for_org("org1", job="t"):
+            assert await service._handle_delete("drive", {"orgId": "org1", "connectorId": "c1"}) is False
+        coordinator.cancel_and_wait.assert_not_called()
+        service.graph_provider.delete_connector_instance.assert_not_awaited()
+        service.app_container.messaging_producer.send_message.assert_not_awaited()
+        service.app_container.config_service().set_config.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_connector_that_cannot_be_read_is_not_deleted(self, service) -> None:
+        service.graph_provider.get_document = AsyncMock(side_effect=ConnectionError("store down"))
+        service.graph_provider.delete_connector_instance = AsyncMock()
+        with current_coordinator():
+            assert await service._handle_delete("drive", {"orgId": "org1", "connectorId": "c1"}) is False
+        service.graph_provider.delete_connector_instance.assert_not_awaited()
+        service.graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_gone_connector_whose_cleanup_publish_fails_is_still_acked(self, service) -> None:
@@ -1698,15 +1745,16 @@ class TestHandleDelete:
             return {"success": True, "virtual_record_ids": []}
 
         config_svc.set_config = AsyncMock(side_effect=record)
+        bridge_cas(config_svc)
         service.graph_provider.delete_connector_instance = AsyncMock(side_effect=delete_graph)
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
             mock_stm.cancel_sync = AsyncMock()
             assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is True
         assert calls[:4] == [
-            "intent:/services/entityCleanup/pending/c1:org1",
-            "intent:/services/storageRelease/pending/c1:org1",
-            "intent:/services/lateWriteSweep/pending/c1:org1",
+            "intent:/services/entityCleanup/pending/org1/c1/r:org1",
+            "intent:/services/storageRelease/pending/org1/c1/r:org1",
+            "intent:/services/lateWriteSweep/pending/org1/c1/r:org1",
             "graph-delete",
         ]
 
@@ -1717,6 +1765,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(return_value=[{"_key": "rg-1"}, {"_key": "rg-2"}])
         service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": True, "virtual_record_ids": []})
         service.app_container.config_service.return_value = config_svc
@@ -1724,7 +1773,7 @@ class TestHandleDelete:
             mock_stm.cancel_sync = AsyncMock()
             assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is True
 
-        assert written["/services/lateWriteSweep/pending/c1"]["recordGroupIds"] == ["rg-1", "rg-2"]
+        assert written["/services/lateWriteSweep/pending/org1/c1/r"]["recordGroupIds"] == ["rg-1", "rg-2"]
         assert service.graph_provider.get_nodes_by_filters.await_args.kwargs["filters"] == {"connectorId": "c1"}
 
     @pytest.mark.asyncio
@@ -1735,6 +1784,7 @@ class TestHandleDelete:
         config_svc = AsyncMock()
         config_svc.get_config = AsyncMock(return_value=None)
         config_svc.set_config = AsyncMock(side_effect=lambda key, value: written.__setitem__(key, value) or True)
+        bridge_cas(config_svc)
         service.graph_provider.get_nodes_by_filters = AsyncMock(side_effect=RuntimeError("timeout"))
         service.graph_provider.delete_connector_instance = AsyncMock()
         service.app_container.config_service.return_value = config_svc
@@ -1742,7 +1792,7 @@ class TestHandleDelete:
             mock_stm.cancel_sync = AsyncMock()
             assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is False
 
-        assert "/services/lateWriteSweep/pending/c1" not in written
+        assert "/services/lateWriteSweep/pending/org1/c1/r" not in written
         service.graph_provider.delete_connector_instance.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -1750,6 +1800,7 @@ class TestHandleDelete:
         service.graph_provider.get_document = AsyncMock(return_value={"_key": "c1", "status": "DELETING"})
         config_svc = AsyncMock()
         config_svc.set_config = AsyncMock(return_value=False)
+        bridge_cas(config_svc)
         service.app_container.config_service.return_value = config_svc
         service.graph_provider.delete_connector_instance = AsyncMock()
         with current_coordinator() as mock_stm:
@@ -1827,7 +1878,7 @@ class TestConfigServiceFor:
         service.app_container.config_service.return_value.delete_config.assert_not_awaited()
         # Cleanup intents are service-wide: the reconcilers read them back.
         written = [c.args[0] for c in service.app_container.config_service.return_value.set_config.await_args_list]
-        assert written[:2] == ["/services/entityCleanup/pending/c1", "/services/storageRelease/pending/c1"]
+        assert written[:2] == ["/services/entityCleanup/pending/org1/c1/r", "/services/storageRelease/pending/org1/c1/r"]
 
 
 class TestConnectorClassComesFromStoredType:
@@ -2253,6 +2304,25 @@ class TestConnectorCacheIsBounded:
             await service._store_connector("idle", self._connector())
 
         assert "busy" in mock_container.connectors_map
+
+    @pytest.mark.asyncio
+    async def test_a_connector_linking_a_new_user_is_not_evicted(
+        self, service, mock_container, monkeypatch
+    ) -> None:
+        """Linking a new user holds the connector's sync lock without being a sync."""
+        monkeypatch.setenv("CONNECTOR_CACHE_MAX", "1")
+        mock_container = self._with_cache(service)
+        linking = self._connector()
+
+        with current_coordinator() as stm:
+            stm.is_running_here.return_value = False
+            await service._store_connector("linking", linking)
+            async with connector_sync_lock("linking"):
+                await service._store_connector("other", self._connector())
+
+        await asyncio.sleep(0)
+        assert "linking" in mock_container.connectors_map
+        linking.cleanup.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_the_connector_just_stored_is_not_the_one_evicted(

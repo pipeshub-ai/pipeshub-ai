@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 
@@ -47,6 +48,14 @@ def test_prepare_last_point_wins_and_entities_group_by_id() -> None:
     assert len(b.point_ids) == 2 and b.group_keys[1] == str(uuid.UUID(int=7)) and b.vrids[1] is None and b.ent_levels[1] == "2"
 
 
+def test_prepare_carries_a_memory_points_owner_and_item_as_columns() -> None:
+    mem = VectorPoint(id=str(uuid.UUID(int=8)), dense_vector=[1.0], payload={"metadata": {
+        "orgId": A, "ownerId": "u1", "itemId": "i1", "partitionKey": "person:u1", "status": "active"}})
+    b = writes.prepare([pt(1), mem])
+    assert (b.owner_ids, b.item_ids) == ([None, "u1"], [None, "i1"]) and b.group_keys[1] == str(uuid.UUID(int=8))
+    assert (b.partition_keys, b.statuses) == ([None, "person:u1"], [None, "active"])
+
+
 def test_prepare_refuses_what_it_cannot_write() -> None:
     with pytest.raises(OrgMismatch):
         writes.prepare([pt(1), pt(2, org=B)])
@@ -58,10 +67,51 @@ def test_prepare_refuses_what_it_cannot_write() -> None:
         writes.prepare([VectorPoint(id=str(uuid.UUID(int=1)), payload={"metadata": {"orgId": A}})])
 
 
+def test_a_dotted_metadata_key_is_merged_key_by_key() -> None:
+    doc, _ = writes._merge_args({"metadata.recordType": "PROJECT", "connectorIds": ["c"], "x": 1})
+    assert json.loads(doc) == {"x": 1, "metadata": {"recordType": "PROJECT"}}
+    with pytest.raises(PgVectorError, match="may not change"):
+        writes._merge_args({"metadata.entityId": "other"})
+    with pytest.raises(PgVectorError, match="both whole and by key"):
+        writes._merge_args({"metadata": {"a": 1}, "metadata.b": 2})
+
+
+@pytest.mark.asyncio
+async def test_a_metadata_key_merge_keeps_the_rest_of_the_metadata() -> None:
+    tx = RecordingTx()
+    await writes.merge_payload(tx, A, 1, {"metadata.recordType": "PROJECT"}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"k": 1}, None, [uuid.UUID(int=1)])
+    deep, shallow = tx.sql
+    assert "jsonb_set(pt.payload || ($3::jsonb - 'metadata'), '{metadata}'" in deep
+    assert "pt.payload->'metadata'" in deep
+    assert "PROJECT" not in deep and "recordType" not in deep      # the value and the key travel in the bound document, never in the statement text
+    assert "SET payload = pt.payload || $3::jsonb," in shallow
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_could_drop_the_metadata_puts_the_promoted_keys_back() -> None:
+    """An overwrite, or a merge naming the whole metadata object, would otherwise leave a promoted column (``said_at`` that a
+    range reads, the partition, owner, item, status) holding a value the payload no longer carries."""
+    tx = RecordingTx()
+    await writes.merge_payload(tx, A, 1, {"only": 1}, None, [uuid.UUID(int=1)], replace=True)
+    await writes.merge_payload(tx, A, 1, {"metadata": {"note": "x"}}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"metadata.note": "x"}, None, [uuid.UUID(int=1)])
+    await writes.merge_payload(tx, A, 1, {"k": 1}, None, [uuid.UUID(int=1)])
+    overwrite, whole, by_key, shallow = tx.sql
+    for sql in (overwrite, whole):
+        assert "jsonb_object_agg(m.k, m.v)" in sql and "'saidAt'" in sql and "'{metadata}'" in sql
+    for sql in (by_key, shallow):      # neither can drop a key: the stored metadata is merged into, never replaced
+        assert "jsonb_object_agg" not in sql
+    with pytest.raises(PgVectorError, match="metadata is an object"):
+        writes._merge_args({"metadata": "flat"})
+
+
 def test_a_payload_merge_cannot_move_a_point() -> None:
     with pytest.raises(PgVectorError, match="may not change"):
         writes._merge_args({"metadata": {"blockId": "other"}})
     assert writes._merge_args({"a": 1, "connectorIds": ["c"], "page_content": "t"}) == ('{"a":1}', "t")
+    with pytest.raises(PgVectorError, match="may not change"):      # a dotted key names the same field: the same refusal
+        writes._merge_args({"metadata.blockId": "other"})
 
 
 def test_the_only_string_built_statements_are_the_six_that_splice_a_compiled_filter() -> None:
@@ -252,3 +302,16 @@ async def test_a_group_write_mirrors_the_stamp_lists_as_member_kinds_four_and_fi
     seen.clear()
     await writes.write_groups(Tx(), A, 1, {"g": {"connectorIds": ["c"]}}, datetime.now(UTC), allow_empty=True)
     assert {m["kind"] for m in json.loads(seen[2][2])} == {1}              # a write without a stamp leaves kinds 4 and 5 alone
+
+
+def test_halfvec_text_writes_each_value_as_the_column_stores_it() -> None:
+    """Each value is rounded once, to half precision, as the halfvec column stores it."""
+    import numpy as np
+
+    rng = np.random.default_rng(3)
+    as64 = rng.standard_normal(64).tolist()
+    as32 = rng.standard_normal(64).astype(np.float32)
+    assert np.array_equal(np.array(json.loads(writes.halfvec_text(as64)), dtype=np.float16), np.asarray(as64, dtype=np.float16))
+    assert np.array_equal(np.array(json.loads(writes.halfvec_text(as32)), dtype=np.float16), as32.astype(np.float16))
+    assert json.loads(writes.halfvec_text(np.array([1.0, 2.0, 3.0])[::-1])) == [3.0, 2.0, 1.0]     # not C-contiguous
+    assert writes.halfvec_text([]) == "[]"

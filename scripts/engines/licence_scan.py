@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -732,8 +733,22 @@ def write_outputs(report: Report, out: Path) -> tuple[Path, Path]:
 # ---------------------------------------------------------------- network mode
 
 
-def http_get(url: str) -> bytes:
+def http_request(url: str, env: Mapping[str, str] = os.environ) -> urllib.request.Request:
+    """The request for ``url``; the GitHub API gets ``GITHUB_TOKEN`` when it is set.
+
+    Unauthenticated, the API allows 60 calls an hour per address, which CI runners share, so the release lookup failed
+    with 403 "rate limit exceeded". The token is sent to api.github.com only, and unredirected: a redirect to another
+    host does not carry it.
+    """
     request = urllib.request.Request(url, headers={"user-agent": "engine-licence-scan"})
+    token = env.get("GITHUB_TOKEN", "").strip()
+    if token and urllib.parse.urlsplit(url).hostname == "api.github.com":
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return request
+
+
+def http_get(url: str) -> bytes:
+    request = http_request(url)
     with urllib.request.urlopen(request, timeout=60) as response:
         return cast("bytes", response.read())
 

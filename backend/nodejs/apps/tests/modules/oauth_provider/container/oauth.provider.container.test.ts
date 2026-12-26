@@ -6,9 +6,21 @@ import sinon from 'sinon'
 import { OAuthProviderContainer } from '../../../../src/modules/oauth_provider/container/oauth.provider.container'
 import { ConfigService } from '../../../../src/modules/tokens_manager/services/cm.service'
 import * as jwtConfigModule from '../../../../src/libs/utils/jwtConfig'
+import { EncryptionService } from '../../../../src/libs/encryptor/encryptor'
+
+// initialize() builds the process-wide cipher from the config given here (aes-256-cbc), and getInstance keeps the
+// first one it builds: left behind, every later encrypt in this worker fails ("Invalid initialization vector").
+const platformCipher = EncryptionService as unknown as { instance?: EncryptionService }
 
 describe('OAuthProviderContainer', () => {
+  let cipherBefore: EncryptionService | undefined
+
+  beforeEach(() => {
+    cipherBefore = platformCipher.instance
+  })
+
   afterEach(() => {
+    platformCipher.instance = cipherBefore
     sinon.restore()
   })
 
@@ -233,13 +245,16 @@ describe('OAuthProviderContainer', () => {
 
 describe('OAuthProviderContainer - coverage', () => {
   let originalInstance: any
+  let cipherBefore: EncryptionService | undefined
 
   beforeEach(() => {
     originalInstance = (OAuthProviderContainer as any).instance
+    cipherBefore = platformCipher.instance
   })
 
   afterEach(() => {
     (OAuthProviderContainer as any).instance = originalInstance
+    platformCipher.instance = cipherBefore
     sinon.restore()
   })
 

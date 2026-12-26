@@ -4,8 +4,10 @@ import { Logger } from '../../../libs/services/logger.service';
 import {
   BadGatewayError,
   BadRequestError,
+  GatewayTimeoutError,
   HttpError,
   InternalServerError,
+  ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
 import {
   isReaderWritten,
@@ -32,6 +34,8 @@ interface SendMailParams {
   deliverAsync?: boolean;
   /** Fills `templateData.link` with a set-password link, minted at send time. */
   passwordResetLinkFor?: PasswordResetLinkTarget;
+  /** Queued only: an org without SMTP skips the mail quietly instead of reporting a failed send. */
+  ifSmtpConfigured?: boolean;
 }
 
 const SEND_MAIL_TIMEOUT_MS = 30_000;
@@ -41,10 +45,18 @@ interface SendMailResponse {
   data: any;
 }
 
+// The mail service's own failure statuses, kept: a 503 or 504 is worth retrying, a 502 is the SMTP server's fault.
+const MAIL_SERVICE_FAILURES: Partial<Record<number, typeof BadGatewayError>> = {
+  502: BadGatewayError,
+  503: ServiceUnavailableError,
+  504: GatewayTimeoutError,
+};
+
 /**
- * The error to raise when a synchronous send failed. The mail route's own
- * wording is kept when it names a fault the reader can act on (such as wrong
- * SMTP credentials); anything else becomes the generic line for `operation`.
+ * The error to raise when a send failed. The mail route's own wording is kept
+ * when it names a fault the reader can act on (such as wrong SMTP credentials);
+ * anything else becomes the generic line for `operation`, with the mail
+ * service's 502, 503 or 504 kept, else a 500.
  */
 export function mailFailureError(
   result: SendMailResponse,
@@ -53,9 +65,9 @@ export function mailFailureError(
   if (typeof result.data === 'string' && isReaderWritten(result.data)) {
     return markClientSafe(new BadGatewayError(result.data));
   }
-  return markClientSafe(
-    new InternalServerError(serverFailureMessage(operation)),
-  );
+  const Failure =
+    MAIL_SERVICE_FAILURES[result.statusCode] ?? InternalServerError;
+  return markClientSafe(new Failure(serverFailureMessage(operation)));
 }
 
 @injectable()
@@ -77,6 +89,7 @@ export class MailService {
     ccEmails,
     deliverAsync,
     passwordResetLinkFor,
+    ifSmtpConfigured,
   }: SendMailParams): Promise<SendMailResponse> {
     try {
       this.logger.debug('sending mail ...');
@@ -113,7 +126,12 @@ export class MailService {
         await this.mailProducer.publishEvent({
           eventType: MailEventType.SendMailEvent,
           timestamp: Date.now(),
-          payload: { mail: data, orgId: initiator.orgId, passwordResetLinkFor },
+          payload: {
+            mail: data,
+            orgId: initiator.orgId,
+            passwordResetLinkFor,
+            ...(ifSmtpConfigured && { ifSmtpConfigured }),
+          },
         });
         return {
           statusCode: 200,

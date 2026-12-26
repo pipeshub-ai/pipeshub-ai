@@ -48,6 +48,25 @@ class Projection:
     reason: str = ""
     #: Not a record the index holds a point for (deleted, placeholder, unknown): nothing to stamp, nothing refused.
     skipped: bool = False
+    #: For a container stamp, the record groups (BELONGS_TO) it was decided on: the container arm admits through the
+    #: groups a payload carries, so a writer that read them separately checks they are these.
+    groups: tuple[str, ...] = ()
+    #: For a container stamp, the tops of those groups' chains it was decided on: the container arm also admits through
+    #: the root a payload carries, so a writer that read the root separately checks it is one of these.
+    roots: tuple[str, ...] = ()
+
+
+def _chain_tops(nodes: Mapping[str, StampNode], rid: str) -> tuple[set[str], set[str]]:
+    """The record groups above ``rid`` (its own and their parent groups) and the tops of those chains."""
+    chain: set[str] = set()
+    stack = [g for g in nodes[rid].groups if g in nodes]
+    while stack:
+        g = stack.pop()
+        if g in chain:
+            continue
+        chain.add(g)
+        stack += [u for u in nodes[g].groups if u in nodes]
+    return chain, {g for g in chain if not any(u in nodes for u in nodes[g].groups)}
 
 
 def _bad_rule(n: StampNode) -> bool:
@@ -79,9 +98,16 @@ class ScopeProjector:
         self._graph = graph
         self._max_depth = max_depth
         self._apps: dict[tuple[str, str], StampApp] = {}  # one read of an app's facts per projector (a batch)
+        # Nodes read by this projector, and the records whose whole closure is among them. A projector serves one batch (a page, a sync)
+        # and is dropped with it: a later read of the graph builds a new one, so nothing here outlives the read it came from.
+        self._known: dict[str, StampNode] = {}
+        self._prefetched: set[str] = set()
 
     async def _closure(self, org_id: str, seeds: Iterable[str]) -> dict[str, StampNode]:
-        """The seeds, every hierarchy ancestor, and the record-group chains, level by level (one read per level)."""
+        """The seeds, every hierarchy ancestor, and the record-group chains. With `closure_step` one read for the whole ancestry (up to
+        `CLOSURE_DEPTH`; it also gives the apps of the records it returns), and another only for what it left out; else one `nodes` read per
+        level. Never one per record."""
+        step = getattr(self._graph, "closure_step", None)
         known: dict[str, StampNode] = {}
         missing: set[str] = set()
         frontier = set(seeds)
@@ -89,18 +115,43 @@ class ScopeProjector:
             want = frozenset(frontier - known.keys() - missing)
             if not want:
                 break
-            found = await self._graph.nodes(org_id, want)
+            if step is not None:
+                found, apps = await step(org_id, want)
+                for app_id, app in apps.items():
+                    self._apps.setdefault((org_id, app_id), app)
+            else:
+                found = await self._graph.nodes(org_id, want)
             known.update(found)
             missing |= want - found.keys()
             frontier = {i for n in found.values() for i in (*n.parents, *n.groups)}
         return known
 
+    async def prefetch(self, org_id: str, record_ids: Iterable[str]) -> None:
+        """Read the closure of these records now (alongside another read), for `project` to use. A failed read is left for `project` to redo."""
+        ids = [r for r in dict.fromkeys(record_ids) if r not in self._known]
+        if not ids:
+            return
+        try:
+            self._known.update(await self._closure(org_id, ids))
+            self._prefetched.update(ids)
+        except Exception:      # `project` reads again and fails there, where the caller handles it
+            return
+
     async def project(self, org_id: str, app_id: str, record_ids: Iterable[str]) -> dict[str, Projection]:
         ids = list(dict.fromkeys(record_ids))
+        served = [r for r in ids if r in self._prefetched]
+        todo = [r for r in ids if r not in self._prefetched]
+        # The prefetched closure serves its records once; every other projection reads the graph now, so no node outlives the read it came
+        # from (a node read for another app's records, deleted since, is not seen alive here).
+        nodes: dict[str, StampNode] = dict(self._known) if served else {}
+        self._prefetched.difference_update(ids)
+        if not self._prefetched:
+            self._known = {}
+        if todo:
+            nodes.update(await self._closure(org_id, todo))
         if (org_id, app_id) not in self._apps:
             self._apps[(org_id, app_id)] = await self._graph.app(org_id, app_id)
         app = self._apps[(org_id, app_id)]
-        nodes = await self._closure(org_id, ids)
         return {rid: self._one(app, app_id, nodes, rid) for rid in ids}
 
     async def project_virtual_records(self, org_id: str, vrids: Mapping[str, Mapping[str, str]]) -> dict[str, tuple[ScopeFields, list[Projection]]]:
@@ -151,7 +202,8 @@ class ScopeProjector:
                 return Projection(rid, ScopeFields.legacy())
             if equals:
                 assert_may_stamp(Rule.CONTAINER, app.connector_type, equals_record_group=True)
-                return Projection(rid, ScopeFields.container())
+                return Projection(rid, ScopeFields.container(), groups=tuple(nodes[rid].groups),
+                                  roots=tuple(sorted(_chain_tops(nodes, rid)[1])))
             fields = self._exception(app, app_id, nodes, node, rule, path, seeds, chains)
             if not all(plain_id(i) for i in (*fields.path_ids, *fields.acl_scope)):
                 raise RuleNotAllowed(f"{app.connector_type!r}: an id on the path has a comma or whitespace, which a store may not hold exactly")
@@ -265,15 +317,7 @@ class ScopeProjector:
             # above it; any other record is read through its hierarchy to the app (nothing deleted on the way, no
             # record-group-level group skipped), and then it is read by the same people
             return nodes[rid].belongs_app or (_reaches(nodes, rid, app_id, self._max_depth) and not any(nodes[i].deleted for i in path))
-        chain: set[str] = set()
-        stack = [g for g in nodes[rid].groups if g in nodes]
-        while stack:
-            g = stack.pop()
-            if g in chain:
-                continue
-            chain.add(g)
-            stack += [u for u in nodes[g].groups if u in nodes]
-        tops = {g for g in chain if not any(u in nodes for u in nodes[g].groups)}
+        chain, tops = _chain_tops(nodes, rid)
         if nodes[rid].groups and not (set(nodes[rid].groups) | tops) <= path.keys():
             # its access comes down its own hierarchy; a group it is filed under (or the top of one's chain) that the hierarchy
             # never passes through says nothing about who reads it, yet the container filter admits through every one of them

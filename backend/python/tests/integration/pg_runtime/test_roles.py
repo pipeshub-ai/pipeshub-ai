@@ -39,6 +39,7 @@ async def test_the_kv_role_uses_the_key_value_table_and_writes_only_while_access
     )
     assert await store.health_check()
     await store.publish_change(f"/kv{uid}/a")
+    assert await store.may_write(f"/kv{uid}/a") is not enforce
     if enforce:  # the kv role writes no prefix
         with pytest.raises(ConnectionError, match="row-level security"):
             await store.create_key(f"/kv{uid}/a", {"x": 1}, overwrite=False)
@@ -48,6 +49,18 @@ async def test_the_kv_role_uses_the_key_value_table_and_writes_only_while_access
     assert await store.get_key(f"/kv{uid}/a") == {"x": 1}
     assert await store.list_keys_in_directory(f"/kv{uid}") == [f"/kv{uid}/a"]
     assert await store.delete_key(f"/kv{uid}/a")
+
+
+async def test_a_write_check_leaves_no_row(runtime, uid) -> None:
+    """``may_write`` asks the row policies with a write it always rolls back (``kv_redis_to_postgres`` checks every key first)."""
+    store = PostgresKeyValueStore(lambda v: json.dumps(v).encode(), json.loads, runtime=runtime)
+    key = f"/services/connectors/c{uid}/w"  # a prefix the connectors role (this login) may write in enforce mode too
+    assert await store.may_write(key)
+    assert await store.get_key(key) is None
+    assert await store.create_key(key, {"x": 1}, overwrite=False)
+    assert await store.may_write(key)
+    assert await store.get_key(key) == {"x": 1}
+    assert await store.delete_key(key)
 
 
 def _config_as(runtime, monkeypatch, service: str):  # noqa: ANN202
@@ -80,7 +93,7 @@ async def test_the_services_that_bind_the_spend_guard_start_its_key_path_in_eith
     redis_key = "/services/redis"
     saved_redis = await admin.get_config(redis_key, use_cache=False)
     try:
-        assert await admin.set_config(SPEND_GUARD_KEY, {"pause": {"sends": 7, "absoluteSends": 9, "wallSeconds": 11}})     # the admin API saves the limits
+        assert await admin.set_config(SPEND_GUARD_KEY, {"pause": {"sends": 2, "absoluteSends": 9, "wallSeconds": 11}})     # the admin API saves the limits
         assert await admin.set_config(redis_key, {"host": "fleet-redis.invalid", "port": 6390})                              # and the Redis
         for service in ("indexing", "kv"):
             svc = _config_as(runtime, monkeypatch, service)
@@ -89,7 +102,7 @@ async def test_the_services_that_bind_the_spend_guard_start_its_key_path_in_eith
                 assert (await fleet_redis_config(svc)).host == "fleet-redis.invalid", service
                 if service == "indexing":
                     got = await spend_limits_source(svc, PauseLimits())()
-                    assert (got.charged_sends, got.absolute_sends, got.wall_seconds) == (7, 9, 11)
+                    assert (got.sends, got.wall_seconds) == (2, 11)
             finally:
                 await svc.close()
     finally:

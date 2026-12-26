@@ -102,7 +102,8 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
     assert r == {"success": True, "grantedCount": 4, "grantedUsers": ["me", "a", "dead"], "grantedTeams": ["tm"], "role": "OWNER", "kbId": "kb1", "details": {}}
     assert await w.p.get_kb_permissions("kb1", ["me", "a", "b"], ["tm", "nope"]) == {"users": {"me": "OWNER", "a": "OWNER"}, "teams": {"tm": None}}
     assert await w.p.get_kb_permissions("kb1") == {"users": {}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 3                       # a deleted user's grant is still an owner grant; teams never count
+    assert await w.p.count_kb_owners("kb1") == 2                       # a removed user manages nothing; teams never count
+    assert await w.p.count_kb_owners("kb1", besides=["dead", "a"]) == 1       # without the two who go: "me" stays
     ls = {p["id"]: p for p in await w.p.list_kb_permissions("kb1")}
     assert set(ls) == {"me", "a", "tm"}                                 # the inactive user is not shown as having access
     assert ls["a"]["role"] == "OWNER" and ls["a"]["userId"] == "uid-a" and ls["a"]["type"] == "USER"
@@ -120,7 +121,22 @@ async def test_grants_are_created_read_updated_counted_listed_and_removed(w: Wor
 
     assert await w.p.remove_kb_permission("kb1", ["a", "b"], ["tm"]) == {"success": True}
     assert await w.p.get_kb_permissions("kb1", ["me", "a"], ["tm"]) == {"users": {"me": "OWNER"}, "teams": {}}
-    assert await w.p.count_kb_owners("kb1") == 2
+    assert await w.p.count_kb_owners("kb1") == 1
+
+
+async def test_only_active_users_count_as_owners(w: World) -> None:
+    await kb(w)
+    await users(w, "on")
+    await users(w, "off", isDisabled=True)
+    await users(w, "back", isDisabled=False)
+    await w.nodes("users", {"_key": "old", "userId": "uid-old"}, {"_key": "gone", "userId": "uid-gone", "isActive": False})
+    for who in ("on", "off", "back", "old", "gone"):
+        await grant(w, who, "OWNER")
+    assert await w.p.count_kb_owners("kb1") == 3                       # a user stored without the fields is active
+    assert await w.p.count_kb_owners("kb1", besides=["off", "on"]) == 2
+    assert await w.p.count_kb_owners("kb1", besides=["nobody"]) == 3
+    with other_org():
+        assert await w.p.count_kb_owners("kb1", besides=["off"]) == 0
 
 
 async def test_grants_never_reach_a_record_that_is_not_a_collection_or_another_org(w: World) -> None:
@@ -181,6 +197,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     await w.nodes("apps", {"_key": "k1", "type": "KB", "name": "Alpha"})
     await folder(w, "f1", "k0")
     await folder(w, "f2", "k0", "f1")
+    await folder(w, "f-trashed", "k0", isDeleted=True)
     await w.nodes("records", {"_key": "plain", "recordName": "plain", "mimeType": "text/plain"})
     await w.edge("belongsTo", ("records", "plain"), ("apps", "k0"))
 
@@ -206,7 +223,7 @@ async def test_the_list_pages_searches_sorts_filters_and_names_the_folders(w: Wo
     by = {k["id"]: k for k in kbs}
     assert by["k3"]["name"] == "Untitled" and by["k0"]["userRole"] == "OWNER"
     assert by["k0"]["folders"] == [{"id": "f1", "name": "f1", "createdAtTimestamp": 5, "webUrl": "/f1"}, {"id": "f2", "name": "f2", "createdAtTimestamp": 5, "webUrl": "/f2"}]
-    assert by["k1"]["folders"] == []
+    assert by["k1"]["folders"] == []                                                    # k0's trashed folder is not named
     assert set(by["k0"]) == {"id", "name", "description", "createdAtTimestamp", "updatedAtTimestamp", "createdBy", "userRole", "status", "folders", "foldersTruncated"}
 
 
@@ -392,6 +409,7 @@ async def test_folder_checks_know_membership_trash_names_depth_and_height(w: Wor
     assert await w.p.get_and_validate_folder_in_kb("kb2", "top") is None
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_a_folder_name_check_reads_the_parent_and_not_the_whole_organisation(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """Creating a folder asks whether its name is taken under the parent (or at the collection's root). The check reads that parent's children or that
     collection's records, so its cost does not grow with the records of the organisation's other connectors."""

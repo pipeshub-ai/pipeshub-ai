@@ -22,9 +22,12 @@ from app.config.constants.http_status_code import HttpStatusCode
 from app.config.redaction import REDACTED_PLACEHOLDER
 from app.connectors.api.router import (
     _ensure_connector_initialized,
+    _OAuthAppSave,
     _require_auth_is_object,
     update_connector_instance_auth_config,
 )
+from app.utils.user_messages import not_found
+from tests.support.config_double import bridge_cas
 from tests.unit.connectors.services.local_run_stub import end_local_run, local_run
 
 _ROUTER = "app.connectors.api.router"
@@ -129,6 +132,7 @@ def _make_config_service(
     svc = AsyncMock()
     svc.get_config = AsyncMock(side_effect=_get_config)
     svc.set_config = AsyncMock(return_value=True)
+    bridge_cas(svc)
     return svc
 
 
@@ -288,7 +292,8 @@ class TestAdminOAuthUpdatesExistingConfigFound:
         graph_provider.get_document = AsyncMock(return_value={"scope": "personal"})
 
         with (
-            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance()),
+            # A team connector: an admin changes an org app only there.
+            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance(scope="team")),
             patch(_PATCH_OAUTH_FIELDS, return_value=["clientId", "clientSecret"]),
             patch(_PATCH_NAME_CONFLICT) as mock_conflict,
             patch(
@@ -607,7 +612,7 @@ class TestOAuthMetadataRedirectUriNoBaseUrl:
 
 
 class TestConnectorScopeMissing:
-    """9. Connector scope missing -> fetches from graph_provider."""
+    """9. The connector instance carries no scope -> fetches it from graph_provider."""
 
     async def test_fetches_scope_from_graph_when_missing(self):
         # Instance config has no connectorScope
@@ -633,7 +638,7 @@ class TestConnectorScopeMissing:
         )
 
         with (
-            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance()),
+            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance(scope=None)),
             patch(_PATCH_OAUTH_FIELDS, return_value=["clientId", "clientSecret"]),
             patch(_PATCH_TIMESTAMP, return_value=1234567890),
         ):
@@ -763,7 +768,7 @@ class TestCleanupErrorIsLoggedNotRaised:
 class TestUpdateInstanceReturnsNone:
     """12. update_connector_instance returns None -> raises 500."""
 
-    async def test_raises_500_when_update_returns_none(self):
+    async def test_answers_404_when_update_returns_none(self):
         config_service = _make_config_service()
         registry = _make_connector_registry(update_return=None)
         # Explicitly set update to return None
@@ -791,8 +796,8 @@ class TestUpdateInstanceReturnsNone:
                     "conn1", request, graph_provider
                 )
 
-        assert exc_info.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-        assert "My Connector" in exc_info.value.detail
+        assert exc_info.value.status_code == HttpStatusCode.NOT_FOUND.value
+        assert exc_info.value.detail == not_found("This connector")
 
 
 class TestGeneralExceptionRaises500:
@@ -909,7 +914,8 @@ class TestAdminOAuthUpdateExistingChangeName:
         graph_provider.get_document = AsyncMock(return_value={"scope": "personal"})
 
         with (
-            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance()),
+            # A team connector: an admin changes an org app only there.
+            patch(_PATCH_VALIDATE, new_callable=AsyncMock, return_value=_base_instance(scope="team")),
             patch(_PATCH_OAUTH_FIELDS, return_value=["clientId", "clientSecret"]),
             patch(_PATCH_NAME_CONFLICT) as mock_conflict,
             patch(
@@ -993,6 +999,7 @@ class TestExistingOAuthConfigsNotAList:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=_get_config)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         registry = _make_connector_registry()
         container = _make_container(config_service)
@@ -1044,6 +1051,7 @@ class TestExistingConfigEmpty:
         config_service = AsyncMock()
         config_service.get_config = AsyncMock(side_effect=_get_config)
         config_service.set_config = AsyncMock(return_value=True)
+        bridge_cas(config_service)
 
         registry = _make_connector_registry()
         container = _make_container(config_service)
@@ -1102,7 +1110,7 @@ class TestOAuthFieldFilteringKeepsMetadataFields:
             },
             "baseUrl": "https://app.example.com",
         }
-        # Use non-admin to skip admin OAuth creation path and test only filtering
+        # Only the filtering is under test: the OAuth app write is stubbed to keep the link.
         request = _make_request(
             body=body,
             container=container,
@@ -1118,6 +1126,7 @@ class TestOAuthFieldFilteringKeepsMetadataFields:
             patch(_PATCH_SECRET_OAUTH_FIELDS, return_value={"clientSecret"}),
             patch(_PATCH_TIMESTAMP, return_value=1234567890),
             patch(f"{_ROUTER}.resolve_oauth_config", AsyncMock(return_value=linked_app)),
+            patch(f"{_ROUTER}._handle_oauth_config_creation", AsyncMock(return_value=_OAuthAppSave("oauth-1", written=True))),
         ):
             result = await update_connector_instance_auth_config(
                 "conn1", request, graph_provider
@@ -1230,7 +1239,7 @@ class TestConnectorAuthValidation:
         assert exc_info.value.detail == "Password is required."
 
     async def test_a_stored_secret_counts(self) -> None:
-        result, registry = await self._save(self.SMB_AUTH, {"connectorScope": "team", "password": "kept"})
+        result, registry = await self._save(self.SMB_AUTH, {**self.SMB_AUTH, "connectorScope": "team", "password": "kept"})
 
         assert result["config"]["auth"]["password"] == REDACTED_PLACEHOLDER
         assert self.config_service.set_config.await_args.args[1]["auth"]["password"] == "kept"

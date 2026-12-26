@@ -28,6 +28,7 @@ vi.mock('@/config', async (importOriginal) => ({
 import { ToolsetToolRulesDialog } from '../components/toolset-tool-rules-dialog';
 import { ToolsetInstanceRowCard } from '../components/toolset-instance-row-card';
 import { ruleToolsFromSchema } from '../utils/tool-names-from-schema';
+import { refusal } from '../../__tests__/refusal';
 
 const SCHEMA = {
   status: 'success',
@@ -127,12 +128,20 @@ describe('ToolsetToolRulesDialog', () => {
     expect(screen.queryByText('Deny')).toBeNull();
   });
 
-  it("says so when the toolset's tools can't be loaded", async () => {
-    toolsets.getToolsetRegistrySchema.mockRejectedValue(new Error('down'));
+  it("says so, and why, when the toolset's tools can't be loaded", async () => {
+    toolsets.getToolsetRegistrySchema.mockRejectedValue(refusal(404, 'This toolset is no longer in the registry'));
     openDialog();
 
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByText("Couldn't load this toolset's tools.")).toBeTruthy();
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      "Couldn't load this toolset's tools. This toolset is no longer in the registry. Reference: req-e9e",
+    );
+  });
+
+  it('shows only our sentence when the reason is technical', async () => {
+    toolsets.getToolsetRegistrySchema.mockRejectedValue(refusal(500, 'TypeError: cannot read properties of undefined'));
+    openDialog();
+
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't load this toolset's tools.");
   });
 });
 

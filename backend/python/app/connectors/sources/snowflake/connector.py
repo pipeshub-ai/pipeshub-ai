@@ -28,6 +28,7 @@ from app.config.constants.arangodb import (
     RecordRelations,
 )
 from app.config.constants.http_status_code import HttpStatusCode
+from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
@@ -42,6 +43,7 @@ from app.connectors.core.base.error.sql_stream_errors import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_found_at_source,
     to_stream_error,
@@ -151,6 +153,9 @@ from app.sources.external.snowflake.profiling import (
 )
 from app.sources.external.snowflake.snowflake_ import SnowflakeDataSource
 from app.sources.external.snowflake.statements import SnowflakeStatementRunner
+from app.utils.api_call import ApiCallError
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response, stream_content
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -192,6 +197,12 @@ ORDERED_READ_MAX_ROWS = 1_000_000
 _UNAVAILABLE_SQLSTATE_CLASSES = frozenset({"08", "53", "57"})
 
 
+def _snowflake_unavailable(exc: BaseException) -> bool:
+    """Snowflake refused with an unavailable SQLSTATE class, which the SQL API answers as HTTP 422."""
+    sqlstate = getattr(exc, "sqlstate", None)
+    return isinstance(sqlstate, str) and sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES
+
+
 def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPException:
     """Map a Snowflake streaming failure, preferring SQLSTATE over HTTP status.
 
@@ -202,7 +213,7 @@ def to_snowflake_stream_error(exc: BaseException, *, connector: str) -> HTTPExce
     sqlstate = getattr(exc, "sqlstate", None)
     if not isinstance(sqlstate, str) or not sqlstate:
         return to_stream_error(exc, connector=connector)
-    if sqlstate[:2] in _UNAVAILABLE_SQLSTATE_CLASSES:
+    if _snowflake_unavailable(exc):
         return map_source_status(
             HttpStatusCode.SERVICE_UNAVAILABLE.value, connector=connector
         )
@@ -644,6 +655,11 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 self.logger.error(f"Invalid Snowflake configuration: {e}")
                 return False
 
+            # A private-link account name can resolve to a private address, so a personal
+            # connector reaches public addresses only. Either record naming it personal is enough.
+            public_only = public_only_for_scope(self.scope) or public_only_for_scope(
+                config.get("scope", self.scope)
+            )
             self.scope = config.get("scope", self.scope or ConnectorScope.TEAM.value)
             self.connector_scope = self.scope
             self.created_by = config.get("created_by", self.created_by)
@@ -652,6 +668,8 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info(f"Using {settings.auth_type.value} authentication for Snowflake")
 
             self.data_source = SnowflakeDataSource(settings.create_client())
+            if public_only:
+                self.data_source.http.require_public_addresses()
             self.runner = SnowflakeStatementRunner(
                 self.data_source, warehouse=self.warehouse, role=settings.role, rate_limiter=self.rate_limiter,
             )
@@ -665,48 +683,47 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connector initialized successfully")
             return True
 
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error(f"Failed to initialize Snowflake connector: {e}", exc_info=True)
             return False
 
     async def run_sync(self) -> None:
         """Bring the graph in step with the account."""
+        self.logger.info("📦 [Sync] Starting Snowflake sync...")
+        # Before anything that can raise: a failed sync must not report the
+        # previous one's tables again.
+        self.sync_stats = SyncStats()
+        self.sync_outcome = SyncOutcome()
+        self._profiling_budget = ProfilingBudget()
+        self._dropped_columns = []
+        self._written_tables = set()
+        self._skipped_part = False
+
+        if not self.data_fetcher:
+            raise ConnectionError("Snowflake connector not initialized")
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "snowflake", self.connector_id, self.logger
+        )
         try:
-            self.logger.info("📦 [Sync] Starting Snowflake sync...")
-            # Before anything that can raise: a failed sync must not report the
-            # previous one's tables again.
-            self.sync_stats = SyncStats()
-            self.sync_outcome = SyncOutcome()
-            self._profiling_budget = ProfilingBudget()
-            self._dropped_columns = []
-            self._written_tables = set()
-            self._skipped_part = False
-
-            if not self.data_fetcher:
-                raise ConnectionError("Snowflake connector not initialized")
-
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "snowflake", self.connector_id, self.logger
-            )
-            try:
-                await self._sync_catalog()
-            finally:
-                # Also after a failure: the tables saved before it still changed.
-                await self._resolve_restructured()
-                await self._announce_renames()
-            self.sync_stats.log_summary(self.logger)
-            self.logger.info(
-                f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
-                f"{len(self.sync_outcome.removed)} record(s) removed"
-            )
-
-        except Exception as e:
-            self.logger.error(f"❌ [Sync] Error: {e}", exc_info=True)
-            raise
+            await self._sync_catalog()
+        finally:
+            # Also after a failure: the tables saved before it still changed.
+            await self._resolve_restructured()
+            await self._announce_renames()
+        self.sync_stats.log_summary(self.logger)
+        self.logger.info(
+            f"📦 [Sync] {len(self.sync_outcome.restructured)} table(s) new or restructured, "
+            f"{len(self.sync_outcome.removed)} record(s) removed"
+        )
 
     async def run_incremental_sync(self) -> None:
         """Every sync compares the catalog with the saved state; there is one path."""
         await self.run_sync()
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Incomplete when the sync wrote less than the account has.
@@ -995,7 +1012,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 return
 
             creator_user = await self.data_entities_processor.get_user_by_user_id(
-                self.created_by
+                self.created_by, org_id=self.data_entities_processor.org_id
             )
             if not creator_user or not getattr(creator_user, "email", None):
                 self.logger.warning(
@@ -1011,7 +1028,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
                 self.created_by,
             )
         except Exception as e:
-            self.logger.error(f"Error creating app users: {e}", exc_info=True)
+            self.logger.debug(f"Error creating app users: {e}", exc_info=True)
             raise
 
     async def _create_app_user(self) -> None:
@@ -1116,7 +1133,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing table {table.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing table {table.name}: {e}")
                 continue
 
     async def _column_records(
@@ -1318,7 +1335,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing view {view.name}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing view {view.name}: {e}")
                 continue
 
     async def _process_stage_files_generator(
@@ -1369,7 +1386,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             except Exception as e:
                 self.sync_stats.errors += 1
                 self._skipped_part = True
-                self.logger.error(f"Error processing file {file.relative_path}: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing file {file.relative_path}: {e}")
                 continue
 
     async def _sync_databases(self, databases: list[SnowflakeDatabase]) -> None:
@@ -1432,7 +1449,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             )
             groups.append((rg, []))
         await self.data_entities_processor.on_new_record_groups(groups)
-        self.logger.info(f"Synced {len(groups)} stages in {parent_fqn}")
+        self.logger.debug(f"Synced {len(groups)} stages in {parent_fqn}")
 
     async def _save_in_batches(
         self, records: AsyncGenerator[tuple[Record, list[Permission]], None],
@@ -1477,7 +1494,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         saved = await self._save_in_batches(
             self._process_views_generator(database_name, schema_name, views, known)
         )
-        self.logger.info(f"Synced {saved} views in {schema_key(database_name, schema_name)}")
+        self.logger.debug(f"Synced {saved} views in {schema_key(database_name, schema_name)}")
 
     async def _sync_stage_files(
         self,
@@ -1488,7 +1505,7 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
     ) -> None:
         stage_fqn = join_qualified_name((database_name, schema_name, stage_name))
         saved = await self._save_in_batches(self._process_stage_files_generator(stage_fqn, files))
-        self.logger.info(f"Synced {saved} files in stage {stage_fqn}")
+        self.logger.debug(f"Synced {saved} files in stage {stage_fqn}")
 
     @staticmethod
     def _split_fqn(fqn: str | None, kind: str) -> tuple[str, str, str]:
@@ -1540,7 +1557,13 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             raise not_found_at_source(self.display_name)
 
         return create_stream_record_response(
-            stream_content(signed_url, record.id, record.record_name, connector=self.display_name),
+            stream_content(
+                signed_url,
+                record.id,
+                record.record_name,
+                connector=self.display_name,
+                public_only=public_only_for_scope(self.scope),
+            ),
             filename=record.record_name,
             mime_type=record.mime_type,
         )
@@ -1731,6 +1754,11 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
             self.logger.info("Snowflake connection test successful")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
+            if _snowflake_unavailable(e):
+                # The stream rule: Snowflake is busy, paused or timed out, which says nothing about the credentials.
+                raise ApiCallError(str(e), status_code=HttpStatusCode.SERVICE_UNAVAILABLE.value) from e
             self.logger.error(f"Connection test failed: {e}", exc_info=True)
             return False
 
@@ -1756,12 +1784,12 @@ class SnowflakeConnector(SyncLifecycleMixin, BaseConnector):
         """Publish reindex events for these records; their content is read again when streamed."""
         try:
             if not records:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
             if not self.data_fetcher:
                 raise Exception("Snowflake data source not initialized")
             await self.data_entities_processor.reindex_existing_records(records)
-            self.logger.info(f"Published reindex events for {len(records)} records")
+            self.logger.debug(f"Published reindex events for {len(records)} records")
         except Exception as e:
             self.logger.error(f"Error during Snowflake reindex: {e}", exc_info=True)
             raise

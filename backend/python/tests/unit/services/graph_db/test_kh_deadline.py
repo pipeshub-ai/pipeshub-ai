@@ -17,8 +17,11 @@ import pytest
 
 from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_nodes
 from app.exceptions.graph_db_exceptions import KnowledgeHubListingBusy
+from app.services.graph_db.interface import graph_db_provider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from app.utils import request_deadline as request_deadline_module
 from app.utils.request_deadline import deadline_after, seconds_left
+from tests.support.settle import settle
 
 TEXT = "MATCH (a:App) RETURN a"
 
@@ -104,6 +107,26 @@ async def test_the_planners_own_request_is_answered_at_its_deadline_and_the_plan
 
 
 @pytest.mark.asyncio
+async def test_the_planners_own_read_ends_at_what_the_planning_left_of_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [100.0]
+    monkeypatch.setattr(request_deadline_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class Client(FakeClient):
+        async def execute_query(self, query: str, *args: Any, **kw: Any) -> list[dict]:  # noqa: ANN401
+            if "EXPLAIN " in query:
+                self.calls.append({"query": query, **kw})
+                now[0] += 9.95
+                return []
+            return await super().execute_query(query, *args, **kw)
+
+    client = Client()
+    with deadline_after(10.0), pytest.raises(KnowledgeHubListingBusy) as busy:
+        await settle(provider(client)._kh_query(TEXT))
+    assert busy.value.timed_out
+    assert client.calls[1]["timeout"] == pytest.approx(0.05)  # the server ends the read by then too
+
+
+@pytest.mark.asyncio
 async def test_a_planned_statement_carries_the_time_left_as_its_limit() -> None:
     client = FakeClient()
     p = provider(client)
@@ -151,6 +174,116 @@ async def test_a_statement_the_database_ends_at_its_limit_says_it_took_too_long(
     with pytest.raises(KnowledgeHubListingBusy) as busy:
         await provider(SimpleNamespace(execute_query=ended))._kh_query("RETURN 1")
     assert busy.value.timed_out and not busy.value.out_of_memory
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_deadline", [30, None], ids=["later-deadline", "no-deadline"])
+async def test_a_shared_lookup_ended_by_the_first_requests_deadline_still_answers_the_second(second_deadline: float | None) -> None:
+    client = FakeClient()
+    p = provider(client)
+
+    async def browse(seconds: float | None) -> list[str]:
+        with deadline_after(seconds):
+            return await p._kh_v3_shared(("grantees", "u1", "o1", "c1"), lambda: p._kh_v3_connector_grantees("u1", "c1", None))
+
+    first = asyncio.create_task(browse(0.05))
+    second = asyncio.create_task(browse(second_deadline))
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await first
+    assert busy.value.timed_out
+    assert len(client.calls) == 1  # one lookup for both, and its planning goes on
+    client.release.set()
+    assert await second == []
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_joined_a_shared_lookup_is_answered_at_its_own_earlier_deadline() -> None:
+    p = provider(FakeClient())
+    release = asyncio.Event()
+    calls = 0
+
+    async def compute() -> list[str]:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return ["g1"]
+
+    async def browse(seconds: float | None) -> list[str]:
+        with deadline_after(seconds):
+            return await p._kh_v3_shared(("grantees", "u1"), compute)
+
+    first = asyncio.create_task(browse(30))
+    await asyncio.sleep(0)
+    with pytest.raises(KnowledgeHubListingBusy) as busy:
+        await asyncio.wait_for(browse(0.05), 5)  # the bound only stops a broken build from hanging
+    assert busy.value.timed_out
+    third = asyncio.create_task(browse(None))
+    await asyncio.sleep(0)
+    release.set()
+    assert await first == await third == ["g1"]  # the lookup went on for the others
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_joiner_under_the_same_deadline_does_not_ask_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One request's parallel reads share its deadline: the lookup that deadline ended is over for all of them, however
+    far the clock moved between two reads of it."""
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        over.append(request_deadline_module.request_deadline() + 1e-9)
+        raise KnowledgeHubListingBusy(timed_out=True)
+
+    ticks, over = iter(range(10_000)), []
+    # Each read comes later after the one before it than the last did, until the deadline has just passed.
+    clock = SimpleNamespace(monotonic=lambda: over[0] if over else next(ticks) ** 2 * 1e-6)
+    monkeypatch.setattr(request_deadline_module, "time", clock)
+    monkeypatch.setattr(graph_db_provider, "time", clock)
+    with deadline_after(30):
+        results = await asyncio.gather(*(p._kh_v3_shared(("grantees", "u1"), compute) for _ in range(2)), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second_deadline", [60, None], ids=["later-deadline", "no-deadline"])
+async def test_a_shared_lookup_the_database_ended_before_the_first_deadline_is_not_asked_again(second_deadline: float | None) -> None:
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise KnowledgeHubListingBusy(timed_out=True)  # the statement's own limit on the server, long before 30 s
+
+    async def browse(seconds: float | None) -> None:
+        with deadline_after(seconds):
+            await p._kh_v3_shared(("grantees", "u1"), compute)
+
+    results = await asyncio.gather(browse(30), browse(second_deadline), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_shared_lookup_that_timed_out_without_a_deadline_is_not_asked_again() -> None:
+    p = provider(FakeClient())
+    calls = 0
+
+    async def compute() -> None:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        raise KnowledgeHubListingBusy(timed_out=True)  # the statement's own limit on the server
+
+    results = await asyncio.gather(*(p._kh_v3_shared(("grantees", "u1"), compute) for _ in range(2)), return_exceptions=True)
+    assert all(isinstance(r, KnowledgeHubListingBusy) for r in results)
+    assert calls == 1
 
 
 @pytest.mark.asyncio
@@ -237,14 +370,14 @@ def _pooled_client(driver: PooledDriver) -> Any:  # noqa: ANN401
 
 @pytest.mark.asyncio
 async def test_a_statement_waiting_for_a_pooled_connection_at_the_deadline_is_never_sent() -> None:
-    driver = PooledDriver([(0, None), (30, None)])
+    driver = PooledDriver([(0, None), (0, None), (30, None)])
     p = provider(_pooled_client(driver))
-    await p._kh_query(TEXT)      # planned, with no deadline
+    await p._kh_query(TEXT)      # planned and run, with no deadline
     with deadline_after(0.05), pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query(TEXT)
     assert busy.value.timed_out
     await asyncio.wait_for(driver.cancelled.wait(), 5)      # the wait for a connection was given up, not left to send later
-    assert len(driver.sent) == 1, "a RUN was sent after the request was answered"
+    assert len(driver.sent) == 2, "a RUN was sent after the request was answered"
 
 
 @pytest.mark.asyncio
@@ -252,12 +385,12 @@ async def test_a_retry_after_a_lost_connection_is_not_sent_past_the_deadline() -
     from neo4j.exceptions import ServiceUnavailable
 
     # The first attempt reaches the server and loses its connection; the client's retry waits for another one past the deadline.
-    driver = PooledDriver([(0, None), (0.05, ServiceUnavailable("connection reset")), (30, None), (30, None)])
+    driver = PooledDriver([(0, None), (0, None), (0.05, ServiceUnavailable("connection reset")), (30, None), (30, None)])
     p = provider(_pooled_client(driver))
     await p._kh_query(TEXT)
     with deadline_after(0.2), pytest.raises(KnowledgeHubListingBusy) as busy:
         await p._kh_query(TEXT)
     assert busy.value.timed_out
     await asyncio.wait_for(driver.cancelled.wait(), 5)
-    assert len(driver.sent) == 2, "the retry was sent after the request was answered"
-    assert 0 < driver.sent[1] <= 0.2      # the attempt that was sent carried no more than the time left
+    assert len(driver.sent) == 3, "the retry was sent after the request was answered"
+    assert 0 < driver.sent[2] <= 0.2      # the attempt that was sent carried no more than the time left

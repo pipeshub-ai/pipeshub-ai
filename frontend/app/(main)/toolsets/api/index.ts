@@ -17,11 +17,29 @@ export interface ToolsetToolRules extends McpToolRules {
 /** Backend caps `limit` on my-toolsets and agents toolsets list routes (`le=200` on connector). */
 export const MAX_TOOLSETS_LIST_LIMIT = 200;
 
+/**
+ * What a tool tells about people, as the tool declares it (its `people` tag): `resolve` turns a name into a few
+ * candidates; `enumerate` lists users, members, groups, sharees, roles or access requests.
+ */
+export type ToolPeopleClass = 'resolve' | 'enumerate';
+
 export interface BuilderToolsetTool {
   name: string;
   fullName: string;
   description: string;
   appName?: string;
+  people?: ToolPeopleClass;
+}
+
+/** The `people` tag of a tool row from the API (`tags: [{ key, value }]`), if it declares one. */
+export function toolPeopleClass(tags: unknown): ToolPeopleClass | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  for (const tag of tags) {
+    if (!tag || typeof tag !== 'object') continue;
+    const { key, value } = tag as { key?: unknown; value?: unknown };
+    if (key === 'people' && (value === 'resolve' || value === 'enumerate')) return value;
+  }
+  return undefined;
 }
 
 /** Normalized row for the agent builder sidebar */
@@ -61,6 +79,14 @@ export interface BuilderSidebarToolset {
 }
 
 export type ToolsetInstanceScope = 'org' | 'personal';
+
+/** `GET /api/v1/toolsets/agents/{agentKey}/tool-confirmation`. */
+export interface AgentToolConfirmation {
+  serviceAccount: boolean;
+  confirmed: boolean;
+  confirmedAt?: number | null;
+  adminOnly: boolean;
+}
 
 export function isPersonalToolset(row: Pick<BuilderSidebarToolset, 'scope'>): boolean {
   return row.scope === 'personal';
@@ -202,12 +228,16 @@ export function mapToSidebar(inst: Record<string, unknown>): BuilderSidebarTools
     iconPath: (inst.iconPath as string) || '',
     category: (inst.category as string) || 'app',
     toolCount: (inst.toolCount as number) ?? toolsRaw.length,
-    tools: toolsRaw.map((t) => ({
-      name: (t.name as string) || '',
-      fullName: (t.fullName as string) || '',
-      description: (t.description as string) || '',
-      appName: toolsetType,
-    })),
+    tools: toolsRaw.map((t) => {
+      const people = toolPeopleClass(t.tags);
+      return {
+        name: (t.name as string) || '',
+        fullName: (t.fullName as string) || '',
+        description: (t.description as string) || '',
+        appName: toolsetType,
+        ...(people ? { people } : {}),
+      };
+    }),
     isConfigured: Boolean(inst.isConfigured ?? inst.is_configured),
     isAuthenticated: Boolean(inst.isAuthenticated ?? inst.is_authenticated ?? false),
     ...(typeof inst.deauthReason === 'string' ? { deauthReason: inst.deauthReason } : {}),
@@ -323,6 +353,8 @@ export const ToolsetsApi = {
     authStatus?: 'authenticated' | 'not-authenticated';
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    /** For lookups that only enrich a screen: a failure must not raise the global error toast. */
+    quiet?: boolean;
   }): Promise<{ toolsets: BuilderSidebarToolset[]; filterCounts?: ToolsetsFilterCounts }> {
     const limit = params?.limitPerPage ?? PAGE_SIZE;
     return fetchAllToolsetPages((page) =>
@@ -333,6 +365,7 @@ export const ToolsetsApi = {
         includeRegistry: params?.includeRegistry ?? false,
         authStatus: params?.authStatus,
         scope: params?.scope,
+        quiet: params?.quiet,
       })
     );
   },
@@ -364,6 +397,7 @@ export const ToolsetsApi = {
     toolsetType?: string;
     /** `org`: the organization's instances only, without the caller's personal ones. */
     scope?: 'org';
+    quiet?: boolean;
   }): Promise<ToolsetsPageResponse> {
     const limit = Math.min(params.limit ?? PAGE_SIZE, MAX_TOOLSETS_LIST_LIMIT);
     const { data } = await apiClient.get<{
@@ -387,6 +421,7 @@ export const ToolsetsApi = {
         toolsetType: params.toolsetType?.trim() || undefined,
         scope: params.scope,
       },
+      suppressErrorToast: params.quiet,
     });
     observeInstanceToolIds(data);
     const rows = data?.toolsets ?? [];
@@ -448,13 +483,17 @@ export const ToolsetsApi = {
   },
 
   /** Pages through my-toolsets until `instanceId` is found (OAuth verify after popup). */
-  async findMyToolsetByInstanceId(instanceId: string): Promise<BuilderSidebarToolset | undefined> {
+  async findMyToolsetByInstanceId(
+    instanceId: string,
+    { quiet = false }: { quiet?: boolean } = {},
+  ): Promise<BuilderSidebarToolset | undefined> {
     let page = 1;
     for (let guard = 0; guard < 100; guard += 1) {
       const res = await this.getMyToolsets({
         page,
         limit: MAX_TOOLSETS_LIST_LIMIT,
         includeRegistry: false,
+        quiet,
       });
       const hit = res.toolsets.find((t) => t.instanceId === instanceId);
       if (hit) return hit;
@@ -592,6 +631,8 @@ export const ToolsetsApi = {
     oauthConfigId?: string;
     oauthInstanceName?: string;
     scope?: ToolsetInstanceScope;
+    /** Explicit recovery from stored settings that cannot be read: an admin session, every secret supplied fresh. */
+    replaceUnreadable?: boolean;
   }): Promise<Record<string, unknown>> {
     const { data } = await apiClient.post<{ instance?: Record<string, unknown> }>(
       '/api/v1/toolsets/instances',
@@ -660,6 +701,32 @@ export const ToolsetsApi = {
 
   async removeAgentToolsetCredentials(agentKey: string, instanceId: string): Promise<void> {
     await apiClient.delete(`/api/v1/toolsets/agents/${agentKey}/instances/${instanceId}/credentials`);
+  },
+
+  /** Whether an org admin has confirmed a service account agent's tools (its tools that list people wait until then). */
+  async getAgentToolConfirmation(agentKey: string): Promise<AgentToolConfirmation> {
+    const { data } = await apiClient.get<AgentToolConfirmation>(
+      `/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/tool-confirmation`,
+      { suppressErrorToast: true }
+    );
+    return data;
+  },
+
+  /** For an org admin: the service account agents whose tools no admin has confirmed yet. */
+  async listAgentsAwaitingConfirmation(): Promise<{ agentKey: string; name: string }[]> {
+    const { data } = await apiClient.get<{ agents: { agentKey: string; name: string }[] }>(
+      '/api/v1/toolsets/agents-awaiting-confirmation',
+      { suppressErrorToast: true }
+    );
+    return Array.isArray(data?.agents) ? data.agents : [];
+  },
+
+  /** An org admin confirms a service account agent's tools. */
+  async confirmAgentTools(agentKey: string): Promise<AgentToolConfirmation> {
+    const { data } = await apiClient.post<AgentToolConfirmation>(
+      `/api/v1/toolsets/agents/${encodeURIComponent(agentKey)}/tool-confirmation`
+    );
+    return data;
   },
 
   async reauthenticateAgentToolset(agentKey: string, instanceId: string): Promise<void> {

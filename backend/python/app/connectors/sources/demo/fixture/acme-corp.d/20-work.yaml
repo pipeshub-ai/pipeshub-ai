@@ -1,0 +1,546 @@
+# The work items the default company's projects, releases and sprints are about
+# (24-projects.yaml, 25-releases.yaml): Project Keel's KEEL tickets (the
+# migration team's only), the billing and Flow tickets the dunning and Flow
+# projects link to, and the GitHub issue the Flow rename closes. They name an
+# assignee and span the state categories, so a first sync can be asked about
+# work by person, state, release, sprint and date. The rest of the engineering
+# and customer work is in acme-corp.volume.d.
+
+records:
+  - id: gh-issue-701
+    container: gh-flow-engine
+    type: TICKET
+    title: "Issue #701: Rename the repository sync-engine to flow-engine"
+    author: grace
+    created: 2026-02-12T10:00:00Z
+    updated: 2026-03-02T12:00:00Z
+    web_url: https://github.acme-demo.example/flow-engine/issues/701
+    body: |
+      **Closed by #702**
+
+      The product is renamed Acme Sync → Acme Flow from 1 March (decision 10 Feb).
+      Rename the repository, Python package and service names; keep a redirect from the
+      old repository name and keep the `/v1/sync` API path.
+  - id: jira-flow-309
+    container: jira-flow
+    type: TICKET
+    title: "FLOW-309: Rename user-facing strings from Sync to Flow"
+    author: grace
+    reporter: grace
+    assignee: dana
+    created: 2026-02-18T11:00:00Z
+    updated: 2026-02-27T17:00:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-309
+    body: |
+      **Status:** Done
+
+      The product becomes Acme Flow on 1 March. Replace "Acme Sync" with "Acme Flow"
+      in the admin UI, email templates and error messages. Do **not** change the API
+      path: `/v1/sync` stays until 2027 so customer integrations keep working.
+      412 strings changed.
+  - id: jira-flow-312
+    container: jira-flow
+    type: TICKET
+    title: "FLOW-312: Custom fields with dots in their names are dropped by field mapping"
+    author: chioma
+    reporter: chioma
+    assignee: grace
+    created: 2026-04-15T14:30:00Z
+    updated: 2026-04-28T17:00:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-312
+    mentions_orgs: [globex]
+    body: |
+      **Status:** Done · **Fix version:** flow-engine 2026.04.28 · **Sprint:** FLOW Sprint 14
+      **Story points:** 3 · **Components:** Field mapping · **Labels:** customer-reported
+
+      Reported by Globex: custom fields whose API names contain a dot (for example
+      `region.code`) never arrive in the destination. The field mapper treats the dot
+      as a path separator, looks for a nested `region` object, finds nothing and drops
+      the value silently.
+
+      Steps: create a custom field `region.code` in the source CRM, map it in Acme
+      Flow, run a sync. Expected: value copied. Actual: field empty, no error.
+
+      Fixed by flow-engine PR #713, merged 28 Apr.
+  - id: jira-flow-315
+    container: jira-flow
+    type: TICKET
+    parent: jira-flow-310
+    title: "FLOW-315: Per-workspace lag on the Acme Flow status page"
+    author: raj
+    reporter: raj
+    assignee: grace
+    created: 2026-04-20T10:00:00Z
+    updated: 2026-04-27T13:00:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-315
+    body: |
+      **Status:** In progress · **Fix version:** flow-engine 2026.05.12 · **Sprint:** FLOW Sprint 15
+      **Story points:** 5 · **Components:** Status page
+
+      Support had no way to see a single customer's sync lag during INC-2040. Add a
+      per-workspace lag panel to the internal Flow status page, searchable by workspace
+      id, showing the last 24 hours.
+  - id: jira-flow-351
+    container: jira-flow
+    type: TICKET
+    parent: jira-flow-310
+    title: "FLOW-351: Show sync lag per connection in the admin console"
+    author: grace
+    reporter: lucas
+    assignee: grace
+    created: 2026-04-13T10:30:00Z
+    updated: 2026-04-27T14:00:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-351
+    body: |
+      **Type:** Story · **Status:** In progress · **Priority:** Medium
+      **Fix version:** flow-engine 2026.05.12 · **Sprint:** FLOW Sprint 15, FLOW Sprint 14
+      **Story points:** 8 · **Components:** Admin console
+
+      During the 8 April delays, customers saw "running" while nothing was being
+      written. Support asked for the real lag to be visible.
+
+      Acceptance criteria:
+      - Each connection shows "behind by N minutes" when lag exceeds 5 minutes.
+      - The status turns amber at 15 minutes and red at 60.
+      - Same number is available from the `/v1/sync/connections` API.
+  - id: jira-flow-352
+    container: jira-flow
+    type: TICKET
+    parent: jira-flow-310
+    title: "FLOW-352: Acme Flow component on the public status page"
+    author: grace
+    reporter: bob
+    assignee: yusuf
+    created: 2026-04-14T09:00:00Z
+    updated: 2026-04-24T16:10:00Z
+    web_url: https://jira.acme-demo.example/browse/FLOW-352
+    body: |
+      **Type:** Task · **Status:** In progress · **Priority:** Medium
+      **Sprint:** FLOW Sprint 15 · **Story points:** 2 · **Components:** Status page
+
+      Add an "Acme Flow" component to status.acme-demo.example, driven by the new lag
+      alert, so customers can see a platform-wide delay without opening a ticket.
+      Support wants it before the partner webinar on 14 May.
+  - id: jira-mig-1
+    container: jira-mig
+    type: TICKET
+    title: "KEEL-1: Project Keel — move four services from VMs to Kubernetes"
+    author: raj
+    reporter: raj
+    assignee: priya-nair
+    created: 2026-02-09T15:00:00Z
+    updated: 2026-04-27T10:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-1
+    body: |
+      **Type:** Epic · **Status:** In progress · **Due:** 2026-05-29
+
+      Move svc-export, flow-engine, svc-billing-worker and svc-invoicing off the
+      hand-managed VMs and onto the managed Kubernetes cluster (keel-prod) by the end
+      of May. The VMs are on an OS release that loses security updates in July.
+
+      Child work, in cutover order:
+      - KEEL-20 svc-export — done 24 Mar
+      - KEEL-27 flow-engine — done 2 Apr
+      - KEEL-38 svc-billing-worker — done 18 Apr
+      - KEEL-45 svc-invoicing — planned 12 May
+
+      Supporting tickets: KEEL-5 cluster, KEEL-8 ingress, KEEL-16 dashboards,
+      KEEL-31 network policy, KEEL-35 certificates, KEEL-42 VM decommissioning.
+  - id: jira-mig-12
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-12: Helm chart for svc-export"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-02-23T09:00:00Z
+    updated: 2026-03-20T15:10:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-12
+    body: |
+      **Status:** Done
+
+      Chart for svc-export with separate Deployments for the API and the background
+      export worker (the queue consumer that ships in PR #211). Worker replicas scale
+      on queue depth later; start with 2 API and 2 worker pods.
+
+      Merged as platform-infra PR #603 on 20 Mar.
+  - id: jira-mig-14
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-14: Helm chart for flow-engine"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-03-09T09:00:00Z
+    updated: 2026-03-30T17:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-14
+    body: |
+      **Status:** Done
+
+      Chart for flow-engine: sync workers, webhook receiver and the scheduler as three
+      Deployments. Webhook receiver must keep the `/v1/sync` path. Memory request and
+      limit copied from the VM sizing for a first pass.
+
+      Merged as platform-infra PR #607 on 30 Mar.
+  - id: jira-mig-16
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-16: Dashboards and alerts for workloads on keel-prod"
+    author: raj
+    reporter: raj
+    assignee: grace
+    created: 2026-02-23T09:20:00Z
+    updated: 2026-03-23T11:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-16
+    body: |
+      **Status:** Done
+
+      One Grafana dashboard per migrated service (pods, restarts, CPU and memory
+      against limits, p95 latency, 5xx rate) and alert rules for crash loops and
+      node pressure. Must be in place before the first cutover on 24 Mar.
+  - id: jira-mig-20
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-20: Cut over svc-export to Kubernetes"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-03-02T10:00:00Z
+    updated: 2026-03-24T16:30:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-20
+    body: |
+      **Status:** Done · **Cutover date:** 2026-03-24
+
+      Move svc-export traffic from the VMs to keel-prod using the cutover checklist.
+      Window: Tuesday 24 Mar, 13:00–15:00 UTC.
+
+      Result: traffic at 100% on Kubernetes at 14:40 UTC. About three minutes of 502s
+      at 14:12 during the 50% step (readiness probe pointed at the wrong port; see the
+      cutover retro). VMs kept warm for one week.
+  - id: jira-mig-22
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-22: Autoscale flow-engine sync workers on queue lag"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-03-23T11:00:00Z
+    updated: 2026-04-06T14:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-22
+    body: |
+      **Status:** Done
+
+      CPU is a poor signal for flow-engine: the workers are mostly waiting on partner
+      APIs. Scale the sync worker Deployment on `flow_queue_lag_seconds` instead
+      (target 120 s, min 3, max 16 replicas) via the custom metrics adapter.
+
+      Merged as platform-infra PR #611 on 6 Apr.
+  - id: jira-mig-27
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-27: Cut over flow-engine to Kubernetes"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-03-16T10:00:00Z
+    updated: 2026-04-02T17:20:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-27
+    body: |
+      **Status:** Done · **Cutover date:** 2026-04-02
+
+      Move flow-engine (sync workers, webhook receiver, scheduler) to keel-prod.
+      Window: Thursday 2 Apr, 13:00–16:00 UTC. Webhook receiver goes last.
+
+      Result: 100% on Kubernetes at 15:35 UTC, no customer-visible errors during the
+      window. VMs kept warm until 9 Apr.
+  - id: jira-mig-31
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-31: Network policy — egress allowlist for the payments provider"
+    author: priya-nair
+    reporter: priya-nair
+    assignee: yusuf
+    created: 2026-03-30T09:15:00Z
+    updated: 2026-04-16T15:40:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-31
+    body: |
+      **Status:** Done · **Blocks:** KEEL-38
+
+      The billing worker talks to Stripe. Under the default-deny baseline (PR #609)
+      nothing in the `payments` namespace can reach the internet, and the payments
+      provider requires that our outbound traffic comes from the two NAT addresses
+      registered with them.
+
+      Needed before svc-billing-worker can move:
+      - egress NetworkPolicy allowing only api.stripe.com:443 from `payments`
+      - route `payments` egress through the registered NAT gateway
+
+      This is why the billing-worker cutover moved from 11 Apr to 18 Apr. Implemented
+      in platform-infra PR #620, merged 16 Apr.
+  - id: jira-mig-33
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-33: Review resource requests and limits for every Keel workload"
+    author: raj
+    reporter: raj
+    assignee: tobias
+    created: 2026-04-10T11:30:00Z
+    updated: 2026-04-28T09:45:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-33
+    body: |
+      **Status:** In progress
+
+      Follow-up from INC-2040, where flow-engine pods hit their 512Mi limit. Compare
+      requests and limits in every chart against two weeks of real usage and fix any
+      workload that is within 30% of its limit at p99.
+
+      Progress (28 Apr): svc-export and flow-engine reviewed; svc-export worker raised
+      to 1.5Gi. svc-billing-worker to review after a full week on the cluster.
+  - id: jira-mig-35
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-35: cert-manager for keel ingress certificates"
+    author: priya-nair
+    reporter: priya-nair
+    assignee: yusuf
+    created: 2026-04-07T10:00:00Z
+    updated: 2026-04-24T13:10:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-35
+    body: |
+      **Status:** Done
+
+      Replace the manually uploaded certificates on keel ingress with cert-manager and
+      an ACME ClusterIssuer, so renewals happen without a person.
+
+      PR #618 added the issuers (merged 17 Apr). PR #622 (merged 24 Apr) removed the
+      staging issuer from production after it was picked up for a renewal.
+  - id: jira-mig-38
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-38: Cut over svc-billing-worker to Kubernetes"
+    author: raj
+    reporter: raj
+    assignee: priya-nair
+    created: 2026-03-30T10:00:00Z
+    updated: 2026-04-20T10:15:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-38
+    relations:
+      - { type: RELATED, to: jira-mig-31 }
+    body: |
+      **Status:** Done · **Cutover date:** 2026-04-18
+
+      Move svc-billing-worker to the `payments` namespace on keel-prod. Originally
+      planned for 11 Apr; moved to Saturday 18 Apr once KEEL-31 (egress allowlist for
+      the payments provider) was known to be a blocker.
+
+      Window: Sat 18 Apr, 07:00–09:00 UTC, the lowest renewal volume of the week.
+      Workers were scaled to zero on the VMs before the pods started, so no renewal
+      could be charged twice.
+
+      Result: all 12 replicas running on Kubernetes at 08:05 UTC. Priya Natarajan
+      verified renewals afterwards: the 08:00 and 09:00 renewal batches (1,812 charges)
+      completed with no duplicates and no retry spike. VMs stopped 20 Apr.
+  - id: jira-mig-40
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-40: Evaluate a dedicated cluster for Globex Corporation"
+    author: raj
+    reporter: raj
+    assignee: priya-nair
+    created: 2026-04-15T08:30:00Z
+    updated: 2026-04-28T16:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-40
+    mentions_orgs: [globex]
+    body: |
+      **Status:** In progress · **Decision due:** 2026-05-15
+
+      Globex Corporation's procurement team asked on 14 Apr for a dedicated cluster
+      (or at least dedicated nodes) and for their data to stay in the EU. Their
+      expansion to 750 seats depends on the answer.
+
+      Scope of the evaluation (about three weeks of work):
+      - option A: dedicated node pool on keel-prod with taints and a separate namespace
+      - option B: a separate cluster in eu-central-1 run from the same Terraform
+      - what each means for on-call, upgrades and the Keel timeline
+      - which of our services would need workspace-aware deployment
+
+      Options write-up in the KEEL space. Decision with Raj and the account team by
+      15 May.
+  - id: jira-mig-42
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-42: Decommission the svc-export and flow-engine VMs"
+    author: raj
+    reporter: raj
+    assignee: yusuf
+    created: 2026-04-13T09:00:00Z
+    updated: 2026-04-27T11:00:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-42
+    body: |
+      **Status:** To Do · **Due:** 2026-05-08
+
+      Both services have been on Kubernetes for over three weeks. Snapshot the disks,
+      delete the six VMs (3 svc-export, 3 flow-engine), remove their DNS records and
+      monitoring targets. Saves roughly $5,200 a month.
+  - id: jira-mig-45
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-45: Cut over svc-invoicing to Kubernetes"
+    author: raj
+    reporter: raj
+    assignee: kenji
+    created: 2026-04-14T10:00:00Z
+    updated: 2026-04-29T09:30:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-45
+    body: |
+      **Status:** To Do · **Planned cutover:** 2026-05-12
+
+      Last of the four Keel services. Planned for Tuesday 12 May, 07:00–09:00 UTC,
+      after the April invoice run and before the mid-month one.
+
+      Prerequisites: the svc-invoicing Helm chart (platform-infra PR #625, in review),
+      the PDF renderer's font files moved into the image, and the VAT change in
+      svc-invoicing merged first so we don't cut over mid-review. Priya Nair pairs on
+      the day.
+  - id: jira-mig-47
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-47: Runbook — roll a service back from Kubernetes to its VMs"
+    author: priya-nair
+    reporter: priya-nair
+    assignee: dana
+    created: 2026-04-20T14:00:00Z
+    updated: 2026-04-29T15:20:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-47
+    body: |
+      **Status:** In progress
+
+      Once the VMs are deleted (KEEL-42) a rollback means rebuilding them. Write the
+      runbook for that case: Terraform module to recreate a service's VMs from the
+      last snapshot, DNS weights back to the VM pool, and how long each step takes.
+      Dry run against svc-export on staging before 8 May.
+  - id: jira-mig-5
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-5: Provision keel-prod and keel-staging clusters"
+    author: priya-nair
+    reporter: raj
+    assignee: priya-nair
+    created: 2026-02-10T09:30:00Z
+    updated: 2026-02-27T16:45:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-5
+    body: |
+      **Status:** Done · **Resolution:** Fixed
+
+      Provision two managed clusters in eu-west-1 via Terraform (platform-infra PR #601).
+
+      Production (keel-prod): Kubernetes 1.29, one system pool of 3 × m6i.large and a
+      general pool `pool-general` of m6i.2xlarge nodes, autoscaling 4 to 12.
+      Staging (keel-staging): same versions, general pool 2 to 4 nodes.
+
+      Both clusters use the managed control plane with private endpoints only; kubectl
+      goes through the bastion. Done 27 Feb after the node pool quota increase came
+      through on the 26th.
+  - id: jira-mig-8
+    container: jira-mig
+    type: TICKET
+    parent: jira-mig-1
+    title: "KEEL-8: Ingress controller and DNS for the keel clusters"
+    author: raj
+    reporter: raj
+    assignee: yusuf
+    created: 2026-02-16T10:00:00Z
+    updated: 2026-03-06T12:20:00Z
+    web_url: https://jira.acme-demo.example/browse/KEEL-8
+    body: |
+      **Status:** Done
+
+      Install ingress-nginx and external-dns on keel-prod and keel-staging so services
+      get `*.keel.acme-demo.example` hostnames, and route the existing public hostnames
+      by weighted DNS during each cutover.
+
+      Done in platform-infra PR #605. Weighted records let a cutover move traffic
+      10% → 50% → 100% without changing what customers call.
+  - id: jira-pay-103
+    container: jira-pay
+    type: TICKET
+    title: "PAY-103: Don't emit renewal_failed twice when a retried charge fails again"
+    author: alice
+    reporter: alice
+    assignee: fatima
+    created: 2026-04-24T14:00:00Z
+    updated: 2026-04-24T14:00:00Z
+    web_url: https://jira.acme-demo.example/browse/PAY-103
+    body: |
+      **Status:** To Do
+
+      Spotted while reviewing PR #494: if a renewal's final retry fails after a
+      worker restart, the event can be emitted twice and the dunning schedule would
+      start twice. Use the renewal id as an idempotency key on the event.
+  - id: jira-pay-88
+    container: jira-pay
+    type: TICKET
+    title: "PAY-88: Dunning email sequence"
+    author: marcus
+    reporter: marcus
+    assignee: fatima
+    created: 2026-04-14T09:00:00Z
+    updated: 2026-04-28T15:00:00Z
+    web_url: https://jira.acme-demo.example/browse/PAY-88
+    body: |
+      **Status:** In progress · **Epic:** Dunning · **Target:** 2026-05-19
+
+      Build the dunning schedule from the proposal: consume `renewal_failed`, send
+      emails on day 1, 4 and 10, final notice on day 14, hand off to suspension on day
+      21. Stop on successful payment.
+
+      Done so far: events (PR #494, merged 22 Apr). Scheduler in PR #496.
+  - id: jira-pay-89
+    container: jira-pay
+    type: TICKET
+    title: "PAY-89: Dunning email copy"
+    author: priya
+    reporter: priya
+    assignee: fatima
+    created: 2026-04-15T10:20:00Z
+    updated: 2026-04-24T11:00:00Z
+    web_url: https://jira.acme-demo.example/browse/PAY-89
+    body: |
+      **Status:** In progress
+
+      Four emails: payment failed (day 1), reminder (day 4), second reminder (day 10),
+      final notice (day 14). Plain tone, one button, no threats. Nina Park is reviewing
+      the copy for the product voice; legal only needs to see the final-notice wording.
+
+      Drafts are in the Engineering Drive folder.
+  - id: jira-pay-90
+    container: jira-pay
+    type: TICKET
+    title: "PAY-90: Suspend workspaces on day 21 of a failed renewal"
+    author: marcus
+    reporter: marcus
+    assignee: priya
+    created: 2026-04-14T09:10:00Z
+    updated: 2026-04-27T10:00:00Z
+    web_url: https://jira.acme-demo.example/browse/PAY-90
+    body: |
+      **Status:** To Do · **Target:** 2026-05-19
+
+      On day 21 of the dunning schedule, set the workspace to read-only and show a
+      banner to owners. Data is kept for 90 days. Reactivate immediately when payment
+      succeeds. Needs a feature flag so support can extend a workspace by 7 days.

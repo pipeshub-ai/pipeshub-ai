@@ -1,3 +1,7 @@
+import {
+  createIfAbsent,
+  setMigrationFlag,
+} from '../../../../libs/secrets/migrationFlag';
 import type { Types } from 'mongoose';
 import { Logger } from '../../../../libs/services/logger.service';
 import { KeyValueStoreService } from '../../../../libs/services/keyValueStore.service';
@@ -40,10 +44,12 @@ export class SignInMethodsRemovalMigration {
         return result;
       }
     } catch (error) {
-      this.logger.warn(
-        'Failed to read sign-in methods removal flag; proceeding with idempotent run',
+      // An unreadable flag is not "not done": skipping is safe, a re-run is not.
+      this.logger.error(
+        'Sign-in methods removal skipped: its completion flag could not be read',
         { error: error instanceof Error ? error.message : 'Unknown error' },
       );
+      return result;
     }
 
     await this.copyAzureAdConfig(result);
@@ -55,7 +61,8 @@ export class SignInMethodsRemovalMigration {
 
     if (result.errored === 0) {
       try {
-        await this.kvStore.set<string>(
+        await setMigrationFlag(
+          this.kvStore,
           configPaths.signInMethodsRemovalMigration,
           MIGRATION_FLAG_DONE,
         );
@@ -82,8 +89,12 @@ export class SignInMethodsRemovalMigration {
         configPaths.auth.microsoft,
       );
       if (microsoft) return;
-      await this.kvStore.set<string>(configPaths.auth.microsoft, azureAd);
-      result.azureAdConfigCopied = true;
+      // Only if no Microsoft settings were saved since the read above.
+      if (
+        await createIfAbsent(this.kvStore, configPaths.auth.microsoft, azureAd)
+      ) {
+        result.azureAdConfigCopied = true;
+      }
     } catch (error) {
       result.errored += 1;
       this.logger.error('Failed to copy Azure AD settings to Microsoft', {

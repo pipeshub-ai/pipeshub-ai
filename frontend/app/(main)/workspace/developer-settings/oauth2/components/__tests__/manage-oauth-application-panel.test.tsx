@@ -14,11 +14,14 @@ vi.mock('@/chat/components/chat-panel/expansion-panels/connectors-collections', 
 }));
 
 const getOAuthClient = vi.hoisted(() => vi.fn());
+const updateOAuthClient = vi.hoisted(() => vi.fn());
+const regenerateOAuthClientSecret = vi.hoisted(() => vi.fn());
 vi.mock('../../api', () => ({
   Oauth2Api: {
     getOAuthClient,
+    updateOAuthClient,
     getScopes: vi.fn().mockResolvedValue({ scopes: {} }),
-    regenerateOAuthClientSecret: vi.fn(),
+    regenerateOAuthClientSecret,
   },
 }));
 vi.mock('../../../../service-accounts/api', () => ({
@@ -111,6 +114,58 @@ describe('ManageOAuthApplicationPanel for an app someone else created', () => {
   });
 });
 
+describe('ManageOAuthApplicationPanel generating a new client secret', () => {
+  const manage = text.manageApplication;
+
+  afterEach(() => {
+    cleanup();
+    regenerateOAuthClientSecret.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  async function askForNewSecret() {
+    await openPanelFor(ME);
+    fireEvent.click(screen.getByRole('button', { name: manage.generateSecret }));
+  }
+
+  const confirmButton = () => screen.getByRole('button', { name: manage.regenerateConfirmAction }) as HTMLButtonElement;
+
+  it('says what stops working and changes nothing until it is confirmed', async () => {
+    await askForNewSecret();
+
+    expect(regenerateOAuthClientSecret).not.toHaveBeenCalled();
+    expect(await screen.findByText(manage.regenerateTypedConfirmBodyLine2)).toBeTruthy();
+    expect(screen.getByText(manage.regenerateTypedConfirmBodyLine1.replace('{{name}}', 'Payroll'))).toBeTruthy();
+    expect(confirmButton().disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: text.create.cancel }));
+    await waitFor(() => expect(screen.queryByText(manage.regenerateTypedConfirmBodyLine2)).toBeNull());
+    expect(regenerateOAuthClientSecret).not.toHaveBeenCalled();
+  });
+
+  it('shows the new secret once confirmed', async () => {
+    regenerateOAuthClientSecret.mockResolvedValue({ clientSecret: 'new-value', message: 'Done' });
+    await askForNewSecret();
+    fireEvent.change(await screen.findByTestId('typed-confirm-input'), { target: { value: 'Payroll' } });
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(regenerateOAuthClientSecret).toHaveBeenCalledWith('a1'));
+    await waitFor(() => expect(screen.queryByText(manage.regenerateTypedConfirmBodyLine2)).toBeNull());
+    expect(await screen.findByText(manage.newSecretLabel)).toBeTruthy();
+  });
+
+  it('stays open to try again when it fails', async () => {
+    regenerateOAuthClientSecret.mockRejectedValue(new Error('no'));
+    await askForNewSecret();
+    fireEvent.change(await screen.findByTestId('typed-confirm-input'), { target: { value: 'Payroll' } });
+    fireEvent.click(confirmButton());
+
+    await waitFor(() => expect(regenerateOAuthClientSecret).toHaveBeenCalled());
+    await waitFor(() => expect(confirmButton().disabled).toBe(false));
+    expect(screen.queryByText(manage.newSecretLabel)).toBeNull();
+  });
+});
+
 describe('ManageOAuthApplicationPanel when another app is opened in it', () => {
   afterEach(() => {
     cleanup();
@@ -148,5 +203,59 @@ describe('ManageOAuthApplicationPanel when another app is opened in it', () => {
 
     // Nothing is picked for this app yet.
     expect(screen.getAllByText(en.knowledgeLimit.pickOne).length).toBeGreaterThan(0);
+  });
+});
+
+describe('ManageOAuthApplicationPanel redirect URI check on save', () => {
+  afterEach(() => {
+    cleanup();
+    updateOAuthClient.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  async function addRedirect(value: string) {
+    await openPanelFor(ME);
+    fireEvent.click(screen.getByText(text.create.addRedirectUri));
+    const fields = screen.getAllByPlaceholderText('https://yourapp.com/callback');
+    fireEvent.change(fields[fields.length - 1], { target: { value } });
+    fireEvent.click(screen.getByRole('button', { name: text.manageApplication.saveChanges }));
+  }
+
+  it('saves when every redirect URI is accepted', async () => {
+    await addRedirect('https://other.example/cb');
+    await waitFor(() => expect(updateOAuthClient).toHaveBeenCalled());
+  });
+
+  it('names the https rule for a plain http URI and does not save', async () => {
+    await addRedirect('http://example.com/cb');
+    expect(await screen.findByText(text.create.errorRedirectInsecure)).toBeTruthy();
+    expect(updateOAuthClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('ManageOAuthApplicationPanel knowledge limit on save', () => {
+  afterEach(() => {
+    cleanup();
+    updateOAuthClient.mockReset();
+    useUserStore.setState({ profile: null });
+  });
+
+  // A stored limit the API would now refuse must not block an edit to another field.
+  it('leaves an unchanged limit out of the update', async () => {
+    await openPanelFor(ME);
+    getOAuthClient.mockResolvedValue({
+      ...app(ME),
+      knowledgeLimit: { apps: ['app-1'], recordGroups: [], records: [] },
+    });
+    cleanup();
+    renderInTheme(
+      <ManageOAuthApplicationPanel open onOpenChange={() => {}} clientId="a1" onSaved={() => {}} />
+    );
+    fireEvent.change(await screen.findByDisplayValue('Payroll'), { target: { value: 'Payroll 2' } });
+    fireEvent.click(screen.getByRole('button', { name: text.manageApplication.saveChanges }));
+
+    await waitFor(() => expect(updateOAuthClient).toHaveBeenCalled());
+    expect(updateOAuthClient.mock.calls[0][1]).not.toHaveProperty('knowledgeLimit');
+    expect(updateOAuthClient.mock.calls[0][1]).toMatchObject({ name: 'Payroll 2' });
   });
 });

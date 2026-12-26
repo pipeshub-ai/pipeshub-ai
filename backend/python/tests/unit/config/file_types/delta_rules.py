@@ -48,19 +48,42 @@ REASONS: dict[str, str] = {
                      "application/vnd.ms-excel is read as XLS)",
     "package-not-text": "a FILE stored as text/plain whose bytes are a package (msg, odt, rtf, xlsm, docm, dotx, "
            "potx, pptm) is read as that package, not as text (listed cell by cell below)",
+    "markdown-extension": ".markdown is Markdown's other name: an extension of the md type, so the lists that name its "
+                          "extensions and previews gain it",
+    "log-cfg-over-tabular-mime": "a .log or .cfg a source labels text/csv or text/tab-separated-values is read as "
+                                 "capped plain text, not as a table (listed cell by cell below)",
+    "sheets-reconciled": "csv, tsv, xlsx and xls are reconciled block by block: an update keeps the record's copy and "
+                         "diffs it, so it no longer replaces the whole record (clears_embeddings_first is false)",
+    "raster-images": "gif, bmp and tiff (tif) are read by the image route where main stored them unread: the gate "
+                     "takes them, the dispatch reaches process_image, the parse format is the type's own, and the "
+                     "mime names the type's extension",
+    "refused-before-dedup": "a CODE_FILE the code route refuses by its name (a .lock file) is refused where the twin would be "
+                            "chosen, with the same status and reason the processor writes: the dispatch no longer hands it to "
+                            "the code reader (legacy '-' for 'process_code_document'; the gate already refused it)",
 }
 
 # The lists a reason changes; each list test checks the change is only that.
 GLOBAL_REASONS: dict[str, str] = {
     "ExtensionTypes": "new-type", "MimeTypes": "new-type",
     "EXCLUDABLE_FILE_EXTENSIONS": "filter-options", "file_extension_filter": "filter-options", "libreoffice_probe_inputs": "new-type",
+    "FILE_MIME_TYPES": "markdown-extension, raster-images", "github.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
+    "gitlab.PREVIEW_RENDERABLE_EXTENSIONS": "markdown-extension",
+    "RECONCILIATION_ENABLED_EXTENSIONS": "sheets-reconciled", "RECONCILIATION_ENABLED_MIME_TYPES": "sheets-reconciled",
+    "WEB_FILE_TYPES": "raster-images",
 }
 
 # The only cells main already indexed (gate ok, a handler reached) whose decision may change, each
-# reviewed: the raw package bytes main read as Markdown text. Any other such cell changing fails.
+# reviewed: the raw package bytes main read as Markdown text, and the logs and configs main read as tables.
+# Any other such cell changing fails.
 EXISTING_CELL_EXCEPTIONS: dict[str, str] = {
-    json.dumps([ext, "text/plain", f"file.{ext}", "FILE"]): "package-not-text"
-    for ext in ("msg", "odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm")
+    **{
+        json.dumps([ext, "text/plain", f"file.{ext}", "FILE"]): "package-not-text"
+        for ext in ("msg", "odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm")
+    },
+    **{
+        json.dumps([ext, mime, f"file.{ext}", "FILE"]): "log-cfg-over-tabular-mime"
+        for ext in ("log", "cfg") for mime in ("text/csv", "text/tab-separated-values")
+    },
 }
 
 NEW_TYPES = frozenset({"msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"})
@@ -74,6 +97,16 @@ NEW_MIMES = frozenset({
 _XLSM_MIME = "application/vnd.ms-excel.sheet.macroenabled.12"
 _PPTM_MIME = "application/vnd.ms-powerpoint.presentation.macroenabled.12"
 _PPTM_COLUMNS = frozenset({"gate", "legacy", "parse_format", "kind"})
+RASTER_EXTENSIONS = {"gif": "gif", "bmp": "bmp", "tif": "tiff", "tiff": "tiff"}  # extension -> parse format
+RASTER_MIMES = {"image/gif": "gif", "image/bmp": "bmp", "image/tiff": "tiff"}  # mime -> parse format and hint
+
+
+def raster_extension_mime(extension: object) -> str | None:
+    """The mime a raster image's extension now maps to (FILE_MIME_TYPES, reason raster-images), else None."""
+    if not isinstance(extension, str):
+        return None
+    fmt = RASTER_EXTENSIONS.get(extension.strip().lstrip(".").lower())
+    return f"image/{fmt}" if fmt else None
 CODE_GRAMMARS = frozenset({"pyi", "mts", "cts", "scala", "groovy", "gradle", "lua"})
 
 COLUMNS = ("extension", "mime", "name", "record_type", "gate", "legacy", "parse_format",
@@ -188,6 +221,21 @@ class Oracle:
         return None
 
 
+# The names of the reviewed cells of ``refused-before-dedup``, written by hand: the rule checks the production name skip, so it
+# must not ask it. A name is added here by a reviewer, with its cell, never by what production refuses.
+REFUSED_BEFORE_DEDUP_NAMES = frozenset({"file.lock"})
+
+
+def _refused_before_dedup(row: list[Any]) -> bool:
+    """A CODE_FILE main's gate refused, whose dispatch handed it to the code reader, by a name the code route refuses.
+
+    Only a cell the gate already refused (never one main indexed), and only the reviewed names."""
+    return (
+        row[3] == "CODE_FILE" and row[5] == "process_code_document" and not main_indexed(row)
+        and str(row[4]).startswith("FILE_TYPE_NOT_SUPPORTED") and row[2] in REFUSED_BEFORE_DEDUP_NAMES
+    )
+
+
 def main_indexed(row: list[Any]) -> bool:
     """Whether main read this cell: its gate let it through and its dispatch reached a parser."""
     return row[4] == "ok" and not str(row[5]).startswith("!")
@@ -207,8 +255,20 @@ def _read_by_its_name(row: list[Any], name_ext: str | None, new: object) -> bool
     )
 
 
+# The spellings a spreadsheet update is reconciled by, exactly as ``clears_embeddings_first`` matches them.
+_SHEET_EXTENSIONS = frozenset({"csv", "tsv", "xlsx", "xls"})
+_SHEET_MIMES = frozenset({
+    "text/csv", "text/tab-separated-values", "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+})
+
+
 def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> str | None:
     """The reason a row's *column* may now read *new*, or None when no reviewed reason covers it."""
+    if column == "clears_embeddings_first" and new is False and (row[0] in _SHEET_EXTENSIONS or row[1] in _SHEET_MIMES):
+        return "sheets-reconciled"
+    if column == "legacy" and new == "-" and _refused_before_dedup(row):
+        return "refused-before-dedup"
     decided, expected = oracle.reader_value(row, column)
     if decided:
         # Binding: no other reason may accept a tier or kind the labels' reader does not have.
@@ -219,6 +279,10 @@ def classify_cell(oracle: Oracle, row: list[Any], column: str, new: object) -> s
     e, m = _ext(ext), _mime(mime)
     name_ext = name.rsplit(".", 1)[-1].lower() if "." in name else None
     i = COLUMNS.index(column)
+    if e in RASTER_EXTENSIONS or m in RASTER_MIMES:
+        fmt = RASTER_EXTENSIONS.get(e) or RASTER_MIMES.get(m)  # type: ignore[call-overload]
+        want = {"gate": "ok", "legacy": "process_image", "parse_format": fmt}.get(column, new)
+        return "raster-images" if new == want else None
     if e in NEW_TYPES or m in NEW_MIMES or (
         name_ext in NEW_TYPES and (record_type == "CODE_FILE" or e in (None, "", "unknown"))
     ):
@@ -253,6 +317,8 @@ def classify_mime(oracle: Oracle, mime: str | None, new: object) -> str | None:
         return "xlsm-mime"
     if m in NEW_MIMES:
         return "new-type"
+    if m in RASTER_MIMES:
+        return "raster-images" if new == RASTER_MIMES[m] else None
     if isinstance(m, str) and m != mime and oracle.mimes.get(m) == new:
         return "any-spelling"
     return None

@@ -1,16 +1,20 @@
 'use client'
 
 import { IconFontScript } from '@/app/components/ui/icon-font-script';
+import '@/app/components/ui/shimmer-clock';
+import '@/app/components/ui/surface-morph';
+import { LoaderMark } from '@/app/components/ui/loader-mark';
 import React, { Suspense, useEffect, useState } from "react"
-import { Flex, Box, Text } from "@radix-ui/themes"
-import { MaterialIcon } from "../components/ui/MaterialIcon"
+import { usePathname } from "next/navigation"
+import { Flex, Box } from "@radix-ui/themes"
 import { ThemeProvider, ThemeScript } from "../components/theme-provider"
 import { SWRConfig } from "swr"
 import { axiosFetcher } from "@/lib/api"
-import { logoutAndRedirect } from "@/config"
 import { UploadProgressTracker } from "../components/upload-progress-tracker"
+import { SetupRequiredCard } from "./components/setup-required-card"
+import { SetupPanel } from "./components/setup-panel"
 import { ToastContainer } from "../components/feedback"
-import { I18nextProvider, useTranslation } from 'react-i18next'
+import { I18nextProvider } from 'react-i18next'
 import i18n from '@/lib/i18n/config'
 import { useLanguageStore } from '@/lib/store/language-store'
 import { UserProfileInitializer } from './components/user-profile-initializer'
@@ -18,13 +22,15 @@ import { OrgProfileInitializer } from './components/org-profile-initializer'
 import { ElectronLocalSyncBootstrap } from './components/electron-local-sync-bootstrap'
 import { UserBackgroundSurvey } from "./components/surveys/user-background"
 import { OnboardingTour } from "./components/tours/onboarding"
-import { useOnboardingRedirect } from "./onboarding/use-onboarding-redirect"
+import { GettingStartedGuide } from "./components/getting-started/guide"
 import { useAppliedSidebarWidth } from "@/lib/store/sidebar-width-store"
 import { AuthGuard } from '@/app/components/ui/auth-guard'
 import { HealthGate } from '@/app/components/ui/health-gate'
+import { LicenseBanners } from '@/app/components/license-notices/license-banners'
+import { UpdateBanner } from '@/app/components/update-notice/update-banner'
 import { AuthHydrator } from '@/lib/store/auth-hydrator'
 import { OrgUrlCleaner } from '@/lib/navigation'
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store'
+import { useUserStore, selectNeedsFullName } from '@/lib/store/user-store'
 import { FullNameDialog } from './components/full-name-dialog'
 import { AppLayoutExtras, BrandProvider } from '@/config'
 import { ServerUrlGuard } from '@/app/components/electron/server-url-setup'
@@ -35,6 +41,9 @@ import { useNavHidden } from '@/app/components/sidebar/use-nav-hidden'
 import { SIDEBAR_WIDTH } from "@/app/components/sidebar/constants"
 import { MobileMenuButton } from './components/mobile-menu-button'
 import { useInboxLive } from '@/lib/harness-jobs/use-inbox-live'
+import ChatSidebar from './chat/sidebar'
+import { isChatRailPath } from './chat/sidebar/chat-rail-routes'
+import { LostScriptWatch, RouteLoadingCover, SidebarSlot } from './components/route-loading'
 
 // Extra pixels beyond sidebarWidth needed to accommodate the "More Chats"
 // secondary panel that SidebarBase adds when open (it widens the cluster).
@@ -49,7 +58,6 @@ export default function RootLayout({
   sidebar: React.ReactNode
 }) {
   const [mounted, setMounted] = useState(false)
-  const { t } = useTranslation()
   const language = useLanguageStore((state) => state.language)
 
   // Set mounted flag and sync i18n after hydration
@@ -79,8 +87,27 @@ export default function RootLayout({
       <head>
         <ThemeScript />
         <IconFontScript />
+        <LostScriptWatch />
       </head>
-      <body style={{ backgroundColor: 'var(--olive-1, #f8f8f5)' }}>
+      <body style={{ backgroundColor: 'var(--surface-raised)' }}>
+        {/* In the page's first HTML, before any script runs: the page loader, already moving, so a reload never
+            shows a blank screen. The app's loading screen takes its place on the first render, on the same clock. */}
+        {!mounted && (
+          <div
+            aria-hidden
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 2147483647,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: 'var(--olive-1)',
+            }}
+          >
+            <LoaderMark size={64} />
+          </div>
+        )}
         <I18nextProvider i18n={i18n}>
           <BrandProvider>
             <ThemeProvider>
@@ -88,13 +115,6 @@ export default function RootLayout({
             <Suspense fallback={null}>
               <OrgUrlCleaner />
             </Suspense>
-            {/* Landscape block — pure CSS visibility, no JS */}
-            <div className="landscape-block-overlay">
-              <MaterialIcon name="screen_rotation" size={48} color="var(--gray-11)" />
-              <Text size="3" style={{ color: 'var(--gray-11)', maxWidth: '220px' }}>
-                {t('common.rotateLandscape')}
-              </Text>
-            </div>
             <ServerUrlGuard>
               <AuthGuard>
                 <HealthGate>
@@ -126,21 +146,19 @@ function AppLayout({
 }) {
   const sidebarWidth = useAppliedSidebarWidth()
   const navHidden = useNavHidden()
+  // One chat rail for every page that shows it, kept here rather than in each page's sidebar slot, which would
+  // build it again on every move between those pages.
+  const chatRail = isChatRailPath(usePathname())
 
   // ── Full-name guard ────────────────────────────────────────────────────────
-  const profile = useUserStore((s) => s.profile)
-  const isProfileInitialized = useUserStore(selectIsProfileInitialized)
+  const showFullNameDialog = useUserStore(selectNeedsFullName)
   const updateProfile = useUserStore((s) => s.updateProfile)
-
-  const showFullNameDialog =
-    isProfileInitialized && (!profile?.fullName || profile.fullName.trim() === '')
 
   const handleFullNameSuccess = (savedFullName: string) => {
     updateProfile({ fullName: savedFullName })
   }
   // ──────────────────────────────────────────────────────────────────────────
 
-  useOnboardingRedirect()
   // The Needs you count for the badge, the menu dot and the Jobs page; after NotificationProvider opens its socket.
   useInboxLive()
 
@@ -148,11 +166,8 @@ function AppLayout({
     <SWRConfig
       value={{
         fetcher: axiosFetcher,
-        onError: (error) => {
-          if (error?.type === 'AUTHENTICATION_ERROR') {
-            logoutAndRedirect()
-          }
-        },
+        // apiClient owns sign-out. A 401 that reaches a hook came back after a successful refresh: a retry cannot fix it and costs a refresh.
+        shouldRetryOnError: (error) => error?.statusCode !== 401,
       }}
     >
       <NotificationProvider />
@@ -169,7 +184,7 @@ function AppLayout({
         style={{
           width: '100%',
           overflow: 'hidden',
-          backgroundColor: 'var(--slate-2)',
+          backgroundColor: 'var(--surface-raised)',
         }}
       >
         {/* Sidebar slot — on desktop renders inline with a collapsible animation;
@@ -187,12 +202,17 @@ function AppLayout({
             maxWidth: navHidden
               ? 0
               : `${sidebarWidth + SIDEBAR_SECONDARY_PANEL_EXTRA_PX}px`,
-            overflow: 'hidden',
+            // Visible while open so the floating secondary panel ("More ...") is not clipped
+            overflow: navHidden ? 'hidden' : 'visible',
             visibility: navHidden ? 'hidden' : 'visible',
+            opacity: navHidden ? 0 : 1,
             flexShrink: 0,
+            // Opening takes a surface's time; closing is quicker and fades the
+            // contents so they read as gone before the gap has closed. Both are
+            // 0ms under reduced motion (the motion roles zero out).
             transition: navHidden
-              ? 'max-width 0.28s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s linear 0.28s'
-              : 'max-width 0.28s cubic-bezier(0.4, 0, 0.2, 1)',
+              ? 'max-width var(--motion-control) var(--motion-ease), opacity var(--motion-control) var(--motion-ease), visibility 0s linear var(--motion-control)'
+              : 'max-width var(--motion-surface) var(--motion-ease), opacity var(--motion-surface) var(--motion-ease)',
             position: 'relative',
             // Must be an explicit height so the SidebarBase's height:'100%'
             // chain resolves correctly (this Box is a flex child of the outer
@@ -201,12 +221,19 @@ function AppLayout({
             height: '100%',
           }}
         >
-          {sidebar}
+          {chatRail ? (
+            <Suspense>
+              <ChatSidebar />
+            </Suspense>
+          ) : (
+            <SidebarSlot>{sidebar}</SidebarSlot>
+          )}
         </Box>
 
         {/* Main content area — zIndex: 0 creates a stacking context so
             page-internal z-indexes don't compete with the sidebar's
-            secondary panel (zIndex: 10 in root context). */}
+            secondary panel (zIndex: 10 in root context). position: relative
+            also bounds the page-change loader to this column. */}
         <Flex
           key="app-main-column"
           direction="column"
@@ -219,17 +246,23 @@ function AppLayout({
           <SidebarExpandButton placement="shell" />
           {/* Mobile hamburger — fixed top-left, only on routes with a mobile sidebar. */}
           <MobileMenuButton key="app-mobile-menu-anchor" />
+          <LicenseBanners key="license-banners" />
+          <UpdateBanner key="update-banner" />
           <Box
             key="app-main-scroll"
             data-app-main-scroll
-            className="no-scrollbar"
             style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden' }}
           >
             {children}
           </Box>
+          {/* The page-change loader, over this column only: the sidebar stays on screen while a page loads. */}
+          <RouteLoadingCover key="app-route-loading-cover" />
         </Flex>
 
         <UploadProgressTracker key="upload-progress-tracker" />
+        {/* What a refused action needs when no chat composer is on screen to show it. */}
+        <SetupRequiredCard key="setup-required-card" floating />
+        <SetupPanel key="setup-panel" />
         {/* Full-name guard — blocks access until the user sets their full name */}
         <FullNameDialog
           key="full-name-dialog"
@@ -239,6 +272,7 @@ function AppLayout({
         <AppLayoutExtras key="app-layout-extras" />
         {/* User background survey — shown once after login/onboarding */}
         <UserBackgroundSurvey key="user-background-survey" />
+        <GettingStartedGuide key="getting-started-guide" />
         {/* Onboarding tour card — bottom-left corner, guides new users through first steps.
              Currently gated by the NEXT_PUBLIC_ONBOARDING_TOUR_ACTIVE env var.
              TODO: replace the env-var flag with an API call (similar to the onboarding flow above):

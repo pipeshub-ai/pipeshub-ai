@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from logging import getLogger
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -186,6 +187,17 @@ class TestHandlerFailure:
         await _until(lambda: handler.seen[-1:] == [2])
         assert handler.seen == [1, 2]
         await consumer.stop()
+
+    @pytest.mark.parametrize("value", ["[1, 2]", "42"])
+    async def test_json_that_is_not_an_object_is_not_tried_again(self, value: str) -> None:
+        handler = Subscriber()
+        consumer = RedisStreamsBroadcastConsumer(getLogger("test"), _config())
+        consumer.message_handler = handler
+        # Each in-place retry sleeps first, holding up every message behind it.
+        with patch("app.services.messaging.redis_streams.broadcast_consumer.asyncio.sleep", AsyncMock()) as slept:
+            await consumer._handle(TOPIC, "1-0", {"value": value})
+        slept.assert_not_awaited()
+        assert handler.seen == []
 
 
 class TestReading:

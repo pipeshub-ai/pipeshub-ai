@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -27,12 +27,15 @@ from app.config.configuration_service import ConfigurationService
 from app.config.constants.arangodb import OriginTypes
 from app.config.constants.http_status_code import HttpStatusCode
 from app.config.constants.service import (
+    READER_LIMIT_CLAIM,
     DefaultEndpoints,
     TokenScopes,
     config_node_constants,
 )
 from app.services.artifact_registry.versioning import resolve_storage_version
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import mint_service_token
+from app.utils.request_context import inject_request_headers
 
 from .models import (
     RecordAccessDeniedError,
@@ -40,6 +43,9 @@ from .models import (
     RecordTooLargeError,
     ResolvedRecordContent,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -146,8 +152,13 @@ class ConnectorBackedContentStrategy:
     endpoint (origin=CONNECTOR).
 
     Uses a `record:content`-scoped JWT that carries `userId` so the endpoint
-    can enforce the ACL independently of the caller.
+    can enforce the ACL independently of the caller, and the limit of the
+    connected app behind the run (`connection_sources`), which bounds the linked
+    items the content names as well.
     """
+
+    def __init__(self, connection_sources: Mapping[str, Iterable[str]] | None = None) -> None:
+        self._connection_sources = connection_sources
 
     def supports(self, record: Any) -> bool:
         origin = _record_attr(record, "origin", "origin")
@@ -185,6 +196,9 @@ class ConnectorBackedContentStrategy:
                     "orgId": actor.org_id,
                     "userId": actor.user_id,
                     "scopes": [TokenScopes.RECORD_CONTENT.value],
+                    **({} if self._connection_sources is None else {
+                        READER_LIMIT_CLAIM: {key: sorted(ids) for key, ids in self._connection_sources.items()},
+                    }),
                 },
             )
 
@@ -206,7 +220,7 @@ class ConnectorBackedContentStrategy:
         if version is not None:
             url = f"{url}?version={version}"
 
-        headers = {"Authorization": f"Bearer {token}"}
+        headers = inject_request_headers({"Authorization": f"Bearer {token}"})
 
         async def _do_fetch(http: aiohttp.ClientSession) -> bytes:
             async with http.get(url, headers=headers, timeout=_REQUEST_TIMEOUT) as resp:
@@ -250,7 +264,7 @@ class ConnectorBackedContentStrategy:
         try:
             if session is not None:
                 return await _do_fetch(session)
-            async with aiohttp.ClientSession() as http:
+            async with aiohttp.ClientSession(**aiohttp_tracing("record_content")) as http:
                 return await _do_fetch(http)
         except (RecordAccessDeniedError, RecordContentUnavailableError, RecordTooLargeError):
             raise

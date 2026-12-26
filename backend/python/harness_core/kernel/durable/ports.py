@@ -60,6 +60,9 @@ class ModelCall:
     # Set by a host whose tool list is fixed for the session (R4, ``harness_core.kernel.session_tools``): the
     # session's list under this key replaces ``tools``, and the first request of the session journals it.
     tool_list_key: str | None = None
+    # Tools the host offers beside its catalog that a session list cut to the request's limit never drops (R4):
+    # the catalog's tools go first. ``RUN_TOOLS`` (``harness_core.kernel.durable.tool_lists``) are always kept.
+    kept_tools: frozenset[str] = frozenset()
     # The answer-only turn after max_turns asks for no tool calls while the tools are still sent (main #4379):
     # providers reject tool-call history without the definitions it refers to.
     tool_choice: ToolChoice | None = None
@@ -181,6 +184,15 @@ class PreRunStep(Protocol):
     def key(self) -> str: ...
 
     async def run(self, input_text: str) -> JsonValue: ...
+
+
+@runtime_checkable
+class NoteAwarePreRunStep(PreRunStep, Protocol):
+    """A pre-run step that leaves out what the conversation's earlier resolved notes already gave (memory v2 B1)."""
+
+    async def run_after_notes(self, input_text: str, noted_refs: Sequence[str]) -> JsonValue:
+        """``noted_refs``: every reference of the session's journaled notes, in journal order."""
+        ...
 
 
 class PostRunStep(Protocol):
@@ -359,6 +371,16 @@ class ImportedHistory(Protocol):
     async def messages(self, transcript: bytes) -> list[Message]: ...
 
 
+class NoteResolver(Protocol):
+    """The text of a resolved note's references (``context.noted``), asked on every compile: a reference it leaves
+    out of the answer renders as a marker, so an item that may no longer be shown leaves the next request. Never
+    raises for an unknown reference. A resolver that cannot answer at all may raise: the request is still sent, with
+    every item of that request's notes read as unavailable, and only the error's class is logged, so its message must
+    carry no item text all the same."""
+
+    async def resolve(self, refs: Sequence[str]) -> Mapping[str, str]: ...
+
+
 class TurnHook(Protocol):
     """Loop-strategy phase state: slot updates journaled with the next model response."""
 
@@ -453,6 +475,8 @@ __all__ = [
     "REQUEST_TOO_LARGE",
     "ModelFailed",
     "InputRenderer",
+    "NoteAwarePreRunStep",
+    "NoteResolver",
     "LoopDirector",
     "PreRunGate",
     "PostRunStep",

@@ -11,6 +11,7 @@ from psycopg import errors as pg
 
 from db import surface
 
+from .conftest import MANAGED_ADMIN
 from .rls_fixture import KT_ROLES, KT_SURFACE, ORG_A, ORG_B, ORG_P, uow
 
 BASE = Path(__file__).resolve().parents[1] / "surface.snapshot.txt"
@@ -38,26 +39,36 @@ def test_catalog_is_clean_and_covers_every_kind(org_db):
     assert org_db.violations() == []
     with org_db.admin() as c:
         rows = dict(c.execute("SELECT rel::text, class FROM kernel.rls_registry"))
-        conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members")}
+        conversation = {f"conversation.{t}": "org" for t in ("chat_sessions", "chat_session_members", "chat_messages", "citations", "semantic_searches", "semantic_search_members",
+                                                             "answer_closures",       # conversation_0011
+                                                             "redacted_records",      # conversation_0014
+                                                             "citation_verifications")}  # conversation_0021
         retrieval = {f"retrieval.{t}": "org" for t in ("org_spaces", "points", "point_text", "point_groups", "group_members", "point_tombstones", "placement_requests",
                                                        "postings", "lexical_df_delta", "collection_stats", "member_stats", "space_checks",
-                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending")}
+                                                       "lexical_df", "lexical_term_delta", "lexical_df_pending", "lexical_bound_pending",
+                                                       "record_index_v2")}      # retrieval_0015
         retrieval |= {"retrieval.embedding_spaces": "global", "retrieval.collections": "global"}
         stored = {f"graph.{t}": "org" for t in ("nodes", "edges")}      # partitioned: the leaves are not registry rows
         stored |= {f"graph.{t}": "org" for t in ("stats_changes", "stats_records", "stats_counts", "stats_apps")}      # graph_0021, plain tables
-        stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members")}
+        stored["graph.deletion_log"] = "org"                                                                     # graph_0047
+        stored["graph.stats_sweeps"] = "org"                                                                     # graph_0023
+        stored |= {f"content.{t}": "org" for t in ("documents", "projects", "project_members", "prompts")}
         stored |= {f"identity.{t}": "org" for t in ("orgs", "users", "user_groups", "user_group_members", "org_auth_config", "user_activities", "used_reset_links", "org_logos", "user_pictures", "slug_counters", "user_credentials", "session_families")}
+        stored["identity.org_slugs"] = "global"                                                                  # identity_0008
         stored |= {f"oauth.{t}": "org" for t in ("apps", "access_tokens", "refresh_tokens", "authorization_codes", "device_authorizations", "service_account_delegations", "delegation_events", "agent_registrations", "agent_call_events")}
         stored |= {"integrations.slack_threads": "org", "integrations.slack_user_links": "org"}
         stored |= {f"kg.{t}": "org" for t in ("node_keys", "records", "links", "scope_members", "principal_closure", "scope_classes", "class_literals", "graph_changes", "projection_state", "restamp_queue", "scopes", "counts", "analyze_requests")}
         stored |= {f"platform.{t}": "org" for t in ("notifications", "mail_log", "connectors_config", "outbox", "docstore_changes", "docstore_keymap")}
         stored |= {"platform.docstore_keymap_deployment": "internal", "platform.docstore_refused": "internal"}
+        stored |= {"migration.graph_capture": "org",                                                             # migration_0001
+                   **{f"migration.{t}": "internal" for t in ("capture_control", "capture_heartbeat", "capture_marker", "capture_cursor")}}
+        stored |= {"migration.graph_rollback_log": "org", "migration.rollback_control": "internal"}             # migration_0002
         harness = {f"harness.{t}": "org" for t in (
             "admission_quotas", "admission_receipts", "agent_erasures", "audit_anchors", "audit_chain_checks", "audit_heads", "audit_pending",
             "audit_records", "budget_accounts", "budget_reservations", "command_receipts", "cp_bindings",
             "cp_capability_ledger", "cp_catalog_items", "cp_grants", "cp_installation_history", "cp_installations", "cp_migration_ledger",
             "cp_org_heads", "cp_policy_history", "cp_policy_layers", "data_keys", "engine_signins", "erasure_backfill_items",
-            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "memories", "next_runs", "personal_choices", "principal_erasures",
+            "erasure_backfill_markers", "inbox_preferences", "journal_payloads", "journal_record_refs", "memories", "memory_cited_records", "memory_index_feed", "memory_part_holders", "memory_parts", "memory_tombstones", "next_runs", "personal_choices", "principal_erasures",
             "run_end_notices", "run_events", "run_watchers", "runs", "sandbox_snapshots", "schedule_counters", "schedule_firings", "schedules",
             "session_counters", "session_erasures", "session_events", "session_forks", "stream_counters", "workspace_heads", "workspace_keys",
             "workspace_manifests", "workspace_writers")}
@@ -297,10 +308,14 @@ PLANTS = [
 @pytest.mark.parametrize("plant", PLANTS, ids=[p[0] for p in PLANTS])
 def test_planted_defect_is_detected(org_db, plant):
     _, sql, expect = plant
+    # A managed service's administrator cannot revoke PUBLIC's EXECUTE on the large-object functions: there the grant is already in place
+    # and is the known exception the catalog reports as a warning, not a failure.
+    warned = bool(MANAGED_ADMIN) and expect == "43 role can use" and sql.endswith("TO PUBLIC")
+    expect = "43 managed platform" if warned else expect
     with org_db.admin(autocommit=False) as c:
         try:
             c.execute(sql)
-            found = org_db.violations(c)
+            found = [tuple(r) for r in c.execute("SELECT rule, object FROM kernel.rls_warnings")] if warned else org_db.violations(c)
         finally:
             c.rollback()
     assert any(rule.startswith(expect) for rule, _ in found), f"{expect!r} not reported; got {sorted({r for r, _ in found})}"
@@ -619,15 +634,17 @@ def test_cross_org_reads_return_zero_rows_across_3000_pooled_transactions(org_db
     assert 1 <= len(pids) <= 2, pids                                      # the pooler really multiplexed 24 clients onto 2 servers
 
 
-def test_sql_prepare_text_does_not_survive_the_reset(org_db):
+def test_the_reset_drops_session_state(org_db):
+    # The reset leaves prepared statements (and their plans) for the next transaction; SQL-level PREPARE is refused by the
+    # applications (a unit of work, the SQL lints), so only the pooler's protocol-level statements are left on a server.
     x = org_db.pooled(autocommit=True)
-    x.execute("PREPARE leak AS SELECT 'secret-literal-of-org-a'")
+    x.execute("SET application_name = 'left-behind'")
     x.close()
     with org_db.pooled(autocommit=True) as y:
-        names = [r[0] for r in y.execute("SELECT name FROM pg_prepared_statements WHERE name = 'leak'")]
-        assert names == []
+        assert y.execute("SELECT current_setting('application_name')").fetchone()[0] != "left-behind"
 
 
+@pytest.mark.superuser_bootstrap
 def test_large_objects_cannot_be_created_or_read_by_app_roles(org_db):
     with org_db.pooled() as c:
         with uow(c, "pipeshub_node", ORG_A), pytest.raises(pg.InsufficientPrivilege):
@@ -807,6 +824,22 @@ def test_blind_plant_is_seen_by_the_snapshot_alone(org_db, plant):
     assert found, "the surface snapshot did not change"
 
 
+def test_a_user_mapping_names_its_role_as_every_role_column_does(org_db):
+    """The bootstrap superuser's mapping is the fixed token, PUBLIC's is PUBLIC; read from pg_user_mappings, which the
+    migration login can read (pg_user_mapping is superuser-only)."""
+    with org_db.admin(autocommit=False) as c:
+        try:
+            c.execute("CREATE FOREIGN DATA WRAPPER fdw_um; CREATE SERVER s_um FOREIGN DATA WRAPPER fdw_um; "
+                      "CREATE USER MAPPING FOR postgres SERVER s_um; CREATE USER MAPPING FOR PUBLIC SERVER s_um; "
+                      "CREATE USER MAPPING FOR pipeshub_node SERVER s_um")
+            c.execute("SET LOCAL ROLE pipeshub_migrate")
+            lines = {x for x in surface.live_lines(c) if x.startswith("usermapping ")}
+        finally:
+            c.rollback()
+    assert lines == {f"usermapping s_um {surface.BOOTSTRAP_SUPERUSER}", "usermapping s_um PUBLIC", "usermapping s_um pipeshub_node"}
+
+
+@pytest.mark.superuser_bootstrap
 def test_large_object_functions_are_a_warning_on_a_declared_managed_platform(org_db):
     with org_db.admin(autocommit=False) as c:
         try:
@@ -875,10 +908,11 @@ def test_independently_written_plants_are_detected(org_db):
 
 
 def test_the_bootstrap_superuser_name_is_not_part_of_the_snapshot():
-    live = ["role dbadmin login=true", "database owner=dbadmin", "language c owner=dbadmin", "role dbadminx login=true", 'role "dbadmin" x']
-    assert surface.normalise(live, "dbadmin") == {"role <bootstrap-superuser> login=true", "database owner=<bootstrap-superuser>",
-                                                  "language c owner=<bootstrap-superuser>", "role dbadminx login=true", 'role "dbadmin" x'}
-    assert surface.normalise(["role postgres x"], "postgres") == surface.normalise(["role other x".replace("other", "postgres")], "postgres")
+    """The queries render the bootstrap superuser (oid 10), and a managed platform's administrator, as one token at every role-valued
+    column; nothing is replaced in the text afterwards, so a role's name never changes another word of a line."""
+    assert surface._role("o") == ("CASE WHEN (o) IN (10, __BOOTSTRAP_ADMIN_OID__) THEN '<bootstrap-superuser>' "
+                                  "ELSE (o)::regrole::text END")
+    assert not hasattr(surface, "normalise")
 
 
 def test_the_administrator_list_is_in_the_snapshot(org_db):

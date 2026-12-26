@@ -8,11 +8,11 @@ import {
   Flex,
   Text,
   Button,
-  Box,
   TextField,
   Spinner,
 } from '@radix-ui/themes';
 import { DialogHeading } from '@/app/components/ui/dialog-heading';
+import { getUserFacingErrorMessage, isProcessedError } from '@/lib/api/api-error';
 import { ProfileApi, getUserIdFromToken, getUserEmailFromToken } from '@/app/(main)/workspace/profile/api';
 
 // ========================================
@@ -52,7 +52,6 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
     border: '1px solid var(--olive-a3)',
     boxShadow:
       '0 16px 36px -20px rgba(0, 6, 46, 0.2), 0 16px 64px rgba(0, 0, 85, 0.02), 0 12px 60px rgba(0, 0, 0, 0.15)',
-    zIndex: 1000,
     overflow: 'hidden',
   };
 
@@ -87,8 +86,9 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
       });
 
       onSuccess(trimmed);
-    } catch {
-      setError(t('fullNameDialog.saveFailed'));
+    } catch (err) {
+      // The server's reason when it wrote one for a reader (a name it refused), else the generic line.
+      setError(isProcessedError(err) ? getUserFacingErrorMessage(err, t('fullNameDialog.saveFailed')) : t('fullNameDialog.saveFailed'));
     } finally {
       setIsSubmitting(false);
     }
@@ -108,19 +108,6 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
 
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
-      {/* Dark overlay — no onClick so the user cannot dismiss by clicking outside */}
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(28, 32, 36, 0.5)',
-            zIndex: 999,
-            cursor: 'default',
-          }}
-        />
-      )}
-
       <Dialog.Content style={contentStyle}>
         <Flex direction="column" gap="4">
           <DialogHeading title={t('fullNameDialog.title')} description={t('fullNameDialog.description')} />
@@ -136,6 +123,7 @@ export function FullNameDialog({ open, onSuccess }: FullNameDialogProps) {
               aria-describedby={error ? errorId : undefined}
               placeholder={t('fullNameDialog.placeholder')}
               value={fullName}
+              maxLength={100}
               onChange={(e) => {
                 setFullName(e.target.value);
                 if (error) setError(undefined);

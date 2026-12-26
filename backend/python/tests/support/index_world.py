@@ -34,9 +34,9 @@ def make_store(db: IVectorDBService, dim: int = 2, collection: str = COLL) -> Ve
     store.graph_provider.get_document = AsyncMock(return_value={"_key": RID})
     store.get_embedding_model_instance = AsyncMock(return_value=False)
     store._ensure_collection = AsyncMock(return_value=collection)
-    store._cleanup_orphaned_embeddings_if_needed = AsyncMock()
+    store._cleanup_orphaned_embeddings_if_needed = AsyncMock(return_value=False)  # the record is still there: nothing released
     store._resync_membership_after_write = AsyncMock()
-    store._embed_documents_with_retry = AsyncMock(side_effect=lambda texts, _rid, witness_out=None: [vector_of(t, dim) for t in texts])
+    store._embed_documents_with_retry = AsyncMock(side_effect=lambda texts, _rid, witness_out=None, **_budget: [vector_of(t, dim) for t in texts])
     store._compute_sparse_embeddings = AsyncMock(side_effect=lambda texts: [None for _ in texts])
     return store
 

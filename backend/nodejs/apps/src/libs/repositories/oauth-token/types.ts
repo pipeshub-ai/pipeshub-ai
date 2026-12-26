@@ -6,6 +6,15 @@ export const REFRESH_ROTATED = 'rotated';
 /** Stored on every token in a grant when a rotated refresh token is presented again. */
 export const REFRESH_REUSE_DETECTED = 'refresh_reuse_detected';
 
+/**
+ * Stored on the tokens of a person removed from the organisation. Such an access token stays in the administrator's
+ * list, marked revoked, until it expires or an administrator clears it.
+ */
+export const OWNER_REMOVED = 'owner_removed';
+
+/** Stored on the tokens a deactivation revoked, so a later removal of the person can tell them from any other. */
+export const OWNER_DEACTIVATED = 'owner_deactivated';
+
 export enum OAuthDeviceCodeStatus {
   PENDING = 'pending',
   APPROVED = 'approved',
@@ -74,6 +83,7 @@ export interface AccessTokenDto {
   revokedAt?: Date;
   revokedBy?: string;
   revokedReason?: string;
+  /** The sign-in it belongs to (`NewAccessToken.signInId`), when it came with a refresh token. */
   parentRefreshTokenId?: string;
   name?: string;
   lastUsedAt?: Date;
@@ -99,6 +109,10 @@ export interface RefreshTokenDto {
   revokedBy?: string;
   revokedReason?: string;
   rotationCount: number;
+  /**
+   * The sign-in it belongs to (`NewRefreshToken.signInId`), kept in this field because no other use was made of it.
+   * Absent on a token issued before sign-ins were told apart.
+   */
   previousTokenHash?: string;
   /** The limit the user agreed to, which each refresh carries forward. `null` is no limit; absent marks a token stored before this was kept. */
   knowledgeLimit?: KnowledgeLimit | null;
@@ -160,6 +174,8 @@ export interface NewAccessToken {
   actorUserId?: string;
   /** What the token may reach; absent means everything its user can see. */
   knowledgeLimit?: KnowledgeLimit;
+  /** The same id (24 hex) on every token one sign-in was given, through each refresh. */
+  signInId?: string;
 }
 
 export interface NewRefreshToken {
@@ -170,6 +186,8 @@ export interface NewRefreshToken {
   scopes: string[];
   expiresAt: Date;
   knowledgeLimit?: KnowledgeLimit | null;
+  /** The same id (24 hex) on every token one sign-in was given, through each refresh. */
+  signInId?: string;
 }
 
 export interface NewAuthorizationCode {
@@ -213,6 +231,8 @@ export interface OAuthTokenRepository {
   issueRefresh(input: NewRefreshToken): Promise<RefreshTokenDto>;
   /** The refresh token with this hash, revoked or not. */
   findRefreshByHash(tokenHash: string): Promise<RefreshTokenDto | null>;
+  /** The access token with this hash, revoked or not (which token a revoke request just ended). */
+  findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null>;
   /**
    * Rotation: revokes a still-live refresh token and stamps `rotated`, as one
    * conditional write. True for exactly one of any number of concurrent callers.
@@ -235,13 +255,25 @@ export interface OAuthTokenRepository {
   revokeAllForClient(clientId: string): Promise<void>;
   /** The client's live refresh tokens stored before they kept the user's knowledge limit. */
   revokeRefreshWithoutKnowledgeLimit(clientId: string): Promise<void>;
-  /** Every token the user holds, under every client. */
-  revokeAllForUser(userId: string): Promise<void>;
+  /**
+   * Every token the user holds, under every client, recording why when given. With `OWNER_REMOVED`, the access tokens
+   * revoked as `OWNER_DEACTIVATED` take that reason too.
+   */
+  revokeAllForUser(userId: string, reason?: string): Promise<void>;
+  /** The revoked access tokens of an erased user, with the names they gave them. Returns how many went. */
+  deleteRevokedAccessForUser(orgId: string, userId: string): Promise<number>;
   revokeAllForClientUser(clientId: string, userId: string): Promise<void>;
   /** The same, recording why (authorization-code or refresh-token reuse). */
   revokeAllForClientUserBecause(
     clientId: string,
     userId: string,
+    reason: string,
+  ): Promise<void>;
+  /** Only the tokens of one sign-in of that user with that client. */
+  revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
     reason: string,
   ): Promise<void>;
   /** Live delegated tokens obtained by one service account; returns how many were revoked. */
@@ -269,7 +301,10 @@ export interface OAuthTokenRepository {
     userId: string,
     limit: KnowledgeLimit | null,
   ): Promise<AccessTokenDto | null>;
-  /** By row id, only for this client (administrator). */
+  /**
+   * By row id, only for this client (administrator). A token already revoked as `OWNER_REMOVED` takes this reason
+   * instead, which clears it from the administrator's list.
+   */
   revokeAccessByIdForClient(
     id: string,
     clientId: string,
@@ -289,7 +324,8 @@ export interface OAuthTokenRepository {
     limit: number,
   ): Promise<AccessTokenDto[]>;
   countLiveAccessForUser(clientId: string, userId: string): Promise<number>;
-  listLiveAccessForClientPage(
+  /** Unexpired tokens, newest first: the live ones, and those revoked as `OWNER_REMOVED`. */
+  listAccessForClientPage(
     clientId: string,
     page: number,
     limit: number,
@@ -319,6 +355,11 @@ export interface OAuthTokenRepository {
   deleteExpiredCodes(): Promise<number>;
   deleteUnusedCodesForUser(userId: string): Promise<void>;
   deleteUnusedCodesForClient(clientId: string): Promise<void>;
+  /**
+   * Whether the client holds any access token, refresh token, authorization code or device authorization that is
+   * unexpired or was created after `since`: the retention purge keeps such an app.
+   */
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean>;
 
   // device authorizations (not tied to an org until approved)
   createDevice(input: NewDeviceCode): Promise<void>;

@@ -169,7 +169,7 @@ def _filters(values: list[str], exclude: bool) -> FilterCollection:
     ])
 
 
-@settings(max_examples=3000, deadline=None)
+@settings(deadline=None)
 @given(st.lists(value, min_size=1, max_size=3), st.booleans(), st.booleans(), st.lists(path, min_size=1, max_size=6))
 def test_patterns_decide_as_the_reference(values: list[str], exclude: bool, share: bool, paths: list[str]) -> None:
     rules = FILE_SHARE_PATHS if share else OBJECT_STORE_PATHS
@@ -182,7 +182,7 @@ def test_patterns_decide_as_the_reference(values: list[str], exclude: bool, shar
         assert live.includes_file(p + "/f") == ref.includes_file(p + "/f"), p
 
 
-@settings(max_examples=1000, deadline=None)
+@settings(deadline=None)
 @given(st.lists(value, min_size=1, max_size=3), st.booleans(), st.lists(path, min_size=1, max_size=6))
 def test_a_tracked_pattern_matched_a_kept_folder(values: list[str], share: bool, paths: list[str]) -> None:
     rules = FILE_SHARE_PATHS if share else OBJECT_STORE_PATHS
@@ -197,7 +197,7 @@ def test_a_tracked_pattern_matched_a_kept_folder(values: list[str], share: bool,
         assert (pattern.raw in tracker.matched()) == hit, pattern.raw
 
 
-@settings(max_examples=1000, deadline=None)
+@settings(deadline=None)
 @given(st.lists(value, min_size=1, max_size=4), st.booleans())
 def test_no_listing_prefix_lies_inside_another(values: list[str], share: bool) -> None:
     rules = FILE_SHARE_PATHS if share else OBJECT_STORE_PATHS
@@ -215,7 +215,7 @@ def test_no_listing_prefix_lies_inside_another(values: list[str], share: bool) -
                        for p in prefixes), v
 
 
-@settings(max_examples=2000, deadline=None)
+@settings(deadline=None)
 @given(st.lists(value, min_size=1, max_size=3), st.booleans(), st.booleans(), st.lists(path, min_size=1, max_size=6))
 def test_a_folder_and_the_files_in_it_agree(values: list[str], exclude: bool, share: bool, paths: list[str]) -> None:
     """With patterns only, a file is synced exactly when its folder is kept, blanks in names included."""

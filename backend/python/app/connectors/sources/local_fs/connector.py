@@ -46,10 +46,10 @@ from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectorSyncSkippedError,
 )
-from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.record_pages import iter_record_pages
 from app.connectors.core.base.data_store.data_store import DataStoreProvider
 from app.connectors.core.base.error.stream_errors import (
     internal_service_status,
@@ -59,6 +59,7 @@ from app.connectors.core.base.sync_point.sync_point import (
     SyncPoint,
     generate_record_sync_point_key,
 )
+from app.connectors.core.constants import ConnectorErrorCodes
 from app.connectors.core.interfaces.connector.apps import App
 from app.connectors.core.registry.connector_builder import (
     CommonFields,
@@ -77,6 +78,7 @@ from app.connectors.core.registry.filters import (
     SyncFilterKey,
     load_connector_filters,
 )
+from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.models.entities import (
     AppUser,
     FileRecord,
@@ -92,7 +94,10 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import sanitize_filename_for_content_disposition
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
 from app.utils.time_conversion import get_epoch_timestamp_in_ms, parse_timestamp
 from app.utils.user_messages import action_failed
@@ -557,12 +562,20 @@ class LocalFsConnector(BaseConnector):
         self._desktop_token_minted_at: float = 0.0
         self._owner_device_cache: tuple[str, str | None] | None = None
         self._owner_device_fetched_at: float = 0.0
+        self._sync_incomplete = False
         self.record_sync_point = SyncPoint(
             connector_id=connector_id,
             org_id=data_entities_processor.org_id,
             sync_data_point_type=SyncDataPointType.RECORDS,
             data_store_provider=data_store_provider,
         )
+
+    full_sync_deletes_unseen = True
+
+    def full_sync_coverage(self) -> FullSyncCoverage:
+        """A full run that could not look up the stored record of a file it could not hash has not
+        named everything it keeps, so it unlinks nothing."""
+        return FullSyncCoverage(complete=not self._sync_incomplete)
 
     async def init(self) -> bool:
         try:
@@ -585,6 +598,8 @@ class LocalFsConnector(BaseConnector):
                     "Local FS: sync_root_path not configured; complete setup in the app or CLI."
                 )
             return True
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.error("Local FS init failed: %s", e, exc_info=True)
             return False
@@ -1222,7 +1237,7 @@ class LocalFsConnector(BaseConnector):
             if storage_token is None:
                 storage_token = await self._storage_token()
             if session is None:
-                async with aiohttp.ClientSession(timeout=timeout) as owned_session:
+                async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as owned_session:
                     await self._execute_storage_delete_request(
                         owned_session, storage_url, storage_token, document_id,
                     )
@@ -1364,7 +1379,9 @@ class LocalFsConnector(BaseConnector):
     ) -> tuple[User, str]:
         owner_id = self.created_by
 
-        owner = await self.data_entities_processor.get_user_by_user_id(user_id=owner_id)
+        owner = await self.data_entities_processor.get_user_by_user_id(
+            user_id=owner_id, org_id=self.data_entities_processor.org_id
+        )
         if not owner:
             raise HTTPException(
                 status_code=HttpStatusCode.BAD_REQUEST.value,
@@ -1440,12 +1457,11 @@ class LocalFsConnector(BaseConnector):
                     raise LocalFsRecordUnreadableError(external_id)
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as e:
                 failed.append(external_id)
-                self.logger.error(
+                log_skipped_part(self.logger, e,
                     "Local FS: could not retire record for %s",
                     external_id,
-                    exc_info=True,
                 )
         return failed
 
@@ -1490,6 +1506,24 @@ class LocalFsConnector(BaseConnector):
         if event_type in {"RENAMED", "MOVED"}:
             return "move"
         return None
+
+    async def _note_unhashed_file_kept(self, external_id: str) -> None:
+        """Note the stored record of a file the full walk saw but could not hash as kept. A failed
+        lookup leaves it unnamed, so the run is marked incomplete instead of unlinking it."""
+        try:
+            stored = await self.data_entities_processor.get_record_by_external_id(
+                self.connector_id, external_id
+            )
+        except Exception:
+            self.logger.warning(
+                "Local FS: could not look up the stored record of an unhashed file; "
+                "the full sync will unlink nothing",
+                exc_info=True,
+            )
+            self._sync_incomplete = True
+            return
+        if stored is not None:
+            self.data_entities_processor.note_kept_records(self.connector_id, [stored.id])
 
     async def _apply_file_event_batch(
         self,
@@ -1601,7 +1635,7 @@ class LocalFsConnector(BaseConnector):
         # the desktop's ordering while still batching runs of the same kind.
         prev_kind: Optional[str] = None
 
-        self.logger.info("Local FS: applying batch of %d event(s)", len(events))
+        self.logger.debug("Local FS: applying batch of %d event(s)", len(events))
         for event in events:
             event_type = event.type.strip().upper()
             rel_path = self._normalize_event_rel_path(event.path)
@@ -1723,9 +1757,11 @@ class LocalFsConnector(BaseConnector):
                 if not in_scope:
                     retire.append(new_ext_id)
                 elif seen_external_ids is not None and not event.isDirectory:
-                    # The file is still there and in scope: a full run must not
-                    # prune its record while it cannot be read.
+                    # The file is still there and in scope: a full run must
+                    # neither prune nor unlink its record while it cannot be read.
                     seen_external_ids.add(new_ext_id)
+                    if self.data_entities_processor.full_sync_running(self.connector_id):
+                        await self._note_unhashed_file_kept(new_ext_id)
                 if moved_from_ext_id:
                     retire.append(moved_from_ext_id)
             elif not self._pass_extension_filters(
@@ -1736,6 +1772,7 @@ class LocalFsConnector(BaseConnector):
                     rel_path,
                 )
                 skipped += 1
+                self.progress.note_filtered("extension")
                 retire.extend(e for e in (new_ext_id, moved_from_ext_id) if e)
             elif not self._pass_date_filters(event, sync_filters):
                 self.logger.debug(
@@ -1743,6 +1780,7 @@ class LocalFsConnector(BaseConnector):
                     rel_path,
                 )
                 skipped += 1
+                self.progress.note_filtered("date")
                 retire.extend(e for e in (new_ext_id, moved_from_ext_id) if e)
             else:
                 skip = False
@@ -1840,7 +1878,7 @@ class LocalFsConnector(BaseConnector):
 
         timeout = LOCAL_FS_STORAGE_HTTP_TIMEOUT
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 async with session.get(
                     buffer_url,
                     headers={"Authorization": f"Bearer {storage_token}"},
@@ -1914,7 +1952,7 @@ class LocalFsConnector(BaseConnector):
         }
         timeout = aiohttp.ClientTimeout(total=LOCAL_FS_CONTENT_HTTP_TIMEOUT_SECONDS)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 async with session.post(
                     f"{base_url}{LOCAL_FS_CONTENT_ROUTE}",
                     json=payload,
@@ -2112,22 +2150,13 @@ class LocalFsConnector(BaseConnector):
         crawl did not find its file — but the absence of anything further is
         not evidence, and callers must not read it as any.
         """
-        status_filters = [status.value for status in ProgressStatus]
         stale: List[str] = []
         listed: dict[str, Record] = {}
-        offset = 0
-        while True:
-            # Every record, trash included: the retire path decides what a trashed
-            # one needs, and a listing that hid it would leave it behind for good.
-            records = await self.data_entities_processor.get_records_by_status(
-                self.connector_id,
-                status_filters,
-                limit=FULL_SYNC_RESET_BATCH_SIZE,
-                offset=offset,
-                visibility=RecordVisibility.ALL,
-            )
-            if not records:
-                break
+        # Every record, trash included: the retire path decides what a trashed
+        # one needs, and a listing that hid it would leave it behind for good.
+        async for records in iter_record_pages(
+            self.data_entities_processor.get_records_by_status, self.connector_id, None, page_size=FULL_SYNC_RESET_BATCH_SIZE, visibility=RecordVisibility.ALL,
+        ):
             for record in records:
                 external_id = getattr(record, "external_record_id", None)
                 if not external_id:
@@ -2135,7 +2164,6 @@ class LocalFsConnector(BaseConnector):
                 if external_id not in seen_external_ids:
                     stale.append(external_id)
                     listed[external_id] = record
-            offset += len(records)
 
         if not stale:
             return [], []
@@ -2308,6 +2336,7 @@ class LocalFsConnector(BaseConnector):
         means no completed baseline exists yet. ``event_service`` deletes sync
         points before a user-requested full sync.
         """
+        self._sync_incomplete = False
         await self._reload_sync_settings()
         sync_point = await self.record_sync_point.read_sync_point(
             self._sync_point_key()
@@ -2426,7 +2455,7 @@ class LocalFsConnector(BaseConnector):
                 self.config_service, "localfs", self.connector_id, self.logger
             )
             timeout = aiohttp.ClientTimeout(total=LOCAL_FS_PULL_HTTP_TIMEOUT_SECONDS)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=timeout) as session:
                 while True:
                     try:
                         batch = await self._pull_with_retry(
@@ -2609,18 +2638,12 @@ class LocalFsConnector(BaseConnector):
         except LocalFsDesktopOfflineError:
             raise
         except LocalFsRootUnavailableError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_root_unavailable(exc)
             raise
         except LocalFsDeviceMismatchError as exc:
-            self.logger.error("Local FS: sync aborted — %s", exc)
             await self._notify_device_mismatch(exc, owner_device_name)
             raise
         except LocalFsDeviceUnclaimedError:
-            self.logger.error(
-                "Local FS: sync aborted — connector %s has no owner device",
-                self.connector_id,
-            )
             await self._notify_device_unclaimed()
             raise
         except LocalFsDesktopError as exc:
@@ -2659,9 +2682,9 @@ class LocalFsConnector(BaseConnector):
         publishes ``reindexRecord`` events like other connectors.
         """
         if not record_results:
-            self.logger.info("Local FS: reindex called with no records")
+            self.logger.debug("Local FS: reindex called with no records")
             return
-        self.logger.info(
+        self.logger.debug(
             "Local FS: publishing reindex for %d record(s)",
             len(record_results),
         )

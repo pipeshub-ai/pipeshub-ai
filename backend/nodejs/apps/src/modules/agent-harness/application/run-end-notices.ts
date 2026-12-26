@@ -111,7 +111,7 @@ export class RunEndNoticeService {
       this.deps.preferences.preferences(run.orgId, run.actorId),
       this.allowedChannels(run.orgId),
       this.deps.titles
-        ?.titles(run.orgId, [run.sessionId])
+        ?.titles(run.orgId, [run.sessionId], run.actorId)
         .catch(() => undefined),
     ]);
     const quiet = isPaused(prefs, now);

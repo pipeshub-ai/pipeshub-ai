@@ -1,11 +1,43 @@
-import { spawnDetached } from '../../context/orgContext';
+import {
+  forOrg,
+  orgContextStorage,
+  spawnDetached,
+} from '../../context/orgContext';
+import { signEnabled } from '../../context/envelope';
+import {
+  HEADER_REQUEST_ID,
+  newSystemRoot,
+  runWithRequestContext,
+  sanitizeRootId,
+} from '../../context/request-context';
 import { Logger } from '../logger.service';
-import { IMessageProducer, StreamMessage } from '../../types/messaging.types';
+import {
+  BrokerTopic,
+  IMessageProducer,
+  StreamMessage,
+} from '../../types/messaging.types';
 import { getOutboxRepository } from '../../repositories/outbox';
-import type { OutboxEventRow, OutboxStatus } from '../../repositories/outbox';
+import type {
+  OutboxEventRow,
+  OutboxInsertStream,
+  OutboxStatus,
+  OutboxTopics,
+} from '../../repositories/outbox';
+import { onOutboxAppended } from '../../repositories/outbox/wake';
 import { mongoStoreMoving } from '../../repositories/fence';
+import { openOutboxInserts } from '../../repositories/outbox/mongo';
+import { isReplicaSet } from '../../utils/replica-set';
+import { docStore, fallbackList } from '../../repositories/store-select';
 
+/**
+ * The safety net, not the usual path: a row is normally picked up as soon as
+ * it is written (`wakeOutbox`, and the insert stream on a replica set).
+ */
 const DEFAULT_POLL_INTERVAL_MS = 2000;
+
+/** A broken insert stream is opened again after this, doubling up to the cap. */
+const STREAM_RETRY_MIN_MS = 1_000;
+const STREAM_RETRY_MAX_MS = 30_000;
 
 /** First retry waits this long; each further one doubles it. */
 const BASE_BACKOFF_MS = 1000;
@@ -53,7 +85,40 @@ const CANDIDATE_BATCH = 20;
  */
 const MAX_CANDIDATE_SCAN = 500;
 
-/** The started dispatchers, for {@link kickOutbox}. */
+const OBJECT_ID = /^[0-9a-f]{24}$/i;
+
+/**
+ * With `ENVELOPE_SIGN` on, the stored event as an object and the org to sign it under: the top-level `payload.orgId`
+ * of its `{eventType, payload}` envelope, and nothing else (an `orgId` nested deeper is data about something else, and
+ * the ordering key is not the event). The producer signs only an object published with an org bound, and a consumer
+ * that enforces the envelope drops anything unsigned, so an event stored as text would never arrive there. The outbox
+ * row id becomes the event id, so a row published again (the broker took it, the mark did not land) is recognised.
+ * Null when signing is off or the event names no org: it is sent as stored, as before.
+ */
+function signedValueOf(
+  event: OutboxEventRow,
+): { value: Record<string, unknown>; orgId: string } | null {
+  if (!signEnabled()) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(event.value);
+  } catch {
+    return null;
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    return null;
+  const payload = (value as { payload?: unknown }).payload;
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  const orgId = (payload as { orgId?: unknown }).orgId;
+  if (typeof orgId !== 'string' || !OBJECT_ID.test(orgId)) return null;
+  return {
+    value: { ...(value as Record<string, unknown>), eventId: event._id },
+    orgId,
+  };
+}
+
+/** The started dispatchers, for {@link kickOutbox} and {@link wakeOutbox}. */
 const started = new Set<OutboxDispatcher>();
 
 function backoffFor(attempts: number): Date {
@@ -61,22 +126,91 @@ function backoffFor(attempts: number): Date {
   return new Date(Date.now() + delay);
 }
 
+export type { OutboxInsertStream };
+export { openOutboxInserts };
+
+export type OutboxInsertStreamOpener = () => OutboxInsertStream;
+
+export interface OutboxDispatcherOptions {
+  /**
+   * Where other instances' rows are heard of. Defaults to the insert stream
+   * on a replica set, and nothing on a standalone server, which has no change
+   * streams (and is one instance anyway). `null` turns it off.
+   */
+  inserts?: OutboxInsertStreamOpener | null;
+  /** The topics this dispatcher delivers (a lane); absent: every topic. */
+  topics?: OutboxTopics;
+  /**
+   * How many rows it delivers at once. Order per entity still holds: a row being published holds back the later rows
+   * of its `orderingKey`, so parallel passes only ever take rows of different entities. Default 1.
+   */
+  concurrency?: number;
+  /**
+   * How many rows one claim takes (each the oldest undelivered of its entity) and publishes together. Default 1: one
+   * row per claim. A lane whose rows arrive faster than a claim per row can take them sets more.
+   */
+  batch?: number;
+  /** Names the lane in its log lines. */
+  name?: string;
+}
+
+/** What a wake needs of a store session: to hear when it ends. */
+interface EndingSession {
+  once(event: 'ended', listener: () => void): unknown;
+}
+
+/** Sessions already waiting to wake them, so a transaction writing several rows wakes them once. */
+const waitingSessions = new WeakSet<EndingSession>();
+
 /**
- * Delivers outbox events to the broker, one at a time and oldest first.
+ * Tells this process's dispatchers that a row was just written, so it goes
+ * out now rather than at the next tick. Call it after the write.
  *
- * Sequential on purpose. These events describe a sequence of changes to the
- * same entities — a user added, then updated, then deleted — and publishing
- * them in parallel would let the graph receive them out of order. The volume is
- * low enough that doing one at a time costs nothing worth having.
+ * With a session the row cannot be claimed until its transaction commits, so
+ * the wake waits for the session to end, which the callers do right after
+ * committing. A session never ended leaves the row to the tick.
+ */
+export function wakeOutbox(session?: EndingSession | null): void {
+  if (!session) {
+    for (const dispatcher of started) dispatcher.wake();
+    return;
+  }
+  if (waitingSessions.has(session)) return;
+  waitingSessions.add(session);
+  session.once('ended', () => wakeOutbox());
+}
+
+/**
+ * Delivers outbox events to the broker, oldest first: one at a time unless
+ * `concurrency` says more.
+ *
+ * Order per entity is what matters. These events describe a sequence of changes
+ * to the same entities — a user added, then updated, then deleted — and the
+ * claim never hands out a row while an older one of its entity is undelivered,
+ * so parallel passes only publish rows of different entities.
+ *
+ * A dispatcher may serve some topics only (a lane): conversation change rows,
+ * one per conversation write, have their own, so a bulk write's thousands of
+ * rows never wait in front of a run dispatch.
  *
  * Claiming is a single atomic update, so several application instances can run
  * this at once without two of them sending the same event.
  */
 export class OutboxDispatcher {
   private timer: NodeJS.Timeout | null = null;
-  private running = false;
+  /** Passes delivering now: up to `concurrency`. */
+  private running = 0;
   private rerun = false;
   private stopped = false;
+  private readonly openInserts: OutboxInsertStreamOpener | undefined;
+  private stream: OutboxInsertStream | undefined;
+  private streamTimer: NodeJS.Timeout | null = null;
+  private streamRetryMs = STREAM_RETRY_MIN_MS;
+  private readonly topics: OutboxTopics | undefined;
+  private readonly concurrency: number;
+  private readonly batch: number;
+  private readonly name: string;
+  private unsubscribe: (() => void) | undefined;
 
   constructor(
     private readonly producer: IMessageProducer,
@@ -84,7 +218,21 @@ export class OutboxDispatcher {
     private readonly pollIntervalMs: number = DEFAULT_POLL_INTERVAL_MS,
     /** Told of each publish the broker failed, for a health view; never given the error. */
     private readonly onPublishFailed: () => void = () => undefined,
-  ) {}
+    options: OutboxDispatcherOptions = {},
+  ) {
+    this.openInserts =
+      options.inserts === undefined
+        ? // Only a MongoDB outbox has an insert stream; on PostgreSQL the in-process wake and the poll deliver.
+          isReplicaSet() &&
+          (docStore() === 'mongo' || fallbackList().has('outbox'))
+          ? openOutboxInserts
+          : undefined
+        : (options.inserts ?? undefined);
+    this.topics = options.topics;
+    this.concurrency = Math.max(1, Math.floor(options.concurrency ?? 1));
+    this.batch = Math.max(1, Math.floor(options.batch ?? 1));
+    this.name = options.name ?? 'outbox';
+  }
 
   start(): void {
     if (this.timer) return;
@@ -99,9 +247,27 @@ export class OutboxDispatcher {
     // shutdown for no reason.
     this.timer.unref();
     started.add(this);
+    // A store that commits rows in this process (PostgreSQL) says so, as the insert stream does on MongoDB.
+    this.unsubscribe = onOutboxAppended(() => this.wake());
+    this.watchInserts();
     this.logger.info('Outbox dispatcher started', {
+      lane: this.name,
+      concurrency: this.concurrency,
+      batch: this.batch,
       pollIntervalMs: this.pollIntervalMs,
+      wakesOnInsert: this.openInserts !== undefined,
     });
+  }
+
+  /**
+   * Runs a pass now instead of at the next tick. A pass already running goes
+   * round once more when it ends: the row that woke it may have been written
+   * after that pass last looked.
+   */
+  wake(): void {
+    if (this.stopped || !this.timer) return;
+    // As `kickOutbox`: the pass must not carry whichever org the waker had bound.
+    spawnDetached(() => void this.drain());
   }
 
   /**
@@ -115,14 +281,23 @@ export class OutboxDispatcher {
   async stop(): Promise<void> {
     this.stopped = true;
     started.delete(this);
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
-    while (this.running) {
+    if (this.streamTimer) {
+      clearTimeout(this.streamTimer);
+      this.streamTimer = null;
+    }
+    const stream = this.stream;
+    this.stream = undefined;
+    await stream?.close().catch(() => undefined);
+    while (this.running > 0) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    this.logger.info('Outbox dispatcher stopped');
+    this.logger.info('Outbox dispatcher stopped', { lane: this.name });
   }
 
   /**
@@ -133,24 +308,31 @@ export class OutboxDispatcher {
     // One pass at a time: a slow broker must not have ticks pile up behind it.
     // A call that lands meanwhile makes the running pass look once more, since
     // a kick's events may have committed after that pass's last empty claim.
-    if (this.running) {
+    if (this.running > 0) {
       this.rerun = true;
       return 0;
     }
-    this.running = true;
+    this.running = this.concurrency;
+    const passes = await Promise.all(
+      Array.from({ length: this.concurrency }, () => this.pass()),
+    );
+    return passes.reduce((sum, n) => sum + n, 0);
+  }
+
+  /** Claims and delivers until nothing is due; one of the `concurrency` passes of a drain. */
+  private async pass(): Promise<number> {
     let delivered = 0;
     try {
       for (;;) {
         // a store move (F3): no claim while the fence is not active; what is unsent is copied with its state at the cut
         if (this.stopped || (await mongoStoreMoving())) break;
-        const event = await this.claimNext();
-        if (!event) {
+        const events = await this.claim();
+        if (events.length === 0) {
           if (!this.rerun) break;
           this.rerun = false;
           continue;
         }
-        const sent = await this.deliver(event);
-        if (sent) delivered += 1;
+        delivered += await this.deliverClaim(events);
       }
     } catch (error) {
       // The loop itself failing (the database is unreachable, say) is not the
@@ -159,14 +341,108 @@ export class OutboxDispatcher {
         error: error instanceof Error ? error.message : String(error),
       });
     } finally {
-      this.running = false;
+      this.running -= 1;
     }
     return delivered;
   }
 
   /**
-   * Takes the oldest due event that is free to go, and marks it as ours.
-   * Atomic, so two instances cannot take the same row.
+   * Publishes one claim's rows together (they are of different entities) and marks each as soon as it is out, so a
+   * slow row never holds back the next row of a faster one's entity. Marks that come due while one is being written go
+   * in the next single write. Returns only once every publish and mark has settled, so `stop()` never sees the pass
+   * end beneath a publish still running; the first failure is raised after that.
+   */
+  private async deliverClaim(events: OutboxEventRow[]): Promise<number> {
+    const repo = getOutboxRepository();
+    let due: string[] = [];
+    let writing: Promise<void> = Promise.resolve();
+    const mark = (id: string): Promise<void> => {
+      due.push(id);
+      if (due.length > 1) return writing;
+      writing = writing
+        .catch(() => undefined)
+        .then(() => {
+          const ids = due;
+          due = [];
+          const [only] = ids;
+          return ids.length === 1 && only !== undefined
+            ? repo.markPublished(only)
+            : repo.markPublishedMany(ids);
+        });
+      return writing;
+    };
+    const outcomes = await Promise.allSettled(
+      events.map(async (event) => {
+        if (!(await this.publish(event))) return false;
+        await mark(event._id);
+        return true;
+      }),
+    );
+    const failed = outcomes.find(
+      (o): o is PromiseRejectedResult => o.status === 'rejected',
+    );
+    if (failed !== undefined) throw failed.reason;
+    return outcomes.filter((o) => o.status === 'fulfilled' && o.value).length;
+  }
+
+  /**
+   * Opens the insert stream, if there is one. It only wakes: the tick still
+   * delivers everything while it is down, so a missed insert costs at most one
+   * poll interval, and no resume point is kept.
+   */
+  private watchInserts(): void {
+    const open = this.openInserts;
+    if (!open || this.stopped) return;
+    let stream: OutboxInsertStream;
+    try {
+      stream = open();
+    } catch (error) {
+      this.insertsLost(undefined, error);
+      return;
+    }
+    this.stream = stream;
+    stream.on('change', () => {
+      if (this.stream !== stream) return;
+      this.streamRetryMs = STREAM_RETRY_MIN_MS;
+      this.wake();
+    });
+    stream.on('error', (error) => this.insertsLost(stream, error));
+    stream.on('close', () => this.insertsLost(stream));
+  }
+
+  private insertsLost(
+    stream: OutboxInsertStream | undefined,
+    error?: unknown,
+  ): void {
+    if (stream !== undefined && this.stream !== stream) return;
+    this.stream = undefined;
+    if (stream) void stream.close().catch(() => undefined);
+    if (this.stopped || !this.timer) return;
+    this.logger.warn(
+      'Outbox insert stream stopped; the poll still delivers, and it opens again',
+      {
+        retryInMs: this.streamRetryMs,
+        error:
+          error === undefined
+            ? undefined
+            : error instanceof Error
+              ? error.message
+              : // eslint-disable-next-line @typescript-eslint/no-base-to-string -- whatever was thrown, as text
+                String(error),
+      },
+    );
+    this.streamTimer = setTimeout(() => {
+      this.streamTimer = null;
+      this.watchInserts();
+    }, this.streamRetryMs);
+    this.streamTimer.unref();
+    this.streamRetryMs = Math.min(this.streamRetryMs * 2, STREAM_RETRY_MAX_MS);
+  }
+
+  /**
+   * Takes the oldest due event that is free to go (with `batch`, up to that
+   * many, one per entity), and marks it as ours. Atomic per row, so two
+   * instances cannot take the same row.
    *
    * "Free to go" means nothing older about the same entity is still
    * undelivered. Without that check the order this class claims to keep does
@@ -177,18 +453,25 @@ export class OutboxDispatcher {
    * Candidates are considered oldest first and the first unblocked one is
    * taken, so one stuck entity delays only its own events.
    */
-  private claimNext(): Promise<OutboxEventRow | null> {
-    return getOutboxRepository().claimNext({
+  private async claim(): Promise<OutboxEventRow[]> {
+    const opts = {
       leaseMs: CLAIM_LEASE_MS,
       candidateBatch: CANDIDATE_BATCH,
       maxScan: MAX_CANDIDATE_SCAN,
-    });
+      ...(this.topics ? { topics: this.topics } : {}),
+    };
+    if (this.batch > 1)
+      return getOutboxRepository().claimBatch(opts, this.batch);
+    const event = await getOutboxRepository().claimNext(opts);
+    return event ? [event] : [];
   }
 
-  private async deliver(event: OutboxEventRow): Promise<boolean> {
-    const message: StreamMessage<string> = {
+  /** Publishes one event; a failure is recorded for its retry and answers false. */
+  private async publish(event: OutboxEventRow): Promise<boolean> {
+    const signed = signedValueOf(event);
+    const message: StreamMessage<string | Record<string, unknown>> = {
       key: event.key,
-      value: event.value,
+      value: signed ? signed.value : event.value,
       headers: event.headers,
     };
 
@@ -196,13 +479,26 @@ export class OutboxDispatcher {
       if (!this.producer.isConnected()) {
         await this.producer.connect();
       }
-      await this.producer.publish(event.topic, message);
+      // Under the id of the work that stored the event, so the message's envelope carries it on.
+      const publish = (): Promise<void> =>
+        runWithRequestContext(
+          {
+            rootId:
+              sanitizeRootId(event.headers?.[HEADER_REQUEST_ID]) ??
+              newSystemRoot(),
+          },
+          () => this.producer.publish(event.topic, message),
+        );
+      // Bound to the event's own org, and to nothing around it, so the producer signs it under that org alone.
+      await (signed
+        ? orgContextStorage.exit(() =>
+            forOrg(signed.orgId, 'outbox-dispatcher', publish),
+          )
+        : publish());
     } catch (error) {
       await this.recordFailure(event, error);
       return false;
     }
-
-    await getOutboxRepository().markPublished(event._id);
     return true;
   }
 
@@ -250,6 +546,54 @@ export function kickOutbox(): void {
   for (const dispatcher of started) {
     spawnDetached(() => void dispatcher.drain());
   }
+}
+
+/** Change rows one claim of their lane takes: at 100 conversation writes a second, one claim per row fell behind (QA-P2-5). */
+const CHANGE_LANE_BATCH = 100;
+
+/** The conversation change lane's parallel passes from its setting: 4 when unset or not a number, held to 1..16. */
+export function changeLaneConcurrency(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? '', 10);
+  return Number.isFinite(n) ? Math.min(16, Math.max(1, n)) : 4;
+}
+
+/**
+ * The application's dispatchers, started: every topic but conversation change rows, and a lane of their own for those
+ * (one row per conversation write), so a bulk delete's thousands of rows never queue in front of a run dispatch.
+ */
+export function startOutboxDispatchers(
+  producer: IMessageProducer,
+  logger: Logger,
+  onPublishFailed: () => void = () => undefined,
+  pollIntervalMs: number = DEFAULT_POLL_INTERVAL_MS,
+): [OutboxDispatcher, OutboxDispatcher] {
+  const changeRows = [BrokerTopic.CONVERSATION_CHANGES];
+  const all = new OutboxDispatcher(
+    producer,
+    logger,
+    pollIntervalMs,
+    onPublishFailed,
+    {
+      topics: { except: changeRows },
+    },
+  );
+  const lane = new OutboxDispatcher(
+    producer,
+    logger,
+    pollIntervalMs,
+    onPublishFailed,
+    {
+      topics: { only: changeRows },
+      batch: CHANGE_LANE_BATCH,
+      concurrency: changeLaneConcurrency(
+        process.env.CONVERSATION_CHANGES_DISPATCH_CONCURRENCY,
+      ),
+      name: BrokerTopic.CONVERSATION_CHANGES,
+    },
+  );
+  all.start();
+  lane.start();
+  return [all, lane];
 }
 
 /** Counts by status, for a health endpoint or a metric. */

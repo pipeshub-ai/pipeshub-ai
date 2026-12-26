@@ -61,8 +61,16 @@ async def test_gate_and_dispatch_decisions_are_unchanged(shard: int) -> None:
     assert not mismatches, f"{len(mismatches)} decisions changed:\n" + "\n".join(mismatches[:40])
 
 
+def _expected_per_extension(row: list[Any]) -> list[Any]:
+    """A raster image's extension maps to its own mime where main had none (reason raster-images)."""
+    ext, *_ = row
+    mime = delta_rules.raster_extension_mime(ext)
+    return [ext, mime, mime, *row[3:]] if mime else row
+
+
 def test_per_extension_and_per_mime_decisions_are_unchanged() -> None:
-    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == _PINNED["extensions"]
+    expected = [_expected_per_extension(row) for row in _PINNED["extensions"]]
+    assert [[e, *gen.per_extension(e)] for e, *_ in _PINNED["extensions"]] == expected
     expected = [[m, ALLOWED_MIME_DELTAS.get(m, {}).get("extension", e)] for m, e in _PINNED["mimes"]]
     assert [[m, *gen.per_mime(m)] for m, *_ in _PINNED["mimes"]] == expected
 
@@ -102,16 +110,32 @@ def test_every_allowed_delta_follows_its_reviewed_rule() -> None:
 def test_the_changed_lists_change_only_by_the_new_types() -> None:
     pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
     new = ["msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm"]
-    assert now["ExtensionTypes"] == [*pinned["ExtensionTypes"], *new]
+    raster = ("gif", "bmp", "tiff", "tif")  # the image route's (reason raster-images), listed after svg
+    gained = {"md": ("md", "markdown"), "pyi": ("pyi", "pyx", "pxd"), "svg": ("svg", *raster)}
+    grown = [e for x in pinned["ExtensionTypes"] for e in gained.get(x, (x,))]
+    assert now["ExtensionTypes"] == [*grown, *new]
     assert {k: v for k, v in now["MimeTypes"].items() if k not in pinned["MimeTypes"]}.keys() == {
-        "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM",
+        "MSG", "ODT", "RTF", "XLSM", "DOCM", "DOTX", "POTX", "LOG", "CFG", "PPTM", "BMP", "TIFF",
     }
     assert {k: now["MimeTypes"][k] for k in pinned["MimeTypes"]} == pinned["MimeTypes"]
     assert now["EXCLUDABLE_FILE_EXTENSIONS"] == [e for e in pinned["EXCLUDABLE_FILE_EXTENSIONS"] if e != "log"]
-    offered = [e for e in pinned["file_extension_filter"] if e not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]]
+    offered = [e for x in pinned["file_extension_filter"] if x not in pinned["EXCLUDABLE_FILE_EXTENSIONS"]
+               for e in gained.get(x, (x,))]
     assert now["file_extension_filter"] == [*offered, *new, *now["EXCLUDABLE_FILE_EXTENSIONS"]]
     assert now["libreoffice_probe_inputs"] == sorted([*pinned["libreoffice_probe_inputs"], "odt", "rtf"])
+    # A crawl stores every image the image route reads, so its file-type filter offers them.
+    assert now["WEB_FILE_TYPES"] == [*pinned["WEB_FILE_TYPES"], *raster]
     assert "OOXML_EXTENSIONS" not in now and "OOXML_MIME_TYPES" not in now
+
+
+def test_the_reconciled_lists_gain_only_the_spreadsheets() -> None:
+    pinned, now = _PINNED["globals"], ALLOWED_GLOBAL_DELTAS
+    assert now["RECONCILIATION_ENABLED_EXTENSIONS"] == sorted(
+        [*pinned["RECONCILIATION_ENABLED_EXTENSIONS"], *delta_rules._SHEET_EXTENSIONS, "markdown"]
+    )
+    assert now["RECONCILIATION_ENABLED_MIME_TYPES"] == sorted(
+        [*pinned["RECONCILIATION_ENABLED_MIME_TYPES"], *delta_rules._SHEET_MIMES]
+    )
 
 
 def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
@@ -125,11 +149,13 @@ def test_no_rule_lets_a_cell_main_indexed_change_unless_it_is_listed() -> None:
         if delta_rules.main_indexed(row)
         for column in gen.ROW_COLUMNS[4:]
         if column not in _TIER_KIND
-        if (delta_rules.classify_cell(oracle, row, column, "<any other value>") is not None)
+        for new in ("<any other value>", "-")  # "-" is the value a dispatch that reaches no reader leaves
+        if (delta_rules.classify_cell(oracle, row, column, new) is not None)
         != (gen.case_key(row) in delta_rules.EXISTING_CELL_EXCEPTIONS)
     ]
     assert not leaks, "\n".join(leaks[:40])
-    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 8
+    # 8 packages main read as text (package-not-text), 4 logs and configs main read as tables (log-cfg-over-tabular-mime).
+    assert len(delta_rules.EXISTING_CELL_EXCEPTIONS) == 12
     assert all(gen.case_key(json.loads(k)) == k for k in delta_rules.EXISTING_CELL_EXCEPTIONS)
 
 
@@ -144,7 +170,7 @@ def test_a_tier_or_kind_its_reader_does_not_have_is_refused_by_every_rule() -> N
         and delta_rules.classify_cell(_ORACLE, row, column, "<any other value>") is not None
     ]
     assert not accepted, "\n".join(accepted[:40])
-    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 4923
+    assert sum(_ORACLE.reader_value(r, "tier")[0] for r in _PINNED["rows"]) == 4997
 
 
 def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:
@@ -160,14 +186,43 @@ def test_every_tier_and_kind_is_the_one_its_reader_has() -> None:
     assert not wrong, f"{len(wrong)} cells:\n" + "\n".join(wrong[:40])
 
 
+@pytest.mark.parametrize(
+    ("name", "mime", "record_type", "expected"),
+    [
+        ("file.lock", "text/plain", "CODE_FILE", "refused-before-dedup"),
+        ("file.lock", "application/octet-stream", "CODE_FILE", "refused-before-dedup"),
+        ("file.json", "text/plain", "CODE_FILE", None),  # a cell main indexed: no rule may take its dispatch away
+        ("file.yaml", "text/plain", "CODE_FILE", None),
+        ("file.py", "text/plain", "CODE_FILE", None),
+        ("file.lock", "text/plain", "FILE", None),  # only a code repository's file is refused by name
+    ],
+)
+def test_a_dispatch_that_reaches_no_reader_is_explained_only_for_the_reviewed_refused_names(
+    name: str, mime: str, record_type: str, expected: str | None,
+) -> None:
+    """The ``refused-before-dedup`` rule asks the hand-written names and the gate's refusal, never the production name skip:
+    widening what production refuses by name cannot make it explain away a cell main indexed."""
+    rows = {gen.case_key(r): r for r in _PINNED["rows"]}
+    ext = name.rsplit(".", 1)[-1]
+    keys = [k for k, r in rows.items() if r[2] == name and r[1] == mime and r[3] == record_type and r[0] == ext]
+    assert keys, (name, mime, record_type)
+    assert {delta_rules.classify_cell(_ORACLE, rows[k], "legacy", "-") for k in keys} == {expected}
+
+
 def test_main_indexed_cells_differ_only_where_listed() -> None:
-    """Outside the listed cells, a cell main read changes only its tier and kind, to its reader's."""
+    """Outside the listed cells, a cell main read changes only its tier and kind, to its reader's, and a spreadsheet's
+    update stops replacing the whole record (``clears_embeddings_first`` false, ``sheets-reconciled``)."""
     rows = {gen.case_key(r): r for r in _PINNED["rows"]}
     changed = {k for k in ALLOWED_DELTAS if delta_rules.main_indexed(rows[k])}
     assert set(delta_rules.EXISTING_CELL_EXCEPTIONS) <= changed
-    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS)
-    assert {c for k in others for c in ALLOWED_DELTAS[k]} <= set(_TIER_KIND)
-    assert {w for k in others for w in ALLOWED_DELTA_REASONS[k]} == {"reader-labels"}
+    line_span = {k for k in changed if "line-span-code" in ALLOWED_DELTA_REASONS[k]}
+    assert all(ALLOWED_DELTAS[k] == {"parse_format": "code"} for k in line_span)
+    others = changed - set(delta_rules.EXISTING_CELL_EXCEPTIONS) - line_span
+    sheets = {k for k in others if ALLOWED_DELTAS[k].get("clears_embeddings_first") is False}
+    assert {c for k in others for c in ALLOWED_DELTAS[k]} <= {*_TIER_KIND, "clears_embeddings_first"}
+    assert all("sheets-reconciled" in ALLOWED_DELTA_REASONS[k] for k in sheets)
+    assert {w for k in others - sheets for w in ALLOWED_DELTA_REASONS[k]} == {"reader-labels"}
+    assert {w for k in sheets for w in ALLOWED_DELTA_REASONS[k]} <= {"reader-labels", "sheets-reconciled"}
 
 
 @pytest.mark.parametrize(

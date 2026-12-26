@@ -13,6 +13,7 @@ import { expect } from 'chai';
 import { Pool } from 'pg';
 import { runCli } from '../../../src/scripts/docstore-migrate/cli';
 import { loadConfig } from '../../../src/scripts/docstore-migrate/config';
+import { isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { makeOrgContext, runWithOrgContext } from '../../../src/libs/context/orgContext';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { verifyAll } from '../../../src/scripts/docstore-migrate/verify';
@@ -43,7 +44,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     before(async () => {
       process.env.DOC_STORE = 'postgres';
       process.env.MIGRATE_TEST_HOOKS = '1';
-      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true });
+      process.env.MIGRATE_FENCE_CLIENT_OPTIONS = JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 });
       process.env.MIGRATE_FENCE_TEST_MS = '200';
       stack = await startPgStack(bin, 'migrate_cli', { importer: true });
       mongo = await startMongo(process.env.PG_TEST_WORK ?? '/tmp');
@@ -58,7 +59,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         MIGRATE_BATCH_SIZE: '2',
         // the cutover waits as long as the client could hold a write (2 minutes with the usual options); the tests shorten it
         MIGRATE_TEST_HOOKS: '1',
-        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, connectTimeoutMS: 100, serverSelectionTimeoutMS: 100, retryWrites: true }),
+        MIGRATE_FENCE_CLIENT_OPTIONS: JSON.stringify({ waitQueueTimeoutMS: 100, serverSelectionTimeoutMS: 100, socketTimeoutMS: 100, retryWrites: true, maxAdaptiveRetries: 0 }),
         MIGRATE_PG_FREE_BYTES: String(10 ** 12),
       };
     });
@@ -257,6 +258,44 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect(v.code).to.equal(1);
         const c = v.out.collections.find((x: any) => x.collection === 'citations');
         expect(c.diffCount + c.invariantViolations.length + c.countMismatches.length).to.be.greaterThan(0);
+      });
+
+      it('the isolation probe reads as every organisation and names the rows of other organisations it can see', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const orgs = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs'))).rows[0].n);
+        expect((await run(['verify'])).out.isolation).to.deep.equal({ probed: orgs, failures: [] });
+        // a policy that lets the application read every account: each organisation that other organisations' accounts exist for sees them
+        const seeing = Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.orgs o WHERE EXISTS (SELECT 1 FROM identity.users u WHERE u.org_id <> o.org_id)'))).rows[0].n);
+        expect(seeing).to.be.greaterThan(0);
+        await stack.admin((c) => c.query('CREATE POLICY probe_leak ON identity.users FOR SELECT TO pipeshub_node USING (true)'));
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => /^identity\.users: organisation \S+ can see \d+ rows of another organisation$/.test(f))).to.have.length(seeing);
+        } finally {
+          await stack.admin((c) => c.query('DROP POLICY probe_leak ON identity.users'));
+        }
+      });
+
+      it('a probe read that runs past its statement timeout is a named failure for that table, and the tables after it are still probed', async () => {
+        expect((await run(['bulk'])).code).to.equal(0);
+        const sql = async (q: string, p: unknown[] = []): Promise<any[]> => (await stack.admin((c) => c.query(q, p))).rows;
+        const [{ org_id: org }] = await sql('SELECT org_id FROM identity.users WHERE org_id IN (SELECT org_id FROM identity.user_activities) ORDER BY org_id LIMIT 1');
+        const [{ n }] = await sql('SELECT count(*)::int AS n FROM identity.user_activities WHERE org_id = $1', [org]);
+        // a later table (activities are probed after accounts) loses a row, so its probe result shows that it still ran
+        await sql('DELETE FROM identity.user_activities WHERE org_id = $1 AND id = (SELECT id FROM identity.user_activities WHERE org_id = $1 ORDER BY id LIMIT 1)', [org]);
+        // the organisation's account reads wait 20 s once per statement (an InitPlan), past the application login's 15 s budget
+        await sql(`CREATE POLICY probe_slow ON identity.users AS RESTRICTIVE FOR SELECT TO pipeshub_node USING (current_setting('app.org_id', true) <> '${String(org)}' OR (SELECT true FROM pg_sleep(20)))`);
+        try {
+          const v = await run(['verify']);
+          expect(v.code).to.equal(1);
+          expect(v.out.isolation.failures.filter((f: string) => f.includes(`organisation ${String(org)} `))).to.deep.equal([
+            `identity.users: organisation ${String(org)} could not be probed: the read ran past its statement timeout`,
+            `identity.user_activities: organisation ${String(org)} sees ${String(n - 1)} rows, the source has ${String(n)}`,
+          ]);
+        } finally {
+          await sql('DROP POLICY probe_slow ON identity.users');
+        }
       });
 
       it('preflight refuses a target that is too small', async () => {
@@ -603,6 +642,156 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         expect((await storeEpoch()).backend).to.equal('mongo');
       });
 
+      describe('held before the flip, as its own process', () => {
+        const runRow = async (gen = 2): Promise<string> =>
+          String((await stack.admin((c) => c.query("INSERT INTO platform.jobs (kind, status, progress) VALUES ('store_migration', 'running', jsonb_build_object('gen', $1::int)) RETURNING id", [gen]))).rows[0].id);
+        /** `cutover --hold-before-flip` as a process with its standard input a pipe: its stderr events as they come, its code and report at the end. */
+        const held = (runJob: string, extra: string[] = []) => {
+          const child = spawn(
+            process.execPath,
+            // FLAGS ends with its --grace, which `extra` may set instead
+            ['-r', 'ts-node/register/transpile-only', '-r', 'reflect-metadata', 'src/scripts/docstore-migrate.ts', 'cutover', ...(extra.includes('--grace') ? FLAGS.slice(0, -2) : FLAGS), '--hold-before-flip', '--run-job', runJob, ...extra],
+            { env: { ...env, ...ONLINE, TS_NODE_PROJECT: 'tsconfig.test.json', TS_NODE_TRANSPILE_ONLY: '1' }, stdio: ['pipe', 'pipe', 'pipe'] },
+          );
+          let out = '';
+          let err = '';
+          child.stdout!.on('data', (d) => void (out += String(d)));
+          child.stderr!.on('data', (d) => void (err += String(d)));
+          const ended = new Promise<{ code: number | null; out: any; err: string }>((r) => child.once('close', (code) => r({ code, out: out ? JSON.parse(out) : null, err })));
+          const until = async (ok: () => Promise<boolean> | boolean, what: string): Promise<void> => {
+            for (let i = 0; i < 1200; i++) {
+              if (await ok()) return;
+              if (child.exitCode !== null) throw new Error(`the cut ended before ${what}: ${err.slice(-800)}`);
+              await new Promise((r) => setTimeout(r, 50));
+            }
+            throw new Error(`no ${what}`);
+          };
+          return { child, ended, held: () => until(() => err.includes('"event":"held"'), 'the held event') , until };
+        };
+        const ready = async (): Promise<string> => {
+          expect((await run(['migrate', '--online'], ONLINE)).code).to.equal(0);
+          return runRow();
+        };
+
+        it('`flip ID GEN` flips and exits 0, with the report on stdout', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          expect(await fence(), 'frozen while held').to.equal('readonly');
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(0);
+          expect(r.out).to.include({ ok: true, stage: 'done' });
+          expect(await fence()).to.equal('retired');
+          expect((await storeEpoch()).backend).to.equal('postgres');
+        });
+
+        it('while held, unfreeze from another process refuses (exit 1); the end of the input then gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          const u = await run(['unfreeze'], ONLINE);
+          expect(u.code).to.equal(1);
+          expect(u.out.message).to.match(/a cut-over is held on this store/);
+          expect(await fence()).to.equal('readonly');
+          c.child.stdin!.end();
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, stage: 'hold', aborted: true, resumable: true });
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('an `abort` line gives MongoDB back and exits 1', async () => {
+          const id = await ready();
+          const c = held(id);
+          await c.held();
+          c.child.stdin!.write('abort\n');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(1);
+          expect(r.out).to.include({ ok: false, stage: 'hold', aborted: true });
+          expect(await fence()).to.equal('active');
+        });
+
+        it('SIGTERM after the freeze and before the final verify gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          // a long grace after F4, so that the signal comes before F5
+          const c = held(id, ['--grace', '3']);
+          await c.until(async () => (await fence()) === 'readonly', 'the freeze');
+          c.child.kill('SIGTERM');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, aborted: true, resumable: true });
+          expect(['F5', 'F6', 'F7'], r.out.message).to.include(r.out.stage);
+          expect(r.out.message).to.match(/got SIGTERM/);
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('SIGTERM between the flip line and the flip commit gives MongoDB back and exits 75', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-before-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          // the flip line is read at once; the hook then waits 3 s just before the flip transaction
+          await new Promise((r) => setTimeout(r, 1000));
+          c.child.kill('SIGTERM');
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out).to.include({ ok: false, stage: 'F8', aborted: true, resumable: true });
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('a third SIGTERM before the flip gives MongoDB back at once and exits 75, without waiting for the step', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-before-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          await new Promise((r) => setTimeout(r, 1000));
+          for (let i = 0; i < 3; i++) {
+            c.child.kill('SIGTERM');
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(75);
+          expect(r.out, 'forced out before the step ended: no report').to.equal(null);
+          expect(r.err).to.contain('"event":"forced"');
+          expect(await fence()).to.equal('active');
+          expect((await storeEpoch()).backend).to.equal('mongo');
+        });
+
+        it('SIGTERM after the flip committed is not an abort, three times either: the cut finishes and exits 0', async () => {
+          const id = await ready();
+          const c = held(id, ['--fail-at', 'pause-after-flip']);
+          await c.held();
+          c.child.stdin!.write(`flip ${id} 2\n`);
+          await c.until(async () => (await storeEpoch()).backend === 'postgres', 'the flip');
+          // three of them: once the flip has begun even the escape is ignored
+          for (let i = 0; i < 3; i++) {
+            c.child.kill('SIGTERM');
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          const r = await c.ended;
+          expect(r.code, r.err.slice(-800)).to.equal(0);
+          expect(r.out).to.include({ ok: true, stage: 'done' });
+          expect(await fence()).to.equal('retired');
+        });
+
+        it('unfreeze without PG_MIGRATE_URL refuses (exit 2): it cannot tell whether a cut is held, and MongoDB stays frozen', async () => {
+          await mongo.client.db(DB).collection<any>('docstore_fence').updateOne({ _id: 'fence' }, { $set: { mode: 'readonly', epoch: 1, at: new Date() } }, { upsert: true });
+          const u = await run(['unfreeze'], { PG_MIGRATE_URL: '', PG_IMPORT_URL: '', PG_NODE_URL: '' });
+          expect(u.code).to.equal(2);
+          expect(await fence()).to.equal('readonly');
+        });
+
+        it('the hold refuses a pooled connection: through a transaction pooler the session lock would mean nothing', async () => {
+          const pooled = stack.cluster.url('migrate_cli', 'pipeshub_migrate', stack.bouncer.port);
+          const e = await run(['unfreeze'], { PG_MIGRATE_URL: pooled }).then(() => null, (x: unknown) => x);
+          expect(String(e)).to.match(/PG_MIGRATE_URL must be a direct address to PostgreSQL, not through any connection pooler or proxy/);
+        });
+      });
+
       it('the follower raises the lag alarm; and when its resume token has fallen out of the oplog it starts again and compares everything', async () => {
         expect((await run(['follow', 'start'])).code).to.equal(0);
         expect((await run(['bulk'])).code).to.equal(0);
@@ -657,6 +846,14 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
 
       it('credentials are copied in small batches and the newest credential of an account still wins; pending device sign-ins come along', async () => {
         const one = { MIGRATE_BATCH_SIZE: '1' };
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+          expect((await run(['bulk'], one)).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          const v = await run(['verify'], one);
+          expect(v.code, JSON.stringify(v.out.global?.filter((g: any) => !g.ok))).to.equal(0);
+          return;
+        }
         const dup = (await mongo.client.db(DB).collection<any>('userCredentials').findOne({ isDeleted: { $ne: true } }))!;
         await mongo.client.db(DB).collection<any>('userCredentials').insertOne({ ...dup, _id: new ObjectId(), hashedPassword: '$2b$10$newest-wins', updatedAt: new Date(Date.now() + 1000) });
         expect((await run(['bulk'], one)).code).to.equal(0);
@@ -702,7 +899,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const { MongoUserRepository } = require('../../../src/libs/repositories/user/mongo');
         const { PgUserRepository } = require('../../../src/libs/repositories/user/pg');
         const { shadowWrap } = require('../../../src/libs/repositories/shadow');
-        const { docstoreMetrics } = require('../../../src/libs/repositories/metrics');
+        const { onPlatformEvent } = require('../../../src/libs/platform-events');
         const { Logger } = require('../../../src/libs/services/logger.service');
         // (not MongoService: it would arm the write fence on the driver for the rest of this process)
         await mongoose.connect(mongo.uri, { dbName: DB });
@@ -710,8 +907,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         const rt = new PgRuntime({ pool, defaultService: 'node', readOnly: true, pooler: 'pgbouncer_txn' });
         configurePg(rt);
         const counts: Record<string, number> = {};
-        const realInc = docstoreMetrics.shadowReads.inc.bind(docstoreMetrics.shadowReads);
-        docstoreMetrics.shadowReads.inc = (l: any) => { counts[l.result] = (counts[l.result] ?? 0) + 1; };
+        const stopCounting = onPlatformEvent('docstore.shadow_read.compared', (l: any) => { counts[l.result] = (counts[l.result] ?? 0) + 1; });
         const warned: unknown[] = [];
         const log = Logger.getInstance({ service: 'DocStoreShadow' });
         const realWarn = log.warn.bind(log);
@@ -744,7 +940,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           expect((await stack.admin((c) => c.query("SELECT 1 FROM identity.users WHERE email = 'shadow-write@example.test'"))).rowCount).to.equal(0);
         } finally {
           process.env = saved;
-          docstoreMetrics.shadowReads.inc = realInc;
+          stopCounting();
           log.warn = realWarn;
           configurePg(undefined);
           await pool.end();
@@ -843,6 +1039,13 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
       it('credentials followed: a changed password reaches PostgreSQL, a changed address leaves the row alone, a removed account leaves no credential', async () => {
         expect((await run(['follow', 'start'])).code).to.equal(0);
         expect((await run(['bulk'])).code).to.equal(0);
+        if (!isMapped('userCredentials')) {
+          // a build whose edition replaces the collection follows it through its own carrier: the generic follower leaves it alone
+          expect((await run(['follow', 'run', '--until-idle', '3'])).code).to.equal(0);
+          expect(Number((await stack.admin((c) => c.query('SELECT count(*)::int AS n FROM identity.user_credentials'))).rows[0].n)).to.equal(0);
+          expect((await run(['verify'])).code).to.equal(0);
+          return;
+        }
         const db = mongo.client.db(DB);
         const users = db.collection<any>('users');
         // the winning credential of the first three accounts that have a row

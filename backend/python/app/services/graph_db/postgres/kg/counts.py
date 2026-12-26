@@ -11,6 +11,9 @@ seed run whatever that switch says: the trigger adds deltas on every write, and 
 more. A restore keeps no counter row and adds no delta (kg_0015), so the seed counts each connector whole again. Facet 2 (record type and origin) is no longer kept
 (kg_0023): nothing read it.
 
+The rows under ``app_sk`` 0 and facet 0 are write marks, not counts (kg_0034): one per statement that changed kg.records or kg.links, whose sum is the org's kg write epoch
+(``read.EPOCH``). No connector has key 0, so no count, seed, check or sweep reads them; the fold folds them with the deltas, which keeps their sum.
+
 :func:`check` compares a connector's counters with a recount of its rows after each periodic verify (``net.verify_due``) and reports a difference; it changes nothing.
 """
 from __future__ import annotations
@@ -19,13 +22,13 @@ import logging
 import os
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.core.org_context import bind
 from app.services.graph_db.postgres.kg import flush
 from app.services.graph_db.postgres.kg.drainer import _ctx
 from app.services.graph_db.postgres.kg.listing import DECIDED, LIVE
 from app.services.graph_db.postgres.kg.locks import LOCK_CLASS
 from app.services.graph_db.postgres.kg.writers import KgWriter
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     import asyncio
@@ -43,7 +46,9 @@ FOLD_READ = """/* pipeshub:kg.counts_fold_read */ WITH d AS MATERIALIZED (SELECT
   k AS (SELECT DISTINCT app_sk, facet, class_id, kind, folder, record_type, origin FROM d)
 SELECT * FROM d
 UNION ALL SELECT c.id, c.app_sk, c.facet, c.class_id, c.kind, c.folder, c.record_type, c.origin, c.n, c.folded FROM k JOIN kg.counts c ON c.org_id = $1 AND c.folded
-    AND c.app_sk = k.app_sk AND c.facet = 1 AND c.class_id = k.class_id AND c.kind = k.kind AND c.folder = k.folder WHERE k.facet = 1"""
+    AND c.app_sk = k.app_sk AND c.facet = 1 AND c.class_id = k.class_id AND c.kind = k.kind AND c.folder = k.folder WHERE k.facet = 1
+UNION ALL SELECT c.id, c.app_sk, c.facet, c.class_id, c.kind, c.folder, c.record_type, c.origin, c.n, c.folded FROM kg.counts c WHERE c.org_id = $1 AND c.folded AND c.app_sk = 0
+    AND c.facet = 0 AND EXISTS (SELECT 1 FROM k WHERE k.app_sk = 0 AND k.facet = 0)"""
 UNSEEDED = """/* pipeshub:kg.counts_unseeded */ SELECT s.app_sk FROM kg.projection_state s WHERE s.org_id = $1 AND s.app_sk <> 0
     AND NOT EXISTS (SELECT 1 FROM kg.counts c WHERE c.org_id = s.org_id AND c.app_sk = s.app_sk AND c.facet = 0) ORDER BY s.app_sk LIMIT $2"""
 # What a connector's rows count now and, in one row of its own (facet NULL), the ids of every counter row of the connector that the same snapshot sees (the rows a seed replaces).
@@ -64,8 +69,6 @@ DRIFT = f"""/* pipeshub:kg.counts_drift */ WITH a AS MATERIALIZED (SELECT k.sk F
       ORDER BY 1, 2, 3 LIMIT $3)
 SELECT EXISTS (SELECT 1 FROM a) AS seeded, d.class_id, d.kind, d.folder, d.kept, d.counted FROM (SELECT) one LEFT JOIN d ON true ORDER BY 2, 3, 4"""
 DRIFT_LIMIT = 20          # keys one report names
-CHECKED = METRICS_BACKEND.counter("pipeshub_kg_counts_checked_total", "Checks of a connector's counters against a recount of its rows, by what they found (same; differs: the "
-                                  "totals read from them are wrong; unseeded: not counted whole yet, nothing compared; error: the check did not run)", ["result"])
 CLASS_ROWS = """/* pipeshub:kg.counts_class_rows */ SELECT kind, folder, sum(n)::bigint AS n FROM kg.counts
     WHERE org_id = $1 AND app_sk = $2 AND facet = 1 AND class_id = ANY($3::bigint[]) GROUP BY kind, folder"""
 
@@ -151,14 +154,14 @@ async def check(db: KernelDB, org: str, app_id: str) -> list[dict] | None:
         with bind(_ctx(org)):
             rows = await db.run(lambda tx: tx.fetch(DRIFT, org, app_id, DRIFT_LIMIT))
     except Exception:
-        CHECKED.inc("error")
+        platform_events.emit("knowledge_graph.counts.checked", result="error")
         logger.warning("kg counters check of connector %s failed; nothing changes", app_id, exc_info=True)
         return None
     if not rows[0]["seeded"]:
-        CHECKED.inc("unseeded")           # not counted whole yet (the worker's seed comes later): nothing was compared
+        platform_events.emit("knowledge_graph.counts.checked", result="unseeded")           # not counted whole yet (the worker's seed comes later): nothing was compared
         return []
     diff = [{k: r[k] for k in ("class_id", "kind", "folder", "kept", "counted")} for r in rows if r["kept"] is not None]
-    CHECKED.inc("differs" if diff else "same")
+    platform_events.emit("knowledge_graph.counts.checked", result="differs" if diff else "same")
     if diff:
         logger.error("kg counters of connector %s of org %s differ from its rows (the totals read from them are wrong): %s", app_id, org,
                      ", ".join(f"class {d['class_id']} kind {d['kind']} folder {d['folder']}: kept {d['kept']}, counted {d['counted']}" for d in diff))

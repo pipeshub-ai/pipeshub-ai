@@ -6,6 +6,7 @@ import { Badge, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { IndexActionButton } from './index-action-button';
 import { stageApplicableCount, type StageProgress } from './derive-records-status';
+import { Fold } from '@/app/components/ui/fold';
 
 const COMPLETED_COLOR = 'var(--accent-9)';
 const WAITING_COLOR = 'var(--accent-4)';
@@ -106,7 +107,7 @@ export function AiEnrichmentSection({
         <EnrichmentStatusBadge stages={stages} />
       </button>
 
-      {open ? (
+      <Fold open={open}>
         <Flex
           id={bodyId}
           direction="column"
@@ -139,7 +140,7 @@ export function AiEnrichmentSection({
             />
           ) : null}
         </Flex>
-      ) : null}
+      </Fold>
     </Flex>
   );
 }

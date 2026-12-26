@@ -40,6 +40,7 @@ vi.mock('@/lib/api', () => ({
 
 const { useChatStore, selectPendingForSidebar } = await import('../store');
 const { buildStreamChatRequestForSlot } = await import('../runtime');
+const { restoreAppliedFilters } = await import('../utils/restore-applied-filters');
 
 const initialSettings = useChatStore.getState().settings;
 
@@ -328,13 +329,136 @@ describe('setProjectScope', () => {
 describe('buildStreamChatRequestForSlot — project scope', () => {
   afterEach(() => useChatStore.getState().setProjectScope(null));
 
-  it('sends the whole project knowledge scope as filters when nothing is narrowed', () => {
+  // The server expands the project's sources, so they never count against the id limit with the composer's people.
+  it('sends no source when nothing is narrowed, and still shows the whole project scope on the question', () => {
     useChatStore.getState().setProjectScope(makeScope());
     useChatStore.getState().setFilters({ apps: ['org-wide-app'], kb: [] });
     const slotId = useChatStore.getState().createSlot(null);
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
-    expect(request?.filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request).not.toHaveProperty('noSources');
     expect(request?.appliedFilters?.apps[0]).toMatchObject({ id: 'app-1', name: 'Slack', nodeType: 'app' });
+  });
+
+  it('says so when every project source is turned off, which is not the same as nothing narrowed', () => {
+    useChatStore.getState().setProjectScope(makeScope());
+    useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+    const slotId = useChatStore.getState().createSlot(null);
+    const request = buildStreamChatRequestForSlot(slotId, 'hello');
+    expect(request?.filters).toEqual({ apps: [], kb: [] });
+    expect(request?.noSources).toBe(true);
+    // Kept on the question, so a retry or a regenerate asks the same way.
+    expect(request?.appliedFilters).toEqual({ apps: [], kb: [], narrowed: true });
+  });
+
+  describe('what a chat goes on with after a question, read back from it', () => {
+    const reopenAfter = (mentionIds: string[]) => {
+      const slotId = useChatStore.getState().createSlot(null);
+      const asked = buildStreamChatRequestForSlot(slotId, 'hello', undefined, undefined, { mentionIds });
+      // Something else in between, as a reload leaves it.
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['elsewhere'], kb: [] });
+      restoreAppliedFilters(asked?.appliedFilters, false, 'p1');
+      return buildStreamChatRequestForSlot(slotId, 'and then?');
+    };
+
+    it('the project’s own sources, when nothing was narrowed and the question named one', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      expect(reopenAfter(['kb-1'])).not.toHaveProperty('noSources');
+      expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+    });
+
+    it('no source, when every one was off, whether or not the question named one', () => {
+      for (const named of [[], ['kb-1']]) {
+        useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+        useChatStore.getState().setProjectKnowledgeScope({ apps: [], kb: [] });
+        expect(reopenAfter(named)?.noSources).toBe(true);
+      }
+    });
+
+    it('the sources left on, when some were off', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
+      expect(reopenAfter(['kb-1'])?.filters).toEqual({ apps: ['app-1'], kb: [] });
+    });
+
+    it('a source left on, when the question named that same one', () => {
+      useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1' }));
+      useChatStore.getState().setProjectKnowledgeScope({ apps: ['app-1'], kb: [] });
+      const next = reopenAfter(['app-1']);
+      expect(next?.filters).toEqual({ apps: ['app-1'], kb: [] });
+      expect(next).not.toHaveProperty('noSources');
+    });
+  });
+
+  /** The project page hands its picks over, and the chat page asks before it has read the project. */
+  describe('a question asked before the project is loaded', () => {
+    const ask = (projectId: string | null = 'p1', mentionIds?: string[]) => {
+      const slotId = useChatStore.getState().createSlot(null);
+      if (projectId) useChatStore.getState().updateSlot(slotId, { projectId });
+      return buildStreamChatRequestForSlot(slotId, 'hello', undefined, undefined, mentionIds ? { mentionIds } : undefined)!;
+    };
+
+    it('one source off: asks the ones left on, and the chat goes on with them once it is', () => {
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, null);
+      expect(ask()).toMatchObject({ filters: { apps: ['app-1'], kb: [] }, appliedFilters: { narrowed: true } });
+      useChatStore.getState().setProjectScope(makeScope());
+      expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+    });
+
+    it('one source off and another named: asks both', () => {
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, null);
+      useChatStore.getState().setCollectionMetaCache({ 'doc-1': { name: 'Doc', nodeType: 'record', connector: 'KB' } });
+      expect(ask('p1', ['doc-1']).filters).toMatchObject({ apps: ['app-1'], records: ['doc-1'] });
+    });
+
+    it('every source off: says so, which is not the same as nothing narrowed', () => {
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: [], kb: [] }, null);
+      expect(ask()).toMatchObject({ filters: { apps: [], kb: [] }, noSources: true });
+    });
+
+    it('nothing off: sends no source, and says nothing of it', () => {
+      const request = ask();
+      expect(request.filters).toEqual({ apps: [], kb: [] });
+      expect(request).not.toHaveProperty('noSources');
+    });
+
+    it("never uses it for another project's chat, a plain one, or an agent's", () => {
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, ['i1:slack.send']);
+      for (const projectId of ['p2', null]) expect(ask(projectId).filters).toEqual({ apps: [], kb: [] });
+      const slotId = useChatStore.getState().createSlot(null);
+      useChatStore.getState().updateSlot(slotId, { threadAgentId: 'a1', projectId: 'p1' });
+      expect(buildStreamChatRequestForSlot(slotId, 'hello')?.filters).toEqual({ apps: [], kb: [] });
+    });
+
+    it('an action off stays off, also while the list of actions is still out', () => {
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', null, ['i1:slack.read']);
+      expect(ask().agentStreamTools).toEqual(['slack.read']);
+      useChatStore.getState().setProjectScope(makeScope({ toolCatalogFullNames: [] }));
+      expect(ask().agentStreamTools).toEqual(['slack.read']);
+      useChatStore.getState().setProjectScope(makeScope({ toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] }));
+      expect(ask().agentStreamTools).toEqual(['slack.read']);
+      expect(ask()).not.toHaveProperty('noSources');
+    });
+
+    it('an action off stays off when the first question gives the chat its sources back', () => {
+      useChatStore.setState({ settings: { ...useChatStore.getState().settings, queryMode: 'agent' } });
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, ['i1:slack.read']);
+      restoreAppliedFilters(ask().appliedFilters, false, 'p1');
+      expect(ask()).toMatchObject({ filters: { apps: ['app-1'], kb: [] }, agentStreamTools: ['slack.read'] });
+      useChatStore.getState().setProjectScope(makeScope({ toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] }));
+      expect(ask().agentStreamTools).toEqual(['slack.read']);
+    });
+
+    it("never goes on with the actions left on in another project", () => {
+      useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: ['app-1'], kb: [] }, ['i1:slack.read']);
+      useChatStore.getState().restoreProjectKnowledgeScope('p2', { apps: ['app-1'], kb: [] });
+      expect(useChatStore.getState().projectStreamTools).toBeNull();
+      useChatStore.getState().setProjectScope(makeScope());
+      useChatStore.getState().setProjectStreamTools(['i1:slack.read']);
+      useChatStore.getState().restoreProjectKnowledgeScope('p2', { apps: ['app-1'], kb: [] });
+      expect(useChatStore.getState().projectStreamTools).toBeNull();
+    });
   });
 
   it('sends the per-turn narrowed project scope when set', () => {
@@ -378,5 +502,205 @@ describe('buildStreamChatRequestForSlot — project scope', () => {
     useChatStore.getState().updateSlot(slotId, { threadAgentId: 'a1' });
     const request = buildStreamChatRequestForSlot(slotId, 'hello');
     expect(request?.filters).toEqual({ apps: ['agent-app'], kb: [] });
+  });
+});
+
+describe('setProjectScope hydrated again after a source was placed', () => {
+  beforeEach(() => useChatStore.setState({ collectionMetaCache: {}, collectionNamesCache: {} }));
+
+  it('keeps what the place lookup learnt: the place, that it cannot be opened, and a learnt name', () => {
+    const scope = makeScope({
+      connectors: [{ id: 'app-1', label: 'Slack', connectorKind: 'SLACK' }],
+      knowledgeCollectionRows: [
+        { id: 'kb-1', name: 'q4.rep', sourceType: 'KB' },
+        { id: 'kb-2', name: '', sourceType: 'KB' },
+        { id: 'kb-3', name: '', sourceType: 'KB' },
+      ],
+      knowledgeDefaults: { apps: ['app-1'], kb: ['kb-1', 'kb-2', 'kb-3'] },
+    });
+    useChatStore.getState().setProjectScope(scope);
+    // The lookups answer: two placed (one named only by its lookup), one refused.
+    useChatStore.getState().setCollectionMetaCache({
+      'kb-1': { name: 'q4.rep', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] },
+      'kb-2': { name: 'team_docs', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] },
+      'kb-3': { name: '', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true },
+    });
+    // The tool catalog arrives: the same project is hydrated again.
+    useChatStore.getState().setProjectScope({ ...scope, toolCatalogFullNames: ['i1:slack.send', 'i1:slack.read'] });
+    const meta = useChatStore.getState().collectionMetaCache;
+    expect(meta['kb-1']).toEqual({ name: 'q4.rep', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] });
+    expect(meta['kb-2']).toEqual({ name: 'team_docs', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [] });
+    expect(meta['kb-3']).toEqual({ name: '', nodeType: 'recordGroup', connector: 'KB', ancestorIds: [], unavailable: true });
+  });
+
+  it('gives a source saved without a name no name at all, never its id', () => {
+    useChatStore.getState().setProjectScope(
+      makeScope({ connectors: [{ id: 'app-9', label: '', connectorKind: '' }], knowledgeCollectionRows: [{ id: 'kb-9', name: '', sourceType: 'KB' }] })
+    );
+    const s = useChatStore.getState();
+    expect(s.collectionNamesCache['app-9']).toBeUndefined();
+    expect(s.collectionNamesCache['kb-9']).toBeUndefined();
+    expect(s.collectionMetaCache['app-9']?.name).toBe('');
+    expect(s.collectionMetaCache['kb-9']?.name).toBe('');
+  });
+
+  it('takes the name a project saved over one learnt before, and keeps the place and the type it saves', () => {
+    useChatStore.getState().setProjectScope(makeScope({ projectId: 'p1', knowledgeCollectionRows: [{ id: 'kb-x', name: '', sourceType: 'KB' }] }));
+    useChatStore.getState().setCollectionMetaCache({ 'kb-x': { name: 'Learnt X', nodeType: 'app', connector: 'OLD', ancestorIds: ['root'] } });
+    // Another project names the same source.
+    useChatStore.getState().setProjectScope(
+      makeScope({ projectId: 'p2', knowledgeCollectionRows: [{ id: 'kb-x', name: 'Saved in P2', sourceType: 'KB', nodeType: 'recordGroup' }] })
+    );
+    const s = useChatStore.getState();
+    expect(s.collectionMetaCache['kb-x']).toEqual({ name: 'Saved in P2', nodeType: 'recordGroup', connector: 'KB', ancestorIds: ['root'] });
+    expect(s.collectionNamesCache['kb-x']).toBe('Saved in P2');
+  });
+});
+
+const { loadHistoricalMessages } = await import('../runtime');
+const { removeSelected } = await import('../utils/tree-selection');
+
+/**
+ * A project source the person can't open reaches the page as a stand-in. The composer lists it and lets it be taken
+ * off, but it is no record id: a request that carried one was refused whole.
+ */
+describe("a project with a source the person can't open", () => {
+  const HIDDEN = 'hidden-0123456789abcdef0123456789abcdef';
+  const node = (id: string, name: string, connector: string) => ({ id, name, nodeType: 'app', connector });
+  const standIn = (id: string) => ({ id, name: '', nodeType: 'hidden', connector: '', unavailable: true as const });
+  const BOTH = { apps: ['app-1'], kb: ['kb-1'] };
+  /** The project as `buildProjectChatScope` gives it: a stand-in is one of its `records`. */
+  const open = (hidden: string[], sources = BOTH) =>
+    useChatStore.getState().setProjectScope(
+      makeScope({
+        connectors: [
+          ...sources.apps.map((id) => ({ id, label: 'Slack', connectorKind: 'SLACK' })),
+          ...hidden.map((id) => ({ id, label: '', connectorKind: '', nodeType: 'hidden', unavailable: true })),
+        ],
+        knowledgeCollectionRows: sources.kb.map((id) => ({ id, name: 'Specs', sourceType: 'KB' })),
+        knowledgeDefaults: { ...sources, ...(hidden.length ? { records: hidden } : {}) },
+      })
+    );
+  /** Takes a chip off, as the composer does. */
+  const takeOff = (...ids: string[]) => {
+    for (const id of ids) {
+      const s = useChatStore.getState();
+      s.setProjectKnowledgeScope(removeSelected(s.projectKnowledgeScope ?? s.projectScope!.knowledgeDefaults, id));
+    }
+  };
+  const ask = (mentionIds?: string[]) => {
+    const slotId = useChatStore.getState().createSlot(null);
+    return buildStreamChatRequestForSlot(slotId, 'hello', undefined, undefined, mentionIds ? { mentionIds } : undefined)!;
+  };
+
+  for (const hidden of [[], [HIDDEN]]) {
+    describe(hidden.length ? 'with one' : 'without one, as before', () => {
+      it('none off: sends no source, which the server reads as the whole project', () => {
+        open(hidden);
+        const request = ask();
+        expect(request.filters).toEqual({ apps: [], kb: [] });
+        expect(request).not.toHaveProperty('noSources');
+        expect(request.appliedFilters?.apps.map((n) => n.id)).toEqual(['app-1']);
+        expect(JSON.stringify(request)).not.toContain('hidden-');
+      });
+
+      it('one off: asks the ones left on, and the question lists the same', () => {
+        open(hidden);
+        takeOff('kb-1');
+        const request = ask();
+        expect(request.filters).toEqual({ apps: ['app-1'], kb: [] });
+        expect(request).not.toHaveProperty('noSources');
+        expect(JSON.stringify(request)).not.toContain('hidden-');
+      });
+
+      it('all that can be searched off: says so, whether or not the other one is still on', () => {
+        open(hidden);
+        takeOff('app-1', 'kb-1');
+        const request = ask();
+        expect(request.filters).toEqual({ apps: [], kb: [] });
+        expect(request.noSources).toBe(true);
+        expect(JSON.stringify(request)).not.toContain('hidden-');
+      });
+
+      it('one off and another named with @: asks what is on and the named one', () => {
+        open(hidden);
+        takeOff('kb-1');
+        useChatStore.getState().setCollectionMetaCache({ 'doc-1': { name: 'Doc', nodeType: 'record', connector: 'KB' } });
+        expect(ask(['doc-1']).filters).toEqual({ apps: ['app-1'], kb: [], recordGroups: [], records: ['doc-1'] });
+      });
+
+      it('an old chat goes on with what was left on', () => {
+        open(hidden);
+        takeOff('kb-1');
+        const asked = ask();
+        useChatStore.getState().setProjectScope(null);
+        restoreAppliedFilters(asked.appliedFilters, false, 'p1');
+        open(hidden);
+        expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+      });
+
+      it('an old chat asked of the whole project stays on the whole project', () => {
+        open(hidden);
+        // As a question stored without word of whether it was narrowed.
+        const { apps, kb } = ask().appliedFilters!;
+        useChatStore.getState().setProjectScope(null);
+        restoreAppliedFilters({ apps, kb }, false, 'p1');
+        open(hidden);
+        expect(useChatStore.getState().projectKnowledgeScope).toBeNull();
+      });
+    });
+  }
+
+  it('taking off only the one that cannot be opened asks the others', () => {
+    open([HIDDEN]);
+    takeOff(HIDDEN);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+  });
+
+  it('one taken off that cannot be opened stays off in an old chat, also when it opens later', () => {
+    open([HIDDEN]);
+    takeOff(HIDDEN);
+    const asked = ask();
+    useChatStore.getState().setProjectScope(null);
+    restoreAppliedFilters(asked.appliedFilters, false, 'p1');
+    open([HIDDEN]);
+    open([], { apps: ['app-1'], kb: ['kb-1', 'kb-opened'] });
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'] });
+  });
+
+  it('every source off stays off in an old chat, also when none of them can be opened', () => {
+    useChatStore.getState().restoreProjectKnowledgeScope('p1', { apps: [], kb: [] });
+    open([HIDDEN], { apps: [], kb: [] });
+    expect(ask().noSources).toBe(true);
+  });
+
+  it('what was taken off stays off when the access of a source changes, or cannot be checked for a moment', () => {
+    open([HIDDEN]);
+    takeOff('kb-1');
+    open(['hidden-aaaa', 'hidden-bbbb', HIDDEN], { apps: [], kb: [] });
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+    open([HIDDEN]);
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: [] });
+    expect(useChatStore.getState().projectKnowledgeScope?.records).toEqual([HIDDEN]);
+  });
+
+  it('a folder taken off stays off when a source opens, instead of the whole project coming back', () => {
+    useChatStore.getState().setProjectScope(makeScope({ knowledgeDefaults: { ...BOTH, records: ['folder-1', 'folder-2', HIDDEN] } }));
+    takeOff('folder-2');
+    useChatStore.getState().setProjectScope(makeScope({ knowledgeDefaults: { ...BOTH, records: ['folder-1', 'folder-2', 'folder-3'] } }));
+    expect(ask().filters).toEqual({ apps: ['app-1'], kb: ['kb-1'], records: ['folder-1'] });
+  });
+
+  it('a stored question that holds a stand-in is read without it, so no chip, retry or regenerate has it', () => {
+    const { messages } = loadHistoricalMessages([
+      {
+        _id: 'q1',
+        messageType: 'user_query',
+        content: 'hello',
+        appliedFilters: { apps: [node('app-1', 'Slack', 'SLACK')], kb: [], records: [standIn(HIDDEN)] },
+      },
+    ] as unknown as Parameters<typeof loadHistoricalMessages>[0]);
+    expect(JSON.stringify(messages)).toContain('app-1');
+    expect(JSON.stringify(messages)).not.toContain('hidden-');
   });
 });

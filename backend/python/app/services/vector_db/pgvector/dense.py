@@ -26,10 +26,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING
 
-from app.core.db import ConnectionLost, DbError, DbTimeout, PoolTimeout
+from app import platform_events
+from app.core.db import ConnectionLost, DbError, DbTimeout, LockTimeout, PoolTimeout
 from app.core.org_context import spawn_in_request
+from app.services.vector_db.errors import EXACT_BUSY, ExactSearchRefused
 from app.services.vector_db.pgvector.errors import PgVectorError
-from app.telemetry.modules import pgvector_search_metrics as telemetry
+from app.services.vector_db.pgvector.tuning import POOL_WAIT_MS
 
 if TYPE_CHECKING:
     from app.core.db import KernelDB, Tx
@@ -71,6 +73,7 @@ class Sizing:
     own_leaf: bool
     leaf_rows: int
     tombstones: int = 0          # the org's tombstones, counted up to tombstone_hash_max + 1
+    assumed: bool = False        # not counted: the count ran out of its budget, so n_hat is the cap it could not reach
 
     @property
     def share(self) -> float:
@@ -96,6 +99,11 @@ def size_band(n: int, n_e0: int) -> str:
     return "le_n_e0" if n <= n_e0 else "le_200k" if n <= 200_000 else "le_1m" if n <= 1_000_000 else "gt_1m"
 
 
+# How long an exact search reuses a count that ran out of time. Remembered as "too many to count" it serves the index tiers for
+# the count's ttl, but an exact search would be refused for that whole minute after the load that caused it had passed.
+EXACT_ASSUMED_REUSE_S = 5.0
+
+
 def count_cap(t: Tuning, sz_leaf: tuple[bool, int] | None = None) -> int:
     """How far to count candidates. A shared leaf: past 4 x n_e0 nothing changes. An org that owns its leaf: the index serves it as
     soon as it has more than ``n_own`` candidates holding ``own_min_share`` of the leaf, or more than ``n_e0``, so counting stops
@@ -105,12 +113,26 @@ def count_cap(t: Tuning, sz_leaf: tuple[bool, int] | None = None) -> int:
     return min(max(t.n_own + 1, -(-int(t.own_min_share * 1000) * sz_leaf[1] // 1000)), t.n_e0 + 1)
 
 
-def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True) -> Plan:
+def exact_count_cap(t: Tuning) -> int:
+    """How far an exact search counts: one past the most candidates its exact tiers scan (4 x ``n_e0``)."""
+    return 4 * t.n_e0 + 1
+
+
+def choose(sz: Sizing, leg: int, t: Tuning, *, bq_ok: bool = True, exact: bool = False) -> Plan:
     """The tier for ``sz`` (see the module docstring). ``bq_ok=False``: the bit index failed its recall check for this embedding
     space; everything above ``n_e0`` is then served by a bounded path and flagged ``quantization``: exact while there are at most
-    4 x ``n_e0`` candidates, otherwise the index with a rerank window twice the deep one."""
+    4 x ``n_e0`` candidates, otherwise the index with a rerank window twice the deep one. ``exact``: an exact tier wherever the org
+    lives (``e0``, or ``e0x`` up to 4 x ``n_e0``), and :class:`ExactSearchRefused` when the candidates are more or were not counted."""
     band = share_band(sz, t.promotion_share)
     exact_slot = "e0" if sz.n_hat > t.slot_min_candidates else None
+    if exact:
+        if sz.assumed:
+            raise ExactSearchRefused("the candidates could not be counted in time", reason=EXACT_BUSY)
+        if sz.capped or sz.n_hat >= exact_count_cap(t):
+            raise ExactSearchRefused("more candidates than an exact scan reads")
+        if sz.n_hat <= t.n_e0:
+            return Plan(Tier.E0, 0, t.e0_timeout_ms, exact_slot, band)
+        return Plan(Tier.E0X, 0, t.h_timeout_ms(leg), "e0", band)
     if sz.own_leaf and sz.capped:                # counted up to the point where the index is the better answer
         pass
     elif sz.n_hat <= t.n_e0 and not sz.capped:
@@ -172,12 +194,13 @@ def _dist(q: Query, alias: str) -> str:
 
 
 def exact_sql(q: Query) -> str:
-    """Exact distance over every candidate. ``+ 0`` keeps the planner off the vector index; the tie-break is ``point_sk``."""
+    """Exact distance over every candidate. ``+ 0`` keeps the planner off the vector index; equal distances are ordered by ``point_id``,
+    which every copy of the corpus shares (``point_sk`` follows the order the points were written in)."""
     return f"""/* pipeshub:pgvector.dense_exact */
         WITH {_SCOPE_TYPES}
         SELECT p.point_sk, p.point_id FROM retrieval.points p
          WHERE {_BASE}{q.scope.candidates()} AND {q.alive()}
-         ORDER BY ({_dist(q, 'p')}) + 0, p.point_sk LIMIT $10"""
+         ORDER BY ({_dist(q, 'p')}) + 0, p.point_id LIMIT $10"""
 
 
 def index_sql(q: Query) -> str:
@@ -190,7 +213,7 @@ def index_sql(q: Query) -> str:
            WHERE {_BASE}{q.scope.probe()} AND {_ALIVE_ROW}
            ORDER BY p.bq::bit({d}) OPERATOR(ext.<~>) ext.binary_quantize($4::ext.halfvec)::bit({d}) LIMIT $11) x
         CROSS JOIN LATERAL (SELECT {_dist(q, 'x')} AS d) z
-        ORDER BY z.d, x.point_sk LIMIT $10"""
+        ORDER BY z.d, x.point_id LIMIT $10"""
 
 
 def bounded_sql(q: Query, *, narrow: bool) -> str:
@@ -203,7 +226,7 @@ def bounded_sql(q: Query, *, narrow: bool) -> str:
         SELECT x.point_sk, x.point_id FROM (
           SELECT p.point_sk, p.point_id, p.embedding FROM retrieval.points p
            WHERE {_BASE}{where} AND {_ALIVE_ANTI} ORDER BY p.point_sk DESC LIMIT $11) x
-        ORDER BY ({_dist(q, 'x')}) + 0, x.point_sk LIMIT $10"""
+        ORDER BY ({_dist(q, 'x')}) + 0, x.point_id LIMIT $10"""
 
 
 def count_sql(q: Query) -> str:
@@ -212,9 +235,11 @@ def count_sql(q: Query) -> str:
     5 M-point leaf's rows to reach 40,001."""
     if q.scope.must_vrids is not None:
         # a narrowing list bounds the work by its own groups, each point tested on the row as the vector index does (the admitted groups
-        # of a broad scope can be millions; read first, every one of them was probed for a list that names one record)
+        # of a broad scope can be millions; read first, every one of them was probed for a list that names one record). The join on
+        # g.group_key already applies the list, so the probe leaves it out: inside the probe, the whole array is tested again by each of
+        # the N groups' scans, N x N work that runs a long list past the sizing budget.
         rows = (f"SELECT 1 FROM (SELECT DISTINCT unnest($9::text[]) AS group_key) g CROSS JOIN LATERAL (SELECT 1 FROM retrieval.points p "
-                f"WHERE {_BASE} AND p.group_key = g.group_key{q.scope.probe()} OFFSET 0) x")
+                f"WHERE {_BASE} AND p.group_key = g.group_key{q.scope.probe(must=False)} OFFSET 0) x")
     elif q.scope.whole_org:
         rows = f"SELECT 1 FROM retrieval.points p WHERE {_BASE}{q.scope.tail()}"
     else:
@@ -264,11 +289,11 @@ async def admit(tx: Tx, slot: str, slots: int, wait_ms: int) -> None:
     deadline = t0 + wait_ms / 1000
     while True:
         if await tx.fetchval(_ADMIT, slots, random.randrange(slots), _SLOT_BASE[slot]) is not None:
-            telemetry.ADMISSION_WAIT.observe(slot, value=time.monotonic() - t0)
+            platform_events.emit("vector_search.admission.waited", slot=slot, wait_seconds=time.monotonic() - t0)
             return
         if time.monotonic() >= deadline:
-            telemetry.ADMISSION_WAIT.observe(slot, value=time.monotonic() - t0)
-            telemetry.ADMISSION_REJECTED.inc(slot)
+            platform_events.emit("vector_search.admission.waited", slot=slot, wait_seconds=time.monotonic() - t0)
+            platform_events.emit("vector_search.admission.rejected", slot=slot)
             raise Rejected(f"no {slot} admission slot became free within {wait_ms} ms")
         await asyncio.sleep(random.uniform(0.002, 0.005))
 
@@ -283,6 +308,11 @@ async def vector_index_settings(tx: Tx, t: Tuning, r: int) -> None:
         str(min(r, t.ef_cap)), str(max(200_000, 2 * r)), f"{mb}MB", str(mult))
 
 
+def _starts_with(q: Query, p: Plan, t: Tuning) -> dict[str, str] | None:
+    """The settings of an exact read's unit, sent with its BEGIN, so they cost no round trip of their own."""
+    return None if q.anti or p.tier in (Tier.H, Tier.H_DEEP) else {"work_mem": f"{t.scan_work_mem_mb}MB"}
+
+
 async def _run(tx: Tx, q: Query, p: Plan, t: Tuning) -> list[tuple[int, str]]:
     if p.slot is not None:
         await admit(tx, p.slot, _slots(t, p.slot), t.admission_wait_ms)
@@ -290,7 +320,7 @@ async def _run(tx: Tx, q: Query, p: Plan, t: Tuning) -> list[tuple[int, str]]:
         await vector_index_settings(tx, t, p.r)
         rows = await tx.fetch(index_sql(q), *q.args(q.leg, p.r))
     else:
-        if not q.anti:          # the query class sets no work_mem; the hashed set of tombstones must fit it
+        if not q.anti and tx.settings is None:          # not sent with BEGIN (_starts_with); the query class sets no work_mem; the hashed set of tombstones must fit it
             await tx.fetchval("/* pipeshub:pgvector.exact_memory */ SELECT set_config('work_mem', $1, true)", f"{t.scan_work_mem_mb}MB")
         rows = await tx.fetch(exact_sql(q), *q.args(q.leg))
     return [(r["point_sk"], str(r["point_id"])) for r in rows]
@@ -303,36 +333,51 @@ class Sizer:
 
     def __init__(self, db: KernelDB, t: Tuning) -> None:
         self._db, self._t = db, t
-        self._counts: dict[tuple, tuple[float, int, bool, int]] = {}
+        self._counts: dict[tuple, tuple[float, int, bool, int, bool]] = {}
         self._leaves: dict[tuple, tuple[float, bool, int]] = {}
         self._connectors: dict[tuple, tuple[float, frozenset[str] | None]] = {}
         self._inflight: dict[tuple, asyncio.Future] = {}
         self._connectors_inflight: dict[tuple, asyncio.Future] = {}
 
-    async def of(self, q: Query) -> Sizing:
+    async def of(self, q: Query, *, exact: bool = False) -> Sizing:
         """The sizing of ``q``. When the database cannot answer (timeout, no pooled connection) the last answer is used, however old;
-        with none, the :class:`DbError` goes to the caller, which takes the degraded path."""
+        with none, the :class:`DbError` goes to the caller, which takes the degraded path. ``exact``: the caller scans every candidate
+        or refuses, so a count that ran out of time is reused only for ``EXACT_ASSUMED_REUSE_S``."""
         now = time.monotonic()
         lkey = (q.org, q.collection_id, q.space_id)
         ckey = (*lkey, q.scope.key())
         leaf, count = self._leaves.get(lkey), self._counts.get(ckey)
-        if leaf is None or leaf[0] < now or count is None or count[0] < now:
+        stale_guess = exact and count is not None and count[4] and now >= count[0] - self._t.estimate_ttl_s + EXACT_ASSUMED_REUSE_S
+        if leaf is None or leaf[0] < now or count is None or count[0] < now or stale_guess:
             try:
                 leaf, count = await self._shared_measure(q, lkey, ckey, now)
             except DbError:
                 if leaf is None or count is None:
                     raise
-                telemetry.TIMEOUT.inc("sizing", "stale")
-        return Sizing(count[1], count[2], leaf[1], leaf[2], count[3])
+                platform_events.emit("vector_search.leg.timed_out", leg="sizing", tier="stale")
+        ceiling = exact_count_cap(self._t)
+        # Capped below the exact ceiling (an owned leaf's cap says only "use the index"), or not counted at all and the
+        # leaf alone at or past it (the leaf's size bounds the filter's candidates, it does not count them): counted
+        # again, apart and up to that ceiling, so a filter an exact scan can read is not refused as too many and the
+        # index tiers keep their figure.
+        if exact and not count[4] and (count[1] < ceiling if count[2] else count[1] >= ceiling):
+            leaf, count = await self._exact_count(q, lkey, (*ckey, "exact"), now, leaf)
+        return Sizing(count[1], count[2], leaf[1], leaf[2], count[3], count[4])
 
-    async def _shared_measure(self, q: Query, lkey: tuple, ckey: tuple, now: float) -> tuple[tuple, tuple]:
+    async def _exact_count(self, q: Query, lkey: tuple, xkey: tuple, now: float, leaf: tuple) -> tuple[tuple, tuple]:
+        count = self._counts.get(xkey)
+        if count is not None and count[0] >= now and not (count[4] and now >= count[0] - self._t.estimate_ttl_s + EXACT_ASSUMED_REUSE_S):
+            return leaf, count
+        return await self._shared_measure(q, lkey, xkey, now, exact=True)
+
+    async def _shared_measure(self, q: Query, lkey: tuple, ckey: tuple, now: float, *, exact: bool = False) -> tuple[tuple, tuple]:
         task = self._inflight.get(ckey)
         if task is None:
-            task = self._inflight[ckey] = spawn_in_request(self._measure(q, lkey, ckey, now))
+            task = self._inflight[ckey] = spawn_in_request(self._measure(q, lkey, ckey, now, exact=exact))
             task.add_done_callback(lambda t: (self._inflight.pop(ckey, None), t.cancelled() or t.exception()))      # also marks a failure as seen
         return await asyncio.shield(task)      # one waiter giving up must not cancel the measurement the others wait for
 
-    async def _measure(self, q: Query, lkey: tuple, ckey: tuple, now: float) -> tuple[tuple, tuple]:
+    async def _measure(self, q: Query, lkey: tuple, ckey: tuple, now: float, *, exact: bool = False) -> tuple[tuple, tuple]:
         async def read(tx: Tx) -> tuple[tuple[str, int] | None, int, bool]:
             row = await tx.fetchrow(_LEAF, q.org, q.collection_id, q.space_id)
             leaf = (row["relname"], max(row["reltuples"], 0)) if row else None
@@ -341,22 +386,38 @@ class Sizer:
             # leaf_ttl_s = 5 min), so it can be stale by a few minutes of growth. That is safe: it only decides between the exact tier and
             # the index, an org that outgrew the figure is scanned exactly for at most those minutes, the exact tier has its own timeout,
             # and a timeout takes the bounded degraded path. It can never return a wrong row.
-            if leaf and 0 < leaf[1] <= self._t.n_own:
+            if leaf and 0 < leaf[1] <= self._t.n_own and not exact:
                 return leaf, leaf[1], False, await tx.fetchval(_TOMBSTONES, q.org, self._t.tombstone_hash_max + 1)
-            cap = count_cap(self._t, (own, leaf[1]) if leaf else None)
+            cap = exact_count_cap(self._t) if exact else count_cap(self._t, (own, leaf[1]) if leaf else None)
             n = await tx.fetchval(count_sql(q), *q.args(cap))
             tomb = await tx.fetchval(_TOMBSTONES, q.org, self._t.tombstone_hash_max + 1)
             return leaf, n, n >= cap, tomb
 
-        leaf_row, n, capped, tomb = await self._db.run(read, custom_plan=True, timeout_ms=self._t.e0_timeout_ms * 3)
         if len(self._counts) > 4096:
             self._counts.clear()
+        try:
+            leaf_row, n, capped, tomb = await self._db.run(read, custom_plan=True, timeout_ms=self._t.e0_timeout_ms * 3,
+                                                                pool_wait_ms=POOL_WAIT_MS)
+        except (PoolTimeout, LockTimeout):
+            raise                       # busy, not big: nothing is learnt about the filter
+        except DbTimeout:
+            # The count could not reach its cap within its budget: too many candidates to count, so far too many for an exact scan,
+            # which reads each of them. Remembered as capped, so the index serves the filter and the next queries of the minute do not
+            # pay for the same count again (each one used to, and then took the degraded path). The leaf, unread, keeps what is known, and
+            # the count's deadline: an expired one would send the next query back to the count.
+            platform_events.emit("vector_search.leg.timed_out", leg="sizing", tier="assumed")
+            old = self._leaves.get(lkey)
+            leaf = self._leaves[lkey] = (now + self._t.estimate_ttl_s, *(old[1:] if old else (False, 0)))
+            known = leaf if leaf[2] > 0 else None
+            count = self._counts[ckey] = (now + self._t.estimate_ttl_s, count_cap(self._t, known and (known[1], known[2])), True,
+                                          self._t.tombstone_hash_max + 1, True)
+            return leaf, count
         leaf = self._leaves[lkey] = (now + self._t.leaf_ttl_s, bool(leaf_row and leaf_row[0].startswith("points_o_")),
                                      leaf_row[1] if leaf_row else 0)
-        count = self._counts[ckey] = (now + self._t.estimate_ttl_s, n, capped, tomb)
+        count = self._counts[ckey] = (now + self._t.estimate_ttl_s, n, capped, tomb, False)
         return leaf, count
 
-    async def connectors(self, org: str, collection_id: int) -> frozenset[str] | None:
+    async def connectors(self, org: str, collection_id: int, apps: list[str] | None = None) -> frozenset[str] | None:
         """The connectors of the org's collection, when a user who can read all of them may skip the membership arms; else None.
 
         That is safe only when there is at least one connector, there are not more than ``_MAX_CONNECTORS`` (found by hopping
@@ -365,13 +426,16 @@ class Sizer:
         of them: until its answer is in, and while an expired one is checked again, the answer is None and the arms are applied. On
         a timeout or any database error there is no elimination either. The answer is reused for a short time, so a connector
         created inside the window is not yet in it: the arms are then dropped for a user who may not read it, for at most
-        ``connector_ttl_s``."""
+        ``connector_ttl_s``.
+
+        ``apps``: the connectors of the user who asks. When they do not cover the org's connectors the arms cannot be dropped for them, so
+        the check stops after listing the connectors and does not look for unconnected points (a scan of the org's points)."""
         key = (org, collection_id)
         hit = self._connectors.get(key)
         if hit is not None and hit[0] >= time.monotonic():
             return hit[1]
         if key not in self._connectors_inflight:          # one check for the callers that miss together; it can scan every point of the org
-            task = self._connectors_inflight[key] = spawn_in_request(self._check_connectors(org, collection_id), name="pgvector-connectors")
+            task = self._connectors_inflight[key] = spawn_in_request(self._check_connectors(org, collection_id, apps), name="pgvector-connectors")
             task.add_done_callback(lambda t: (self._connectors_inflight.pop(key, None), t.cancelled() or t.exception()))
         return None
 
@@ -379,7 +443,7 @@ class Sizer:
         for task in list(self._connectors_inflight.values()):
             task.cancel()
 
-    async def _check_connectors(self, org: str, collection_id: int) -> frozenset[str] | None:
+    async def _check_connectors(self, org: str, collection_id: int, apps: list[str] | None = None) -> frozenset[str] | None:
         async def read(tx: Tx) -> frozenset[str] | None:
             # The budget is the statements' own (never above the unit's, which carries the org's limit): a wait for a pooled connection
             # says the database is busy, not that the org is too big to check.
@@ -387,6 +451,8 @@ class Sizer:
             found = [r["member_id"] for r in await tx.fetch(_CONNECTORS, org, collection_id, _MAX_CONNECTORS + 1)]
             if not found or len(found) > _MAX_CONNECTORS:
                 return None
+            if apps is not None and not set(found) <= set(apps):
+                return None                 # nothing to drop for this user: asked again after connector_ttl_s, by whoever comes then
             if await tx.fetchval(_UNCONNECTED, org, collection_id):
                 return None
             return frozenset(found)
@@ -404,55 +470,71 @@ class Sizer:
         return value
 
 
-async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool = True) -> tuple[Leg, Sizing]:
+async def search(db: KernelDB, sizer: Sizer, q: Query, t: Tuning, *, bq_ok: bool = True, exact: bool = False) -> tuple[Leg, Sizing]:
     """The dense leg. Never returns a silent shortfall: a leg that could not run in its tier (no slot, a timeout, a sizing that
     could not be read) is answered by the bounded exact path, flagged on the leg (``degraded``) and counted; only when that fails too
-    is it empty, which is counted as well. A database that cannot be reached (``ConnectionLost``) raises."""
-    band = telemetry.leg_band(q.leg)
+    is it empty, which is counted as well. A database that cannot be reached (``ConnectionLost``) raises. ``exact``: an exact tier
+    or :class:`ExactSearchRefused`, never the bounded path (it reads only the newest candidates)."""
     started = time.monotonic()
     narrow = False
     try:
-        sz = await sizer.of(q)
+        sz = await (sizer.of(q, exact=True) if exact else sizer.of(q))
     except ConnectionLost:
         raise                   # the database is out, not busy: the search retry answers it as unavailable
-    except DbError:
+    except DbError as exc:
+        if exact:
+            raise ExactSearchRefused("the candidates could not be counted", reason=EXACT_BUSY) from exc
         sz = Sizing(0, False, False, 0, t.tombstone_hash_max + 1)
         plan = Plan(Tier.E0, 0, t.degraded_timeout_ms, None, "unknown")
-        telemetry.TIER.inc(plan.tier.value, band)
-        leg = await _degrade(db, q, t, plan, sz, "sizing", narrow=False, band=band)
-        telemetry.observe_leg("degraded", q.leg, started)
+        platform_events.emit("vector_search.leg.served", tier=plan.tier.value, leg_size=q.leg)
+        leg = await _degrade(db, q, t, plan, sz, "sizing", narrow=False)
+        platform_events.emit("vector_search.leg.completed", tier="degraded", leg_size=q.leg, duration_seconds=time.monotonic() - started)
         return leg, sz
-    plan = choose(sz, q.leg, t, bq_ok=bq_ok)
+    plan = choose(sz, q.leg, t, bq_ok=bq_ok, exact=exact)
     q = dataclasses.replace(q, anti=sz.tombstones > t.tombstone_hash_max)
-    telemetry.TIER.inc(plan.tier.value, band)
+    platform_events.emit("vector_search.leg.served", tier=plan.tier.value, leg_size=q.leg)
     narrow = sz.n_hat <= t.n_e0 and not sz.capped
     try:
-        rows = await db.run(lambda tx: _run(tx, q, plan, t), timeout_ms=plan.timeout_ms, custom_plan=True)
-        telemetry.observe_leg(plan.tier.value, q.leg, started)
+        rows = await db.run(lambda tx: _run(tx, q, plan, t), timeout_ms=plan.timeout_ms, pool_wait_ms=POOL_WAIT_MS, custom_plan=True,
+                            settings=_starts_with(q, plan, t))
+        if sz.assumed and len(rows) < q.leg:
+            # An index answer short of the leg means few rows pass the filter: the count was slow for another reason (many admitted
+            # groups holding few points). The exact path by groups reads just those candidates.
+            leg = await _degrade(db, q, t, plan, sz, "sizing", narrow=True)
+            if leg.degraded == "overload":
+                leg = Leg(rows, plan, "overload")       # the exact read could not run: the index's rows stand, flagged
+            platform_events.emit("vector_search.leg.completed", tier="degraded", leg_size=q.leg, duration_seconds=time.monotonic() - started)
+            return leg, sz
+        platform_events.emit("vector_search.leg.completed", tier=plan.tier.value, leg_size=q.leg, duration_seconds=time.monotonic() - started)
         return Leg(rows, plan, plan.flag), sz
-    except Rejected:
+    except Rejected as exc:
+        if exact:
+            raise ExactSearchRefused("no exact scan slot was free", reason=EXACT_BUSY) from exc
         reason = "admission"
-    except DbTimeout:
+    except DbTimeout as exc:
+        platform_events.emit("vector_search.leg.timed_out", leg="dense", tier=plan.tier.value)
+        if exact:
+            raise ExactSearchRefused("the exact scan ran out of time", reason=EXACT_BUSY) from exc
         reason = "timeout"
-        telemetry.TIMEOUT.inc("dense", plan.tier.value)
-    leg = await _degrade(db, q, t, plan, sz, reason, narrow=narrow, band=band)
-    telemetry.observe_leg("degraded", q.leg, started)
+    leg = await _degrade(db, q, t, plan, sz, reason, narrow=narrow)
+    platform_events.emit("vector_search.leg.completed", tier="degraded", leg_size=q.leg, duration_seconds=time.monotonic() - started)
     return leg, sz
 
 
-async def _degrade(db: KernelDB, q: Query, t: Tuning, plan: Plan, sz: Sizing, reason: str, *, narrow: bool, band: str) -> Leg:
+async def _degrade(db: KernelDB, q: Query, t: Tuning, plan: Plan, sz: Sizing, reason: str, *, narrow: bool) -> Leg:
     """Exact over at most ``degraded_rows`` of the newest candidates, without a slot and inside its own short budget. The work is
     capped well below an exact tier's, so a rejection sheds load instead of repeating it."""
-    telemetry.DEGRADED.inc(reason, plan.tier.value, band)
+    platform_events.emit("vector_search.leg.degraded", reason=reason, tier=plan.tier.value, leg_size=q.leg)
     logger.warning("dense leg degraded (%s) in tier %s: answering from at most %d of the newest candidates", reason, plan.tier.value, t.degraded_rows)
     try:
-        rows = await db.run(lambda tx: _bounded(tx, q, t, narrow=narrow), timeout_ms=t.degraded_timeout_ms, custom_plan=True)
+        rows = await db.run(lambda tx: _bounded(tx, q, t, narrow=narrow), timeout_ms=t.degraded_timeout_ms, pool_wait_ms=POOL_WAIT_MS,
+                            custom_plan=True)
         return Leg(rows, plan, reason)
     except ConnectionLost:
         raise
     except DbError:
-        telemetry.DEGRADED.inc("overload", plan.tier.value, band)
-        telemetry.EMPTY_LEG.inc(plan.tier.value)
+        platform_events.emit("vector_search.leg.degraded", reason="overload", tier=plan.tier.value, leg_size=q.leg)
+        platform_events.emit("vector_search.leg.returned_empty", tier=plan.tier.value)
         return Leg([], plan, "overload")
 
 

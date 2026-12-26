@@ -10,6 +10,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from app import platform_events
 from app.services.graph_db.postgres.kg import grant_marks
 from app.services.graph_db.postgres.kg.dependents import (
     children_of,
@@ -28,12 +29,13 @@ from app.services.graph_db.postgres.kg.model import (
     CODE_COLL,
     CODE_EPOCH,
     COLL_CODE,
+    KB_COLS,
     MAX_ID,
     RECORD_COLLS,
     Derived,
     Key,
     app_id_of,
-    derive,
+    derive_off_loop,
     edge_ends,
 )
 from app.services.graph_db.postgres.kg.reader import (
@@ -48,14 +50,13 @@ from app.services.graph_db.postgres.kg.writers import (
     KgWriter,
     record_refusals,
 )
-from app.telemetry.backend import METRICS_BACKEND
 
 if TYPE_CHECKING:
     from app.core.db import Tx
 
 logger = logging.getLogger(__name__)
-REFUSED = METRICS_BACKEND.counter("pipeshub_kg_refused_rows_total", "Rows with a value a kg writer refuses (a node written without it, a grant left out), and their connector taken off the readers", ["coll"])
-TRASH_HELD = "/* pipeshub:kg.trash_held */ SELECT sk, deleted_ms, delete_batch, pc_top FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[])"
+TRASH_HELD = ("/* pipeshub:kg.trash_held */ SELECT sk, deleted_ms, delete_batch, pc_top, indexing_status, connector_name, doc_created_ms, doc_updated_ms, file_size, file_kind, kb_odd "
+              "FROM kg.records WHERE org_id = $1 AND sk = ANY($2::bigint[])")
 # What kg's rows say of whether a node is granted before the unit writes them, and whether the row is under a verified copy (the stamper reads the flag from kg there).
 GRANTED_HELD = """/* pipeshub:kg.granted_held */ SELECT r.sk, r.granted, r.app_sk, s.app_sk IS NOT NULL AS verified FROM kg.records r
     LEFT JOIN kg.projection_state s ON s.org_id = r.org_id AND s.app_sk = r.app_sk AND s.mode IN ('shadow', 'enforce') AND s.code_epoch = $3
@@ -246,7 +247,7 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
         return {**have, **(await w.nodes_upsert(missing) if missing else {})}
 
     snap = await snapshot(tx, org, every, allocate, known_children=expand_neighbours)
-    d = derive(every, snap)
+    d = await derive_off_loop(every, snap)
     # A value the writer refuses would fail the whole unit, and with it every other row of the batch, every time it is retried. The row is written without it (the column empty) and
     # everything else of the node is projected as usual, so no row is left as it was (under a connector the node has left, or with a parent, a group or stamps it no longer has);
     # the connector the row is now under is taken off the readers below, since its copy of this node is not exact, and a verify finds the difference while the value stays.
@@ -254,14 +255,14 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
         row = d.records.get(snap.sk.get(k))
         if row is not None and (bad := record_refusals(row)):
             st.refused.add(k)
-            REFUSED.inc(k[0])
+            platform_events.emit("knowledge_graph.row.refused", collection=k[0])
             logger.error("kg: the records writer refuses the %s column of %s %s; the row is written without it and its connector is taken off the readers", ", ".join(bad), *k)
             row.update(dict.fromkeys(bad))
     # A grant's type is part of its key, so a grant whose type the writer refuses cannot be stored at all. It is left out (no row of its key can exist to go stale) and the connector of
     # the node it is on is taken off the readers below: the walk reads the graph and sees it, and a verify finds it missing, so the copy is not served again while the type stays.
     refused_g_apps: set[int] = set()
     for g in sorted(g for g in d.grants if not GRANT_TYPE_LENGTH[0] <= len(g[2]) <= GRANT_TYPE_LENGTH[1]):
-        REFUSED.inc("permission")
+        platform_events.emit("knowledge_graph.row.refused", collection="permission")
         logger.error("kg: the grants writer refuses the type (%d characters) of the grant of principal %s on node %s; it is left out and its connector is taken off the readers",
                      len(g[2]), g[0], g[1])
         if (app := d.grants.pop(g)[1]) is not None:
@@ -280,12 +281,16 @@ async def _project(tx: Tx, org: str, focus: set[Key], *, lock_for: set[str] | No
     if d.records:
         await w.records_upsert([{"sk": sk, **cols} for sk, cols in sorted(d.records.items())])
         await w.listing_set([(sk, c["coll"], c["id"], c["kind"], c["folder"], c["hide_children"], c["alien"], c["name_sort"]) for sk, c in sorted(d.records.items())])
-        # Only the rows whose trash columns or pc_top change: a live record (both NULL) in a folder (pc_top false, the column's default) is no further tuple to write,
-        # nor a statement for the counters' trigger.
-        held = {r["sk"]: (r["deleted_ms"], r["delete_batch"], r["pc_top"]) for r in await tx.fetch(TRASH_HELD, org, sorted(d.records))}
+        # Only the rows whose trash columns, pc_top or knowledge-base listing columns change: a live record (both NULL) in a folder (pc_top false, the column's default) is no
+        # further tuple to write, nor a statement for the counters' trigger, and a change of one record's status writes its listing columns alone.
+        rows = await tx.fetch(TRASH_HELD, org, sorted(d.records))
+        held = {r["sk"]: (r["deleted_ms"], r["delete_batch"], r["pc_top"]) for r in rows}
+        kb_held = {r["sk"]: tuple(r[c] for c in KB_COLS) for r in rows}
         await w.trash_set([(sk, c["coll"], c["id"], c["kind"], c["deleted_ms"], c["delete_batch"]) for sk, c in sorted(d.records.items())
                            if held.get(sk, (None, None, False))[:2] != (c["deleted_ms"], c["delete_batch"])])
         await w.pc_top_set([(sk, c["coll"], c["id"], c["kind"], c["pc_top"]) for sk, c in sorted(d.records.items()) if held.get(sk, (None, None, False))[2] != c["pc_top"]])
+        await w.kb_listing_set([(sk, c["coll"], c["id"], c["kind"], *(c[k] for k in KB_COLS)) for sk, c in sorted(d.records.items())
+                                if kb_held.get(sk, (*[None] * (len(KB_COLS) - 1), False)) != tuple(c[k] for k in KB_COLS)])
         st.records = len(d.records)
     if d.gone:
         st.records_deleted = await w.records_delete(sorted(d.gone))

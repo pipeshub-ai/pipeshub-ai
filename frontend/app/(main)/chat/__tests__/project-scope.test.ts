@@ -38,7 +38,7 @@ const {
   buildCatalogMcpGroups,
   restrictGroupsToBareNames,
 } = await import('../tool-groups');
-const { buildProjectChatScope } = await import('../hooks/use-project-scope-hydration');
+const { buildProjectChatScope, unnamedProjectSources } = await import('../hooks/use-project-scope-hydration');
 
 describe('bareToolFullName', () => {
   it('strips a single instance prefix', () => {
@@ -204,11 +204,11 @@ describe('buildProjectChatScope', () => {
     mcpGroups: [{ label: 'GH', toolsetSlug: 'mcp', instanceId: 'm1', isAuthenticated: true, fullNames: ['m1:mcp_github_list'] }],
   };
 
-  it('labels connectors/collections from appliedFilters and falls back to the id', () => {
+  it('labels connectors/collections from appliedFilters, and never with an id', () => {
     const scope = buildProjectChatScope(project, catalog);
     expect(scope.connectors).toEqual([
       { id: 'app-1', label: 'Slack', connectorKind: 'SLACK' },
-      { id: 'app-2', label: 'app-2', connectorKind: '' },
+      { id: 'app-2', label: '', connectorKind: '' },
     ]);
     expect(scope.knowledgeCollectionRows).toEqual([{ id: 'kb-1', name: 'Specs', sourceType: 'KB' }]);
     expect(scope.knowledgeDefaults).toEqual({ apps: ['app-1', 'app-2'], kb: ['kb-1'] });
@@ -238,7 +238,7 @@ describe('buildProjectChatScope', () => {
         source: { id: 'kind:JIRA', label: '', kind: 'Jira' },
       },
       // Nothing is known about where an unnamed node comes from: it is not grouped.
-      { id: 'file-9', label: 'file-9', connectorKind: '', nodeType: 'folder', source: undefined },
+      { id: 'file-9', label: '', connectorKind: '', nodeType: 'folder', source: undefined },
     ]);
     expect(scope.knowledgeCollectionRows).toEqual([
       { id: 'folder-1', name: 'Specs', sourceType: 'KB', nodeType: 'folder', source: { id: 'kind:KB', label: '', kind: 'KB' } },
@@ -262,5 +262,40 @@ describe('buildProjectChatScope', () => {
     const scope = buildProjectChatScope({ ...(project as object), tools: [] } as never, catalog);
     expect(scope.toolGroups).toEqual([]);
     expect(scope.toolCatalogFullNames).toEqual([]);
+  });
+});
+
+describe('a project saved through the API with ids only (no appliedFilters)', () => {
+  const bare = {
+    _id: 'p-api',
+    knowledgeScope: { apps: ['app-9'], kb: ['kb-a', 'kb-b'], recordGroups: ['rg-1'], records: ['rec-1'] },
+    tools: [],
+  } as never;
+  const noCatalog = { toolGroups: [], mcpGroups: [] };
+
+  it('lists each source to look up by the type its lookup needs', () => {
+    expect(unnamedProjectSources(bare)).toEqual([
+      { id: 'app-9', nodeType: 'app' },
+      { id: 'kb-a', nodeType: 'app' },
+      { id: 'kb-b', nodeType: 'app' },
+      { id: 'rg-1', nodeType: 'recordGroup' },
+      { id: 'rec-1', nodeType: 'folder' },
+    ]);
+    expect(unnamedProjectSources(null)).toEqual([]);
+  });
+
+  it('names each source from what its lookup learnt, a saved name first, and leaves the others empty, never an id', () => {
+    const scope = buildProjectChatScope(bare, noCatalog, { 'kb-a': 'q4.rep', 'rg-1': 'Team PT', 'app-9': 'Slack' });
+    expect(scope.connectors.map((c) => [c.id, c.label])).toEqual([
+      ['app-9', 'Slack'],
+      ['rg-1', 'Team PT'],
+      ['rec-1', ''],
+    ]);
+    expect(scope.knowledgeCollectionRows.map((r) => [r.id, r.name])).toEqual([
+      ['kb-a', 'q4.rep'],
+      ['kb-b', ''],
+    ]);
+    const saved = { ...(bare as object), appliedFilters: { apps: [], kb: [{ id: 'kb-a', name: 'Saved name', nodeType: 'app', connector: 'KB' }] } } as never;
+    expect(buildProjectChatScope(saved, noCatalog, { 'kb-a': 'q4.rep' }).knowledgeCollectionRows[0].name).toBe('Saved name');
   });
 });

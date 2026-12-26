@@ -437,10 +437,10 @@ export const CONTROL_PLANE: Carrier = {
     'harness.cp_deployment_head',
     ...tables.tables,
   ],
-  write: (k, c, docs) =>
-    c === HEADS ? orgHeads.write(k, docs) : tables.write(k, c, docs),
-  remove: (k, c, ids) =>
-    c === HEADS ? orgHeads.remove(k, ids) : tables.remove(k, c, ids),
+  write: (k, c, docs, mongo) =>
+    c === HEADS ? orgHeads.write(k, docs) : tables.write(k, c, docs, mongo),
+  remove: (k, c, ids, mongo) =>
+    c === HEADS ? orgHeads.remove(k, ids) : tables.remove(k, c, ids, mongo),
   expected: (c, doc, note) =>
     c === HEADS
       ? orgHeads.expected(doc, note ?? (() => undefined))

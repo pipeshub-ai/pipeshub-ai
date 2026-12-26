@@ -93,7 +93,7 @@ export class SessionRunService {
    */
   async get(scope: SessionExecutionScope, runId: string): Promise<HarnessRun> {
     const access = await this.sessions.findStreamAccess(scope);
-    if (access === null) throw await this.notFound(scope);
+    if (access === null) throw await this.notFound(scope, runId);
     const run = await this.executions.get(scope.orgId, runId);
     if (run?.sessionId !== scope.sessionId || run.actorId !== scope.actorId) {
       throw new HarnessNotFoundError();
@@ -131,6 +131,15 @@ export class SessionRunService {
   }
 
   /**
+   * The owner or a person the chat is shared with, whether or not it has run on the harness yet: a chat that has
+   * not is still theirs to open (and becomes durable on its next turn here).
+   */
+  async assertReader(scope: SessionExecutionScope): Promise<void> {
+    if ((await this.sessions.placement(scope)) === null)
+      throw await this.notFound(scope);
+  }
+
+  /**
    * A harness v2 run of this session, and how its viewer may watch it: the
    * run's actor fully, any other participant (the session's owner included)
    * as a shared viewer, whose citations and artifacts are checked (SS2).
@@ -140,7 +149,7 @@ export class SessionRunService {
     runId: string,
   ): Promise<{ run: HarnessRun; access: SessionStreamAccess }> {
     const access = await this.sessions.findStreamAccess(scope);
-    if (access === null) throw await this.notFound(scope);
+    if (access === null) throw await this.notFound(scope, runId);
     const run = await this.executions.get(scope.orgId, runId);
     if (run?.sessionId !== scope.sessionId || run.harnessMajor !== 2) {
       throw new HarnessNotFoundError();
@@ -237,9 +246,22 @@ export class SessionRunService {
     }
   }
 
-  private async notFound(scope: SessionExecutionScope): Promise<Error> {
+  /**
+   * "Deleted" is told only to who deleted the conversation or ran `runId` in it; to anyone else it reads as one that
+   * never existed.
+   */
+  private async notFound(
+    scope: SessionExecutionScope,
+    runId?: string,
+  ): Promise<Error> {
     const erased = await this.erasures?.find(scope.orgId, scope.sessionId);
-    return erased !== undefined && erased !== null
+    if (erased === undefined || erased === null)
+      return new HarnessNotFoundError();
+    if (erased.by === principalRefFor(scope.actorId))
+      return new SessionErasedError();
+    if (runId === undefined) return new HarnessNotFoundError();
+    const run = await this.executions.get(scope.orgId, runId);
+    return run?.sessionId === scope.sessionId && run.actorId === scope.actorId
       ? new SessionErasedError()
       : new HarnessNotFoundError();
   }

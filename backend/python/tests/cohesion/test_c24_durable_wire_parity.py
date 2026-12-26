@@ -219,12 +219,16 @@ def _lazy_rule(requests: list[WireRequest]) -> list[bool]:
 async def _threshold_at_the_opening_grant() -> int:
     """The threshold the opening grant sits exactly at. The decision counts the person's tools (D-DISC-1: never the
     internal-tools cards, meta tools, artifact reader or plan tool, nor a deployment switch's tools) with the knowledge
-    toolset's entity tools, which both loops drop after deciding when no entity store is wired (main #3308); it does
-    not count the late tools granted after it."""
+    toolset's entity tools, which both loops drop after deciding when no entity store is wired (main #3308): the
+    search tool and the one listing tool a request grants, never both listing tools. It does not count the late
+    tools granted after it."""
     from app.agents.agent_loop.factory import (
         _SWITCHED_TOOL_NAMES,  # pyright: ignore[reportPrivateUsage]
     )
-    from app.agents.agent_loop.hooks.progressive_tools import ENTITY_TOOL_NAMES
+    from app.agents.agent_loop.hooks.progressive_tools import (
+        SEARCH_ENTITIES_TOOL_NAME,
+        progressive_tool_name,
+    )
     from app.agents.agent_loop.lazy_tools_wiring import (
         HARNESS_TOOL_NAMES,
         HARNESS_TOOLSET,
@@ -237,7 +241,8 @@ async def _threshold_at_the_opening_grant() -> int:
     persons = [
         n for n in eager.requests[0].tool_names if n not in uncounted and not n.startswith(f"{HARNESS_TOOLSET}__")
     ]
-    return len(persons) + len(ENTITY_TOOL_NAMES - _SWITCHED_TOOL_NAMES)
+    granted_entity_tools = {SEARCH_ENTITIES_TOOL_NAME, progressive_tool_name(None)}
+    return len(persons) + len(granted_entity_tools - _SWITCHED_TOOL_NAMES)
 
 
 async def test_c24_fb7_a_grant_that_crosses_the_lazy_threshold_mid_run_sends_the_same_requests() -> None:

@@ -13,6 +13,7 @@
     {"tools": ["fetch_full_record"], "key": "readRecord", "present": "Reading the full record", "past": "Read the full record"},
     {"tools": ["skills_list"], "key": "listSkills", "present": "Listing skills", "past": "Listed skills"},
     {"tools": ["skill_search"], "key": "searchSkills", "present": "Searching skills", "past": "Searched skills"},
+    {"tools": ["forget_memory", "memory__forget_memory"], "key": "forgetMemory", "present": "Forgetting a memory", "past": "Forgot a memory"},
     {"tools": ["load_skill"], "key": "loadSkill", "present": "Loading skill", "past": "Loaded skill"},
     {"tools": ["load_skill_resource"], "key": "loadSkillFile", "present": "Loading skill file", "past": "Loaded skill file"},
     {"tools": ["skill_manage"], "key": "manageSkill", "present": "Managing skill", "past": "Managed skill"},

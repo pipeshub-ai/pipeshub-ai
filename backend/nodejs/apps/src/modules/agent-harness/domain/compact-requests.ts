@@ -36,12 +36,18 @@ export function compactInput(stored: unknown): RunCompact | undefined {
     : {};
 }
 
-/** `input` with the request a run of harness major 2 takes; any other run leaves it waiting. */
+/**
+ * `input` with the request a run of harness major 2 takes; any other run leaves it waiting. So does a run whose host
+ * pinned its history (a group chat turn): the request is the owner's, and that run's context is its asker's view, so
+ * it neither compacts for them nor uses up the owner's request.
+ */
 export function withCompact(
   input: RunInputSnapshot,
   harnessMajor: number,
   stored: unknown,
+  pinned = false,
 ): RunInputSnapshot {
-  const compact = harnessMajor === 2 ? compactInput(stored) : undefined;
+  const compact =
+    harnessMajor === 2 && !pinned ? compactInput(stored) : undefined;
   return compact === undefined ? input : { ...input, compact };
 }

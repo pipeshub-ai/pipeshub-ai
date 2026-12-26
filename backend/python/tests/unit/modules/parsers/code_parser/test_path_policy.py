@@ -108,11 +108,49 @@ def test_exclude_globs_come_from_the_sync_filter() -> None:
     assert code_exclude_globs(None) == ()
 
 
+def _flag(value: bool) -> dict:
+    return {"operator": "is", "type": "boolean", "value": value}
+
+
 def test_a_test_files_toggle_is_a_code_filter_change() -> None:
-    old = {"test_files": {"operator": "is", "value": False}}
-    assert code_indexing_filters_changed(old, {"test_files": {"operator": "is", "value": True}})
-    assert not code_indexing_filters_changed(old, dict(old))
-    assert not code_indexing_filters_changed({}, {"documents": {"value": True}})
+    def section(**switches: bool) -> dict:  # the stored ``filters.indexing`` section
+        return {"values": {k: _flag(v) for k, v in switches.items()}}
+
+    old = section(test_files=False)
+    assert code_indexing_filters_changed(old, section(test_files=True))
+    assert not code_indexing_filters_changed(old, section(test_files=False))
+    assert not code_indexing_filters_changed({}, section(documents=True))
+
+
+def test_code_filters_changed_reads_the_values_wrapper() -> None:
+    """The stored shape is ``{"values": {...}}``: reading the top level saw no change ever."""
+    old = {"values": {"code_files": _flag(True), "test_files": _flag(False)}}
+    new = {"values": {"code_files": _flag(True), "test_files": _flag(True)}}
+    assert code_indexing_filters_changed(old, new)
+    assert code_indexing_filters_changed({"values": {"code_files": _flag(True)}}, {"values": {"code_files": _flag(False)}})
+    assert not code_indexing_filters_changed(old, {"values": dict(old["values"])})
+
+
+def test_code_filters_flat_shape_still_works() -> None:
+    assert code_indexing_filters_changed({"code_files": _flag(True)}, {"code_files": _flag(False)})
+    assert not code_indexing_filters_changed({"code_files": _flag(True)}, {"values": {"code_files": _flag(True)}})
+
+
+def test_a_test_files_row_removed_while_off_is_no_change() -> None:
+    old = {"values": {"code_files": _flag(True), "test_files": _flag(False)}}
+    assert not code_indexing_filters_changed(old, {"values": {"code_files": _flag(True)}})
+
+
+def test_a_manual_mode_switch_counts_as_change_for_a_code_connector() -> None:
+    old = {"values": {"code_files": _flag(True)}}
+    new = {"values": {"code_files": _flag(True), "enable_manual_sync": _flag(True)}}
+    assert code_indexing_filters_changed(old, new)
+
+
+def test_a_manual_mode_switch_without_code_rows_is_no_code_change() -> None:
+    old = {"values": {"pages": _flag(True)}}
+    new = {"values": {"pages": _flag(True), "enable_manual_sync": _flag(True)}}
+    assert not code_indexing_filters_changed(old, new)
 
 
 def test_a_branch_change_alone_is_no_full_resync() -> None:

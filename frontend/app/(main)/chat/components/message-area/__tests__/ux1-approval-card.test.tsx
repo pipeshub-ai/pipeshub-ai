@@ -52,9 +52,10 @@ function renderCard(props: Partial<React.ComponentProps<typeof ApprovalCard>> = 
 }
 
 describe('ApprovalCard for the flow guard (UX1)', () => {
-  it('CA-1: the headline says the action, the destination and the app', () => {
+  it('CA-1: the headline says the action and the app; "Goes to" says the destination', () => {
     renderCard();
-    expect(screen.getByRole('region', { name: 'Send message to #sales in Slack?' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Send message in Slack?' })).toBeTruthy();
+    expect(screen.getByTestId('approval-goes-to').textContent).toBe('Goes to#sales');
   });
 
   it('CA-1: without a destination the headline names the action and the app', () => {
@@ -65,7 +66,7 @@ describe('ApprovalCard for the flow guard (UX1)', () => {
   it('CA-2: it says why it asks, and the region is described by it', () => {
     renderCard();
     const why = screen.getByTestId('approval-why');
-    expect(why.textContent).toContain('read private content');
+    expect(why.textContent).toContain("read your organization's data");
     // FLOWTRUST: a search asks too, and the card says that its words are what would leave.
     expect(why.textContent).toContain('it asks before it sends anything outside your organization');
     expect(why.textContent).toContain('Nothing is sent until you decide');
@@ -111,10 +112,10 @@ describe('ApprovalCard for the flow guard (UX1)', () => {
     expect(list.textContent).not.toContain('rec-1');
   });
 
-  it('CA-5: Deny, Allow for this conversation and Allow once, each labelled; nothing focused or chosen', () => {
+  it('CA-5: Allow once, Allow for this conversation and Deny, each labelled; nothing focused or chosen', () => {
     const { onDecide } = renderCard();
     const buttons = screen.getAllByRole('button').filter((b) => b.textContent !== 'Show all');
-    expect(buttons.map((b) => b.textContent)).toEqual(['Deny', 'Allow #sales for this conversation', 'Allow once']);
+    expect(buttons.map((b) => b.textContent)).toEqual(['Allow once', 'Allow #sales for this conversation', 'Deny']);
     expect(buttons.every((b) => b.tagName === 'BUTTON' && b.tabIndex >= 0)).toBe(true);
     expect(document.activeElement).toBe(document.body);
     expect(onDecide).not.toHaveBeenCalled();

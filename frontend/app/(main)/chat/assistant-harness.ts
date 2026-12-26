@@ -3,7 +3,7 @@ import { activityRun } from './activity';
 import { useChatStore } from './store';
 import type { QueryMode, StreamChatRequest } from './types';
 
-type RunSlot = Parameters<typeof activityRun>[0];
+type RunSlot = Parameters<typeof activityRun>[0] & { hasLoaded?: boolean };
 
 /**
  * Which harness a conversation is on (ASSIST1): none yet, the durable harness
@@ -15,7 +15,9 @@ export function conversationHarness(slot: RunSlot): ConversationHarness {
   if (!slot?.convId) return 'new';
   // The session's own harness: an error answer saved before its run id was (LC2FIX) must not make it legacy.
   const followed = Boolean(slot.durableRun ?? slot.lastDurableRun);
-  return slot.durable === true || followed || activityRun(slot) !== null ? 'durable' : 'legacy';
+  if (slot.durable === true || followed || activityRun(slot) !== null) return 'durable';
+  // Loaded with nothing answered yet (a group chat made empty): its first turn chooses, as the server routes it.
+  return slot.hasLoaded === true && !slot.messages.some((m) => m.role === 'assistant') ? 'new' : 'legacy';
 }
 
 export interface ChatHarnessChoice {

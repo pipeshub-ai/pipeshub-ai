@@ -8,6 +8,7 @@ import { RunListService } from '../application/run-lists';
 import type { RunTimelineService } from '../application/run-timeline-service';
 import type { SessionRunService } from '../application/session-run-service';
 import type { ExecutionStore } from '../ports/execution-store';
+import type { ErasureJobStore } from '../ports/session-erasure';
 import type { RunLists } from '../ports/run-lists';
 import type { HarnessBinder } from './context';
 import {
@@ -17,8 +18,10 @@ import {
   AGENT_HARNESS_JOB_BRIEFS,
   AGENT_HARNESS_RUN_LISTS,
   AGENT_HARNESS_RUN_TIMELINES,
+  AGENT_HARNESS_SESSION_ERASURES,
   AGENT_HARNESS_SESSION_RUN_SERVICE,
 } from './tokens';
+import { maySharedWatch } from '../transport/shared-run-watch';
 
 /**
  * UI-B1 (ADR-UI-01, ADR-GRANT-01 D8): the reads the background-agents interface needs: a person's runs and jobs
@@ -47,8 +50,16 @@ export const bindRunLists: HarnessBinder = ({
             seen: dependencies.seenMarks ?? conversationSeenMarks(),
             access: sessionRuns(),
             inputs: journal.runInput,
+            mayWatch: maySharedWatch,
             ...(names !== undefined
               ? { names: { chats: names.chats, agents: names.agents ?? null } }
+              : {}),
+            ...(context.container.isBound(AGENT_HARNESS_SESSION_ERASURES)
+              ? {
+                  erasures: context.container.get<
+                    ErasureJobStore<StoreSession>
+                  >(AGENT_HARNESS_SESSION_ERASURES),
+                }
               : {}),
           }),
       )

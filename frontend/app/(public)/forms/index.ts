@@ -1,8 +1,5 @@
 // ── Form screens ────────────────────────────────────────────────────────────
 
-export { default as EmailStep } from './email-step';
-export type { EmailStepProps } from './email-step';
-
 export { default as SingleProvider } from './single-provider';
 export type { SingleProviderProps } from './single-provider';
 

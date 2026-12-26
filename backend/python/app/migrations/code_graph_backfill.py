@@ -110,8 +110,10 @@ async def run_code_graph_backfill(
     flag_key = f"{MIGRATION_FLAG_PREFIX}{PARSER_VERSION}"
     try:
         flag = await config_service.get_config(flag_key, use_cache=False)
-    except Exception:
-        flag = None
+    except Exception as e:
+        # An unreadable flag is not "not done": skipping is safe, re-asking every repo to reindex is not.
+        logger.error("Code graph backfill skipped: its completion flag could not be read (%s)", type(e).__name__)
+        return 0
     if isinstance(flag, dict) and flag.get("done") is True:
         return 0
 
@@ -140,7 +142,7 @@ async def run_code_graph_backfill(
         logger.warning("Code graph backfill did not finish for every org; it will look again on the next start")
         return asked
     try:
-        await config_service.set_config(flag_key, {"done": True, "repos": asked})
+        await config_service.update_config(flag_key, lambda _current: {"done": True, "repos": asked})
     except Exception:
         logger.warning("Code graph backfill finished but its flag was not saved; "
                        "it will look again on the next start", exc_info=True)

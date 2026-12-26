@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { useThemeAppearance } from '@/app/components/theme-provider';
 
 export interface SegmentedTabsItem<V extends string> {
   value: V;
@@ -45,8 +44,6 @@ export function SegmentedTabs<V extends string>({
   'aria-label': ariaLabel,
   style,
 }: SegmentedTabsProps<V>) {
-  const { appearance } = useThemeAppearance();
-  const isDark = appearance === 'dark';
   const isTabs = kind === 'tabs';
 
   // Indicator geometry, measured from the selected segment. Until it is measured the selected
@@ -98,11 +95,9 @@ export function SegmentedTabs<V extends string>({
       [items.indexOf(next)]?.focus();
   };
 
-  const inactiveColor = isDark ? 'rgba(252, 253, 255, 0.937255)' : 'rgba(0, 5, 9, 0.89)';
-  const selectedBorder = isDark
-    ? '1px solid rgba(211, 237, 248, 0.113725)'
-    : '1px solid rgba(0, 0, 45, 0.09)';
-  const selectedBg = isDark ? '#111113' : 'var(--color-panel-solid, #ffffff)';
+  // The same track and cut-out as Radix's segmented control (globals.css)
+  const selectedBorder = '1px solid var(--gray-a4)';
+  const selectedBg = 'var(--color-background)';
 
   return (
     <div
@@ -124,9 +119,7 @@ export function SegmentedTabs<V extends string>({
         boxSizing: 'border-box',
         flexShrink: 0,
         position: 'relative',
-        background: isDark
-          ? 'linear-gradient(90deg, rgba(221, 234, 248, 0.0784314) 0%, rgba(221, 234, 248, 0.0784314) 100%), rgba(0, 0, 0, 0.25)'
-          : 'linear-gradient(90deg, rgba(0, 0, 51, 0.059) 0%, rgba(0, 0, 51, 0.059) 100%), linear-gradient(90deg, rgba(255, 255, 255, 0.9) 0%, rgba(255, 255, 255, 0.9) 100%)',
+        background: 'var(--fill-ghost-hover)',
         ...style,
       }}
     >
@@ -183,7 +176,6 @@ export function SegmentedTabs<V extends string>({
               border: paintsOwnPill ? selectedBorder : '1px solid transparent',
               // Unselected background comes from .segmented-tab (hover state) in globals.css
               background: paintsOwnPill ? selectedBg : undefined,
-              color: item.disabled ? 'var(--gray-7)' : inactiveColor,
               fontSize: size === '1' ? 12 : 14,
               lineHeight: size === '1' ? '16px' : '20px',
               letterSpacing: size === '1' ? '0.04px' : undefined,

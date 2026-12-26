@@ -19,6 +19,8 @@ from app.agent_loop_lib.tools.base import ToolOutput
 from app.agents.agent_loop.image_parts import admitted_image_parts
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from app.agents.agent_loop.context import AgentContext
 
 __all__ = ["mcp_result_to_tool_output"]
@@ -48,6 +50,18 @@ def _field(obj: Any, protocol_name: str, snake_name: str) -> Any:  # noqa: ANN40
 
 def _to_json(value: Any) -> str:  # noqa: ANN401
     return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _with_strings_masked(value: Any, mask: Callable[[str], str]) -> Any:  # noqa: ANN401
+    """``value`` with every string in it masked as the server wrote it: once serialized, escapes
+    (``\\n`` before a value) change what stands next to it."""
+    if isinstance(value, str):
+        return mask(value)
+    if isinstance(value, dict):
+        return {_with_strings_masked(k, mask): _with_strings_masked(v, mask) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_strings_masked(v, mask) for v in value]
+    return value
 
 
 def _is_serialization_of(text: str, value: Any) -> bool:  # noqa: ANN401
@@ -119,7 +133,12 @@ def _collect_blocks(content: Any) -> tuple[list[str], list[str]]:  # noqa: ANN40
     return texts, image_uris
 
 
-async def mcp_result_to_tool_output(result: Any, context: "AgentContext | None" = None) -> ToolOutput:  # noqa: ANN401
+async def mcp_result_to_tool_output(
+    result: Any,  # noqa: ANN401
+    context: "AgentContext | None" = None,
+    *,
+    mask_error: "Callable[[str], str] | None" = None,
+) -> ToolOutput:
     raw_structured = _field(result, "structuredContent", "structured_content")
     structured = _unwrap_fastmcp_result(result, raw_structured)
     texts, image_uris = _collect_blocks(getattr(result, "content", None))
@@ -132,7 +151,11 @@ async def mcp_result_to_tool_output(result: Any, context: "AgentContext | None" 
         ]
 
     if _field(result, "isError", "is_error"):
+        if not texts and structured is not None and mask_error is not None:
+            structured = _with_strings_masked(structured, mask_error)
         message = "\n".join(texts) or (_to_json(structured) if structured is not None else "")
+        # Before the cap: a cut through a secret would leave a part that no longer matches it.
+        message = mask_error(message) if mask_error is not None else message
         return ToolOutput(
             success=False, error=_capped(message) or _EMPTY_ERROR_MESSAGE, end_fields={"reason": "server_error"},
         )

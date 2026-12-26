@@ -206,8 +206,10 @@ export class ApprovalQueueService {
     return approvals
       .flatMap((approval) => {
         const decide: DecisionAuthority = {
+          // 8f: an ask approving can't make run is offered to nobody to approve; it may still be denied.
           approve:
-            authority.approves?.(approval.interactionId) ?? authority.approve,
+            approval.reason?.notApprovable === undefined &&
+            (authority.approves?.(approval.interactionId) ?? authority.approve),
           deny: authority.deny,
         };
         if (!decide.approve && !decide.deny) return [];
@@ -324,6 +326,10 @@ function item(
                   : {}),
                 ...(approval.reason.sensitivity !== undefined
                   ? { sensitivity: approval.reason.sensitivity }
+                  : {}),
+                // 8f: why nobody may approve it says nothing of what it carries.
+                ...(approval.reason.notApprovable !== undefined
+                  ? { notApprovable: approval.reason.notApprovable }
                   : {}),
                 // An edition rule's own fields are kept: they say who decides, not what the call carries.
                 ...editionReasonFields(approval.reason),

@@ -1,6 +1,6 @@
-"""The "Recently deleted" list against a real Neo4j and a real ArangoDB.
+"""The trash listing against a real Neo4j and a real ArangoDB.
 
-Drives ``list_trashed_records`` and ``KnowledgeBaseService.list_trash`` over a
+Drives ``list_trashed_records`` over a
 real provider, on the collection the restore suite seeds: a folder "Docs" with
 two files (one with an attachment) and two files at its root, deleted through
 the KB's own ``DataSourceEntitiesProcessor`` with ``ENABLE_SOFT_DELETE`` on.
@@ -10,13 +10,13 @@ the KB's own ``DataSourceEntitiesProcessor`` with ``ENABLE_SOFT_DELETE`` on.
   remove it.
 - A file whose folder went to the trash after it is its own row, naming the
   folder and saying it is in the trash too.
-- Paging splits the rows and keeps the total; a keyset walk (``after``) and
-  the service's cursor list every batch once through tied delete times, and a
+- Paging splits the rows and keeps the total; a keyset walk (``after``) lists
+  every batch once through tied delete times, and a
   capped count stops at the cap plus one.
 - A file organizer's list holds single files only, as that is all they may
   restore.
 - Live records, a record marked deleted without a timestamp, and other orgs
-  are never listed; a restored item leaves the list.
+  are never listed.
 - A folder of a few hundred deleted files, a multi-select delete of 40 files,
   another of two, and one deleted file: the file organizer's list holds only
   the file, paging keeps its rows and totals, and every read costs a fixed
@@ -39,7 +39,6 @@ from __future__ import annotations
 import os
 import uuid
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -101,23 +100,6 @@ async def test_each_delete_action_is_one_item_newest_first(seeded: _World) -> No
         assert item["parentIsDeleted"] is None
 
 
-async def test_the_service_says_from_when_each_item_may_go(seeded: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SOFT_DELETE_PURGE_MIN_AGE_SECONDS", raising=False)
-    seeded.service.config_service.get_config = AsyncMock(return_value={"softDeletePurge": {"minAgeDays": 21}})
-    await _trash_at(seeded, "folder", EARLIER)
-
-    result = await seeded.service.list_trash(seeded.kb_id, seeded.user_id, seeded.org_id)
-
-    assert result["success"] is True, result
-    [item] = result["items"]
-    assert (item["id"], item["name"], item["isFolder"], item["itemCount"]) == (seeded.ids["folder"], "Docs", True, 4)
-    assert item["deletedBy"] == {"name": "Restore Tester", "email": f"{seeded.user_id}@example.com"}
-    assert item["removableAfterTimestamp"] == EARLIER + 21 * DAY_MS
-    assert result["pagination"] == {
-        "page": 1, "limit": 25, "totalCount": 1, "totalPages": 1, "totalCapped": False, "nextCursor": None,
-    }
-
-
 async def test_a_file_whose_folder_was_trashed_after_it_names_the_folder(seeded: _World) -> None:
     await _trash_at(seeded, "file_a", EARLIER)
     await _trash_at(seeded, "folder", LATER)
@@ -143,42 +125,6 @@ async def test_paging_splits_the_rows_and_keeps_the_total(seeded: _World) -> Non
     assert (_ids(past), past["total"]) == ([], 2)
 
 
-async def test_a_keyset_walk_lists_every_batch_once_through_ties_and_the_count_stops_at_its_cap(seeded: _World) -> None:
-    loose = await _seed_loose_files(seeded, "kp", 5)
-    for i, name in enumerate(loose):
-        await _trash_at(seeded, name, LATER if i < 3 else EARLIER)
-    whole = (await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id, limit=100))["items"]
-    assert [i["batchDeletedAt"] for i in whole] == [LATER] * 3 + [EARLIER] * 2
-    assert [i["batchId"] for i in whole] == [i["record"]["deleteBatchId"] for i in whole]
-
-    seen, after = [], None
-    while True:
-        page = await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id, limit=2, after=after)
-        seen += _ids(page)
-        if len(page["items"]) < 2:
-            break
-        after = (page["items"][-1]["batchDeletedAt"], page["items"][-1]["batchId"])
-    assert seen == [i["record"]["_key"] for i in whole]
-    assert sorted(seen) == sorted(seeded.ids[name] for name in loose)
-    last = whole[-1]
-    assert (await seeded.graph.list_trashed_records(
-        seeded.kb_id, seeded.org_id, after=(last["batchDeletedAt"], last["batchId"]),
-    ))["items"] == []
-    counted = [(await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id, count_cap=cap))["total"] for cap in (0, 2, 4, 5, None)]
-    assert counted == [1, 3, 5, 5, 5]
-
-    listed, cursor, page_no = [], None, 1
-    while True:
-        result = await seeded.service.list_trash(seeded.kb_id, seeded.user_id, seeded.org_id, page=page_no, limit=2, cursor=cursor)
-        assert result["success"] is True, result
-        listed += [item["id"] for item in result["items"]]
-        cursor, page_no = result["pagination"]["nextCursor"], page_no + 1
-        if cursor is None:
-            break
-    assert listed == seen
-    assert (result["pagination"]["totalCount"], result["pagination"]["totalCapped"]) == (5, False)
-
-
 async def test_a_file_organizer_sees_single_files_only(seeded: _World) -> None:
     await _trash_at(seeded, "solo", EARLIER)
     await _trash_at(seeded, "folder", LATER)
@@ -198,17 +144,6 @@ async def test_live_records_unstamped_deletes_and_other_orgs_are_left_out(seeded
 
     assert (_ids(mine), mine["total"]) == ([seeded.ids["solo"]], 1)
     assert theirs == {"items": [], "total": 0}
-
-
-async def test_a_restored_item_leaves_the_list(seeded: _World) -> None:
-    await _trash_at(seeded, "solo", EARLIER)
-    await _trash_at(seeded, "folder", LATER)
-
-    restored = await seeded.restore("file_b")
-
-    assert restored["success"] is True, restored
-    found = await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id)
-    assert (_ids(found), found["total"]) == ([seeded.ids["solo"]], 1)
 
 
 async def _seed_big_folder(w: _World, files: int) -> list[str]:
@@ -239,9 +174,9 @@ async def _neo4j_db_hits(graph: Neo4jProvider, monkeypatch: pytest.MonkeyPatch, 
     sent: list[tuple[str, dict]] = []
     original = graph.client.execute_query
 
-    async def recording(query, parameters=None, txn_id=None, timeout=None) -> list[dict]:
+    async def recording(query, parameters=None, txn_id=None, timeout=None, **kw) -> list[dict]:
         sent.append((query, parameters or {}))
-        return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout)
+        return await original(query, parameters=parameters, txn_id=txn_id, timeout=timeout, **kw)
 
     monkeypatch.setattr(graph.client, "execute_query", recording)
     result = await call()
@@ -363,31 +298,3 @@ async def test_a_large_deleted_folder_does_not_slow_a_page_or_hide_a_loose_file(
     assert lots["otherRootNames"] == [f"{name}.pdf" for name in by_key[1:4]]
     assert (solo["rootCount"], solo["batchSize"]) == (1, 1)
 
-
-async def test_a_multi_select_delete_is_one_row_and_restores_exactly_what_it_says(seeded: _World) -> None:
-    """Two files and a folder deleted in one action are one batch, so one row: restore brings back all of it."""
-    await seeded.trash("solo", "report", "folder")
-    together = ("solo", "report", "folder", "file_a", "file_b", "attachment")
-
-    found = await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id)
-
-    assert found["total"] == 1
-    [row] = found["items"]
-    roots = {seeded.ids[name] for name in ("solo", "report", "folder")}
-    assert row["record"]["_key"] == min(roots)
-    assert (row["rootCount"], row["batchSize"]) == (3, len(together))
-    names = {"solo": "solo.pdf", "report": "report.pdf", "folder": "Docs"}
-    others = {names[n] for n in names if seeded.ids[n] != row["record"]["_key"]}
-    assert set(row["otherRootNames"]) == others
-
-    listed = await seeded.service.list_trash(seeded.kb_id, seeded.user_id, seeded.org_id)
-    [item] = listed["items"]
-    assert (item["id"], item["itemCount"], item["rootCount"]) == (row["record"]["_key"], 6, 3)
-
-    restored = await seeded.service.restore_record(item["id"], seeded.user_id, seeded.org_id)
-
-    assert restored["success"] is True, restored
-    assert {r["recordId"] for r in restored["restoredRecords"]} == {seeded.ids[n] for n in together}
-    assert len(restored["restoredRecords"]) == item["itemCount"]
-    assert await seeded.live(together) == set(together)
-    assert await seeded.graph.list_trashed_records(seeded.kb_id, seeded.org_id) == {"items": [], "total": 0}

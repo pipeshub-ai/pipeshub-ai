@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useRouter } from 'next/navigation';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { RESERVED_COMMAND_NAMES } from '@/lib/commands/render';
 import { SHIPPED_BUILTINS } from '../../builtin-commands';
@@ -28,6 +29,7 @@ import { EngineBody, FilesBody, OpenBody, SandboxBody, UploadConfirmBody, Upload
 import type { WorkspaceDiff } from '../../types';
 import { ENGINE_NONE } from '../../sandbox-commands';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
+import { withReason } from '../../utils/failure-reason';
 
 function Link({ href, children }: { href: string; children: React.ReactNode }) {
   return (
@@ -186,9 +188,9 @@ function ResultBody({ result, row, rowKey }: { result: BuiltinResult; row: Built
   const none = t('slashCommands.result.none');
   switch (result.kind) {
     case 'loading':
-      return <Text size="1" color="gray">{t('slashCommands.result.loading')}</Text>;
+      return <ListSkeleton variant="text" count={2} statusLabel={t('slashCommands.result.loading')} />;
     case 'failed':
-      return <Text size="1" color="red">{t('slashCommands.result.failed')}</Text>;
+      return <Text size="1" color="red">{withReason(t('slashCommands.result.failed'), result.reason)}</Text>;
     case 'note':
       return <Text size="1">{result.text}</Text>;
     case 'help':
@@ -336,7 +338,7 @@ function ResultBody({ result, row, rowKey }: { result: BuiltinResult; row: Built
     case 'engine':
       return <EngineBody result={result} row={row} rowKey={rowKey} />;
     case 'uploadRefused':
-      return <Text size="1" color="red">{t(result.key)}</Text>;
+      return <Text size="1" color="red">{withReason(t(result.key), result.reason)}</Text>;
     case 'engineNotSaved':
       return <Text size="1">{t('slashCommands.result.engine.refused')}</Text>;
     case 'undone':

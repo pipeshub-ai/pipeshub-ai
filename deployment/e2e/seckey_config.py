@@ -60,7 +60,8 @@ async def _toolsets(config: Any, org: str, user: str, canaries: dict[str, str], 
     mine = [i for i in instances if _tagged(i) and i.get("orgId") == org]
     for instance in mine:
         await config.delete_config(f"/services/toolsets/{instance['_id']}/{user}")
-    kept = [i for i in instances if i not in mine]
+    gone = {i["_id"] for i in mine}
+    added: list[dict[str, Any]] = []
     wrote: list[str] = []
     if plant:
         types = _toolset_types()
@@ -74,7 +75,7 @@ async def _toolsets(config: Any, org: str, user: str, canaries: dict[str, str], 
             instance = {"_id": str(uuid.uuid4()), "instanceName": f"{TAG}-{auth.lower()}", "toolsetType": toolset,
                         "authType": auth, "orgId": org, "createdBy": user, "scope": "org",
                         "createdAtTimestamp": now, "updatedAtTimestamp": now}
-            kept.append(instance)
+            added.append(instance)
             credentials = {name: canaries[f"toolset.{auth}.{name}"] for name in fields}
             if auth == "BASIC_AUTH":
                 credentials["username"] = "seckey-user"
@@ -82,9 +83,18 @@ async def _toolsets(config: Any, org: str, user: str, canaries: dict[str, str], 
                 "isAuthenticated": True, "instanceId": instance["_id"], "toolsetType": toolset, "orgId": org,
                 "userId": user, "credentials": credentials, "updatedAtTimestamp": now})
             wrote.append(f"toolset {auth} on {toolset}")
-    if not await config.set_config(INSTANCES, kept):
+    if not await config.update_config(INSTANCES, lambda current: _replayed(current, org, gone, added), default=[]):
         raise SystemExit(f"{INSTANCES} was not written")
     return wrote
+
+
+def _replayed(current: Any, org: str, gone: set[str], added: list[dict[str, Any]]) -> list[Any]:  # noqa: ANN401
+    """This run's change replayed onto the list as stored now: its own rows that it removed go, its new rows are
+    added, and every other row (other orgs', or one changed or deleted since the read) stays as stored."""
+    if not isinstance(current, list):
+        raise SystemExit(f"{INSTANCES} holds {type(current).__name__}, not a list")
+    rows = [i for i in current if not (_tagged(i) and i.get("orgId") == org and i.get("_id") in gone)]
+    return [*rows, *added]
 
 
 async def _oauth(config: Any, org: str, user: str, instance: str, canaries: dict[str, str] | None) -> list[str]:

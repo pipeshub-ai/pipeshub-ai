@@ -71,11 +71,17 @@ def fork_root(workspace_id: str) -> str:
 
 def workspace_of_principal(workspace_id: str, session_id: str, actor_id: str, *, collaborator: bool) -> bool:
     """Whether the workspace is this principal's own or one under it, such as a fork (Node's workspace routes check
-    the same). The owner's tree is the session's, less every collaborator's."""
-    root = principal_workspace_id(session_id, actor_id, collaborator=collaborator)
+    the same). The owner's tree is the session's, less every other person's; their own beside it is theirs too (a
+    pinned turn of theirs works there, ``principal_workspace_id``)."""
+    own = principal_workspace_id(session_id, actor_id, collaborator=True)
+    if workspace_id == own or workspace_id.startswith(f"{own}:"):
+        return True
+    if collaborator:
+        return False
+    root = session_workspace_id(session_id)
     if workspace_id != root and not workspace_id.startswith(f"{root}:"):
         return False
-    return collaborator or not workspace_id.startswith(f"{root}{_PRINCIPAL}")
+    return not workspace_id.startswith(f"{root}{_PRINCIPAL}")
 
 
 def child_fork_of(origin: str, child_run_id: str) -> str:

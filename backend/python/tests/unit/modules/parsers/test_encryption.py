@@ -20,6 +20,8 @@ from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
     MessageErrorType,
 )
+from tests.support.app_tree import may_contain_name
+from tests.support.app_tree import sources as app_sources
 from tests.support.cpu_budget import thread_cpu
 from tests.support.office_samples import (
     ENCRYPTED_BY_EXTENSION,
@@ -274,11 +276,12 @@ class TestPdfiumErrorCodesAreReadInOnePlace:
         return found
 
     def test_no_other_module_reads_pdfiums_error_code(self) -> None:
+        # Only a file that names one of the identifiers can read the code: the shared tree reader prefilters (NFKC-normalised, as the parser reads names).
         offenders = [
             f"{path}:{line}: {name}"
-            for path in sorted(Path("app").rglob("*.py"))
-            if path != self.ALLOWED
-            for line, name in self._error_code_reads(path.read_text(encoding="utf-8-sig"))
+            for path, source in app_sources(Path("app").resolve())
+            if path.relative_to(Path("app").resolve()) != self.ALLOWED.relative_to("app") and may_contain_name(source, *self.NAMES)
+            for line, name in self._error_code_reads(source)
         ]
 
         assert offenders == [], "classify pdfium failures with open_pdfium_document instead:\n" + "\n".join(offenders)
@@ -295,6 +298,15 @@ class TestPdfiumErrorCodesAreReadInOnePlace:
     )
     def test_the_scan_finds_a_raw_classification(self, source: str) -> None:
         assert self._error_code_reads(source)
+
+    def test_the_scan_reads_a_module_that_names_the_code(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The guard still fails a module that reads the code: a mutant module under ``app/`` is reported, and a clean one is not."""
+        (tmp_path / "app" / "modules").mkdir(parents=True)
+        (tmp_path / "app" / "modules" / "mutant.py").write_text("def f(e):\n    return e.err_code == 4\n")
+        (tmp_path / "app" / "modules" / "clean.py").write_text("def f(e):\n    return e.args\n")
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(AssertionError, match="mutant.py:2: err_code"):
+            self.test_no_other_module_reads_pdfiums_error_code()
 
     def test_the_scan_passes_code_that_uses_the_helper(self) -> None:
         source = "from app.modules.parsers.encryption import open_pdfium_document\nopen_pdfium_document(b'')\n"

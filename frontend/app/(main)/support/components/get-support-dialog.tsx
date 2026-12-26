@@ -3,10 +3,11 @@
 import { Fragment, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import { Box, Button, Dialog, Flex, IconButton, Spinner, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
+import { Box, Button, Dialog, Flex, IconButton, Text, Tooltip, VisuallyHidden } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { isProcessedError } from '@/lib/api';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { getRecentErrors, installRecentErrorRecorder, type RecentError } from '@/lib/support/recent-errors';
 import { useFeedbackDialogStore } from '../../feedback/store';
@@ -18,6 +19,8 @@ import { MAIL_DETAILS_SEPARATOR, describeBrowser, newRequestKey } from '../utils
 import { AreaStep } from './area-step';
 import { DetailsStep, MIN_DESCRIPTION } from './details-step';
 import { EmailAppView, needsEmailApp, SavedView, type FinishedRequest, type MailDraft } from './result-step';
+import { FormFieldsSkeleton } from '@/app/components/data-display/page-skeletons';
+import { appLocale } from '@/lib/utils/app-locale';
 
 type LoadState = 'loading' | 'ready' | 'error';
 type Step = 'area' | 'details';
@@ -39,7 +42,7 @@ function issueLabel(t: TFunction, area: SupportAreaKey): string {
 }
 
 function formatTime(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return new Date(iso).toLocaleTimeString(appLocale(), { hour: 'numeric', minute: '2-digit' });
 }
 
 // A state's fill and its text on one line, so the contrast check reads the text against its own fill.
@@ -84,7 +87,7 @@ function StepIndicator({ current }: { current: 1 | 2 }) {
                   </Flex>
                   <Text
                     weight={isCurrent ? 'bold' : 'medium'}
-                    style={{ fontSize: 13, lineHeight: '20px', color: isCurrent ? 'var(--slate-12)' : 'var(--slate-11)' }}
+                    style={{ fontSize: 14, lineHeight: '20px', color: isCurrent ? 'var(--slate-12)' : 'var(--slate-11)' }}
                   >
                     {label}
                   </Text>
@@ -241,11 +244,14 @@ function SupportDialog() {
       const status = isProcessedError(error) ? error.statusCode : undefined;
       if (status === 429) {
         setFinished({ kind: 'limit', mail: buildMail(null) });
-      } else if (status === 400 && isProcessedError(error)) {
-        setSendError(error.message);
+      } else if (status === 400 || status === 413) {
+        // Something in the request to fix (a file too big, a missing field): the server says what.
+        setSendError(describeFailure(error, t('support.errors.send')));
       } else {
-        // The server could not take it at all: the person can still reach support by email.
-        setSendError(t('support.errors.send'));
+        // The server could not take it: say why when it said so for a reader, and offer email instead.
+        const reason = isProcessedError(error) ? describeFailure(error) : '';
+        const failed = t('support.errors.send');
+        setSendError(reason ? `${asSentence(failed)} ${reason}` : failed);
         setCanEmailInstead(true);
       }
     } finally {
@@ -260,7 +266,7 @@ function SupportDialog() {
   const header = (title: string, options: { description?: string; step?: 1 | 2 } = {}) => (
     <Flex direction="column" gap="3" px="5">
       <Flex justify="between" align="center" gap="3">
-        <Dialog.Title size="4" weight="bold" mb="0" style={{ minWidth: 0, color: 'var(--slate-12)' }}>
+        <Dialog.Title mb="0" style={{ minWidth: 0, color: 'var(--slate-12)' }}>
           {title}
         </Dialog.Title>
         <IconButton variant="ghost" color="gray" aria-label={t('support.close')} onClick={close} disabled={submitting}>
@@ -319,9 +325,9 @@ function SupportDialog() {
     body = (
       <>
         {header(t('support.title'))}
-        <Flex justify="center" py="6">
-          <Spinner size="3" />
-        </Flex>
+        <Box py="3">
+          <FormFieldsSkeleton fields={3} />
+        </Box>
       </>
     );
     footerEnd = cancelButton;

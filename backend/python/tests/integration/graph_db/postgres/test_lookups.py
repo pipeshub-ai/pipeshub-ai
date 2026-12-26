@@ -31,10 +31,12 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
 )
-from app.services.graph_db.postgres.lookups import LookupsMixin
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+from app.services.graph_db.postgres.lookups import LINKING_PROFILE, LookupsMixin
 from tests.support import plan_gate
 
 from .pg_support import OrgBound, StandInProvider, new_org
+from .test_code_hop_paging import _admin
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -95,6 +97,25 @@ async def g(pg_db) -> AsyncIterator[G]:
     yield G(graph, "postgres", org, f"conn-{uuid.uuid4().hex[:8]}")
 
 
+async def test_a_listing_of_one_group_keeps_the_rules_and_pages_in_id_order(g: G) -> None:
+    grp, other = await g.group("space"), await g.group("other")
+    rs = [await g.rec(f"r{i}", group=grp, indexing_status="COMPLETED" if i % 2 else "QUEUED") for i in range(7)]
+    await g.rec("elsewhere", group=other)
+    placeholder = await g.rec("ph", group=grp, is_placeholder=True)
+    await g.graph.update_node(rs[0].id, RECORDS, {"isDeleted": True})
+    live = sorted(r.id for r in [*rs[1:], placeholder])
+
+    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, None, record_group_id=grp.id)] == live
+    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, ["COMPLETED"], record_group_id=grp.id, is_placeholder=False)] == sorted(
+        r.id for r in rs[1:] if r.indexing_status == "COMPLETED")
+    assert await g.graph.get_records_by_status(g.org, "another-connector", None, record_group_id=grp.id) == []
+    seen, after = [], None
+    while page := await g.graph.get_records_by_status(g.org, g.conn, None, record_group_id=grp.id, limit=3, after_key=after):
+        seen += [r.id for r in page]
+        after = page[-1].id
+    assert seen == live
+
+
 async def test_lookups_by_id_status_type_and_key(g: G) -> None:
     a = await g.rec("a")
     b = await g.rec("b", indexing_status="COMPLETED")
@@ -120,7 +141,8 @@ async def test_lookups_by_id_status_type_and_key(g: G) -> None:
     page1 = await g.graph.get_records_by_status(g.org, g.conn, None, limit=2)
     page2 = await g.graph.get_records_by_status(g.org, g.conn, None, after_key=page1[-1].id, limit=2)
     assert [r.id for r in page1] == ordered[:2] and [r.id for r in page2] == ordered[2:]
-    assert [r.id for r in await g.graph.get_records_by_status(g.org, g.conn, None, limit=1, offset=1)] == ordered[1:2]
+    with pytest.raises(ValueError, match="after_key"):      # an offset re-reads every earlier page; a listing pages by keyset
+        await g.graph.get_records_by_status(g.org, g.conn, None, limit=1, offset=1)
     with pytest.raises(ValueError, match="record status field"):
         await g.graph.get_records_by_status(g.org, g.conn, None, status_field="recordName")
 
@@ -265,6 +287,14 @@ async def test_link_record_to_group_moves_a_record_between_groups(g: G) -> None:
     assert [e["_to"] for e in got] == [f"recordGroups/{two.id}"]
     assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
     assert await g.graph.link_record_to_group(r.id, two.id, inherit=False, browse_root=False) == 1
+    assert await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value) == []
+    assert await g.graph.get_edges_to_node(f"records/{r.id}", CollectionNames.NODE_RELATIONS.value) == []
+    # no group left: the one statement links, roots, and with inherit None leaves the inherit edge as it is
+    assert await g.graph.link_record_to_group(r.id, two.id, inherit=True, browse_root=True) == 0
+    assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
+    assert [e["_from"] for e in await g.graph.get_edges_to_node(f"records/{r.id}", CollectionNames.NODE_RELATIONS.value)] == [f"recordGroups/{two.id}"]
+    assert await g.graph.link_record_to_group(r.id, two.id, inherit=None) == 0
+    assert len(await g.graph.get_edges_from_node(f"records/{r.id}", CollectionNames.INHERIT_PERMISSIONS.value)) == 1
 
 
 # ---- delete ------------------------------------------------------------------------------------------------------
@@ -317,6 +347,25 @@ async def test_mail_message_file_and_duplicate_lookups(g: G) -> None:
     assert owned is not None and owned.id == mail.id
     assert await g.graph.get_record_by_conversation_index(g.conn, "ci1", "t1", g.org, "someone-else") is None
 
+    # a mail owned by a source account the user is linked to in this connector is the user's, and nobody else's
+    other = MailRecord(id=str(uuid.uuid4()), org_id=g.org, record_name="m2", external_record_id="ext-m2", version=1, origin=OriginTypes.CONNECTOR,
+                       connector_name=Connectors.GOOGLE_MAIL, connector_id=g.conn, record_type=RecordType.MAIL, thread_id="t2", conversation_index="ci2")
+    await g.graph.batch_upsert_records([other])
+    g.ids.append(other.id)
+    account = f"acct-{uuid.uuid4().hex[:6]}"
+    await g.graph.batch_upsert_nodes([{"id": account, "orgId": g.org, "connectorId": g.conn, "sourceUserId": "s1", "state": "listed",
+                                       "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], CollectionNames.SOURCE_ACCOUNTS.value)
+    await g.graph.batch_create_edges([{"from_id": account, "from_collection": CollectionNames.SOURCE_ACCOUNTS.value, "to_id": other.id,
+                                       "to_collection": RECORDS, "type": "USER", "role": "OWNER"}], CollectionNames.PERMISSION.value)
+    assert await g.graph.get_record_by_conversation_index(g.conn, "ci2", "t2", g.org, user_id) is None
+    await g.graph.batch_create_edges([{"from_id": user_key, "from_collection": CollectionNames.USERS.value, "to_id": account,
+                                       "to_collection": CollectionNames.SOURCE_ACCOUNTS.value, "connectorId": g.conn, "via": "directory",
+                                       "createdAtTimestamp": 1}], CollectionNames.AUTHENTICATED_AS.value)
+    owned = await g.graph.get_record_by_conversation_index(g.conn, "ci2", "t2", g.org, user_id)
+    assert owned is not None and owned.id == other.id
+    assert await g.graph.update_node(account, CollectionNames.SOURCE_ACCOUNTS.value, {"state": "withdrawn"})
+    assert await g.graph.get_record_by_conversation_index(g.conn, "ci2", "t2", g.org, user_id) is None, "a withdrawn account links nobody"
+
     await g.graph.update_node(f.id, RECORDS, {"duplicateReconcilePending": True, "duplicateReconcileDueAt": 5, "duplicateReconcileAttempts": 2})
     rows = await g.graph.get_records_pending_duplicate_reconcile(due_before_ms=10, limit=100)
     assert {"_key": f.id, "orgId": g.org, "duplicateReconcileAttempts": 2, "duplicateReconcileDueAt": 5} in rows
@@ -365,14 +414,41 @@ async def test_a_listing_for_a_user_keeps_only_what_the_access_check_allows(g: G
     assert await g.graph.get_records_by_record_group(group.id, g.conn, g.org, -1, user_key="u") == []
 
 
+async def test_slack_message_records_in_span(g: G) -> None:
+    """Only live message records of the group and connector whose whole span lies inside the asked one, oldest first."""
+    def msg(name: str, first: int | None, last: int | None, *, group: str = "chan", conn: str | None = None,
+            record_type: RecordType = RecordType.MESSAGE) -> MessageRecord:
+        return MessageRecord(id=str(uuid.uuid4()), org_id=g.org, record_name=name, external_record_id=f"ext-{name}", version=1,
+                             origin=OriginTypes.CONNECTOR, connector_name=Connectors.SLACK_WORKSPACE, connector_id=conn or g.conn,
+                             record_type=record_type, external_record_group_id=group, external_revision_id=f"rev-{name}",
+                             source_created_at=first, source_updated_at=last)
+    late, single, edges = msg("late", 1_700, 1_900), msg("single", 1_000, 1_000), msg("edges", 1_000, 2_000)
+    others = [msg("starts-before", 999, 1_500), msg("ends-after", 1_500, 2_001), msg("no-end", 1_500, None), msg("no-start", None, 1_500),
+              msg("other-channel", 1_500, 1_500, group="chan-2"), msg("thread", 1_500, 1_500, group="thread_chan_1.0"),
+              msg("other-connector", 1_500, 1_500, conn=f"{g.conn}-2"), msg("a-file", 1_500, 1_500, record_type=RecordType.FILE),
+              msg("trashed", 1_500, 1_500)]
+    await g.graph.batch_upsert_records([late, single, edges, *others])
+    g.ids += [r.id for r in (late, single, edges, *others)]
+    await g.graph.update_node(others[-1].id, RECORDS, {"isDeleted": True})
+
+    found = await g.graph.get_slack_message_records_in_span(g.conn, "chan", 1_000, 2_000)
+
+    assert {r.external_record_id for r in found} == {"ext-late", "ext-single", "ext-edges"}
+    assert found[-1].external_record_id == "ext-late"
+    edge = next(r for r in found if r.external_record_id == "ext-edges")
+    assert (edge.source_created_at, edge.source_updated_at, edge.external_revision_id) == (1_000, 2_000, "rev-edges")
+    assert [r.external_record_id for r in await g.graph.get_slack_message_records_in_span(g.conn, "thread_chan_1.0", 1_000, 2_000)] == ["ext-thread"]
+    assert await g.graph.get_slack_message_records_in_span(g.conn, "chan", 2_001, 3_000) == []
+
+
 NO_ORG_CALLS = {
     "get_record_by_weburl": ("u",), "get_record_by_issue_key": ("c", "K-1"), "get_record_by_conversation_index": ("c", "i", "t", "o", "u"),
     "get_record_by_path": ("c", ["a"], "g"), "get_records_by_file_path": ("c", "p"), "get_records_by_record_type": ("c", "FILE"),
     "get_records_by_status": ("o", "c", None), "get_records_by_weburls": (["u"], "o"), "get_records_linking_to_weburls": (["u"], "o", ["GITHUB"]),
     "get_issue_sites": ("o", ["JIRA"]), "find_duplicate_records": ("k", "m", "o"), "get_records_pending_duplicate_reconcile": (1, 1),
-    "find_file_by_name_in_parent": (), "find_slack_burst_record_by_ts": ("c", "ch", "1"), "get_related_node_field": ("records/a", "nodeRelations", "records", "f"),
+    "find_file_by_name_in_parent": (), "find_slack_burst_record_by_ts": ("c", "ch", "1"), "get_slack_message_records_in_span": ("c", "ch", 0, 1), "get_related_node_field": ("records/a", "nodeRelations", "records", "f"),
     "get_edges_from_node_with_target_name": ("records/a", "nodeRelations"), "get_child_record_ids_by_relation_type": ("a", "RELATED"),
-    "get_parent_record_ids_by_relation_type": ("a", "RELATED"), "get_address_links_batch": (["a"], "o"), "get_linked_records": ("a", "o", "u", ["RELATED"]),
+    "get_parent_record_ids_by_relation_type": ("a", "RELATED"), "get_address_links_batch": (["a"], "o"), "get_node_relations_batch": (["a"], ["RELATED"]), "get_linked_records": ("a", "o", "u", ["RELATED"]),
     "get_record_parent_adjacency": (["a"], "o"), "get_records_by_parent_record": ("a", "c", "o", 0), "get_records_by_record_group": ("g", "c", "o", 0),
     "link_record_to_group": ("a", "g"), "batch_upsert_people": ([],), "update_node_if_match": ("a", "records", {}, "f", 1),
     "remove_nodes_by_field": ("records", "f"), "get_file_record_by_id": ("a",), "get_record_owner_source_user_email": ("a",),
@@ -383,10 +459,11 @@ NO_ORG_CALLS = {
     "find_next_queued_duplicate": ("a",), "get_app_needing_vector_membership_backfill": (), "page_records_for_vector_membership_backfill": ("c", None, 1),
     "_fetch_existing_file_names_in_parent": ("kb", None), "get_connector_instances_with_filters": ("apps",), "get_connector_stats": ("o", "c"),
     "_ref_link_rows": (["d"],),
+    "sample_record_ids_in_group": ("g", "c", "o", "CODE_FILE", 5),
 }
 NO_ORG_KW = {"find_file_by_name_in_parent": {"kb_id": "kb", "file_name": "f", "mime_type": "m"}, "link_record_to_group": {"inherit": True},
              "remove_nodes_by_field": {"field_value": 1}}
-LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_permitted", "_records_page", "_page_ids", "_key_by_external"}
+LOOKUP_METHODS = {n for n, f in vars(LookupsMixin).items() if not n.startswith("__") and callable(f)} - {"_lrows", "_at_addresses", "_keyed_rows", "_permitted", "_records_page", "_page_ids", "_key_by_external", "_records_of_group"}
 
 
 def test_every_public_method_of_the_module_is_in_the_no_org_cases() -> None:
@@ -409,6 +486,39 @@ async def test_no_org_is_an_error_even_where_a_failed_read_answers_a_default(pg_
 def raw(org: str, rid: str, **kw: object) -> dict:
     return {"_key": rid, "orgId": org, "recordName": rid.upper(), "externalRecordId": f"x-{rid}", "connectorId": "c1", "recordType": "FILE", "version": 1,
             "origin": "CONNECTOR", "connectorName": "GITHUB", "mimeType": "text/plain", "createdAtTimestamp": 1, "updatedAtTimestamp": 1, **kw}
+
+
+async def test_relations_of_many_records_are_read_in_one_statement_and_match_the_single_reads(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    await p.batch_upsert_nodes([raw(p.org, r) for r in "abcd"], "records")
+    edge = {"from_collection": "records", "to_collection": "records"}
+    await p.batch_create_edges([
+        {**edge, "from_id": "a", "to_id": "b", "relationshipType": "PARENT_CHILD"},
+        {**edge, "from_id": "a", "to_id": "c", "relationshipType": "FOREIGN_KEY", "parentTableName": "T", "childTableName": "U", "sourceColumn": "x",
+         "targetColumn": "y", "confidenceScore": "High"},
+        {**edge, "from_id": "d", "to_id": "a", "relationshipType": "ATTACHMENT"}], "nodeRelations")
+    ids, types = ["a", "b", "c", "missing"], ["PARENT_CHILD", "FOREIGN_KEY", "ATTACHMENT"]
+    single = await IGraphDBProvider.get_node_relations_batch(p, ids, types)  # the per-record default
+
+    reads = []
+    inner = StandInProvider._lrows
+
+    async def counted(self: object, sql: str, *args: object, **kw: object) -> list:
+        reads.append(sql)
+        return await inner(self, sql, *args, **kw)
+    monkeypatch.setattr(StandInProvider, "_lrows", counted)
+    got = await p.get_node_relations_batch(ids, types)
+    assert len(reads) == 1
+
+    def key(edges: list[dict]) -> list[tuple]:
+        return sorted((e["record_id"], e["relationType"], e.get("parentTable"), e.get("childTable"), e["sourceColumn"], e["targetColumn"]) for e in edges)
+    assert {r: {k: key(v) for k, v in d.items()} for r, d in got.items()} == {r: {k: key(v) for k, v in d.items()} for r, d in single.items()}
+    assert {e["record_id"] for e in got["a"]["parents"]} == {"b", "c"} and [e["record_id"] for e in got["a"]["children"]] == ["d"]
+    assert next(e for e in got["a"]["parents"] if e["record_id"] == "c")["confidenceScore"] == "High"
+    assert len((await p.get_node_relations_batch(["a"], types, limit_per_direction=1))["a"]["parents"]) == 1
+    assert await p.get_node_relations_batch(["a"], []) == {"a": {"parents": [], "children": []}}
+    other = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    assert await other.get_node_relations_batch(["a"], types) == {"a": {"parents": [], "children": []}}   # another organisation's edges are not read
 
 
 async def test_cross_references_are_found_both_ways_and_only_between_live_records_of_the_org(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -624,11 +734,15 @@ async def test_the_address_lookups_answer_what_the_plain_statements_answered(pg_
     assert await a.get_issue_sites(a.org, ["JIRA", "JIRA DATA CENTER"]) == sorted(["https://x.atlassian.net", "https://jira.corp.example/jira", "https://h.example/browse/x"])
 
 
-async def test_an_address_held_by_more_records_than_the_probe_returns_is_still_read_whole(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+# fresh: this org's rows are newer than the statistics; analysed: the statistics are taken now, when the org holds one relation edge (the edges' leaf it lives
+# in can hold almost nothing else, as a test database's leaves and a new install's do), so a scan of the leaf looks cheaper than a probe of its index per link.
+@pytest.mark.parametrize("stats", ["fresh", pytest.param("analysed", marks=pytest.mark.pg_table_lock)])      # analysed changes the planner statistics of shared tables
+async def test_an_address_held_by_more_records_than_the_probe_returns_is_still_read_whole(pg_db, monkeypatch: pytest.MonkeyPatch, stats: str) -> None:
     """graph.records_by_weburl returns at most 10,000 records per address, in no order. At an address that holds more (here 10,050 link records,
     some trashed or placeholders, inserted before the ones that matter), the eligible record and the link holder are still found, as the plain
     statements found them. The holders are read by key from each link: joined, on an org the statistics did not know yet, the planner crossed every
-    record of the org with every link record and the statement ran past its timeout."""
+    record of the org with every link record and the statement ran past its timeout; with statistics that say the edges' leaf is nearly empty, it
+    scanned the leaf once per link."""
     p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
     sent: list[tuple[str, tuple]] = []
     real = Tx.fetch
@@ -638,6 +752,14 @@ async def test_an_address_held_by_more_records_than_the_probe_returns_is_still_r
             sent.append((sql, args))
         return await real(self, sql, *args)
     monkeypatch.setattr(Tx, "fetch", spy)
+    profiled: list[str] = []
+    real_row = Tx.fetchrow
+
+    async def spy_row(self: Tx, sql: str, *args: object) -> object:
+        if "pipeshub:graph.linking_profile" in sql:
+            profiled.append(sql)
+        return await real_row(self, sql, *args)
+    monkeypatch.setattr(Tx, "fetchrow", spy_row)
     u = "https://crowded.example/p"
     await p._lrows("""INSERT INTO graph.nodes (org_id, coll, id, doc) SELECT $1, 'records', 'crowd-' || lpad(i::text, 5, '0'), jsonb_build_object('orgId', $1::text,
         'webUrl', $2::text, 'recordType', 'LINK', 'connectorName', 'GITHUB', 'isDeleted', i % 7 = 0, 'isPlaceholder', i % 11 = 0) FROM generate_series(1, 10050) i""",
@@ -646,6 +768,8 @@ async def test_an_address_held_by_more_records_than_the_probe_returns_is_still_r
                                 raw(p.org, "zz-holder", recordType="MESSAGE")], "records")
     await p.batch_create_edges([{"from_id": "zz-holder", "from_collection": "records", "to_id": "zz-link", "to_collection": "records",
                                  "relationshipType": "PARENT_CHILD"}], "nodeRelations")
+    if stats == "analysed":
+        await _admin("ANALYZE graph.edges")
     assert (await p.get_record_by_weburl(u, p.org)).id == "zz-page"
     assert [r["id"] for r in await p.get_records_by_weburls([u], p.org, 50, include_deleted=True)] == ["zz-page"]
     assert await p.get_records_linking_to_weburls([u, "https://other.example/"], p.org, ["SLACK WORKSPACE"]) == ["zz-holder"]
@@ -653,12 +777,60 @@ async def test_an_address_held_by_more_records_than_the_probe_returns_is_still_r
     assert [dict(r) for r in old] == await p.get_records_by_weburls([u], p.org, 50, include_deleted=True)
     assert await p.get_records_linking_to_weburls([u], p.org, ["SLACK WORKSPACE", "GITHUB"]) == ["zz-holder"]      # the crowd's links have no holder
     assert len(sent) == 4, len(sent)        # each call: the probe's statement, then (capped) the plain one
+    assert len(profiled) == len(sent)        # each of them under the profile
     for sql, args in sent:
-        plan = plan_gate.root(await p._q(lambda tx, sql=sql, args=args: tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args), None))
+        async def explain(tx, sql=sql, args=args) -> str:
+            await tx.fetchrow(LINKING_PROFILE)      # under the profile the statement runs with
+            return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
+        plan = plan_gate.root(await p._q(explain, None))
         assert not (bad := plan_gate.unkeyed(plan, "edges", r"\b(to_id|from_id) = ")), (sql[:60], bad)
         # the link records are read once (the org's, by the plain statement); every other record by its id
         assert not (bad := [n.get("Index Cond") for n in plan_gate.scans(plan, "nodes") if n.get("Actual Loops", 1) > 1 and not plan_gate.keyed(n, r"\bid = ")]), \
             (sql[:60], bad)
+
+
+async def test_a_link_holder_read_in_a_callers_transaction_leaves_its_settings_as_they_were(pg_db) -> None:
+    """The link holders' statements run with sequential and bitmap scans off: in a caller's transaction the two are put back after the read, so what the
+    caller runs next plans as it would have."""
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    t = await p.begin_transaction([], [])
+    try:
+        assert await p.get_records_linking_to_weburls(["https://nowhere.example/"], p.org, ["SLACK WORKSPACE"], transaction=t) == []
+        got = await p._q(lambda tx: tx.fetchrow("SELECT current_setting('enable_seqscan') AS s, current_setting('enable_bitmapscan') AS b"), t)
+    finally:
+        await p.rollback_transaction(t)
+    assert (got["s"], got["b"]) == ("on", "on"), dict(got)
+
+
+async def test_a_link_holder_read_that_loses_its_connection_is_retried(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A standalone read whose connection drops during the lookup (after the profile's statement) is read again in a new unit, as any read of one statement is:
+    the unit is a read, so the statement it had already run takes nothing from the retry."""
+    import asyncpg
+    p = OrgBound(StandInProvider(logging.getLogger("x"), pg_db), new_org())
+    u = "https://dropped.example/p"
+    await p.batch_upsert_nodes([raw(p.org, "dz-link", webUrl=u, recordType="LINK", connectorName="SLACK WORKSPACE"), raw(p.org, "dz-holder", recordType="MESSAGE")], "records")
+    await p.batch_create_edges([{"from_id": "dz-holder", "from_collection": "records", "to_id": "dz-link", "to_collection": "records",
+                                 "relationshipType": "PARENT_CHILD"}], "nodeRelations")
+    dropped: list[str] = []
+    real = Tx._run
+
+    async def drop(self: Tx, op: str, sql: str, *args: object, internal: bool = False) -> object:
+        if "pipeshub:graph.get_records_linking_to_weburls" in sql and not dropped:
+            dropped.append(sql)
+            kind = type(self._con)      # the pool's proxy: its methods are its class's
+            con_fetch = kind.fetch
+
+            async def lost(*a: object, **k: object) -> object:
+                raise asyncpg.exceptions.ConnectionDoesNotExistError("connection was closed in the middle of operation")
+            monkeypatch.setattr(kind, "fetch", lost)
+            try:
+                return await real(self, op, sql, *args, internal=internal)
+            finally:
+                monkeypatch.setattr(kind, "fetch", con_fetch)
+        return await real(self, op, sql, *args, internal=internal)
+    monkeypatch.setattr(Tx, "_run", drop)
+    assert await p.get_records_linking_to_weburls([u], p.org, ["SLACK WORKSPACE"]) == ["dz-holder"]
+    assert dropped
 
 
 async def test_more_addresses_than_one_probe_takes_are_read_in_one_statement(pg_db, monkeypatch: pytest.MonkeyPatch) -> None:

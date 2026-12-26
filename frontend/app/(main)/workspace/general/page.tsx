@@ -1,13 +1,14 @@
 'use client';
 
+import { GeneralSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useRef, useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
 import {
   Box,
   Flex,
   Text,
   Heading,
-  Switch,
   TextField,
   Avatar,
 } from '@radix-ui/themes';
@@ -19,11 +20,11 @@ import {
   SettingsRow,
 } from '../components';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { useGeneralStore } from './store';
 import type { GeneralFormData } from './store';
-import { OrgApi, MetricsApi, type MetricsConfig, type OrgResponse } from './api';
-import { useOrg, useOrgLogo, useOrgMetrics } from './use-org';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { OrgApi, type OrgResponse } from './api';
+import { useOrg, useOrgLogo } from './use-org';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { orgConfirmationName } from '@/lib/org-deletion';
 import { DeleteOrgSection, GeneralSettingsExtras } from '@/config';
@@ -31,7 +32,10 @@ import {
   useFeatureFlagsStore,
   selectAgentHarnessOn,
 } from '@/lib/store/feature-flags-store';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
+import { GeneralPageExtras, WorkspaceEditionSection, useGeneralPageSettings } from '@/config';
+import { WorkspaceVersionSection } from './version/version-section';
 
 // ========================================
 // Read-only view for non-admin users
@@ -96,7 +100,7 @@ function ReadOnlyGeneralPage({ form, logoUrl }: ReadOnlyGeneralPageProps) {
   );
 }
 
-function toGeneralForm(org: OrgResponse, metrics: MetricsConfig | null): GeneralFormData {
+function toGeneralForm(org: OrgResponse): GeneralFormData {
   return {
     registeredName: org.registeredName || '',
     displayName: org.shortName || '',
@@ -106,7 +110,6 @@ function toGeneralForm(org: OrgResponse, metrics: MetricsConfig | null): General
     state: org.permanentAddress?.state || '',
     city: org.permanentAddress?.city || '',
     zipCode: org.permanentAddress?.postCode || '',
-    dataCollection: metrics?.enableMetricCollection === 'true',
     logoFileName: null,
   };
 }
@@ -124,12 +127,8 @@ export default function GeneralPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { data: org, error: orgError, isValidating: orgValidating, mutate: rereadOrg } = useOrg();
   const { data: savedLogoUrl, isLoading: logoLoading } = useOrgLogo();
-  const {
-    data: metrics,
-    error: metricsError,
-    isValidating: metricsValidating,
-    mutate: rereadMetrics,
-  } = useOrgMetrics(isProfileInitialized && isAdmin === true);
+  // Settings the edition adds to this form (config.ts): they load, show and save themselves.
+  const editionSettings = useGeneralPageSettings(isProfileInitialized && isAdmin === true);
   // Local preview of a logo while it uploads; the saved logo comes from the cache.
   const [previewLogoUrl, setPreviewLogoUrl] = useState<string | null>(null);
   const [logoUploading, setLogoUploading] = useState(false);
@@ -138,6 +137,10 @@ export default function GeneralPage() {
   const hasServerLogo = Boolean(savedLogoUrl);
   // Until the form holds the server's values, Save stays hidden: it would send blanks over them.
   const [formSeeded, setFormSeeded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const router = useRouter();
+  // Where a link in the form was headed when the discard dialog opened for it.
+  const leavingHrefRef = useRef<string | null>(null);
   const loadErrorShownRef = useRef(false);
   const cachedErrorRetriedRef = useRef(false);
 
@@ -155,7 +158,9 @@ export default function GeneralPage() {
   const discardChanges = useGeneralStore((s) => s.discardChanges);
   const setDiscardDialogOpen = useGeneralStore((s) => s.setDiscardDialogOpen);
   const setLoading = useGeneralStore((s) => s.setLoading);
-  const isDirty = useGeneralStore((s) => s.isDirty);
+  // Read as a value, so the save bar follows a save that only moved the saved snapshot.
+  const formDirty = useGeneralStore((s) => s.isDirty());
+  const dirty = formDirty || editionSettings.dirty;
 
   // ── Log user store state on navigation to this page (dev only) ─────────
   useEffect(() => {
@@ -166,25 +171,26 @@ export default function GeneralPage() {
 
   // ── Fill the form from the cached org ──────────────────────
 
-  // Seeded once per visit: later org/metrics refreshes (after Save) must not replace what is being edited.
+  // Seeded once per visit: later refreshes (after Save) must not replace what is being edited.
   useEffect(() => {
     // isAdmin is null until the profile is initialized, which would pick the wrong branch.
     if (!isProfileInitialized || formSeeded) return;
-    if (org && !logoLoading && (!isAdmin || metrics)) {
+    if (org && !logoLoading && editionSettings.ready) {
       setFormSeeded(true);
-      setForm(toGeneralForm(org, isAdmin ? metrics : null));
+      setLoadFailed(false);
+      setForm(toGeneralForm(org));
       setLoading(false);
       return;
     }
     const orgFailed = orgError && !org && !orgValidating;
-    const metricsFailed = isAdmin && metricsError && !metrics && !metricsValidating;
-    if (!orgFailed && !metricsFailed) return;
+    const settingsFailed = editionSettings.failed;
+    if (!orgFailed && !settingsFailed) return;
     // An error left in the cache by an earlier read (the sidebar footer) is not this visit's answer:
     // ask once more before reporting it. So a real outage makes two reads before the toast.
     if (!cachedErrorRetriedRef.current) {
       cachedErrorRetriedRef.current = true;
       if (orgFailed) void rereadOrg();
-      if (metricsFailed) void rereadMetrics();
+      if (settingsFailed) editionSettings.retry();
       return;
     }
     if (!loadErrorShownRef.current) {
@@ -195,9 +201,10 @@ export default function GeneralPage() {
         description: t('workspace.general.toasts.loadErrorDescription'),
       });
     }
+    setLoadFailed(true);
     setLoading(false);
-  }, [isAdmin, isProfileInitialized, formSeeded, org, logoLoading, metrics, orgError, orgValidating,
-    metricsError, metricsValidating, rereadOrg, rereadMetrics, addToast, setForm, setLoading]);
+  }, [isProfileInitialized, formSeeded, org, logoLoading, orgError, orgValidating, editionSettings.ready,
+    editionSettings.failed, editionSettings.retry, rereadOrg, addToast, setForm, setLoading]);
 
   // ── Handlers ───────────────────────────────────────────────
 
@@ -229,13 +236,11 @@ export default function GeneralPage() {
           city: form.city,
           postCode: form.zipCode,
         },
-        dataCollectionConsent: form.dataCollection,
+        ...editionSettings.orgFields,
       });
 
-      // 2. Toggle metrics collection if the value changed
-      if (form.dataCollection !== savedForm.dataCollection) {
-        await MetricsApi.toggleMetricsCollection(form.dataCollection);
-      }
+      // 2. The edition's settings, when they changed
+      await editionSettings.save();
 
       markSaved();
       addToast({
@@ -243,14 +248,14 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.saveSuccess'),
         description: t('workspace.general.toasts.saveSuccessDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.saveError'),
-        description: t('workspace.general.toasts.saveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.saveError'),
+        t('workspace.general.toasts.saveErrorDescription'),
+      );
     }
-  }, [formSeeded, form, savedForm, validate, markSaved, addToast]);
+  }, [formSeeded, form, validate, markSaved, addToast, editionSettings.orgFields, editionSettings.save]);
 
   const handleDiscard = useCallback(() => {
     setDiscardDialogOpen(true);
@@ -259,12 +264,36 @@ export default function GeneralPage() {
   const handleDiscardConfirm = useCallback(() => {
     setPreviewLogoUrl(null);
     discardChanges();
+    editionSettings.discard();
     addToast({
       variant: 'success',
       title: t('workspace.general.toasts.discardSuccess'),
       description: t('workspace.general.toasts.discardSuccessDescription'),
     });
-  }, [discardChanges, addToast]);
+    const href = leavingHrefRef.current;
+    leavingHrefRef.current = null;
+    if (href) router.push(href);
+  }, [discardChanges, addToast, router, editionSettings.discard]);
+
+  // A link inside the form (the Edition section) would drop unsaved edits, so it asks first.
+  const confirmLeavingWithEdits = useCallback(
+    (e: React.MouseEvent) => {
+      const link = (e.target as HTMLElement).closest('a');
+      if (!link || !dirty || link.target === '_blank' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      leavingHrefRef.current = link.getAttribute('href');
+      setDiscardDialogOpen(true);
+    },
+    [dirty, setDiscardDialogOpen]
+  );
+
+  const handleDiscardDialogOpenChange = useCallback(
+    (open: boolean) => {
+      if (!open) leavingHrefRef.current = null;
+      setDiscardDialogOpen(open);
+    },
+    [setDiscardDialogOpen]
+  );
 
   const handleFileChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -283,12 +312,12 @@ export default function GeneralPage() {
           title: t('workspace.general.toasts.logoUpdated'),
           description: t('workspace.general.toasts.logoUpdatedDescription'),
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.general.toasts.logoUploadError'),
-          description: t('workspace.general.toasts.logoUploadErrorDescription'),
-        });
+      } catch (error) {
+        toastApiFailure(
+          error,
+          t('workspace.general.toasts.logoUploadError'),
+          t('workspace.general.toasts.logoUploadErrorDescription'),
+        );
       } finally {
         URL.revokeObjectURL(previewUrl);
         setPreviewLogoUrl(null);
@@ -307,12 +336,12 @@ export default function GeneralPage() {
         title: t('workspace.general.toasts.logoRemoved'),
         description: t('workspace.general.toasts.logoRemovedDescription'),
       });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.general.toasts.logoRemoveError'),
-        description: t('workspace.general.toasts.logoRemoveErrorDescription'),
-      });
+    } catch (error) {
+      toastApiFailure(
+        error,
+        t('workspace.general.toasts.logoRemoveError'),
+        t('workspace.general.toasts.logoRemoveErrorDescription'),
+      );
     } finally {
       setLogoDeleting(false);
     }
@@ -326,13 +355,28 @@ export default function GeneralPage() {
 
   if (isLoading) {
     return (
-      <Flex
-        align="center"
-        justify="center"
-        style={{ height: '100%', width: '100%' }}
-      >
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <GeneralSkeleton />
+    );
+  }
+
+  // Blank fields would say the organization has no name; both reads are asked again, and the form fills when they answer.
+  if (loadFailed) {
+    return (
+      <Box style={{ height: '100%', overflowY: 'auto' }}>
+        <SettingsPageContainer>
+          <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
+            {t('workspace.sidebar.nav.general')}
+          </Heading>
+          <LoadFailed
+            onRetry={() => {
+              setLoadFailed(false);
+              setLoading(true);
+              if (!org) void rereadOrg();
+              if (editionSettings.failed) editionSettings.retry();
+            }}
+          />
+        </SettingsPageContainer>
+      </Box>
     );
   }
 
@@ -487,58 +531,15 @@ export default function GeneralPage() {
           </SettingsSection>
         </Box>
 
-        {/* ── Data Collection Settings Section ── */}
-        <Box style={{ marginBottom: 'var(--space-5)' }}>
-          <SettingsSection
-            title={t('workspace.general.dataCollection')}
-            rightAction={
-              <Flex align="center" gap="2">
-                <Switch
-                  checked={form.dataCollection}
-                  onCheckedChange={(checked) => setField('dataCollection', checked)}
-                  size="1"
-                />
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {t('workspace.general.enableDataCollection')}
-                </Text>
-              </Flex>
-            }
-          >
-            <Box style={{ padding: 'var(--space-4) var(--space-5)' }}>
-              <Text
-                size="2"
-                style={{ color: 'var(--slate-11)', display: 'block', marginBottom: 'var(--space-3)' }}
-              >
-                {t('workspace.general.dataCollectionDescription')}
-              </Text>
-              <Flex direction="column" gap="2" style={{ paddingLeft: 'var(--space-1)' }}>
-                {[
-                  t('workspace.general.dataCollectionReason1'),
-                  t('workspace.general.dataCollectionReason2'),
-                  t('workspace.general.dataCollectionReason3'),
-                  t('workspace.general.dataCollectionReason4'),
-                  t('workspace.general.dataCollectionReason5'),
-                ].map((item) => (
-                  <Flex key={item} align="start" gap="2">
-                    <Box
-                      style={{
-                        width: 'var(--space-1)',
-                        height: 'var(--space-1)',
-                        borderRadius: '50%',
-                        backgroundColor: 'var(--slate-9)',
-                        marginTop: 'var(--space-2)',
-                        flexShrink: 0,
-                      }}
-                    />
-                    <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                      {item}
-                    </Text>
-                  </Flex>
-                ))}
-              </Flex>
-            </Box>
-          </SettingsSection>
+        <Box onClickCapture={confirmLeavingWithEdits}>
+          <WorkspaceEditionSection />
+          <WorkspaceVersionSection />
         </Box>
+
+        <GeneralPageExtras />
+
+        {/* The settings an edition adds to the form (config.ts); a build without them leaves no gap */}
+        {editionSettings.section && <Box style={{ marginBottom: 'var(--space-5)' }}>{editionSettings.section}</Box>}
 
         {/* ── An edition's cards, beside the org's deletion ── */}
         {harnessOn && (
@@ -566,7 +567,7 @@ export default function GeneralPage() {
       {/* ── Discard Confirmation Dialog ── */}
       <ConfirmationDialog
         open={discardDialogOpen}
-        onOpenChange={setDiscardDialogOpen}
+        onOpenChange={handleDiscardDialogOpenChange}
         title={t('workspace.general.discardDialog.title')}
         message={t('workspace.general.discardDialog.message')}
         confirmLabel={t('workspace.general.discardDialog.confirm')}
@@ -576,7 +577,7 @@ export default function GeneralPage() {
       />
 
       {/* ── Settings Save Bar (shown when dirty) ── */}
-      <SettingsSaveBar visible={formSeeded && isDirty()} onDiscard={handleDiscard} onSave={handleSave} />
+      <SettingsSaveBar visible={formSeeded && dirty} onDiscard={handleDiscard} onSave={handleSave} />
     </Box>
   );
 }

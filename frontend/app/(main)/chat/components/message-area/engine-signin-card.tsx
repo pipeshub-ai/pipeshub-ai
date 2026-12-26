@@ -6,6 +6,7 @@ import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 import { isAccountsError } from '@/app/(main)/workspace/ai-accounts/api';
+import { failureText } from '@/app/(main)/workspace/ai-accounts/failure-text';
 import { anthropicLink, EngineSignInApi, type SignInCodeResult } from '@/app/(main)/workspace/ai-accounts/engine-signin-api';
 import { planKey } from '@/app/(main)/workspace/ai-accounts/components/engine-signin-section';
 import { signInReasonKey, type EngineSignInLine } from '../../engine-signin';
@@ -107,7 +108,7 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
           ? t('engineSignIn.reason.codeInvalid')
           : isAccountsError(caught) && caught.kind === 'not_found'
             ? t(`${K}.ended`)
-            : t('aiAccounts.common.failed'),
+            : failureText(t, caught, t('aiAccounts.common.failed')),
       );
     }
   };
@@ -118,8 +119,8 @@ export function EngineSignInCard({ line, active }: { line: EngineSignInLine; act
       if (useOrg) await EngineSignInApi.setClaude(false);
       await EngineSignInApi.cancel(line.attemptId).catch(() => undefined);
       setShown(useOrg ? { kind: 'org_account' } : { kind: 'failed', reasonCode: 'signin_cancelled' });
-    } catch {
-      setNotice(t('aiAccounts.common.failed'));
+    } catch (caught) {
+      setNotice(failureText(t, caught, t('aiAccounts.common.failed')));
     } finally {
       setBusy(false);
     }

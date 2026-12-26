@@ -466,7 +466,7 @@ class _Store:
     def __init__(self, tx):
         self.tx = tx
 
-    def transaction(self):
+    def transaction(self, explicit=None):
         return self
 
     async def __aenter__(self):

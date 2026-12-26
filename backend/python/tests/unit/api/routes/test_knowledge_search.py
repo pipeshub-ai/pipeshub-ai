@@ -6,6 +6,7 @@ take the caller from the session, never from the body.
 """
 import asyncio
 import json
+import os
 from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +16,11 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 import app.edition_config  # noqa: F401  (the route module loads cleanly only after this)
+from app.agents.agent_loop.knowledge_graph_policy import (
+    KNOWLEDGE_GRAPH_POLICY_STATE_KEY,
+    KnowledgeGraphMode,
+    KnowledgeGraphPolicy,
+)
 from app.api.routes import knowledge_search as ks
 from app.core.org_context import OrgContext, bind
 from app.modules.retrieval.entity_permissions import (
@@ -23,6 +29,7 @@ from app.modules.retrieval.entity_permissions import (
 )
 from app.services.graph_db.interface.graph_db_provider import AccessibleContainers
 from tests.support.openapi_spec import openapi_spec
+from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 ORG, USER, RID, VRID = "org-1", "user-1", "rec-1", "vrid-1"
 
@@ -62,6 +69,9 @@ def _graph(accessible: bool) -> MagicMock:
         "origin": "CONNECTOR", "indexingStatus": "COMPLETED", "version": 0,
     }])
     graph.get_user_by_user_id = AsyncMock(return_value={"id": "user-key"})
+    # The record's app (c1), whose type the link rule reads.
+    graph.get_document = AsyncMock(side_effect=lambda key, coll, *a, **k: {"_key": key, "type": "Drive"}
+                                   if (key, coll) == ("c1", "apps") else None)
     graph.config_service = MagicMock()
     return graph
 
@@ -112,6 +122,34 @@ async def test_grep_without_access_returns_no_records_and_never_reads_content() 
     retrieval.blob_store.get_record_from_storage.assert_not_called()
 
 
+@pytest.mark.parametrize("filters", [
+    {"people": [{"roles": ["author"], "self": True}]},
+    {"apps": ["c1"], "people": [{"roles": ["author"], "self": True}]},
+])
+async def test_grep_under_people_scans_nothing_and_says_it_is_incomplete(filters) -> None:
+    """Grep cannot hold its matches to people, so under a people filter it lists nothing rather than records outside
+    it, and says the answer is incomplete."""
+    retrieval = _retrieval()
+    ran = AsyncMock(side_effect=_fake_grep)
+    with patch.object(ks, "run_pattern_match_with_llm_grep", ran), \
+         patch.object(ks, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+         patch.object(ks, "resolve_frontend_url", AsyncMock(return_value="https://pipes.test")):
+        response = await ks.grep(
+            _request(), ks.GrepQuery(pattern="compute_invoice_total_v2", filters=filters), retrieval, _graph(True),
+        )
+    out = json.loads(response.body)
+    assert out["records"] == [] and out["totalRecords"] == 0
+    assert out["coverage"]["complete"] is False and out["coverage"]["note"]
+    ran.assert_not_called()
+    retrieval.blob_store.get_record_from_storage.assert_not_called()
+
+
+def test_grep_refuses_a_types_filter_as_an_unknown_key() -> None:
+    """``types`` is not a filter key: refused before anything is searched, as any unknown key is."""
+    with pytest.raises(ValueError, match="Unknown filter key"):
+        ks.GrepQuery(pattern="x", filters={"types": ["pdf"]})
+
+
 async def test_grep_path_globs_filter_after_the_access_check() -> None:
     assert (await _grep(True, paths=["*.py"]))["totalRecords"] == 1
     assert (await _grep(True, paths=["*.md"]))["totalRecords"] == 0
@@ -158,7 +196,7 @@ def test_grep_command_is_a_fixed_string_of_plain_characters() -> None:
     assert ks._grep_command(ks.GrepQuery(pattern=r"(?i)vxy\d+", regex=True, caseSensitive=True))[0] == "grep -rciE -e 'vxy|\"isCompressed\": true' ."
     assert ks._grep_command(ks.GrepQuery(pattern='say "hi"'))[0] == "grep -rciE -e 'ay |\"isCompressed\": true' ."
     assert ks._grep_command(ks.GrepQuery(pattern=r"^\d+$", regex=True))[0] == "grep -rciF -e '' ."
-    assert ks._grep_command(ks.GrepQuery(pattern="ab"))[0] == "grep -rciF -e '' ."  # too short to be worth it
+    assert ks._grep_command(ks.GrepQuery(pattern="ab"))[0] == "grep -rciE -e 'ab|\"isCompressed\": true' ."
 
 
 # Python matches these decoded lines; the record file holds them as JSON.
@@ -167,6 +205,16 @@ _SUPERSET = [
     (r"\d{4}-\d{2}", True, "date 2026-10 ok"),
     ("café", False, "un café noir"),
     ("CAFÉ", False, "un café noir"),
+    ("Größe", False, "Die GRÖßE zählt"),
+    ("déjà", False, "un déjà vu"),
+    ("موعد", False, "ما هو موعد الاجتماع"),
+    ("会議", False, "次の会議は月曜"),
+    ('zz"qx', False, 'a zz"qx b'),
+    ("(", False, "f(x)"),
+    ("$(a", False, "echo $(a)"),
+    ("`;", False, "a `; b"),
+    ("ski", False, "a \u017f\u212ai b"),
+    ("\\1", False, "a \\1 b"),
     ('say "hi"', False, 'print(say "hi")'),
     (r'say "hi"', True, 'print(say "hi")'),
     (r"C:\Users", False, r"path C:\Users\me"),
@@ -214,8 +262,25 @@ def test_grep_command_selects_every_record_the_line_matcher_matches(tmp_path, pa
     command, compiled = ks._grep_command(ks.GrepQuery(pattern=pattern, regex=use_regex))
     assert any(compiled.search(line) for line in text.splitlines()), "the probe line must match in Python"
     _store(tmp_path, text)
-    out = subprocess.run(shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False)
+    out = subprocess.run(
+        shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
     assert any(not line.endswith(":0") for line in out.stdout.splitlines()), (command, out.stdout)
+
+
+@pytest.mark.parametrize("pattern", ["Größe", "déjà", "موعد", 'zz"qx', "("])
+def test_a_short_or_non_ascii_literal_does_not_pick_every_record(tmp_path, pattern) -> None:
+    import shlex
+    import subprocess
+
+    command, _ = ks._grep_command(ks.GrepQuery(pattern=pattern))
+    _store(tmp_path, "nothing of the kind here")
+    out = subprocess.run(
+        shlex.split(command), cwd=tmp_path, capture_output=True, text=True, check=False,
+        env={**os.environ, "LC_ALL": "C.UTF-8"},
+    )
+    assert all(line.endswith(":0") for line in out.stdout.splitlines()), out.stdout
 
 
 def test_grep_ignores_case_of_non_ascii_text_whatever_the_host_locale(tmp_path, monkeypatch) -> None:
@@ -250,7 +315,7 @@ async def test_neighbors_lists_only_accessible_records_and_their_shared_entities
         {"recordId": RID, "collection": "topics", "entityId": "self", "name": "Self"},
     ])
     page = EntityRecordPage(records=[{"_key": RID, "recordName": "Doc", "recordType": "FILE", "connectorId": "c1"}], next_cursor=None)
-    with _patch_entity_state(), patch.object(ks, "_named_entities_enabled", AsyncMock(return_value=False)), \
+    with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False)), \
          patch.object(ks, "load_entity_access_context", AsyncMock(return_value=_context())), \
          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=page)), \
          patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
@@ -268,7 +333,7 @@ async def test_neighbors_lists_only_accessible_records_and_their_shared_entities
 async def test_neighbors_without_readable_records_is_empty_and_reads_no_labels() -> None:
     graph = MagicMock()
     graph.get_record_taxonomy_links = AsyncMock()
-    with _patch_entity_state(), patch.object(ks, "_named_entities_enabled", AsyncMock(return_value=True)), \
+    with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True)), \
          patch.object(ks, "load_entity_access_context", AsyncMock(return_value=_context())), \
          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=EntityRecordPage([], None))), \
          patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
@@ -286,7 +351,7 @@ async def test_search_entities_returns_nothing_when_the_access_check_keeps_nothi
     with patch.object(ks, "_entity_state", AsyncMock(return_value=state)), \
          patch("app.agents.actions.knowledge_graph.ops.entity_discovery.load_entity_access_context", AsyncMock(return_value=_context())), \
          patch("app.agents.actions.knowledge_graph.ops.entity_discovery.search_entities_for_user", AsyncMock(return_value=[])), \
-         patch("app.agents.actions.knowledge_graph.ops.entity_discovery._named_entities_enabled", AsyncMock(return_value=False)):
+         patch("app.agents.actions.knowledge_graph.ops.entity_discovery.knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False)):
         response = await ks.search_entities(_request(), ks.EntitySearchQuery(query="payments"), MagicMock())
     assert json.loads(response.body)["results"] == []
 
@@ -343,16 +408,36 @@ async def test_the_access_check_is_built_for_the_session_user() -> None:
         return _context()
 
     state = {"org_id": ORG, "user_id": USER, "config_service": MagicMock(), "filters": {}}
-    with patch.object(ks, "_entity_state", AsyncMock(return_value=state)),          patch.object(ks, "_named_entities_enabled", AsyncMock(return_value=False)),          patch.object(ks, "load_entity_access_context", context),          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=EntityRecordPage([], None))),          patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
+    with patch.object(ks, "_entity_state", AsyncMock(return_value=state)),          patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=False)),          patch.object(ks, "load_entity_access_context", context),          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=EntityRecordPage([], None))),          patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
         await ks.entity_neighbors(_request(), ks.EntityNeighborsQuery(entityId="e", entityType="topic"), graph)
     assert seen == {"org": ORG, "user": USER}
 
 
 async def test_an_entity_type_the_search_does_not_cover_is_a_400() -> None:
     state = {"org_id": ORG, "user_id": USER, "config_service": MagicMock(), "filters": {}}
-    with patch.object(ks, "_entity_state", AsyncMock(return_value=state)),          patch.object(ks, "_named_entities_enabled", AsyncMock(return_value=True)),          patch.object(ks, "SEARCHABLE_ENTITY_TYPES", frozenset({"topic"})):
+    with patch.object(ks, "_entity_state", AsyncMock(return_value=state)),          patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=True)),          patch.object(ks, "SEARCHABLE_ENTITY_TYPES", frozenset({"topic"})):
         with pytest.raises(HTTPException) as err:
             await ks.entity_neighbors(_request(), ks.EntityNeighborsQuery(entityId="e", entityType="department"), MagicMock())
+    assert err.value.status_code == 400
+
+
+async def test_the_routes_serve_the_entity_types_the_labs_flags_allow() -> None:
+    """The routes and an assistant turn decide the knowledge-graph mode alike."""
+    request = _request()
+    request.app.container.config_service.return_value = MagicMock()
+    flags = MagicMock(tools=True, people_and_companies=False, named_entities=True)
+    with patch("app.api.routes.chatbot.load_entity_vector_store", AsyncMock(return_value=None)), \
+         patch("app.agents.agent_loop.knowledge_graph_policy.knowledge_graph_flags", AsyncMock(return_value=flags)):
+        state = await ks._entity_state(request, MagicMock())
+    policy = state[KNOWLEDGE_GRAPH_POLICY_STATE_KEY]
+    assert policy.mode is KnowledgeGraphMode.TAXONOMY and not policy.named_entities
+
+
+async def test_neighbors_of_a_type_the_mode_leaves_out_is_a_400() -> None:
+    off = KnowledgeGraphPolicy(mode=KnowledgeGraphMode.OFF)
+    with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: off):
+        with pytest.raises(HTTPException) as err:
+            await ks.entity_neighbors(_request(), ks.EntityNeighborsQuery(entityId="e", entityType="topic"), MagicMock())
     assert err.value.status_code == 400
 
 
@@ -387,7 +472,7 @@ def _neighbors_graph(record: dict, **overrides) -> tuple[MagicMock, EntityRecord
 
 
 async def _neighbors(graph: MagicMock, page: EntityRecordPage, *, named: bool = False) -> JSONResponse:
-    with _patch_entity_state(), patch.object(ks, "_named_entities_enabled", AsyncMock(return_value=named)), \
+    with _patch_entity_state(), patch.object(ks, "knowledge_graph_policy_in", lambda _state: full_mode(named_entities=named)), \
          patch.object(ks, "load_entity_access_context", AsyncMock(return_value=_context())), \
          patch.object(ks, "list_accessible_entity_records", AsyncMock(return_value=page)), \
          patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
@@ -433,7 +518,7 @@ async def _search_answer(
          patch(f"{ep}._load_access_context", AsyncMock(return_value=_context())), \
          patch(f"{ep}._row_scopes", AsyncMock(return_value=(SelectionScope(),))), \
          patch(f"{ed}.search_entities_for_user", search), \
-         patch(f"{ed}._named_entities_enabled", AsyncMock(return_value=named)):
+         patch(f"{ed}.knowledge_graph_policy_in", lambda _state: full_mode(named_entities=named)):
         response = await ks.search_entities(_request(), ks.EntitySearchQuery(query="acme", **body), MagicMock())
     return json.loads(response.body), search
 
@@ -450,20 +535,23 @@ async def test_the_search_answer_is_exactly_what_the_published_schema_documents(
     empty, _ = await _search_answer([])
     cut_short, _ = await _search_answer(EntitySearchHits([EntityHit("o1", "organization", "Acme", 0.8, [row], False)],
                                                          incomplete=True))
+    cut, _ = await _search_answer(EntitySearchHits([EntityHit("o1", "organization", "Acme", 0.8, [row], False)],
+                                                   cut=[EntityHit("ne1", "named_entity", "Acme", 0.7, [row], False)] * 2))
     # A type filter (and a word that is no type) that matches no name: matches of other types are listed apart.
     other_types, _ = await _search_answer(
         [EntityHit("g1", "record_group", "Sales", 0.5, [], False)],
         wider=[EntityHit(RID, "record", "Acme plan", 0.7, [row], False)], matching={"Acme plan"},
         entityTypes=["record_group", "project"],
     )
-    for payload in (found, empty, cut_short, other_types):
+    for payload in (found, empty, cut_short, other_types, cut):
         _validate("EntitySearchResponse", payload)
     schemas = openapi_spec()["components"]["schemas"]
     schema = schemas["EntitySearchResponse"]
     item = schemas["EntitySearchResult"]["properties"]
     # every field the route writes is documented, and every documented field is one the route writes
-    assert set(found) | set(empty) | set(cut_short) | set(other_types) == set(schema["properties"])
+    assert set(found) | set(empty) | set(cut_short) | set(other_types) | set(cut) == set(schema["properties"])
     assert cut_short["incomplete"] is True and "incomplete" not in found
+    assert cut["more"] is True and cut["moreByType"] == {"named_entity": 2} and "more" not in found
     assert [m["entityId"] for m in other_types["otherTypeMatches"]] == [RID]
     assert other_types["ignoredEntityTypes"] == ["project"]
     assert {k for r in found["results"] for k in r} == set(item)
@@ -541,7 +629,7 @@ def _two_user_graph(readable: set[str]) -> MagicMock:
 async def _grep_raw(raw_vrids: list[str], graph: MagicMock, **body) -> bytes:
     async def fake(**kwargs: dict) -> list[dict]:
         for v in raw_vrids:
-            kwargs["found"][v] = {"virtual_record_id": v, "match_count": "1", "match_preview": "m"}
+            kwargs["found"][v] = {"virtual_record_id": v, "match_count": "1", "match_preview": "the marker"}
         return list(kwargs["found"].values())
 
     body.setdefault("pattern", "marker")
@@ -566,6 +654,31 @@ async def test_grep_truncation_note_counts_only_readable_records() -> None:
     out = json.loads(await _grep_raw(["v-secret", "v-a", "v-b"], graph, limit=1))
     assert out["totalRecords"] == 1 and out["coverage"]["complete"] is False
     assert "more records matched" in out["coverage"]["note"]
+
+
+async def test_grep_lists_only_records_that_match_and_reads_on_until_the_limit() -> None:
+    """Grep picks records by a hint of the pattern; one that turns out not to match takes no place in the answer."""
+    picked = [f"v-{i}" for i in range(30)] + ["v-real"]
+    graph = _two_user_graph(set(picked) - {"v-3"})
+    retrieval = _retrieval()
+
+    async def stored(vrid: str, *_a: object, **_k: object) -> dict:
+        return {"block_containers": {"blocks": [{"index": 0, "data": "the Größe" if vrid == "v-real" else "nothing"}]}}
+
+    retrieval.blob_store.get_record_from_storage = AsyncMock(side_effect=stored)
+
+    async def fake(**kwargs: dict) -> list[dict]:
+        kwargs["found"].update({v: {"virtual_record_id": v, "match_count": "1", "match_preview": "Gr"} for v in picked})
+        return list(kwargs["found"].values())
+
+    with patch.object(ks, "run_pattern_match_with_llm_grep", fake), \
+         patch.object(ks, "check_pattern_match_eligible", AsyncMock(return_value=True)), \
+         patch.object(ks, "resolve_frontend_url", AsyncMock(return_value=None)):
+        response = await ks.grep(_request(), ks.GrepQuery(pattern="größe", limit=2), retrieval, graph)
+
+    out = json.loads(response.body)
+    assert [(r["recordId"], r["matchCount"]) for r in out["records"]] == [("rec-v-real", 1)]
+    assert out["coverage"] == {"complete": True}
 
 
 async def test_grep_limit_applies_after_the_access_check() -> None:

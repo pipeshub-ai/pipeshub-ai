@@ -852,10 +852,10 @@ async def test_the_deep_pages_agree(shapes, neo4j_provider, arango_provider) -> 
         if split and past_the_bound:
             # The child lies past the 50-hop bound (from the App, or from the seed), so the check refuses it and a browse of it is refused.
             # The legacy statements still list it (the conformance layer's `refused_by_cap` gap); the split browse lists only what the
-            # check admits.
+            # check admits. ArangoDB lists it past the App's bound still; past a seed's bound it lists only what the check admits.
             kw = {"start_id": start, "start_type": "record", "flatten": False, "include_scope": True}
             assert _ids(await _page(neo4j_provider, **kw)) == []
-            assert _ids(await _page(arango_provider, **kw)) == [past_the_bound]
+            assert _ids(await _page(arango_provider, **kw)) == ([past_the_bound] if start == "dp-49" else [])
             continue
         await _same(shapes, neo4j_provider, arango_provider, start_id=start, start_type="record",
                     flatten=False, include_scope=True)

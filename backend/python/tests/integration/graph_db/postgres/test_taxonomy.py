@@ -259,6 +259,25 @@ async def test_a_person_is_reached_either_way_and_an_organisation_from_the_recor
     }
 
 
+async def test_a_named_entity_is_reached_by_the_live_records_of_the_org_that_mention_it(w: Org) -> None:
+    await w.p.batch_upsert_nodes([{"_key": k, "orgId": w.org, "kind": "organization", "name": k} for k in ("acme", "lonely")], "namedEntities")
+    await w.record("a", connectorId="c2", recordGroupId="g1")
+    await w.record("b", connectorId="c1")
+    await w.record("trashed", connectorId="c9", recordGroupId="g9", isDeleted=True)
+    await w.record("theirs", org="someone-else", connectorId="c8", recordGroupId="g8")
+    mentions = [("a", "acme"), ("b", "acme"), ("trashed", "acme"), ("theirs", "acme"), ("trashed", "lonely")]
+    await w.p.batch_create_edges([{"from_collection": "records", "from_id": r, "to_collection": "namedEntities", "to_id": n, "createdAtTimestamp": 1}
+                                  for r, n in mentions], "mentionsEntity")
+
+    got = await w.p.get_taxonomy_entity_membership([{"id": i, "type": "named_entity"} for i in ("acme", "lonely", "missing")], w.org)
+
+    assert got == {
+        ("named_entity", "acme"): {"connectorIds": ["c1", "c2"], "recordGroupIds": ["g1"]},
+        ("named_entity", "lonely"): {"connectorIds": [], "recordGroupIds": []},
+        ("named_entity", "missing"): {"connectorIds": [], "recordGroupIds": []},
+    }
+
+
 async def test_membership_follows_the_transaction_and_raises_when_the_read_fails(w: Org, monkeypatch: pytest.MonkeyPatch) -> None:
     await w.node(TOPICS, "t1")
     await w.record("a")

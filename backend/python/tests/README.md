@@ -16,9 +16,17 @@ parity tests, and parts of `tests/cohesion`. Put `node` on `PATH` and run `npm c
 `npm ci --ignore-scripts` in `frontend` for C-5) first. Without them those tests skip; CI sets
 `PXH_REQUIRE_NODE=1`, which turns the C-5 skip into a failure.
 
-The tests need no network and no data downloaded beforehand: `tests/support/no_network.py` refuses any dial
+The tests need no network and, apart from one git tag (below), no data downloaded beforehand: `tests/support/no_network.py` refuses any dial
 beyond loopback, and `tests/conftest.py` points tiktoken at the encodings LiteLLM ships. The nltk `punkt` download
 in CONTRIBUTING.md is for running the services, not for the tests.
+
+One test reads an older release from git: the legacy skew test in `unit/harness/legacy/test_legacy_from_resolved.py`
+loads the `v1.3.0` tag and fails, not skips, without it, so a checkout that never fetched tags (a shallow clone, a
+fork) needs the tag once before an offline run. The failure prints the command; it is:
+
+```bash
+git fetch --no-tags --depth=1 https://github.com/pipeshub-ai/pipeshub-ai.git +refs/tags/v1.3.0:refs/tags/v1.3.0
+```
 
 ## Running Tests
 
@@ -84,13 +92,22 @@ passes only when everything did.
   ```
 
 - **Tests must not depend on the order files run in.** A worker runs any
-  subset of a shard's files, in any order, in one process. Two ways this has
+  subset of a shard's files, in any order, in one process. Four ways this has
   broken:
   - Parametrizing over a `set`: its order changes per process, the workers
     collect different test IDs, and xdist refuses to run. Use `sorted(...)`.
   - Replacing module-level state (a singleton, a registry, a module constant)
     without putting it back: every later file on that worker sees it. Use
     `monkeypatch`, or a fixture that restores the original.
+  - Patching one attribute with both a fixture's `with patch(...)` and a
+    test's `monkeypatch.setattr`: `monkeypatch` is set up first (by
+    `conftest.py`'s autouse fixtures), so it is undone last and puts the
+    fixture's stub back on the module. Patch a shared attribute with
+    `monkeypatch` in both places.
+  - A test folder whose parent has no `__init__.py`: pytest imports it under
+    its bare name (`engines`), and a later `import engines` of another module
+    gets the test folder. Give every folder up to `tests/unit` an
+    `__init__.py`.
 - **Time limits**: CI passes `--timeout=60`, not `pytest.ini`'s 30s, because
   4 workers share 2 physical cores. For a performance check (a linear-time
   guard, say), compare against a control input timed in the same test rather

@@ -7,8 +7,11 @@ import {
   PROJECT_MEMBERS_BATCH_MAX,
   PROJECT_NAME_MAX_LENGTH,
   PROJECT_PRINCIPAL_TYPE_VALUES,
+  PROJECT_SCOPE_MAX_IDS,
+  PROJECT_TOOLS_MAX,
   PROJECT_VISIBILITY_VALUES,
 } from '../constants/constants';
+import { isSourceHandle } from '../utils/saved-source-names';
 
 const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
 const objectId = (label: string): z.ZodString =>
@@ -84,32 +87,40 @@ const COLOR_REGEX =
 
 const appOrKbIdSchema = z.string().min(1).max(200);
 
-/** Most ids a project may list, across every key: what one chat request may carry. */
-const PROJECT_SCOPE_MAX_IDS = 200;
-
 /**
  * What a project may search: whole apps and collections (`apps`, `kb`), and
  * record groups, folders or records with everything under them.
  */
-const knowledgeScopeSchema = z
-  .object({
-    apps: z.array(appOrKbIdSchema).optional(),
-    kb: z.array(appOrKbIdSchema).optional(),
-    recordGroups: z.array(appOrKbIdSchema).optional(),
-    records: z.array(appOrKbIdSchema).optional(),
-  })
+const knowledgeScopeLists = z.object({
+  apps: z.array(appOrKbIdSchema).optional(),
+  kb: z.array(appOrKbIdSchema).optional(),
+  recordGroups: z.array(appOrKbIdSchema).optional(),
+  records: z.array(appOrKbIdSchema).optional(),
+});
+const TOO_MANY_SOURCES = {
+  message: `A project may list at most ${PROJECT_SCOPE_MAX_IDS} sources`,
+};
+const knowledgeScopeSchema = knowledgeScopeLists
   .refine(
-    (scope) =>
-      Object.values(scope).reduce<number>(
-        (count, ids) => count + (Array.isArray(ids) ? ids.length : 0),
-        0,
-      ) <= PROJECT_SCOPE_MAX_IDS,
-    { message: `A project may list at most ${PROJECT_SCOPE_MAX_IDS} sources` },
+    (scope) => Object.values(scope).flat().length <= PROJECT_SCOPE_MAX_IDS,
+    TOO_MANY_SOURCES,
   )
   .optional();
 
-/** Max tool fullNames a project can persist — mirrors PROJECT_MEMBERS_BATCH_MAX's role as a sanity bound, not a real product limit. */
-const PROJECT_TOOLS_MAX = 200;
+/**
+ * An edit sends back what it was given, and a read can hold more stand-ins than a project may list: it has one for each
+ * source of the display lists too. So they are not counted here; the save counts what is to be stored (`sourcesToSave`).
+ */
+const updatedKnowledgeScopeSchema = knowledgeScopeLists
+  .refine(
+    (scope) =>
+      Object.values(scope)
+        .flat()
+        .filter((id) => !isSourceHandle(id)).length <= PROJECT_SCOPE_MAX_IDS,
+    TOO_MANY_SOURCES,
+  )
+  .optional();
+
 /** Tool fullName, same format the composer sends as `agentStreamTools` (toolset + MCP tools). */
 const toolFullNameSchema = z.string().min(1).max(200);
 const toolsSchema = z.array(toolFullNameSchema).max(PROJECT_TOOLS_MAX).optional();
@@ -132,6 +143,24 @@ const appliedFiltersSchema = z
     kb: z.array(appliedFilterNodeSchema).optional(),
     recordGroups: z.array(appliedFilterNodeSchema).optional(),
     records: z.array(appliedFilterNodeSchema).optional(),
+  })
+  .optional();
+
+/**
+ * An edit sends back the sources it was given. A source the editor can't open came as a stand-in without a name, so an
+ * empty name is accepted here; the save keeps what is stored (`sourcesToSave`), and refuses a new source without a
+ * name (`keepSavedSourceNames`).
+ */
+const updatedAppliedFilterNodeSchema = appliedFilterNodeSchema.extend({
+  name: z.string(),
+});
+
+const updatedAppliedFiltersSchema = z
+  .object({
+    apps: z.array(updatedAppliedFilterNodeSchema).optional(),
+    kb: z.array(updatedAppliedFilterNodeSchema).optional(),
+    recordGroups: z.array(updatedAppliedFilterNodeSchema).optional(),
+    records: z.array(updatedAppliedFilterNodeSchema).optional(),
   })
   .optional();
 
@@ -193,6 +222,11 @@ export const updateProjectSchema = z.object({
   body: z
     .object({
       ...projectBodyFieldsSchema,
+      knowledgeScope: updatedKnowledgeScopeSchema,
+      appliedFilters: updatedAppliedFiltersSchema,
+      // As many as a read can hold stand-ins, which has no bound of its own.
+      removeSources: z.array(appOrKbIdSchema).optional(),
+      removeTools: toolsSchema,
       visibility: z.enum(PROJECT_VISIBILITY_VALUES).optional(),
       chatSharing: z.enum(PROJECT_CHAT_SHARING_VALUES).optional(),
     })
@@ -201,6 +235,18 @@ export const updateProjectSchema = z.object({
 
 export const projectIdParamsSchema = z.object({
   params: z.object({ projectId: objectId('project ID') }),
+});
+
+/** The janitor's purge of one organisation's deleted projects (the org is the token's). Times are epoch ms. */
+export const purgeDeletedProjectsSchema = z.object({
+  body: z
+    .object({
+      deletedBefore: z.number().int().nonnegative(),
+      deletedSince: z.number().int().nonnegative().nullable().default(null),
+      limit: z.number().int().min(1).max(200).default(50),
+      dryRun: z.boolean().default(false),
+    })
+    .strict(),
 });
 
 export const listProjectsQuerySchema = z.object({
@@ -225,6 +271,8 @@ export const listProjectConversationsQuerySchema = z.object({
   query: z.object({
     page: pageSchema,
     limit: limitSchema,
+    /** One section of the project's sidebar; unset lists both. */
+    section: z.enum(['shared', 'own']).optional(),
   }),
 });
 

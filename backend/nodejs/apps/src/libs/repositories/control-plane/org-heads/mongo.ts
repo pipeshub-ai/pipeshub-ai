@@ -34,7 +34,7 @@ export class MongoOrgHeadLeases implements OrgHeadLeases {
           },
           $setOnInsert: { revision: 0 },
         },
-        { upsert: true, new: false },
+        { upsert: true, returnDocument: 'before' },
       ).lean();
       return {
         revision: before?.revision ?? 0,

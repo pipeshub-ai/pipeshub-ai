@@ -61,7 +61,7 @@ MCP_SOURCE: Final = "mcp"
 _HELD_REASONS: Final = {"mcp_tool_description_flagged": "flagged", "mcp_no_tools_offered": "no_tools"}
 MAX_HELD_NAMED: Final = 20
 # The notice's `instance` is the contract's opaque Id: never a URL or anything else the instance id might hold.
-_NOTICE_INSTANCE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+NOTICE_INSTANCE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 def notice_reason(code: str) -> str:
@@ -351,7 +351,7 @@ class LazyMcpServers:
             for tool, name in server.granted.items():
                 server.refused.setdefault(tool, MaterializeRefused(name, reason, text))
             notice: dict[str, Any] = {"code": "mcp_unavailable", "item": label[:200], "reason": reason}
-            if reason == "not_approved" and _NOTICE_INSTANCE.match(instance):
+            if reason == "not_approved" and NOTICE_INSTANCE.match(instance):
                 # The admin's link opens this server's approvals.
                 notice["instance"] = instance
             self._notice(notice)

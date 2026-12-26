@@ -1,3 +1,7 @@
+import { conversationTitleFromQuery } from '../../../libs/utils/quoted-selection';
+import type { AskedAgain } from '../ports/asked-again';
+import type { TurnRowFields } from './execution';
+import type { ScheduleSessionOrigin } from './schedules';
 import type { AdmissionQuotaCaps } from './admission-quotas';
 import { runPolicyFields } from './run-policy-fields';
 import type { RunAttribution } from './principal';
@@ -5,17 +9,20 @@ import type { RunNotice } from './execution';
 import type { Heads, ResolvedRunConfig } from '../../control-plane';
 import { HarnessConflictError } from './errors';
 import { workerCommand } from './commands';
-import type { MemoryAdmission, MemoryPin } from './memory';
+import type { MemoryPin, MemoryPins } from './memory';
 import type { PinnedModelAccess } from './model-access';
 import { canonicalSha256 } from '../contracts/canonical-json';
 import { HarnessRun, RunInputSnapshot, RunProfile } from './execution';
 import { HarnessMajor } from './rollout';
+import { joinLabels, type TurnLabel } from './turn-labels';
 import { AgentRunDefinition, bindsDescriptors } from './agent-definition';
 import type { PinnedEngineProfile } from './engine-profiles';
 import type { ExecutorKind, RunVia } from './run-spec';
 import { SESSION_ROLES_FEATURE, type RunAudience } from './session-audience';
 import {
   admissionRequirements,
+  ANSWERS_ONLY_HISTORY_FEATURE,
+  PINNED_HISTORY_FEATURE,
   MODEL_FALLBACK_FEATURE,
   pinsSystemAssistant,
 } from './worker-compat';
@@ -56,6 +63,11 @@ export interface AdmitRunCommand {
   input: RunInputSnapshot;
   /** Decided once at admission; the run keeps it for its whole life. */
   harnessMajor: HarnessMajor;
+  /**
+   * How long no worker may claim the new run (ms): its admitted-history check holds it until it passed
+   * (`withAdmittedHistoryCheck`), then `releaseClaimHold` makes it due. Never stored with a queued next turn.
+   */
+  claimHoldMs?: number;
   /**
    * What the agent granted this actor at admission: the upper bound the claim
    * resolves the RunSpec from. Kept off the idempotency hash, so a replay
@@ -114,7 +126,21 @@ export interface AdmitRunCommand {
     messageId: string;
     /** A stored `/review`'s fresh expansion, made by the route (LC2FIX): asked in place of what its message keeps. */
     query?: string;
+    /** The question as the actor may ask it again; absent, it is asked as stored and has to be the actor's own. */
+    asked?: AskedAgain;
   };
+  /**
+   * The earlier turns the host chose for this run's model (`previousConversations` entries), in place of the ones
+   * the session's history would give: the run carries exactly these, requires `pinned_history`, and its worker gives
+   * the model nothing else of the session's journal. Such a turn is never steered into an active run or queued
+   * behind one (`RUN_ACTIVE`). Kept off the idempotency hash, as a resend replays the turn it named.
+   */
+  pinnedHistory?: ReadonlyArray<Record<string, unknown>>;
+  /**
+   * With `pinnedHistory`: the fields the host stores on the turn's question and answer rows, and what its own answer
+   * fields are made from. The question's are written with it; the rest are kept with the run (`HarnessRun.turnRows`).
+   */
+  turnRows?: TurnRowFields;
   /**
    * The caller may read every attachment and record the input names (C-21):
    * checked by the admission service before a steering message is queued.
@@ -152,10 +178,10 @@ export interface AdmitRunCommand {
   /**
    * The memories the actor may be given and the scopes the run may propose
    * to (P7.3), decided with the actor's own credential just before the
-   * store; the store narrows it to the run's context and pins it. Absent:
-   * memory off.
+   * store, as one pin per audience; the store pins the one for the context
+   * it reads. Absent: memory off.
    */
-  memory?: MemoryAdmission;
+  memory?: MemoryPins;
   /**
    * An agent loop run admitted while the deployment proved a code sandbox
    * (P5.11): it requires `agent_code`, and its claim pins `agent-code` if
@@ -274,8 +300,24 @@ export const admissionScopeKey = (command: AdmissionIdentity): string =>
 
 /** The title a conversation a turn starts is stored with: its first message, cut to 100 characters. */
 export const durableSessionTitle = (
-  command: Pick<AdmitRunCommand, 'input'>,
-): string => command.input.query.slice(0, 100);
+  command: Pick<AdmitRunCommand, 'input' | 'trigger'>,
+): string =>
+  // A schedule's run is titled with the schedule, as its classic turn is; a person's chat with its first ask.
+  command.trigger?.scheduleName?.slice(0, 100) ||
+  conversationTitleFromQuery(command.input.query);
+
+/** The schedule a scheduled run's new conversation records as its origin (ADR-SCH-02 D3); none for a person's chat. */
+export const durableSessionOrigin = (
+  command: Pick<AdmitRunCommand, 'trigger'>,
+): ScheduleSessionOrigin | undefined =>
+  command.trigger === undefined
+    ? undefined
+    : {
+        kind: 'schedule',
+        scheduleId: command.trigger.scheduleId,
+        firingId: command.trigger.firingId,
+        scheduleName: command.trigger.scheduleName ?? '',
+      };
 
 export interface RunAdmissionResult {
   sessionId: string;
@@ -314,6 +356,11 @@ export interface RunAdmissionStore {
   findAdmission(
     command: AdmissionIdentity & Pick<AdmitRunCommand, 'payloadHash'>,
   ): Promise<RunAdmissionResult | null>;
+  /**
+   * Makes a run admitted with `claimHoldMs` due now and tells the workers (a dispatched run), while it is still the
+   * queued run its admission left (`run.revision`); false when it is not. A store without it takes no hold.
+   */
+  releaseClaimHold?(run: HarnessRun): Promise<boolean>;
   /**
    * The session's finished root runs someone other than `actorId` started
    * that carry a complete label (P2.5a), newest first, at most
@@ -413,7 +460,7 @@ export function rootRunDocument(
     absoluteDeadlineAt: placement.absoluteDeadlineAt,
     checkpoint: null,
     attempts: 0,
-    notBefore: placement.now,
+    notBefore: placement.now + Math.max(0, command.claimHoldMs ?? 0),
     ...(command.gates !== undefined
       ? { gates: structuredClone(command.gates) }
       : {}),
@@ -485,3 +532,57 @@ export function rootRunRequirements(
       }
     : requires;
 }
+
+/**
+ * `requires` of a run admitted in a chat others read as the turn starts: its model gets the earlier answers' text only
+ * (`answers_only_history`). Decided per run, not a session feature: a turn after the chat stops being read by others
+ * is given its earlier turns whole again.
+ */
+export function withAnswersOnlyHistory(
+  requires: HarnessRun['requires'],
+  readByOthers: boolean,
+): HarnessRun['requires'] {
+  if (requires === undefined || !readByOthers) return requires;
+  return {
+    ...requires,
+    features: [...requires.features, ANSWERS_ONLY_HISTORY_FEATURE].sort(),
+  };
+}
+
+/**
+ * `requires` of a run whose host pinned its earlier turns (`AdmitRunCommand.pinnedHistory`): the worker gives its model
+ * exactly those and the run's own turn (`pinned_history`), never the session's journal; the earlier answers' text only
+ * (`answers_only_history`) is then not asked for, the host having shaped the turns itself. Decided per run.
+ */
+export function withPinnedHistory(
+  requires: HarnessRun['requires'],
+  pinned: boolean,
+): HarnessRun['requires'] {
+  if (requires === undefined || !pinned) return requires;
+  return {
+    ...requires,
+    features: [
+      ...requires.features.filter(
+        (feature) => feature !== ANSWERS_ONLY_HISTORY_FEATURE,
+      ),
+      PINNED_HISTORY_FEATURE,
+    ].sort(),
+  };
+}
+
+/** Whether the run's host pinned its earlier turns (`pinned_history`): its model saw those and its own turn only. */
+export const pinsHistory = (run: Pick<HarnessRun, 'requires'>): boolean =>
+  (run.requires?.features ?? []).includes(PINNED_HISTORY_FEATURE);
+
+/**
+ * A run's stored label as anything but its host reads it: a later run's history join, a memory it wrote. A pinned
+ * run's label counts its own work only, not the turns its host pinned, yet its answer and what it remembers can carry
+ * them: it reads as unknown, never as complete.
+ */
+export const earlierRunLabel = (
+  run: Pick<HarnessRun, 'requires'> | { requires?: unknown },
+  label: TurnLabel | null,
+): TurnLabel | null =>
+  pinsHistory(run as Pick<HarnessRun, 'requires'>)
+    ? joinLabels([label, null])
+    : label;

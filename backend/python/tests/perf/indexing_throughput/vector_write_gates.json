@@ -1,0 +1,12 @@
+{
+  "_doc": "The gate tests perf-vector-write.yml runs, by gate. A test file is listed with built=false until the PR that adds it flips the flag; a built=true file that is missing fails the job (gate_manifest.py), and test_perf_vector_write_workflow.py fails when the flag and the file disagree.",
+  "smoke": [
+    {"path": "tests/perf/indexing_throughput/test_vector_write_smoke.py", "built": false}
+  ],
+  "nightly": [
+    {"path": "tests/perf/indexing_throughput/test_vector_write_memory.py", "built": false}
+  ],
+  "weekly": [
+    {"path": "tests/perf/indexing_throughput/test_vector_write_gates.py", "built": true}
+  ]
+}

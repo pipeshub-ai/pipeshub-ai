@@ -1,7 +1,4 @@
-import {
-  NotFoundError,
-  UnauthorizedError,
-} from '../../libs/errors/http.errors';
+import { ForbiddenError, NotFoundError } from '../../libs/errors/http.errors';
 import { getOrgRepository } from '../../libs/repositories/org';
 
 /**
@@ -16,7 +13,7 @@ export const resolveSoleOrgId = async (): Promise<string> => {
   const soleOrg = count === 1 && oldestId !== null ? oldestId : undefined;
   if (soleOrg === undefined) {
     if (count > 1) {
-      throw new UnauthorizedError(
+      throw new ForbiddenError(
         'Slack access is limited to single-organization deployments on this edition',
       );
     }

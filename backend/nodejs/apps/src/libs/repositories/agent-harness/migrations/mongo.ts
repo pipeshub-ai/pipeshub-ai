@@ -75,16 +75,34 @@ import {
   PAYLOAD_GC_INDEX,
   PAYLOAD_OWNER_INDEX,
   SESSION_EVENTS_BY_SESSION_INDEX,
+  STREAMS_BY_REFS_INDEXED_INDEX,
 } from '../journal/schema/journal.schema';
+import {
+  AgentJournalRecordRefModel,
+  RECORD_REFS_BY_RECORD_INDEX,
+  RECORD_REFS_BY_SESSION_INDEX,
+} from '../journal-record-index/schema/journal-record-index.schema';
 import {
   AgentMemoryModel,
   SUPERSEDED_MEMORIES_INDEX,
+  MEMORIES_BY_CITED_RECORD_INDEX,
+  MEMORIES_BY_CITATION_INDEX,
   MEMORIES_BY_AGENT_INDEX,
   MEMORIES_BY_OWNER_INDEX,
   MEMORIES_BY_RUN_INDEX,
   MEMORIES_BY_SESSION_INDEX,
   PENDING_MEMORIES_INDEX,
 } from '../memory/schema/memory.schema';
+import {
+  AgentMemoryPartHolderModel,
+  AgentMemoryPartModel,
+} from '../memory-parts/schema/memory-parts.schema';
+import { AgentMemoryIndexFeedModel } from '../memory-index-feed/schema/memory-index-feed.schema';
+import {
+  AgentMemoryTombstoneModel,
+  TOMBSTONES_BY_OWNER_INDEX,
+  TOMBSTONES_BY_SESSION_INDEX,
+} from '../memory/schema/memory-tombstone.schema';
 import {
   AgentSandboxSnapshotModel,
   SNAPSHOTS_BY_AGE_INDEX,
@@ -497,6 +515,29 @@ export const MEMORY_CORRECTIONS_MIGRATION = indexMigration(
   ],
 );
 
+/** Memory's reverse index by cited record (CIT-2): a record's change reaches the memories resting on it. */
+export const MEMORY_CITATIONS_MIGRATION = indexMigration('memory-citations', [
+  {
+    collection: AgentMemoryModel.collection.collectionName,
+    name: MEMORIES_BY_CITED_RECORD_INDEX,
+    key: { orgId: 1, 'citations.recordId': 1, memoryId: 1 },
+    partialFilterExpression: { citations: { $exists: true } },
+  },
+]);
+
+/** The citation sweep's read by citation id (MEM-V2-CIT-3b): which verification rows a memory citation still holds. */
+export const MEMORY_CITATION_IDS_MIGRATION = indexMigration(
+  'memory-citation-ids',
+  [
+    {
+      collection: AgentMemoryModel.collection.collectionName,
+      name: MEMORIES_BY_CITATION_INDEX,
+      key: { orgId: 1, 'citations.citationId': 1 },
+      partialFilterExpression: { citations: { $exists: true } },
+    },
+  ],
+);
+
 const memories = AgentMemoryModel.collection.collectionName;
 
 /** D2 for P7.3: lists and recall by owner or agent, erasure by session, settlement by run. */
@@ -530,6 +571,51 @@ export const MEMORY_SETTLEMENT_MIGRATION = indexMigration('memory-settlement', [
     name: PENDING_MEMORIES_INDEX,
     key: { createdAt: 1 },
     partialFilterExpression: { status: 'pending' },
+  },
+]);
+
+const tombstones = AgentMemoryTombstoneModel.collection.collectionName;
+
+/** ADR-MEM-03 D4: a person's or a conversation's erasure takes the tombstones of what they deleted. */
+export const MEMORY_TOMBSTONES_MIGRATION = indexMigration('memory-tombstones', [
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_OWNER_INDEX,
+    key: { orgId: 1, ownerId: 1 },
+  },
+  {
+    collection: tombstones,
+    name: TOMBSTONES_BY_SESSION_INDEX,
+    key: { orgId: 1, sessionId: 1 },
+    partialFilterExpression: { sessionId: { $type: 'string' } },
+  },
+]);
+
+/** MEM-V2 V1.1: a person's erasure takes their contents; a conversation's holders and a content's holders are read by key. */
+export const MEMORY_PARTS_MIGRATION = indexMigration('memory-parts', [
+  {
+    collection: AgentMemoryPartModel.collection.collectionName,
+    name: 'org_author',
+    key: { orgId: 1, authorId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_session',
+    key: { orgId: 1, sessionId: 1, messageId: 1 },
+  },
+  {
+    collection: AgentMemoryPartHolderModel.collection.collectionName,
+    name: 'org_content',
+    key: { orgId: 1, contentKey: 1 },
+  },
+]);
+
+/** MEM-V2 V1.3: the memory projector reads a partition's contents changed after a sequence. */
+export const MEMORY_INDEX_FEED_MIGRATION = indexMigration('memory-index-feed', [
+  {
+    collection: AgentMemoryIndexFeedModel.collection.collectionName,
+    name: 'org_partition_seq',
+    key: { orgId: 1, partitionKey: 1, seq: 1 },
   },
 ]);
 
@@ -580,6 +666,31 @@ export const SANDBOX_SNAPSHOTS_MIGRATION = indexMigration('sandbox-snapshots', [
     key: { orgId: 1, sessionId: 1 },
   },
 ]);
+
+/**
+ * The journal's record index: a deleted record's refs, the deleted-record sweep's page of record ids, and erasure of
+ * a session's refs; the streams begun before the index, which its backfill reads.
+ */
+export const JOURNAL_RECORD_INDEX_MIGRATION = indexMigration(
+  'journal-record-index',
+  [
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_RECORD_INDEX,
+      key: { orgId: 1, recordId: 1, streamId: 1 },
+    },
+    {
+      collection: AgentJournalRecordRefModel.collection.collectionName,
+      name: RECORD_REFS_BY_SESSION_INDEX,
+      key: { orgId: 1, sessionId: 1 },
+    },
+    {
+      collection: SessionStreamCounterModel.collection.collectionName,
+      name: STREAMS_BY_REFS_INDEXED_INDEX,
+      key: { orgId: 1, refsIndexed: 1 },
+    },
+  ],
+);
 
 const runCopy = (
   d: Document,
@@ -715,6 +826,7 @@ export async function sealStoredRunInputs(
  * staying in the run's sealed input. One idempotent update, at every boot.
  */
 export async function typedReviewMessages(db: Db): Promise<number> {
+  // row-writer-exempt: a boot-time fix of stored `/review` questions (only what was typed stays), unstamped: a copy read before it shows the fix at its next full read
   const done = await db.collection('chatSessionMessages').updateMany(
     {
       messageType: 'user_query',
@@ -723,7 +835,15 @@ export async function typedReviewMessages(db: Db): Promise<number> {
       'command.typed': { $type: 'string' },
       $expr: { $ne: ['$content', '$command.typed'] },
     },
-    [{ $set: { content: '$command.typed' } }],
+    // New text is a new version of the row (its content revision moves); the reconciliation finds it by its hash.
+    [
+      {
+        $set: {
+          content: '$command.typed',
+          contentRev: { $add: [{ $ifNull: ['$contentRev', 0] }, 1] },
+        },
+      },
+    ],
   );
   return done.modifiedCount;
 }
@@ -779,6 +899,20 @@ export const SCHEDULES_MIGRATION = indexMigration('schedules', [
     key: { status: 1, watchUntil: 1 },
   },
 ]);
+
+/** The schedules' indexes alone, for an install that runs schedules without the harness (ADR-SCH-02 D1). */
+export async function migrateScheduleStore(
+  db: Db,
+): Promise<IndexMigrationResult> {
+  const results = [
+    await SCHEDULES_MIGRATION.up(db),
+    await TRIGGERS_MIGRATION.up(db),
+  ];
+  return {
+    created: results.flatMap((r) => r.created),
+    dropped: results.flatMap((r) => r.dropped),
+  };
+}
 
 const forks = AgentSessionForkModel.collection.collectionName;
 
@@ -886,6 +1020,7 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   STRANDED_RUNS_MIGRATION,
   ERASURE_BACKFILL_MIGRATION,
   MEMORY_SETTLEMENT_MIGRATION,
+  MEMORY_TOMBSTONES_MIGRATION,
   AUDIT_PENDING_MIGRATION,
   AUDIT_QUERIES_MIGRATION,
   MEMORY_CORRECTIONS_MIGRATION,
@@ -896,6 +1031,11 @@ export const HARNESS_MIGRATIONS: readonly HarnessMigration[] = [
   AUDIT_SEARCH_MIGRATION,
   RUN_LISTS_MIGRATION,
   INBOX_MIGRATION,
+  JOURNAL_RECORD_INDEX_MIGRATION,
+  MEMORY_PARTS_MIGRATION,
+  MEMORY_CITATIONS_MIGRATION,
+  MEMORY_CITATION_IDS_MIGRATION,
+  MEMORY_INDEX_FEED_MIGRATION,
 ];
 
 export async function migrateHarnessIndexes(

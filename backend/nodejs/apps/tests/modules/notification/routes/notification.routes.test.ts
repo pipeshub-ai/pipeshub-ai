@@ -7,6 +7,10 @@ import sinon from 'sinon';
 import { Container } from 'inversify';
 import mongoose from 'mongoose';
 import { createNotificationRouter } from '../../../../src/modules/notification/routes/notification.routes';
+import {
+  INotificationContextResolver,
+  NOTIFICATION_CONTEXT_RESOLVER,
+} from '../../../../src/modules/notification/controllers/notification.controller';
 import { AuthMiddleware } from '../../../../src/libs/middlewares/auth.middleware';
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema';
 import { encodeCursor } from '../../../../src/modules/notification/utils/notification-api.utils';
@@ -26,6 +30,10 @@ function matchesFilter(
       !(condition instanceof Date) &&
       !(condition instanceof mongoose.Types.ObjectId);
     if (isPlainOperatorObject) {
+      if ('$not' in condition) {
+        const pattern = (condition as { $not: unknown }).$not;
+        return !(pattern instanceof RegExp && pattern.test(String(value)));
+      }
       if ('$ne' in condition) {
         return String(value) !== String((condition as { $ne: unknown }).$ne);
       }
@@ -61,16 +69,18 @@ describe('notification/routes/notification.routes', () => {
   let container: Container;
   let userId: string;
   let orgId: string;
+  let token: Record<string, unknown>;
   let app: express.Express;
   let server: Server | undefined;
 
   beforeEach(() => {
     userId = new mongoose.Types.ObjectId().toString();
     orgId = new mongoose.Types.ObjectId().toString();
+    token = {};
     container = new Container();
     const authMiddleware = {
       authenticate: sinon.stub().callsFake((req: any, _res: any, next: any) => {
-        req.user = { userId, orgId };
+        req.user = { userId, orgId, ...token };
         next();
       }),
     };
@@ -312,6 +322,32 @@ describe('notification/routes/notification.routes', () => {
     expect(body.notification).to.deep.equal(doc);
   });
 
+  it('GET / and every PATCH of one notification answer through the bound context resolver', async () => {
+    const notifId = new mongoose.Types.ObjectId().toString();
+    const doc = { _id: notifId, type: 't', status: 'read', payload: { hidden: 'words' } };
+    const lean = sinon.stub().resolves(doc);
+    sinon.stub(Notifications, 'findOneAndUpdate').returns({ lean } as any);
+    sinon.stub(Notifications, 'find').returns({
+      sort: sinon.stub().returnsThis(),
+      limit: sinon.stub().returnsThis(),
+      lean: sinon.stub().resolves([doc]),
+    } as any);
+    container.bind<INotificationContextResolver>(NOTIFICATION_CONTEXT_RESOLVER).toConstantValue({
+      resolve: async () => new Map(),
+      shown: async (_req, rows) => rows.map((r) => ({ ...r, payload: {} })),
+    });
+    app = express();
+    app.use('/api/v1/notifications', createNotificationRouter(container));
+
+    const base = `http://127.0.0.1:${await listen()}/api/v1/notifications`;
+    const shown = { ...doc, payload: {} };
+    expect((await (await fetch(base)).json()).notifications).to.deep.equal([shown]);
+    for (const change of ['read', 'unread', 'archive', 'unarchive']) {
+      const res = await fetch(`${base}/${notifId}/${change}`, { method: 'PATCH' });
+      expect(await res.json(), change).to.deep.equal({ notification: shown });
+    }
+  });
+
   it('PATCH /:id/unread marks notification unread', async () => {
     const notifId = new mongoose.Types.ObjectId().toString();
     const doc = { _id: notifId, status: 'unread' };
@@ -499,5 +535,128 @@ describe('notification/routes/notification.routes', () => {
     await new Promise<void>((resolve, reject) =>
       srv.close((err) => (err ? reject(err) : resolve())),
     );
+  });
+  describe('chat notices and token scopes', () => {
+    const KB_ONLY = { isOAuth: true, oauthScopes: ['kb:read', 'notification:read', 'notification:write'] };
+    const CONVERSATION_READ = { isOAuth: true, oauthScopes: ['notification:read', 'conversation:read'] };
+    let rows: Record<string, unknown>[];
+
+    beforeEach(() => {
+      const row = (type: string, status: string) => ({
+        _id: new mongoose.Types.ObjectId().toString(),
+        orgId,
+        assignedTo: userId,
+        isDeleted: false,
+        type,
+        status,
+        createdAt: new Date(),
+      });
+      rows = [
+        row('chat.mentioned', 'unread'),
+        row('chat.shared', 'unread'),
+        row('chat.accessChanged', 'read'),
+        row('mail.deliveryFailed', 'unread'),
+        row('user.bulkInvite', 'read'),
+      ];
+      stubNotificationsFind((filter) => ({
+        sort: sinon.stub().returnsThis(),
+        limit: sinon.stub().returnsThis(),
+        lean: sinon.stub().resolves(rows.filter((doc) => matchesFilter(doc, filter))),
+      }));
+      sinon
+        .stub(Notifications, 'countDocuments')
+        .callsFake(((filter: Record<string, unknown>) =>
+          Promise.resolve(rows.filter((doc) => matchesFilter(doc, filter)).length)) as never);
+    });
+
+    async function listTypes(): Promise<string[]> {
+      const port = await listen();
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/notifications/`);
+      expect(res.status).to.equal(200);
+      const body = await res.json();
+      return body.notifications.map((n: { type: string }) => n.type);
+    }
+
+    async function stats(): Promise<Record<string, number>> {
+      const port = await listen();
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/notifications/stats`);
+      expect(res.status).to.equal(200);
+      return res.json();
+    }
+
+    it('a token without conversation:read lists no chat notices and every other notice', async () => {
+      token = KB_ONLY;
+      expect(await listTypes()).to.deep.equal(['mail.deliveryFailed', 'user.bulkInvite']);
+    });
+
+    it('a token without conversation:read counts no chat notices in stats', async () => {
+      token = KB_ONLY;
+      expect(await stats()).to.deep.equal({ unreadCount: 1, readCount: 1, archivedCount: 0 });
+    });
+
+    for (const [name, scopes] of [
+      ['a conversation:read token', CONVERSATION_READ],
+      ['a session token', {}],
+    ] as const) {
+      it(`${name} lists and counts chat notices as before`, async () => {
+        token = scopes;
+        expect(await listTypes()).to.deep.equal(rows.map((row) => row.type));
+        server?.close();
+        server = undefined;
+        expect(await stats()).to.deep.equal({ unreadCount: 3, readCount: 2, archivedCount: 0 });
+      });
+    }
+
+    it('a token without conversation:read cannot read a chat notice back through a write', async () => {
+      token = KB_ONLY;
+      const chat = rows[0]!;
+      const update = sinon.stub(Notifications, 'findOneAndUpdate').callsFake(((filter: Record<string, unknown>) => ({
+        lean: sinon.stub().resolves(matchesFilter(chat, { ...filter, _id: chat._id }) ? chat : null),
+      })) as never);
+      const port = await listen();
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/notifications/${String(chat._id)}/read`, {
+        method: 'PATCH',
+      });
+      expect(res.status).to.equal(404);
+      expect(update.calledOnce).to.equal(true);
+    });
+
+    it('refuses a token without the notification scope the route needs', async () => {
+      const id = String(rows[0]!._id);
+      const ask = async (port: number, method: string, path: string) =>
+        (await fetch(`http://127.0.0.1:${port}/api/v1/notifications${path}`, { method })).status;
+
+      token = { isOAuth: true, oauthScopes: ['kb:read', 'conversation:read'] };
+      let port = await listen();
+      expect(await ask(port, 'GET', '/')).to.equal(403);
+      expect(await ask(port, 'GET', '/stats')).to.equal(403);
+
+      server?.close();
+      server = undefined;
+      token = { isOAuth: true, oauthScopes: ['notification:read'] };
+      port = await listen();
+      for (const [method, path] of [
+        ['PATCH', '/read-all'],
+        ['PATCH', `/${id}/read`],
+        ['PATCH', `/${id}/unread`],
+        ['PATCH', `/${id}/archive`],
+        ['PATCH', `/${id}/unarchive`],
+        ['DELETE', `/${id}`],
+      ] as const) {
+        expect(await ask(port, method, path), `${method} ${path}`).to.equal(403);
+      }
+    });
+
+    it('mark all read leaves chat notices alone for a token without conversation:read', async () => {
+      token = KB_ONLY;
+      const updateMany = sinon.stub(Notifications, 'updateMany').resolves({ modifiedCount: 1 } as never);
+      const port = await listen();
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/notifications/read-all`, { method: 'PATCH' });
+      expect(res.status).to.equal(200);
+      const filter = updateMany.firstCall.args[0] as unknown as Record<string, unknown>;
+      expect(rows.filter((doc) => matchesFilter(doc, filter)).map((doc) => doc.type)).to.deep.equal([
+        'mail.deliveryFailed',
+      ]);
+    });
   });
 });

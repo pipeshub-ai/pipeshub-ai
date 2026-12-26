@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
 import { toast } from '@/lib/store/toast-store';
-import { isProcessedError } from '@/lib/api';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { FormField } from '../../components';
 import { McpServersApi } from '../api';
@@ -79,8 +79,7 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
       onOpenChange(false);
       onAuthenticated();
     } catch (error) {
-      const detail = isProcessedError(error) ? error.message : undefined;
-      toast.error(t('workspace.mcpServers.toasts.authenticateError'), detail ? { description: detail } : undefined);
+      toastApiFailure(error, t('workspace.mcpServers.toasts.authenticateError'));
     } finally {
       setIsSaving(false);
     }
@@ -163,7 +162,7 @@ export function McpAuthDialog({ instance, template, open, onOpenChange, onAuthen
 
         <Flex justify="end" gap="2" mt="5">
           <Dialog.Close>
-            <Button type="button" variant="soft" color="gray" size="2" disabled={isSaving}>
+            <Button type="button" variant="outline" color="gray" size="2" disabled={isSaving}>
               {t('common.cancel')}
             </Button>
           </Dialog.Close>

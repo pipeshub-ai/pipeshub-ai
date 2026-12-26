@@ -2,13 +2,16 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
+import { useTranslation } from 'react-i18next';
 import { Flex, Text } from '@radix-ui/themes';
 import { BrandMark } from '@/config';
+import { LoaderMark } from './loader-mark';
 
 // Lightweight fallback rendered when the Lottie chunk hasn't loaded yet
 // or when it fails to load (e.g. navigation interrupts the download).
-function LogoFallback(props: { style?: React.CSSProperties }) {
-  const style = { width: 48, height: 48, ...props.style };
+// It fills the loader's box, so the logo never changes size as the player arrives.
+function LogoFallback() {
+  const style = { width: '100%', height: '100%' };
   return <BrandMark size={48} style={style} fallback={<img src="/logo/pipes-hub.svg" alt="" style={style} />} />;
 }
 
@@ -36,7 +39,7 @@ const DotLottieReact = dynamic(
 // Catches runtime render errors from the Lottie player (e.g. if a lottie file
 // is corrupt or the player tears down during unmount).
 class LottieErrorBoundary extends React.Component<
-  { children: React.ReactNode; fallbackSize: number },
+  { children: React.ReactNode },
   { hasError: boolean }
 > {
   state = { hasError: false };
@@ -45,7 +48,7 @@ class LottieErrorBoundary extends React.Component<
   }
   render() {
     if (this.state.hasError) {
-      return <LogoFallback style={{ width: this.props.fallbackSize, height: this.props.fallbackSize }} />;
+      return <LogoFallback />;
     }
     return this.props.children;
   }
@@ -60,7 +63,17 @@ interface LottieLoaderProps {
   autoplay?: boolean;
   style?: React.CSSProperties;
   showLabel?: boolean;
+  /** What is loading, announced to screen readers; visible with `showLabel`. Defaults to "Loading…". */
   label?: string;
+  /**
+   * Announce the load to screen readers as a polite status named by `label`
+   * ("Loading…" by default). Off unless asked for: many loaders are art (the
+   * chat home's brand mark) or sit beside words that already say what is
+   * happening. Passing `label` or `showLabel` asks for it too.
+   */
+  announce?: boolean;
+  /** Never announce, whatever else is passed (a toast's glyph tile). */
+  decorative?: boolean;
 }
 
 const LOTTIE_MAP: Record<LottieVariant, string> = {
@@ -91,11 +104,30 @@ function loadLottieData(src: string): Promise<ArrayBuffer | null> {
   return pending;
 }
 
-function useLottieData(src: string): ArrayBuffer | null | undefined {
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/** Whether the reader asked for less motion; follows the setting while mounted. */
+function usePrefersReducedMotion(): boolean {
+  const supported = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function';
+  // Read at once, so a reader who asked for less motion never fetches the moving file.
+  const [reduced, setReduced] = React.useState(() => supported() && window.matchMedia(REDUCED_MOTION_QUERY).matches);
+  React.useEffect(() => {
+    if (!supported()) return;
+    const mql = window.matchMedia(REDUCED_MOTION_QUERY);
+    setReduced(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => setReduced(e.matches);
+    mql.addEventListener?.('change', onChange);
+    return () => mql.removeEventListener?.('change', onChange);
+  }, []);
+  return reduced;
+}
+
+function useLottieData(src: string | null): ArrayBuffer | null | undefined {
   const [data, setData] = React.useState<ArrayBuffer | null | undefined>(undefined);
   React.useEffect(() => {
     let alive = true;
     setData(undefined);
+    if (!src) return;
     void loadLottieData(src).then((loaded) => {
       if (alive) setData(loaded);
     });
@@ -113,33 +145,67 @@ export function LottieLoader({
   autoplay = true,
   style,
   showLabel = false,
-  label = 'Loading...',
+  label,
+  announce,
+  decorative = false,
 }: LottieLoaderProps) {
-  const data = useLottieData(LOTTIE_MAP[variant]);
-  const lottie = !data ? (
-    <LogoFallback style={{ width: size, height: size, ...style }} />
-  ) : (
-    <LottieErrorBoundary fallbackSize={size}>
-      <DotLottieReact
-        data={data}
-        loop={loop}
-        autoplay={autoplay}
-        style={{
-          width: size,
-          height: size,
-          ...style,
-        }}
-      />
-    </LottieErrorBoundary>
+  const { t } = useTranslation();
+  const resolvedLabel = label ?? t('loading.default');
+  // Under reduced motion every variant shows the still frame, not playing.
+  const reducedMotion = usePrefersReducedMotion();
+  const shownVariant: LottieVariant = reducedMotion ? 'still' : variant;
+  const playing = !reducedMotion;
+  // The loader is drawn in SVG (the same shapes and timing), so it moves from its first frame and every
+  // loader on the page is in step; the player would show a logo first and start from frame 0.
+  const drawn = shownVariant === 'loader';
+  const data = useLottieData(drawn ? null : LOTTIE_MAP[shownVariant]);
+  // One box for every stage (logo, then player), so nothing jumps when the animation arrives
+  const lottie = (
+    <span style={{ display: 'inline-flex', width: size, height: size, flexShrink: 0, ...style }}>
+      {drawn ? (
+        // Fills the box, which a caller may size through `style` instead of `size` (the chat home's 80px mark)
+        <LoaderMark size="100%" />
+      ) : !data ? (
+        <LogoFallback />
+      ) : (
+        <LottieErrorBoundary>
+          <DotLottieReact
+            data={data}
+            loop={playing && loop}
+            autoplay={playing && autoplay}
+            style={{ width: '100%', height: '100%' }}
+          />
+        </LottieErrorBoundary>
+      )}
+    </span>
   );
 
-  if (!showLabel) return lottie;
+  // Announces only when the caller asks. The listening and thinking marks sit
+  // beside their own words, so a label alone does not make them a live region.
+  const asked = announce ?? (label !== undefined || showLabel);
+  const announces = asked && !decorative && (variant === 'loader' || announce === true);
+
+  if (!showLabel) {
+    return (
+      <span
+        {...(announces ? { role: 'status', 'aria-label': resolvedLabel } : { 'aria-hidden': true })}
+        style={{ display: 'contents' }}
+      >
+        {lottie}
+      </span>
+    );
+  }
 
   return (
-    <Flex direction="column" align="center" gap="2">
+    <Flex
+      direction="column"
+      align="center"
+      gap="2"
+      {...(announces ? { role: 'status', 'aria-label': resolvedLabel } : {})}
+    >
       {lottie}
-      <Text size="2" weight="medium" style={{ color: 'var(--slate-11)' }}>
-        {label}
+      <Text size="2" weight="medium" style={{ color: 'var(--text-secondary)' }}>
+        {resolvedLabel}
       </Text>
     </Flex>
   );

@@ -38,6 +38,7 @@ from app.connectors.core.sync.sync_dispatcher import SubmitResult, SyncSpec
 from app.connectors.core.sync.sync_runner import run_sync_task, write_app_status
 from app.connectors.services.event_service import EventService
 from app.connectors.sources.dropbox.connector import DropboxConnector
+from app.connectors.sources.dropbox.sync_health import SyncHealth
 from app.core.org_context import for_org
 from app.models.entities import AppUserGroup, FileRecord, RecordType
 from app.models.permission import EntityType, Permission, PermissionType
@@ -49,6 +50,7 @@ from tests.integration.real_graph import (
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -69,7 +71,8 @@ class _World:
         self.org = run.rjust(24, "0")
         self.conn = f"conn-{run}"
         self.users: dict[str, str] = {}
-        processor = DataSourceEntitiesProcessor(MagicMock(), GraphDataStore(logger, graph), AsyncMock())
+        # an async config service that holds nothing yet: the grant fence reads the connector's saved account state from it
+        processor = DataSourceEntitiesProcessor(MagicMock(), GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = self.org
         processor.messaging_producer = SimpleNamespace(send_messages=AsyncMock(side_effect=lambda _t, m: [True] * len(m)))
         self.processor = processor
@@ -196,6 +199,7 @@ async def test_a_sync_a_webhook_starts_during_a_reindex_keeps_the_access_it_took
     webhook.logger, webhook.connector_id, webhook.connector_name = logger, world.conn, Connectors.DROPBOX
     webhook.data_entities_processor, webhook.data_store_provider = world.processor, world.processor.data_store_provider
     webhook.last_sync_summary = webhook.last_action_items = None
+    webhook._health = SyncHealth()
     webhook.run_sync = run_sync
 
     async def submit(spec: SyncSpec) -> SubmitResult:

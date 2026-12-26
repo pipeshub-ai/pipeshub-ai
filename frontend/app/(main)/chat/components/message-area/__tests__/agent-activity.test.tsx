@@ -11,13 +11,17 @@ import {
   AgentActivityTimeline,
   toolActivityLabel,
   hasMultiStepActivity,
+  holdsLiveText,
+  earlierReplies,
   getVisibleRootParts,
   buildActivitySummary,
   CollapsibleActivitySection,
   ToolCallCard,
   formatToolPayload,
 } from '../agent-activity';
+import { TRAIL_FOLD_EVENT } from '../keep-on-screen';
 import { TOOL_PROGRESS_STATUS, type MessagePart, type SSEPlanEvent, type StatusMessage } from '../../../types';
+import { withEngineSteps, withHeldAsks } from '../../../engine-steps';
 import testI18n from '@/lib/__tests__/test-i18n';
 
 // No global RTL setup file is wired into vitest.config.ts for this
@@ -179,6 +183,23 @@ describe('AgentActivityTimeline — narration text', () => {
     expect(container.querySelectorAll('.live-narration-text').length).toBe(0);
   });
 
+  it('fades a narration row in once, as its row, like every other step', () => {
+    const { container } = renderTimeline(
+      [
+        { type: 'text', content: 'I will search the handbook.', settled: true },
+        { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', status: 'completed' },
+      ],
+      { isStreaming: true },
+    );
+    const text = container.querySelector('.narration-text') as HTMLElement;
+    const entrances = (el: Element | null) => {
+      let n = 0;
+      for (let e = el; e && e !== container; e = e.parentElement) if (e.classList.contains('agent-activity-enter')) n += 1;
+      return n;
+    };
+    expect(entrances(text)).toBe(1);
+  });
+
   it('renders every text part (including isFinal) when nested inside a sub-agent group', () => {
     renderTimeline(
       [{ type: 'text', content: 'Delegate final answer.', isFinal: true }],
@@ -222,66 +243,237 @@ describe('AgentActivityTimeline — narration text', () => {
   });
 });
 
-describe('AgentActivityTimeline — tool call grouping', () => {
-  it('renders a single tool call directly, without a group summary row', () => {
-    renderTimeline([{ type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' }]);
+describe('AgentActivityTimeline — a step that joins the trail while it streams', () => {
+  const tool = (id: string, extra: Partial<MessagePart> = {}): MessagePart =>
+    ({ type: 'tool_call', toolCallId: id, toolName: 'web_search', displayName: `Searched ${id}`, status: 'completed', ...extra });
+  const think: MessagePart = { type: 'reasoning', content: 'Looking for the rules.' };
+  const timeline = (parts: MessagePart[], isStreaming = true) =>
+    h(Theme, null, h(AgentActivityTimeline, { parts, isStreaming }));
+  const opening = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll('.trail-row-opens')).map((el) => el.textContent);
 
+  it('opens to its height, and only that step: not the rows already drawn, nor a trail drawn whole', () => {
+    const { container, rerender } = render(timeline([think]));
+    // A trail's first draw does not open row by row.
+    expect(opening(container)).toEqual([]);
+    rerender(timeline([think, { type: 'text', content: 'Next I will search.', settled: true, runId: 'r1' }, tool('call-1')]));
+    // The new tool step opens, and so does the narration that waited to be told from the answer.
+    expect(opening(container)).toHaveLength(2);
+    expect(opening(container)[0]).toContain('Next I will search.');
+    expect(opening(container)[1]).toContain('Searched the web');
+    // Once opening, it stays the same element as the trail goes on.
+    const row = container.querySelector('.trail-row-opens');
+    rerender(timeline([think, { type: 'text', content: 'Next I will search.', settled: true, runId: 'r1' }, tool('call-1'), think]));
+    expect(container.querySelector('.trail-row-opens')).toBe(row);
+  });
+
+  it('does not open narration that was read as the answer: its words glide in from there', () => {
+    const { container, rerender } = render(timeline([think]));
+    rerender(timeline([think, { type: 'text', content: `I will search. ${'x'.repeat(400)}`, settled: true, runId: 'r1' }, tool('call-1')]));
+    expect(opening(container)).toHaveLength(1);
+    expect(opening(container)[0]).toContain('Searched the web');
+  });
+
+  it('opens the status that joins steps already drawn after a quiet moment, not one that starts the trail', () => {
+    const status = (parts: MessagePart[]) => h(Theme, null, h(AgentActivityTimeline, { parts, isStreaming: true, currentStatus: STATUS }));
+    const first = render(status([]));
+    expect(opening(first.container)).toEqual([]);
+    first.unmount();
+    const { container, rerender } = render(timeline([think, tool('call-1')]));
+    rerender(status([think, tool('call-1')]));
+    expect(opening(container)).toHaveLength(1);
+    expect(opening(container)[0]).toContain('Using Jira Search');
+  });
+
+  it('joins a step at once while the view follows the answer\'s end, which keeps the text in place', () => {
+    const scroller = document.createElement('div');
+    scroller.className = 'chat-message-scroll';
+    scroller.setAttribute('data-follows-end', '');
+    document.body.appendChild(scroller);
+    try {
+      const { container, rerender } = render(timeline([think]));
+      rerender(timeline([think, tool('call-1')]));
+      expect(opening(container)).toEqual([]);
+    } finally {
+      scroller.remove();
+    }
+  });
+
+  it('does not open a step drawn when the trail is not streaming', () => {
+    const { container, rerender } = render(timeline([think], false));
+    rerender(timeline([think, tool('call-1')], false));
+    expect(opening(container)).toEqual([]);
+  });
+
+  it('a second call opens its own row, and leaves the first as it is', () => {
+    const { container, rerender } = render(timeline([think, tool('call-1')]));
+    rerender(timeline([think, tool('call-1'), tool('call-2', { toolName: 'jira.search_issues' })]));
+    expect(opening(container)).toHaveLength(1);
+    expect(opening(container)[0]).not.toContain('Searched the web');
+  });
+});
+
+describe('AgentActivityTimeline — every step shows what it did, unopened', () => {
+  const search = (id: string, extra: Partial<MessagePart> = {}): MessagePart => ({
+    type: 'tool_call', toolCallId: id, toolName: 'dynamic__web_search', status: 'completed', args: JSON.stringify({ query: `ipo ${id}` }), ...extra,
+  });
+  const row = (host: string) => ({ cells: [`Title of ${host}`, host], url: `https://www.${host}/a` });
+
+  it('gives each of several calls in a row its own row, with the words it searched for', () => {
+    renderTimeline([search('one'), search('two', { status: 'running' })]);
+    expect(screen.getAllByTestId('step-subject').map((el) => el.textContent)).toEqual([' · “ipo one”', ' · “ipo two”']);
     expect(screen.getByText('Searched the web')).toBeTruthy();
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
+    expect(screen.getByText('Searching the web')).toBeTruthy();
   });
 
-  it('collapses consecutive search-like tool calls into an "Explored N searches" summary', () => {
+  it('links the sites a search found, five at first and the rest on a click; an unsafe link is no site', () => {
+    const hosts = ['a.com', 'b.com', 'c.com', 'd.com', 'e.com', 'f.com', 'g.com'];
     renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'jira.search_issues', status: 'completed' },
+      search('one', {
+        resultView: { kind: 'records', columns: ['Title', 'Site'], total: 8, rows: [...hosts.map(row), { cells: ['Bad', 'x'], url: 'javascript:alert(1)' }] },
+      }),
     ]);
-
-    expect(screen.getByText('Explored 2 searches')).toBeTruthy();
-    // Individual cards are collapsed by default.
-    expect(screen.queryByText('Searched the web')).toBeNull();
+    const sites = () => screen.getByTestId('step-sites').querySelectorAll('a');
+    expect(sites()).toHaveLength(5);
+    expect(sites()[0].getAttribute('href')).toBe('https://www.a.com/a');
+    expect(sites()[0].textContent).toBe('Aa.com');
+    expect(screen.getByText(/8 results/)).toBeTruthy();
+    fireEvent.click(screen.getByText('+2'));
+    expect(sites()).toHaveLength(7);
   });
 
-  it('expands the group summary to reveal individual tool-call cards', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'jira.search_issues', status: 'completed' },
-    ]);
-
-    fireEvent.click(screen.getByText('Explored 2 searches'));
-
-    expect(screen.getByText('Searched the web')).toBeTruthy();
+  it('names the site of a page being read, but not a citation alias', () => {
+    const fetching = (url: string): MessagePart => ({ type: 'tool_call', toolCallId: url, toolName: 'dynamic__fetch_url', status: 'running', args: JSON.stringify({ url }) });
+    renderTimeline([fetching('https://www.example.com/x'), fetching('https://ref3.xyz')]);
+    expect(screen.getAllByTestId('step-subject').map((el) => el.textContent)).toEqual([' · example.com']);
   });
 
-  it('labels a non-search multi-tool burst as "Used N tools", the count the steps header uses (QA-FP4)', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'run_code', displayName: 'Ran code', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'install_packages', displayName: 'Installed packages', status: 'completed' },
-    ]);
-
-    expect(screen.getByText('Used 2 tools')).toBeTruthy();
+  it('says why a step failed in the words the tool wrote, and counts it beside the summary', () => {
+    const parts = [search('one', { status: 'failed', errorCode: 'failed', resultPreview: 'The search took too long' }), search('two')];
+    render(h(Theme, null, h(CollapsibleActivitySection, { parts, children: h(AgentActivityTimeline, { parts }) })));
+    expect(screen.getByTestId('tool-failure').textContent).toBe('The search took too long.');
+    expect(screen.getByTestId('activity-failed-count').textContent).toContain('1 failed');
   });
 
-  it('labels a burst of skill tool calls as "Used N skills", not "Explored N searches" — skill_search matches /search/i too', () => {
+  it('leaves out the agent looking through its own tools, until asked for every step', () => {
     renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'skill_search', status: 'completed' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'load_skill', status: 'completed' },
+      { type: 'tool_call', toolCallId: 'l', toolName: 'list_toolsets', status: 'completed' },
+      search('one'),
     ]);
+    expect(screen.queryByText('List toolsets')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all steps' }));
+    expect(screen.getByText('List toolsets')).toBeTruthy();
+  });
+});
 
-    expect(screen.getByText('Used 2 skills')).toBeTruthy();
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
+describe('an engine step held by an ask in the reply', () => {
+  const ASK = 'ix.read';
+  const frame = (kind: string, data: Record<string, unknown>) => ({ tool: 'code_task', taskId: 'run_1', kind, text: 'web_scrape', data });
+  const parts: MessagePart[] = [
+    {
+      type: 'engine_task',
+      runId: 'run_1',
+      taskId: 'run_1',
+      frames: [
+        frame('tool', { callId: 'c1', step: { action: 'readPage', target: 'example.com' } }),
+        frame('approval', { callId: 'c1', interactionId: ASK }),
+      ],
+    } as MessagePart,
+  ];
+  const draw = (heldAsks?: { interactionId: string; status: string }[], isStreaming = true, shown: MessagePart[] = parts) =>
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: shown, isStreaming, heldAsks })));
+  const withFrames = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+    { ...parts[0]!, frames: [...(parts[0]!.frames ?? []), ...more] } as MessagePart,
+  ];
+
+  it('reads as waiting on its ask, its action said as under way, while the ask is open', () => {
+    draw([{ interactionId: ASK, status: 'pending' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(document.body.textContent).not.toContain('Read a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
   });
 
-  it('does not group tool calls separated by a text/reasoning part', () => {
-    renderTimeline([
-      { type: 'tool_call', toolCallId: 'call-1', toolName: 'web_search', displayName: 'Searched the web', status: 'completed' },
-      { type: 'text', content: 'Found something interesting.' },
-      { type: 'tool_call', toolCallId: 'call-2', toolName: 'web_scrape', displayName: 'Read a web page', status: 'completed' },
-    ]);
+  it('runs on as the engine tells it once its ask is answered', () => {
+    draw([{ interactionId: ASK, status: 'approved' }]);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(screen.queryByText(testI18n.t('chat.toolCard.needsApproval'))).toBeNull();
+  });
 
-    expect(screen.queryByText(/Explored \d+ searches/)).toBeNull();
-    expect(screen.getByText('Searched the web')).toBeTruthy();
-    // TOOLNAMES: a built-in reads its own (translated) action, whatever English the server sent.
-    expect(screen.getByText('Read a page')).toBeTruthy();
+  it('still waits on its open ask in a saved reply, whose run is over and whose call never reported an end', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false);
+    expect(document.body.textContent).toContain('Reading a page');
+    expect(screen.getAllByText(testI18n.t('chat.toolCard.needsApproval')).length).toBeGreaterThan(0);
+  });
+
+  it('still waits on its open ask while a later call of the same run goes on', () => {
+    // Drawn, the two calls fold into one group row; the held one is what the group's status shows.
+    const live = withEngineSteps(withFrames({ ...frame('tool', { callId: 'c2' }), text: 'web_search' }), false);
+    expect(live[0]).toMatchObject({ toolCallId: 'c1', status: 'completed', endUnreported: true });
+    expect(withHeldAsks(live, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ status: 'awaiting_approval' });
+  });
+
+  it('folds a held call inside an engine helper, while it is the helper\'s last step and after the run ended', () => {
+    const inHelper = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          frame('helper', { callId: 'h', subSessionId: 's1', task: 'Look it up' }),
+          frame('tool', { callId: 'c1', subSessionId: 's1', step: { action: 'readPage', target: 'example.com' } }),
+          frame('approval', { callId: 'c1', subSessionId: 's1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
+    ];
+    const pending = [{ interactionId: ASK, status: 'pending' }];
+    for (const ended of [false, true]) {
+      const helper = withHeldAsks(withEngineSteps(inHelper(), ended), pending)[0]!;
+      expect(helper.type).toBe('sub_agent');
+      expect(helper.parts?.[0], `ended: ${ended}`).toMatchObject({ toolCallId: 'c1', status: 'awaiting_approval' });
+    }
+    const drawn = withHeldAsks(withEngineSteps(inHelper(), true), pending)[0]!.parts ?? [];
+    render(h(Theme, null, h(AgentActivityTimeline, { parts: drawn, isNested: true })));
+    expect(document.body.textContent).toContain('Reading a page');
+    const returned = withEngineSteps(inHelper(frame('tool_result', { callId: 'c1', subSessionId: 's1', status: 'completed' })), true);
+    expect(withHeldAsks(returned, pending)[0]!.parts?.[0]).toMatchObject({ status: 'completed' });
+  });
+
+  it('keeps a held pull request a call waiting on its ask until the engine reports its end', () => {
+    const pr = (...more: ReturnType<typeof frame>[]): MessagePart[] => [
+      {
+        type: 'engine_task',
+        runId: 'run_1',
+        taskId: 'run_1',
+        frames: [
+          { ...frame('tool', { callId: 'p1' }), text: 'github/open_pull_request' },
+          frame('approval', { callId: 'p1', interactionId: ASK }),
+          ...more,
+        ],
+      } as MessagePart,
+    ];
+    const held = withHeldAsks(withEngineSteps(pr(), true), [{ interactionId: ASK, status: 'pending' }]);
+    expect(held[0]).toMatchObject({ type: 'tool_call', toolCallId: 'p1', status: 'awaiting_approval' });
+    const opened = withEngineSteps(pr(frame('tool_result', { callId: 'p1', status: 'completed', result: 'https://github.com/o/r/pull/7' })), true);
+    expect(withHeldAsks(opened, [{ interactionId: ASK, status: 'pending' }])[0]).toMatchObject({ type: 'engine_repo' });
+  });
+
+  it('takes only its own run\'s asks: a sub-agent\'s ask with the same id never changes a root call', () => {
+    const settled = withEngineSteps(parts, true);
+    const child = { interactionId: ASK, childRunId: 'child_1' };
+    expect(withHeldAsks(settled, [{ ...child, status: 'pending' }])[0]).toMatchObject({ status: 'completed' });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'pending' }, { ...child, status: 'denied' }])[0]).toMatchObject({
+      status: 'awaiting_approval',
+    });
+    expect(withHeldAsks(settled, [{ interactionId: ASK, status: 'denied' }, { ...child, status: 'pending' }])[0]).toMatchObject({
+      status: 'blocked',
+    });
+  });
+
+  it('reads as the engine reported once the call ended, whatever its ask still says', () => {
+    draw([{ interactionId: ASK, status: 'pending' }], false, withFrames(frame('tool_result', { callId: 'c1', status: 'completed' })));
+    expect(document.body.textContent).toContain('Read a page');
+    expect(document.body.textContent).not.toContain('Reading a page');
   });
 });
 
@@ -298,6 +490,18 @@ describe('toolActivityLabel — derived, model-independent labels', () => {
       }),
     ).toBe('Searched the knowledge base');
     expect(toolActivityLabel({ type: 'tool_call', toolName: 'run_code', displayName: 'Ran code' })).toBe('Ran code');
+  });
+
+  it('a built-in paused on the person’s answer says what it is about to do, and what it did only once it ran', () => {
+    const forget = { type: 'tool_call', toolName: 'pipeshub@memory/forget_memory', displayName: 'Forgot a memory' } as const;
+    expect(toolActivityLabel({ ...forget, status: 'awaiting_approval' })).toBe('Forgetting a memory');
+    expect(toolActivityLabel({ ...forget, status: 'completed' })).toBe('Forgot a memory');
+  });
+
+  it('a typed step held for approval says its action as under way, and as done once it ran', () => {
+    const read = { type: 'tool_call', toolName: 'web_scrape', step: { action: 'readPage' } } as unknown as MessagePart;
+    expect(toolActivityLabel({ ...read, status: 'awaiting_approval' })).toBe('Reading a page');
+    expect(toolActivityLabel({ ...read, status: 'completed' })).toBe('Read a page');
   });
 
   it('names a built-in by its action when displayName is absent (TOOLNAMES)', () => {
@@ -709,7 +913,8 @@ describe('ToolCallCard — a readable result', () => {
       resultSummary: 'PA-1 · ![x](https://tracker.example/pixel.png) [click](javascript:alert(1)) [docs](https://example.com/d)',
     });
 
-    expect(document.querySelector('img')).toBeNull();
+    // The app's logo on the row is ours; the summary's image is what must not load.
+    expect(document.querySelector('.trail-row-detail img')).toBeNull();
     expect(screen.queryByRole('link', { name: 'click' })).toBeNull();
     const docs = screen.getByRole('link', { name: 'docs' });
     expect(docs.getAttribute('href')).toBe('https://example.com/d');
@@ -820,8 +1025,14 @@ describe('AgentActivityTimeline — status indicator as a timeline entry', () =>
       { isStreaming: true, currentStatus: STATUS },
     );
 
-    expect(screen.getByText('Thinking')).toBeTruthy();
+    expect(screen.getByTestId('thinking-block').textContent).toContain('Thinking');
     expect(container.textContent).not.toContain('Using Jira Search...');
+  });
+
+  it('a reasoning block that ended stops saying Thinking while the run streams on', () => {
+    renderTimeline([{ type: 'reasoning', content: 'thinking about this...', settled: true }], { isStreaming: true });
+    expect(screen.getByTestId('thinking-block').textContent).not.toContain('Thinking');
+    expect(screen.getByTestId('thinking-block').textContent).toContain('Thought');
   });
 
   it('suppresses the status entry when the last visible item is a running tool call', () => {
@@ -865,6 +1076,10 @@ describe('hasMultiStepActivity', () => {
     expect(hasMultiStepActivity([{ type: 'text', content: 'hello' }])).toBe(false);
   });
 
+  it("is false for a stub of someone else's approval card: it is a line about the card, not a step of their run", () => {
+    expect(hasMultiStepActivity([{ type: 'tool_call', toolCallId: 'c1', stub: true, status: 'approved' }, { type: 'text', content: 'hi' }])).toBe(false);
+  });
+
   it('is true when a tool_call, reasoning, or sub_agent part is present', () => {
     expect(hasMultiStepActivity([{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }])).toBe(true);
     expect(hasMultiStepActivity([{ type: 'reasoning', content: 'thinking' }])).toBe(true);
@@ -872,7 +1087,62 @@ describe('hasMultiStepActivity', () => {
   });
 });
 
+describe('holdsLiveText', () => {
+  const SENTENCE = 'I’ll check whether “multiplayer” refers to something in your organization’s materials.';
+  const step: MessagePart = { type: 'tool_call', toolCallId: 'c1', toolName: 'knowledgegraph__search', status: 'completed' };
+
+  it('holds the run’s first text while it may be narration: no step has to come before it', () => {
+    expect(holdsLiveText([{ type: 'text', content: SENTENCE }], true)).toBe(true);
+    expect(holdsLiveText([{ type: 'text', content: 'Hi.' }], true)).toBe(true);
+  });
+
+  it('holds text written after a step the same way', () => {
+    expect(holdsLiveText([step, { type: 'text', content: SENTENCE }], true)).toBe(true);
+  });
+
+  it('holds text after a stub of someone else’s approval card, which is no step', () => {
+    expect(holdsLiveText([{ type: 'tool_call', toolCallId: 'c0', stub: true, status: 'approved' }, { type: 'text', content: SENTENCE }], true)).toBe(true);
+  });
+
+  it.each([
+    ['a heading', '## Release checklist\n\nThe freeze starts'],
+    ['a list', '- The freeze starts ten days before'],
+    ['a numbered list', '1. The freeze starts'],
+    ['a table', '| Step | Owner |'],
+    ['a code block', '```ts\nconst x = 1;'],
+    ['its length', 'word '.repeat(90)],
+  ])('lets the first text go once %s tells it is the answer', (_why, text) => {
+    expect(holdsLiveText([{ type: 'text', content: text }], true)).toBe(false);
+    expect(holdsLiveText([step, { type: 'text', content: text }], true)).toBe(false);
+  });
+
+  it('holds nothing once the text is settled into the trail, marked the answer, or the run has ended', () => {
+    expect(holdsLiveText([{ type: 'text', content: SENTENCE, settled: true }, step], true)).toBe(false);
+    expect(holdsLiveText([{ type: 'text', content: SENTENCE, isFinal: true }], true)).toBe(false);
+    expect(holdsLiveText([{ type: 'text', content: SENTENCE }], false)).toBe(false);
+  });
+
+  it('holds nothing with no text yet, or only blank text', () => {
+    expect(holdsLiveText(undefined, true)).toBe(false);
+    expect(holdsLiveText([], true)).toBe(false);
+    expect(holdsLiveText([step], true)).toBe(false);
+    expect(holdsLiveText([{ type: 'text', content: '  ' }], true)).toBe(false);
+  });
+});
+
 describe('getVisibleRootParts', () => {
+  it("leaves out a stub of someone else's approval card", () => {
+    const stub = { type: 'tool_call', toolCallId: 'c1', stub: true, status: 'awaiting_approval' } as never;
+    const step = { type: 'tool_call', toolCallId: 'c2', toolName: 'jira_search', status: 'completed' } as never;
+    expect(getVisibleRootParts([stub, step], false)).toEqual([step]);
+  });
+
+  it('a text part with no words is no step: Stop before the first word leaves one open', () => {
+    const blank = { type: 'text', content: '', settled: true } as never;
+    const spaces = { type: 'text', content: '  \n', settled: true } as never;
+    expect(getVisibleRootParts([blank, spaces], false)).toEqual([]);
+  });
+
   it('always hides the isFinal part, streaming or not', () => {
     const parts: MessagePart[] = [{ type: 'text', content: 'the answer', isFinal: true }];
     expect(getVisibleRootParts(parts, true)).toEqual([]);
@@ -987,7 +1257,7 @@ describe('buildActivitySummary', () => {
 
   it('CTL-3b: lists three kinds of step, then says how many more', () => {
     const tool = (id: string, displayName: string): MessagePart => ({ type: 'tool_call', toolCallId: id, toolName: `x__${id}`, displayName });
-    expect(summary([tool('a', 'A'), tool('b', 'B'), tool('c', 'C'), tool('d', 'D'), tool('e', 'E')])).toBe('A · B · C · 2 more · Used 5 tools');
+    expect(summary([tool('a', 'A'), tool('b', 'B'), tool('c', 'C'), tool('d', 'D'), tool('e', 'E')])).toBe('A · B · C · 2 more');
   });
 
   it('CTL-3b: ends with how long the run took, from the saved answer', () => {
@@ -1010,7 +1280,8 @@ describe('buildActivitySummary', () => {
 });
 
 describe('CollapsibleActivitySection', () => {
-  function renderCollapsible(parts: MessagePart[], props: { isStreaming?: boolean } = {}) {
+  // `waitingSummary`: what the header says while the run waits on the person ("Waiting for your answer").
+  function renderCollapsible(parts: MessagePart[], props: { isStreaming?: boolean; waitingSummary?: string } = {}) {
     return render(
       h(Theme, null, h(CollapsibleActivitySection, { parts, ...props }, h('div', { 'data-testid': 'child' }, 'child content'))),
     );
@@ -1039,6 +1310,13 @@ describe('CollapsibleActivitySection', () => {
     expect(screen.getByText('Used 1 tool')).toBeTruthy();
   });
 
+  it('starts open when it mounts while the run waits on a question', () => {
+    // The saved row taking over from the streamed one, or a reload, mounts the box while the card waits.
+    renderCollapsible([{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }], { waitingSummary: 'Waiting for your answer' });
+    expect(isContentHidden()).toBe(false);
+    expect(screen.getByText('Waiting for your answer')).toBeTruthy();
+  });
+
   it('toggles collapse on header click during streaming', () => {
     renderCollapsible(
       [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }],
@@ -1062,16 +1340,25 @@ describe('CollapsibleActivitySection', () => {
     expect(isContentHidden()).toBe(true);
   });
 
-  it('CTL-3: collapses to its summary when the run finishes, as Claude does', () => {
+  it('CTL-3: folds to its summary in place when the run finishes: the same section, never one mounted shut', () => {
     const parts: MessagePart[] = [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }];
-    const { rerender } = renderCollapsible(parts, { isStreaming: true });
+    const { rerender, container } = renderCollapsible(parts, { isStreaming: true });
+    const body = container.querySelector('.trail-body') as HTMLElement;
+    expect(body.dataset.open).toBe('true');
     expect(isContentHidden()).toBe(false);
 
     rerender(
       h(Theme, null, h(CollapsibleActivitySection, { parts, isStreaming: false }, h('div', { 'data-testid': 'child' }, 'child content'))),
     );
+    // The same element, now shut: `.trail-body` animates grid-template-rows to 0fr (instantly under reduced motion).
+    expect(container.querySelector('.trail-body')).toBe(body);
+    expect(body.dataset.open).toBe('false');
     expect(isContentHidden()).toBe(true);
     expect(screen.getByText('Used 1 tool')).toBeTruthy();
+
+    // The reader can open it again afterwards.
+    fireEvent.click(screen.getByText('Used 1 tool'));
+    expect(isContentHidden()).toBe(false);
   });
 
   it('CTL-3: a section the user opened again while it ran stays open when it finishes', () => {
@@ -1083,6 +1370,139 @@ describe('CollapsibleActivitySection', () => {
       h(Theme, null, h(CollapsibleActivitySection, { parts, isStreaming: false }, h('div', { 'data-testid': 'child' }, 'child content'))),
     );
     expect(isContentHidden()).toBe(false);
+  });
+
+  it('stays open while the run waits on a question, and folds when the answered run ends', () => {
+    const parts: MessagePart[] = [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }];
+    const section = (isStreaming: boolean, waitingSummary?: string) =>
+      h(Theme, null, h(CollapsibleActivitySection, { parts, isStreaming, waitingSummary }, h('div', { 'data-testid': 'child' }, 'child content')));
+    const { rerender, container } = renderCollapsible(parts, { isStreaming: true });
+    const body = container.querySelector('.trail-body') as HTMLElement;
+
+    // The run stops on a card: it has not ended, so its steps stay in view under "Waiting for your answer".
+    rerender(section(false, 'Waiting for your answer'));
+    expect(body.dataset.open).toBe('true');
+    expect(screen.getByText('Waiting for your answer')).toBeTruthy();
+
+    // Answered, the run carries on, and its end folds the box.
+    rerender(section(true));
+    rerender(section(false));
+    expect(container.querySelector('.trail-body')).toBe(body);
+    expect(body.dataset.open).toBe('false');
+  });
+
+  describe('when a run goes on in a row it had stopped in (an approval card answered)', () => {
+    const parts: MessagePart[] = [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }];
+    const section = (isStreaming: boolean, waitingSummary?: string) =>
+      h(Theme, null, h(CollapsibleActivitySection, { parts, isStreaming, waitingSummary }, h('div', { 'data-testid': 'child' }, 'child content')));
+    const toggle = () => fireEvent.click(screen.getByRole('button'));
+
+    it('opens again, the same section, and folds at its end', () => {
+      const { rerender, container } = renderCollapsible(parts, { isStreaming: true });
+      const body = container.querySelector('.trail-body') as HTMLElement;
+      // It stops on the card: folded, as at any end.
+      rerender(section(false));
+      expect(body.dataset.open).toBe('false');
+      rerender(section(true));
+      expect(container.querySelector('.trail-body')).toBe(body);
+      expect(body.dataset.open).toBe('true');
+      expect(isContentHidden()).toBe(false);
+      rerender(section(false));
+      expect(body.dataset.open).toBe('false');
+      // A second card, the same.
+      rerender(section(true));
+      expect(body.dataset.open).toBe('true');
+    });
+
+    it('opens on a page read again while the card waited, too', () => {
+      const { rerender } = renderCollapsible(parts);
+      expect(isContentHidden()).toBe(true);
+      rerender(section(true));
+      expect(isContentHidden()).toBe(false);
+      rerender(section(false));
+      expect(isContentHidden()).toBe(true);
+    });
+
+    it('stays as the reader folded it: in the run, while the card waited, or on a question card', () => {
+      const { rerender } = renderCollapsible(parts, { isStreaming: true });
+      toggle();
+      rerender(section(false));
+      rerender(section(true));
+      expect(isContentHidden()).toBe(true);
+      cleanup();
+
+      // Opened and folded again while the card waited.
+      const waited = renderCollapsible(parts, { isStreaming: true });
+      waited.rerender(section(false));
+      toggle();
+      toggle();
+      waited.rerender(section(true));
+      expect(isContentHidden()).toBe(true);
+      cleanup();
+
+      const asked = renderCollapsible(parts, { isStreaming: true });
+      asked.rerender(section(false, 'Waiting for your answer'));
+      expect(isContentHidden()).toBe(false);
+      toggle();
+      asked.rerender(section(true));
+      expect(isContentHidden()).toBe(true);
+    });
+
+    // A reader's own choice stands once the run ends (`touched`): the run's end folds only steps nobody opened or shut.
+    it('a reader who opened it themselves has it open, and it stays open at the end', () => {
+      const { rerender } = renderCollapsible(parts, { isStreaming: true });
+      toggle();
+      rerender(section(false));
+      toggle();
+      expect(isContentHidden()).toBe(false);
+      rerender(section(true));
+      expect(isContentHidden()).toBe(false);
+      rerender(section(false));
+      expect(isContentHidden()).toBe(false);
+      cleanup();
+
+      // Folded and opened again in the run: only the run's end has folded it.
+      const again = renderCollapsible(parts, { isStreaming: true });
+      toggle();
+      toggle();
+      again.rerender(section(false));
+      again.rerender(section(true));
+      expect(isContentHidden()).toBe(false);
+    });
+
+    it('tells the scroll box of its folds alone', () => {
+      const folds = vi.fn();
+      const { rerender, container } = renderCollapsible(parts, { isStreaming: true });
+      container.addEventListener(TRAIL_FOLD_EVENT, folds);
+      rerender(section(false));
+      expect(folds).toHaveBeenCalledTimes(1);
+      rerender(section(true));
+      expect(folds).toHaveBeenCalledTimes(1);
+      rerender(section(false));
+      expect(folds).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("tells the scroll box around it when the run's end folds it, and only then", () => {
+    const parts: MessagePart[] = [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }];
+    const section = (isStreaming: boolean, waitingSummary?: string) =>
+      h(Theme, null, h(CollapsibleActivitySection, { parts, isStreaming, waitingSummary }, h('div', null, 'child content')));
+    const folds = vi.fn();
+    document.addEventListener(TRAIL_FOLD_EVENT, folds);
+    try {
+      const { rerender } = renderCollapsible(parts, { isStreaming: true });
+      rerender(section(false, 'Waiting for your answer'));
+      expect(folds).not.toHaveBeenCalled();
+      rerender(section(true));
+      rerender(section(false));
+      expect(folds).toHaveBeenCalledTimes(1);
+      // The reader's own toggles are theirs: the box around it keeps out of them.
+      fireEvent.click(screen.getByText('Used 1 tool'));
+      fireEvent.click(screen.getByText('Used 1 tool'));
+      expect(folds).toHaveBeenCalledTimes(1);
+    } finally {
+      document.removeEventListener(TRAIL_FOLD_EVENT, folds);
+    }
   });
 
   it('keeps a user-collapsed section collapsed when streaming ends', () => {
@@ -1119,6 +1539,42 @@ describe('CollapsibleActivitySection', () => {
     expect(panel?.hasAttribute('aria-hidden')).toBe(false);
     expect(panel?.hasAttribute('inert')).toBe(false);
   });
+
+  describe('when its question card is typed past in the chat', () => {
+    const parts: MessagePart[] = [{ type: 'tool_call', toolCallId: 'c1', toolName: 't' }];
+    const draw = (props: { waiting?: string; replied?: boolean; chatRunning?: boolean }) =>
+      h(Theme, null, h(CollapsibleActivitySection, { parts, ...props }, h('div', { 'data-testid': 'child' }, 'child content')));
+
+    it("folds when the reply's run ends, not while it streams, and tells the scroll box as a run's own end does", () => {
+      const folds = vi.fn();
+      const { rerender, container } = render(draw({ waiting: 'Waiting for your answer' }));
+      container.addEventListener(TRAIL_FOLD_EVENT, folds);
+      // The reply is sent: the card reads as replied to, and the reply's run starts. The box stays as it is meanwhile.
+      rerender(draw({ replied: true, chatRunning: true }));
+      expect(isContentHidden()).toBe(false);
+      expect(folds).not.toHaveBeenCalled();
+      // The reply's run ends.
+      rerender(draw({ replied: true, chatRunning: false }));
+      expect(isContentHidden()).toBe(true);
+      expect(folds).toHaveBeenCalledTimes(1);
+      // A later run in the chat leaves it as the reader has it.
+      fireEvent.click(screen.getByText('Used 1 tool'));
+      rerender(draw({ replied: true, chatRunning: true }));
+      rerender(draw({ replied: true, chatRunning: false }));
+      expect(isContentHidden()).toBe(false);
+      expect(folds).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves the reader's own choice: opened again before the reply's run ends, it stays open", () => {
+      const { rerender } = render(draw({ waiting: 'Waiting for your answer' }));
+      rerender(draw({ replied: true, chatRunning: true }));
+      // The reader folds it and opens it again while the reply's answer streams.
+      fireEvent.click(screen.getByText('Used 1 tool'));
+      fireEvent.click(screen.getByText('Used 1 tool'));
+      rerender(draw({ replied: true, chatRunning: false }));
+      expect(isContentHidden()).toBe(false);
+    });
+  });
 });
 
 describe('AgentActivityTimeline — a message the user added while it worked (T2)', () => {
@@ -1151,6 +1607,45 @@ describe('AgentActivityTimeline — a message the user added while it worked (T2
       },
     ]);
     expect(screen.getByTestId('steering-attachments').textContent).toContain('q4.pdf');
+  });
+
+  it('keeps an answer the run gave before it took the message, and the message, out of the steps', () => {
+    const essay: MessagePart = { type: 'text', content: 'The essay.' };
+    const first: MessagePart = { type: 'user_input', content: '2 plus 100?', messageSeq: 1 };
+    const reply: MessagePart = { type: 'text', content: '102' };
+    const second: MessagePart = { type: 'user_input', content: '3 plus 100?', messageSeq: 2 };
+    const final: MessagePart = { type: 'text', content: '103', isFinal: true };
+    const search: MessagePart = { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' };
+    const parts = [search, essay, { type: 'reasoning', content: 'hm' } as MessagePart, first, reply, second, final];
+    expect(earlierReplies(parts)).toEqual([essay, first, reply, second]);
+    expect(getVisibleRootParts(parts, false).map((part) => part.type)).toEqual(['tool_call', 'reasoning']);
+  });
+
+  it('keeps an earlier answer in view when a part that is no step stands before the message', () => {
+    const essay: MessagePart = { type: 'text', content: 'The essay.' };
+    const first: MessagePart = { type: 'user_input', content: '2 plus 100?', messageSeq: 1 };
+    const second: MessagePart = { type: 'user_input', content: '3 plus 100?', messageSeq: 2 };
+    const final: MessagePart = { type: 'text', content: '102 and 103', isFinal: true };
+    const between: MessagePart[] = [
+      { type: 'notice', code: 'model_switched', item: 'claude-x' },
+      { type: 'plan' },
+      { type: 'context_compacted' },
+    ];
+    for (const part of between) {
+      expect(earlierReplies([essay, part, first, part, second, final])).toEqual([essay, first, second]);
+    }
+  });
+
+  it('leaves what the run said before a step, and a message it took after one, among the steps', () => {
+    const parts: MessagePart[] = [
+      { type: 'text', content: 'Let me search.', settled: true },
+      { type: 'tool_call', toolCallId: 't1', toolName: 'search', status: 'completed' },
+      { type: 'user_input', content: 'Also 2025', messageSeq: 1 },
+      { type: 'text', content: 'Done.', isFinal: true },
+      { type: 'user_input', content: 'Too late', messageSeq: 2, consumed: false },
+    ];
+    expect(earlierReplies(parts)).toEqual([]);
+    expect(getVisibleRootParts(parts, false)).toHaveLength(4);
   });
 
   it('makes a response multi-step, so its timeline is shown', () => {
@@ -1255,6 +1750,19 @@ describe('ToolCallCard — web tools list what they found', () => {
     expect(screen.queryByTestId('tool-result-table')).toBeNull();
   });
 
+  it('names a waiting call in words, as an earlier server saved it too', () => {
+    expand({
+      type: 'tool_call',
+      toolCallId: 'f',
+      toolName: 'dynamic__fetch_url',
+      status: 'awaiting_approval',
+      resultPreview: 'Waiting for your approval to run dynamic__fetch_url on dynamic__fetch_url.',
+    });
+
+    expect(screen.getByText('Waiting for approval')).toBeTruthy();
+    expect(screen.getByText('Waiting for your approval to run “Open a web page”.')).toBeTruthy();
+  });
+
   it('names the page a fetch read', () => {
     expand({
       type: 'tool_call',
@@ -1269,7 +1777,7 @@ describe('ToolCallCard — web tools list what they found', () => {
       },
     });
 
-    expect(screen.getByText('news.example.com')).toBeTruthy();
+    expect(screen.getAllByText('news.example.com').length).toBeGreaterThan(0);
   });
 });
 

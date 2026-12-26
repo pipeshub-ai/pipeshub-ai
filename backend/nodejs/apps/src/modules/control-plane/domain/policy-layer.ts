@@ -1,5 +1,6 @@
 import { policyLayerSchema } from '../contracts/generated';
 import type { PolicyLayer } from './policy-alias';
+import { InvalidObject } from './store-errors';
 
 /**
  * Rollout keys a layer stored before CTL-5 may still carry (the retired Labs stages). Shared with Python
@@ -34,6 +35,38 @@ function withoutRetiredKeys(raw: unknown): unknown {
 export function readPolicyLayer(raw: unknown): PolicyLayer | null {
   const parsed = policyLayerSchema.safeParse(withoutRetiredKeys(raw));
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Sections the policy schema holds that are only ever folded in from elsewhere when a run is pinned, never stored:
+ * `aiMode` comes from the AI models page and the deployment's floor. A stored copy would be dropped on every read, so
+ * an admin would see it saved and nothing apply.
+ */
+export const FOLDED_ONLY_SECTIONS: readonly string[] = Object.freeze([
+  'aiMode',
+]);
+
+/** Why `layer` may not be stored, or null: a section that is only folded in, never stored. */
+export function unstorableSection(layer: PolicyLayer): string | null {
+  const raw = layer as unknown as Record<string, unknown>;
+  return (
+    FOLDED_ONLY_SECTIONS.find((section) =>
+      Object.prototype.hasOwnProperty.call(raw, section),
+    ) ?? null
+  );
+}
+
+/** Throws `InvalidObject` when `layer` sets a section that is only folded in; every policy store checks this on write. */
+export function assertStorableLayer(
+  scope: string,
+  layer: PolicyLayer | null,
+): void {
+  const section = layer === null ? null : unstorableSection(layer);
+  if (section !== null) {
+    throw new InvalidObject(
+      `the policy layer for ${scope} sets ${section}, which is set on the AI models page and is never stored in a policy layer`,
+    );
+  }
 }
 
 /** `agent:a7` → `agent`; a scope is `{kind}:{id}` or a bare kind (`deployment`). */

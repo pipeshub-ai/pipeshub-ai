@@ -19,6 +19,8 @@ export interface WebSearchSettings {
 export interface WebSearchConfig {
   providers: WebSearchProviderConfiguration[];
   settings?: WebSearchSettings;
+  /** Off keeps the stored providers but stops web search; a missing value means on. */
+  enabled?: boolean;
 }
 
 /**

@@ -51,6 +51,9 @@ function credential(r: CredentialRow, orgId: string): CredentialDto {
   return c as unknown as CredentialDto;
 }
 
+/** Removed organisations per read of `identity.deleted_orgs` (its cap is 10000). */
+const REMOVED_ORGS_PAGE = 1000;
+
 export class PgIdentityPort implements IdentityPort, Importable {
   /** The migration copy: `userCredentials` documents (see ./credentials-import). */
   importBatch(
@@ -79,6 +82,58 @@ export class PgIdentityPort implements IdentityPort, Importable {
         [liveOnly],
       );
       return Number(rows[0]?.n ?? 0);
+    });
+  }
+
+  async nextOrgId(
+    after: string | null,
+    includeDeleted: boolean,
+  ): Promise<string | null> {
+    return inPreOrgUnit({ write: false }, async (k) => {
+      const { rows } = await k.query<{ id: string | null }>(
+        '/* pipeshub:identity.next_org */ SELECT identity.next_org($1, $2) AS id',
+        [after ?? '', includeDeleted],
+      );
+      return rows[0]?.id ?? null;
+    });
+  }
+
+  async orgsForSessionEnds(
+    since: Date,
+  ): Promise<Array<{ orgId: string; removedAt: Date | null }>> {
+    // Organisations that are not removed, then the removed ones not erased yet (an erased organisation's records go with the
+    // erase). All of it in the vetted reads that list identifiers and times only.
+    return inPreOrgUnit({ write: false }, async (k) => {
+      const out: Array<{ orgId: string; removedAt: Date | null }> = [];
+      for (let after = ''; ;) {
+        const { rows } = await k.query<{ id: string | null }>(
+          '/* pipeshub:identity.next_org */ SELECT identity.next_org($1, false) AS id',
+          [after],
+        );
+        const id = rows[0]?.id;
+        if (!id) break;
+        out.push({ orgId: id, removedAt: null });
+        after = id;
+      }
+      const now = new Date();
+      for (let after = ''; ;) {
+        const { rows } = await k.query<{
+          org_id: string;
+          deleted_at: Date | null;
+        }>(
+          '/* pipeshub:identity.deleted_orgs */ SELECT org_id, deleted_at FROM identity.deleted_orgs($1, $2)',
+          [after, REMOVED_ORGS_PAGE],
+        );
+        for (const r of rows) {
+          // a removal time not stored yet is taken as now: its sessions end
+          const removedAt = r.deleted_at ?? now;
+          if (removedAt >= since) out.push({ orgId: r.org_id, removedAt });
+        }
+        const last = rows[rows.length - 1];
+        if (rows.length < REMOVED_ORGS_PAGE || !last) break;
+        after = last.org_id;
+      }
+      return out;
     });
   }
 
@@ -264,12 +319,21 @@ export class PgIdentityPort implements IdentityPort, Importable {
     );
     if (updated > 0) return;
     if (ip === null) throw new ValidationError('ipAddress is required', []);
-    await this.createWithPassword({
+    const outcome = await this.createWithPassword({
       userId,
       orgId,
       hashedPassword,
       ipAddress: ip,
     });
+    if (outcome === 'created') return;
+    // A row that already holds a password appeared between the update and the insert: saving a password replaces it.
+    await this.changed(
+      userId,
+      orgId,
+      `/* pipeshub:identity.credential_save_password */ UPDATE identity.user_credentials SET password_hash = $3,
+         ip_address = COALESCE($4, ip_address), updated_at = now() WHERE org_id = $1 AND user_id = $2::text`,
+      [hashedPassword, ip],
+    );
   }
 
   async createWithPassword(input: {
@@ -277,16 +341,24 @@ export class PgIdentityPort implements IdentityPort, Importable {
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void> {
+  }): Promise<'created' | 'existing'> {
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
-    await this.changed(
+    // One statement: a password already stored for the account is never written over. A row with no password (a
+    // sign-in code anyone can request for the address) takes this one, with this request's address, so a public
+    // code request made just after the account was saved cannot make its create fail, and 'created' always means
+    // the password and the address given here are stored (savePassword returns on it).
+    const written = await this.changed(
       input.userId,
       input.orgId,
-      `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials (org_id, user_id, password_hash, ip_address)
-        VALUES ($1, $2, $3, $4)`,
+      `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials AS c (org_id, user_id, password_hash, ip_address)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (org_id, user_id) DO UPDATE SET password_hash = excluded.password_hash,
+          ip_address = excluded.ip_address, updated_at = now()
+        WHERE c.password_hash IS NULL`,
       [input.hashedPassword, stripNul(input.ipAddress, 'identity', 'ip')],
     );
+    return written > 0 ? 'created' : 'existing';
   }
 
   touchOnRefresh(

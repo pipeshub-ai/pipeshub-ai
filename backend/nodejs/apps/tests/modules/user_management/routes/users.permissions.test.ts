@@ -22,6 +22,8 @@ import {
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { Org } from '../../../../src/modules/user_management/schema/org.schema';
 import { MongoUserRepository } from '../../../../src/libs/repositories/user/mongo';
+import { setSessionFamilyRepository } from '../../../../src/libs/repositories/session-family';
+import { InMemorySessionFamilies } from '../../../support/auth/in-memory-session-families';
 import { UserCredentials } from '../../../../src/modules/auth/schema/userCredentials.schema';
 import { UserActivities } from '../../../../src/modules/auth/schema/userActivities.schema';
 import { UserDisplayPicture } from '../../../../src/modules/user_management/schema/userDp.schema';
@@ -187,6 +189,7 @@ describe('User routes: who may do what', () => {
   }
 
   beforeEach(async () => {
+    setSessionFamilyRepository(new InMemorySessionFamilies());
     users = new FakeTable();
     credentials = new FakeTable();
     ids = {
@@ -284,6 +287,7 @@ describe('User routes: who may do what', () => {
 
   afterEach(async () => {
     sinon.restore();
+    setSessionFamilyRepository();
     await new Promise((resolve) => server.close(resolve));
   });
 
@@ -547,8 +551,11 @@ describe('User routes: who may do what', () => {
 
   describe('deactivating and reactivating a member (SEC-AZ-08)', () => {
     let activities: Row[];
+    let families: InMemorySessionFamilies;
     beforeEach(() => {
       activities = [];
+      families = new InMemorySessionFamilies();
+      setSessionFamilyRepository(families);
       sinon.stub(UserActivities, 'create').callsFake((async (row: Row) => {
         // The real schema still validates the row: a type it refuses is what answered 503 on Mongo (R46FIX-1).
         await new UserActivities(row).validate();
@@ -583,14 +590,19 @@ describe('User routes: who may do what', () => {
     });
 
     it('DEACT-8: switches the account off first, then revokes their tokens and stops their runs and schedules; their session ends', async () => {
+      const family = { userId: ids.memberA, currentTokenId: 't1', previousTokenId: null, rotatedAt: null, expiresAt: new Date(Date.now() + 3_600_000) };
+      await families.start({ ...family, orgId: orgA, familyId: 'f-max' });
+      await families.start({ ...family, orgId: orgA, familyId: 'f-mia', userId: ids.otherMemberA });
       const res = await call('PUT', `/${ids.memberA}/deactivate`, sessionFor(ids.adminA));
+      expect((await families.get(orgA, 'f-max'))?.revokedReason).to.equal('user_deactivated');      // a refresh token of it is refused
+      expect((await families.get(orgA, 'f-mia'))?.revokedAt).to.equal(null);
 
       expect(res.status).to.equal(200);
       expect(res.body).to.deep.include({ cancelledRuns: 2, pausedSchedules: 1 });
       expect(users.get(ids.memberA)!.isDisabled).to.equal(true);
       expect(activities).to.have.length(1);
       expect(activities[0]).to.include({ activityType: 'ACCOUNT DISABLED', disabledThen: false });
-      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA)).to.equal(true);
+      expect(tokenRevoker.revokeEveryTokenForUser.calledOnceWithExactly(ids.memberA, 'owner_deactivated')).to.equal(true);
       expect(deactivation.deactivate.calledOnceWithExactly(orgA, ids.memberA, ids.adminA)).to.equal(true);
       expect(tokenRevoker.revokeEveryTokenForUser.calledBefore(deactivation.deactivate)).to.equal(true);
       const session = await call('GET', `/${ids.otherMemberA}`, sessionFor(ids.memberA));
@@ -671,7 +683,7 @@ describe('User routes: who may do what', () => {
       const res = await call('GET', '/me/role', sessionFor(ids.memberA, { role: 'member' }));
 
       expect(res.status).to.equal(200);
-      expect(res.body).to.deep.equal({ role: 'admin' });
+      expect(res.body).to.deep.equal({ role: 'admin', kind: 'person' });
     });
   });
 

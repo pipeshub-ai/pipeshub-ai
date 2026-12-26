@@ -4,6 +4,7 @@ import io
 import json
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Coroutine, List, Optional, Tuple
 
 from box_sdk_gen.managers.files import UpdateFileByIdParent
@@ -26,6 +27,7 @@ from app.connectors.core.registry.tool_builder import (
 )
 from app.sources.client.box.box import BoxClient
 from app.sources.external.box.box import BoxDataSource
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +125,9 @@ class Box:
         Args:
             client: An initialized `BoxClient` instance
         """
-        self.client = BoxDataSource(client)
+        # Box's SDK blocks a thread per call; these threads are the toolset's own.
+        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="box-toolset")
+        self.client = BoxDataSource(client, self._executor)
         # Dedicated background event loop for running coroutines from sync context
         self._bg_loop = asyncio.new_event_loop()
         self._bg_loop_thread = threading.Thread(
@@ -151,8 +155,10 @@ class Box:
                 self._bg_loop_thread.join()
             if getattr(self, "_bg_loop", None) is not None:
                 self._bg_loop.close()
+            if getattr(self, "_executor", None) is not None:
+                self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception as exc:
-            logger.warning(f"Box shutdown encountered an issue: {exc}")
+            logger.warning(f"Box shutdown encountered an issue: {error_text(exc)}")
 
     def _handle_response(
         self,
@@ -170,7 +176,7 @@ class Box:
                 error_msg = getattr(response, 'error', 'Unknown error')
                 return False, json.dumps({"error": error_msg})
         except Exception as e:
-            logger.error(f"Error handling response: {e}")
+            logger.error(f"Error handling response: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -194,7 +200,7 @@ class Box:
             )
             return self._handle_response(response, "File retrieved successfully")
         except Exception as e:
-            logger.error(f"Error getting file: {e}")
+            logger.error(f"Error getting file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -244,7 +250,7 @@ class Box:
             )
             return self._handle_response(response, "File updated successfully")
         except Exception as e:
-            logger.error(f"Error updating file: {e}")
+            logger.error(f"Error updating file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -268,7 +274,7 @@ class Box:
             )
             return self._handle_response(response, "File deleted successfully")
         except Exception as e:
-            logger.error(f"Error deleting file: {e}")
+            logger.error(f"Error deleting file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -335,7 +341,7 @@ class Box:
             )
             return self._handle_response(response, "File uploaded successfully")
         except Exception as e:
-            logger.error(f"Error uploading file: {e}")
+            logger.error(f"Error uploading file: {error_text(e)}")
             return False, json.dumps({"error": str(e)})
 
     @tool(
@@ -440,5 +446,5 @@ class Box:
             )
             return self._handle_response(response, "Search completed successfully")
         except Exception as e:
-            logger.error(f"Error searching content: {e}")
+            logger.error(f"Error searching content: {error_text(e)}")
             return False, json.dumps({"error": str(e)})

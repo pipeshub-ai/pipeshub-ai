@@ -41,10 +41,15 @@ if TYPE_CHECKING:
 PYTHON_ROOT = Path(__file__).resolve().parents[2]
 LABEL = "pxh.lane"
 NEO4J_PASSWORD = "ensure-it-pass"
-# The images deployment/docker-compose/docker-compose.integration.*.yml pin, then what a host commonly has instead.
+# The images deployment/docker-compose/integration/docker-compose.integration.*.yml pin, then what a host commonly has instead.
 IMAGES = {
     "neo4j": ("neo4j:5.26.0", "neo4j:5.26"),
-    "qdrant": ("qdrant/qdrant:v1.15",),
+    # Compose pulls the pinned tag@digest, which leaves only that reference (no plain tag) on the host.
+    "qdrant": (
+        "qdrant/qdrant:v1.20.2@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb2134f6d13fdbda4ca51782afbcac",
+        "qdrant/qdrant:v1.20.2",
+        "qdrant/qdrant:v1.20",
+    ),
     "redis": ("redis:7.2-alpine", "redis:7-alpine", "redis:7.4-alpine", "redis:7"),
 }
 # backend-matrix's graph jobs' ``discover``.

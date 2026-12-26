@@ -7,14 +7,15 @@ export type LogRecord = Record<string, any>
 
 /**
  * Every record winston would write while a test runs: every logger (whichever root a module took at load) and
- * every level. Call it in a `beforeEach`; `sinon.restore()` removes the stubs. The list holds the whole process's
- * lines, a timer another test left running included: assert on `recordsOf(records, id)`, never on the list itself.
+ * every level, whatever level a root was left at. Call it in a `beforeEach`; `sinon.restore()` removes the stubs.
+ * The list holds the whole process's lines, a timer another test left running included: assert on
+ * `recordsOf(records, id)`, or pass `keep` to hold only your own requests' records (by a request id prefix).
  */
-export function captureLogRecords(): LogRecord[] {
+export function captureLogRecords(keep: (record: LogRecord) => boolean = () => true): LogRecord[] {
   const records: LogRecord[] = []
   sinon.stub(winston.Logger.prototype, 'isLevelEnabled').returns(true)
   sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: LogRecord) {
-    records.push(info)
+    if (keep(info)) records.push(info)
     return this
   } as never)
   return records

@@ -1,6 +1,6 @@
 // Each test here was a finding from a review round: it fails if the fix is removed.
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, cyNodePoint, cySelected, direction, fake, idle, openExplorer, urlParams, waitForNodes, FOCUS_BADGE } from './helpers';
+import { cyNodeIds, cyNodePoint, cySelected, direction, fake, idle, openExplorer, urlParams, waitForNodes, FOCUS_BADGE, UI } from './helpers';
 
 test.describe('regressions found in review', () => {
   test('a search from the empty start page draws the picked graph, with no workaround', async ({ page }) => {
@@ -52,7 +52,7 @@ test.describe('regressions found in review', () => {
 
   test('after Open the new view is fitted, not left at the old zoom', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0000');
-    await waitForNodes(page, 51);
+    await waitForNodes(page, 11);
     const zoom = () => page.evaluate(`(() => { const d=[...document.querySelectorAll('div')].find(x=>x._cyreg); return d._cyreg.cy.zoom(); })()`) as Promise<number>;
     const hubZoom = await zoom();
     // Pick a neighbour that is not itself a hub (b0000 to b0011 have dozens) and Open it from the panel: a small view that must fill the picture.
@@ -60,7 +60,7 @@ test.describe('regressions found in review', () => {
     const point = await cyNodePoint(page, target);
     await page.mouse.click(point!.x, point!.y);
     await expect.poll(() => cySelected(page)).toEqual([target]);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: UI.open, exact: true }).click();
     await expect.poll(() => urlParams(page).get('node')).toBe(target);
     await idle(page);
     await expect.poll(zoom).toBeGreaterThan(hubZoom);
@@ -70,8 +70,8 @@ test.describe('regressions found in review', () => {
     await openExplorer(page, '/?node=block:b0001');
     await waitForNodes(page, 2);
     await fake(page, (f) => (f.status = 'never_built'));
-    await page.getByRole('button', { name: 'Show as table' }).click();
-    await page.getByRole('row').filter({ hasNotText: FOCUS_BADGE }).nth(1).getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('button', { name: UI.showList }).click();
+    await page.getByRole('row').filter({ hasNot: page.getByText(FOCUS_BADGE, { exact: true }) }).nth(1).getByRole('button', { name: UI.open }).click();
     const message = page.getByText('This repository has no code graph yet.');
     await expect(message).toBeVisible();
     const bg = await message.evaluate((el) => getComputedStyle(el.parentElement!).backgroundColor);
@@ -111,7 +111,7 @@ test.describe('regressions found in review', () => {
 
   test('two quick filter changes leave the controls on the last one and the picture to match', async ({ page }) => {
     await openExplorer(page, '/?node=block:b0000', { latencyMs: 250 });
-    await waitForNodes(page, 51);
+    await waitForNodes(page, 11);
     await direction(page, 'inbound').click();
     await direction(page, 'outbound').click();
     await idle(page);

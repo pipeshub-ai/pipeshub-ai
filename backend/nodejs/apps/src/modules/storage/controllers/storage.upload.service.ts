@@ -306,6 +306,9 @@ export class UploadDocumentService {
       documentName,
       alternateDocumentName,
       orgId: requireId(orgId, 'organization'),
+      // Where the file is written, known before it is: a write cut short
+      // before the final save still leaves a row that finds its folder.
+      documentPath: getFullDocumentPath(orgId, documentPath),
       isVersionedFile: isVersioned,
       initiatorUserId: userId ? requireId(userId, 'user') : null,
       permissions,

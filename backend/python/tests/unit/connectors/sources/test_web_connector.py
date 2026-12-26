@@ -15,6 +15,7 @@ from app.connectors.sources.web.connector import (
     IMAGE_MIME_TYPES,
     MAX_RETRIES,
     RETRYABLE_STATUS_CODES,
+    WEB_FILE_TYPES,
     CrawlFetchResult,
     RecordUpdate,
     RetryUrl,
@@ -28,6 +29,7 @@ from app.connectors.sources.web.fetch_strategy import (
     unsafe_address_response,
 )
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
+from app.connectors.core.base.error.stream_errors import connection_failure
 from app.models.entities import RecordType
 from app.connectors.core.registry.filters import (
     FilterCollection,
@@ -168,19 +170,43 @@ class TestWebConnectorConfig:
     async def test_init_missing_config(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value=None)
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
+
+    @pytest.mark.asyncio
+    async def test_init_config_that_is_not_a_dict_is_still_a_config_error(self) -> None:
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(return_value=["not", "a", "dict"])
         assert await connector.init() is False
 
     @pytest.mark.asyncio
+    async def test_init_raises_the_store_error_when_settings_cannot_be_read(self) -> None:
+        # An outage must not read as "no URL configured".
+        connector = _make_connector()
+        connector.config_service.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        with pytest.raises(ValueError) as raised:
+            await connector.init()
+        assert isinstance(raised.value.__cause__, ConnectionError)
+        assert "kv down" not in str(raised.value)
+        assert connector.config_service.get_config.call_args.kwargs["raise_on_error"] is True
+        # Not mapped to "could not reach the site" (502). The toggle's catch-all raises a 500 from it, and the
+        # request layer reads the store error in that chain to answer 503.
+        assert connection_failure(raised.value, connector="Web") is None
+
+    @pytest.mark.asyncio
     async def test_init_missing_url(self):
+        # Raised, not False, so turning the connector on names the missing URL instead of "check your credentials".
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"sync": {"type": "single"}})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_missing_sync_block(self):
         connector = _make_connector()
         connector.config_service.get_config = AsyncMock(return_value={"other": "data"})
-        assert await connector.init() is False
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
+            await connector.init()
 
     @pytest.mark.asyncio
     async def test_fetch_and_parse_config_max_pages_clamp_high(self):
@@ -539,6 +565,53 @@ class TestWebConnectorMimeType:
         mime, ext = connector._determine_mime_type("https://example.com/data", "text/csv")
         assert mime == MimeTypes.CSV
 
+    @pytest.mark.parametrize(
+        ("content_type", "mime", "ext"),
+        [("image/bmp", MimeTypes.BMP, "bmp"), ("image/tiff", MimeTypes.TIFF, "tiff"), ("image/gif", MimeTypes.GIF, "gif")],
+    )
+    def test_a_raster_image_is_typed_by_its_content_type(self, content_type: str, mime: MimeTypes, ext: str) -> None:
+        """An image the indexer reads, served at a URL with no extension, is not taken for an HTML page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type("https://example.com/scan", content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "mime", "ext"),
+        [("https://example.com/a.bmp", MimeTypes.BMP, "bmp"), ("https://example.com/a.tif", MimeTypes.TIFF, "tif"),
+         ("https://example.com/a.tiff", MimeTypes.TIFF, "tiff")],
+    )
+    def test_a_raster_image_is_typed_by_its_extension(self, url: str, mime: MimeTypes, ext: str) -> None:
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, "") == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/scan.tif", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/scan.TIF?v=2", "image/tiff", MimeTypes.TIFF, "tif"),
+         ("https://example.com/photo.jpg", "image/jpeg", MimeTypes.JPEG, "jpg"),
+         ("https://example.com/scan", "image/tiff", MimeTypes.TIFF, "tiff"),
+         ("https://example.com/scan.tif", "image/png", MimeTypes.PNG, "png")],
+    )
+    def test_a_url_suffix_the_served_type_is_known_by_is_the_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """The file-type filter matches extensions exactly and offers .tif and .jpg beside .tiff and .jpeg, so a
+        /scan.tif served as image/tiff keeps tif; a suffix that names another type than the one served does not."""
+        assert _make_connector()._determine_mime_type(url, content_type) == (mime, ext)
+
+    @pytest.mark.parametrize(
+        ("url", "content_type", "mime", "ext"),
+        [("https://example.com/page.htm", "text/html", MimeTypes.HTML, "html"),
+         ("https://example.com/page.htm", "", MimeTypes.HTML, "html"),
+         ("https://example.com/notes.markdown", "text/markdown", MimeTypes.MARKDOWN, "md")],
+    )
+    def test_an_alias_the_file_type_filter_does_not_offer_keeps_the_canonical_extension(
+        self, url: str, content_type: str, mime: MimeTypes, ext: str,
+    ) -> None:
+        """Web pages filters on html and offers no htm, so /page.htm must stay html or the crawl drops the page."""
+        connector = _make_connector()
+        assert connector._determine_mime_type(url, content_type) == (mime, ext)
+        assert ext in {t.value for t in WEB_FILE_TYPES}
+
     def test_determine_mime_type_docx_from_url(self):
         connector = _make_connector()
         mime, ext = connector._determine_mime_type("https://example.com/file.docx", "")
@@ -657,6 +730,24 @@ class TestWebConnectorCheckIndexFilter:
         record.indexing_status = "QUEUED"
         record.mime_type = MimeTypes.PNG.value
         assert connector._check_index_filter(record) is True
+
+    @pytest.mark.parametrize("mime", [MimeTypes.BMP, MimeTypes.TIFF, MimeTypes.GIF, MimeTypes.WEBP])
+    def test_every_image_type_the_indexer_reads_follows_the_images_switch(self, mime: str) -> None:
+        from app.connectors.core.registry.filters import IndexingFilterKey
+
+        connector = _make_connector()
+        connector.indexing_filters = MagicMock()
+        connector.indexing_filters.is_enabled = MagicMock(side_effect=lambda key, default=True: key != IndexingFilterKey.IMAGES)
+        record = MagicMock()
+        record.indexing_status = "QUEUED"
+        record.mime_type = mime.value
+        assert connector._check_index_filter(record) is True
+
+    def test_the_file_type_filter_offers_every_image_type_a_crawl_can_store(self) -> None:
+        from app.connectors.sources.web.connector import WEB_FILE_TYPES
+
+        offered = {e.value for e in WEB_FILE_TYPES}
+        assert {"gif", "bmp", "tiff", "tif"} <= offered
 
 
 # ===================================================================
@@ -1953,7 +2044,7 @@ class TestFetchAndParseConfigEdgeCases:
     async def test_missing_config_raises(self):
         c = _make_connector_cov()
         c.config_service.get_config = AsyncMock(return_value={"other": {}})
-        with pytest.raises(ValueError):
+        with pytest.raises(ConnectorInitError, match="no URL configured"):
             await c._fetch_and_parse_config()
 
 
@@ -2140,11 +2231,11 @@ class TestInitSession:
         await connector.session.close()
 
     @pytest.mark.asyncio
-    async def test_init_exception_returns_false(self):
+    async def test_init_raises_when_the_settings_cannot_be_read(self):
         connector = _make_connector_fullcov()
         connector.config_service.get_config = AsyncMock(side_effect=Exception("boom"))
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ValueError, match="settings could not be read"):
+            await connector.init()
 
 
 class TestConnectionNoSession:

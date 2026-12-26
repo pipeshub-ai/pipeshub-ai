@@ -5,7 +5,7 @@ import { getOAuthAppRepository } from '../../../../libs/repositories/oauth-app';
 /**
  * Repair: dynamically registered clients and the first-party device app that an older release
  * stored in the install organisation name its oldest user as their creator. They now name no
- * creator (`NO_APP_CREATOR`), and a dynamic client is stored where `dynamicClientOrg` says. Runs on
+ * creator (`NO_APP_CREATOR`), and each is stored where `dynamicClientOrg` says. Runs on
  * both document stores, through the OAuth app repository.
  *
  * Only apps without `ownerFormat`, which every app this code stores has: a metadata client consented

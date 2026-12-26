@@ -1,0 +1,36 @@
+name: indexing-alert-rules
+
+# The indexing service's alert rules (deployment/monitoring/prometheus/indexing.rules.yml): promtool parses them, the unit test fires
+# MembershipSyncTokenUnpublished on a synthetic series, and the monitoring overlay's Prometheus loads them.
+on:
+  pull_request:
+    branches:
+      - 'main'
+    paths:
+      - 'deployment/monitoring/prometheus/**'
+      - 'deployment/docker-compose/docker-compose.monitoring.yml'
+      - 'deployment/docker-compose/tests/indexing_alert_rules_test.sh'
+      - '.github/workflows/indexing-alert-rules.yml'
+  push:
+    branches:
+      - 'main'
+    paths:
+      - 'deployment/monitoring/prometheus/**'
+      - 'deployment/docker-compose/docker-compose.monitoring.yml'
+      - 'deployment/docker-compose/tests/indexing_alert_rules_test.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  alert-rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Indexing alert rules parse, fire on a synthetic series and load in Prometheus
+        run: bash deployment/docker-compose/tests/indexing_alert_rules_test.sh

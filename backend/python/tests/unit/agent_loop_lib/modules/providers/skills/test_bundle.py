@@ -42,6 +42,13 @@ def _skill_md_bytes(skill: Skill) -> bytes:
     return render_skill_md(skill).encode("utf-8")
 
 
+def test_a_body_keeps_its_first_lines_indent_through_a_save() -> None:
+    from app.agent_loop_lib.modules.providers.skills.loader import parse_skill_md
+
+    skill = _skill("indented").model_copy(update={"body": "\n\n    code block\nafter  \n\n"})
+    assert parse_skill_md(render_skill_md(skill)).body == "    code block\nafter"
+
+
 class _FakeSkillManager:
     def __init__(self, skills: dict[str, Skill], resources: dict[str, dict[str, str]] | None = None) -> None:
         self._skills = skills

@@ -1,0 +1,10 @@
+query ($ids: [ID!], $after: String, $createdAfter: Time, $createdBefore: Time, $updatedAfter: Time, $updatedBefore: Time) {
+  projects(ids: $ids) {
+    nodes {
+      mergeRequests(state: all, sort: CREATED_ASC, first: 10, after: $after, createdAfter: $createdAfter, createdBefore: $createdBefore, updatedAfter: $updatedAfter, updatedBefore: $updatedBefore) {
+        pageInfo { endCursor hasNextPage }
+        nodes { iid createdAt updatedAt }
+      }
+    }
+  }
+}

@@ -7,8 +7,8 @@ export type DocStoreKind = 'mongo' | 'postgres';
  * `DOC_STORE`: where the application's documents live. Mongo unless an install says otherwise. `shadow` is Mongo with sampled
  * comparison reads on PostgreSQL (shadow.ts): everything that asks which store is live is told `mongo`.
  */
-export function docStore(): DocStoreKind {
-  const v = (process.env.DOC_STORE ?? '').trim().toLowerCase() || 'mongo';
+export function docStore(env: NodeJS.ProcessEnv = process.env): DocStoreKind {
+  const v = (env.DOC_STORE ?? '').trim().toLowerCase() || 'mongo';
   if (v === 'mongo' || v === 'postgres') return v;
   if (v === 'shadow') return 'mongo';
   throw new Error(
@@ -32,9 +32,11 @@ export const mongoFallbacks = new Set<string>();
  * `libs/repositories`, comma separated) that stay on Mongo under `DOC_STORE=postgres`; `*` means every repository that has
  * no PostgreSQL implementation yet. Unset (the default), a repository without one refuses to start.
  */
-export function fallbackList(): Set<string> {
+export function fallbackList(
+  env: NodeJS.ProcessEnv = process.env,
+): Set<string> {
   return new Set(
-    (process.env.DOC_STORE_MONGO_REPOS ?? '')
+    (env.DOC_STORE_MONGO_REPOS ?? '')
       .split(',')
       .map((x) => x.trim())
       .filter(Boolean),
@@ -42,8 +44,8 @@ export function fallbackList(): Set<string> {
 }
 
 /** Whether this process needs a MongoDB connection: always on Mongo, under PostgreSQL only while a repository is kept there. */
-export function usesMongo(): boolean {
-  return docStore() === 'mongo' || fallbackList().size > 0;
+export function usesMongo(env: NodeJS.ProcessEnv = process.env): boolean {
+  return docStore(env) === 'mongo' || fallbackList(env).size > 0;
 }
 
 /**

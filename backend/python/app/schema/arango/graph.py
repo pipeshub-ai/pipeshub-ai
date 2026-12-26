@@ -113,6 +113,12 @@ EDGE_DEFINITIONS = [
         "to_vertex_collections": [CollectionNames.RECORDS.value, CollectionNames.BLOCKS.value],
     },
     {
+        # A record's link references and the link keys it can be found at (kind REFERS_TO, LIVES_AT, LIVED_AT).
+        "edge_collection": CollectionNames.LINK_REFS.value,
+        "from_vertex_collections": [CollectionNames.RECORDS.value],
+        "to_vertex_collections": [CollectionNames.LINK_KEYS.value],
+    },
+    {
         "edge_collection": CollectionNames.USER_DRIVE_RELATION.value,
         "from_vertex_collections": [CollectionNames.USERS.value],
         "to_vertex_collections": [CollectionNames.DRIVES.value],
@@ -131,7 +137,7 @@ EDGE_DEFINITIONS = [
     {
         "edge_collection": CollectionNames.AUTHENTICATED_AS.value,
         "from_vertex_collections": [CollectionNames.USERS.value],
-        "to_vertex_collections": [CollectionNames.USERS.value],
+        "to_vertex_collections": [CollectionNames.USERS.value, CollectionNames.SOURCE_ACCOUNTS.value],
     },
     {
         "edge_collection": CollectionNames.ORG_APP_RELATION.value,
@@ -142,7 +148,7 @@ EDGE_DEFINITIONS = [
         "edge_collection": CollectionNames.PERMISSION.value,
         # people: external collaborators hold grants on individual records before
         # (or without ever) becoming platform users.
-        "from_vertex_collections": [CollectionNames.USERS.value, CollectionNames.TEAMS.value, CollectionNames.ROLES.value, CollectionNames.GROUPS.value, CollectionNames.ORGS.value, CollectionNames.PEOPLE.value],
+        "from_vertex_collections": [CollectionNames.USERS.value, CollectionNames.TEAMS.value, CollectionNames.ROLES.value, CollectionNames.GROUPS.value, CollectionNames.ORGS.value, CollectionNames.PEOPLE.value, CollectionNames.SOURCE_ACCOUNTS.value],
         # APPS: a collection grant is a permission edge from the user to the App.
         "to_vertex_collections": [CollectionNames.AGENT_INSTANCES.value, CollectionNames.AGENT_TEMPLATES.value, CollectionNames.TEAMS.value, CollectionNames.ROLES.value, CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value, CollectionNames.AGENT_SKILLS.value, CollectionNames.APPS.value],
     },

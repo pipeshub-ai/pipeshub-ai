@@ -24,6 +24,12 @@ const FILE_TYPE_MIME_MAP: Record<string, string[]> = {
   XLSX: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
   PPT: ['application/vnd.ms-powerpoint'],
   PPTX: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+  // A browser gives a file's type in lower case.
+  DOCM: ['application/vnd.ms-word.document.macroenabled.12'],
+  XLSM: ['application/vnd.ms-excel.sheet.macroenabled.12'],
+  PPTM: ['application/vnd.ms-powerpoint.presentation.macroenabled.12'],
+  DOTX: ['application/vnd.openxmlformats-officedocument.wordprocessingml.template'],
+  POTX: ['application/vnd.openxmlformats-officedocument.presentationml.template'],
   CSV: ['text/csv'],
   JSON: ['application/json'],
   MD: ['text/markdown', 'text/x-markdown', 'application/x-markdown', 'text/plain'],
@@ -48,6 +54,37 @@ function formatSize(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function FileRow({
+  name,
+  size,
+  extension,
+  children,
+}: {
+  name: string;
+  size: number | undefined;
+  extension: string | null | undefined;
+  children?: React.ReactNode;
+}) {
+  return (
+    <Flex
+      align="center"
+      gap="3"
+      style={{ padding: 'var(--space-3)', borderRadius: 'var(--radius-2)', border: '1px solid var(--olive-4)' }}
+    >
+      <FileIcon extension={extension ?? undefined} size={20} fallbackIcon="insert_drive_file" />
+      <Flex direction="column" style={{ flex: 1, minWidth: 0 }}>
+        <Text size="2" truncate title={name} style={{ color: 'var(--slate-12)' }}>
+          {name}
+        </Text>
+        <Text size="1" style={{ color: 'var(--slate-11)' }}>
+          {formatSize(size)}
+        </Text>
+      </Flex>
+      {children}
+    </Flex>
+  );
+}
+
 export function ReplaceFileDialog({
   open,
   onOpenChange,
@@ -58,9 +95,8 @@ export function ReplaceFileDialog({
   const { t } = useTranslation();
   const isMobile = useIsMobile();
   const [replacementFile, setReplacementFile] = useState<File | null>(null);
+  const [rejection, setRejection] = useState<{ reason: 'type' | 'size'; name: string } | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
-  const [isCurrentFileHovered, setIsCurrentFileHovered] = useState(false);
-  const [isReplacementFileHovered, setIsReplacementFileHovered] = useState(false);
   const { maxFileSizeBytes, maxFileSizeMB } = useUploadLimits();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -82,9 +118,27 @@ export function ReplaceFileDialog({
   useEffect(() => {
     if (!open) {
       setReplacementFile(null);
+      setRejection(null);
       setIsDragOver(false);
     }
   }, [open]);
+
+  // Only a size rejection depends on the limit; a wrong type still explains why Save is off.
+  useEffect(() => setRejection((r) => (r?.reason === 'size' ? null : r)), [maxFileSizeBytes]);
+
+  const pickFile = useCallback(
+    (file: File) => {
+      if (!isAcceptedFile(file)) {
+        setRejection({ reason: 'type', name: file.name });
+      } else if (file.size > maxFileSizeBytes) {
+        setRejection({ reason: 'size', name: file.name });
+      } else {
+        setRejection(null);
+        setReplacementFile(file);
+      }
+    },
+    [isAcceptedFile, maxFileSizeBytes]
+  );
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
     e.preventDefault();
@@ -106,13 +160,10 @@ export function ReplaceFileDialog({
 
       const files = e.dataTransfer.files;
       if (files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleClick = useCallback(() => {
@@ -123,14 +174,11 @@ export function ReplaceFileDialog({
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (files && files.length > 0) {
-        const file = files[0];
-        if (file.size <= maxFileSizeBytes && isAcceptedFile(file)) {
-          setReplacementFile(file);
-        }
+        pickFile(files[0]);
       }
       e.target.value = '';
     },
-    [isAcceptedFile]
+    [pickFile]
   );
 
   const handleSave = useCallback(() => {
@@ -143,6 +191,7 @@ export function ReplaceFileDialog({
     (isOpen: boolean) => {
       if (!isOpen) {
         setReplacementFile(null);
+        setRejection(null);
         setIsDragOver(false);
       }
       onOpenChange(isOpen);
@@ -150,27 +199,24 @@ export function ReplaceFileDialog({
     [onOpenChange]
   );
 
-  const isSaveDisabled = !replacementFile || isReplacing;
 
   if (!item) return null;
 
   return (
     <Dialog.Root open={open} onOpenChange={handleOpenChange}>
       <Dialog.Content
+        className="side-panel-slide"
         style={{
           ...sidePanelFrame(isMobile),
           padding: 0,
           margin: 0,
-          // background: 'var(--effects-translucent)',
           border: '1px solid var(--olive-3)',
           borderRadius: isMobile ? 0 : 'var(--radius-2)',
           boxShadow: '0 20px 48px 0 rgba(0, 0, 0, 0.25)',
-          // backdropFilter: 'var(--frost-filter)',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
           transform: 'none',
-          animation: 'slideInFromRight 0.2s ease-out',
         }}
       >
         {/* Header */}
@@ -193,6 +239,8 @@ export function ReplaceFileDialog({
           <IconButton
             aria-label={t('common.close')}
             variant="ghost"
+            // Radix ghost buttons pull out by their padding; keep the header's own inset
+            style={{ margin: 0 }}
             color="gray"
             size="2"
             onClick={() => handleOpenChange(false)}
@@ -206,220 +254,72 @@ export function ReplaceFileDialog({
           className="no-scrollbar"
           style={{
             flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
+            overflowY: 'auto',
             padding: 'var(--space-4)',
             background: 'var(--frost-bg-strong)',
             backdropFilter: 'var(--frost-filter)',
           }}
         >
-          <Flex direction="column" gap="5" style={{ flex: 1 }}>
-            {/* Name Field */}
+          <Flex direction="column" gap="5">
             <Flex direction="column" gap="2">
               <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                {t('form.name')}
+                {t('dialog.currentFile')}
               </Text>
-              <Box
-                style={{
-                  padding: 'var(--space-1) var(--space-3)',
-                  backgroundColor: 'var(--slate-1)',
-                  borderRadius: 'var(--radius-2)',
-                  border: '1px solid var(--olive-3)',
-                }}
-              >
-                <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                  {item.name}
-                </Text>
-              </Box>
+              <FileRow name={item.name} size={item.sizeInBytes ?? undefined} extension={item.extension} />
             </Flex>
 
-            {/* Current File Section */}
-            <Flex direction="column" gap="3" style={{ padding: 'var(--space-4)', borderRadius: 'var(--radius-2)', border: '1px solid var(--olive-3)', background: 'var(--olive-2)' }}>
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                Current File
-              </Text>
-              <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
-              <Flex
-                align="center"
-                justify="between"
-                onMouseEnter={() => setIsCurrentFileHovered(true)}
-                onMouseLeave={() => setIsCurrentFileHovered(false)}
-                style={{
-                  padding: 'var(--space-3)',
-                  backgroundColor: isCurrentFileHovered ? 'var(--olive-3)' : 'var(--olive-2)',
-                  border: '1px solid var(--olive-3)',
-                }}
-              >
-                <Flex align="center" gap="3">
-                  <Box
-                    style={{
-                      width: '36px',
-                      height: '36px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      backgroundColor: 'var(--slate-4)',
-                      borderRadius: 'var(--radius-2)',
-                    }}
-                  >
-                    <FileIcon
-                      extension={item.extension}
-                      size={18}
-                      fallbackIcon="insert_drive_file"
-                    />
-                  </Box>
-                  <Flex direction="column" gap="1">
-                    <Text
-                      size="2"
-                      style={{
-                        color: 'var(--slate-12)',
-                        maxWidth: '240px',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {item.name}
-                    </Text>
-                    <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                      {formatSize(item.sizeInBytes ?? undefined)}
-                    </Text>
-                  </Flex>
-                </Flex>
-              </Flex>
-
-              {/* Info Banner */}
-              <Flex
-                align="center"
-                gap="3"
-                style={{
-                  padding: 'var(--space-3)',
-                  background: 'var(--accent-3)',
-                  border: '1px solid var(--olive-4)',
-                }}
-              >
-                <Flex style={{padding: 'var(--space-2)', borderRadius: 'var(--radius-1)', background: 'var(--slate-a2)'}}>
-                <MaterialIcon name="info" size={16} color="var(--accent-11)" />
-                </Flex>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  You can only upload {fileType} files (.{fileType.toLowerCase()}) to replace this file
-                </Text>
-              </Flex>
-            </Flex>
-
-            {/* Replace File Section */}
-            <Flex
-              direction="column"
-              gap="3"
-              style={{
-                flex: replacementFile ? 0 : 1,
-                padding: 'var(--space-4)',
-                borderRadius: 'var(--radius-2)',
-                border: '1px solid var(--olive-2)',
-                background: 'var(--olive-2)',
-              }}
-            >
+            <Flex direction="column" gap="2">
               <Flex direction="column" gap="1">
                 <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                  Replace File
+                  {t('dialog.newFile')}
                 </Text>
-                <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                  You can upload files up to the limit of {maxFileSizeMB} MB
-                </Text>
+                {rejection && (
+                  <Text size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+                    {rejection.reason === 'size'
+                      ? t('chat.attachments.fileTooLarge', { names: rejection.name, maxMb: maxFileSizeMB })
+                      : t('kb.replaceFileWrongType', { extension: fileType.toLowerCase() })}
+                  </Text>
+                )}
               </Flex>
-              <Box style={{ height: '1px', background: 'var(--olive-3)' }} />
 
-              {/* Replacement File Item */}
-              {replacementFile && (
-                <Flex
-                  align="center"
-                  justify="between"
-                  onMouseEnter={() => setIsReplacementFileHovered(true)}
-                  onMouseLeave={() => setIsReplacementFileHovered(false)}
-                  style={{
-                    padding: 'var(--space-3)',
-                    backgroundColor: isReplacementFileHovered ? 'var(--slate-3)' : 'var(--slate-2)',
-                    borderRadius: 'var(--radius-2)',
-                    border: '1px solid var(--slate-5)',
-                  }}
-                >
-                  <Flex align="center" gap="3">
-                    <Box
-                      style={{
-                        width: '36px',
-                        height: '36px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: 'var(--slate-4)',
-                        borderRadius: 'var(--radius-2)',
-                      }}
-                    >
-                      <FileIcon
-                        extension={fileType}
-                        size={18}
-                        fallbackIcon="insert_drive_file"
-                      />
-                    </Box>
-                    <Flex direction="column" gap="1">
-                      <Text
-                        size="2"
-                        style={{
-                          color: 'var(--slate-12)',
-                          maxWidth: '240px',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {replacementFile.name}
-                      </Text>
-                      <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                        {formatSize(replacementFile.size)}
-                      </Text>
-                    </Flex>
-                  </Flex>
+              {replacementFile ? (
+                <FileRow name={replacementFile.name} size={replacementFile.size} extension={fileType}>
                   <IconButton
                     aria-label={t('action.remove')}
                     variant="ghost"
                     color="gray"
                     size="1"
-                    style={{ opacity: isReplacementFileHovered ? 1 : 0.5 }}
+                    style={{ margin: 0 }}
                     onClick={() => setReplacementFile(null)}
                   >
                     <MaterialIcon name="close" size={16} color="var(--slate-11)" />
                   </IconButton>
-                </Flex>
-              )}
-
-              {/* Drop Zone */}
-              {!replacementFile && (
-                <Flex 
-                  style={{
-                    padding: 'var(--space-3)',
-                    borderRadius: 'var(--radius-1)',
-                    background: 'var(--olive-2)',
-                    border: '1px solid var(--olive-3)',
-                    backdropFilter: 'var(--frost-filter)',
-                    flex: 1,
-                  }}
-                >
-                <Box
+                </FileRow>
+              ) : (
+                <Flex
+                  direction="column"
+                  align="center"
+                  justify="center"
+                  gap="1"
+                  role="button"
+                  tabIndex={0}
                   onClick={handleClick}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    e.preventDefault();
+                    handleClick();
+                  }}
                   onDragOver={handleDragOver}
                   onDragLeave={handleDragLeave}
                   onDrop={handleDrop}
                   style={{
+                    minHeight: 200,
+                    padding: 'var(--space-6)',
                     border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-7)'}`,
                     borderRadius: 'var(--radius-2)',
-                    background: isDragOver ? 'var(--accent-a2)' : 'rgba(255, 255, 255, 0.00)',
-                    padding: 'var(--space-8)',
+                    background: isDragOver ? 'var(--accent-a2)' : 'transparent',
                     cursor: 'pointer',
-                    transition: 'all 0.15s ease',
-                    flex: 1,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
+                    transition: 'background-color 150ms ease, border-color 150ms ease',
                   }}
                 >
                   <input
@@ -427,22 +327,17 @@ export function ReplaceFileDialog({
                     type="file"
                     style={{ display: 'none' }}
                     accept={[...acceptedMimeTypes, `.${fileType.toLowerCase()}`].join(',')}
+                    // The zone opens the picker; the picker's own click must not open it again
+                    onClick={(e) => e.stopPropagation()}
                     onChange={handleInputChange}
                   />
-                  <Flex direction="column" align="center" gap="1">
-                    <MaterialIcon
-                      name="add"
-                      size={24}
-                      color={isDragOver ? 'var(--accent-11)' : 'var(--slate-11)'}
-                    />
-                    <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                      {t('action.upload')}
-                    </Text>
-                    <Text size="1" weight="light" style={{ color: 'var(--slate-12)' }}>
-                      {t('dialog.replaceFileSupports', { fileType })}
-                    </Text>
-                  </Flex>
-                </Box>
+                  <MaterialIcon name="add" size={24} color={isDragOver ? 'var(--accent-11)' : 'var(--slate-11)'} />
+                  <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                    {t('action.upload')}
+                  </Text>
+                  <Text size="1" style={{ color: 'var(--slate-11)' }}>
+                    {t('dialog.replaceFileLimits', { extension: fileType.toLowerCase(), maxMb: maxFileSizeMB })}
+                  </Text>
                 </Flex>
               )}
             </Flex>
@@ -455,7 +350,7 @@ export function ReplaceFileDialog({
           justify="end"
           gap="2"
           style={{
-            padding: 'var(--space-2)',
+            padding: 'var(--space-3) var(--space-4)',
             borderTop: '1px solid var(--olive-3)',
             background: 'var(--effects-translucent)',
             backdropFilter: 'var(--frost-filter-subtle)',
@@ -467,21 +362,16 @@ export function ReplaceFileDialog({
             size="2"
             onClick={() => handleOpenChange(false)}
             disabled={isReplacing}
-            style={{
-              borderRadius: 'var(--radius-2)',
-              // border: '1px solid var(--slate-a8)',
-            }}
           >
             {t('action.cancel')}
           </Button>
           <LoadingButton
-            variant={isSaveDisabled ? 'soft' : 'solid'}
+            variant="solid"
             size="2"
             onClick={handleSave}
             disabled={!replacementFile}
             loading={isReplacing}
             loadingLabel={t('common.saving')}
-            style={{backgroundColor: isSaveDisabled ? 'var(--slate-a3)' : 'var(--emerald-10)'}}
           >
             {t('action.save')}
           </LoadingButton>

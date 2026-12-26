@@ -13,6 +13,7 @@ from app.connectors.core.constants import OAuthConfigKeys
 from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text as _error_text
 
 # The subdomain is interpolated into every request URL, so anything beyond a bare
 # DNS label ("acme.zendesk.com", "evil.com/x") would send the bearer token elsewhere.
@@ -528,7 +529,7 @@ class ZendeskClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Zendesk client from services: {str(e)}")
+            logger.error(f"Failed to build Zendesk client from services: {_error_text(e)}")
             raise
 
     @staticmethod
@@ -540,5 +541,5 @@ class ZendeskClient(IClient):
                 raise ValueError(f"Failed to get Zendesk connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get Zendesk connector config: {e}")
+            logger.error(f"Failed to get Zendesk connector config: {_error_text(e)}")
             raise ValueError(f"Failed to get Zendesk connector configuration for instance {connector_instance_id}")

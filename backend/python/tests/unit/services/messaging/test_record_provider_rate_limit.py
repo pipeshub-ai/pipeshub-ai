@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import math
 import time
-from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -258,13 +257,13 @@ async def test_the_deferral_fields_are_written_and_honoured_when_the_setting_is_
     assert written and "rateLimitedSinceMs" in written[-1]
 
 
-def test_the_setting_defaults_off_and_the_schema_lists_both_fields(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The setting is off by default in this release, and the schema (the newer one) lists both fields."""
+def test_the_setting_defaults_on_and_the_schema_lists_both_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The setting is on by default, and the schema (the newer one) lists both fields."""
     from app.schema.arango.documents import record_schema
     from app.services.messaging.config import messaging_env
 
     monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
-    assert messaging_env.record_deferral_fields_write is False
+    assert messaging_env.record_deferral_fields_write is True
     properties = record_schema["rule"]["properties"]
     assert "deferredUntilMs" in properties and "rateLimitedSinceMs" in properties
 
@@ -397,7 +396,7 @@ async def test_the_limit_check_takes_no_draw_of_its_own(monkeypatch: pytest.Monk
     draws = iter([290.0, 310.0])
     calls: list[int] = []
 
-    def draw(*_: Any, **__: Any) -> float:  # noqa: ANN401
+    def draw(*_: object, **__: object) -> float:
         calls.append(1)
         return next(draws)
 
@@ -479,17 +478,17 @@ async def test_the_final_status_write_does_not_touch_the_fields_while_the_settin
     assert any("rateLimitedSinceMs" in w for w in on), "with the setting on the record's clock is cleared when it ends"
 
 
-def test_the_startup_warning_is_logged_when_the_setting_is_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_startup_warning_is_logged_unless_the_setting_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import MagicMock
 
     from app.indexing_main import warn_if_deferral_fields_write
 
     logger = MagicMock()
-    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE", raising=False)
     warn_if_deferral_fields_write(logger)
     assert logger.warning.call_count == 1 and "rolled back" in logger.warning.call_args.args[0]
     logger.reset_mock()
-    monkeypatch.delenv("RECORD_DEFERRAL_FIELDS_WRITE")
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "false")
     warn_if_deferral_fields_write(logger)
     logger.warning.assert_not_called()
 
@@ -507,3 +506,46 @@ async def test_a_wait_on_the_virtual_records_lease_is_not_a_failure_even_on_the_
     assert all(w.get("indexingStatus") != "FAILED" for w in harness.writes())
     queued = [w for w in harness.writes() if w.get("indexingStatus") == "QUEUED"]
     assert queued and queued[-1]["processingStartedAt"] is None
+
+
+def _budget_refusal_in_a_store_failure() -> Exception:
+    import httpx
+    import openai
+
+    from app.exceptions.indexing_exceptions import VectorStoreError
+
+    body = {"type": "budget_exceeded", "message": "model_config * on gemini budget exceeded: 100.0048 >= 100.0000 dollars"}
+    response = httpx.Response(402, json=body, request=httpx.Request("POST", "http://gateway/v1/embeddings"))
+    refusal = openai.APIStatusError(f"Error code: 402 - {body}", response=response, body=body)
+    outer = VectorStoreError("Failed to store documents in vector store", details={"error": str(refusal)})
+    outer.__cause__ = refusal
+    return outer
+
+
+@pytest.mark.parametrize("final", [False, True])
+async def test_a_budget_refusal_hands_the_record_back_with_no_attempt_spent(final: bool) -> None:
+    """The record handler dead-lettered it after three deliveries, minutes into a budget outage."""
+    harness = Harness(_record(indexingStatus="QUEUED"))
+    harness.fail_with = _budget_refusal_in_a_store_failure()
+    with pytest.raises(ProviderRateLimitRequeue) as raised:
+        await harness.run(_payload(parseNow=False, is_final_failure=final))
+    assert isinstance(raised.value, RequeueWithoutAttempt) and raised.value.delay_s >= 30.0
+    assert raised.value.counts_toward_backstop is False
+    assert all(write.get("indexingStatus") != "FAILED" for write in harness.writes())
+
+
+async def test_a_record_refused_for_budget_for_longer_than_the_limit_fails_naming_the_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    _freeze_clock(monkeypatch)
+    long_ago = _NOW_MS - 10 * 24 * 3600 * 1000
+    harness = Harness(_record(indexingStatus="QUEUED", rateLimitedSinceMs=long_ago))
+    harness.fail_with = _budget_refusal_in_a_store_failure()
+    with pytest.raises(ProviderRateLimitedTooLongError) as raised:
+        await harness.run(_payload(parseNow=False, is_final_failure=False))
+    assert "model budget" in str(raised.value) and "rate limiting" not in str(raised.value)
+
+
+def test_a_wait_is_read_from_a_provider_refusal_and_not_from_a_quoting_error() -> None:
+    from app.modules.indexing.rate_limit_deferral import provider_rate_limit_wait
+
+    assert provider_rate_limit_wait(_budget_refusal_in_a_store_failure()) == 0.0
+    assert provider_rate_limit_wait(ValueError("row {'type': 'budget_exceeded', 'message': 'csv'}")) is None

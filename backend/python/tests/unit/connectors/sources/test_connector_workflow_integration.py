@@ -66,6 +66,8 @@ from app.services.graph_db.common.record_visibility import (
 from app.services.graph_db.common.utils import TRASHED_EXTERNAL_ID_PREFIX
 from app.services.graph_db.interface.graph_db_provider import MoveDestinationMissing
 
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
+
 # ---------------------------------------------------------------------------
 # Constants used across tests
 # ---------------------------------------------------------------------------
@@ -292,6 +294,24 @@ class MockTransactionStore:
                 return self._doc_to_record(doc)
         return None
 
+    async def get_records_by_external_ids(
+        self, connector_id: str, external_ids: list[str], visibility: RecordVisibility = RecordVisibility.ALL,
+    ) -> dict[str, Record]:
+        found = {}
+        for external_id in dict.fromkeys(external_ids):
+            record = await self.get_record_by_external_id(connector_id, external_id, visibility)
+            if record is not None:
+                found[external_id] = record
+        return found
+
+    async def get_nodes_by_field_in(
+        self, collection: str, field: str, values: list, return_fields: list[str] | None = None,
+        *, raise_on_error: bool = False,
+    ) -> list[dict]:
+        wanted = set(values)
+        docs = [d for d in self._s.collections.get(collection, {}).values() if d.get(field) in wanted]
+        return [{k: d.get(k) for k in return_fields} if return_fields else dict(d) for d in docs]
+
     async def get_record_by_key(self, key: str, *, raise_on_error: bool = False) -> Dict | None:
         """The stored document, as GraphTransactionStore.get_record_by_key returns it."""
         doc = self._s.get_node(CollectionNames.RECORDS.value, key)
@@ -331,6 +351,12 @@ class MockTransactionStore:
         limit: int = 100, after: str | None = None,
     ) -> list[str]:
         return []
+
+    async def replace_record_refs(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> list[str]:
+        return []
+
+    async def attach_link_keys(self, org_id: str, rows: list[dict], token: str, now_ms: int) -> dict:
+        return {"keys": [], "holders": []}
 
     async def batch_upsert_records(
         self, records: List[Record], *, release_trashed_external_ids: bool = False
@@ -1014,6 +1040,7 @@ def processor(data_store_provider):
     """Return a DataSourceEntitiesProcessor wired to the in-memory store."""
     logger = MagicMock()
     config_service = AsyncMock()
+    config_service.get_config.return_value = None    # no saved connector state
     proc = DataSourceEntitiesProcessor(logger, data_store_provider, config_service)
     proc.org_id = ORG_ID
     proc.messaging_producer = AsyncMock()

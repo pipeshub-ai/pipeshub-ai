@@ -2,6 +2,7 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Badge, Box, Button, Flex, IconButton, Spinner, Text, VisuallyHidden } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -322,12 +323,7 @@ export function ActivityPanelView({ run, state, variant, onClose, footer, job }:
               </Flex>
             ) : null}
             {connection !== 'unavailable' && !view ? (
-              <Flex align="center" gap="2" style={{ padding: 'var(--space-4) 0' }}>
-                <Spinner size="2" />
-                <Text size="2" color="gray">
-                  {t('activityPanel.loading')}
-                </Text>
-              </Flex>
+              <ListSkeleton variant="text" count={4} statusLabel={t('activityPanel.loading')} style={{ padding: 'var(--space-4) 0' }} />
             ) : null}
             {view && connection !== 'unavailable' && isEmpty(view, tools) ? (
               <Flex direction="column" gap="1" data-testid="activity-empty" style={{ padding: 'var(--space-6) 0', alignItems: 'center', textAlign: 'center' }}>

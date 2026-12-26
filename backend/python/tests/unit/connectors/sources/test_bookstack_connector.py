@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.config.constants.arangodb import Connectors
+from app.connectors.core.base.connector.connector_service import ConnectorInitError
 from app.connectors.sources.bookstack.connector import BookStackConnector, ReadOutcome
 from contextlib import asynccontextmanager
 from fastapi import HTTPException
@@ -23,6 +24,7 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.support.log_capture import assert_not_logged
 
 
 # ---------------------------------------------------------------------------
@@ -37,6 +39,7 @@ def mock_logger():
 def mock_data_entities_processor():
     proc = MagicMock()
     proc.org_id = "org-bs-1"
+    proc.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
     proc.on_new_records = AsyncMock()
@@ -121,19 +124,28 @@ class TestBookStackConnectorInit:
 
     async def test_init_fails_no_config(self, bookstack_connector):
         bookstack_connector.config_service.get_config = AsyncMock(return_value=None)
-        assert await bookstack_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await bookstack_connector.init()
 
     async def test_init_fails_missing_credentials(self, bookstack_connector):
         bookstack_connector.config_service.get_config = AsyncMock(
             return_value={"auth": {"base_url": "https://bs.example.com"}}
         )
-        assert await bookstack_connector.init() is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await bookstack_connector.init()
 
     @patch("app.connectors.sources.bookstack.connector.BookStackClient.build_with_config")
     @patch("app.connectors.sources.bookstack.connector.BookStackDataSource")
-    async def test_init_fails_client_validation_error(self, mock_ds_cls, mock_build, bookstack_connector):
-        mock_ds_cls.return_value.list_users = AsyncMock(return_value=MagicMock(success=False, data={"error": {"message": "Invalid", "code": 401}}, status_code=401, error="Invalid"))
-        assert await bookstack_connector.init() is False
+    @pytest.mark.parametrize(("status", "reason"), [
+        (401, "refused the API token"),
+        (403, "missing a permission: Manage users"),
+        (None, "Couldn't reach BookStack at https://bookstack.example.com"),
+        (503, r"No usable answer from BookStack at https://bookstack.example.com \(HTTP 503\)"),
+    ])
+    async def test_init_says_why_the_check_failed(self, mock_ds_cls, mock_build, status, reason, bookstack_connector):
+        mock_ds_cls.return_value.list_users = AsyncMock(return_value=MagicMock(success=False, data=None, status_code=status, error="Invalid"))
+        with pytest.raises(ConnectorInitError, match=reason):
+            await bookstack_connector.init()
 
     @patch("app.connectors.sources.bookstack.connector.BookStackClient.build_with_config")
     async def test_init_fails_general_exception(self, mock_build, bookstack_connector):
@@ -448,7 +460,8 @@ class TestBookStackUserEvents:
 
 
 
-    async def test_handle_user_upsert_event(self, bookstack_connector):
+    async def test_handle_user_upsert_event(self, bookstack_connector, caplog):
+        caplog.set_level(logging.DEBUG, logger="test.bookstack")
         from app.models.entities import AppUser
         bookstack_connector.data_source = MagicMock()
         bookstack_connector.data_source.get_user = AsyncMock(
@@ -469,6 +482,18 @@ class TestBookStackUserEvents:
         ]
         await bookstack_connector._handle_user_upsert_event(events, app_users)
         bookstack_connector.data_entities_processor.on_new_app_roles.assert_awaited_once_with([role])
+        # The audit detail is "(id) Name": only the id is logged (docs/logging.md, "Personal data").
+        assert "Processing role updates for user 5" in caplog.text
+        assert_not_logged(caplog.records, "TestUser")
+
+    async def test_unparseable_user_event_logs_its_id_not_its_detail(self, bookstack_connector, caplog) -> None:
+        caplog.set_level(logging.DEBUG, logger="test.bookstack")
+        bookstack_connector._handle_user_create_event = AsyncMock()
+        bookstack_connector._copies_no_source_access = AsyncMock(return_value=False)
+        events = [{"id": 77, "detail": "Ann Example", "ip": "203.0.113.9"}]
+        assert await bookstack_connector._handle_user_upsert_event(events, []) is True
+        assert "audit event 77" in caplog.text
+        assert_not_logged(caplog.records, "Ann Example", "203.0.113.9")
 
 
 # ===========================================================================
@@ -521,6 +546,7 @@ def mock_logger_fullcov():
 def mock_data_entities_processor_fullcov():
     proc = MagicMock()
     proc.org_id = "org-bs-1"
+    proc.skips_permission_writes = AsyncMock(return_value=False)  # licensed
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
     proc.on_new_records = AsyncMock()
@@ -620,8 +646,8 @@ class TestInitSuccess:
         with patch("app.connectors.sources.bookstack.connector.BookStackClient.build_with_config"):
             with patch("app.connectors.sources.bookstack.connector.BookStackDataSource") as ds:
                 ds.return_value.list_users = AsyncMock(return_value=MagicMock(success=False, data={"error": {"message": "Invalid", "code": 401}}, status_code=401, error="Invalid"))
-                result = await connector.init()
-        assert result is False
+                with pytest.raises(ConnectorInitError, match="refused the API token"):
+                    await connector.init()
 
     @pytest.mark.asyncio
     async def test_init_exception(self, connector):
@@ -634,8 +660,8 @@ class TestInitSuccess:
         connector.config_service.get_config = AsyncMock(return_value={
             "auth": {"base_url": "https://bs.com", "token_id": "t"}
         })
-        result = await connector.init()
-        assert result is False
+        with pytest.raises(ConnectorInitError, match="settings are incomplete"):
+            await connector.init()
 
 
 class TestStreamRecordSuccess:

@@ -294,7 +294,8 @@ test.describe('WP-10 approvals and WP-15 links on the real stack (live)', () => 
     // The streamed answer is drawn again as the saved message when the stream ends, which drops a confirm opened on
     // the streamed copy: a click in that last moment opened nothing (gate 1e7ca64f69).
     await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, { timeout: 90_000 });
-    await expect(page.getByRole('button', { name: 'Regenerate' }).last()).toBeVisible({ timeout: 30_000 });
+    // The saved answer's row (its ⋯ holds Regenerate) is up.
+    await expect(page.getByTestId('answer-more').last()).toBeVisible({ timeout: 30_000 });
     await flagged.click();
     const popover = page.getByRole('dialog').filter({ hasText: 'This link sends extra data' });
     await expect(popover).toContainText('reports.example.net');
@@ -402,9 +403,9 @@ test.describe('WP-18 error words and next steps (replay)', () => {
     },
     {
       id: 'wp18-03-gvisor-unavailable',
-      title: 'WP18-03: gvisor_unavailable says to ask the admin, with the guide and no button',
+      title: 'WP18-03: gvisor_unavailable says setup is not finished and the admin finishes it, no button',
       reply: (q: string) => runError('gvisor_unavailable', 'gVisor required', q),
-      words: 'Coding engines need the gVisor sandbox runtime on this server. Ask your admin to install it',
+      words: "Coding engines aren't set up yet. Your admin can finish setup in AI settings.",
       button: null,
     },
     {
@@ -432,12 +433,19 @@ test.describe('WP-18 error words and next steps (replay)', () => {
       await expect(reply).toBeVisible({ timeout: 30_000 });
       if ('never' in c) await expect(page.locator('body')).not.toContainText(c.never);
       const step = page.getByTestId('error-next-step');
-      if (c.button) {
+      // A retry is the failure card's own "Try again"; a step that is not a retry (New chat) is offered under the card (chat-response.tsx, `stepIsNotARetry`).
+      const onCard = c.button === 'Try again';
+      const card = page.getByTestId('answer-failed');
+      if (c.button && onCard) {
+        await expect(card.getByTestId('answer-failed-retry')).toContainText(c.button);
+        await expect(step).toHaveCount(0);
+      } else if (c.button) {
         await expect(step.getByRole('button', { name: c.button })).toBeVisible();
+        await expect(card.getByTestId('answer-failed-retry')).toHaveCount(0);
       } else {
         await expect(step).toHaveCount(0);
       }
-      await shoot(page, c.id, () => (c.button ? step : reply));
+      await shoot(page, c.id, () => (c.button ? (onCard ? card : step) : reply));
     });
   }
 

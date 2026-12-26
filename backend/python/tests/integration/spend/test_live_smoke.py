@@ -114,8 +114,8 @@ class _Stage:
 def _job(doc: str) -> StageJob:
     return StageJob.model_validate({
         "stage": "classify", "stage_version": 1, "org_id": "org-1", "virtual_record_id": doc, "rev": "r1", "record_ids": (f"rec-{doc}",),
-        "connector_id": "c", "tier": ParseTier.LIGHT, "priority": Priority.BULK, "trigger": "embed", "text_digest": "t",
-        "blocks_digest": "b", "text_chars": 10, "has_tables": False, "has_images": False,
+        "connector_id": "c", "tier": ParseTier.LIGHT, "priority": Priority.BULK, "trigger": "embed", "text_digest": f"t-{doc}",
+        "blocks_digest": f"b-{doc}", "text_chars": 10, "has_tables": False, "has_images": False,
     })
 
 

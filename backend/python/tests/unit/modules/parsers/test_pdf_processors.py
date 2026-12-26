@@ -761,7 +761,7 @@ class TestVLMOCRStrategy:
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.build_chat_model", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = MagicMock()
             result = asyncio.run(strategy._create_llm_from_config(config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", config, "gpt-4o", sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", config, "gpt-4o", reasoning_effort="low", sdk_retries=0)
             assert strategy.llm_config == config
 
     def test_create_llm_from_config_no_model(self):
@@ -770,7 +770,7 @@ class TestVLMOCRStrategy:
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.build_chat_model", new_callable=AsyncMock) as mock_get:
             mock_get.return_value = MagicMock()
             asyncio.run(strategy._create_llm_from_config(config))
-            mock_get.assert_awaited_once_with(strategy.config, "openai", config, None, sdk_retries=0)
+            mock_get.assert_awaited_once_with(strategy.config, "openai", config, None, reasoning_effort="low", sdk_retries=0)
 
     @pytest.mark.asyncio
     async def test_get_multimodal_llm_default(self):
@@ -778,7 +778,9 @@ class TestVLMOCRStrategy:
         strategy.config.get_config = AsyncMock(return_value={
             "llm": [{"provider": "openai", "isDefault": True, "configuration": {"model": "gpt-4o"}}]
         })
+        # The role check and the shared scan (`app.utils.llm.pick_vision_model_config`) each read it.
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.is_multimodal_llm", return_value=True), \
+             patch("app.utils.llm.is_multimodal_llm", return_value=True), \
              patch("app.utils.aimodels.get_generator_model") as mock_get:
             mock_get.return_value = MagicMock()
             result = await strategy._get_multimodal_llm()
@@ -817,6 +819,7 @@ class TestVLMOCRStrategy:
             return config["provider"] == "anthropic"
 
         with patch("app.modules.parsers.pdf.vlm_ocr_strategy.is_multimodal_llm", side_effect=mock_is_multimodal), \
+             patch("app.utils.llm.is_multimodal_llm", side_effect=mock_is_multimodal), \
              patch("app.utils.aimodels.get_generator_model") as mock_get:
             mock_get.return_value = MagicMock()
             result = await strategy._get_multimodal_llm()

@@ -35,10 +35,11 @@ NODE_SERVER = NODE_APP / "tests" / "support" / "harness" / "fault-stack-server.t
 # What the image starts Node with (deployment/process_monitor.sh): the rig and the crash catalog run Node as it ships.
 NODE_FLAGS = "--experimental-async-context-frame"
 PROJECT = "harness-fault"
-MONGO_PORT, REDIS_PORT, KAFKA_PORT, NODE_PORT = 37017, 36379, 39092, 38000
+# Every host port the suite binds sits below Linux's ephemeral range (32768-60999): a Node restarted, a second Node
+# or a balancer binds late, and in that range finds its port taken by one of the run's own outgoing connections
+# (EADDRINUSE). The `degraded` profile's ports and the degraded module's own (degraded.Ports) start at DEGRADED_BASE.
+MONGO_PORT, REDIS_PORT, KAFKA_PORT, NODE_PORT = 29100, 29101, 29102, 29103
 NODE_URL = f"http://127.0.0.1:{NODE_PORT}"
-# The `degraded` profile's ports and the degraded module's own (degraded.Ports): from here up, below Linux's
-# ephemeral range (32768-60999), where a fake binding late can find its port taken by an outgoing connection.
 DEGRADED_BASE = 29130
 
 
@@ -100,6 +101,19 @@ def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return done
 
 
+def pull(*profiles: str, services: tuple[str, ...] = (), attempts: int = 4) -> None:
+    """Pulls the images `up` will start, tried again: the session's fixture starts them once, so one dropped pull
+    (an EOF from a registry) would fail every test that needs them."""
+    for attempt in range(1, attempts + 1):
+        try:
+            compose(*profiles, "pull", "--quiet", *services)
+            return
+        except RuntimeError:
+            if attempt == attempts:
+                raise
+            time.sleep(10 * attempt)
+
+
 def network_name() -> str:
     return f"{PROJECT}-rig"
 
@@ -112,6 +126,7 @@ def infrastructure_up(broker: str) -> None:
 
     create_rig_network(docker.from_env(), network_name(), labels={"pipeshub.harness.owner": PROJECT})
     profiles = ["--profile", "kafka"] if broker == "kafka" else []
+    pull(*profiles)
     compose(*profiles, "up", "-d", "--wait", "--wait-timeout", "240")
 
 

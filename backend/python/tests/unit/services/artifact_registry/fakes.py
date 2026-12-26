@@ -70,6 +70,7 @@ class FakeGraphProvider:
         self.access.serve(self)
         # Method names that raise, to test failure part-way through a delete.
         self.failing: set[str] = set()
+        self.config_service = None
 
     def add_user(self, user_id: str, *, key: str | None = None) -> None:
         self.users[user_id] = {"_key": key or user_id, "userId": user_id}
@@ -88,7 +89,9 @@ class FakeGraphProvider:
         records = self.nodes["records"]
         return {rid: records[rid] for rid in record_ids if rid in records}
 
-    async def get_user_by_user_id(self, user_id: str, *, raise_on_error: bool = False) -> dict | None:
+    async def get_user_by_user_id(
+        self, user_id: str, org_id: str | None = None, *, raise_on_error: bool = False,
+    ) -> dict | None:
         return self.users.get(user_id)
 
     async def get_document(
@@ -116,6 +119,7 @@ class FakeGraphProvider:
 
     async def get_edge(
         self, *, from_id: str, from_collection: str, to_id: str, to_collection: str, collection: str,
+        raise_on_error: bool = False,
     ) -> dict | None:
         for edge in self.edges[collection]:
             if edge["from_id"] == from_id and edge["to_id"] == to_id:
@@ -158,7 +162,23 @@ class FakeGraphProvider:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["from_id"] == node_id]
 
-    async def get_edges_to_node(self, node_ref: str, collection: str) -> list[dict]:
+    async def get_nodes_by_field_in(
+        self, collection: str, field_name: str, field_values: list[Any], return_fields: list[str] | None = None, **_ignored: object,
+    ) -> list[dict]:
+        if collection == "users":
+            rows = [{**doc, "id": doc["_key"]} for doc in self.users.values() if doc["_key"] in field_values]
+        elif collection == "artifacts" and field_name == "id":
+            rows = [{**doc, "id": key} for key, doc in self.nodes[collection].items() if key in field_values]
+        else:
+            return await self.access.get_nodes_by_field_in(collection, field_name, field_values, return_fields=return_fields)
+        return [{field: row.get(field) for field in return_fields} for row in rows] if return_fields else rows
+
+    async def get_user_team_roles(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        return []
+
+    async def get_edges_to_node(
+        self, node_ref: str, collection: str, transaction: str | None = None, *, raise_on_error: bool = False,
+    ) -> list[dict]:
         node_id = node_ref.split("/", 1)[1]
         return [e for e in self.edges[collection] if e["to_id"] == node_id]
 
@@ -201,6 +221,20 @@ class FakeGraphProvider:
         if existing is None or existing.get(match_field) != match_value:
             return False
         self.nodes[collection][key] = {**node, "_key": key}
+        return True
+
+    async def update_node_fields_if_match(
+        self, key: str, collection: str, updates: dict[str, Any], expected: dict[str, Any],
+        transaction: str | None = None, **_ignored: object,
+    ) -> bool:
+        """Merges ``updates`` only while every ``expected`` field holds its value (None: absent), as all three providers."""
+        if not expected:
+            raise ValueError("update_node_fields_if_match needs an expectation")
+        existing = self.nodes[collection].get(key)
+        if existing is None or any(existing.get(f) != v for f, v in expected.items()):
+            return False
+        assert_valid_write(collection, updates)
+        existing.update(updates)
         return True
 
     async def delete_node_if_match(

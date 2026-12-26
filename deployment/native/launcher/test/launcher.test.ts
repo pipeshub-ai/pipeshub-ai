@@ -7,13 +7,16 @@ import { relative } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { layout, loadSecrets } from "../src/config.ts";
+import { PY_SERVICES, layout, loadSecrets } from "../src/config.ts";
 import { alive as aliveFn, health, procIdentity, startDetached, startPostgres, stopPostgres } from "../src/launcher.ts";
 
 const root = mkdtempSync(join(tmpdir(), "psh-fake-"));
 const main = join(import.meta.dirname, "..", "src", "main.ts"), fakeApi = join(import.meta.dirname, "fake-api.mjs");
 const sh = (path: string, body: string) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// A service's stop: appends "<name> term" to $HOME/stops, takes $HOME/drain-<name> seconds (none by default), appends "<name> exit".
+// With $HOME/worker-<name>, a worker in the service's group outlives its leader by that many seconds, then appends "<name> worker exit".
+const DRAIN = `trap 'echo "$name term" >> "$HOME/stops"; sleep "$(cat "$HOME/drain-$name" 2>/dev/null || echo 0)"; echo "$name exit" >> "$HOME/stops"; exit 0' TERM`;
 
 function fakeBundle(): string {
   const b = mkdtempSync(join(root, "bundle-"));
@@ -34,16 +37,19 @@ if [ "$a" = start ]; then grep -q "^listen_addresses = '127.0.0.1'" "$d/launcher
   // Each step and service records its arguments and environment, so the test can check who got which credential.
   sh(join(b, "py/bin/python3"), `case "$*" in *fcntl*) exec python3 "$@";; esac
 name=$(echo "$*" | sed -n 's/.*-m \\([a-z_.]*\\).*/\\1/p'); name=\${name:-createdb}
+case "$*" in *app.*_main*) ${DRAIN};; esac
 env > "$HOME/env-$name"; echo "$name" >> "$HOME/order"
 [ "$name" = createdb ] && [ -f "${b}/slow-createdb" ] && sleep 30
 while [ "$name" = createdb ] && [ -f "${b}/hold-createdb" ]; do sleep 0.1; done
 case "$*" in
-  *app.*_main*) [ -f "$HOME/die-$name" ] && { sleep 1; exit 7; }; [ -f "$HOME/fork-$name" ] && { sleep 600 & wait; exit 0; }; exec sleep 600;;
-  *db.maintain*) exec sleep 600;;
+  *app.*_main*) [ -f "$HOME/die-$name" ] && { sleep 1; exit 7; }; [ -f "$HOME/fork-$name" ] && { sleep 600 & wait; exit 0; }
+    [ -f "$HOME/worker-$name" ] && (trap 'sleep "$(cat "$HOME/worker-$name")"; echo "$name worker exit" >> "$HOME/stops"; exit 0' TERM; sleep 600 & wait) &
+    sleep 600 & wait; exit 0;;
+  *db.maintain*) echo "$*" >> "$HOME/maintain"; exec sleep 600;;
   *db.bootstrap_roles*) [ -n "$PG_BACKUP_PASSWORD" ] || exit 2;;
 esac
 exit 0`);
-  sh(join(b, "node/bin/node"), `exec "${process.execPath}" "${fakeApi}"`);
+  sh(join(b, "node/bin/node"), `name=node; ${DRAIN}; "${process.execPath}" "${fakeApi}" & wait; exit 0`);
   for (const d of ["app/python", "app/backend"]) mkdirSync(join(b, d), { recursive: true });
   return b;
 }
@@ -51,10 +57,21 @@ exit 0`);
 const live: ChildProcess[] = [];
 /** Every bundle and data folder a test started, so teardown stops each deployment (detached ones too) before deleting it. */
 const deployments = new Map<string, string>();
+// A block of ports no other process holds. Fixed bases collided when two runs shared a host, so the kernel is asked: each port of the
+// block is bound (all interfaces) and released in a child, since a listener of this process would need an async caller.
+const PORT_BLOCK = 20;
 let nextBase = 54800;
+function freePortBase(from: number): number {
+  const probe = `const net = require("node:net"); const [from, size] = process.argv.slice(1).map(Number);
+    const free = (port) => new Promise((ok) => { const s = net.createServer(); s.once("error", () => ok(false)); s.listen(port, () => s.close(() => ok(true))); });
+    (async () => { for (let base = from; base + size < 65000; base += size) { let all = true; for (let i = 0; i <= size && all; i++) all = await free(base + i); if (all) { console.log(base); return; } } process.exit(1); })();`;
+  const r = spawnSync(process.execPath, ["-e", probe, String(from), String(PORT_BLOCK)], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`no free block of ${PORT_BLOCK} ports from ${from}: ${r.stderr}`);
+  return Number(r.stdout.trim());
+}
 function launch(b: string, d: string, ...args: string[]) {
   deployments.set(d, b);
-  const p = spawn(process.execPath, [main, ...args, "--bundle", b, "--data-dir", d, "--port-base", String(nextBase += 20), "--json"], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
+  const p = spawn(process.execPath, [main, ...args, "--bundle", b, "--data-dir", d, "--port-base", String(nextBase = freePortBase(nextBase + PORT_BLOCK)), "--json"], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
   live.push(p);
   const events: Record<string, any>[] = [];
   let buf = "";
@@ -83,7 +100,7 @@ const untilFile = async (f: string, ms = 20000) => { const end = Date.now() + ms
 const envOf = (d: string, name: string) => Object.fromEntries(readFileSync(join(d, "home", `env-${name}`), "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
 
 after(() => {
-  for (const [d, b] of deployments) spawnSync(process.execPath, [main, "stop", "--bundle", b, "--data-dir", d], { cwd: root, timeout: 60_000, stdio: "ignore" });
+  for (const [d, b] of deployments) spawnSync(process.execPath, [main, "stop", "--bundle", b, "--data-dir", d], { cwd: root, timeout: 120_000, stdio: "ignore" });
   for (const p of live) try { p.kill("SIGKILL"); } catch { /* gone */ }
   rmSync(root, { recursive: true, force: true });
 });
@@ -184,7 +201,9 @@ describe("launcher", () => {
     assert.equal(ready.url, `http://127.0.0.1:${ready.ports.api}`);
     const order = readFileSync(join(d, "home", "order"), "utf8").trim().split("\n");
     assert.deepEqual(order.slice(0, 3), ["createdb", "db.bootstrap_roles", "db.migrate"]);
-    assert.deepEqual(order.slice(3).sort(), ["app.connectors_main", "app.docling_main", "app.embedding_main", "app.indexing_main", "app.query_main", "db.maintain", "db.maintain"].sort());
+    assert.deepEqual(order.slice(3).sort(), ["app.connectors_main", "app.docling_main", "app.embedding_main", "app.indexing_main", "app.query_main", "db.maintain", "db.maintain", "db.maintain"].sort());
+    const maintain = readFileSync(join(d, "home", "maintain"), "utf8").trim().split("\n").map((l) => l.replace(/^.*-m db\.maintain /, "")).sort();
+    assert.deepEqual(maintain, ["fold --watch", "placement --watch", "upkeep --watch"]);
     // each service runs as its own login on its own loopback port; the administrator password reaches only createdb and the role bootstrap
     const secrets = JSON.parse(readFileSync(join(d, "secrets.json"), "utf8"));
     assert.equal(statSync(join(d, "secrets.json")).mode & 0o777, 0o600);
@@ -205,7 +224,7 @@ describe("launcher", () => {
     assert.equal(st.code, 0);
     assert.equal(st.out.phase, "ready");
     const pids = Object.values(st.out.services as Record<string, { pid: number }>).map((s) => s.pid);
-    assert.equal(pids.length, 8);
+    assert.equal(pids.length, 9);
     const h = await cli(b, d, "health");
     assert.equal(h.code, 0);
     assert.equal(h.out.healthy, true);
@@ -695,5 +714,46 @@ describe("launcher", () => {
     assert.equal(r.code, 0, JSON.stringify(r.out));
     assert.equal(await w.exited, 0);
     assert.ok(!w.events.some((e) => e.event === "ready"), "the start went on to ready after stop");
+  });
+});
+
+describe("stop order", () => {
+  /** Starts with the given drain-/worker- files (seconds), stops with SIGTERM once every service can record it, and returns the stops lines in order, with the time after the SIGTERM each was first seen. */
+  async function stopAfterReady(dir: string, files: Record<string, number>) {
+    const b = fakeBundle(), d = join(root, dir), home = join(d, "home"), stops = join(home, "stops");
+    mkdirSync(home, { recursive: true });
+    for (const [name, s] of Object.entries(files)) writeFileSync(join(home, name), String(s));
+    const l = launch(b, d, "start");
+    await l.until("ready");
+    // a stand-in writes its env file after arming its TERM trap
+    for (const svc of PY_SERVICES) await untilFile(join(home, `env-app.${svc}_main`));
+    const lines = () => (existsSync(stops) ? readFileSync(stops, "utf8").split("\n").filter(Boolean) : []);
+    const t0 = Date.now(), seen = new Map<string, number>();
+    l.p.kill("SIGTERM");
+    let done = false; void l.exited.then(() => { done = true; });
+    while (!done) { for (const x of lines()) if (!seen.has(x)) seen.set(x, (Date.now() - t0) / 1000); await sleep(100); }
+    return { b, code: await l.exited, lines: lines(), seen, total: (Date.now() - t0) / 1000 };
+  }
+
+  test("query and indexing stop first (their whole group), the connector after them, then Node and the rest, each waited for", async () => {
+    const { code, lines } = await stopAfterReady("data stoporder", { "worker-app.indexing_main": 2, "drain-app.query_main": 1, "drain-app.connectors_main": 1, "drain-node": 1 });
+    assert.equal(code, 0);
+    const at = (line: string) => { const i = lines.indexOf(line); assert.ok(i >= 0, `${line} missing: ${lines.join(", ")}`); return i; };
+    assert.ok(at("app.connectors_main term") > at("app.indexing_main exit"), lines.join(", "));
+    assert.ok(at("app.connectors_main term") > at("app.query_main exit"), lines.join(", "));
+    assert.ok(at("app.connectors_main term") > at("app.indexing_main worker exit"), lines.join(", "));
+    assert.ok(at("node term") > at("app.connectors_main exit"), lines.join(", "));
+    at("node exit"); // the late group's stop is waited for, not cut short by the kill
+  });
+
+  test("one deadline for both drain groups: a hung indexing and connector hold Node about 40 s, not 80 s or 0 s", async () => {
+    const { b, code, seen, total } = await stopAfterReady("data stopdeadline", { "drain-app.indexing_main": 600, "drain-app.connectors_main": 600, "drain-node": 1 });
+    assert.equal(code, 0);
+    const node = seen.get("node term"), connector = seen.get("app.connectors_main term");
+    assert.ok(node !== undefined && node >= 38 && node < 46, `Node signalled at ${node} s`);
+    assert.ok(connector !== undefined && connector >= 38, `connector signalled at ${connector} s`);
+    assert.ok(seen.has("node exit"), "Node's stop was cut short: the late group has its own wait, not what is left of the drain's");
+    assert.ok(total < 60, `stop took ${total} s`);
+    for (const svc of ["indexing", "connectors"]) assert.equal(spawnSync("pgrep", ["-f", `${b}/py/bin/python3 -m app.${svc}_main`]).status, 1, `${svc} still running`);
   });
 });

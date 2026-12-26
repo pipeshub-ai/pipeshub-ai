@@ -9,6 +9,7 @@ import {
 import { AiModelsConfiguredModels } from '../../../src/modules/agent-harness/adapters/configuration/ai-models-configured-models';
 import { InMemoryConfiguredModels } from './support/model-access';
 import { singleStoreOrgSettings } from '../../../src/modules/agent-harness/adapters/configuration/single-store-org-settings';
+import { envGuard } from '../../helpers/env-guard';
 
 const store = {} as never;
 
@@ -107,6 +108,32 @@ describe('agent-harness platform settings adapters', () => {
         { provider: 'azureOpenAI', modelKey: 'm-azure', modelNames: ['gpt-4o'], location: { endpoint: 'https://swedencentral.api.cognitive.microsoft.com' } },
         { provider: 'bedrock', modelKey: 'm-eu', modelNames: ['claude-x'], location: { region: 'eu-west-1' } },
       ]);
+    });
+
+    describe('MG-15: with no embedding entry saved, the built-in model the deployment falls back to', () => {
+      const env = envGuard();
+      beforeEach(() => env.snapshot());
+      afterEach(() => env.restore());
+      for (const [floor, model] of [
+        [undefined, 'BAAI/bge-large-en-v1.5'],
+        ['cloud', 'BAAI/bge-large-en-v1.5'],
+        ['cpu', 'BAAI/bge-m3'],
+        ['gpu_small', 'BAAI/bge-m3'],
+        ['gpu_large', 'BAAI/bge-m3'],
+      ] as const) {
+        it(`${floor ?? 'unset'}: ${model}; a saved entry wins`, async () => {
+          if (floor === undefined) delete process.env.PIPESHUB_AI_MODE;
+          else process.env.PIPESHUB_AI_MODE = floor;
+          expect(await configured({ llm }).embedding('org-1')).to.deep.equal({
+            provider: 'default',
+            modelKey: 'default',
+            modelNames: [model],
+          });
+          sinon.restore();
+          const saved = { provider: 'default', modelKey: 'e1', isDefault: true, configuration: { model: 'BAAI/bge-large-en-v1.5' } };
+          expect((await configured({ embedding: [saved] }).embedding('org-1')).modelNames).to.deep.equal(['BAAI/bge-large-en-v1.5']);
+        });
+      }
     });
 
     it('answers as the in-memory fake does for the same entries', async () => {

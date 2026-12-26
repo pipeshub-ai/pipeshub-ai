@@ -94,7 +94,8 @@ registerHarnessModels([
 
 const INLINE_MAX = 2_000;
 const oid = (id: string): Types.ObjectId => new Types.ObjectId(id);
-const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt']);
+// The store's own fields of a row: its address, its times and the change stamp every row write takes.
+const NOT_COPIED = new Set(['_id', 'sessionId', 'orgId', 'seq', 'createdAt', 'updatedAt', 'changeRev']);
 
 interface MongoForkBackend extends ForkBackend<ClientSession> {
   journals: JournalService;
@@ -154,6 +155,8 @@ function mongoForkBackend(): MongoForkBackend {
         projectId: new Types.ObjectId(),
         ...(isAgent ? { sessionType: 'agent', agentKey: conversation.agentKey } : { sessionType: 'chat' }),
         ...(conversation.durable === true ? { harnessVersion: 'durable-v1' } : {}),
+        ...(conversation.memoryOff === true ? { memoryOn: false } : {}),
+        ...(conversation.handedOver !== undefined ? { metadata: { handedOver: conversation.handedOver } } : {}),
       });
       let seq = 0;
       for (const message of conversation.messages) {
@@ -174,6 +177,8 @@ function mongoForkBackend(): MongoForkBackend {
       await ChatSession.updateOne({ _id: sessionId }, { $set: { nextSeq: seq } });
       return sessionId.toString();
     },
+    memoryOff: async (sessionId) =>
+      (await ChatSession.findById(sessionId).select('+memoryOn').lean<{ memoryOn?: boolean }>())?.memoryOn === false,
     unshare: async (sessionId, userId) => {
       await ChatSession.updateOne({ _id: sessionId }, { $pull: { sharedWith: { userId: oid(userId) } } });
     },
@@ -199,11 +204,14 @@ function mongoForkBackend(): MongoForkBackend {
           .lean<Array<Record<string, unknown>>>()
       ).map(
         (message): StoredMessage => ({
+          ...(message['createdAt'] instanceof Date ? { saidAt: message['createdAt'].getTime() } : {}),
+          ...partAuthorOf(message['metadata']),
           messageType: String(message['messageType']),
           content: String(message['content']),
           senderId: message['senderId'] ? String(message['senderId'] as Types.ObjectId | string) : null,
           foreignTurn: message['foreignTurn'] === true,
           copied: message['copied'] === true,
+          ...(message['appliedFilters'] ? { appliedFilters: message['appliedFilters'] as Record<string, unknown> } : {}),
           citations: ((message['citations'] as Array<{ citationId: Record<string, unknown> | null }>) ?? []).map((link) => ({
             citationId: String((link.citationId?.['_id'] as Types.ObjectId | undefined) ?? ''),
             data: link.citationId === null ? null : (link.citationId as unknown as ForkCitationData),
@@ -226,13 +234,18 @@ class RecordingFolders implements SandboxFolderEraser {
   }
 }
 
+const partAuthorOf = (metadata: unknown): { partAuthorId?: string } => {
+  const value = (metadata as Record<string, unknown> | undefined)?.['partAuthorId'];
+  return typeof value === 'string' ? { partAuthorId: value } : {};
+};
+
 describe('SS3 continue privately on a MongoDB replica set', function () {
   this.timeout(180_000);
   before(connectHarnessMongo);
   after(disconnectHarnessMongo);
   beforeEach(resetHarnessMongo);
 
-  describeSessionForkContract('MongoDB', mongoForkBackend);
+  describeSessionForkContract('MongoDB', mongoForkBackend, { keepsSaidAt: true, keepsPartAuthor: true });
 
   it('AT-1 (model history): the fork\'s first durable run is given Bob\'s turn and stubs, nothing of Alice\'s', async () => {
     const world = forkWorld(mongoForkBackend());
@@ -399,6 +412,30 @@ describe('SS3 continue privately on a MongoDB replica set', function () {
       expect(JSON.stringify(forkMessages)).to.include('record:copy-');
       for (const id of sourceArtifacts) expect(JSON.stringify(forkMessages)).to.not.include(`record:${id}`);
     });
+  });
+
+  it("a member's turn in a chat today's loop answered (no senderId: authorUserId, requestedBy) is never the owner's in the owner's fork", async () => {
+    const world = forkWorld(mongoForkBackend());
+    const id = (): string => new Types.ObjectId().toString();
+    const [orgId, alice, bob] = [id(), id(), id()];
+    // As today's loop stores a group chat's turns: the question names its asker as authorUserId, the answer as
+    // requestedBy, and neither carries senderId.
+    const sessionId = await world.backend.seed({
+      orgId,
+      ownerId: alice,
+      shares: [[bob, 'write']],
+      title: 'Group chat',
+      messages: [
+        { messageType: 'user_query', senderId: null, content: 'ALICE question' },
+        { messageType: 'bot_response', senderId: null, content: 'ALICE answer' },
+        { messageType: 'user_query', senderId: null, content: 'BOB question', extra: { authorUserId: oid(bob) } },
+        { messageType: 'bot_response', senderId: null, content: 'BOB-ONLY answer from a record Alice cannot read', extra: { requestedBy: oid(bob) } },
+      ],
+    });
+    const outcome = await forkAs(world, { orgId, sessionId, alice, bob } as never, alice);
+    const copied = JSON.stringify(await world.backend.messages(outcome.sessionId));
+    expect(copied).to.include('ALICE answer');
+    expect(copied, "Bob's answer is a stub in Alice's fork, as for a turn with Bob's senderId").to.not.include('BOB-ONLY');
   });
 
   it('a citation whose document is gone is not copied (nothing to copy)', async () => {

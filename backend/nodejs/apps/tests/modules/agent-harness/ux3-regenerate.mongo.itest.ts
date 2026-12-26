@@ -9,6 +9,8 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { sessionMessages } from './support/session-messages';
 import sinon from 'sinon';
+import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
+import { turnAskedAgain } from '../../../src/modules/agent-harness/domain/asked-again';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { appendMessages } from '../../../src/modules/enterprise_search/utils/utils';
 import { IMessage } from '../../../src/modules/enterprise_search/types/conversation.interfaces';
@@ -130,6 +132,54 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     expect(refused).to.be.instanceOf(HarnessNotFoundError);
   });
 
+  it("another person's question not made ready for the actor is refused, and nothing is removed", async () => {
+    const h = harness();
+    const sessionId = await conversation(h);
+    const all = (await sessionMessages(sessionId)) as Array<IMessage & { _id: unknown }>;
+    const question = [...all].reverse().find((m) => m.messageType === 'user_query');
+    await ChatSessionMessage.updateOne({ _id: String(question?._id) }, { $set: { authorUserId: 'e'.repeat(24) } });
+    const before = await messages(sessionId);
+    const refused = await h
+      .submit({ sessionId, regenerate: { messageId: await lastAnswerId(sessionId) }, ...text('q') })
+      .catch((e: unknown) => e);
+    expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
+    expect(await messages(sessionId)).to.deep.equal(before);
+  });
+
+  describe('turnAskedAgain', () => {
+    const [OWNER, OTHER] = ['1'.repeat(24), 'e'.repeat(24)];
+    const stored = {
+      questionId: 'q-1',
+      query: 'stored words',
+      chatMode: 'quick',
+      appliedFilters: { apps: [{ id: 'app-closed', name: 'Plans' }] },
+      attachments: [{ recordId: 'f-1' }, { recordId: 'f-2' }],
+      filesPutBy: [{ recordId: 'f-1', userId: OTHER }, { recordId: 'f-2', userId: OTHER }],
+    };
+    const command = (asked?: object) =>
+      ({ actorId: OWNER, input: { ...text('').input, filters: { apps: [] } }, regenerate: { messageId: 'a-1', ...(asked && { asked }) } }) as never;
+
+    it("asks another person's question only as it was made ready", () => {
+      const ready = { questionId: 'q-1', query: 'words', appliedFilters: { apps: [{ redacted: true, name: 'Restricted source' }] }, attachments: [{ recordId: 'f-1' }], filters: {} };
+      const { turn, input } = turnAskedAgain(command(ready), { ...stored, askedBy: OTHER }, OWNER);
+      for (const it of [turn, input]) {
+        expect(it).to.deep.include({ query: 'words', appliedFilters: ready.appliedFilters, attachments: ready.attachments });
+        expect(it).to.not.have.property('askedBy');
+        expect(it).to.not.have.property('questionId');
+      }
+      expect(turn.filesPutBy).to.deep.equal([{ recordId: 'f-1', userId: OTHER }]);
+      expect(() => turnAskedAgain(command(), { ...stored, askedBy: OTHER }, OWNER)).to.throw(HarnessConflictError);
+      expect(() => turnAskedAgain(command(), stored, OTHER), 'a row that names no one is the owner’s').to.throw(HarnessConflictError);
+      expect(() => turnAskedAgain(command({ ...ready, questionId: 'q-2' }), stored, OWNER)).to.throw(HarnessConflictError);
+    });
+
+    it("asks the actor's own question as stored", () => {
+      const { turn, input } = turnAskedAgain(command(), stored, OWNER);
+      expect(turn).to.deep.include({ query: stored.query, appliedFilters: stored.appliedFilters, attachments: stored.attachments, filesPutBy: stored.filesPutBy });
+      expect(input).to.deep.include({ query: stored.query, appliedFilters: stored.appliedFilters });
+    });
+  });
+
   it('RG-5: while a run is active, regenerate is refused, never queued as steering', async () => {
     const h = harness();
     const sessionId = await conversation(h);
@@ -147,5 +197,92 @@ describe('UX3 durable regenerate on a MongoDB replica set', function () {
     const again = await h.admit(request);
     expect(again.run.runId).to.equal(first.run.runId);
     expect((await messages(sessionId)).filter(([type]) => type === 'user_query')).to.have.length(2);
+  });
+
+  /** As a worker ends a run whose model call failed: its error answer, stored as the turn's error row. */
+  const MODEL_FAILED = "The AI model's provider isn't responding right now. Please try again in a minute.";
+  const fail = async (h: ContractHarness, run: HarnessRun): Promise<void> => {
+    const claimed = await h.claim(run);
+    await h.service.commit({
+      commandId: `${run.runId}:failed`,
+      orgId: run.orgId,
+      runId: run.runId,
+      workerId: 'worker-a',
+      attemptId: 'attempt-worker-a',
+      fence: claimed.fence,
+      events: [
+        workerEvent(
+          'x.pipeshub.answer.finalized',
+          {
+            outcome: 'error',
+            answer: MODEL_FAILED,
+            partTexts: [MODEL_FAILED],
+            citations: [],
+            confidence: 'Low',
+            answerMatchType: 'Error',
+            errorCode: 'model_failed',
+          },
+          { critical: false },
+        ),
+      ],
+      legacyEvents: [],
+      transition: { status: 'failed', errorType: 'model_failed' },
+      outbox: [],
+    });
+  };
+
+  const errorRowId = async (sessionId: string): Promise<string> => {
+    const all = (await sessionMessages(sessionId)) as Array<IMessage & { _id: unknown }>;
+    return String([...all].reverse().find((m) => m.messageType === 'error')?._id);
+  };
+
+  it("Try again on a failed answer: the failed run's error row is redone in its place, from the question as stored", async () => {
+    const h = harness();
+    const first = await h.admit(text('What is the leave policy?'));
+    await answer(h, first.run, 'Twenty-five days.');
+    const second = await h.admit({ sessionId: first.sessionId, ...text('And for contractors?') });
+    await fail(h, second.run);
+    expect(await messages(first.sessionId)).to.deep.equal([
+      ['user_query', 'What is the leave policy?'],
+      ['bot_response', 'Twenty-five days.'],
+      ['user_query', 'And for contractors?'],
+      ['error', MODEL_FAILED],
+    ]);
+
+    const again = await h.admit({
+      sessionId: first.sessionId,
+      regenerate: { messageId: await errorRowId(first.sessionId) },
+      ...text('something the browser made up'),
+    });
+    expect(again.run.input?.query).to.equal('And for contractors?');
+    expect(await messages(first.sessionId), 'the failed turn left; its question is asked again').to.deep.equal([
+      ['user_query', 'What is the leave policy?'],
+      ['bot_response', 'Twenty-five days.'],
+      ['user_query', 'And for contractors?'],
+    ]);
+    expect(JSON.stringify(await admittedHistory(h.backend, again.run)), 'the run is not given the failure').not.to.contain(
+      MODEL_FAILED,
+    );
+    await answer(h, again.run, 'Ten days.');
+    expect(await messages(first.sessionId), 'the new answer stands where the failure was').to.deep.equal([
+      ['user_query', 'What is the leave policy?'],
+      ['bot_response', 'Twenty-five days.'],
+      ['user_query', 'And for contractors?'],
+      ['bot_response', 'Ten days.'],
+    ]);
+  });
+
+  it('a failed answer that a later answer followed is not the last one: refused, and nothing is removed', async () => {
+    const h = harness();
+    const first = await h.admit(text('What is the leave policy?'));
+    await fail(h, first.run);
+    const second = await h.admit({ sessionId: first.sessionId, ...text('And for contractors?') });
+    await answer(h, second.run, 'Ten days.');
+    const before = await messages(first.sessionId);
+    const refused = await h
+      .submit({ sessionId: first.sessionId, regenerate: { messageId: await errorRowId(first.sessionId) }, ...text('q') })
+      .catch((e: unknown) => e);
+    expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
+    expect(await messages(first.sessionId)).to.deep.equal(before);
   });
 });

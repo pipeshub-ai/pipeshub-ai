@@ -14,6 +14,11 @@ import { z } from 'zod';
 import { AuthMiddleware } from '../../../config';
 import { ValidationMiddleware } from '../../../libs/middlewares/validation.middleware';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  DelegatedAllowlist,
+  requireSessionAuth,
+  requireSessionAuthExcept,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import {
@@ -55,7 +60,10 @@ import {
   removeAgentToolsetCredentials,
   reauthenticateAgentToolset,
   getAgentToolsetOAuthUrl,
+  agentToolConfirmation,
+  getAgentsAwaitingConfirmation,
 } from '../controller/toolsets_controller';
+import { HttpMethod } from '../../../libs/enums/http-methods.enum';
 import {
   bindPathLogFields,
   guardPathParams,
@@ -133,6 +141,37 @@ const toolsetIdParamSchema = z.object({
 });
 
 /**
+ * What a token may send when it creates or renames a toolset instance. Everything else the
+ * handlers read (`authConfig`, `baseUrl`, `oauthConfigId`, `oauthInstanceName`, top-level
+ * `clientId`/`clientSecret`, and any key added later) holds a credential, creates or links an
+ * OAuth app, or names the host credentials are sent to, so it takes an interactive session.
+ * Allowed keys, and why each is safe:
+ *  - `instanceName`: a label.
+ *  - `toolsetType`, `authType`: which toolset and which sign-in form; credentials are elsewhere.
+ *  - `scope`: whose instance it is (the handler checks the caller may use it).
+ */
+const TOOLSET_INSTANCE_CREATE_ALLOWED: DelegatedAllowlist = {
+  instanceName: true,
+  toolsetType: true,
+  authType: true,
+  scope: true,
+};
+const TOOLSET_INSTANCE_UPDATE_ALLOWED: DelegatedAllowlist = {
+  instanceName: true,
+};
+
+/**
+ * The older toolset routes carry the credentials in a required `auth` block, so a token can
+ * send only the display fields beside it, which makes them session-only in practice.
+ */
+const TOOLSET_LEGACY_CREATE_ALLOWED: DelegatedAllowlist = {
+  name: true,
+  displayName: true,
+  type: true,
+};
+const TOOLSET_LEGACY_CONFIG_ALLOWED: DelegatedAllowlist = {};
+
+/**
  * Schema for creating a toolset instance
  */
 const createToolsetInstanceSchema = z.object({
@@ -146,6 +185,9 @@ const createToolsetInstanceSchema = z.object({
     oauthInstanceName: z.string().optional(),
     // 'personal' for the caller's own instance; otherwise an administrator's is the org's.
     scope: z.enum(['org', 'personal']).optional(),
+    // Explicit recovery from stored settings that cannot be read: forwarded as sent; the connector service accepts it
+    // only from an admin session with every secret field supplied fresh.
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -289,6 +331,12 @@ const getMyToolsetsSchema = z.object({
  * Schema for getting agent-scoped toolsets (service account agents).
  * Same pagination/search/registry options as my-toolsets; no authStatus filter on agent list.
  */
+const agentToolConfirmationSchema = z.object({
+  params: z.object({
+    agentKey: z.string().min(1, 'Agent Key is required'),
+  }),
+});
+
 const getAgentToolsetsSchema = z.object({
   query: z.object({
     page: z
@@ -369,6 +417,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.post(
     '/',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(TOOLSET_LEGACY_CREATE_ALLOWED),
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     ValidationMiddleware.validate(createToolsetSchema),
     createToolset(config)
@@ -418,6 +467,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.post(
     '/:toolsetId/config',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(TOOLSET_LEGACY_CONFIG_ALLOWED),
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     ValidationMiddleware.validate(saveToolsetConfigSchema),
     saveToolsetConfig(config)
@@ -430,6 +480,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.put(
     '/:toolsetId/config',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(TOOLSET_LEGACY_CONFIG_ALLOWED),
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     ValidationMiddleware.validate(saveToolsetConfigSchema),
     updateToolsetConfig(config)
@@ -521,6 +572,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.post(
     '/instances',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(TOOLSET_INSTANCE_CREATE_ALLOWED),
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     ValidationMiddleware.validate(createToolsetInstanceSchema),
     createToolsetInstance(config)
@@ -544,6 +596,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.put(
     '/instances/:instanceId',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(TOOLSET_INSTANCE_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     updateToolsetInstance(config)
   );
@@ -690,6 +743,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.put(
     '/oauth-configs/:toolsetType/:oauthConfigId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.TOOLSET_WRITE),
     updateToolsetOAuthConfig(config)
   );
@@ -701,6 +755,7 @@ export function createToolsetsRouter(container: Container): Router {
   router.delete(
     '/oauth-configs/:toolsetType/:oauthConfigId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.TOOLSET_DELETE),
     deleteToolsetOAuthConfig(config)
   );
@@ -720,6 +775,41 @@ export function createToolsetsRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.AGENT_READ),
     ValidationMiddleware.validate(getAgentToolsetsSchema),
     getAgentToolsets(config)
+  );
+
+  /**
+   * GET /agents/:agentKey/tool-confirmation
+   * Whether an org admin has confirmed a service account agent's tools.
+   */
+  router.get(
+    '/agents/:agentKey/tool-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_READ),
+    ValidationMiddleware.validate(agentToolConfirmationSchema),
+    agentToolConfirmation(config, HttpMethod.GET)
+  );
+
+  /**
+   * POST /agents/:agentKey/tool-confirmation
+   * An org admin confirms a service account agent's tools.
+   */
+  router.post(
+    '/agents/:agentKey/tool-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_WRITE),
+    ValidationMiddleware.validate(agentToolConfirmationSchema),
+    agentToolConfirmation(config, HttpMethod.POST)
+  );
+
+  /**
+   * GET /agents-awaiting-confirmation
+   * For an org admin: the service account agents whose tools no admin has confirmed yet.
+   */
+  router.get(
+    '/agents-awaiting-confirmation',
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.AGENT_READ),
+    getAgentsAwaitingConfirmation(config)
   );
 
   /**

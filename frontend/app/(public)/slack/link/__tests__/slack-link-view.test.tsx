@@ -4,6 +4,7 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { Theme } from '@radix-ui/themes';
 
 import en from '@/lib/i18n/locales/en-US.json';
+import { processedRefusal } from '@/lib/api/__tests__/public-errors';
 
 const replace = vi.fn();
 let token: string | null = 'tok_123';
@@ -26,12 +27,9 @@ vi.mock('@/lib/api', () => ({
   apiClient: { post: (...args: unknown[]) => post(...args) },
 }));
 
-vi.mock('@/lib/api/api-error', () => ({
-  extractApiErrorMessage: () => '',
-  processError: () => ({ message: 'error' }),
-}));
-
 vi.mock('react-i18next', () => ({
+  // lib/i18n (reached through lib/api) registers itself with this plugin.
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, vars?: Record<string, string>) => {
       let cur: unknown = en;
@@ -124,12 +122,19 @@ describe('SlackLinkView (R38-IDENT SEC-C-03)', () => {
   });
 
   it('says, in the person\'s language, that a link sent by another organization\'s bot is not theirs', async () => {
-    post.mockRejectedValueOnce(Object.assign(new Error('x'), {
-      isAxiosError: true,
-      response: { status: 403, data: { error: { code: 'HTTP_SLACK_LINK_OTHER_ORG', message: 'server words' } } },
-    }));
+    post.mockRejectedValueOnce(
+      processedRefusal(403, { error: { code: 'HTTP_SLACK_LINK_OTHER_ORG', message: 'server words' } }),
+    );
     renderView();
     expect(await screen.findByText(en.slackLink.otherOrg)).toBeTruthy();
+  });
+
+  it("shows the server's reason for any other refusal", async () => {
+    post.mockRejectedValueOnce(
+      processedRefusal(410, { error: { code: 'HTTP_GONE', message: 'This link request has expired. Ask the bot for a new one.' } }),
+    );
+    renderView();
+    expect(await screen.findByText('This link request has expired. Ask the bot for a new one.')).toBeTruthy();
   });
 
   it('says what to do when the page has no link', () => {

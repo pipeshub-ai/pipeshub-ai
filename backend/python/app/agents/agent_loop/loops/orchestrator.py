@@ -44,8 +44,10 @@ from app.agent_loop_lib.tools.builtin.planning.critique_plan import CritiquePlan
 from app.agent_loop_lib.tools.builtin.planning.verify_result import VerifyResultTool
 from app.agent_loop_lib.tools.tags import TAG_SPAWN, TAG_UI_ONLY
 from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
+from app.modules.agents.privacy.ledger import note_tool_finished, note_tool_started
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event
+from harness_core.memories.forget_tool import FORGET_MEMORY_TOOL
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -88,6 +90,10 @@ COORDINATION_TOOL_NAMES: tuple[str, ...] = (
 # The durable coordinator also holds the person's question where its run offers it (ADR-RUN-04 D1 amended, R36-COVER):
 # a sub-agent's [ESCALATION] is put to the person by the root, the one agent with a person to ask.
 COORDINATOR_QUESTION_TOOLS: tuple[str, ...] = ("internaltools__ask_user_question",)
+
+# ADR-MEM-04 (MEM04-FU-2): "forget that" is the person's request, not a step of the plan, so the coordinator, the agent
+# the person talks to, holds ``forget_memory`` where its run offers it. A sub-agent never is, so it is never a domain.
+COORDINATOR_MEMORY_TOOLS: tuple[str, ...] = (FORGET_MEMORY_TOOL,)
 
 _SUB_AGENT_MAX_TURNS = 8
 
@@ -286,10 +292,15 @@ def domain_spec_factory(
     child's tools with what the loop would grant it mid-run (R4: its list is
     fixed at its first request)."""
 
+    from app.schedules.arguments import SCHEDULE_TOOL_NAMES
+
     def _factory(role_name: str, **overrides: Any) -> AgentSpec:  # noqa: ANN401
         tool_names = overrides["tool_names"] if "tool_names" in overrides else default_tool_names
         if grant is not None and tool_names:
             tool_names = grant(list(tool_names))
+        # ADR-SCH-03 D1: a schedule is a person's, made in their own chat; a delegated child never holds the tools,
+        # whatever list the spawning call names.
+        tool_names = [name for name in tool_names if name not in SCHEDULE_TOOL_NAMES]
         model = overrides.get("model") or model_name
         return AgentSpec(
             name=f"pipeshub-subagent-{role_name}",
@@ -333,7 +344,7 @@ def _domain_overview(agent: "Agent") -> str:
     agent_lines: list[str] = []
     groups: dict[str, list[str]] = {}
     for name in registry.names():
-        if name in COORDINATION_TOOL_NAMES:
+        if name in COORDINATION_TOOL_NAMES or name in COORDINATOR_MEMORY_TOOLS:
             continue
         # Never suggest a UI-only tool (e.g. ask_user_question) as
         # something a spawned step's `tool_names` could reference —
@@ -357,7 +368,7 @@ def _domain_overview(agent: "Agent") -> str:
     lines = [
         "## Available Domains\n"
         "Use these names in your plan's `tool_names` field. For domain agents, "
-        "pass a single name (e.g. `tool_names: [\"coding_agent\"]`). For "
+        "pass a single name from their list. For "
         "residual tool groups, you can pass the group name (e.g. "
         "`tool_names: [\"jira\"]`) and the runtime will expand it to all "
         "tools in that group, OR pass individual tool names."
@@ -394,6 +405,13 @@ def _step_goal_text(step: Any) -> str:
     if step.output_format:
         parts.append(f"Required output format: {step.output_format}")
     return "\n\n".join(parts)
+
+
+def _spawn_path(agent: "Agent") -> str:
+    """The path `spawn_agent` is registered at, which its label class is read from."""
+    registry = agent.runtime.tool_registry
+    path = registry.path_for_name("spawn_agent") if registry is not None else None
+    return path or DomainSpawnAgentTool().path
 
 
 async def _programmatic_dispatch(
@@ -433,6 +451,11 @@ async def _programmatic_dispatch(
 
     log_event(logger, "orchestrator.dispatch.start", level=logging.DEBUG, steps=len(synthetic_calls))
 
+    # No model asked for these calls and the executor never runs them, so they are tagged here, as
+    # the label hooks tag a model's own spawn_agent call: their results reach the next model call.
+    spawn_path = _spawn_path(agent)
+    for call in synthetic_calls:
+        note_tool_started(call.id, spawn_path, call.name)
     tasks = await schedule_spawn_batch(
         agent, agent.runtime, synthetic_calls, agent.scope,
         goal=goal, turn_index=turn_index, started_at=agent.started_at,
@@ -450,6 +473,8 @@ async def _programmatic_dispatch(
             results[call.id] = child_result_content(child_result)
         except Exception as e:
             results[call.id] = {"output": spawn_failure_text(e), "success": False}
+        else:
+            note_tool_finished(call.id)
 
     # Inject into the agent's conversation so Phase 3 (verify) sees the
     # spawn results in context — same shape as if the LLM had called
@@ -484,6 +509,21 @@ async def _programmatic_dispatch(
 
     any_success = any(r["success"] for r in results.values())
     return any_success, turn_index
+
+
+_FILE_STEPS = (
+    "- Steps that CREATE FILES (docx, pdf, csv, images) should "
+    "use `coding_agent`.\n"
+    "- NEVER split analysis and file creation into two consecutive "
+    "steps where the first analyzes data and the second creates a "
+    "file from that analysis. Merge them into ONE `coding_agent` "
+    "step instead — each step runs in an isolated sandbox that "
+    "cannot access files from other steps.\n"
+)
+_FILE_STEPS_WITHOUT_CODING_AGENT = (
+    "- There is no `coding_agent` here. A step that creates a file needs a "
+    "tool below that makes or saves files; never plan a file none of them can make.\n"
+)
 
 
 def build_phase1_planning_instructions(domain_block: str) -> str:
@@ -534,13 +574,8 @@ def build_phase1_planning_instructions(domain_block: str) -> str:
         "prior steps (no fetching, no file creation) need NO tools — use "
         "`tool_names: []`. The sub-agent receives upstream results "
         "directly in its context and produces text output.\n"
-        "- Steps that CREATE FILES (docx, pdf, csv, images) should "
-        "use `coding_agent`.\n"
-        "- NEVER split analysis and file creation into two consecutive "
-        "steps where the first analyzes data and the second creates a "
-        "file from that analysis. Merge them into ONE `coding_agent` "
-        "step instead — each step runs in an isolated sandbox that "
-        "cannot access files from other steps.\n\n"
+        + (_FILE_STEPS if "- **coding_agent** " in domain_block else _FILE_STEPS_WITHOUT_CODING_AGENT)
+        + "\n"
         "Then call critique_plan with the resulting text — critique "
         "SPECIFICALLY checks for scope overlap/gaps between steps, so "
         "unclear or missing `boundaries` on a multi-step plan is a "
@@ -704,6 +739,7 @@ class OrchestratorLoop(LoopStrategy):
 
 __all__ = [
     "COORDINATION_TOOL_NAMES",
+    "COORDINATOR_MEMORY_TOOLS",
     "PLAN_DISPATCH_APPROVED_SLOT",
     "DomainSpawnAgentTool",
     "OrchestratorLoop",

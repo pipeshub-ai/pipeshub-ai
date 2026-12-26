@@ -8,6 +8,7 @@ import { NotificationService } from '../../../../src/modules/notification/servic
 import { Logger } from '../../../../src/libs/services/logger.service'
 import { withCause } from '../../../../src/libs/errors/base.error'
 import { UnauthorizedError } from '../../../../src/libs/errors/http.errors'
+import { createFakeRedisProvider } from '../../../helpers/fake-redis-provider'
 
 describe('NotificationService', () => {
   let service: NotificationService
@@ -17,7 +18,7 @@ describe('NotificationService', () => {
     mockAuthTokenService = {
       verifyToken: sinon.stub().resolves({ userId: 'user-1', orgId: 'org-1' }),
     }
-    service = new NotificationService(mockAuthTokenService)
+    service = new NotificationService(mockAuthTokenService, createFakeRedisProvider())
   })
 
   afterEach(() => {
@@ -35,6 +36,8 @@ describe('NotificationService', () => {
       const use = sinon.spy(Server.prototype, 'use')
       const expired = withCause(new UnauthorizedError('Invalid token'), new jwt.TokenExpiredError('jwt expired', new Date(0)))
       mockAuthTokenService.verifyToken = sinon.stub().rejects(expired)
+      // Only the handshake is under test: the in-memory adapter instead of the Redis one.
+      sinon.stub(service as any, 'redisAdapter').returns(undefined)
       service.initialize(http.createServer())
       const authenticate = use.firstCall.args[0] as (socket: unknown, next: (err?: Error) => void) => Promise<void>
 
@@ -107,6 +110,55 @@ describe('NotificationService', () => {
       expect(emitStub.calledOnce).to.be.true
       expect(emitStub.calledWith('test-event', { data: 'test' })).to.be.true
     })
+
+    describe('with Redis, a user with no socket here', () => {
+      /** This replica's server, with no socket for user-1 here; asked, the other replicas answer `answers`. */
+      function replicaWhereOthersAnswer(answers: unknown[]) {
+        const emitStub = sinon.stub()
+        const toStub = sinon.stub().returns({ emit: emitStub })
+        const askStub = sinon.stub().resolves(answers)
+        ;(service as any).io = { sockets: { adapter: { rooms: new Map() } }, to: toStub, serverSideEmitWithAck: askStub }
+        ;(service as any).distributed = true
+        return { emitStub, toStub, askStub }
+      }
+      const answered = () => new Promise((resolve) => setImmediate(resolve))
+
+      it('gets it through Redis at once, and it is held here when no replica has a socket for them', async () => {
+        const { emitStub, toStub, askStub } = replicaWhereOthersAnswer([false])
+
+        const result = service.sendToUser('user-1', 'test-event', { data: 'test' })
+
+        expect(result).to.be.true
+        expect(toStub.calledOnceWith('user-1')).to.be.true
+        expect(emitStub.calledOnceWith('test-event', { data: 'test' })).to.be.true
+        await answered()
+        expect(askStub.calledOnce).to.be.true
+        expect(askStub.firstCall.args[1]).to.equal('user-1')
+        expect((service as any).notificationQueue.get('user-1')).to.have.lengthOf(1)
+      })
+
+      it('has nothing held here when another replica has their socket, which got it through Redis', async () => {
+        const { emitStub } = replicaWhereOthersAnswer([false, true])
+
+        expect(service.sendToUser('user-1', 'test-event', { data: 'test' })).to.be.true
+        await answered()
+
+        expect(emitStub.calledOnceWith('test-event', { data: 'test' })).to.be.true
+        expect((service as any).notificationQueue.has('user-1')).to.be.false
+      })
+
+      it('has what is sent while the answer is on its way held in order, after one question to the replicas', async () => {
+        const { askStub } = replicaWhereOthersAnswer([])
+
+        service.sendToUser('user-1', 'test-event', { n: 1 })
+        service.sendToUser('user-1', 'test-event', { n: 2 })
+        await answered()
+
+        expect(askStub.calledOnce).to.be.true
+        const held = (service as any).notificationQueue.get('user-1') as Array<{ data: unknown }>
+        expect(held.map((h) => h.data)).to.deep.equal([{ n: 1 }, { n: 2 }])
+      })
+    })
   })
 
   describe('sendToOrg', () => {
@@ -162,15 +214,21 @@ describe('NotificationService', () => {
       expect(() => service.shutdown()).to.not.throw()
     })
 
-    it('should disconnect all sockets and close io', () => {
+    it("should disconnect this replica's sockets and close io", () => {
       const disconnectSockets = sinon.stub()
       const close = sinon.stub()
-      ;(service as any).io = { disconnectSockets, close }
+      ;(service as any).io = { local: { disconnectSockets }, close }
 
       service.shutdown()
       expect(disconnectSockets.calledWith(true)).to.be.true
       expect(close.calledOnce).to.be.true
       expect((service as any).io).to.be.null
+    })
+
+    it('should clear connected users', () => {
+      ;(service as any).connectedUsers.add('user-1')
+      service.shutdown()
+      expect((service as any).connectedUsers.size).to.equal(0)
     })
 
     it('should clear queue processing interval', () => {
@@ -189,6 +247,7 @@ describe('NotificationService', () => {
       expect((service as any).notificationQueue.size).to.equal(0)
     })
   })
+
 
   describe('extractToken', () => {
     it('should extract token from Bearer format', () => {
@@ -333,6 +392,189 @@ describe('NotificationService', () => {
     })
   })
 
+  describe('queued pushes checked again on connect', () => {
+    function connected() {
+      const emitStub = sinon.stub()
+      const rooms = new Map([['user-1', new Set(['socket-1'])]])
+      ;(service as any).io = { sockets: { adapter: { rooms } }, to: sinon.stub().returns({ emit: emitStub }) }
+      return emitStub
+    }
+    const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+    it('sends only what the check keeps, asking once for the whole queue', async () => {
+      const check = sinon.stub().resolves([false, true])
+      service.useQueuedPushCheck(check)
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 'left chat' })
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 'still in' })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      await settled()
+
+      expect(check.calledOnce).to.be.true
+      expect(check.firstCall.args[0]).to.equal('user-1')
+      expect(check.firstCall.args[1].map((q: { data: unknown }) => q.data)).to.deep.equal([{ n: 'left chat' }, { n: 'still in' }])
+      expect(emitStub.callCount).to.equal(1)
+      expect(emitStub.firstCall.args).to.deep.equal(['newNotification', { n: 'still in' }])
+      expect((service as any).notificationQueue.has('user-1')).to.be.false
+    })
+
+    it('sends none of them when the check fails', async () => {
+      service.useQueuedPushCheck(sinon.stub().rejects(new Error('down')))
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      await settled()
+
+      expect(emitStub.called).to.be.false
+      expect((service as any).notificationQueue.has('user-1')).to.be.false
+    })
+
+    it('holds what it keeps again when the user went away while it was checked', async () => {
+      service.useQueuedPushCheck(sinon.stub().resolves([true]))
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+      const emitStub = connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+      await settled()
+
+      expect(emitStub.called).to.be.false
+      expect((service as any).notificationQueue.get('user-1').map((q: { data: unknown }) => q.data)).to.deep.equal([{ n: 1 }])
+    })
+
+    it('a check that throws before it returns a promise drops the batch as a failed check, and throws nothing', async () => {
+      service.useQueuedPushCheck(sinon.stub().throws(new Error('sync')))
+      const warned = sinon.stub(Logger.prototype, 'warn')
+      ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+      const emitStub = connected()
+
+      expect(() => (service as any).processQueuedNotificationsForUser('user-1')).not.to.throw()
+      await settled()
+
+      expect(emitStub.called).to.be.false
+      const dropped = warned.args.find(([message]) => message === 'Held notifications dropped: the check failed')
+      expect(dropped?.[1]).to.deep.equal({ target_user_id: 'user-1', count: 1, error_type: 'Error' })
+      expect((service as any).notificationQueue.has('user-1')).to.be.false
+    })
+
+    it('held again, the checked batch and what came since keep to the per-user limit, the oldest dropped', async () => {
+      service.useQueuedPushCheck(async (_u, queued) => queued.map(() => true))
+      const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+      for (let n = 0; n < max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+      connected()
+
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+      for (let n = max; n < 2 * max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+      await settled()
+
+      const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+      expect(held).to.have.lengthOf(max)
+      expect(held[0]?.data.n).to.equal(max)
+      expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
+    })
+
+    it('two checks that overlap keep the newest at the per-user limit, whichever finishes first', async () => {
+      const answers: Array<(keep: boolean[]) => void> = []
+      service.useQueuedPushCheck((_u, queued) => new Promise((resolve) => answers.push(() => resolve(queued.map(() => true)))))
+      const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+      const queueAt = (from: number, at: number) => {
+        for (let n = from; n < from + max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+        for (const q of (service as any).notificationQueue.get('user-1')) q.timestamp = at
+      }
+      connected()
+      queueAt(0, 1000) // A, older
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      queueAt(max, 2000) // B, newer
+      ;(service as any).processQueuedNotificationsForUser('user-1')
+      ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+      await settled()
+
+      answers[0]!([]) // A's check finishes first
+      await settled()
+      answers[1]!([])
+      await settled()
+
+      const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+      expect(held).to.have.lengthOf(max)
+      expect(held[0]?.data.n).to.equal(max)
+      expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
+    })
+
+    for (const first of ['older', 'newer'] as const) {
+      it(`two checks of batches queued in the same millisecond keep the newer at the per-user limit when the ${first} check finishes first`, async () => {
+        const answers: Array<() => void> = []
+        service.useQueuedPushCheck((_u, queued) => new Promise((resolve) => answers.push(() => resolve(queued.map(() => true)))))
+        const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+        const queueAt = (from: number) => {
+          for (let n = from; n < from + max; n++) (service as any).queueNotification('user-1', 'newNotification', { n })
+          for (const q of (service as any).notificationQueue.get('user-1')) q.timestamp = 1000
+        }
+        connected()
+        queueAt(0) // A, older
+        ;(service as any).processQueuedNotificationsForUser('user-1')
+        queueAt(max) // B, newer, same timestamp
+        ;(service as any).processQueuedNotificationsForUser('user-1')
+        ;(service as any).io.sockets.adapter.rooms.delete('user-1')
+        await settled()
+
+        const order = first === 'older' ? [0, 1] : [1, 0]
+        for (const i of order) {
+          answers[i]!()
+          await settled()
+        }
+
+        const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+        expect(held).to.have.lengthOf(max)
+        expect(held[0]?.data.n).to.equal(max)
+        expect(held[max - 1]?.data.n).to.equal(2 * max - 1)
+      })
+    }
+
+    describe('for a user another replica said it has', () => {
+      /** No socket here; asked again after the check, the other replicas answer `answers`. */
+      function elsewhere(answers: unknown[]) {
+        const emitStub = sinon.stub()
+        const askStub = sinon.stub().resolves(answers)
+        ;(service as any).io = {
+          sockets: { adapter: { rooms: new Map() } },
+          to: sinon.stub().returns({ emit: emitStub }),
+          serverSideEmitWithAck: askStub,
+        }
+        return { emitStub, askStub }
+      }
+
+      it('sends what the check keeps when the user is still connected there', async () => {
+        service.useQueuedPushCheck(sinon.stub().resolves([true]))
+        ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+        const { emitStub, askStub } = elsewhere([false, true])
+
+        ;(service as any).processQueuedNotificationsForUser('user-1', true)
+        await settled()
+        await settled()
+
+        expect(askStub.calledOnce).to.be.true
+        expect(emitStub.calledOnceWith('newNotification', { n: 1 })).to.be.true
+        expect((service as any).notificationQueue.has('user-1')).to.be.false
+      })
+
+      it('holds what the check keeps again when the user left that replica while it was checked', async () => {
+        service.useQueuedPushCheck(sinon.stub().resolves([true]))
+        ;(service as any).queueNotification('user-1', 'newNotification', { n: 1 })
+        const { emitStub } = elsewhere([false])
+
+        ;(service as any).processQueuedNotificationsForUser('user-1', true)
+        await settled()
+        await settled()
+
+        expect(emitStub.called).to.be.false
+        expect((service as any).notificationQueue.get('user-1').map((q: { data: unknown }) => q.data)).to.deep.equal([{ n: 1 }])
+      })
+    })
+  })
+
   describe('processQueuedNotificationsForUser (private)', () => {
     it('should do nothing when queue is empty', () => {
       expect(() => {
@@ -466,6 +708,22 @@ describe('NotificationService', () => {
     })
   })
 
+  describe('deliverQueued (private): what stays keeps to the per-user limit', () => {
+    it('merges the unsent with what came since and drops the oldest past the limit', () => {
+      const max = (service as any).MAX_QUEUE_SIZE_PER_USER as number
+      ;(service as any).io = undefined // nothing can be sent: every item stays for a retry
+      const batch = Array.from({ length: max }, (_, n) => ({ userId: 'user-1', event: 'e', data: { n }, timestamp: 0, seq: n - max, retryCount: 0 }))
+      for (let n = max; n < max + 10; n++) (service as any).queueNotification('user-1', 'e', { n })
+
+      ;(service as any).deliverQueued('user-1', batch)
+
+      const held = (service as any).notificationQueue.get('user-1') as Array<{ data: { n: number } }>
+      expect(held).to.have.lengthOf(max)
+      expect(held[0]?.data.n).to.equal(10)
+      expect(held[max - 1]?.data.n).to.equal(max + 9)
+    })
+  })
+
   describe('processQueuedNotificationsForUser - error in send', () => {
     it('should handle exception during send and increment retry', () => {
       const rooms = new Map()
@@ -553,7 +811,8 @@ describe('NotificationService', () => {
     it('should log queued notification count during shutdown', () => {
       const disconnectSockets = sinon.stub()
       const close = sinon.stub()
-      ;(service as any).io = { disconnectSockets, close }
+      // This replica's sockets: through the Redis adapter a plain disconnect would drop every replica's.
+      ;(service as any).io = { local: { disconnectSockets }, close }
       ;(service as any).queueNotification('user-1', 'event-1', {})
       ;(service as any).queueNotification('user-1', 'event-2', {})
       ;(service as any).queueNotification('user-2', 'event-3', {})
@@ -594,13 +853,15 @@ describe('NotificationService', () => {
       expect(result).to.be.false
     })
 
-    it('should return false when user is not connected', () => {
+    it('emits with no socket on this replica, since another replica may hold one', () => {
+      const emitStub = sinon.stub()
       ;(service as any).io = {
         sockets: { adapter: { rooms: new Map() } },
-        to: sinon.stub().returns({ emit: sinon.stub() }),
+        to: sinon.stub().returns({ emit: emitStub }),
       }
       const result = service.emitForceLogout('user-1')
-      expect(result).to.be.false
+      expect(result).to.be.true
+      expect(emitStub.calledOnceWith('force_logout', { reason: 'role_changed' })).to.be.true
     })
 
     it('should emit force_logout and return true when user is connected', () => {

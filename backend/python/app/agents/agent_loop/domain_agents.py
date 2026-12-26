@@ -52,6 +52,7 @@ from app.agents.agent_loop.answer_rules import multi_step_answer_rules
 from app.agents.agent_loop.search_query_guidance import keyword_search_query_rule
 from app.agents.agent_loop.sub_agent_prompt import build_sub_agent_prompt
 from app.utils.logging_fields import log_event
+from app.modules.agents.chat_extension import get_chat_extension
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.runtime.runtime import AgentRuntime
@@ -209,6 +210,10 @@ class DomainAgentDefinition:
     tool_names: frozenset[str] = frozenset()
     """Claim these exact registered tool names (for tools whose `app_name`
     is shared with unrelated tools, e.g. the synthetic ``"dynamic"`` bucket)."""
+
+    needs_tool: str | None = None
+    """The tool this domain's description promises: without it registered the
+    domain is not built, and its other tools stay with the top-level agent."""
 
     delegate_agents: tuple[str, ...] = ()
     """Names of OTHER domain agents this agent may call as tools — wired
@@ -381,6 +386,8 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             # image_generator tool the top level kept.
             "image_generator__generate_image",
         }),
+        # No sandbox, no run_code: the image tool alone must not offer code runs and files.
+        needs_tool="run_code",
         delegate_agents=("web_agent",),
         share_parent_results=True,
         extra_instructions=(
@@ -427,6 +434,8 @@ DOMAIN_AGENT_DEFINITIONS: tuple[DomainAgentDefinition, ...] = (
             "knowledgegraph__list_files",
             "knowledgegraph__fetch_record",
             "knowledgegraph__find_records_by_person",
+            # In place of find_records_by_person when record query is on; only one is registered.
+            "knowledgegraph__find_records",
         }),
         instructions_factory=_internal_exploration_instructions,
         max_turns=_EXPLORATION_MAX_TURNS,
@@ -486,10 +495,15 @@ def plan_domain_agents(
     claims: dict[str, list[str]] = {}
     claimed: set[str] = set()
     registered = tool_registry.names()
+    # Sub-agents share the parent's `AgentContext`, so `invocation` cannot tell them
+    # apart; these tools stay with the top-level assistant by never being claimed.
+    top_level_only = get_chat_extension().top_level_only_tool_prefixes()
     for definition in definitions:
+        if definition.needs_tool is not None and definition.needs_tool not in registered:
+            continue
         names: list[str] = []
         for name in registered:
-            if name in claimed:
+            if name in claimed or name.startswith(top_level_only):
                 continue
             tool = tool_registry.resolve_by_name(name)
             app_name = tool.app_name

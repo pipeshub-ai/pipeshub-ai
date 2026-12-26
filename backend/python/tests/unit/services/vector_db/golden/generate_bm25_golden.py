@@ -1,12 +1,14 @@
 """Regenerate bm25_golden.json from the installed fastembed.
 
-Run only when a re-index of stored sparse vectors is acceptable:
+Run only when a re-index of stored sparse vectors is acceptable (the "private" block is the NFC path a Private mode
+embeds with):
     python tests/unit/services/vector_db/golden/generate_bm25_golden.py
 The corpus is hand-written below; the expected vectors come from the app's own
 SparseEmbedder (embed_documents -> fastembed embed, embed_query -> query_embed).
 """
 import asyncio
 import json
+import os
 import pathlib
 
 from app.services.vector_db.sparse_embeddings import SparseEmbedder
@@ -57,7 +59,21 @@ QUERIES = [
 ]
 
 
+# A Private mode embeds NFC text (``sparse_embeddings.bm25_form``): documents and queries written in two Unicode forms.
+PRIVATE_DOCS = [
+    "Unicode normalisation: e\u0301 (combining) versus \u00e9 (precomposed); full-width ＡＢＣ１２３.",
+    "\u095bरूरी सूचना: आवेदन की अंतिम तिथि इकतीस जुलाई है।",
+    "\u091c\u093cरूरी सूचना: कार्यालय का समय सुबह दस बजे से शाम पाँच बजे तक रहेगा।",
+]
+PRIVATE_QUERIES = ["\u095bरूरी सूचना", "\u091c\u093cरूरी सूचना", "re\u0301sume\u0301", "r\u00e9sum\u00e9"]
+
+
+def _vector(v) -> dict:
+    return {"indices": [int(i) for i in v.indices], "values": [float(x) for x in v.values]}
+
+
 async def main() -> None:
+    os.environ["PIPESHUB_AI_MODE"] = "cloud"  # the top-level vectors are cloud's, whatever mode the shell exports
     e = SparseEmbedder()
     docs = await e.embed_documents(DOCS)
     queries = [await e.embed_query(q) for q in QUERIES]
@@ -66,6 +82,13 @@ async def main() -> None:
         "queries": QUERIES,
         "doc_vectors": [{"indices": [int(i) for i in v.indices], "values": [float(x) for x in v.values]} for v in docs],
         "query_vectors": [{"indices": [int(i) for i in v.indices], "values": [float(x) for x in v.values]} for v in queries],
+    }
+    os.environ["PIPESHUB_AI_MODE"] = "cpu"
+    out["private"] = {
+        "docs": PRIVATE_DOCS,
+        "queries": PRIVATE_QUERIES,
+        "doc_vectors": [_vector(v) for v in await e.embed_documents(PRIVATE_DOCS)],
+        "query_vectors": [_vector(await e.embed_query(q)) for q in PRIVATE_QUERIES],
     }
     path = pathlib.Path(__file__).with_name("bm25_golden.json")
     path.write_text(json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")

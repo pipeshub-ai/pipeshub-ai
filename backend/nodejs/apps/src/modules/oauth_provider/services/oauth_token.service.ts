@@ -2,7 +2,12 @@ import { injectable, inject } from 'inversify';
 import jwt, { Algorithm, Secret } from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { Logger } from '../../../libs/services/logger.service';
-import { forOrg } from '../../../libs/context/orgContext';
+import {
+  forOrg,
+  getCurrentOrgId,
+  inAccountOrg,
+} from '../../../libs/context/orgContext';
+import { docStore } from '../../../libs/repositories/store-select';
 import {
   AgentRegistrationStatus,
   getOAuthTokenRepository,
@@ -45,7 +50,7 @@ import {
 import { JwtConfig, getJwtKeyFromConfig } from '../../../libs/utils/jwtConfig';
 import {
   FIRST_PARTY_DEVICE_CLIENT_ID,
-  isPatClientId,
+  hasEditableKnowledgeLimit,
   stripTokenDisplayPrefix,
 } from '../constants/constants';
 import {
@@ -55,6 +60,7 @@ import {
 } from '../constants/agent-auth.constants';
 import { parseScopeString } from './scope.validator.service';
 import { hashOpaqueToken } from '../../../libs/repositories/oauth-token/token-hash';
+import { isValidId, newObjectId } from '../../../libs/repositories/ids';
 
 /**
  * A grant is covered only when it asks for something and every requested
@@ -70,6 +76,10 @@ export function isGrantCoveredBy(
   }
   return scopes.every((scope) => allowedScopes.includes(scope));
 }
+
+/** `jwt.verify` throws the parser's SyntaxError, not its own error, for a payload that is not JSON. */
+const isMalformedToken = (error: unknown): boolean =>
+  error instanceof jwt.JsonWebTokenError || error instanceof SyntaxError;
 
 /** What the personal-token views show; callers that need more pass their own. */
 const DEFAULT_TOKEN_LIST_LIMIT = 100;
@@ -205,6 +215,23 @@ export class OAuthTokenService {
       signOptions,
     );
 
+    // A refresh token if requested and user is present.
+    //
+    // Never for a delegated token, whatever the caller asked for. Its whole
+    // safety argument is that it lasts minutes, and a refresh token would
+    // turn it into a standing right to be that person — renewable long after
+    // the allow-list entry behind it was withdrawn. The check belongs here
+    // rather than at the call site so no future caller can opt back into it.
+    const refreshScopes = opts?.refreshScopes ?? scopes;
+    const issuesRefresh =
+      includeRefreshToken &&
+      opts?.actorUserId === undefined &&
+      refreshScopes.includes('offline_access');
+    // Kept with both tokens, so a replayed refresh token ends its own sign-in and no other.
+    const signInId = issuesRefresh
+      ? (opts?.signInId ?? newObjectId())
+      : undefined;
+
     // Store access token hash for revocation lookup
     const accessTokenHash = this.hashToken(accessToken);
     const storedAccessToken = await getOAuthTokenRepository().issueAccess({
@@ -217,6 +244,7 @@ export class OAuthTokenService {
       name: opts?.name,
       actorUserId: opts?.actorUserId,
       knowledgeLimit,
+      ...(userId && signInId !== undefined ? { signInId } : {}),
     });
 
     const result: GeneratedTokens = {
@@ -228,19 +256,7 @@ export class OAuthTokenService {
       scope: scopes.join(' '),
     };
 
-    // Generate refresh token if requested and user is present.
-    //
-    // Never for a delegated token, whatever the caller asked for. Its whole
-    // safety argument is that it lasts minutes, and a refresh token would
-    // turn it into a standing right to be that person — renewable long after
-    // the allow-list entry behind it was withdrawn. The check belongs here
-    // rather than at the call site so no future caller can opt back into it.
-    if (
-      includeRefreshToken &&
-      userId &&
-      opts?.actorUserId === undefined &&
-      scopes.includes('offline_access')
-    ) {
+    if (issuesRefresh && userId) {
       const refreshJti = randomUUID();
       const refreshTokenPayload: OAuthTokenPayload = {
         userId: userId,
@@ -249,7 +265,7 @@ export class OAuthTokenService {
         exp: now + app.refreshTokenLifetime,
         iat: now,
         jti: refreshJti,
-        scope: scopes.join(' '),
+        scope: refreshScopes.join(' '),
         client_id: app.clientId,
         tokenType: 'oauth',
         isRefreshToken: true,
@@ -274,7 +290,8 @@ export class OAuthTokenService {
         clientId: app.clientId,
         userId,
         orgId,
-        scopes,
+        scopes: refreshScopes,
+        signInId,
         expiresAt: new Date((now + app.refreshTokenLifetime) * 1000),
         // Stored as null when there is none, so a refresh can tell "no
         // limit" from a token issued before the limit was stored here.
@@ -287,7 +304,8 @@ export class OAuthTokenService {
     if (opts?.recheckAppScopes) {
       await this.revokeIfAppChanged(
         app.clientId,
-        scopes,
+        app.clientSecretEncrypted,
+        [...new Set([...scopes, ...refreshScopes])],
         // A personal access token's own limit is not the app's to change.
         opts.knowledgeLimit === undefined ? { knowledgeLimit } : undefined,
         result,
@@ -311,10 +329,13 @@ export class OAuthTokenService {
    * the insert closes the gap: if this read still sees the old values, the
    * save and its revocation come later and catch these tokens; if it sees the
    * new ones, they are revoked here. A limit that only widened keeps the
-   * tokens, which reach no more than the user agreed to.
+   * tokens, which reach no more than the user agreed to. A rotated client
+   * secret revokes every token the same way: a grant that read the old
+   * secret must not keep tokens stored after the rotation's revocation.
    */
   private async revokeIfAppChanged(
     clientId: string,
+    secretAtGrant: string | undefined,
     scopes: string[],
     signed: { knowledgeLimit: KnowledgeLimit | undefined } | undefined,
     tokens: GeneratedTokens,
@@ -323,6 +344,7 @@ export class OAuthTokenService {
       await getOAuthAppRepository().findLiveAllowedScopes(clientId);
     if (
       current &&
+      current.clientSecretEncrypted === secretAtGrant &&
       isGrantCoveredBy(scopes, current.allowedScopes) &&
       (signed === undefined ||
         isKnowledgeLimitWithin(signed.knowledgeLimit, current.knowledgeLimit))
@@ -368,7 +390,10 @@ export class OAuthTokenService {
    * verifies, signed with the key access tokens use. `typ` keeps it from
    * being read as an access token or the reverse.
    */
-  signAgentAssertion(registrationId: string): {
+  signAgentAssertion(
+    registrationId: string,
+    orgId: string,
+  ): {
     assertion: string;
     expiresAt: Date;
   } {
@@ -379,6 +404,8 @@ export class OAuthTokenService {
         iss: this.issuer,
         aud: this.issuer,
         sub: registrationId,
+        // The org that holds the registration: the grant and a revocation, which have no session, run as it.
+        orgId,
         jti: randomUUID(),
         iat: now,
         exp,
@@ -393,9 +420,26 @@ export class OAuthTokenService {
     return { assertion, expiresAt: new Date(exp * 1000) };
   }
 
-  /** False once the registration is revoked or gone; its row outlives every token it can issue. */
+  /**
+   * Runs `fn` as the org that holds a credential when nothing is bound yet on PostgreSQL: the org a token this service signed
+   * names, or one `orgId` looks up from a store (called only then). Otherwise (an org bound, MongoDB, no org) `fn` runs as it is.
+   */
+  async inCredentialOrg<T>(
+    orgId:
+      string | null | undefined | (() => Promise<string | null | undefined>),
+    fn: () => Promise<T>,
+    job = 'oauth.agent',
+  ): Promise<T> {
+    if (docStore() !== 'postgres' || getCurrentOrgId() !== undefined)
+      return fn();
+    const org = typeof orgId === 'function' ? await orgId() : orgId;
+    return org ? forOrg(org, job, fn) : fn();
+  }
+
+  /** False once the registration is revoked or gone; its row outlives every token it can issue. Read as the token's org. */
   private async isAgentRegistrationLive(
     registrationId: unknown,
+    orgId: string,
   ): Promise<boolean> {
     if (
       typeof registrationId !== 'string' ||
@@ -403,8 +447,10 @@ export class OAuthTokenService {
     ) {
       return false;
     }
-    const reg = await getOAuthTokenRepository().findAgentRegistrationById(
-      registrationId.slice(REGISTRATION_ID_PREFIX.length),
+    const reg = await this.inCredentialOrg(orgId, () =>
+      getOAuthTokenRepository().findAgentRegistrationById(
+        registrationId.slice(REGISTRATION_ID_PREFIX.length),
+      ),
     );
     return (
       reg?.status === AgentRegistrationStatus.CLAIMED ||
@@ -412,8 +458,11 @@ export class OAuthTokenService {
     );
   }
 
-  /** The registration id an assertion names; any defect is an invalid_grant. */
-  verifyAgentAssertion(assertion: string): string {
+  /** The registration an assertion names, and the org it was signed for (absent on an older assertion); any defect is an invalid_grant. */
+  verifyAgentAssertion(assertion: string): {
+    registrationId: string;
+    orgId?: string;
+  } {
     try {
       const header = jwt.decode(assertion, { complete: true })?.header;
       if (header?.typ !== ASSERTION_TYP) {
@@ -430,7 +479,12 @@ export class OAuthTokenService {
       ) {
         throw new InvalidGrantError('assertion names no registration');
       }
-      return payload.sub;
+      return {
+        registrationId: payload.sub,
+        ...(typeof payload.orgId === 'string' && payload.orgId !== ''
+          ? { orgId: payload.orgId }
+          : {}),
+      };
     } catch (error) {
       if (error instanceof InvalidGrantError) throw error;
       throw new InvalidGrantError('assertion is invalid or expired');
@@ -465,10 +519,10 @@ export class OAuthTokenService {
         throw new InvalidTokenError('Token has been revoked');
       }
 
-      // A personal access token's owner can change its limit after it is
-      // signed, so the stored one is the limit. An OAuth app's token keeps the
-      // limit its user agreed to, which is the one it was signed with.
-      if (isPatClientId(payload.client_id)) {
+      // An editable limit (a personal access token's) can change after the
+      // token is signed, so the stored one is the limit. An OAuth app's token
+      // keeps the limit its user agreed to, which is the one it was signed with.
+      if (hasEditableKnowledgeLimit(payload.client_id)) {
         const stored = readStoredKnowledgeLimit(storedToken.knowledgeLimit);
         if (stored === 'unreadable') {
           throw new InvalidTokenError("Token's access limit could not be read");
@@ -484,7 +538,10 @@ export class OAuthTokenService {
       // (by its owner, or with the agent app) only reaches them here.
       if (
         payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(payload.agent_registration_id))
+        !(await this.isAgentRegistrationLive(
+          payload.agent_registration_id,
+          storedToken.orgId,
+        ))
       ) {
         throw new InvalidTokenError('Token has been revoked');
       }
@@ -502,7 +559,7 @@ export class OAuthTokenService {
       if (error instanceof jwt.TokenExpiredError) {
         throw new ExpiredTokenError('Access token has expired');
       }
-      if (error instanceof jwt.JsonWebTokenError) {
+      if (isMalformedToken(error)) {
         throw new InvalidTokenError('Invalid access token');
       }
       throw error;
@@ -528,7 +585,7 @@ export class OAuthTokenService {
       if (error instanceof jwt.TokenExpiredError) {
         throw new ExpiredTokenError('Refresh token has expired');
       }
-      if (error instanceof jwt.JsonWebTokenError) {
+      if (isMalformedToken(error)) {
         throw new InvalidTokenError('Invalid refresh token');
       }
       throw error;
@@ -621,26 +678,27 @@ export class OAuthTokenService {
       );
     }
 
+    // The token endpoint has no session: the stored token's own writes run as the org it names (bound already on PostgreSQL).
+    const asTokenOrg = <T>(fn: () => Promise<T>): Promise<T> =>
+      inAccountOrg(storedToken.orgId, storedToken.userId, 'oauth.token', fn);
+
     if (this.isRotatedRefreshReplay(storedToken)) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
-      );
+      await asTokenOrg(() => this.rejectRefreshReplay(storedToken));
     }
 
     if (storedToken.isRevoked) {
       throw new InvalidTokenError('Refresh token has been revoked');
     }
 
-    // Determine scopes - can only be reduced, not expanded
-    let scopes = storedToken.scopes;
-    if (requestedScopes && requestedScopes.length > 0) {
-      // Filter to only include scopes that were in the original grant
-      scopes = requestedScopes.filter((s) => storedToken.scopes.includes(s));
-    }
-    // Nor beyond what the app allows now; it may have lost scopes since the grant.
-    scopes = scopes.filter((s) => app.allowedScopes.includes(s));
+    // What the grant still carries: the app may have lost scopes since.
+    const grantedScopes = storedToken.scopes.filter((s) =>
+      app.allowedScopes.includes(s),
+    );
+    // The access token can ask for less, never for more; the new refresh token keeps the grant's.
+    const scopes =
+      requestedScopes && requestedScopes.length > 0
+        ? requestedScopes.filter((s) => grantedScopes.includes(s))
+        : grantedScopes;
     if (scopes.length === 0) {
       // Before rotation: a refresh that no longer overlaps the app must not
       // burn the client's still-valid refresh token.
@@ -653,12 +711,8 @@ export class OAuthTokenService {
     // presenting the same token only one rotates it; the other has lost the
     // token and must not be issued a second pair.
     const repo = getOAuthTokenRepository();
-    if (!(await repo.rotateRefresh(storedToken._id))) {
-      await this.rejectRefreshReplay(
-        storedToken.clientId,
-        storedToken.userId,
-        storedToken._id,
-      );
+    if (!(await asTokenOrg(() => repo.rotateRefresh(storedToken._id)))) {
+      await asTokenOrg(() => this.rejectRefreshReplay(storedToken));
     }
 
     // Generate new tokens
@@ -678,6 +732,8 @@ export class OAuthTokenService {
         recheckAppScopes: true,
         grantedKnowledgeLimit: storedToken.knowledgeLimit,
         audience,
+        refreshScopes: grantedScopes,
+        signInId: this.signInOf(storedToken),
       },
     );
 
@@ -691,11 +747,7 @@ export class OAuthTokenService {
           ? this.hashToken(newTokens.refreshToken)
           : undefined,
       );
-      await repo.revokeAllForClientUserBecause(
-        app.clientId,
-        storedToken.userId,
-        REFRESH_REUSE_DETECTED,
-      );
+      await this.endSignIn(storedToken);
       throw new InvalidGrantError('Refresh token has already been used');
     }
 
@@ -717,27 +769,47 @@ export class OAuthTokenService {
     );
   }
 
+  /** The sign-in a refresh token belongs to; undefined for one issued before sign-ins were told apart. */
+  private signInOf(token: RefreshTokenDto): string | undefined {
+    const id = token.previousTokenHash;
+    return id !== undefined && isValidId(id) ? id : undefined;
+  }
+
+  /**
+   * Revokes every token of the sign-in a replayed refresh token belongs to. One that does not say which it is may
+   * belong to any of them, so then all the user's sign-ins with that client end.
+   */
+  private async endSignIn(token: RefreshTokenDto): Promise<void> {
+    const signIn = this.signInOf(token);
+    const repo = getOAuthTokenRepository();
+    if (signIn === undefined) {
+      await repo.revokeAllForClientUserBecause(
+        token.clientId,
+        token.userId,
+        REFRESH_REUSE_DETECTED,
+      );
+      return;
+    }
+    await repo.revokeSignInBecause(
+      token.clientId,
+      token.userId,
+      signIn,
+      REFRESH_REUSE_DETECTED,
+    );
+  }
+
   /**
    * A used refresh token presented again: revoke the grant (RFC 6819) and
    * refuse. Flag first so a winner still minting sees the replay after it
    * inserts its pair.
    */
-  private async rejectRefreshReplay(
-    clientId: string,
-    userId: string,
-    refreshId: string,
-  ): Promise<never> {
+  private async rejectRefreshReplay(token: RefreshTokenDto): Promise<never> {
     this.logger.warn(
-      'Refresh token reuse detected. Revoking all tokens for this client and user',
-      { client_id: clientId, user_id: userId },
+      'Refresh token reuse detected. Revoking the tokens of its sign-in',
+      { client_id: token.clientId, user_id: token.userId },
     );
-    const repo = getOAuthTokenRepository();
-    await repo.flagRefreshReplayed(refreshId);
-    await repo.revokeAllForClientUserBecause(
-      clientId,
-      userId,
-      REFRESH_REUSE_DETECTED,
-    );
+    await getOAuthTokenRepository().flagRefreshReplayed(token._id);
+    await this.endSignIn(token);
     throw new InvalidGrantError('Refresh token has already been used');
   }
 
@@ -759,21 +831,56 @@ export class OAuthTokenService {
     // RFC 7009: The authorization server validates...that the token was issued to the client
     // We include clientId in the query to ensure the token belongs to this client
 
-    if (!tokenType || tokenType === 'access_token') {
-      if (await repo.revokeAccessByHash(tokenHash, clientId)) {
-        this.logger.info('Access token revoked', { client_id: clientId });
-        return true;
+    const revokeAccess = async (): Promise<boolean> => {
+      if (
+        !(await this.inHolderOrg(tokenHash, 'access', () =>
+          repo.revokeAccessByHash(tokenHash, clientId),
+        ))
+      ) {
+        return false;
       }
-    }
-
-    if (!tokenType || tokenType === 'refresh_token') {
-      if (await repo.revokeRefreshByHash(tokenHash, clientId)) {
-        this.logger.info('Refresh token revoked', { client_id: clientId });
-        return true;
+      this.logger.info('Access token revoked', { client_id: clientId });
+      return true;
+    };
+    const revokeRefresh = async (): Promise<boolean> => {
+      if (
+        !(await this.inHolderOrg(tokenHash, 'refresh', () =>
+          repo.revokeRefreshByHash(tokenHash, clientId),
+        ))
+      ) {
+        return false;
       }
-    }
+      this.logger.info('Refresh token revoked', { client_id: clientId });
+      return true;
+    };
 
-    return false;
+    // RFC 7009 §2.1: the hint only orders the lookup; a wrong hint must still revoke.
+    return tokenType === 'refresh_token'
+      ? (await revokeRefresh()) || (await revokeAccess())
+      : (await revokeAccess()) || (await revokeRefresh());
+  }
+
+  /**
+   * The revocation endpoint has no session: on PostgreSQL the revoke runs as the org that holds the live token. An org already
+   * bound is kept, and an unknown token runs as before (it revokes nothing).
+   */
+  private inHolderOrg(
+    tokenHash: string,
+    kind: 'access' | 'refresh',
+    revoke: () => Promise<boolean>,
+  ): Promise<boolean> {
+    return this.inCredentialOrg(
+      async () => {
+        const lookup = getIdentityLookup();
+        const held =
+          kind === 'access'
+            ? await lookup.resolveToken(tokenHash)
+            : await lookup.resolveRefresh(tokenHash);
+        return held?.orgId;
+      },
+      revoke,
+      'oauth.revoke',
+    );
   }
 
   /**
@@ -783,8 +890,9 @@ export class OAuthTokenService {
   async revokeAgentToken(token: string): Promise<boolean> {
     const repo = getOAuthTokenRepository();
     let registrationId: string | undefined;
+    let orgId: string | undefined;
     try {
-      registrationId = this.verifyAgentAssertion(token);
+      ({ registrationId, orgId } = this.verifyAgentAssertion(token));
     } catch {
       // not an assertion: it may still be an access token
     }
@@ -799,17 +907,20 @@ export class OAuthTokenService {
         if (typeof payload.agent_registration_id !== 'string') return false;
         registrationId = payload.agent_registration_id;
         accessClient = payload.client_id;
+        orgId = payload.orgId;
       } catch {
         return false;
       }
     }
     if (!registrationId.startsWith(REGISTRATION_ID_PREFIX)) return false;
-    if (accessClient) {
-      await repo.revokeAccessByHash(this.hashToken(token), accessClient);
-    }
-    await repo.revokeAgentRegistration(
-      registrationId.slice(REGISTRATION_ID_PREFIX.length),
-    );
+    const id = registrationId.slice(REGISTRATION_ID_PREFIX.length);
+    // No session here: the revoke runs as the org the signed token names (an older assertion names none and runs as before).
+    await this.inCredentialOrg(orgId, async () => {
+      if (accessClient) {
+        await repo.revokeAccessByHash(this.hashToken(token), accessClient);
+      }
+      await repo.revokeAgentRegistration(id);
+    });
     this.logger.info('Agent registration revoked by token', {
       registration_id: registrationId,
     });
@@ -857,8 +968,11 @@ export class OAuthTokenService {
    * This one is for "this identity is gone", where leaving a credential alive
    * because it was issued by a different client would defeat the point.
    */
-  async revokeEveryTokenForUser(userId: string): Promise<void> {
-    await getOAuthTokenRepository().revokeAllForUser(userId);
+  async revokeEveryTokenForUser(
+    userId: string,
+    reason?: string,
+  ): Promise<void> {
+    await getOAuthTokenRepository().revokeAllForUser(userId, reason);
     await getOAuthTokenRepository().revokeAgentRegistrationsForUser(userId);
   }
 
@@ -887,62 +1001,68 @@ export class OAuthTokenService {
     token: string,
     clientId: string,
   ): Promise<IntrospectResponse> {
+    let payload: OAuthTokenPayload;
     try {
-      const payload = jwt.verify(token, this.verifyKey, {
+      payload = jwt.verify(token, this.verifyKey, {
         algorithms: [this.algorithm],
       }) as OAuthTokenPayload;
-      if (parseScopeString(payload.scope).length === 0) {
-        return { active: false };
-      }
-      const tokenHash = this.hashToken(token);
-
-      // RFC 7662: Validate that the token was issued to the requesting client
-      // Or the requesting client is authorized to introspect tokens (resource server)
-      // For now, we only allow the token's client to introspect it
-      if (payload.client_id !== clientId) {
-        // Return inactive rather than error to prevent information disclosure
-        return { active: false };
-      }
-
-      // Check revocation
-      const storedToken = !payload.isRefreshToken
-        ? await getIdentityLookup().resolveToken(tokenHash)
-        : await getIdentityLookup().resolveRefresh(tokenHash);
-
-      if (!storedToken) {
-        return { active: false };
-      }
-
-      // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
-      if (
-        payload.agent_registration_id !== undefined &&
-        !(await this.isAgentRegistrationLive(payload.agent_registration_id))
-      ) {
-        return { active: false };
-      }
-
-      // Build introspection response per RFC 7662
-      const response: IntrospectResponse = {
-        active: true,
-        scope: payload.scope,
-        client_id: payload.client_id,
-        token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
-        exp: payload.exp,
-        iat: payload.iat,
-        user_id: payload.userId,
-        iss: payload.iss,
-        jti: payload.jti,
-      };
-
-      // RFC 7662: Add username if available (for user tokens)
-      if (storedToken.userId) {
-        response.username = storedToken.userId;
-      }
-
-      return response;
     } catch {
+      // RFC 7662 2.2: a token that does not verify (malformed, expired, another key) is inactive.
       return { active: false };
     }
+    // A store read that fails throws: RFC 7662 2.3, the caller is answered an error, not an inactive token.
+    if (parseScopeString(payload.scope).length === 0) {
+      return { active: false };
+    }
+    const tokenHash = this.hashToken(token);
+
+    // RFC 7662: Validate that the token was issued to the requesting client
+    // Or the requesting client is authorized to introspect tokens (resource server)
+    // For now, we only allow the token's client to introspect it
+    if (payload.client_id !== clientId) {
+      // Return inactive rather than error to prevent information disclosure
+      return { active: false };
+    }
+
+    // Check revocation
+    const storedToken = !payload.isRefreshToken
+      ? await getIdentityLookup().resolveToken(tokenHash)
+      : await getIdentityLookup().resolveRefresh(tokenHash);
+
+    if (!storedToken) {
+      return { active: false };
+    }
+
+    // Same rule as verifyAccessToken: revoking a registration does not touch its tokens' rows.
+    if (
+      payload.agent_registration_id !== undefined &&
+      !(await this.isAgentRegistrationLive(
+        payload.agent_registration_id,
+        storedToken.orgId,
+      ))
+    ) {
+      return { active: false };
+    }
+
+    // Build introspection response per RFC 7662
+    const response: IntrospectResponse = {
+      active: true,
+      scope: payload.scope,
+      client_id: payload.client_id,
+      token_type: !payload.isRefreshToken ? 'Bearer' : 'refresh_token',
+      exp: payload.exp,
+      iat: payload.iat,
+      user_id: payload.userId,
+      iss: payload.iss,
+      jti: payload.jti,
+    };
+
+    // RFC 7662: Add username if available (for user tokens)
+    if (storedToken.userId) {
+      response.username = storedToken.userId;
+    }
+
+    return response;
   }
 
   /**
@@ -1033,7 +1153,8 @@ export class OAuthTokenService {
   }
 
   /**
-   * List a client's active access tokens with real pagination — unlike
+   * List a client's unexpired access tokens (live, or revoked because their
+   * owner was removed) with real pagination — unlike
    * {@link listTokensForApp}, which caps at a fixed 100 rows. Used for
    * org-admin PAT listing, where silently dropping tokens past the
    * hundredth would defeat the point of a complete-visibility view.
@@ -1044,7 +1165,7 @@ export class OAuthTokenService {
     limit: number,
   ): Promise<{ tokens: TokenListItem[]; total: number }> {
     const { rows: tokens, total } =
-      await getOAuthTokenRepository().listLiveAccessForClientPage(
+      await getOAuthTokenRepository().listAccessForClientPage(
         clientId,
         page,
         limit,
@@ -1100,7 +1221,7 @@ export class OAuthTokenService {
 
   /**
    * Replace the knowledge limit stored on one live access token, scoped to the
-   * owning client and user. Only a personal access token's limit is read back
+   * owning client and user. Only an editable limit (hasEditableKnowledgeLimit) is read back
    * from storage on each request; every other token keeps the one it was
    * signed with. Returns the updated token, or null when there is none.
    */
@@ -1180,8 +1301,8 @@ export class OAuthTokenService {
     }
     const touch = (): Promise<void> =>
       getOAuthTokenRepository().touchAccessLastUsed(token._id, new Date());
-    // this runs after authentication, outside a request's org: PostgreSQL needs the token's
-    await (token.orgId ? forOrg(token.orgId, 'oauth.touch', touch) : touch());
+    // this runs after authentication, outside a request's org: the write runs as the token's (a token naming none is not stamped)
+    if (token.orgId) await forOrg(token.orgId, 'oauth.touch', touch);
   }
 
   /**

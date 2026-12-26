@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import urllib.error
@@ -31,13 +32,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 CREDENTIALS = ROOT / ".local" / "credentials.env"
 
+# What a personal access token's default scopes always get. The others
+# (chat, agents, the code-graph tools) depend on scopes, admin settings and
+# indexed repositories, so they are exercised only when offered.
 EXPECTED_TOOLS = [
-    "pipeshub_chat",
     "pipeshub_search",
+    "pipeshub_get_record_content",
     "pipeshub_sources",
     "pipeshub_directory",
     "pipeshub_download_record",
-    "pipeshub_agents",
 ]
 
 
@@ -175,6 +178,11 @@ def main() -> int:
         action="store_true",
         help="Skip pipeshub_download_record even if a recordId is available",
     )
+    parser.add_argument(
+        "--query",
+        default="bug bash",
+        help="Search query; pick one that matches your indexed data",
+    )
     args = parser.parse_args()
 
     if not args.credentials.is_file():
@@ -241,6 +249,7 @@ def main() -> int:
             for t in listed.get("tools", [])
             if isinstance(t, dict) and t.get("name")
         ]
+        offered = set(names)
         missing = [t for t in EXPECTED_TOOLS if t not in names]
         if missing:
             print(f"FAIL  tools/list missing {missing}; available={names}")
@@ -296,20 +305,23 @@ def main() -> int:
         fails += 1
 
     # --- pipeshub_agents ---
-    try:
-        result, session_id = _call_tool(
-            url, token, session_id, "pipeshub_agents", {}, rpc_id=12
-        )
-        text = _tool_text(result)
-        if result.get("isError"):
-            raise RuntimeError(text)
-        print("PASS  pipeshub_agents")
-    except UnreachableError as exc:
-        print(f"SKIP  pipeshub_agents: {exc}")
-        return 2
-    except RuntimeError as exc:
-        print(f"FAIL  pipeshub_agents: {exc}")
-        fails += 1
+    if "pipeshub_agents" not in offered:
+        print("SKIP  pipeshub_agents (not offered to this token)")
+    else:
+        try:
+            result, session_id = _call_tool(
+                url, token, session_id, "pipeshub_agents", {}, rpc_id=12
+            )
+            text = _tool_text(result)
+            if result.get("isError"):
+                raise RuntimeError(text)
+            print("PASS  pipeshub_agents")
+        except UnreachableError as exc:
+            print(f"SKIP  pipeshub_agents: {exc}")
+            return 2
+        except RuntimeError as exc:
+            print(f"FAIL  pipeshub_agents: {exc}")
+            fails += 1
 
     # --- pipeshub_search ---
     record_id = None
@@ -319,27 +331,60 @@ def main() -> int:
             token,
             session_id,
             "pipeshub_search",
-            {"query": "bug bash", "limit": 3},
+            {"query": args.query, "limit": 3},
             rpc_id=13,
         )
         text = _tool_text(result, limit=None)
         if isinstance(result, dict) and result.get("isError"):
             raise RuntimeError(text[:500])
+        # Results are text: one numbered hit per record, each with a
+        # `recordId: <id>` line. Older servers returned JSON with `hits`.
         try:
-            parsed = json.loads(text) if text.strip().startswith("{") else {}
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"search result was not JSON: {exc}") from None
-        hits = parsed.get("hits") if isinstance(parsed, dict) else None
-        if isinstance(hits, list) and hits and isinstance(hits[0], dict):
-            record_id = hits[0].get("recordId")
-        hit_count = len(hits) if isinstance(hits, list) else 0
-        print(f"PASS  pipeshub_search (hits={hit_count})")
+            parsed = json.loads(text) if text.strip().startswith("{") else None
+        except json.JSONDecodeError:
+            parsed = None
+        # JSON (PIPESHUB_MCP_RESULT_FORMAT=json) lists them under `records`.
+        rows = None
+        if isinstance(parsed, dict):
+            rows = parsed.get("records") or parsed.get("hits")
+        if isinstance(rows, list):
+            ids = [r.get("recordId") for r in rows if isinstance(r, dict) and r.get("recordId")]
+        else:
+            ids = re.findall(r"recordId\"?:\s*\"?([0-9A-Za-z_-]+)", text)
+        record_id = ids[0] if ids else None
+        print(f"PASS  pipeshub_search (hits={len(ids)})")
     except UnreachableError as exc:
         print(f"SKIP  pipeshub_search: {exc}")
         return 2
     except RuntimeError as exc:
         print(f"FAIL  pipeshub_search: {exc}")
         fails += 1
+
+    # --- pipeshub_get_record_content ---
+    if not record_id:
+        print("SKIP  pipeshub_get_record_content (no recordId from search)")
+    else:
+        try:
+            result, session_id = _call_tool(
+                url,
+                token,
+                session_id,
+                "pipeshub_get_record_content",
+                {"recordId": record_id},
+                rpc_id=16,
+            )
+            text = _tool_text(result)
+            if result.get("isError"):
+                raise RuntimeError(text)
+            if record_id not in text:
+                raise RuntimeError("the record's text does not name the record read")
+            print("PASS  pipeshub_get_record_content")
+        except UnreachableError as exc:
+            print(f"SKIP  pipeshub_get_record_content: {exc}")
+            return 2
+        except RuntimeError as exc:
+            print(f"FAIL  pipeshub_get_record_content: {exc}")
+            fails += 1
 
     # --- pipeshub_download_record ---
     if args.skip_download:
@@ -370,6 +415,8 @@ def main() -> int:
     # --- pipeshub_chat ---
     if args.skip_chat:
         print("SKIP  pipeshub_chat (--skip-chat)")
+    elif "pipeshub_chat" not in offered:
+        print("SKIP  pipeshub_chat (not offered: needs conversation:chat)")
     else:
         try:
             result, session_id = _call_tool(

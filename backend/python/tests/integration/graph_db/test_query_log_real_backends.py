@@ -86,7 +86,7 @@ async def test_unique_violation_is_one_conflict_record_without_the_value(backend
     fields = log_record_fields(record)
     assert fields["backend"] == name and fields["error_class"] == "conflict" and record.levelno == logging.WARNING
     assert fields["code"] == (1210 if name == "arango" else "Neo.ClientError.Schema.ConstraintValidationFailed")
-    assert fields["caller"].endswith(".batch_upsert_nodes")
+    assert fields["caller"].endswith("._upsert_nodes" if name == "arango" else ".batch_upsert_nodes")
     assert not [r for r in caplog.records if EMAIL in r.getMessage() or EMAIL in str(vars(r))]
 
 
@@ -126,3 +126,19 @@ async def test_slow_call(backend, caplog, monkeypatch) -> None:
     fields = log_record_fields(record)
     assert record.getMessage() == "db.query.slow" and fields["threshold_ms"] == 50 and fields["duration_ms"] >= 50
     assert fields["caller"] == "test_query_log_real_backends._query"
+
+
+@pytest.mark.arango_only
+async def test_get_document_failure_names_the_provider_caller(backend, caplog) -> None:
+    """The metrics around ``get_document`` must not become the caller a ``db.query`` record names."""
+    name, provider = backend
+
+    async def provider_method() -> object:
+        return await provider.http_client.get_document("no_such_collection_for_log", "k", raise_on_error=True)
+
+    with caplog.at_level(logging.DEBUG, logger=LOGGER), pytest.raises(Exception):  # noqa: B017
+        await provider_method()
+    (record,) = _records(caplog)
+    fields = log_record_fields(record)
+    assert fields["caller"].endswith(".provider_method") and "graph_call_metrics" not in fields["caller"]
+    assert record.filename == "test_query_log_real_backends.py"

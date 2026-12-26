@@ -18,7 +18,9 @@ Environment variables used:
   OPENSEARCH_HOST       (required for OpenSearch)
   OPENSEARCH_PORT       (default: 9299)
   QDRANT_HOST           (required for Qdrant)
-  QDRANT_PORT           (default: 6334)
+  QDRANT_PORT           (the REST port; default QDRANT_IT_PORT, else 6333. Not the gRPC port: the record index
+                         and the other REST calls go to it)
+  QDRANT_GRPC_PORT      (default: 6334)
   QDRANT_PREFER_GRPC    (default: true; false talks REST to QDRANT_PORT only)
 """
 
@@ -28,6 +30,7 @@ import pytest
 
 from app.services.vector_db.models import HealthStatus
 from tests.support import it_backends
+from tests.support.exact_at_cap import deselect_exact_at_cap
 
 # The writers read the epoch of their collection; a test that stands in a mock for the configuration service gets a fixed token.
 from tests.support.mock_config_epoch import (
@@ -122,7 +125,8 @@ async def qdrant_service():
     from app.services.vector_db.qdrant.qdrant import QdrantService
 
     host = it_backends.endpoint("QDRANT_HOST")
-    port = int(os.environ.get("QDRANT_PORT", "6334"))
+    # `port` is the REST port, `grpc_port` the gRPC one, as in production (QDRANT_PORT 6333, QDRANT_GRPC_PORT 6334).
+    port = int(os.environ.get("QDRANT_PORT") or os.environ.get("QDRANT_IT_PORT") or "6333")
     # "false" keeps a test container on other ports off whatever else listens on 6334.
     prefer_grpc = os.environ.get("QDRANT_PREFER_GRPC", "true").strip().lower() not in {"0", "false", "no"}
     config = QdrantConfig.from_dict({"host": host, "port": port, "prefer_grpc": prefer_grpc,
@@ -131,3 +135,7 @@ async def qdrant_service():
     await _connect_or_skip(svc, "Qdrant", host, port)
     yield svc
     await svc.disconnect()
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    deselect_exact_at_cap(config, items)

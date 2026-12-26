@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Box, Text, Button, TextField, Tooltip, Flex } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { KbNodeNameIcon } from '../../utils/kb-node-name-icon';
 import {
   ELEMENT_HEIGHT,
@@ -212,7 +213,7 @@ export function FolderTreeItem({
         }))
       : []),
     canEdit && !!onRename && {
-      icon: 'edit',
+      icon: 'drive_file_rename_outline',
       label: t('menu.rename'),
       onClick: handleRenameStart,
       permissionLocked: !groupPermissions.canEdit,
@@ -407,8 +408,8 @@ export function FolderTreeItem({
         </Flex>
       </Box>
 
-      {isExpanded &&
-        node.children.map((child) => (
+      <Fold open={isExpanded}>
+        {node.children.map((child) => (
           <FolderTreeItem
             key={child.id}
             node={child}
@@ -427,6 +428,7 @@ export function FolderTreeItem({
             showRootLines={showRootLines}
           />
         ))}
+      </Fold>
       {showNestedChildrenLoadMore ? (
         <SidebarLoadMoreButton
           onClick={() => void loadMoreNodeChildrenPage(node.id)}

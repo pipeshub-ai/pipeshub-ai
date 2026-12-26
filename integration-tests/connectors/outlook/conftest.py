@@ -16,6 +16,10 @@ Created per run and removed at teardown, all named ``PHIT-<run>``:
 - conversations in the seed group (posted by mailing the group's address — Graph has no
   app-only API to start a group conversation);
 - a throwaway M365 group and an AAD user (incremental "added"/"deleted" cases).
+
+Optional (``OUTLOOK_TEST_SHARED_MAILBOX``): a pre-provisioned shared mailbox that P has Full Access to
+and S does not. P mails it per run; the shared-mailbox cases skip when it is unset or the app lacks
+the Exchange Online permission that shared mailboxes need.
 """
 
 from __future__ import annotations
@@ -114,6 +118,11 @@ class OutlookWorld:
     group_id: str
     group_mail: str
     group_domain: str
+    # The shared mailbox, or None with the reason its cases skip.
+    shared: Mailbox | None = None
+    shared_skip: str = ""
+    # Every shared mailbox in the tenant, so a filter can exclude them all.
+    shared_addresses: list[str] = field(default_factory=list)
     folders: dict[str, str] = field(default_factory=dict)
     messages: dict[str, str] = field(default_factory=dict)
     attachments: dict[str, str] = field(default_factory=dict)
@@ -381,6 +390,18 @@ async def _seed_world(helper: OutlookSourceHelper, world: OutlookWorld) -> None:
         helper, world, "group", (C.GROUP_ATTACHMENT_NAME, C.DEFAULT_ATTACHMENT_BYTES, "text/plain")
     )
 
+    if world.shared is not None:
+        # P → shared mailbox: its Inbox copy is what P (Full Access) reads and S does not.
+        s["shared"] = world.name("shared")
+        await helper.send_mail(p, s["shared"], f"<p>{C.MAIL_BODY_MARKER} shared</p>", [world.shared.email])
+        shared_copy = await poll_message(
+            helper, world.shared.source_id, s["shared"], "inbox", "mail in the shared mailbox's inbox"
+        )
+        m["shared"] = shared_copy.id
+        world.extra_message_ids.append((world.shared.source_id, shared_copy.id))
+        p_sent_shared = await poll_message(helper, p, s["shared"], "sentitems", "shared mail in P sent items")
+        world.extra_message_ids.append((p, p_sent_shared.id))
+
 
 async def set_membership(helper: OutlookSourceHelper, world: OutlookWorld, user_id: str, member: bool) -> None:
     """Force a seed-group membership state, remembering the original so teardown restores it."""
@@ -470,7 +491,7 @@ async def _teardown_world(helper: OutlookSourceHelper, world: OutlookWorld) -> N
     for user_id, message_id in world.extra_message_ids:
         await attempt(f"message {message_id}", helper.permanent_delete_message(user_id, message_id))
     done = {mid for _, mid in world.extra_message_ids} | set(world.messages.values()) | set(world.bulk_message_ids)
-    for mailbox in (world.primary, world.secondary):
+    for mailbox in (world.primary, world.secondary, *([world.shared] if world.shared else [])):
         await attempt(f"message sweep of {mailbox.email}", sweep_messages(mailbox.source_id, done))
         await attempt(f"stale folder sweep of {mailbox.email}", sweep_stale_folders(mailbox.source_id))
     for label, thread_id in world.group_threads.items():
@@ -529,6 +550,19 @@ async def outlook_world(
         group_domain=group_mail.split("@", 1)[1],
     )
     world.throwaway_group_mail = f"phitgrp{world.run}@{world.group_domain}"
+    shared_address = _env("OUTLOOK_TEST_SHARED_MAILBOX")
+    if not shared_address:
+        world.shared_skip = "OUTLOOK_TEST_SHARED_MAILBOX is not set"
+    elif not await helper.has_exchange_access():
+        world.shared_skip = "the app lacks the Exchange.ManageAsApp permission that shared mailboxes need"
+    else:
+        try:
+            # Needs the Exchange role too, not only the permission the check above reads.
+            world.shared_addresses = await helper.shared_mailbox_addresses()
+        except Exception as e:
+            world.shared_skip = f"the tenant's shared mailbox list could not be read ({type(e).__name__})"
+        else:
+            world.shared = await _resolve_mailbox(helper, shared_address)
     try:
         for mailbox in (primary, secondary):
             mailbox.pipeshub_user_id, created = ensure_pipeshub_user_exists(users_client, mailbox.email)
@@ -550,18 +584,21 @@ async def outlook_world(
 
 
 def baseline_sync_values(world: OutlookWorld) -> dict[str, Any]:
-    """The scope every phase returns to: both seed mailboxes, seed + throwaway group, mail since the run.
+    """The scope every phase returns to: both seed mailboxes (and the shared one), seed + throwaway group, mail since the run.
 
     The received-date cutoff keeps the real mailboxes' history out of the sync (fast, and no
     unrelated mail is copied), while every message this run creates falls after it.
     """
     cutoff = world.started_at - timedelta(minutes=C.RECEIVED_CUTOFF_SLACK_MINUTES)
-    return {
+    values = {
         "users": list_value("in", [world.primary.email, world.secondary.email]),
         "groups": list_value("in", [world.group_mail, world.throwaway_group_mail]),
         "custom_folders": bool_value(True),
         "received_date": datetime_after(int(cutoff.timestamp() * 1000)),
     }
+    # Only the seed shared mailbox, or none: the tenant's other shared mailboxes stay out of the run.
+    values["shared_mailboxes"] = list_value("in", [world.shared.email if world.shared else C.NO_SHARED_MAILBOX])
+    return values
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="session")

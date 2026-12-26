@@ -1,13 +1,20 @@
 'use client';
 
 import React, { useEffect, useMemo, useCallback, useRef, useState, Suspense } from 'react';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
+import { keepHeldQuestion } from '@/app/(main)/chat/utils/queued-send';
 import { pagePaddingX } from '@/app/components/ui/responsive';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Flex, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { useAuthStore, useMemberAccountActions, UsersPageHeaderActions } from '@/config';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { apiErrorStatus } from '@/lib/api/caught-api-error';
+import { asSentence } from '@/lib/api/error-description';
 import { useNewestRequest } from '@/lib/hooks/use-newest-request';
+import { resolveOpener } from '@/lib/hooks/use-focus-return';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { formatDate } from '@/lib/utils/formatters';
 import { FilterDropdown, DateRangePicker } from '@/app/components/ui';
@@ -29,13 +36,13 @@ import type { ColumnConfig } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import type { FilterChipConfig } from '../components/entity-filter-bar';
 import type { RowAction } from '../components/entity-row-action-menu';
-import { isProcessedError } from '@/lib/api';
-import { USER_ROLES, INVITE_ROLE_OPTIONS, isMaxOrgAdminsErrorMessage, userRoleLabel } from '../constants';
+import { USER_ROLES, INVITE_ROLE_OPTIONS, userRoleLabel } from '../constants';
 import { useUsersStore } from './store';
-import { UsersApi } from './api';
-import { ProfileApi } from '../profile/api';
+import { UsersApi, type BulkResult } from './api';
+import { describeBulkFailures } from './bulk-failures';
+import { useChangeRole } from './use-change-role';
 import { SmtpApi } from '../mail/api';
-import type { User } from './types';
+import type { User, UsersFilter } from './types';
 import { dateFilterToRange } from './date-filter';
 import { InviteUsersSidebar, UserProfileSidebar } from './components';
 import { RemoveUserDialog, removedUserDescription } from './components/remove-user-dialog';
@@ -44,6 +51,7 @@ import {
   userStatus,
   type AccountSwitch,
 } from './components/deactivate-user-dialog';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
 
 // ========================================
@@ -68,11 +76,24 @@ const STATUS_OPTIONS = [
   { value: 'Active', label: 'Active', icon: 'check_circle', iconColor: 'var(--accent-11)' },
   { value: 'Pending', label: 'Pending', icon: 'schedule', iconColor: 'var(--amber-11)' },
   { value: 'Blocked', label: 'Blocked', icon: 'block', iconColor: 'var(--red-11)' },
+  { value: 'Deactivated', label: 'Deactivated', icon: 'person_off', iconColor: 'var(--slate-11)' },
 ];
 
 // ========================================
 // Page Component
 // ========================================
+
+/** The list a bulk action's selection belongs to: page, page size, search and filters. */
+type BulkListView = readonly unknown[];
+
+function currentBulkListView(): BulkListView {
+  const { page, limit, searchQuery, filters } = useUsersStore.getState();
+  return [page, limit, searchQuery, filters];
+}
+
+function isSameBulkListView(a: BulkListView, b: BulkListView): boolean {
+  return a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+}
 
 function UsersPageContent() {
   const { t } = useTranslation();
@@ -104,16 +125,45 @@ function UsersPageContent() {
   // SMTP is required to send invite emails — the invite APIs 500 without it.
   // `null` = not yet checked; block new invite sends until status is known.
   const [isSmtpConfigured, setIsSmtpConfigured] = useState<boolean | null>(null);
+  const smtpCheck = useRef(0);
+  const smtpLocked = useRef(false);
+  const checkSmtp = useCallback(async () => {
+    const check = ++smtpCheck.current;
+    let unknown = false;
+    let locked = false;
+    const configured = await SmtpApi.isConfigured(
+      () => {
+        unknown = true;
+      },
+      () => {
+        locked = true;
+      },
+    );
+    // A check that failed is not "no email": it stays unknown, and no setup card is offered.
+    const status = unknown ? null : configured;
+    // An older check that answers late must not undo a newer one.
+    if (check === smtpCheck.current) {
+      setIsSmtpConfigured(status);
+      smtpLocked.current = locked;
+    }
+    return status;
+  }, []);
   useEffect(() => {
-    let cancelled = false;
-    SmtpApi.isConfigured().then((configured) => {
-      if (!cancelled) setIsSmtpConfigured(configured);
-    });
+    void checkSmtp();
+  }, [checkSmtp]);
+  // The email check can answer after the admin has gone to another page: nothing opens then.
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
     return () => {
-      cancelled = true;
+      onPage.current = false;
     };
   }, []);
-  const smtpBlocksInvite = isSmtpConfigured !== true;
+  const askForEmailSetup = () => {
+    const { held, show } = useSetupRequiredStore.getState();
+    if (held) keepHeldQuestion(held);
+    show(['smtp'], null, smtpLocked.current ? ['smtp'] : []);
+  };
 
   const {
     users,
@@ -124,7 +174,7 @@ function UsersPageContent() {
     searchQuery,
     filters,
     isLoading,
-    error: _error,
+    error,
     setUsers,
     setSelectedUsers,
     setPage,
@@ -153,8 +203,11 @@ function UsersPageContent() {
 
   // ── Fetch users (server-paginated + server-filtered) ──────────────────
   const beginRequest = useNewestRequest();
+  // The page, search and filters whose rows are shown: a refresh of them that fails keeps the rows.
+  const shownView = useRef<string | null>(null);
   const fetchUsers = useCallback(async () => {
     const isStale = beginRequest();
+    const view = JSON.stringify([page, limit, searchQuery, filters]);
     setLoading(true);
     setError(null);
     try {
@@ -164,16 +217,21 @@ function UsersPageContent() {
         limit,
         search: searchQuery || undefined,
       };
-      // Status filter → hasLoggedIn and/or isBlocked flags
+      // Status filter → hasLoggedIn, isBlocked and isDisabled flags
       if (filters.statuses?.length) {
         const selected = new Set(filters.statuses);
         const hasActive = selected.has('Active');
         const hasPending = selected.has('Pending');
         const hasBlocked = selected.has('Blocked');
 
-        if (hasActive && hasPending && hasBlocked) {
-          // All selected => no status filters.
-        } else {
+        // Deactivated comes before the other statuses, as in the table: with it, either
+        // matches (OR logic in backend); without it, deactivated people are left out.
+        const hasDeactivated = selected.has('Deactivated');
+        if (!(hasActive && hasPending && hasBlocked && hasDeactivated)) {
+          params.isDisabled = hasDeactivated ? 'true' : 'false';
+        }
+
+        if (!(hasActive && hasPending && hasBlocked)) {
           // Active xor Pending => filter by login state; both => include both.
           if (hasActive !== hasPending) {
             params.hasLoggedIn = hasActive ? 'true' : 'false';
@@ -209,28 +267,67 @@ function UsersPageContent() {
 
       const result = await UsersApi.fetchMergedUsers(params);
       if (isStale()) return;
+      // The last person of the last page is gone: show the page that is last now.
+      const lastPage = Math.ceil(result.totalCount / limit);
+      if (result.users.length === 0 && lastPage > 0 && page > lastPage) {
+        setPage(lastPage);
+        return;
+      }
       setUsers(result.users, result.totalCount);
+      shownView.current = result.users.length > 0 ? view : null;
 
       // Restore profile panel when navigating directly to ?panel=profile&userId=xxx
       const pendingId = pendingProfileUserIdRef.current;
       if (pendingId) {
-        const match = result.users.find((u) => u.userId === pendingId);
-        if (match) openProfilePanel(match);
+        // Not on this page (the list holds 25, or a search left from before narrows it): look the person up.
+        const match = result.users.find((u) => u.userId === pendingId) ?? (await UsersApi.findListedUser(pendingId));
+        // While it was looked up, a newer list request may own the restoring, or another panel been chosen: then
+        // this one opens nothing (a newer request still restores while the address names the person).
+        if (isStale() || pendingProfileUserIdRef.current !== pendingId) return;
+        const panels = useUsersStore.getState();
+        const chosen = panels.isInvitePanelOpen || (panels.isProfilePanelOpen && panels.profileUser?.userId !== pendingId);
+        if (match && !chosen) openProfilePanel(match);
+        else if (!match) {
+          addToast({
+            variant: 'error',
+            title: t('workspace.users.profile.notFound'),
+            description: t('workspace.users.profile.notFoundDescription'),
+          });
+        }
         // Always clear so subsequent fetches don't re-open
         pendingProfileUserIdRef.current = null;
       }
     } catch (err: unknown) {
       if (isStale()) return;
-      const message = err instanceof Error ? err.message : 'Failed to load users';
-      setError(message);
+      const message = getUserFacingErrorMessage(err, 'Failed to load users');
+      // Access was taken away: the rows go too, and a later failure does not bring them back.
+      if (apiErrorStatus(err) === 403) shownView.current = null;
+      if (shownView.current !== view) setError(message);
     } finally {
       if (!isStale()) setLoading(false);
     }
-  }, [beginRequest, page, limit, searchQuery, filters, setUsers, setLoading, setError, openProfilePanel]);
+  }, [beginRequest, page, limit, searchQuery, filters, setUsers, setPage, setLoading, setError, openProfilePanel, addToast, t]);
+
+  // A bulk action asks for a refresh when it ends rather than calling the
+  // `fetchUsers` of the render it started in: that one would load the page it
+  // started on, over the page (or search, filters) the user has moved to.
+  const [refreshRequests, setRefreshRequests] = useState(0);
+  const refreshCurrentView = useCallback(() => setRefreshRequests((n) => n + 1), []);
 
   useEffect(() => {
     fetchUsers();
-  }, [fetchUsers]);
+  }, [fetchUsers, refreshRequests]);
+
+  // A removed person's row takes the focus with it once the list is read again: the table's first row gets it.
+  const rowsLeaving = useRef(false);
+  const tableRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!rowsLeaving.current || isLoading) return;
+    rowsLeaving.current = false;
+    if (document.activeElement === document.body) {
+      tableRef.current?.querySelector<HTMLElement>('[role="row"][tabindex="0"], [role="listitem"]')?.focus();
+    }
+  }, [users, isLoading]);
 
   // ── URL ↔ Store panel sync ──────────────────────────────────────────
   // Same pattern as groups page — see docs/url-driven-panel-state.md
@@ -241,6 +338,11 @@ function UsersPageContent() {
   useEffect(() => {
     const panel = searchParams.get('panel');
     const urlKey = panel ?? '';
+    // A profile still being restored from the address is no longer wanted once the address names another panel.
+    const restoring = pendingProfileUserIdRef.current;
+    if (restoring && (panel !== 'profile' || searchParams.get('userId') !== restoring)) {
+      pendingProfileUserIdRef.current = null;
+    }
 
     if (pendingUrlRef.current === urlKey) {
       pendingUrlRef.current = null;
@@ -299,6 +401,15 @@ function UsersPageContent() {
     router.push('/workspace/users/?panel=invite');
   }, [router]);
 
+  // Still unknown (not answered yet, or the check failed): ask again rather than leave the button dead.
+  const onInviteClick = async () => {
+    const configured = isSmtpConfigured || (await checkSmtp());
+    if (!onPage.current) return;
+    if (configured) navigateToInvitePanel();
+    else if (configured === false) askForEmailSetup();
+    else addToast({ variant: 'error', title: t('common.errorOccurred') });
+  };
+
   const navigateToProfilePanel = useCallback(
     (user: User) => {
       router.push(`/workspace/users/?panel=profile&userId=${user.userId}`);
@@ -335,10 +446,10 @@ function UsersPageContent() {
             <FilterDropdown
               label={filter.label}
               icon={filter.icon}
-              options={STATUS_OPTIONS}
+              options={STATUS_OPTIONS.map((o) => ({ ...o, label: t(`workspace.users.statuses.${o.value.toLowerCase()}`) }))}
               selectedValues={filters.statuses || []}
               onSelectionChange={(values) =>
-                setFilters({ statuses: values as ('Active' | 'Pending' | 'Blocked')[] })
+                setFilters({ statuses: values as UsersFilter['statuses'] })
               }
             />
           );
@@ -400,7 +511,7 @@ function UsersPageContent() {
           return null;
       }
     },
-    [filters, setFilters]
+    [filters, setFilters, t]
   );
 
   // All filters are applied by the server, which returns the requested page
@@ -424,66 +535,80 @@ function UsersPageContent() {
     [paginatedUsers, selectedUsers]
   );
 
-  /** True when every selected user is a pending invite (not logged in, still active) */
+  /** True when every selected user is a pending invite */
   const allSelectedArePending = useMemo(
     () =>
       selectedUsersList.length > 0 &&
-      selectedUsersList.every((u) => !u.hasLoggedIn && u.isActive),
+      selectedUsersList.every((u) => userStatus(u) === 'Pending'),
     [selectedUsersList]
   );
 
-  const handleBulkRemove = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkRemoveUsers(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.removeSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} user(s) removed from workspace`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
+  /**
+   * One toast for a bulk action. When some items failed it is the error toast:
+   * how many went through, then who failed and the server's reason, grouped by
+   * reason. A success toast first would be replaced at once (one toast shows
+   * at a time). The people who failed stay selected, so a retry is one click.
+   * When the user moved to another page (or changed the search, filters or page
+   * size) while the action ran, the selection they made there is left alone:
+   * the failed people are not on that page.
+   */
+  const reportBulkResult = useCallback(
+    (
+      batch: User[],
+      startedOn: BulkListView,
+      { succeeded, failed }: BulkResult,
+      keys: { success: string; failure: string }
+    ) => {
+      // Nothing went through and nothing to report (every call was cancelled or
+      // the session ended): no "0 users removed", and the selection stays.
+      if (succeeded === 0 && failed.length === 0) return;
+      const sameView = isSameBulkListView(startedOn, currentBulkListView());
+      const successLine = t(keys.success, { count: succeeded });
+      if (failed.length === 0) {
+        addToast({ variant: 'success', title: successLine, duration: 3000 });
+        if (sameView) setSelectedUsers(new Set());
+        return;
+      }
+      const byUserId = new Map(batch.map((u) => [u.userId, u]));
+      const failures = describeBulkFailures(
+        failed,
+        (id) => byUserId.get(id)?.name || byUserId.get(id)?.email || id,
+        t
+      );
       addToast({
         variant: 'error',
-        title: t('workspace.users.bulk.removePartialError', {
-          count: failed,
-          defaultValue: `Failed to remove ${failed} user(s)`,
-        }),
-        duration: 5000,
+        title: t(keys.failure, { count: failed.length }),
+        description: succeeded > 0 ? `${asSentence(successLine)} ${failures}` : failures,
+        duration: 10000,
       });
-    }
-    setSelectedUsers(new Set());
-    fetchUsers();
-  }, [selectedUsersList, addToast, t, setSelectedUsers, fetchUsers]);
+      if (!sameView) return;
+      setSelectedUsers(
+        new Set(failed.map((f) => byUserId.get(f.id)?.id).filter((id): id is string => !!id))
+      );
+    },
+    [addToast, t, setSelectedUsers]
+  );
+
+  const handleBulkRemove = useCallback(async () => {
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkRemoveUsers(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.removeSuccess',
+      failure: 'workspace.users.bulk.removePartialError',
+    });
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView]);
 
   const handleBulkResendInvite = useCallback(async () => {
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkResendInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.resendSuccess', {
-          count: succeeded,
-          defaultValue: `Invite resent to ${succeeded} user(s)`,
-        }),
-        duration: 3000,
-      });
-    }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.resendPartialError', {
-          count: failed,
-          defaultValue: `Failed to resend invite to ${failed} user(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
-  }, [selectedUsersList, addToast, t, setSelectedUsers]);
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkResendInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.resendSuccess',
+      failure: 'workspace.users.bulk.resendPartialError',
+    });
+  }, [selectedUsersList, reportBulkResult]);
 
   const showDemoteAdminBeforeCancelToast = useCallback(() => {
     addToast({
@@ -508,38 +633,29 @@ function UsersPageContent() {
       showDemoteAdminBeforeCancelToast();
       return;
     }
-    const userIds = selectedUsersList.map((u) => u.userId);
-    const { succeeded, failed } = await UsersApi.bulkCancelInvites(userIds);
-    if (succeeded > 0) {
-      addToast({
-        variant: 'success',
-        title: t('workspace.users.bulk.cancelSuccess', {
-          count: succeeded,
-          defaultValue: `${succeeded} invite(s) cancelled`,
-        }),
-        duration: 3000,
-      });
+    const batch = selectedUsersList;
+    const startedOn = currentBulkListView();
+    const result = await UsersApi.bulkCancelInvites(batch.map((u) => u.userId));
+    reportBulkResult(batch, startedOn, result, {
+      success: 'workspace.users.bulk.cancelSuccess',
+      failure: 'workspace.users.bulk.cancelPartialError',
+    });
+    refreshCurrentView();
+  }, [selectedUsersList, reportBulkResult, refreshCurrentView, showDemoteAdminBeforeCancelToast]);
+
+  // Both take people out of the workspace, so the bar asks first, as the row menu does.
+  const [bulkConfirm, setBulkConfirm] = useState({ open: false, action: 'remove', count: 0 });
+  const [isBulkRunning, setIsBulkRunning] = useState(false);
+  const runBulkConfirm = async () => {
+    setIsBulkRunning(true);
+    try {
+      await (bulkConfirm.action === 'cancel' ? handleBulkCancelInvite() : handleBulkRemove());
+      rowsLeaving.current = true;
+    } finally {
+      setIsBulkRunning(false);
+      setBulkConfirm((asked) => ({ ...asked, open: false }));
     }
-    if (failed > 0) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.bulk.cancelPartialError', {
-          count: failed,
-          defaultValue: `Failed to cancel ${failed} invite(s)`,
-        }),
-        duration: 5000,
-      });
-    }
-    setSelectedUsers(new Set());
-    fetchUsers();
-  }, [
-    selectedUsersList,
-    addToast,
-    t,
-    setSelectedUsers,
-    fetchUsers,
-    showDemoteAdminBeforeCancelToast,
-  ]);
+  };
 
   /** Bulk actions shown in the floating bar — varies by selection composition */
   const hasAdminSelected = useMemo(
@@ -570,7 +686,7 @@ function UsersPageContent() {
           icon: hasAdminSelected ? 'block' : 'cancel_schedule_send',
           variant: 'danger',
           disabled: hasAdminSelected,
-          onClick: handleBulkCancelInvite,
+          onClick: () => setBulkConfirm({ open: true, action: 'cancel', count: selectedUsersList.length }),
         });
       }
       return actions;
@@ -590,10 +706,10 @@ function UsersPageContent() {
         icon: hasAdminSelected ? 'block' : 'person_remove',
         variant: 'danger',
         disabled: hasAdminSelected,
-        onClick: handleBulkRemove,
+        onClick: () => setBulkConfirm({ open: true, action: 'remove', count: selectedUsersList.length }),
       },
     ];
-  }, [allSelectedArePending, hasAdminSelected, isAdmin, t, handleBulkResendInvite, handleBulkCancelInvite, handleBulkRemove]);
+  }, [allSelectedArePending, hasAdminSelected, isAdmin, t, handleBulkResendInvite, selectedUsersList.length]);
 
   // ── Column definitions ──────────────────
 
@@ -605,7 +721,7 @@ function UsersPageContent() {
         minWidth: '220px',
         render: (user) => (
           <AvatarCell
-            name={user.name || user.email || '-'}
+            name={user.name || user.email || '—'}
             email={user.name ? user.email : undefined}
             isSelf={currentUser?.id === user.id || currentUser?.email === user.email}
             profilePicture={user.profilePicture}
@@ -637,7 +753,8 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.updatedAtTimestamp ? formatDate(user.updatedAtTimestamp) : '-'}
+            {/* An invitation nobody accepted has no activity or join date yet. */}
+            {user.lastActiveTimestamp ? formatDate(user.lastActiveTimestamp) : '—'}
           </Text>
         ),
       },
@@ -648,7 +765,7 @@ function UsersPageContent() {
         width: '130px',
         render: (user) => (
           <Text size="2" style={{ color: 'var(--slate-11)' }}>
-            {user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '-'}
+            {user.hasLoggedIn && user.createdAtTimestamp ? formatDate(user.createdAtTimestamp) : '—'}
           </Text>
         ),
       },
@@ -674,33 +791,37 @@ function UsersPageContent() {
   }, [removeTarget]);
 
   // ── Row actions ────────────
-  const handleRemoveUser = useCallback(async (workspace: string) => {
+  const handleRemoveUser = useCallback(async (workspace: string, deleteData: boolean) => {
     if (!removeTarget) return;
     setIsRemoving(true);
     try {
-      await UsersApi.deleteUser(removeTarget.userId);
+      await UsersApi.deleteUser(removeTarget.userId, { deleteData });
       addToast({
         variant: 'success',
         title: t('workspace.users.actions.removeSuccess'),
         description: removedUserDescription(t, removeTarget, workspace),
         duration: 3000,
       });
+      rowsLeaving.current = true;
       setRemoveTarget(null);
       fetchUsers();
     } catch (error) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.removeError'),
-        description: isOwnerHandoverRefusal(error)
-          ? t('workspace.users.actions.removeNoAdminForHandover')
-          : undefined,
-        duration: isOwnerHandoverRefusal(error) ? 8000 : 5000,
-      });
+      if (isOwnerHandoverRefusal(error)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.users.actions.removeError'),
+          description: t('workspace.users.actions.removeNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(error, t('workspace.users.actions.removeError'));
+      }
     } finally {
       setIsRemoving(false);
     }
   }, [removeTarget, fetchUsers, addToast, t]);
 
+  const cancelOpener = useRef<HTMLElement | null>(null);
   const requestCancelInvite = useCallback(
     (user: User) => {
       const role = user.role || USER_ROLES.MEMBER;
@@ -708,6 +829,7 @@ function UsersPageContent() {
         showDemoteAdminBeforeCancelToast();
         return;
       }
+      cancelOpener.current = resolveOpener(document.activeElement);
       setCancelInviteTarget(user);
     },
     [showDemoteAdminBeforeCancelToast]
@@ -732,14 +854,11 @@ function UsersPageContent() {
         }),
         duration: 3000,
       });
+      rowsLeaving.current = true;
       setCancelInviteTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.cancelInviteError'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.cancelInviteError'));
     } finally {
       setIsCancellingInvite(false);
     }
@@ -757,12 +876,8 @@ function UsersPageContent() {
       });
       setUnblockTarget(null);
       fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.users.actions.unblockError', 'Failed to unblock user'),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t('workspace.users.actions.unblockError', 'Failed to unblock user'));
     } finally {
       setIsUnblocking(false);
     }
@@ -784,12 +899,8 @@ function UsersPageContent() {
       });
       setAccountSwitch(null);
       void fetchUsers();
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t(`workspace.users.actions.${action}Error`),
-        duration: 5000,
-      });
+    } catch (error) {
+      toastApiFailure(error, t(`workspace.users.actions.${action}Error`));
     } finally {
       setIsSwitchingAccount(false);
     }
@@ -799,64 +910,7 @@ function UsersPageContent() {
     unblockTarget?.name?.trim() || unblockTarget?.email || '';
 
   // ── Change Role handler ──
-  const handleChangeRole = useCallback(
-    async (user: User, newRole: string) => {
-      const currentRole = user.role || 'Member';
-      if (newRole === currentRole) return;
-
-      try {
-        await ProfileApi.updateUser(
-          user.userId,
-          {
-            role: newRole === USER_ROLES.ADMIN ? 'admin' : 'member',
-          },
-          { suppressErrorToast: true },
-        );
-
-        addToast({
-          variant: 'success',
-          title: t('workspace.users.actions.changeRoleSuccess', 'Role updated'),
-          description: t(
-            'workspace.users.actions.changeRoleSuccessDescription',
-            {
-              name: user.name || user.email,
-              role: newRole,
-              defaultValue: `${user.name || user.email} is now ${newRole}`,
-            }
-          ),
-          duration: 3000,
-        });
-
-        // Refresh users list to reflect the change
-        fetchUsers();
-      } catch (err: unknown) {
-        const apiMessage = isProcessedError(err) ? err.message : undefined;
-        if (isMaxOrgAdminsErrorMessage(apiMessage)) {
-          addToast({
-            variant: 'error',
-            title: t(
-              'workspace.users.actions.maxAdminsReachedTitle',
-              'Cannot add another admin'
-            ),
-            description: t(
-              'workspace.users.actions.maxAdminsReached',
-              'An organization can have at most 5 admins.'
-            ),
-            duration: 5000,
-          });
-        } else {
-          addToast({
-            variant: 'error',
-            title: t('workspace.users.actions.changeRoleError', 'Failed to change role'),
-            ...(apiMessage ? { description: apiMessage } : {}),
-            duration: 5000,
-          });
-        }
-        throw err;
-      }
-    },
-    [addToast, t, fetchUsers]
-  );
+  const handleChangeRole = useChangeRole({ addToast, t, onChanged: fetchUsers });
 
   const requestChangeRole = useCallback((user: User, newRole: string) => {
     const currentRole = user.role || 'Member';
@@ -894,12 +948,8 @@ function UsersPageContent() {
           ),
           duration: 3000,
         });
-      } catch {
-        addToast({
-          variant: 'error',
-          title: t('workspace.users.actions.resendInviteError', 'Failed to resend invite'),
-          duration: 5000,
-        });
+      } catch (error) {
+        toastApiFailure(error, t('workspace.users.actions.resendInviteError', 'Failed to resend invite'));
       }
     },
     [addToast, t]
@@ -932,10 +982,8 @@ function UsersPageContent() {
 
   const renderRowActions = useCallback(
     (user: User) => {
-      // Pending: invited but never logged in, invite still active
-      const isPending = !user.hasLoggedIn && user.isActive;
-      // Expired: invited but never logged in and invite is no longer active
-      const isPendingExpired = !user.hasLoggedIn && !user.isActive;
+      // Pending: invited but never logged in (the server sends isActive false until they do)
+      const isPending = userStatus(user) === 'Pending';
       // Deactivated by an admin (SEC-AZ-08), whatever else is true of the account
       const isDeactivated = user.isDisabled === true;
       // Active: logged in and currently active
@@ -996,32 +1044,7 @@ function UsersPageContent() {
             subMenu: {
               type: 'radio' as const,
               value: currentRole,
-              onValueChange: (newRole: string) => handleChangeRole(user, newRole),
-              options: ROLE_SUB_MENU_OPTIONS,
-            },
-          },
-          isAdmin && {
-            icon: 'cancel_schedule_send',
-            label: t('workspace.users.actions.cancelInvite'),
-            variant: 'danger' as const,
-            separatorBefore: true,
-            onClick: () => requestCancelInvite(user),
-          },
-        ];
-      } else if (isPendingExpired) {
-        actions = [
-          {
-            icon: 'send',
-            label: t('workspace.users.actions.resendInvite'),
-            onClick: () => handleResendInvite(user),
-          },
-          isAdmin && {
-            icon: 'manage_accounts',
-            label: t('workspace.users.actions.changeRole'),
-            subMenu: {
-              type: 'radio' as const,
-              value: currentRole,
-              onValueChange: (newRole: string) => handleChangeRole(user, newRole),
+              onValueChange: (newRole: string) => requestChangeRole(user, newRole),
               options: ROLE_SUB_MENU_OPTIONS,
             },
           },
@@ -1150,21 +1173,13 @@ function UsersPageContent() {
         onSearchChange={setSearchQuery}
         ctaLabel={t('workspace.users.inviteButton')}
         ctaIcon="person_add_alt"
-        onCtaClick={navigateToInvitePanel}
-        ctaDisabled={smtpBlocksInvite}
-        ctaTooltip={
-          smtpBlocksInvite
-            ? t(
-                'workspace.users.inviteDisabledSmtp',
-                'SMTP is not configured. Set up email settings before inviting users.'
-              )
-            : undefined
-        }
+        onCtaClick={onInviteClick}
         additionalActions={<UsersPageHeaderActions onMemberChanged={fetchUsers} />}
       />
 
       {/* Content: filter bar + table + pagination */}
       <Flex
+        ref={tableRef}
         direction="column"
         style={{
           flex: 1,
@@ -1177,7 +1192,11 @@ function UsersPageContent() {
         {/* Filter bar */}
         <EntityFilterBar filters={filterChips} renderFilter={renderFilter} />
 
-        {isEmptyFiltered ? (
+        {error && !isLoading ? (
+          <Box style={{ flex: 1 }}>
+            <LoadFailed onRetry={() => void fetchUsers()} />
+          </Box>
+        ) : isEmptyFiltered ? (
           <Flex
             direction="column"
             align="center"
@@ -1285,6 +1304,8 @@ function UsersPageContent() {
       {/* Cancel Invite Confirmation Dialog */}
       <ConfirmationDialog
         open={!!cancelInviteTarget}
+        returnFocus
+        returnFocusFallback={() => cancelOpener.current}
         onOpenChange={(open) => {
           if (!open) setCancelInviteTarget(null);
         }}
@@ -1297,6 +1318,43 @@ function UsersPageContent() {
         confirmVariant="danger"
         isLoading={isCancellingInvite}
         onConfirm={handleCancelInvite}
+      />
+
+      {/* Bulk removal and bulk cancelling of invites */}
+      <ConfirmationDialog
+        open={bulkConfirm.open}
+        returnFocus
+        onOpenChange={(open) => {
+          if (!open) setBulkConfirm({ ...bulkConfirm, open: false });
+        }}
+        title={t(
+          bulkConfirm.action === 'cancel'
+            ? 'workspace.users.bulk.cancelConfirmTitle'
+            : 'workspace.users.bulk.removeConfirmTitle',
+          { count: bulkConfirm.count }
+        )}
+        message={
+          bulkConfirm.action === 'cancel' ? (
+            t('workspace.users.bulk.cancelConfirmMessage')
+          ) : (
+            <Flex direction="column" gap="2">
+              <Text size="2">{t('workspace.users.bulk.removeConfirmErases')}</Text>
+              <Text size="2">{t('workspace.users.actions.removeUserSharedChats')}</Text>
+            </Flex>
+          )
+        }
+        confirmLabel={
+          bulkConfirm.action === 'cancel'
+            ? t('workspace.users.bulk.cancelInvite')
+            : t('workspace.users.actions.removeButton')
+        }
+        cancelLabel={
+          bulkConfirm.action === 'cancel'
+            ? t('workspace.users.actions.keepInviteButton')
+            : t('workspace.users.actions.cancelButton')
+        }
+        isLoading={isBulkRunning}
+        onConfirm={() => void runBulkConfirm()}
       />
 
       <DestructiveTypedConfirmationDialog

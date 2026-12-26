@@ -9,8 +9,6 @@ import { useCanHover } from '@/lib/hooks/use-can-hover';
 import { ICON_SIZE_DEFAULT } from '@/app/components/sidebar';
 import { normalizePaletteLabel } from '../display-utils';
 
-const PALETTE_ROW_MIN_HEIGHT = 44;
-
 export function applyDragData(event: React.DragEvent, entries: Record<string, string>) {
   event.dataTransfer.effectAllowed = 'move';
   Object.entries(entries).forEach(([k, v]) => {
@@ -27,7 +25,11 @@ export function usePaletteTapAdd(data: Record<string, string> | undefined, disab
   return add && data && !disabled ? () => add(data) : undefined;
 }
 
-/** Visible "+" for touch screens and phones, where HTML5 drag does not start. */
+/**
+ * "+" that adds the row to the canvas. Always shown on touch screens and phones, where HTML5 drag does not start;
+ * with a mouse it shows on the row's hover and on keyboard focus, so a person who never thinks to drag still finds
+ * a way to add, and a keyboard user has one at all.
+ */
 export function TapAddButton({ onTap }: { onTap?: () => void }) {
   return onTap ? <TapAddIconButton onTap={onTap} /> : null;
 }
@@ -36,13 +38,14 @@ function TapAddIconButton({ onTap }: { onTap: () => void }) {
   const { t } = useTranslation();
   const canHover = useCanHover();
   const isMobile = useIsMobile();
-  if (canHover && !isMobile) return null;
+  const revealOnHover = canHover && !isMobile;
   return (
     <IconButton
       type="button"
       size="1"
       variant="soft"
-      className="touch-hit"
+      className={revealOnHover ? 'touch-hit palette-add-hover' : 'touch-hit'}
+      title={revealOnHover ? t('agentBuilder.addToCanvas') : undefined}
       aria-label={t('agentBuilder.addToCanvas')}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
@@ -78,7 +81,7 @@ export function DraggableRow({
   disabled?: boolean;
   data: Record<string, string>;
   onBlocked?: () => void;
-  /** Taller rows for main palette items (models, knowledge, connectors). */
+  /** Main palette items (models, knowledge, connectors): a little less side padding, for their larger icons. */
   comfortable?: boolean;
   title?: string;
   mb?: React.ComponentProps<typeof Box>['mb'];
@@ -109,16 +112,17 @@ export function DraggableRow({
         alignItems: 'center',
         width: '100%',
         minWidth: 0,
-        // Otherwise `.agent-builder-draggable-row` sets it: 36px, and a 44px touch target on mobile.
-        minHeight: comfortable ? PALETTE_ROW_MIN_HEIGHT : undefined,
-        padding: comfortable ? '0 14px' : '0 12px',
+        // `.agent-builder-draggable-row` sets the height: 36px, and a 44px touch target on mobile. Every row in
+        // the palette is the same flat row; a card behind some of them made one list look like two.
+        // 5px + the 1px border on the right: the 24px "+" sits 6px from the right, as from the top and bottom.
+        padding: comfortable ? '0 5px 0 10px' : '0 5px 0 12px',
         boxSizing: 'border-box',
-        gap: comfortable ? 10 : 8,
+        gap: 8,
         cursor: disabled ? 'not-allowed' : 'grab',
         opacity: disabled ? PALETTE_ROW_DISABLED_OPACITY : 1,
-        borderRadius: comfortable ? 'var(--radius-2)' : 'var(--radius-1)',
-        border: comfortable ? '1px solid var(--olive-3)' : '1px solid transparent',
-        backgroundColor: comfortable ? 'var(--olive-2)' : 'transparent',
+        borderRadius: 'var(--radius-2)',
+        border: '1px solid transparent',
+        backgroundColor: 'transparent',
       }}
       className={
         disabled

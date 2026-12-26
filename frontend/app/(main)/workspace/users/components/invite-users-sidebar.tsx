@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { Box, Button, Callout, Flex, HoverCard, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
@@ -14,9 +14,14 @@ import {
 } from '../../components';
 import type { SelectOption, CheckboxOption, TagItem } from '../../components';
 import { useUsersStore } from '../store';
-import { UsersApi } from '../api';
+import { UsersApi, type InviteAddressStatus } from '../api';
 import { GroupsApi } from '../../groups/api';
-import { USER_ROLES, INVITE_ROLE_OPTIONS, isMaxOrgAdminsErrorMessage } from '../../constants';
+import {
+  USER_ROLES,
+  INVITE_ROLE_OPTIONS,
+  isAccountBeingDeletedMessage,
+  isMaxOrgAdminsErrorMessage,
+} from '../../constants';
 import { GroupType, type Group } from '../../groups/types';
 import { useUserStore, selectIsAdmin } from '@/lib/store/user-store';
 import { isProcessedError } from '@/lib/api';
@@ -151,6 +156,87 @@ export function InviteUsersSidebar({
   }, [groups, isEditMode]);
   // ^ Only re-run when groups load or edit mode changes. Do NOT add inviteGroupIds
   //   to deps or this will undo manual edits the user makes after opening.
+
+  // Addresses that already have an account in the workspace, found as they are typed so
+  // the list can warn before anything is sent. A failed check shows no note;
+  // sending still reports who was skipped.
+  const checkedAddressesRef = useRef<Record<string, InviteAddressStatus | 'new'>>({});
+  const [addressStatus, setAddressStatus] = useState<Record<string, InviteAddressStatus>>({});
+  useEffect(() => {
+    if (!isInvitePanelOpen) {
+      checkedAddressesRef.current = {};
+      setAddressStatus({});
+    }
+  }, [isInvitePanelOpen]);
+  useEffect(() => {
+    if (!isInvitePanelOpen || isEditMode) return;
+    const unchecked = Array.from(
+      new Set(
+        inviteEmails
+          .filter((tag) => tag.isValid !== false)
+          .map((tag) => tag.value.toLowerCase()),
+      ),
+    ).filter((email) => !(email in checkedAddressesRef.current));
+    if (unchecked.length === 0) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const found = await UsersApi.checkInviteStatus(unchecked);
+        if (cancelled) return;
+        for (const email of unchecked) {
+          checkedAddressesRef.current[email] = found[email] ?? 'new';
+        }
+        setAddressStatus((prev) => ({ ...prev, ...found }));
+      } catch {
+        // No note for these addresses.
+      }
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [inviteEmails, isInvitePanelOpen, isEditMode]);
+  const addressWarnings = useMemo(() => {
+    const notes: Record<string, string> = {};
+    for (const [email, status] of Object.entries(addressStatus)) {
+      switch (status) {
+        case 'member':
+          notes[email] = t('workspace.users.invite.warnMember', {
+            email,
+            defaultValue: `${email} is already a member, so no invite will be sent to this address.`,
+          });
+          break;
+        case 'invited':
+          notes[email] = t('workspace.users.invite.warnInvited', {
+            email,
+            defaultValue: `${email} has already been invited. Sending again will resend their invite.`,
+          });
+          break;
+        case 'removed':
+          notes[email] = t('workspace.users.invite.warnRemoved', { email });
+          break;
+        case 'erasing':
+          notes[email] = t('workspace.users.invite.warnErasing', { email });
+          break;
+      }
+    }
+    return notes;
+  }, [addressStatus, t]);
+  // The one line shown for several noted addresses: what blocks the whole
+  // invite first, then what brings an old account back.
+  const warningsSummary = useMemo(() => {
+    const listed = inviteEmails
+      .filter((tag) => tag.isValid !== false)
+      .map((tag) => tag.value.toLowerCase());
+    const erasing = listed.find((email) => addressStatus[email] === 'erasing');
+    if (erasing) return addressWarnings[erasing];
+    return listed.some((email) => addressStatus[email] === 'removed')
+      ? t('workspace.users.invite.warnManyRemoved')
+      : t(
+          'workspace.users.invite.warnMany',
+          'Some addresses are already members or already invited. Members are skipped and pending invites are sent again.'
+        );
+  }, [inviteEmails, addressStatus, addressWarnings, t]);
 
   // Form validation. Invalid tags block sending rather than being dropped
   // silently, so what is sent is exactly what the list shows.
@@ -295,6 +381,22 @@ export function InviteUsersSidebar({
             : sentDescription,
           duration: skippedDescription ? 7000 : result.queued ? 5000 : 3000,
         });
+
+        // The panel stays open listing only those left out, so the admin sees who they are and can send again.
+        const refused = new Set(result.refused);
+        if (refused.size > 0) {
+          addToast({
+            variant: 'warning',
+            title: t('workspace.users.invite.noSeatsTitle'),
+            description: t('workspace.users.invite.noSeatsDescription'),
+            duration: 10000,
+          });
+          setInviteEmails(
+            inviteEmails.filter((tag) => refused.has(tag.value.trim().toLowerCase())),
+          );
+          onInviteSuccess?.();
+          return;
+        }
       }
 
       // Close panel and refresh parent list
@@ -304,7 +406,12 @@ export function InviteUsersSidebar({
       const apiMessage = isProcessedError(err) ? err.message : undefined;
       // 409: every address already belongs to an active member, so nothing
       // was sent. Keep the panel open so the list can be changed.
-      if (!isEditMode && isProcessedError(err) && err.statusCode === 409) {
+      if (
+        !isEditMode &&
+        isProcessedError(err) &&
+        err.statusCode === 409 &&
+        !(isAdmin && isAccountBeingDeletedMessage(apiMessage))
+      ) {
         addToast({
           variant: 'info',
           title: t(
@@ -354,6 +461,7 @@ export function InviteUsersSidebar({
     isEditMode,
     editingInviteUser,
     groups,
+    setInviteEmails,
     setIsInviting,
     closeInvitePanel,
     onInviteSuccess,
@@ -685,7 +793,7 @@ export function InviteUsersSidebar({
         }}
       >
         {/* Email input */}
-        <FormField label={t('workspace.users.invite.emailLabel', 'Invite to')}>
+        <FormField label={t('workspace.users.invite.emailLabel', 'Invite to')} required={!isEditMode}>
           <TagInput
             tags={inviteEmails}
             onTagsChange={isEditMode ? undefined : setInviteEmails}
@@ -700,6 +808,8 @@ export function InviteUsersSidebar({
             validate={validateEmail}
             disabled={isEditMode}
             error={isEditMode ? undefined : invalidEmailsHint}
+            warnings={isEditMode ? undefined : addressWarnings}
+            warningsSummary={warningsSummary}
           />
         </FormField>
 

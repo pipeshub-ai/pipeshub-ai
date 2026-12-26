@@ -593,7 +593,8 @@ def _rendered_default(flag: dict[str, Any]) -> str:
 def _compose_env(file: str) -> dict[str, str]:
     doc = yaml.load((COMPOSE_DIR / file).read_text(encoding="utf-8"), Loader=ComposeLoader)
     raw = doc["services"]["pipeshub-ai"].get("environment") or {}
-    pairs = dict(entry.split("=", 1) for entry in raw) if isinstance(raw, list) else {k: str(v) for k, v in raw.items()}
+    # A bare NAME passes the variable only when it is set: it ships no default.
+    pairs = dict(entry.split("=", 1) for entry in raw if "=" in entry) if isinstance(raw, list) else {k: str(v) for k, v in raw.items()}
     return {k: _render(v) for k, v in pairs.items()}
 
 
@@ -710,10 +711,15 @@ def test_fd2_other_compose_files_ship_the_base_defaults(variant: str) -> None:
         assert shipped[flag["name"]] == expected, f"{variant}: {flag['name']} ships {shipped[flag['name']]!r}"
 
 
+# install.sh's functions that write one .env key (`persist_env_var` underneath), named before the key they write.
+SETTERS = "engines_set_env|env_file_set|persist_env_var"
+
+
 def test_fd2_install_sh_writes_no_harness_flag_but_the_sandbox_mode() -> None:
     text = (COMPOSE_DIR / "install.sh").read_text(encoding="utf-8")
     for flag in flags("env"):
-        written = re.search(rf"^\s*{flag['name']}=", text, flags=re.M) is not None
+        # A literal assignment in the .env it writes, or a call to one of the installer's .env setters.
+        written = re.search(rf"^\s*(?:{flag['name']}=|(?:{SETTERS})\s+{flag['name']}\b)", text, flags=re.M) is not None
         assert written is (flag["shipped"]["installSh"] is not None), flag["name"]
     # Hardened or with the harness a new .env gets the broker; the compatibility profile keeps docker (ADR-OPS-07).
     assert "then SANDBOX_MODE=broker" in text and "else SANDBOX_MODE=docker; fi" in text

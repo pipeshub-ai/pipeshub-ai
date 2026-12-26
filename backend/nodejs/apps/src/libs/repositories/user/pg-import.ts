@@ -32,7 +32,11 @@ export function userRow(d: NeutralDoc): Row {
     middle_name: str(d.middleName),
     email: lowerEmail(d.email),
     mobile: str(d.mobile),
-    has_logged_in: bool(d.hasLoggedIn),
+    // Absent reads as signed in, as every MongoDB list reads it (`hasLoggedIn: { $ne: false }`).
+    has_logged_in:
+      d.hasLoggedIn === undefined || d.hasLoggedIn === null
+        ? true
+        : bool(d.hasLoggedIn),
     designation: str(d.designation),
     kind: str(d.kind) ?? 'human',
     description: str(d.description),
@@ -42,6 +46,8 @@ export function userRow(d: NeutralDoc): Row {
     address: d.address ?? null,
     is_deleted: bool(d.isDeleted),
     deleted_by: str(d.deletedBy),
+    deleted_at: d.deletedAt ?? null,
+    purge: d.purge ?? null,
     version: version(d),
     ...stamps(d, id),
   };

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 from app.agent_loop_lib.hooks.middleware.builtin.budget_reduction import (
     DEFAULT_MAX_RESULT_CHARS,
 )
+from app.models.blocks import BlockType
 from app.modules.retrieval.context.units import (
     neighbour_anchors,
     without_orphan_neighbours,
@@ -259,8 +260,9 @@ def cap_passages_per_record(
             unit = hits[position]
             children = group_child_results(unit)
             if children is None or not children:
-                # A block, a record summary, or a group with nothing to show.
-                cost = 0 if children is not None else 1
+                # A block, a record summary, or a group with nothing to show. The summary is about the whole record,
+                # not a place in it: it never takes the share of a passage that says where the answer is.
+                cost = 0 if children is not None or unit.get("block_type") == BlockType.RECORD_SUMMARY.value else 1
                 if room >= cost or not any_kept:
                     kept[position] = unit
                     room -= cost

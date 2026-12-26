@@ -1,4 +1,4 @@
-import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
+import { forEnumeratedOrg } from '../../../libs/context/orgContext';
 import { injectable, inject } from 'inversify'
 import crypto from 'crypto'
 import { Logger } from '../../../libs/services/logger.service'
@@ -10,7 +10,7 @@ import {
   OAuthGrantType,
   type OAuthAppDto,
 } from '../../../libs/repositories/oauth-app'
-import { getIdentityPort } from '../../../libs/repositories/identity'
+import { dynamicClientOwnerOrg } from './dynamic-client-org'
 import { AgentMcpScopes } from '../config/scopes.config'
 import { ScopeValidatorService } from './scope.validator.service'
 import { AppConfig } from '../../tokens_manager/config/config'
@@ -41,6 +41,9 @@ export class FirstPartyDeviceAppService {
     @inject('ScopeValidatorService')
     private scopeValidatorService: ScopeValidatorService,
     @inject('AppConfig') private appConfig: AppConfig,
+    /** Which organisation stores an instance client, this app included: `dynamicClientOrg` from `src/config.ts`. */
+    private clientOrg: () => Promise<string | null> = () =>
+      dynamicClientOwnerOrg(),
   ) {}
 
   /**
@@ -48,21 +51,24 @@ export class FirstPartyDeviceAppService {
    * yet or the agent preset cannot be granted under current MCP_SCOPES.
    */
   async getOrCreate(): Promise<string | null> {
-    // Discovery and the device endpoint arrive with no session: the server itself runs this as the install's organisation.
-    return inInstallOrg('oauth.first_party_device', () => this.ensure(), null);
+    // The app is the instance's, not the caller's: read and stored under the organisation that stores instance clients,
+    // so whoever asks first, the row and its client_id are the same.
+    const orgId = await this.clientOrg();
+    if (orgId === null) {
+      return null;
+    }
+    // Discovery and the device endpoint arrive with no session: the server itself runs this as that organisation.
+    return forEnumeratedOrg(orgId, 'oauth.first_party_device', () =>
+      this.ensure(orgId),
+    );
   }
 
-  private async ensure(): Promise<string | null> {
+  private async ensure(orgId: string): Promise<string | null> {
     const repo = getOAuthAppRepository()
     const existing = await repo.findByClientId(FIRST_PARTY_DEVICE_CLIENT_ID)
     if (existing) {
       await this.addNewPresetScopes(existing);
       return existing.clientId;
-    }
-
-    const orgId = await getIdentityPort().oldestOrgId()
-    if (!orgId) {
-      return null
     }
 
     const allowedScopes = this.resolveScopes()
@@ -129,7 +135,10 @@ export class FirstPartyDeviceAppService {
       return;
     }
     try {
-      await getOAuthAppRepository().addAllowedScopes(app._id, missing);
+      // The scope top-up runs as the org the stored app names, as the store scopes its update.
+      await forEnumeratedOrg(app.orgId, 'oauth.first_party_device', () =>
+        getOAuthAppRepository().addAllowedScopes(app._id, missing),
+      );
       this.logger.info('First-party device app gained new preset scopes', {
         client_id: app.clientId,
         scopes: missing,

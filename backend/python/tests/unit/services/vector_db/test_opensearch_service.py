@@ -816,16 +816,19 @@ class TestDeletePoints:
         client = connected_service.client
         client.indices.refresh = AsyncMock()
 
+        def interval_reads() -> int:
+            return sum(c.kwargs.get("name") == "index.refresh_interval" for c in client.indices.get_settings.await_args_list)
+
         await connected_service.delete_points("my-idx", self._vr_filter("vr-1"))
         await connected_service.delete_points("my-idx", self._vr_filter("vr-2"))
-        assert client.indices.get_settings.await_count == 1  # cached
+        assert interval_reads() == 1  # cached
 
         window, read_at = connected_service._visible_after["my-idx"]
         connected_service._visible_after["my-idx"] = (window, read_at - 3600)
         client.indices.get_settings = AsyncMock(return_value=_settings("-1"))  # an operator changed it
         await connected_service.delete_points("my-idx", self._vr_filter("vr-3"))
 
-        assert client.indices.get_settings.await_count == 1
+        assert interval_reads() == 1
         client.indices.refresh.assert_awaited_once()  # now every delete refreshes
 
     @pytest.mark.asyncio
@@ -981,7 +984,7 @@ class TestQueryNearestPoints:
         assert len(results) == 1
         assert len(results[0]) == 1
         assert results[0][0].id == "doc-1"
-        assert results[0][0].score == 0.95
+        assert results[0][0].score == pytest.approx(2 / 61)    # first on both legs: RRF with the constant 60
         assert results[0][0].payload["page_content"] == "hello"
 
     @pytest.mark.asyncio
@@ -1120,6 +1123,99 @@ class TestScroll:
 
 
 class TestOverwritePayload:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pending", "write_vrid", "refreshes"),
+        [
+            ({}, "vr-1", False),             # nothing written since the last refresh
+            ({"vr-2": 0.0}, "vr-1", False),  # another record's points: the update cannot miss them
+            ({"vr-1": 0.0}, "vr-1", True),   # the same record, just written
+            ({"*": 0.0}, "vr-1", True),      # a pending point that names no record
+        ],
+    )
+    async def test_the_index_is_refreshed_before_an_update_only_when_a_pending_write_could_match(
+        self, connected_service, pending, write_vrid, refreshes,
+    ) -> None:
+        """update_by_query runs on the last refreshed view: a point written since then keeps the payload it was written with unless the
+        index is refreshed first (the membership resync after a write)."""
+        import time
+
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=lambda **k: order.append("update"))
+        connected_service._unrefreshed = {"my-idx": dict.fromkeys(pending, time.monotonic())} if pending else {}
+        flt = TestDeletePoints._vr_filter(write_vrid)
+
+        await connected_service.overwrite_payload("my-idx", {"connectorIds": ["c2"]}, flt)
+
+        assert order == (["refresh", "update"] if refreshes else ["update"])
+        if refreshes:
+            # what was pending is gone; the update's own write is the only one left
+            assert set(connected_service._unrefreshed.get("my-idx", {})) <= {write_vrid}
+
+    @pytest.mark.asyncio
+    async def test_a_second_update_of_the_same_record_refreshes_first_because_the_first_left_a_pending_write(self, connected_service) -> None:
+        """The scope write and then the membership write of one resync: the first update is a new version the index has not refreshed,
+        so the second would search the old version, hit a version conflict that conflicts=proceed skips, and change nothing."""
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=lambda **k: order.append("update"))
+        connected_service._unrefreshed = {}
+        flt = TestDeletePoints._vr_filter("vr-1")
+
+        await connected_service.overwrite_payload("my-idx", {"stamp": "s1"}, flt)
+        await connected_service.overwrite_payload("my-idx", {"connectorIds": ["c2"]}, flt)
+
+        assert order == ["update", "refresh", "update"]
+
+    @pytest.mark.asyncio
+    async def test_an_update_of_another_record_does_not_make_the_next_one_refresh(self, connected_service) -> None:
+        client = connected_service.client
+        client.indices.refresh = AsyncMock()
+        client.update_by_query = AsyncMock()
+        connected_service._unrefreshed = {}
+
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-1"))
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-2"))
+
+        client.indices.refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_update_that_refreshes_does_not_clear_another_records_pending_write(self, connected_service) -> None:
+        """refresh=True refreshes the shards the update changed (none when it changed nothing): another record's pending marker stays, so a
+        later update or delete of that record still refreshes first."""
+        import time
+
+        client = connected_service.client
+        client.indices.refresh = AsyncMock()
+        client.update_by_query = AsyncMock()
+        connected_service._unrefreshed = {"my-idx": {"vr-b": time.monotonic()}}
+
+        await connected_service.overwrite_payload("my-idx", {"a": 1}, TestDeletePoints._vr_filter("vr-1"), refresh=True)
+
+        assert "vr-b" in connected_service._unrefreshed["my-idx"], "the update's refresh cleared a marker it did not cover"
+        client.indices.refresh.assert_not_awaited()  # nothing of vr-1 was pending, so no pre-refresh either
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [RuntimeError("batch 3 failed"), asyncio.CancelledError()])
+    @pytest.mark.parametrize("refresh", [False, True])
+    async def test_an_update_that_fails_part_way_leaves_its_points_pending(self, connected_service, failure, refresh) -> None:
+        """Earlier batches may have been applied (and a failed request refreshes nothing): the next update of the same points must refresh first."""
+        client = connected_service.client
+        order: list[str] = []
+        client.indices.refresh = AsyncMock(side_effect=lambda **k: order.append("refresh"))
+        client.update_by_query = AsyncMock(side_effect=[failure, None])
+        connected_service._unrefreshed = {}
+        flt = TestDeletePoints._vr_filter("vr-1")
+
+        with pytest.raises(type(failure)):
+            await connected_service.overwrite_payload("my-idx", {"a": 1}, flt, refresh=refresh)
+        await connected_service.overwrite_payload("my-idx", {"b": 1}, flt)
+
+        assert order == ["refresh"]
+
     @pytest.mark.asyncio
     async def test_overwrite_payload_success(self, connected_service):
         filter_expr = FilterExpression(
@@ -1301,7 +1397,9 @@ def _make_os_service():
     client.indices = MagicMock()
     client.indices.exists = AsyncMock(return_value=False)
     client.indices.create = AsyncMock()
+    client.indices.refresh = AsyncMock()
     client.search = AsyncMock(return_value={"hits": {"hits": []}})
+    client.indices.get_mapping = AsyncMock(return_value={})
     client.delete_by_query = AsyncMock()
     client.update_by_query = AsyncMock()
     svc.client = client
@@ -1329,8 +1427,9 @@ class TestOpenSearchPipelineGating:
         )
 
     @pytest.mark.asyncio
-    async def test_hybrid_query_uses_search_pipeline(self):
-        """Dense + text_query request must pass search_pipeline to client.search."""
+    async def test_hybrid_query_searches_each_leg_and_fuses_them_here(self) -> None:
+        """Dense + text_query: one search per leg, none through the RRF pipeline (it ranks a tie inside a leg by where the index holds
+        the points, which moves the fused scores)."""
         from app.services.vector_db.models import HybridSearchRequest, FilterExpression
         svc = _make_os_service()
 
@@ -1342,9 +1441,10 @@ class TestOpenSearchPipelineGating:
         )
         await svc.query_nearest_points("records", [req])
 
-        call_kwargs = svc.client.search.call_args.kwargs
-        params = call_kwargs.get("params", {})
-        assert "search_pipeline" in params, "Hybrid query must use search_pipeline"
+        calls = svc.client.search.call_args_list
+        assert len(calls) == 2
+        assert all("search_pipeline" not in (c.kwargs.get("params") or {}) for c in calls)
+        assert sorted("knn" in c.kwargs["body"]["query"] for c in calls) == [False, True]
 
 
 class TestOpenSearchAuthSeam:

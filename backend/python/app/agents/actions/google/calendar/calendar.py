@@ -4,7 +4,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta
 from typing import List, Optional, Union
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -28,6 +28,8 @@ from app.connectors.core.registry.types import DocumentationLink
 from app.connectors.sources.google.common.scopes import GOOGLE_TOOLSET_SCOPES
 from app.sources.client.google.google import GoogleClient
 from app.sources.external.google.calendar.gcalendar import GoogleCalendarDataSource
+from app.utils.logging_fields import log_event
+from app.utils.time_conversion import MAX_TIME_ZONE_CHARS, resolve_zone
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +61,11 @@ def _calendar_error_message(error: Exception, action: str) -> str:
 
 
 def _calendar_failure(error: Exception, action: str) -> tuple[bool, str]:
-    logger.error("Failed to %s: %s", action, error)
+    if isinstance(error, _CalendarInputError):
+        # Expected, caller-supplied input: not an error, and its text may carry the caller's value.
+        log_event(logger, "calendar.input_rejected", action=action)
+    else:
+        logger.error("Failed to %s: %s", action, error)
     return False, json.dumps({"error": _calendar_error_message(error, action)})
 
 
@@ -86,13 +92,15 @@ def _parse_time(value: str, zone: ZoneInfo) -> datetime:
 
 def _zone(name: str | None) -> tuple[str, ZoneInfo]:
     zone_name = (name or "UTC").strip() or "UTC"
-    try:
-        return zone_name, ZoneInfo(zone_name)
-    except (ZoneInfoNotFoundError, ValueError):
+    zone = resolve_zone(zone_name)
+    if zone is None:
+        # The model supplied the name and needs it to correct itself; a long or unprintable one is not echoed.
+        shown = f"'{zone_name}'" if len(zone_name) <= MAX_TIME_ZONE_CHARS and zone_name.isprintable() else "That value"
         raise _CalendarInputError(
-            f"'{name}' is not a time zone Google Calendar understands. Use an IANA name such as "
+            f"{shown} is not a time zone Google Calendar understands. Use an IANA name such as "
             "'America/New_York', 'Europe/London' or 'UTC'."
-        ) from None
+        )
+    return zone_name, zone
 
 
 def _event_times(start: str, end: str, zone_name: str | None, *, all_day: bool = False) -> tuple[dict, dict]:

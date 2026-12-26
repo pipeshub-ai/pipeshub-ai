@@ -75,18 +75,21 @@ def fake_libreoffice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
     ``body`` replaces that part of the script. Conversions of the known-good
     sample LibreOffice is probed with (files named ``probe.*``) succeed when
     ``probe_ok`` is true and fail like a missing import filter otherwise.
-    Every call's arguments are appended, one per line, to
+    ``before_probe`` runs ahead of that. Every call's arguments are appended, one per line, to
     ``tmp_path / "libreoffice-args.log"``."""
     from app.utils import libreoffice_convert
 
     def _clear_probe_cache() -> None:
-        getattr(libreoffice_convert, "_format_probe_results", {}).clear()
+        monkeypatch.setattr(libreoffice_convert, "_format_probe_results", {})
+        monkeypatch.setattr(libreoffice_convert, "_probes_in_flight", {})
+        monkeypatch.setattr(libreoffice_convert, "_probe_samples", {})
 
     def install(
         stderr: str = "Error: source file could not be loaded",
         exit_code: int = 1,
         body: str | None = None,
         probe_ok: bool = True,
+        before_probe: str = "",
     ) -> None:
         _clear_probe_cache()
         bin_dir = tmp_path / "fake-bin"
@@ -111,10 +114,9 @@ def fake_libreoffice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterato
             + "esac\n"
         )
         script.write_text(
-            "#!/bin/sh\n" + record + probe + (body or f"echo '{stderr}' >&2\nexit {exit_code}\n")
+            "#!/bin/sh\n" + record + before_probe + probe + (body or f"echo '{stderr}' >&2\nexit {exit_code}\n")
         )
         script.chmod(script.stat().st_mode | stat.S_IEXEC)
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}")
 
     yield install
-    _clear_probe_cache()

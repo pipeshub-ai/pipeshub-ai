@@ -6,13 +6,29 @@ through ``IGraphDBProvider`` so this module stays store-agnostic.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.entities import ArtifactRecord, ArtifactType, ArtifactVisibility, deserialize_artifact_versions
+from app.config.constants.arangodb import CollectionNames, RecordTypes
+from app.core.org_context import org_of
+from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
+from app.models.entities import (
+    ArtifactRecord,
+    ArtifactType,
+    ArtifactVisibility,
+    LifecycleStatus,
+    deserialize_artifact_versions,
+)
+from app.modules.authz.chat_content_access import (
+    ChatContentAccess,
+    get_chat_content_access,
+)
+from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.artifact_registry.models import Actor
+from app.services.graph_db.common.record_visibility import is_live_record
 from app.utils.user_lookup import get_caller_user
 
 __all__ = [
@@ -35,6 +51,9 @@ ALLOWED_GALLERY_ARTIFACT_TYPES = frozenset(
     t.value for t in ArtifactType if t is not ArtifactType.TOOL_RESULT
 )
 ALLOWED_GALLERY_OWNERSHIP = frozenset({"all", "mine", "shared"})
+# Files a listing reads from the store at a time, and how many it asks the installed chat access about at once.
+_LIST_BATCH = 500
+_LIST_CONCURRENCY = 8
 
 
 def _enum_value(value: Any) -> str | None:
@@ -117,6 +136,8 @@ class ArtifactListItem(BaseModel):
     created_at: int | None = Field(default=None, serialization_alias="createdAt")
     updated_at: int | None = Field(default=None, serialization_alias="updatedAt")
     role: str | None = None
+    # Made from a record since deleted: the content is gone and the web app shows why, worded in the reader's language.
+    source_removed: bool = Field(default=False, serialization_alias="sourceRemoved")
 
 
 class ArtifactDetail(ArtifactListItem):
@@ -137,8 +158,9 @@ class ArtifactListPage(BaseModel):
 
 
 class ArtifactGalleryService:
-    def __init__(self, graph: Any) -> None:
+    def __init__(self, graph: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph
+        self._chat_access = chat_access
 
     async def list(self, actor: Actor, query: ArtifactListQuery) -> ArtifactListPage:
         user_key = await self._resolve_user_key(actor)
@@ -148,52 +170,176 @@ class ArtifactGalleryService:
         ownership = query.ownership if query.ownership in ALLOWED_GALLERY_OWNERSHIP else "all"
         page = max(query.page, 1)
         limit = min(max(query.limit, 1), 100)
-        skip = (page - 1) * limit
-        rows, role_counts = await self._graph.list_accessible_artifacts(
-            user_id=user_key,
-            org_id=actor.org_id,
-            skip=skip,
-            limit=limit,
-            search=query.search,
-            artifact_types=artifact_types,
-            conversation_id=query.conversation_id,
-            date_from=query.date_from,
-            date_to=query.date_to,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            ownership=ownership,
-        )
-        mine = int(role_counts.get("mine") or 0)
-        shared = int(role_counts.get("shared") or 0)
-        counts = {"all": mine + shared, "mine": mine, "shared": shared}
-        total = counts[ownership]
-        items = [self._to_list_item(row) for row in rows or []]
-        total_pages = (total + limit - 1) // limit if limit else 0
+        # A file closed to the reader is in no page and no total: with the name search a total alone would tell of it.
+        # shortcut: every matching file is read for each page; ask the stores for it if one person's files run to many
+        # thousands.
+        opened: dict[str, ArtifactListItem] = {}
+        met: set[str] = set()
+        skip = 0
+        while True:
+            rows, _ = await self._graph.list_accessible_artifacts(
+                user_id=user_key,
+                org_id=actor.org_id,
+                skip=skip,
+                limit=_LIST_BATCH,
+                search=query.search,
+                artifact_types=artifact_types,
+                conversation_id=query.conversation_id,
+                date_from=query.date_from,
+                date_to=query.date_to,
+                sort_by=sort_by,
+                sort_order=sort_order,
+                ownership="all",
+            )
+            rows = rows or []
+            ids = [str(row["id"]) for row in rows]
+            # Files deleted or made while the batches are read move the rest along. Each batch begins with the last row
+            # of the one before; one that holds no row met before may begin too far on, so the scan steps back.
+            if skip > 0 and met.isdisjoint(ids):
+                skip = max(skip - _LIST_BATCH, 0)
+                continue
+            for item in await self._opened(user_key, actor, [row for row in rows if str(row["id"]) not in met]):
+                opened[item.artifact_id] = item
+            met.update(ids)
+            if len(rows) < _LIST_BATCH:
+                break
+            skip += len(rows) - 1
+        tabs = {
+            "all": list(opened.values()),
+            "mine": [item for item in opened.values() if item.role == "OWNER"],
+            "shared": [item for item in opened.values() if item.role != "OWNER"],
+        }
+        total = len(tabs[ownership])
         return ArtifactListPage(
-            items=items,
+            items=tabs[ownership][(page - 1) * limit : page * limit],
             page=page,
             limit=limit,
             total_count=total,
-            total_pages=total_pages,
-            counts=counts,
+            total_pages=(total + limit - 1) // limit,
+            counts={tab: len(items) for tab, items in tabs.items()},
         )
+
+    async def _opened(self, user_key: str, actor: Actor, rows: list[dict]) -> list[ArtifactListItem]:
+        """Those of `rows` the reader may open a version of, in order, each as of the newest one."""
+        rows = await self._still_open(user_key, actor, rows)
+        gate = asyncio.Semaphore(_LIST_CONCURRENCY)
+
+        async def newest(row: dict) -> int | None:
+            async with gate:
+                return await self._newest_readable(actor, row)
+
+        shown = await asyncio.gather(*(newest(row) for row in rows))
+        return [self._to_list_item(row, at=at) for row, at in zip(rows, shown, strict=True) if at is not None]
 
     async def get(self, actor: Actor, artifact_id: str) -> ArtifactDetail:
         user_key = await self._resolve_user_key(actor)
         row = await self._graph.get_artifact_detail(user_key, actor.org_id, artifact_id)
-        if not row:
-            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        row = next(iter(await self._still_open(user_key, actor, [row] if row else [], opening=True)), None)
+        readable: list[int] | None
+        if row:
+            readable = await self._readable_versions(actor, row)
+        else:
+            # No edge of the reader's own: only the versions chat-content access opens to them, as the file's
+            # download does (`resolve_read_access`), so the two never disagree.
+            row = await self._row_without_edge(actor, artifact_id)
+            if not row:
+                raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+            readable = await self._access().readable_chat_versions(
+                self._graph, user_id=actor.user_id, org_id=actor.org_id, record=str(row["id"]),
+            )
         artifact_doc = row.get("artifactDoc") or {}
         if not ArtifactDisplayPolicy.is_user_visible_doc(artifact_doc):
             raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
-        return self._to_detail(row)
+        if readable is not None and not readable:
+            raise ArtifactNotFoundError(f"Artifact not found: {artifact_id}")
+        return self._to_detail(row, readable)
 
     async def list_versions(self, actor: Actor, artifact_id: str) -> list[ArtifactGalleryVersion]:
         detail = await self.get(actor, artifact_id)
         return detail.versions
 
+    async def _still_open(self, user_key: str, actor: Actor, rows: list[dict], *, opening: bool = False) -> list[dict]:
+        """`rows` without the files of chats the reader can no longer open. A file whose chats could not all be checked
+        is left out of a list, and is an error for the caller `opening` it."""
+        others = [str(row.get("id") or "") for row in rows if (row.get("permission") or {}).get("role") != "OWNER"]
+        if not others or not self._access().graph_grants_chat_content:
+            return rows
+        closed, undecided = await closed_chat_files(self._graph, user_key, actor.org_id, others)
+        if opening and undecided:
+            raise PermissionVerificationUnavailableError()
+        return [row for row in rows if str(row.get("id") or "") not in closed]
+
+    def _access(self) -> ChatContentAccess:
+        return self._chat_access or get_chat_content_access()
+
+    async def _row_without_edge(self, actor: Actor, artifact_id: str) -> dict | None:
+        """The artifact as `get_artifact_detail` returns it, for a reader with no permission edge on it: None when it
+        is not a live artifact of the reader's org. It names no permission, so it grants nothing by itself."""
+        record = await self._graph.get_document(artifact_id, CollectionNames.RECORDS.value)
+        if (
+            not record
+            or org_of(record) != actor.org_id
+            or record.get("recordType") != RecordTypes.ARTIFACT.value
+            or not is_live_record(record)
+        ):
+            return None
+        art = await self._graph.get_document(artifact_id, CollectionNames.ARTIFACTS.value) or {}
+        return {
+            "id": record.get("id") or record.get("_key") or artifact_id,
+            "recordName": record.get("recordName"),
+            "recordType": record.get("recordType"),
+            "mimeType": record.get("mimeType"),
+            "sizeInBytes": record.get("sizeInBytes"),
+            "version": record.get("version"),
+            "createdAtTimestamp": record.get("createdAtTimestamp"),
+            "updatedAtTimestamp": record.get("updatedAtTimestamp"),
+            "artifactDoc": {
+                key: art.get(key)
+                for key in (
+                    "name", "artifactType", "conversationId", "visibility", "mimeType", "sizeInBytes", "logicalName",
+                    "contentHash", "versions", "description", "sourceTool", "isTemporary",
+                )
+            },
+            "permission": None,
+        }
+
+    def _all_versions_granted(self, row: dict) -> bool:
+        """Whether the reader's own edge on the row opens every version: their OWNER
+        edge, or any edge where graph edges grant chat content. Anyone else (a direct
+        share, where they do not) opens what the installed access lets them."""
+        role = (row.get("permission") or {}).get("role")
+        return role == "OWNER" or self._access().graph_grants_chat_content
+
+    async def _readable_versions(self, actor: Actor, row: dict) -> list[int] | None:
+        """The versions of the row's artifact the reader may open, oldest first;
+        None when they may open every one."""
+        if self._all_versions_granted(row):
+            return None
+        record_id = str(row.get("id") or "")
+        if not record_id:
+            return []
+        return await self._access().readable_chat_versions(
+            self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id,
+        )
+
+    async def _newest_readable(self, actor: Actor, row: dict) -> int | None:
+        """The version a listing shows the reader: the current one when they may open
+        it, else the newest they may open; None when they may open none."""
+        current = int(row.get("version") or 1)
+        if self._all_versions_granted(row):
+            return current
+        record_id = str(row.get("id") or "")
+        if not record_id:
+            return None
+        if await self._access().can_read_chat_content(
+            self._graph, user_id=actor.user_id, org_id=actor.org_id, record=record_id, version=current,
+        ):
+            return current
+        readable = await self._readable_versions(actor, row)
+        return readable[-1] if readable else None
+
     async def _resolve_user_key(self, actor: Actor) -> str:
-        user = await get_caller_user(self._graph, actor.user_id)
+        user = await get_caller_user(self._graph, actor.user_id, org_id=actor.org_id)
         if not user:
             raise ArtifactNotFoundError("User not found")
         user_key = user.get("_key") or user.get("id")
@@ -208,7 +354,11 @@ class ArtifactGalleryService:
         return [t for t in artifact_types if t in ALLOWED_GALLERY_ARTIFACT_TYPES]
 
     @staticmethod
-    def _versions_from_doc(artifact_doc: dict, current_version: int) -> list[ArtifactGalleryVersion]:
+    def _versions_from_doc(
+        artifact_doc: dict, current_version: int, created_at: int | None = None,
+    ) -> list[ArtifactGalleryVersion]:
+        """The versions the bookkeeping records; an artifact never bumped has none, and its one version is
+        described by the artifact itself, written when its record was (`created_at`)."""
         raw = deserialize_artifact_versions(artifact_doc.get("versions"))
         versions: list[ArtifactGalleryVersion] = []
         for entry in raw:
@@ -229,37 +379,65 @@ class ArtifactGalleryService:
                     version=current_version or 1,
                     size_bytes=int(artifact_doc.get("sizeInBytes") or 0),
                     content_hash=str(artifact_doc.get("contentHash") or ""),
-                    created_at=0,
+                    created_at=int(created_at or 0),
                 )
             )
         versions.sort(key=lambda v: v.version)
         return versions
 
     @classmethod
-    def _to_list_item(cls, row: dict) -> ArtifactListItem:
+    def _to_list_item(cls, row: dict, *, at: int | None = None, pinned: bool = False) -> ArtifactListItem:
+        """The row as a listing shows it; `at` an older version than the current one
+        describes the file as of that version, for a reader who may open no later one.
+        `pinned` describes `at` from its own version entry even when it is the current one."""
         art = row.get("artifactDoc") or {}
-        return ArtifactListItem(
+        current = int(row.get("version") or 1)
+        item = ArtifactListItem(
             artifact_id=str(row.get("id") or ""),
             name=art.get("name") or row.get("recordName") or "",
             logical_name=art.get("logicalName"),
             artifact_type=art.get("artifactType") or "OTHER",
             mime_type=art.get("mimeType") or row.get("mimeType"),
             size_in_bytes=art.get("sizeInBytes") if art.get("sizeInBytes") is not None else row.get("sizeInBytes"),
-            version=int(row.get("version") or 1),
+            version=current,
             content_hash=art.get("contentHash"),
             conversation_id=art.get("conversationId"),
             created_at=row.get("createdAtTimestamp"),
             updated_at=row.get("updatedAtTimestamp"),
             role=(row.get("permission") or {}).get("role"),
+            source_removed=art.get("lifecycleStatus") == LifecycleStatus.SOURCE_REMOVED.value,
         )
+        entries = deserialize_artifact_versions(art.get("versions"))
+        if at is None or (at == current and not (pinned and entries)):
+            return item
+        shown = next(
+            (v for v in cls._versions_from_doc(art, current, row.get("createdAtTimestamp")) if v.version == at), None,
+        )
+        entry = next((e for e in entries if e.get("registryVersion") == at), {})
+        return item.model_copy(update={
+            "version": at,
+            "mime_type": entry.get("mimeType") or item.mime_type,
+            "size_in_bytes": shown.size_bytes if shown else None,
+            "content_hash": (shown.content_hash or None) if shown else None,
+            "updated_at": (shown.created_at or row.get("createdAtTimestamp")) if shown else row.get("createdAtTimestamp"),
+        })
 
     @classmethod
-    def _to_detail(cls, row: dict) -> ArtifactDetail:
-        item = cls._to_list_item(row)
+    def _to_detail(cls, row: dict, readable: list[int] | None = None) -> ArtifactDetail:
+        """The row with its versions; `readable` (None: every one) the versions the
+        reader may open, the newest of which the detail describes."""
         art = row.get("artifactDoc") or {}
+        current = int(row.get("version") or 1)
+        # The record and the artifact may be read apart, so the artifact's own fields can already be a newer version's
+        # than the record's: a reader limited to some versions gets the newest one's entry, never those fields.
+        item = cls._to_list_item(row, at=readable[-1] if readable else None, pinned=readable is not None)
+        versions = cls._versions_from_doc(art, current, row.get("createdAtTimestamp"))
+        if readable is not None:
+            allowed = set(readable)
+            versions = [v for v in versions if v.version in allowed]
         return ArtifactDetail(
             **item.model_dump(),
-            versions=cls._versions_from_doc(art, item.version),
+            versions=versions,
             description=art.get("description") or "",
             source_tool=art.get("sourceTool"),
         )

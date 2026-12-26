@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any
 
 from app.agent_loop_lib.modules.providers.skills.base import (
     Skill,
@@ -12,6 +13,9 @@ from app.agent_loop_lib.modules.providers.skills.base import (
     SkillStatus,
     SkillVersionInfo,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 """Storage ABCs for skills (SOLID — Interface Segregation): read-only
 consumers (e.g. a future read-only catalog UI, the prompt renderer's
@@ -32,16 +36,16 @@ class SkillReader(ABC):
         """Full skill (metadata + body + resource listing), or None if unknown."""
 
     @abstractmethod
-    async def get_resource(self, skill_name: str, resource_path: str) -> str | None:
+    async def get_resource(self, skill_name: str, resource_path: str) -> str | bytes | None:
         """Contents of a bundled resource file (relative to the skill's root
         dir, e.g. 'scripts/deploy.sh'), or None if the skill or file doesn't
-        exist."""
+        exist. Text is `str`; a store that keeps binary files returns them as bytes."""
 
     @abstractmethod
     async def exists(self, name: str) -> bool:
         ...
 
-    async def get_resources(self, name: str) -> dict[str, str]:
+    async def get_resources(self, name: str) -> dict[str, str | bytes]:
         """Bulk read of every bundled resource file's contents for `name` —
         `{relative_path: content}`. Default implementation loops over
         `get_resource` once per path in the skill's resource listing (one
@@ -54,7 +58,7 @@ class SkillReader(ABC):
         if skill is None:
             return {}
         paths = [path for paths in skill.resources.values() for path in paths]
-        result: dict[str, str] = {}
+        result: dict[str, str | bytes] = {}
         for path in paths:
             content = await self.get_resource(name, path)
             if content is not None:
@@ -62,9 +66,11 @@ class SkillReader(ABC):
         return result
 
     async def get_referential_usage(self, name: str) -> SkillReferentialUsage:
-        """Agents assigned this skill and other skills that `requires` it.
-        Default is empty (filesystem / in-memory stores have no agent
-        graph). `GraphSkillStore` overrides."""
+        """Agents assigned this skill and other skills that `requires` it, as
+        this store's caller may see them: none for a skill the caller cannot
+        see, and only counts for agents and skills it cannot see. Default is
+        empty (filesystem / in-memory stores have no agent graph).
+        `GraphSkillStore` overrides."""
         return SkillReferentialUsage()
 
 
@@ -72,7 +78,7 @@ class SkillWriter(ABC):
     @abstractmethod
     async def create_skill(
         self, name: str, content: str, category: str | None = None, subcategory: str | None = None,
-        resources: dict[str, str] | None = None, *, provenance: SkillProvenance | None = None,
+        resources: Mapping[str, str | bytes] | None = None, *, provenance: SkillProvenance | None = None,
     ) -> SkillMetadata:
         """Create a new skill from a full SKILL.md `content` string (YAML
         frontmatter + Markdown body) under `category`/`subcategory` (both
@@ -120,11 +126,21 @@ class SkillWriter(ABC):
         `expected_updated_at` has the same meaning as on `update_skill`."""
 
     @abstractmethod
-    async def delete_skill(self, name: str) -> bool:
-        """Hard-delete a skill and its directory. Returns False if unknown."""
+    async def delete_skill(self, name: str, *, expected: Mapping[str, Any] | None = None) -> bool:
+        """Hard-delete a skill and its directory. Returns False if unknown.
+
+        `expected` is what `deletion_binding` returned for `name`: the delete then
+        applies only to the skill that read saw, and raises `SkillConflictError` when
+        the name holds another one by now (deleted and created again in between)."""
+
+    async def deletion_binding(self, name: str) -> Mapping[str, Any] | None:
+        """Read before a delete decides anything (`SkillManager.delete` checks usage
+        after it), and passed back to `delete_skill` as `expected`. None: this store
+        does not bind deletes to a read."""
+        return None
 
     @abstractmethod
-    async def write_resource(self, skill_name: str, path: str, content: str) -> bool:
+    async def write_resource(self, skill_name: str, path: str, content: str | bytes) -> bool:
         """Write (create or overwrite) a bundled resource file under the
         skill's `scripts/`, `references/`, or `assets/` subdirectory."""
 

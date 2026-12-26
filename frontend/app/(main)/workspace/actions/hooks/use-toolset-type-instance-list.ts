@@ -8,7 +8,8 @@ import {
   type ToolsetsFilterCounts,
   type ToolsetsListPagination,
 } from '@/app/(main)/toolsets/api';
-import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { claimStoredSettingsError, type StoredSettingsErrorKind } from '@/lib/api/stored-settings-error';
 import type { ActionInstanceAuthTab } from '../components/action-type-details-layout';
 
 const TYPE_INSTANCE_PAGE_SIZE = 20;
@@ -35,7 +36,6 @@ export function useToolsetTypeInstanceList({
   scope,
 }: UseToolsetTypeInstanceListOptions) {
   const { t } = useTranslation();
-  const addToast = useToastStore((s) => s.addToast);
 
   const [instanceSearch, setInstanceSearch] = useState('');
   const [debouncedInstanceSearch, setDebouncedInstanceSearch] = useState('');
@@ -46,6 +46,8 @@ export function useToolsetTypeInstanceList({
     instances: BuilderSidebarToolset[];
     pagination: ToolsetsListPagination | null;
     filterCounts: ToolsetsFilterCounts | null;
+    /** The instances are stored but cannot be read (SECRET_KEY): not an empty list. */
+    storedSettingsError?: StoredSettingsErrorKind | null;
   } | null>(null);
   const [typeListLoading, setTypeListLoading] = useState(false);
   const [typeListRefreshing, setTypeListRefreshing] = useState(false);
@@ -112,15 +114,27 @@ export function useToolsetTypeInstanceList({
             : null,
         });
         typeListHasLoadedForScopeRef.current = true;
-      } catch {
+      } catch (error: unknown) {
         if (!cancelled) {
+          const storedSettingsError = claimStoredSettingsError(error);
+          if (storedSettingsError) {
+            // Stored instances that cannot be read: say so, and show no rows to edit over them.
+            setTypeList({
+              toolsetType: toolsetTypeParam,
+              instances: [],
+              pagination: null,
+              filterCounts: null,
+              storedSettingsError,
+            });
+            return;
+          }
           // Record this type as loaded and empty, so the empty state shows instead of a stuck spinner.
           setTypeList((prev) =>
             prev?.toolsetType === toolsetTypeParam
               ? prev
               : { toolsetType: toolsetTypeParam, instances: [], pagination: null, filterCounts: null }
           );
-          addToast({ variant: 'error', title: t('workspace.actions.loadError') });
+          toastApiFailure(error, t('workspace.actions.loadError'));
         }
       } finally {
         if (!cancelled) {
@@ -133,7 +147,6 @@ export function useToolsetTypeInstanceList({
       cancelled = true;
     };
   }, [
-    addToast,
     debouncedInstanceSearch,
     enabled,
     instanceFilterTab,
@@ -154,6 +167,7 @@ export function useToolsetTypeInstanceList({
     typeListInstances: current?.instances ?? EMPTY_INSTANCES,
     typeListPagination: current?.pagination ?? null,
     typeListFilterCounts: current?.filterCounts ?? null,
+    typeListStoredSettingsError: current?.storedSettingsError ?? null,
     // Also true for the render before the fetch effect runs on a type switch.
     typeListLoading: typeListLoading || (enabled && Boolean(toolsetTypeParam) && !current),
     typeListRefreshing,

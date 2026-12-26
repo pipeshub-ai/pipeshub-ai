@@ -15,6 +15,8 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full or ci:security label (CONTRIBUTING.md).
     branches: [ "main" ]
   schedule:
     # Every 6 hours. These runs (and workflow_dispatch) save the overlay-base database that pull
@@ -26,12 +28,28 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:security')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   # Which of the jobs below this pull request's changes can affect
   # (scripts/pr_changes.py). A pull request analyses only the languages it
   # changed; a push to main, the schedule and workflow_dispatch analyse every
   # language.
   changes:
+    # Pushes to main take their turn here in the order they were pushed: this job needs no other, so it joins its group
+    # when the push creates the run, one runs at a time, and only the newest waits. The analyses below then join their
+    # groups in that same order. Without this, a push whose `changes` waited longer for a runner could reach the analyze
+    # group after a newer push and replace it, leaving main's newest commit unanalysed.
+    concurrency:
+      group: codeql-changes-${{ github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}
+      cancel-in-progress: false
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
+      (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:security')) &&
+       (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -52,7 +70,19 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     needs: changes
-    if: needs.changes.outputs.codeql_languages != '[]'
+    # Pushes to main: while one analysis of a language runs, GitHub keeps only the newest push waiting and drops the
+    # ones between. main merges faster than an analysis finishes, and each covers the whole tree, so the newest one
+    # reports everything the dropped ones would have. An analysis in progress always finishes. Any other event has a
+    # group of its own.
+    concurrency:
+      group: codeql-analyze-${{ github.event_name == 'push' && format('push-{0}', github.ref) || github.run_id }}-${{ matrix.language }}
+      cancel-in-progress: false
+    if: >-
+      (github.event_name != 'pull_request' ||
+       (github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)) ||
+       (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:security')) &&
+        (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:security"]'), github.event.label.name)))) &&
+      needs.changes.outputs.codeql_languages != '[]'
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources

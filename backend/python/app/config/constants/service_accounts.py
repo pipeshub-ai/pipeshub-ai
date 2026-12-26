@@ -52,3 +52,8 @@ def cypher_not_a_service_account(variable: str) -> str:
         f"AND ({variable}.email IS NULL "
         f"OR NOT toLower({variable}.email) ENDS WITH '{_SUFFIX}')"
     )
+
+
+def is_a_service_account(doc: dict) -> bool:
+    """The same test on a user document read into Python: its ``kind``, or the reserved address."""
+    return doc.get("kind") == "service" or str(doc.get("email") or "").lower().endswith(_SUFFIX)

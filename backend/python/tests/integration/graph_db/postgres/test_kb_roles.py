@@ -90,12 +90,13 @@ async def test_a_collection_reads_with_the_users_role_status_and_folders_and_is_
     await kb(w, status="ACTIVE")
     await w.edge("permission", ("users", "me"), ("apps", "kb1"), type="USER", role="WRITER")
     await w.nodes("records", {"_key": "folder", "recordName": "F", "mimeType": "application/vnd.folder", "connectorId": "kb1"},
-                  {"_key": "file", "recordName": "x.pdf", "mimeType": "application/pdf", "connectorId": "kb1"})
-    for r in ("folder", "file"):
+                  {"_key": "file", "recordName": "x.pdf", "mimeType": "application/pdf", "connectorId": "kb1"},
+                  {"_key": "trashed", "recordName": "T", "mimeType": "application/vnd.folder", "connectorId": "kb1", "isDeleted": True})
+    for r in ("folder", "file", "trashed"):
         await w.edge("belongsTo", ("records", r), ("apps", "kb1"))
     got = await w.p.get_knowledge_base("kb1", "me")
     assert (got["name"], got["userRole"], got["status"], got["createdBy"]) == ("Docs", "WRITER", "ACTIVE", "me")
-    assert [f["id"] for f in got["folders"]] == ["folder"]
+    assert [f["id"] for f in got["folders"]] == ["folder"]                       # not a file, not a folder in the trash
     assert await w.p.get_knowledge_base("kb1", "stranger") is None and await w.p.get_knowledge_base("nope", "me") is None
     await w.p.update_knowledge_base("kb1", {"name": None, "description": "d", "id": "ignored"})
     again = await w.p.get_knowledge_base("kb1", "me")

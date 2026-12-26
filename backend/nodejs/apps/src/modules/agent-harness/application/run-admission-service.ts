@@ -1,7 +1,13 @@
 import type { AdmissionQuotaCapsSource } from '../ports/admission-quota-caps';
+import type { AskedAgain, AskedAgainFor } from '../ports/asked-again';
+import {
+  TURN_DATE_KEYS,
+  type TurnDateKey,
+} from '../../../libs/validators/turn-dates';
 import { quotaCapsOfPin } from '../domain/admission-quotas';
 import { admittedGates, answerGates } from '../domain/run-gates';
 import type { AnsweredRun } from '../domain/answered-run';
+import type { RunInputSnapshot } from '../domain/execution';
 import type { RunPlacement } from '../ports/run-placement';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'perf_hooks';
@@ -61,7 +67,10 @@ import {
   ChatSessionRepository,
   SessionExecutionScope,
 } from '../ports/chat-session-repository';
-import type { WorkerFeatureAvailability } from './worker-feature-availability';
+import {
+  oneSightingPass,
+  type WorkerFeatureAvailability,
+} from './worker-feature-availability';
 import { ResolvedRoute, RoutingDecider } from '../ports/routing-decider';
 import { RolloutRoutingDecider } from './rollout-routing';
 import {
@@ -265,7 +274,7 @@ export interface RunAdmissionServiceOptions {
    * Decides which other participants' turns pass for the sender (P2.5a), with
    * the sender's own credential. Absent: none does; every one stays a stub.
    */
-  turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   /** The run's root span (P9, `HARNESS_OTEL`); absent: none is recorded. */
   tracer?: HarnessTracer;
   /**
@@ -315,6 +324,23 @@ export interface RunAdmissionServiceOptions {
    * tries again. Must not throw or wait.
    */
   capabilityRepair?: CapabilityRepairOnTurn;
+  /** The question a regenerate asks again, as its actor may ask it. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
+}
+
+/** A regenerate's input, searching what its question was asked with (`AskedAgain`). */
+function searchingAs(
+  input: RunInputSnapshot,
+  { filters, dates }: AskedAgain,
+): RunInputSnapshot {
+  const next: RunInputSnapshot = { ...input, filters };
+  if (dates === undefined) return next;
+  const undated = Object.fromEntries(
+    Object.entries(next).filter(
+      ([key]) => !TURN_DATE_KEYS.includes(key as TurnDateKey),
+    ),
+  ) as unknown as RunInputSnapshot;
+  return { ...undated, ...dates };
 }
 
 export interface CapabilityRepairOnTurn {
@@ -333,13 +359,14 @@ export class RunAdmissionService {
   private readonly references?: RecordReadAccess;
   private readonly roles?: SessionRoleLookup;
   private readonly collaboratorTurns?: CollaboratorTurnsSetting;
-  private readonly turnLabels?: Pick<SharedCitationService, 'passingTurns'>;
+  private readonly turnLabels?: Pick<SharedCitationService, 'passingAnswers'>;
   private readonly repin?: (context: PolicyContext) => Promise<void>;
   private readonly quotaCaps?: AdmissionQuotaCapsSource;
   private readonly codingEngine?: RunAdmissionServiceOptions['codingEngine'];
   private readonly repositories?: RunAdmissionServiceOptions['repositories'];
   private readonly placement?: RunPlacement;
   private readonly questionAnswered?: QuestionAnswered;
+  private readonly askedAgain?: AskedAgainFor;
   private readonly capabilityRepair?: CapabilityRepairOnTurn;
 
   constructor(options: RunAdmissionServiceOptions) {
@@ -420,6 +447,7 @@ export class RunAdmissionService {
     this.repositories = options.repositories;
     this.placement = options.placement;
     this.questionAnswered = options.questionAnswered;
+    this.askedAgain = options.askedAgain;
   }
 
   /**
@@ -441,7 +469,7 @@ export class RunAdmissionService {
     const timing: AdmissionTiming = {};
     let outcome: SubmitOutcome;
     try {
-      outcome = await this.decide(request, timing);
+      outcome = await oneSightingPass(() => this.decide(request, timing));
     } catch (error) {
       const refused = asRefusal(error);
       this.log.refused(fields, refused);
@@ -459,9 +487,10 @@ export class RunAdmissionService {
   }
 
   private async decide(
-    request: SubmitDurableRun,
+    submitted: SubmitDurableRun,
     timing: AdmissionTiming,
   ): Promise<SubmitOutcome> {
+    let request = submitted;
     let step = performance.now();
     const decision = await this.gate.decide(request);
     const rollout = decision.routing;
@@ -485,6 +514,13 @@ export class RunAdmissionService {
       return legacy;
     }
     this.capabilityRepair?.noteTurn(request.orgId);
+    const asked = await this.questionFor(request);
+    if (asked !== undefined && command.regenerate !== undefined) {
+      const input = searchingAs(request.input, asked);
+      request = { ...request, input };
+      command.input = structuredClone(input);
+      command.regenerate.asked = asked;
+    }
     if (this.placement !== undefined) {
       try {
         await this.placement.place(request.orgId);
@@ -571,6 +607,36 @@ export class RunAdmissionService {
       });
     }
     return { route: 'durable', admission };
+  }
+
+  /** The question a regenerate asks again, made ready before its admission: that holds no access check. */
+  private async questionFor(
+    request: SubmitDurableRun,
+  ): Promise<AskedAgain | undefined> {
+    const { regenerate, sessionId, agentKey, authorization } = request;
+    if (
+      this.askedAgain === undefined ||
+      regenerate === undefined ||
+      sessionId === undefined
+    )
+      return undefined;
+    try {
+      return await this.askedAgain(
+        {
+          userId: request.actorId,
+          orgId: request.orgId,
+          ...(authorization !== undefined ? { authorization } : {}),
+        },
+        {
+          sessionId,
+          answerId: regenerate.messageId,
+          ...(agentKey !== undefined ? { agentKey } : {}),
+        },
+        request.input.filters,
+      );
+    } catch (error) {
+      throw refusal(error, 'question');
+    }
   }
 
   /**
@@ -720,7 +786,7 @@ export class RunAdmissionService {
     });
     if (answered !== null) decided.answered = answered;
     try {
-      await this.policy.run(decided);
+      await oneSightingPass(() => this.policy.run(decided));
     } catch (error) {
       throw error instanceof AdmissionRefusal ? error.error : error;
     }
@@ -876,10 +942,11 @@ export class RunAdmissionService {
       return [];
     }
     if (candidates.length === 0) return [];
-    const passed = await this.turnLabels.passingTurns(
+    const passed = await this.turnLabels.passingAnswers(
       {
         authorization: request.authorization,
         orgId: request.orgId,
+        userId: request.actorId,
         sessionId: request.sessionId,
         surface: 'admission',
       },
@@ -1046,6 +1113,12 @@ export class RunAdmissionService {
       ...(request.steerOnly === true ? { steerOnly: true } : {}),
       ...(request.regenerate !== undefined
         ? { regenerate: structuredClone(request.regenerate) }
+        : {}),
+      ...(request.pinnedHistory !== undefined
+        ? { pinnedHistory: structuredClone([...request.pinnedHistory]) }
+        : {}),
+      ...(request.pinnedHistory !== undefined && request.turnRows !== undefined
+        ? { turnRows: structuredClone(request.turnRows) }
         : {}),
       ...(request.trigger !== undefined
         ? { trigger: structuredClone(request.trigger) }

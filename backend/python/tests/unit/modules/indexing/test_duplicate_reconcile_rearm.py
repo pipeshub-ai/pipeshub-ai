@@ -215,8 +215,11 @@ async def test_a_successful_reconcile_leaves_the_marker_cleared_and_writes_nothi
     monkeypatch.setattr(DuplicateReconciler, "reconcile", AsyncMock(return_value=True))
     await QueuedCopies(graph, None, LOGGER)._reconcile("p1", "vr1")  # type: ignore[arg-type]
     assert graph.doc[PENDING] is False
-    assert graph.fenced_writes == 0
+    # The one write is the flag clear, now a CAS on the arm token it started from (a later promotion's arm keeps its flag).
+    # It re-arms nothing: no attempt counted, no due time.
+    assert graph.fenced_writes == 1
     assert graph.doc[ATTEMPTS] == 0
+    assert graph.doc[DUE_AT] is None
 
 
 class _ProviderThatAnswersNoneOnAFailedRead(FakeGraph):

@@ -56,4 +56,5 @@ async def test_base_urls_pass(endpoint: str) -> None:
 @pytest.mark.asyncio
 async def test_providers_that_do_not_take_an_sdk_base_url_are_not_checked() -> None:
     config = _config("azureOpenAI", "https://res.openai.azure.com/openai/v1/responses")
+    config["configuration"]["deploymentName"] = "gpt-5.6-luna"
     assert await _settings_refusal("llm", config) is None

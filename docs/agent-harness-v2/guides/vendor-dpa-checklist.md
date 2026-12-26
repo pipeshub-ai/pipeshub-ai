@@ -108,7 +108,8 @@ So for an engine vendor, check:
 - [ ] Where the binary comes from. opencode, Codex and Gemini CLI images are built from the vendor's published
       release asset, checked against the hash in `allowlist.json`. Claude Code is proprietary and PipesHub does
       not ship it: your admin supplies the binary and builds the image
-      (`deployment/sandbox-images/claude-code/build.sh --binary PATH`), and any other hash is refused.
+      (`./install.sh --add-claude-code PATH`, or `deployment/sandbox-images/claude-code/build.sh --binary PATH`), and any
+      other hash is refused: each Claude Code version PipesHub tested is pinned by its own hash.
 - [ ] Claude Code: because you supply the binary, **Legal:** confirm your Anthropic terms allow running it this
       way, with model traffic going to your own provider through the Model Gateway.
 

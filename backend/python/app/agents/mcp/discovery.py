@@ -29,9 +29,11 @@ from app.agents.mcp.naming import build_namespaced_tool_name, namespace_key
 from app.agents.mcp.service import (
     credentials_to_discovery_dict,
     instance_config_from_dict,
+    mask_sent_credentials,
 )
 from app.agents.mcp.stdio_policy import is_allowed_env_name
 from app.agents.mcp.token_refresh import refresh_credential_record
+from mcp.shared.exceptions import MCPError
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -40,6 +42,31 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_ENV_VAR_NAME = "API_TOKEN"
+
+# No refresh can renew a stored API token or header, so without a mark the listing keeps answering
+# "Connected" from the tool cache after the server has refused it.
+_STORED_TOKEN_MODES = frozenset({MCPAuthMode.API_TOKEN.value, MCPAuthMode.HEADERS.value})
+
+
+async def note_credential_refused(
+    config_service: "ConfigurationService",
+    instance: dict[str, Any],
+    owner_id: str,
+    auth: dict[str, Any],
+    *,
+    refused: bool,
+) -> None:
+    """See `tool_cache.set_refused`: clearing raises when the store can't confirm it."""
+    if instance.get("authMode") in _STORED_TOKEN_MODES:
+        await tool_cache.set_refused(config_service, instance=instance, owner_id=owner_id, auth=auth, refused=refused)
+
+
+async def credential_was_refused(
+    config_service: "ConfigurationService", instance: dict[str, Any], owner_id: str, auth: dict[str, Any],
+) -> bool:
+    return instance.get("authMode") in _STORED_TOKEN_MODES and await tool_cache.is_refused(
+        config_service, instance=instance, owner_id=owner_id, auth=auth,
+    )
 
 
 def _allowed_stdio_env_names(config: MCPServerConfig) -> set[str]:
@@ -202,6 +229,7 @@ async def discover_tools_for_owner(
     """
     config = instance_config_from_dict(instance)
     listing, auth = await discover_listing_for_owner(instance, auth, owner_id, config_service, timeout_seconds=timeout_seconds)
+    await note_credential_refused(config_service, instance, owner_id, auth, refused=False)
     tools = tool_infos_from_listing(listing.tools, config, namespace)
     await tool_cache.write(
         config_service, instance=instance, config=config, owner_id=owner_id, auth=auth,
@@ -252,6 +280,8 @@ async def _discover_listing_for_owner(
         return await discover_tool_listing(config, credentials, timeout_seconds, runner=runner), auth
     except MCPConnectionError as exc:
         if auth_mode != MCPAuthMode.OAUTH.value or not is_http_unauthorized(exc):
+            if is_http_unauthorized(exc):
+                await note_credential_refused(config_service, instance, owner_id, auth, refused=True)
             raise
     # DEBUG: the refresh's own `credential_refresh.end` says it happened, and how it went.
     logger.debug("The MCP server rejected discovery with HTTP 401; refreshing the token once", extra={"mcp_server_id": config.id})
@@ -261,7 +291,19 @@ async def _discover_listing_for_owner(
     refreshed = {**auth, "isAuthenticated": True, "oauthTokens": tokens.model_dump(by_alias=True, mode="json")}
     credentials = credentials_to_discovery_dict(auth_mode, refreshed)
     runner = await stdio_target(config, credentials, tenant=config.org_id, owner=owner_id)
-    listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
+    try:
+        listing = await discover_tool_listing(config, credentials, timeout_seconds, runner=runner)
+    except MCPConnectionError as exc:
+        # Masked here: the caller holds only the record from before the refresh, not the token this retry sent.
+        exc.args = (mask_sent_credentials(str(exc), auth_mode, refreshed), *exc.args[1:])
+        exc.stderr_tail = mask_sent_credentials(exc.stderr_tail, auth_mode, refreshed)
+        raise
+    except MCPError as exc:
+        # The server's own answer to `tools/list` can echo the token, and no caller can mask it either.
+        message = mask_sent_credentials(exc.message, auth_mode, refreshed)
+        exc.error = exc.error.model_copy(update={"message": message})
+        exc.args = (exc.code, message, exc.data)
+        raise
     return listing, refreshed
 
 

@@ -242,7 +242,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"_key": "k1", "id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "k1"
 
     @pytest.mark.asyncio
@@ -250,7 +250,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = {"id": "u1"}
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result == "u1"
 
     @pytest.mark.asyncio
@@ -258,7 +258,7 @@ class TestGetUserKey:
         from app.agents.actions.knowledge_graph.knowledge_graph import _get_user_key
         gp = AsyncMock()
         gp.get_user_by_user_id.return_value = None
-        result = await _get_user_key(gp, "u1")
+        result = await _get_user_key(gp, "u1", "org-1")
         assert result is None
 
     @pytest.mark.asyncio
@@ -270,7 +270,7 @@ class TestGetUserKey:
         gp = AsyncMock()
         gp.get_user_by_user_id.side_effect = RuntimeError("db error")
         with pytest.raises(PermissionVerificationUnavailableError):
-            await _get_user_key(gp, "u1")
+            await _get_user_key(gp, "u1", "org-1")
 
 
 class TestTimeRangeToKhFilters:
@@ -471,6 +471,7 @@ class TestLookupRecord:
         resolver_instance = AsyncMock()
         resolver_instance.resolve_many.return_value = result_obj
         mock_resolver_cls.return_value = resolver_instance
+        resolver_instance.left_out = {}
 
         kg = self._make_kg(state={
             "graph_provider": AsyncMock(),
@@ -502,6 +503,7 @@ class TestLookupRecord:
             SimpleNamespace(id="rec-2", name="Cut by the cap", context_block=None),
         ])
         mock_resolver_cls.return_value = resolver_instance
+        resolver_instance.left_out = {}
 
         state = {"graph_provider": AsyncMock(), "org_id": "o1", "user_id": "u1"}
         ok, _ = await self._make_kg(state=state).lookup_record(["JIRA-1", "JIRA-2"])
@@ -563,6 +565,7 @@ class TestLookupRecord:
         resolver = AsyncMock()
         resolver.resolve_many.return_value = SimpleNamespace(matches=[])
         mock_resolver_cls.return_value = resolver
+        resolver.left_out = {}
 
         kg = self._make_kg(state={
             "graph_provider": AsyncMock(),
@@ -612,6 +615,7 @@ class TestLookupRecord:
         resolver = AsyncMock()
         resolver.resolve_many.return_value = SimpleNamespace(matches=[])
         mock_resolver_cls.return_value = resolver
+        resolver.left_out = {}
 
         kg = self._make_kg(state={
             "graph_provider": AsyncMock(),

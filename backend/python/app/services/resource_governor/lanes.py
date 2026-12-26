@@ -1294,12 +1294,14 @@ class LaneBudget:
 
     # -- observation -------------------------------------------------------------
 
-    def held_count(self) -> tuple[int, int]:
-        """``(run leases, resident tokens)`` held in the domain, counted under the mutex."""
+    def held_count(self, budget: float = 1.0) -> tuple[int, int]:
+        """``(run leases, resident tokens)`` held in the domain, counted under the mutex.
+
+        ``TimeoutError`` if a mutex stays taken for *budget* seconds; with ``0.0`` it makes one try at each."""
         with self._guard:
             if self._closed:
                 return 0, 0
-            return self._run.held_count(), self._resident.held_count()
+            return self._run.held_count(budget), self._resident.held_count(budget)
 
     def stats(self) -> dict[str, Any]:
         plan = self.plan

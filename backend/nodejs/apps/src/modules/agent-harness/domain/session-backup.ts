@@ -22,7 +22,15 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
 > = {
   chatSessions: { copy: 'session' },
   chatSessionMessages: { copy: 'session' },
+  chatAnswerClosures: {
+    excluded:
+      "the reader check's closures of the chat's answer versions, made from their labels: a restored chat's reads make them again, and hide what they cannot make (PostgreSQL keeps none)",
+  },
   citations: { copy: 'session' },
+  citationVerifications: {
+    excluded:
+      "a citation's verification state, set by the verifier: a restored chat's citations read as unverified until they are checked again",
+  },
   conversations: { copy: 'session' },
   agentconversations: { copy: 'session' },
   agentRuns: { copy: 'session' },
@@ -33,6 +41,10 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
   sessionEvents: { copy: 'session' },
   agentSessionForks: { copy: 'session' },
   agentJournalPayloads: { copy: 'session' },
+  agentJournalRecordRefs: {
+    excluded:
+      "the journal's record index, rebuilt from the restored journal: an archive leaves its streams' counters unmarked, so the deleted-record sweep indexes them again (a ref copied beside an event a redaction rewrote meanwhile could be missing)",
+  },
   agentWorkspaceManifests: { copy: 'session' },
   agentWorkspaceHeads: { copy: 'session' },
   agentWorkspaceWriters: { copy: 'session' },
@@ -100,6 +112,22 @@ export const SESSION_BACKUP_COVERAGE: Readonly<
   agentMemories: {
     excluded:
       "a user's or agent's memories are principal data (P7.3); restoring a session never brings back a memory erased since",
+  },
+  agentMemoryParts: {
+    excluded:
+      'the parts registry is derived from the conversation store; a restore asks the part reconciler to rebuild it',
+  },
+  agentMemoryPartHolders: {
+    excluded:
+      'the parts registry is derived from the conversation store; a restore asks the part reconciler to rebuild it',
+  },
+  agentMemoryIndexFeed: {
+    excluded:
+      "the memory projector's change sequences are derived from the parts registry; the projector reconciles after a restore",
+  },
+  agentMemoryTombstones: {
+    excluded:
+      'what a person deleted from their memories (ADR-MEM-03 D4) is principal data, as their memories are',
   },
   agentErasures: {
     excluded:

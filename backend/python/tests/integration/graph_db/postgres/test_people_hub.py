@@ -9,6 +9,7 @@ Needs a migrated database: PG_CORE_URL (a `pipeshub_connectors_login` DSN), PG_P
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 
 import asyncpg
@@ -189,6 +190,39 @@ async def merge_world(w: World) -> None:
     await w.edge("permission", ("users", "bystander"), ("records", "r"), type="USER", role="READER")
 
 
+async def test_a_merged_stub_s_grants_are_moved_under_their_app_s_lock(w: World) -> None:
+    """The merge moves stub1's grant on only_stub to the login user: a grant of APP like any other, so it waits for a reaper of APP deciding in
+    an open transaction (the reaper holds APP's lock), and goes through once the reaper has committed."""
+    await merge_world(w)
+    p = w.p
+    rid = await p.begin_transaction([], [])
+    merging = None
+    try:
+        reaper = await p._q(lambda tx: tx.fetchval("SELECT pg_backend_pid()"), rid)
+        await p.reap_stale_external_app_relations(APP, transaction=rid)
+        merging = asyncio.create_task(p.apply_verified_user_email(LOGIN, w.org, "new@x.io"))
+        for _ in range(200):
+            assert not merging.done(), "the merge moved the grants without waiting for the reaper's lock"
+            if await p._q(lambda tx: tx.fetchval("SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", reaper), None):
+                break
+            await asyncio.sleep(0.05)
+        else:
+            raise AssertionError("the merge never waited for the reaper")
+        await p.commit_transaction(rid)
+        rid = None
+        got = await asyncio.wait_for(merging, 10)
+    finally:
+        if merging is not None and not merging.done():
+            merging.cancel()
+            with contextlib.suppress(BaseException):
+                await merging
+        if rid is not None:
+            with contextlib.suppress(Exception):
+                await p.rollback_transaction(rid)
+    assert sorted(got["mergedStubKeys"]) == ["stub1", "stub2"]
+    assert await role(w, "login", "only_stub") is not None
+
+
 async def role(w: World, user: str, rec_id: str) -> str | None:
     e = await w.p.get_edge(user, "users", rec_id, "records", "permission")
     return e and e.get("role")
@@ -343,6 +377,9 @@ async def test_filter_options_are_the_connectors_the_user_passes_by_name_and_nev
     real = w.p._q
     monkeypatch.setattr(w.p, "_q", failing)
     assert await w.p.get_knowledge_hub_filter_options("u", w.org) == {"apps": []}
+    with pytest.raises(RuntimeError):                       # the knowledge-graph routes ask: no apps would read "not found" for every id
+        await w.p.get_knowledge_hub_filter_options("u", w.org, raise_on_error=True)
+    assert await w.p.get_knowledge_hub_filter_options("u", _org(), raise_on_error=True) == {"apps": []}
     monkeypatch.setattr(w.p, "_q", real)
     assert len((await w.p.get_knowledge_hub_filter_options("u", w.org))["apps"]) >= 2
 
@@ -490,6 +527,7 @@ async def _explain_seeking(tx: uow.Tx, sql: str, *args: object) -> object:
         return await tx._con.fetchval("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) " + sql, *args)
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_a_collection_has_children_when_one_live_record_of_its_own_belongs_to_it(w: World, pg_db, monkeypatch: pytest.MonkeyPatch) -> None:
     """``hasChildren`` of a collection at the root: a live, non-placeholder record of that collection (and this org) that belongs to it. One such record is enough,
     so the read stops at the first: a DISTINCT over every belongs-to edge of every collection read 258,000 buffers (245 ms) for 11 collections at a million records.
@@ -530,6 +568,7 @@ async def test_a_collection_has_children_when_one_live_record_of_its_own_belongs
 
 
 
+@pytest.mark.pg_table_lock           # changes the planner statistics or storage settings of shared tables
 async def test_each_collections_children_are_read_by_target_on_every_edges_leaf_the_statistics_do_not_know_the_org_in(pg_db) -> None:
     """The edges are hash-partitioned by org, and each leaf has its own statistics and its own order of indexes. On a leaf whose statistics put the org at a
     row, the planner chose between edges_by_target (org, coll, to_id) and the primary key (org, coll, from_id, ...) by that order: on five of the sixteen

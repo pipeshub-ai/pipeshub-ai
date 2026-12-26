@@ -235,6 +235,10 @@ class StorageGraphProvider:
         parts.reverse()
         return parts
 
+    async def get_user_by_user_id(self, user_id: str, org_id: str | None = None, **kwargs) -> dict | None:
+        """The calling user; the keyword-hit merge resolves it before reading access."""
+        return {"_key": f"key-{user_id}", "userId": user_id, "orgId": org_id}
+
     async def get_org_apps(self, org_id: str, **kwargs) -> list[dict]:
         return self._apps
 

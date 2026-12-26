@@ -15,6 +15,7 @@ const mcpApi = vi.hoisted(() => ({
   listInstances: vi.fn(),
   getInstanceTools: vi.fn(),
   getMyToolRules: vi.fn(),
+  removeCredentials: vi.fn(),
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => router, useSearchParams: () => params.current }));
 vi.mock('../api', () => ({ McpServersApi: mcpApi }));
@@ -26,6 +27,14 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }
 
 import PersonalMcpServersPage from '../personal/page';
 import TeamMcpServersPage from '../team/page';
+import { useToastStore } from '@/lib/store/toast-store';
+import { refusal } from '../../__tests__/refusal';
+
+const shownToasts = () =>
+  useToastStore
+    .getState()
+    .toasts.filter((t) => !t.isExiting)
+    .map((t) => [t.variant, t.title, t.description]);
 
 function server(name: string, overrides: Partial<McpMyServerEntry> = {}): McpMyServerEntry {
   return {
@@ -50,6 +59,18 @@ afterEach(() => {
 });
 
 describe('the personal MCP servers page', () => {
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    mcpApi.getMyMcpServers.mockRejectedValue(refusal(403, 'Personal MCP servers are turned off for your role'));
+    renderInTheme(<PersonalMcpServersPage />);
+
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        ['error', 'Failed to load MCP servers', 'Personal MCP servers are turned off for your role. Reference: req-e9e'],
+      ]),
+    );
+  });
+
   it('keeps the newest list when an older load answers last', async () => {
     let answerFirst: (value: { instances: McpMyServerEntry[] }) => void = () => {};
     mcpApi.getMyMcpServers
@@ -111,6 +132,60 @@ describe('the team MCP servers page', () => {
   beforeEach(() => {
     useUserStore.setState({ isInitialized: true, profile: { isAdmin: true } } as never);
     mcpApi.getMyMcpServers.mockResolvedValue({ instances: [] });
+  });
+
+  it("says why the list didn't load, under the page's title", async () => {
+    useToastStore.getState().clearAll();
+    // A 500: a 503 is the settings store being down, which the page shows in place (mcp-delete-unreadable.test.tsx).
+    mcpApi.listInstances.mockRejectedValue(refusal(500, 'The MCP gateway is restarting; try again in a minute'));
+    renderInTheme(<TeamMcpServersPage />);
+
+    await waitFor(() =>
+      expect(shownToasts()).toEqual([
+        ['error', 'Failed to load MCP servers', 'The MCP gateway is restarting; try again in a minute. Reference: req-e9e'],
+      ]),
+    );
+  });
+
+  it('says which servers are down or blocked, not Connected', async () => {
+    const servers = [server('Up'), server('Down'), server('Blocked')];
+    const failure: Record<string, Partial<McpMyServerEntry>> = {
+      Down: { toolsErrorCode: 'unreachable', toolsError: "Couldn't reach the server." },
+      Blocked: { toolsErrorCode: 'blocked', toolsError: 'This address is blocked.' },
+    };
+    mcpApi.listInstances.mockResolvedValue({ instances: servers });
+    // As the API answers: only a listing with tools connects to the servers, so only it knows.
+    mcpApi.getMyMcpServers.mockImplementation(async (includeTools = true) => ({
+      instances: servers.map((entry) => ({ ...entry, ...(includeTools ? failure[entry.name] : {}) })),
+    }));
+    renderInTheme(<TeamMcpServersPage />);
+
+    expect(await screen.findByText("Can't reach server")).toBeTruthy();
+    expect(screen.getByText("Couldn't reach the server.")).toBeTruthy();
+    expect(screen.getByText('This address is blocked.')).toBeTruthy();
+    expect(screen.getAllByText('Connected')).toHaveLength(1);
+    expect(screen.getByRole('radio', { name: 'Unavailable (2)' })).toBeTruthy();
+  });
+
+  it('lists the servers, and frees the page after a disconnect, while one server does not answer', async () => {
+    params.current = new URLSearchParams('serverId=inst-Slow');
+    const slow = server('Slow', { authMode: 'api_token' });
+    mcpApi.listInstances.mockResolvedValue({ instances: [slow] });
+    let answer: (value: { instances: McpMyServerEntry[] }) => void = () => {};
+    mcpApi.getMyMcpServers.mockImplementation((includeTools = true) =>
+      includeTools ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ instances: [slow] }),
+    );
+    mcpApi.removeCredentials.mockResolvedValue({ success: true });
+    renderInTheme(<TeamMcpServersPage />);
+
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'More actions' }), { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Disconnect/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }));
+    await waitFor(() => expect(mcpApi.removeCredentials).toHaveBeenCalledWith('inst-Slow'));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reauthenticate' })).toHaveProperty('disabled', false));
+    await act(async () => answer({ instances: [{ ...slow, toolsErrorCode: 'unreachable', toolsError: 'No answer.' }] }));
+    expect(screen.getByText("Can't reach server")).toBeTruthy();
   });
 
   it('lists every organization server on its own row, and links to the personal page', async () => {

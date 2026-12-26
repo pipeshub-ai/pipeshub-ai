@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  QUOTED_SELECTION_FOOTER,
   QUOTED_SELECTION_MAX_CHARS,
   clipQuotedSelection,
   conversationTitleFromQuery,
@@ -24,6 +25,16 @@ describe('quoted-selection', () => {
       excerpt: null,
       question: 'What changed in Q3?',
     });
+  });
+
+  it('escapes three quotes inside an excerpt, so the excerpt ends where the composer closed it', () => {
+    const excerpt = 'def plan():\n"""\nThe deck\n"""\n\nreturn 1';
+    const stored = formatQuotedSelection(excerpt, 'Is this right?');
+    expect(stored.split(QUOTED_SELECTION_FOOTER)).toHaveLength(2);
+    expect(stored).not.toContain('\n"""\n\nreturn');
+    const parsed = parseQuotedSelection(stored);
+    expect(parsed.question).toBe('Is this right?');
+    expect(parsed.excerpt?.replace(/\u2060/g, '')).toBe(excerpt);
   });
 
   it('stores an excerpt with no follow-up question', () => {
@@ -57,9 +68,10 @@ describe('quoted-selection', () => {
     const stored = formatQuotedSelection('a long quoted passage about invoices', 'Who owns this?');
     expect(conversationTitleFromQuery(stored)).toBe('Who owns this?');
     expect(conversationTitleFromQuery('Plain question')).toBe('Plain question');
-    expect(conversationTitleFromQuery(formatQuotedSelection('only excerpt', ''))).toBe(
-      'only excerpt',
-    );
+    expect(conversationTitleFromQuery(formatQuotedSelection('only excerpt', ''))).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\nnever closed')).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\na\n"""\n\nb\n"""')).toBe('Untitled');
+    expect(conversationTitleFromQuery('Quoted excerpt:\n"""\na\n"""\n\nb\n"""\n\nWhy?')).toBe('Why?');
   });
 
   it('copies as a readable quote plus question', () => {

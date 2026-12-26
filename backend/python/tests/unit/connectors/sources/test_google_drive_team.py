@@ -45,6 +45,9 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 
 def _make_logger():
@@ -643,6 +646,7 @@ class TestCreatePersonalRecordGroup:
                 assert len(args) == 2
                 assert "My Drive" in args[0][0].description or "Drive" in args[0][0].name
                 assert "Shared with Me" in args[1][0].description
+                assert connector._my_drive_root_ids == {"root-id"}, "the sweep skips this root for every other user"
 
     @pytest.mark.asyncio
     async def test_raises_if_no_drive_id(self, connector):
@@ -1987,6 +1991,7 @@ def connector():
         dep.org_id = "org-1"
         dep.on_new_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_records = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()
@@ -2015,6 +2020,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(c)
         c.admin_data_source = AsyncMock()
         c.drive_data_source = AsyncMock()
         async def execute(operation):
@@ -4336,7 +4342,7 @@ class TestAnyoneLinkKeepsTheReadList:
         connector._drive_member_email_list = AsyncMock(return_value=[])
         connector._admin_sees_drive = AsyncMock(return_value=True)  # sd-1 is this Workspace's
         meta = _make_file_metadata()
-        meta["driveId"] = "sd-1"
+        meta["driveId"], meta["parents"] = "sd-1", ["sd-1"]  # shown at the drive's root
         meta["capabilities"] = {"canShare": True}  # a reader who can list its sharing
 
         result = await connector._process_drive_item(meta, "", "u@t.com", "sd-1", is_shared_drive=True)

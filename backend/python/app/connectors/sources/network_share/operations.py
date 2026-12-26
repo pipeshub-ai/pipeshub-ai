@@ -31,7 +31,6 @@ from app.connectors.sources.network_share.errors import (
     NetworkShareAuthError,
 )
 from app.connectors.sources.network_share.filters import share_folder_scope
-from app.connectors.sources.network_share.permissions import app_level_permissions
 from app.connectors.sources.network_share.record_mapper import (
     RecordMapper,
     is_on_disk,
@@ -45,6 +44,7 @@ from app.models.entities import (
     RecordGroupType,
     RecordType,
 )
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import (
     create_stream_record_response,
     stream_with_eager_first_chunk,
@@ -70,19 +70,12 @@ async def create_share_groups(
     processor: DataSourceEntitiesProcessor,
     connector_name: Connectors,
     connector_id: str,
-    scope: str,
-    created_by: str,
-    creator_email: str | None,
+    permissions: list[Permission] | None,
     description_prefix: str,
 ) -> None:
+    """``permissions`` None keeps each share's stored grants."""
     if not share_names:
         return
-    permissions = app_level_permissions(
-        scope=scope,
-        org_id=processor.org_id,
-        creator_email=creator_email,
-        created_by=created_by,
-    )
     groups = [
         (
             RecordGroup(
@@ -307,11 +300,11 @@ async def walk_shares(
                 )
         except NetworkShareAuthError:
             raise
-        except Exception:
+        except Exception as e:
             # Nothing tells which of its records the walk got to, so all of them stay.
             unread.add(share_name)
             unreadable.append(share_name)
-            logger.exception("Error syncing share %s", share_name)
+            log_skipped_part(logger, e, "Error syncing share %s", share_name)
     if unread:
         logger.warning(
             "Could not read %d paths; keeping the records stored under them: %s",
@@ -462,7 +455,7 @@ async def reindex_records(
             built.rewrite_permissions = True
             updated.append((built, []))
         except Exception:
-            logger.exception("Error checking record %s at source", record.id)
+            logger.warning("Error checking record %s at source", record.id)
     if updated:
         await processor.on_new_records(updated)
     if unchanged:

@@ -8,12 +8,14 @@ Real processor on Neo4j and ArangoDB. Needs the stores of the graph-permissions 
 from __future__ import annotations
 
 import asyncio
+from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
 
 from app.config.constants.arangodb import CollectionNames, DeleteSource
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
+from app.core.org_context import for_org
 from app.models.entities import AccessRule
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.permissions.structure_generation import GENERATION_KEY
@@ -28,20 +30,26 @@ from tests.integration.graph_permissions.write_path_support import (
     _suffix,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
 
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The structure bookkeeping exists only while the scope fields are on."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 @pytest.fixture(params=["neo4j", "arango"])
-def backend(request, arango_provider, arango_settings, neo4j_provider, neo4j_settings) -> object:
-    if request.param == "arango":
-        return _ArangoBackend(arango_provider, arango_settings)
-    return _Neo4jBackend(neo4j_provider, neo4j_settings)
+def backend(request, arango_provider, arango_settings, neo4j_provider, neo4j_settings) -> Iterator[object]:
+    """The store a connector of ORG syncs into, inside ORG's context, as its sync job runs (`for_org`)."""
+    with for_org(ORG, job="permission-conformance"):
+        if request.param == "arango":
+            yield _ArangoBackend(arango_provider, arango_settings)
+        else:
+            yield _Neo4jBackend(neo4j_provider, neo4j_settings)
 
 
 async def _gen(provider, conn: str) -> int:
@@ -114,7 +122,7 @@ async def test_with_the_setting_off_a_sync_bumps_nothing_and_reads_nothing_extra
     """Stamps written before the setting was last switched on are not trusted anyway (the scope generation), so a change made while it
     is off needs no bump; and the store makes no query it did not make before."""
     processor, conn, space, page, *_ = await _world(backend)
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     g0 = await _gen(backend.provider, conn)
     restricted = _record(page.external_record_id, connector_id=conn, group_external=space, rule=AccessRule.RESTRICTED)
     restricted.virtual_record_id = page.virtual_record_id
@@ -593,7 +601,7 @@ async def test_a_full_sync_that_misses_a_node_moves_the_generation(backend, monk
     async def run() -> bool:
         return await _unlink_what_full_sync_missed(connector, conn, backend.provider, logging.getLogger("t"), seen)
 
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     g0 = await _gen(backend.provider, conn)
     assert await run()
     assert await _gen(backend.provider, conn) == g0  # the setting is off: nothing is recorded
@@ -603,7 +611,7 @@ async def test_a_full_sync_that_misses_a_node_moves_the_generation(backend, monk
     for rid in (page.id, lone.id):
         seen.add(R_, rid)
     seen.add(G_, group)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     g1 = await _gen(backend.provider, conn)
     assert await run()
     assert await _gen(backend.provider, conn) > g1

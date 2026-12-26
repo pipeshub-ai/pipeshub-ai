@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import hashlib
 from app.models.blocks import BlocksContainer, BlockType, GroupSubType
 from app.modules.parsers.table_titles import table_titles
-from app.utils.table_row_memory import without_row_digest
+from app.utils.table_row_memory import hashed_block_data
 from app.utils.logger import create_logger
 
 logger = create_logger("reconciliation_service")
@@ -14,9 +14,40 @@ logger = create_logger("reconciliation_service")
 
 def _content_hash(data: Any, title: str | None) -> str:  # noqa: ANN401 - block data is any JSON value
     """A block's data hash; with a title, of the data and the title together."""
-    data = without_row_digest(data)
+    data = hashed_block_data(data)
     payload = json.dumps(data if title is None else {"data": data, "title": title}, sort_keys=True).encode("utf-8")
     return hashlib.sha256(payload).hexdigest() + ":" + hashlib.md5(payload).hexdigest()
+
+
+#: The metadata's key for the index run that wrote it. A reader decides from the metadata only when
+#: ``index_run_matches`` says so.
+INDEX_RUN = "indexRun"
+
+
+def index_run_stamp(*, virtual_record_id: str | None, indexed_at_ms: int, stored_run: str | None) -> dict[str, Any]:
+    """The run's stamp. ``indexed_at_ms`` is the ``lastIndexTimestamp`` the same run's COMPLETED write stores;
+    ``stored_run`` the run its stored copy was written under (None when the run wrote none, so it never matches)."""
+    return {"virtualRecordId": virtual_record_id, "indexedAt": indexed_at_ms, "storedRun": stored_run}
+
+
+def index_run_matches(
+    metadata: dict[str, Any] | None, *, virtual_record_id: object, last_index_timestamp: object, stored_run: object,
+) -> bool:
+    """Whether ``metadata`` was written by the run whose blocks are stored now: its stamp equals the record's
+    ``virtualRecordId`` and ``lastIndexTimestamp`` and the mapping's ``storedRun``. The one place this rule lives.
+
+    A field missing or None on either side never matches (a vector-only run stamps no ``storedRun``, and a mapping from
+    before stored writes has none: ``None == None`` would vouch for blocks nobody tied to this metadata).
+    """
+    stamp = metadata.get(INDEX_RUN) if isinstance(metadata, dict) else None
+    if not isinstance(stamp, dict):
+        return False
+    pairs = (
+        (stamp.get("virtualRecordId"), virtual_record_id),
+        (stamp.get("indexedAt"), last_index_timestamp),
+        (stamp.get("storedRun"), stored_run),
+    )
+    return all(ours is not None and theirs is not None and ours == theirs for ours, theirs in pairs)
 
 
 def _legacy_code_group_hash(text: str) -> str:
@@ -140,7 +171,7 @@ class ReconciliationService:
 
         total_block_ids = sum(len(ids) for ids in hash_to_block_ids.values())
         self.logger.debug(
-            f"📊 Built reconciliation metadata: "
+            f"Built reconciliation metadata: "
             f"{len(hash_to_block_ids)} unique hashes, "
             f"{total_block_ids} total block IDs (across hashes), "
             f"{len(block_id_to_index)} block index mappings"
@@ -218,7 +249,7 @@ class ReconciliationService:
             block_ids_to_delete.update(old_ids)
 
         self.logger.info(
-            f"📊 Reconciliation diff: "
+            f"Reconciliation diff: "
             f"{len(blocks_to_index_ids)} blocks to index, "
             f"{len(block_ids_to_delete)} blocks to delete, "
             f"{len(unchanged_id_map)} unchanged (IDs preserved)"
@@ -303,5 +334,5 @@ class ReconciliationService:
                 replaced += 1
 
         self.logger.info(
-            f"📊 Preserved {replaced} block/block_group IDs from previous version"
+            f"Preserved {replaced} block/block_group IDs from previous version"
         )

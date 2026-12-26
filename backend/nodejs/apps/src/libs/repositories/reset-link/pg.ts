@@ -45,4 +45,15 @@ export class PgResetLinkRepository implements ResetLinkRepository, Importable {
       ),
     );
   }
+
+  async deleteForUser(orgId: string, userId: string): Promise<number> {
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        '/* pipeshub:identity.reset_link_delete_for_user */ DELETE FROM identity.used_reset_links l WHERE l.org_id = $1 AND l.user_id = $2',
+        [k.orgId, userId],
+      );
+      return rowCount ?? 0;
+    });
+  }
 }

@@ -1,5 +1,12 @@
-import { asMongoSession } from '../durable-transaction/mongo';
+import { asMongoSession, asMongoTx } from '../durable-transaction/mongo';
+import {
+  getConversationRepository,
+  type NewCitation,
+  type NewMessage,
+} from '../../conversation';
+import { withTheirOwners } from '../../conversation/hand-overs/rows';
 import type { Tx } from '../../uow';
+import { takenOver } from '../chat-session-repository/mongo';
 import { parseTurnLabel } from '../../../../modules/agent-harness/domain/turn-labels';
 import { ClientSession, Types } from 'mongoose';
 import {
@@ -8,7 +15,6 @@ import {
 } from '../../../../modules/enterprise_search/constants/constants';
 import { ChatSession } from '../../../../modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../../modules/enterprise_search/schema/chat.session.message.schema';
-import Citation from '../../../../modules/enterprise_search/schema/citation.schema';
 import {
   sessionParticipantsOf,
   ParticipantFields,
@@ -65,6 +71,34 @@ function citationData(stored: unknown): ForkCitationData | null {
   };
 }
 
+type StoredId = { toString(): string } | null | undefined;
+
+/**
+ * Who sent a stored message. A harness row names its sender (`senderId`). A row the chat loop wrote names its asker
+ * instead: a question or note its author (`authorUserId`), an answer whoever asked for it (`requestedBy`). Only a row
+ * with none of these is the owner's (null), as every other reader of the chat counts it; reading `senderId` alone
+ * would copy another member's turn into the owner's fork as the owner's own.
+ */
+function senderOf(message: Json): StoredId {
+  // An ObjectId or a string: either prints as the id.
+  const senderId = message['senderId'] as StoredId;
+  if (senderId != null) return senderId;
+  const type = message['messageType'];
+  return (
+    type === 'user_query' || type === 'note'
+      ? message['authorUserId']
+      : message['requestedBy']
+  ) as StoredId;
+}
+
+/** A copy is stored at its original's time: the same words said then, not new ones (MEM-V2 V1.1 contentKey). */
+export const copiedAt = (fields: {
+  createdAt?: number;
+}): { createdAt?: Date } =>
+  fields.createdAt !== undefined
+    ? { createdAt: new Date(fields.createdAt) }
+    : {};
+
 export function sourceMessage(message: Json): ForkSourceMessage {
   const fields: Json = {};
   for (const field of COPIED_FIELDS) {
@@ -72,6 +106,12 @@ export function sourceMessage(message: Json): ForkSourceMessage {
       fields[field] = message[field];
     }
   }
+  const createdAt =
+    message['createdAt'] instanceof Date ||
+    typeof message['createdAt'] === 'string'
+      ? new Date(message['createdAt']).getTime()
+      : Number.NaN;
+  if (Number.isFinite(createdAt)) fields['createdAt'] = createdAt;
   const citations: ForkCitationLink[] = [];
   for (const entry of Array.isArray(message['citations'])
     ? (message['citations'] as unknown[])
@@ -93,10 +133,10 @@ export function sourceMessage(message: Json): ForkSourceMessage {
         : {}),
     });
   }
-  // An ObjectId or a string: either prints as the id.
-  const sender = message['senderId'] as
-    { toString(): string } | null | undefined;
+  const sender = senderOf(message);
+  const id = message['_id'] as StoredId;
   return {
+    ...(id != null ? { id: String(id) } : {}),
     messageType: String(message['messageType']),
     senderId: sender == null ? null : String(sender),
     content: typeof message['content'] === 'string' ? message['content'] : '',
@@ -179,7 +219,7 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
         : EXCLUDE_AGENT),
     })
       .select(
-        'userId isShared sharedWith title modelInfo agentKey +harnessVersion',
+        'userId isShared sharedWith title modelInfo agentKey metadata +harnessVersion',
       )
       .read('primary')
       .lean<
@@ -206,85 +246,91 @@ export class HarnessSessionForkStore implements SessionForkStore<Tx> {
       .lean<Json[]>();
     return {
       participants: sessionParticipantsOf(session),
+      ...(takenOver(session) ? { takenOver: true as const } : {}),
       sessionType: isAgent ? 'agent' : 'chat',
       agentKey: isAgent ? (session.agentKey ?? null) : null,
       title: session.title ?? '',
       modelInfo: isObject(session.modelInfo) ? session.modelInfo : null,
       durable: session.harnessVersion === 'durable-v1',
-      messages: messages.map(sourceMessage),
+      messages: (await withTheirOwners(messages, scope.orgId)).map(
+        sourceMessage,
+      ),
     };
   }
 
   async commit(fork: ForkCommit, txHandle: Tx | ClientSession): Promise<void> {
-    const tx = asMongoSession(txHandle);
     const marked = await AgentSessionForkModel.updateOne(
       { _id: forkRecordId(fork.key), result: null },
       { $set: { result: fork.result, completedAt: fork.now } },
-      { session: tx },
+      { session: asMongoSession(txHandle) },
     );
     if (marked.matchedCount === 0) throw new ForkAlreadyCommittedError();
-    const sessionId = new Types.ObjectId(fork.forkSessionId);
-    const orgId = new Types.ObjectId(fork.key.orgId);
-    const owner = new Types.ObjectId(fork.key.actorId);
+    // The conversation through the repository, as on PostgreSQL, so its rows' change row is written in `tx` too.
+    const tx = asMongoTx(txHandle);
+    const repo = getConversationRepository();
+    const orgId = fork.key.orgId;
+    const owner = fork.key.actorId;
     const isAgent = fork.source.sessionType === 'agent';
-    await ChatSession.create(
-      [
-        {
-          _id: sessionId,
-          orgId,
-          userId: owner,
-          initiator: owner,
-          title: fork.source.title,
-          isShared: false,
-          sharedWith: [],
-          lastActivityAt: fork.now,
-          status: 'Complete',
-          nextSeq: fork.messages.length,
-          ...(isAgent
-            ? {
-                agentKey: fork.source.agentKey ?? undefined,
-                sessionType: 'agent',
-                conversationSource: 'agent_chat',
-              }
-            : { sessionType: 'chat' }),
-          ...(fork.source.modelInfo !== null
-            ? { modelInfo: fork.source.modelInfo }
-            : {}),
-          // An empty ledger: the next durable admission imports the copied messages (session-import.ts).
-          ...(fork.source.durable
-            ? {
-                harnessVersion: 'durable-v1',
-                harnessLedger: EMPTY_LEDGER,
-              }
-            : {}),
-        },
-      ],
-      { session: tx },
-    );
-    const datas = fork.messages.flatMap((message) =>
-      message.citations.map((citation) => citation.data),
-    );
-    const created =
-      datas.length === 0
-        ? []
-        : await Citation.insertMany(datas, { session: tx, ordered: true });
-    let next = 0;
-    await ChatSessionMessage.insertMany(
-      fork.messages.map((message, index) => ({
-        sessionId,
+    await repo.createSession(
+      {
+        id: fork.forkSessionId,
         orgId,
-        seq: index + 1,
-        messageType: message.messageType,
-        content: message.content,
-        ...message.fields,
-        citations: message.citations.map(({ data: _data, ...use }) => ({
-          ...use,
-          citationId: citationIdAt(created, next++),
-        })),
-        // Copied turns name no run: the original's runs are read only through the original (FORKFIX).
-        ...(message.foreignTurn ? { foreignTurn: true } : { copied: true }),
-      })),
-      { session: tx, ordered: true },
+        userId: owner,
+        initiator: owner,
+        title: fork.source.title,
+        lastActivityAt: fork.now,
+        status: 'Complete',
+        ...(isAgent
+          ? {
+              sessionType: 'agent' as const,
+              ...(fork.source.agentKey !== null
+                ? { agentKey: fork.source.agentKey }
+                : {}),
+              conversationSource: 'agent_chat' as const,
+            }
+          : { sessionType: 'chat' as const }),
+        ...(fork.source.modelInfo !== null
+          ? { modelInfo: fork.source.modelInfo }
+          : {}),
+        // An empty ledger: the next durable admission imports the copied messages (session-import.ts).
+        ...(fork.source.durable
+          ? {
+              harnessVersion: 'durable-v1' as const,
+              harnessLedger: EMPTY_LEDGER,
+            }
+          : {}),
+        copyOf: fork.key.sourceSessionId,
+      },
+      tx,
+    );
+    const created = await repo.createCitations(
+      fork.messages.flatMap((message) =>
+        message.citations.map((citation) => citation.data as NewCitation),
+      ),
+      tx,
+    );
+    let next = 0;
+    await repo.appendMessages(
+      fork.forkSessionId,
+      orgId,
+      fork.messages.map(
+        (message) =>
+          ({
+            messageType: message.messageType,
+            content: message.content,
+            ...message.fields,
+            ...copiedAt(message.fields),
+            citations: message.citations.map(({ data: _data, ...use }) => ({
+              ...use,
+              citationId: citationIdAt(created, next++),
+            })),
+            // Copied turns name no run: the original's runs are read only through the original (FORKFIX).
+            ...(message.foreignTurn ? { foreignTurn: true } : { copied: true }),
+          }) as unknown as NewMessage,
+      ),
+      tx,
+      // Stored as copied, label and all; the fork's activity is when it was made, not when its turns were written.
+      { sealed: true, keepActivity: true },
     );
   }
 }

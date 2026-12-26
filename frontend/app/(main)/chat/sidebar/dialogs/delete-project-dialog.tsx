@@ -55,13 +55,13 @@ export function DeleteProjectDialog({
               <Text size="2">{t('chat.projects.deleteDialog.membersLoseAccess')}</Text>
             </li>
             <li>
-              <Text size="2">{t('chat.projects.deleteDialog.chatsKept')}</Text>
+              <Text size="2">{t('chat.projects.deleteDialog.chatsDeleted')}</Text>
             </li>
           </ul>
           <Flex gap="2" justify="end">
             <LoadingButton
               type="button"
-              variant="soft"
+              variant="outline"
               color="gray"
               size="2"
               onClick={() => onOpenChange(false)}

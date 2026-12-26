@@ -425,8 +425,10 @@ function noticePointer(
 }
 
 /** An in-app path; anything else (an absolute URL a writer put there) reads as the Inbox's own page. */
-export function safeLink(link: string | undefined): string {
-  return link !== undefined && link.startsWith('/') && !link.startsWith('//')
+export function safeLink(link: unknown): string {
+  return typeof link === 'string' &&
+    link.startsWith('/') &&
+    !link.startsWith('//')
     ? link
     : '/';
 }

@@ -314,10 +314,15 @@ def searched(stream: Stream, run_id: str) -> None:
 
 class _UnreadableConfig(FakeConfigurationService):
     @override
-    async def get_config(self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False) -> Any:
+    async def get_config(
+        self, key: str, default: Any = None, use_cache: bool = False, *, raise_on_error: bool = False,
+        max_age_seconds: float | None = None,
+    ) -> Any:
         if key == APPROVALS_KEY:
             raise ConnectionError("config store unavailable")
-        return await super().get_config(key, default, use_cache, raise_on_error=raise_on_error)
+        return await super().get_config(
+            key, default, use_cache, raise_on_error=raise_on_error, max_age_seconds=max_age_seconds,
+        )
 
 
 def _services(document: JsonValue | Unreadable) -> w.Services:

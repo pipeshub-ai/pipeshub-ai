@@ -16,16 +16,17 @@ async def for_each_org(
     graph_provider: IGraphDBProvider, job: str, work: Callable[[str], Awaitable[None]], logger: logging.Logger, *, active: bool = False,
     raise_on_error: bool = False,
 ) -> list[str]:
-    """``await work(org_id)`` for every internal org (only the active ones when ``active``), each under ``for_org(org_id, job=job)``.
+    """``await work(org_id)`` for every org (only the active ones when ``active``), each under ``for_org(org_id, job=job)``.
 
     A failed org list propagates: the caller decides what that means. Arango and Neo4j log a failed list and answer no orgs unless
     ``raise_on_error``, which a one-time job must pass so that it does not take the failure as done. One org's failure is one WARNING,
     and the later orgs still run. Returns the ids of the orgs whose work raised, so a one-time job can stay pending until every org ran.
     """
     with system(job):
-        orgs = await graph_provider.get_all_orgs(active=active, **({"raise_on_error": True} if raise_on_error else {}))
+        options = {"raise_on_error": True} if raise_on_error else {}
+        orgs = await graph_provider.get_all_orgs(active=active, **options) or []
     failed: list[str] = []
-    for org in orgs or []:
+    for org in orgs:
         org_id = org.get("_key") or org.get("id")
         if not org_id:
             continue
@@ -47,3 +48,14 @@ def of_org(docs: list[dict] | None, org_id: str) -> list[dict]:
     so the work done on it must be idempotent.
     """
     return [d for d in docs or [] if d.get("orgId") in (org_id, None)]
+
+
+async def all_org_ids(graph_provider: IGraphDBProvider, job: str) -> list[str]:
+    """The id of every org, active or not, read under ``system(job)``; a failed read raises.
+
+    An external organization (an account a connector files under an org) is a node inside its org and owns no data of its own, so it
+    is never listed: work under its id finds nothing, and a write under it fails (PostgreSQL refuses an id that is not an org's).
+    """
+    with system(job):
+        orgs = await graph_provider.get_all_orgs(active=False, raise_on_error=True) or []
+    return sorted({str(key) for org in orgs if (key := org.get("_key") or org.get("id"))})

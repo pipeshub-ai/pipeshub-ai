@@ -360,14 +360,14 @@ def parse_gate(governor: ResourceGovernor, budget: Any | None) -> ClassGate:  # 
 
 def remote_gate(size: int) -> ClassGate:
     """Orders parses that run in a remote parsing service, by class: the same admission rules as the local parse
-    gate, over the configured remote concurrency. With classes on it replaces the FIFO remote slot pool (a parse
+    gate, over the places the parsing service has lately allowed (at most the configured concurrency). With classes on it replaces the FIFO remote slot pool (a parse
     takes a place here or there, never both), so a small parse is not queued behind large ones."""
-    from app.services.parsing.remote_concurrency import remote_parse_concurrency
+    from app.services.parsing.remote_concurrency import remote_parse_places
 
     return _gate(
         "remote_parse",
         lambda: ClassGate(
-            "remote_parse", numbers=_numbers, capacity=lambda: PoolCapacity(max(1, remote_parse_concurrency() or size))
+            "remote_parse", numbers=_numbers, capacity=lambda: PoolCapacity(max(1, remote_parse_places() or size))
         ),
     )
 

@@ -20,6 +20,8 @@ export function RolesPermissionsSection({ role }: RolesPermissionsSectionProps) 
         <SettingsRowTextField
           value={role}
           readOnly
+          variant="soft"
+          color="gray"
           style={{ color: 'var(--gray-11)' }}
         />
       </SettingsRow>

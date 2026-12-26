@@ -127,6 +127,15 @@ class TestChatQueryModel:
         q = ChatQuery(query="q", projectInstructions="x" * 8000)
         assert len(q.projectInstructions) == 8000
 
+    def test_project_id_defaults_to_none(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+        assert ChatQuery(query="q").projectId is None
+
+    def test_project_id_names_the_project_its_instructions_came_from(self) -> None:
+        from app.api.routes.chatbot import ChatQuery
+        q = ChatQuery(query="q", projectInstructions="Cite the Q3 report.", projectId="proj-1")
+        assert q.projectId == "proj-1"
+
 
 
 
@@ -138,6 +147,24 @@ class TestChatQueryModel:
 
 class TestGetModelConfig:
     """Tests for the model config resolver (async)."""
+
+    @pytest.mark.asyncio
+    async def test_a_store_that_cannot_be_reached_is_not_no_model_configured(self) -> None:
+        from app.api.routes.chatbot import get_model_config
+        from app.config.configuration_service import ConfigStoreUnavailable
+
+        async def get_config(
+            path: str, default: object = None, use_cache: bool = True, *, raise_on_error: bool = False,
+            **_kwargs: object,
+        ) -> object:
+            if raise_on_error:
+                raise ConfigStoreUnavailable(path, read=True)
+            return default  # what a default read answers on an outage
+
+        config_service = AsyncMock()
+        config_service.get_config = get_config
+        with pytest.raises(ConfigStoreUnavailable):
+            await get_model_config(config_service)
 
     @pytest.fixture
     def llm_configs(self):
@@ -161,7 +188,7 @@ class TestGetModelConfig:
         config_service = AsyncMock()
         call_count = 0
 
-        async def mock_get_config(path, default=None, use_cache=True):
+        async def mock_get_config(path, default=None, use_cache=True, **_kwargs):
             nonlocal call_count
             call_count += 1
             if not use_cache and fresh_configs is not None:

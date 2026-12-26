@@ -57,6 +57,15 @@
       ],
       "x-extensible-enum": true
     },
+    "NotApprovableReason": {
+      "description": "Why approving can't make a held call run here (notApprovable).",
+      "x-constant": "NOT_APPROVABLE_REASONS",
+      "enum": [
+        "shared_sources",
+        "shared_answer",
+        "shared_skill"
+      ]
+    },
     "RuleLayer": {
       "description": "Whose rule it is: deployment (the operator's default for every org, or an approvals document nobody could read), org, agent (the agent's rules, the org's for it included), engine (an engine run's default or its profile), flow (the flow rule, whichever layer switched it on). The first layer that asks, in that order of precedence. Absent from an event written before layers were named.",
       "x-constant": "RULE_LAYERS",
@@ -150,6 +159,10 @@
             "minLength": 1,
             "maxLength": 128
           }
+        },
+        "notApprovable": {
+          "description": "Approving can't make this call run here, so the card offers no Allow (the person may still deny it): a check the call meets only after a person approves it will refuse it. shared_sources: the conversation is shared and the run used sources not everyone in it can open, so nothing it read may leave from here; shared_answer: the call would send on text of an answer someone shared only with the person; shared_skill: the call would write a skill other people load, from a run that used sources not everyone can open. Never names a source or a person. Written only to a journal whose claim names approval_not_approvable.",
+          "$ref": "#/$defs/NotApprovableReason"
         },
         "ruleGrant": {
           "description": "The person may save their answer as their own rule for this tool (main's \"Don't ask again\", BUGS-B): the MCP server instance and the tool's name as the person's rules key it. Written only where main's default rule for the person's own (MCP) tool asks, and only to a journal whose claim names approval_rule_grants.",

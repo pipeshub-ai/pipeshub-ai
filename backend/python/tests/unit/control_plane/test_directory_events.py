@@ -153,7 +153,6 @@ async def test_de2_deleting_a_team_drops_every_membership_of_it() -> None:
     graph = request.app.state.graph_provider
     graph.get_document.return_value = {"_key": "team-9"}
     graph.get_edge.return_value = {"role": "OWNER"}
-    graph.delete_nodes.return_value = True
     response = await delete_team(request, "team-9")
     assert response.status_code == 200
     assert _membership_events(producer) == [{"orgId": "org-1", "teamId": "team-9", "userIds": []}]

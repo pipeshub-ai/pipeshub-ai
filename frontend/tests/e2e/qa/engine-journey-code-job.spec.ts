@@ -15,7 +15,7 @@ import type { APIRequestContext } from '@playwright/test';
 import { request as playwrightRequest } from '@playwright/test';
 import { test, expect } from '../fixtures/api-context.fixture';
 import { allowOnceButton, cancelLeftRuns, conversationPath, sendTurn } from '../harness/support/lane';
-import { jobCard, jobPanel, jobRow, JOBS, jobsSection, needsYouEntry, needsYouRows } from './classic';
+import { jobCard, jobPanel, jobRow, JOBS, jobsSection, tasksEntry, needsYouRows } from './classic';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -83,7 +83,9 @@ test('QA-J2: a code job waits on the person in Jobs and Needs you, runs its writ
   // Away from the chat: the Jobs page lists the job as needing the person; Needs you names its ask and the job.
   await page.goto(JOBS.all);
   await expect(jobsSection(page, 'Needs you').locator(`[data-run-id="${jobRunId}"]`)).toBeVisible({ timeout: 60_000 });
-  await needsYouEntry(page).click();
+  // The sidebar's waiting count loads apart from the list: Tasks opens Needs you once it counts the ask.
+  await expect(tasksEntry(page)).toHaveAttribute('href', /view=needs-you/, { timeout: 30_000 });
+  await tasksEntry(page).click();
   const ask = needsYouRows(page).and(page.locator(`[data-run-id="${jobRunId}"]`));
   await expect(ask).toHaveCount(1, { timeout: 30_000 });
   // Its title worded as the job card's approval words it (QA-CLASSIC-FU-2), never by the tool's id; its meta line
@@ -119,7 +121,7 @@ test('QA-J2: a code job waits on the person in Jobs and Needs you, runs its writ
   const card = outputs.getByTestId('artifact-card').filter({ hasText: file });
   await expect(card).toBeVisible({ timeout: 60_000 });
   const downloaded = page.waitForEvent('download', { timeout: 60_000 });
-  await card.getByRole('button', { name: 'Download artifact' }).click();
+  await card.getByRole('button', { name: `Download ${file}` }).click();
   const download = await downloaded;
   expect(download.suggestedFilename()).toBe(file);
   expect(readFileSync(await download.path(), 'utf8')).toBe(content);

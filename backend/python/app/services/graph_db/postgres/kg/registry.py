@@ -4,6 +4,7 @@
 database layer of the chokepoint; this layer makes the decision explicit and reviewable. ``no_projection``: the method writes collections or fields kg
 does not hold, with the reason. A new writer that appears in neither list fails ``test_the_registry_lists_every_writer_of_the_provider``; one that
 runs unclassified at run time raises in tests (``PG_KG_GUARD=strict``) and is logged and counted otherwise (its changes are captured regardless).
+A method that writes only another graph table (the deletion log) is not listed: neither the source scan nor the run-time hook sees its statements.
 """
 from __future__ import annotations
 
@@ -12,22 +13,36 @@ NO_PROJECTION = "no_projection"
 
 _CODE = "code graph and block collections (codeFiles, blocks): not part of the access data"
 _SYNC = "sync points hold a connector's cursor"
+_OWED = "the owed-enrichment markers and due times of a duplicate copy: kg holds no field of them"
 _STATUS = "indexing and extraction status fields: kg.record_state, written by the indexing role"
 _ENTITY = "entity and taxonomy collections and their enrichment edges"
+_LINK_KEYS = "link keys, link states, their edges and a record's link digests and join-pending flag: kg holds none of them"
 _NAMED = "entityRelations edges (a record and the people and organizations it names): not part of the access data"
 
 WRITERS: dict[str, tuple[str, str]] = {
+    # link keys, link states and their edges (linkKeys, linkStates, linkRefs), a record's link digests, and the address-matched
+    # links derived from them: kg holds no field of the first three nor of the digests
+    "replace_record_refs": (NO_PROJECTION, _LINK_KEYS),
+    "attach_link_keys": (NO_PROJECTION, _LINK_KEYS),
+    "set_link_eligibility": (NO_PROJECTION, _LINK_KEYS),
+    "finish_key_probe": (NO_PROJECTION, _LINK_KEYS),
+    "materialise_links": (PROJECTED, ""),
     "backfill_block_name_folded": (NO_PROJECTION, _CODE),
+    # code files are not access data; a record group's repoKey is not a projected field (kg.proj_doc), so its capture logs no change
+    "backfill_code_path_scope": (PROJECTED, ""),
     "batch_create_edges": (PROJECTED, ""),
     "batch_delete_edges": (PROJECTED, ""),
     "batch_update_connector_status": (NO_PROJECTION, "isActive and isAgentActive of an app are not projected"),
     "batch_update_nodes": (PROJECTED, ""),
     "batch_upsert_app_users": (PROJECTED, ""),
+    "set_directory_link": (PROJECTED, ""),
+    "set_connector_declaration": (NO_PROJECTION, "a connector's declaration of what its records carry: kg holds no field of it"),
     "batch_upsert_node_relations": (NO_PROJECTION, _CODE),
     "batch_upsert_nodes": (PROJECTED, ""),
     "batch_upsert_records": (PROJECTED, ""),
     "compare_and_set_indexing_status": (NO_PROJECTION, _STATUS),
     "transition_unsupported": (NO_PROJECTION, _STATUS),
+    "mark_waiting_records": (NO_PROJECTION, "a record's queue time: not a projected field (kg.proj_doc), written by the sweep's backfill"),
     "compare_and_set_record_fields": (PROJECTED, ""),
     "copy_document_relationships": (NO_PROJECTION, _ENTITY),
     "create_edges_if_absent": (PROJECTED, ""),
@@ -47,15 +62,25 @@ WRITERS: dict[str, tuple[str, str]] = {
     "delete_records_and_relations": (PROJECTED, ""),
     "delete_records_recursive": (PROJECTED, ""),
     "delete_single_record": (PROJECTED, ""),
+    "delete_sync_points_by_connector_id": (NO_PROJECTION, _SYNC),
     "delete_team_member_edges": (PROJECTED, ""),
     "ensure_app_membership": (PROJECTED, ""),
     "ensure_nodes": (NO_PROJECTION, _CODE),
     "ensure_team_app_edge": (PROJECTED, ""),
+    "import_nodes": (PROJECTED, ""),
     "increment_node_field": (NO_PROJECTION, "the counter that serializes an app's structural writes (scopeProjectionGeneration): kg holds no field of it"),
     "remove_authenticated_as": (PROJECTED, ""),
+    "remove_listed_authenticator_links": (PROJECTED, ""),
+    "restore_external_memberships": (NO_PROJECTION, "clears a note on permission edges (keptExternal): kg holds no field of it"),
+    "remove_orphan_owed_markers": (NO_PROJECTION, _OWED),
+    "set_owed_due_time": (NO_PROJECTION, _OWED),
+    "settle_owed_copy": (NO_PROJECTION, _STATUS),
     "remove_sync_point": (NO_PROJECTION, _SYNC),
+    "relink_classified_departments": (NO_PROJECTION, _ENTITY),
     "stage_state_compare_and_set": (NO_PROJECTION, "stage states of the indexing pipeline"),
+    "stash_external_memberships": (NO_PROJECTION, "notes on permission edges whom they kept (keptExternal): kg holds no field of it"),
     "stage_state_create": (NO_PROJECTION, "stage states of the indexing pipeline"),
+    "stage_state_followers_cas": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_for_virtual_records": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "stage_states_delete_unheld_revisions": (NO_PROJECTION, "stage states of the indexing pipeline"),
     "sweep_deleted_connector_writes": (NO_PROJECTION, "blocks, stage states and code links, written after a connector's delete"),
@@ -67,6 +92,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "update_node_fields_if": (PROJECTED, ""),
     "update_node_fields_if_match": (PROJECTED, ""),
     "update_sync_point_if": (NO_PROJECTION, _SYNC),
+    "create_sync_point_if_absent": (NO_PROJECTION, _SYNC),
     "upsert_authenticated_as": (PROJECTED, ""),
     "upsert_sync_point": (NO_PROJECTION, _SYNC),
     # the attempt-start write takes any record fields, as the update_node it replaces did
@@ -75,9 +101,14 @@ WRITERS: dict[str, tuple[str, str]] = {
     "soft_delete_records": (PROJECTED, ""), "restore_records": (PROJECTED, ""), "purge_trashed_records": (PROJECTED, ""), "purge_trash_kept_record_groups": (PROJECTED, ""),
     "take_back_kept_record_group": (PROJECTED, ""), "claim_push_record": (PROJECTED, ""),
     "record_purge_failure": (NO_PROJECTION, "purge attempt counters of a trashed record"),
+    "update_nodes_if": (PROJECTED, ""),
+    "compare_and_set_nodes": (PROJECTED, ""),
+    "write_resolved_values": (NO_PROJECTION, "the rv column of a record's row, outside doc: kg projects doc alone"),
+    "delete_org_data_page": (PROJECTED, ""),
+    "delete_nodes_if": (PROJECTED, ""),
     "retag_push_record": (NO_PROJECTION, "the external revision tag of a pushed record: not an access field"),
     # delete.py, lookups.py
-    "delete_record": (PROJECTED, ""), "unlink_nodes_missed_by_full_sync": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
+    "delete_record": (PROJECTED, ""), "delete_edges_of_nodes": (PROJECTED, ""), "delete_dangling_edges": (PROJECTED, ""), "link_record_to_group": (PROJECTED, ""), "update_node_if_match": (PROJECTED, ""),
     "remove_nodes_by_field": (PROJECTED, ""),
     # kb.py
     "update_kb_permission": (PROJECTED, ""), "remove_kb_permission": (PROJECTED, ""),
@@ -87,7 +118,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "migrate_agent_hub_knowledge": (NO_PROJECTION, "agent knowledge sources and their edges to the agents: kg holds no agent data"),
     # permissions.py
     "batch_update_team_member_roles": (PROJECTED, ""), "delete_all_team_permissions": (PROJECTED, ""), "remove_user_access_to_connector": (PROJECTED, ""),
-    "remove_unlinked_user_access_to_connector": (PROJECTED, ""),
+    "remove_grants_on_records_owned_by": (PROJECTED, ""),
     # core.py, lookups.py: an edge's document changes (a grant's role or type is what the projection reads of it), and the sync's edges and the stale external memberships go
     "update_edge": (PROJECTED, ""), "delete_connector_sync_edges": (PROJECTED, ""), "reap_stale_external_app_relations": (PROJECTED, ""),
     # delete.py: a connector instance and everything of it goes in one unit
@@ -120,6 +151,7 @@ WRITERS: dict[str, tuple[str, str]] = {
     "batch_create_entity_relations": (NO_PROJECTION, _NAMED),
     "delete_record_entity_relations": (NO_PROJECTION, _NAMED),
     "replace_record_entity_relations": (NO_PROJECTION, _NAMED),
+    "replace_records_entity_relations": (NO_PROJECTION, _NAMED),
     "stamp_external_org_parents": (NO_PROJECTION, "parentOrgId of an external organization: kg holds that an organization exists, no field of its document"),
 }
 

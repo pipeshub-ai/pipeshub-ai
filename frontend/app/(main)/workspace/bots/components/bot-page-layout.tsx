@@ -1,18 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { CardGridSkeleton } from '@/app/components/data-display/page-skeletons';
 import { useTranslation } from 'react-i18next';
-import { Flex, Grid, Heading, Text } from '@radix-ui/themes';
+import { Flex, Grid, Heading, Text, Button } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { WorkspaceHeaderIconButton } from '../../components';
 import type { SlackBotConfig, AgentOption } from '../types';
 import { BotCard } from './bot-card';
 import { SlackIdentityLinks } from './slack-identity-links';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '@/app/(main)/workspace/components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '@/app/(main)/workspace/components/settings-page-container';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { WorkspaceDocsButton } from '@/app/(main)/workspace/components/workspace-docs-button';
 
 const DEFAULT_ASSISTANT_ID = '__default_assistant__';
@@ -27,6 +27,8 @@ interface BotPageLayoutProps {
   /** The agent list arrived whole, so an agent absent from it is a deleted one. */
   agentsComplete: boolean;
   isLoading: boolean;
+  /** Set when the bots could not be read. */
+  onRetry?: () => void;
   onCreateBot: () => void;
   onRefresh: () => void;
   onManage: (configId: string) => void;
@@ -41,11 +43,13 @@ export function BotPageLayout({
   agents,
   agentsComplete,
   isLoading,
+  onRetry,
   onCreateBot,
   onRefresh,
   onManage,
 }: BotPageLayoutProps) {
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
   const { t } = useTranslation();
   const agentMap = new Map(agents.map((a) => [a.id, a.name]));
   return (
@@ -55,7 +59,7 @@ export function BotPageLayout({
       style={{
         width: '100%',
         height: '100%',
-        paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP,
+        paddingTop: pagePaddingTop,
         paddingBottom: 64,
         paddingInline: pagePaddingX(100),
         overflowY: 'auto',
@@ -97,9 +101,9 @@ export function BotPageLayout({
 
       {/* ── Content ── */}
       {isLoading ? (
-        <Flex align="center" justify="center" style={{ width: '100%', flex: 1 }}>
-          <LottieLoader variant="loader" size={48} showLabel label={t('workspace.bots.loading')} />
-        </Flex>
+        <CardGridSkeleton columns={{ initial: '1', sm: '2', md: '3', lg: '4' }}  label={t('workspace.bots.loading')} />
+      ) : configs.length === 0 && onRetry ? (
+        <LoadFailed onRetry={onRetry} />
       ) : configs.length === 0 ? (
         <EmptyState onAdd={onCreateBot} />
       ) : (
@@ -139,36 +143,11 @@ export function BotPageLayout({
 
 function CreateBotButton({ onClick }: { onClick: () => void }) {
   const { t } = useTranslation();
-  const [isHovered, setIsHovered] = useState(false);
-
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: 'none',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        height: 'var(--space-6)',
-        padding: '0 12px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--accent-10)' : 'var(--accent-9)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
-    >
-      <MaterialIcon name="add" size={16} color="white" />
-      <span style={{ fontSize: 14, fontWeight: 500, color: 'white' }}>
-        {t('workspace.bots.createBot')}
-      </span>
-    </button>
+    <Button type="button" size="2" className="touch-hit" onClick={onClick}>
+      <MaterialIcon name="add" size={16} color="currentColor" />
+      {t('workspace.bots.createBot')}
+    </Button>
   );
 }
 

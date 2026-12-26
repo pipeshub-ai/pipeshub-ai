@@ -1,0 +1,20 @@
+line-length = 120
+
+[lint]
+select = ["E", "F", "W", "I", "B"]
+
+[lint.per-file-ignores]
+# Present before the soak kit; not part of it.
+"lt/profiler.py" = ["B023"]
+"lt/runner.py" = ["B905"]
+"lt/metrics.py" = ["B905", "B007"]
+"lt/flamegraph.py" = ["E501"]
+"lt/report.py" = ["E501"]
+"tests/test_query_harness.py" = ["E501"]
+# Format strings, HTML templates and docker --format templates that read worse wrapped.
+"lt/soak_report.py" = ["E501"]
+"lt/target.py" = ["E501"]
+"lt/cli.py" = ["E501"]
+"tests/test_agent.py" = ["E501"]  # /proc fixtures
+"tests/test_soak_live.py" = ["E501"]
+"tests/test_log_corpus.py" = ["E501"]

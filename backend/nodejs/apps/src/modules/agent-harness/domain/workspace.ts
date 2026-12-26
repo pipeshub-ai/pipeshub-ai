@@ -1,4 +1,7 @@
-import type { ErrorCodeOf } from '../contracts/generated/ext/pipeshub/errors';
+import {
+  ERROR_CODES,
+  type ErrorCodeOf,
+} from '../contracts/generated/ext/pipeshub/errors';
 import { createHash } from 'node:crypto';
 import { SealContext } from './data-protection';
 import type { TurnRole } from './session-roles';
@@ -79,6 +82,13 @@ export class WorkspaceError extends Error {
     this.name = 'WorkspaceError';
   }
 }
+
+/**
+ * Shown as is: a 4xx's words reach the person (the new owner, until the root tree's manifests, fork and skill heads and
+ * write leases are deleted; the sealed objects and the session key stay).
+ */
+export const WORKSPACE_OWNER_CHANGING_MESSAGE =
+  ERROR_CODES.WORKSPACE_OWNER_CHANGING.nextAction.text;
 
 const invalid = (message: string): WorkspaceError =>
   new WorkspaceError('WORKSPACE_INVALID_CHANGE', message);
@@ -400,42 +410,94 @@ export const workspaceInSession = (
   return workspaceId === root || workspaceId.startsWith(`${root}:`);
 };
 
+/** Who wrote a session root's head when a change of owner retired or reopened it, never a run. */
+export const RETIRED_ROOT_HOLDER = 'owner-change';
+
 const FORK = ':fork:';
 const PRINCIPAL = ':p:';
+
+/**
+ * Whether the workspace is the session's root or one under it that is no participant's own (`ws:{sessionId}:p:*`):
+ * the tree a change of the session's owner retires.
+ */
+export const workspaceInRootTree = (
+  workspaceId: string,
+  sessionId: string,
+): boolean =>
+  workspaceInSession(workspaceId, sessionId) &&
+  !workspaceId.startsWith(`${sessionWorkspaceId(sessionId)}${PRINCIPAL}`);
 
 /** Whose runs a workspace serves: a run's actor, and whether they are a collaborator in its session. */
 export interface WorkspacePrincipal {
   sessionId: string;
   actorId: string;
   sessionRole?: TurnRole;
+  /** A run's requirements: one whose host pinned its history (`PINNED_HISTORY_FEATURE`) works in its own. */
+  requires?: { features?: readonly string[] } | null;
+  /**
+   * The root run of the principal's run tree pinned its history: a child (whose requirements are its own, never its
+   * parent's pin) works under the same isolation, so it never reaches the session's workspace its root cannot.
+   */
+  pinnedRoot?: boolean;
 }
+
+/** `PINNED_HISTORY_FEATURE` (`run-spec.ts`), named here so this module stays free of the spec's imports. */
+export const PINNED_HISTORY = 'pinned_history';
+
+/** The person's own workspace beside the session's (`ws:{sessionId}:p:{actorId}`). */
+const ownWorkspaceId = (principal: WorkspacePrincipal): string =>
+  `${sessionWorkspaceId(principal.sessionId)}${PRINCIPAL}${principal.actorId}`;
+
+/**
+ * Whether the principal's root runs work in a workspace of their own: a collaborator's, and a run whose host pinned
+ * its history (a group chat turn), the owner's too. When the chat's owner changes, the session's is retired until
+ * the manifests, heads and write leases of its tree are deleted, and then reached only by the new owner
+ * (`WorkspaceHeadRecord.retired`, `principal`). The sealed file objects and the session's key are not deleted.
+ */
+const worksInOwn = (principal: WorkspacePrincipal): boolean =>
+  principal.sessionRole === 'collaborator' ||
+  principal.pinnedRoot === true ||
+  (principal.requires?.features ?? []).includes(PINNED_HISTORY);
 
 /**
  * The workspace one principal's root runs of a session write (OWD-16;
  * Python: `principal_workspace_id`): the session's own for its owner, and one
- * of their own beside it for a collaborator, so files fetched under two
- * people's access never mix.
+ * of their own beside it for a collaborator or a pinned run, so files fetched
+ * under two people's access never mix.
  */
 export const principalWorkspaceId = (principal: WorkspacePrincipal): string =>
-  principal.sessionRole === 'collaborator'
-    ? `${sessionWorkspaceId(principal.sessionId)}${PRINCIPAL}${principal.actorId}`
+  worksInOwn(principal)
+    ? ownWorkspaceId(principal)
     : sessionWorkspaceId(principal.sessionId);
 
 /**
+ * The workspace a chat's owner sees in it: the session's, or their own beside it where the chat was somebody else's first
+ * (`own`: the owner), which is the one their runs write (`runAudience`).
+ */
+export const ownersWorkspaceId = (scope: {
+  sessionId: string;
+  own?: string;
+}): string =>
+  scope.own === undefined
+    ? sessionWorkspaceId(scope.sessionId)
+    : ownWorkspaceId({ sessionId: scope.sessionId, actorId: scope.own });
+
+/**
  * Whether the workspace is the principal's own or one under it, such as a
- * fork (Python: `workspace_of_principal`). The owner's tree is the session's,
- * less every collaborator's.
+ * fork (Python: `workspace_of_principal`). A person's own workspace beside the
+ * session's is theirs whatever their role; the owner's tree is also the
+ * session's, less every other person's, except for a pinned run.
  */
 export const workspaceOfPrincipal = (
   principal: WorkspacePrincipal,
   workspaceId: string,
 ): boolean => {
-  const root = principalWorkspaceId(principal);
+  const own = ownWorkspaceId(principal);
+  if (workspaceId === own || workspaceId.startsWith(`${own}:`)) return true;
+  if (worksInOwn(principal)) return false;
+  const root = sessionWorkspaceId(principal.sessionId);
   if (workspaceId !== root && !workspaceId.startsWith(`${root}:`)) return false;
-  return (
-    principal.sessionRole === 'collaborator' ||
-    !workspaceId.startsWith(`${root}${PRINCIPAL}`)
-  );
+  return !workspaceId.startsWith(`${root}${PRINCIPAL}`);
 };
 
 /** The principal workspace a workspace or any of its forks belongs to (Python: `fork_root`). */
@@ -453,20 +515,31 @@ export const childForkId = (sessionId: string, childRunId: string): string =>
 /**
  * What a run may write (P6.4): a root run any workspace of its principal; a
  * child neither its principal's own workspace nor another run's fork, so it
- * writes its files only on its own fork. Which principal's workspaces a run
- * reaches at all is `workspaceOfPrincipal`'s (OWD-16).
+ * writes its files only on its own fork, and `seed`s (a `seed` commit at base
+ * revision 0) only skill bundles, the session's or its principal's own. Which
+ * principal's workspaces a run reaches at all is `workspaceOfPrincipal`'s
+ * (OWD-16).
  */
 export function workspaceWritableBy(
   run: WorkspacePrincipal & { runId: string; parent?: unknown },
   workspaceId: string,
+  seed = false,
 ): boolean {
   if (run.parent === undefined || run.parent === null) return true;
-  const root = principalWorkspaceId(run);
-  if (workspaceId === root) return false;
-  return (
-    !workspaceId.startsWith(`${root}${FORK}`) ||
-    workspaceId === childForkOf(root, run.runId)
-  );
+  // Its controller stores the skills it runs with before its engine starts; a bundle is write-once at its digest.
+  if (
+    seed &&
+    [sessionWorkspaceId(run.sessionId), ownWorkspaceId(run)].some(
+      (root) =>
+        workspaceId.startsWith(`${root}:skills:`) &&
+        /^[0-9a-f]{64}$/.test(workspaceId.slice(`${root}:skills:`.length)),
+    )
+  )
+    return true;
+  // A principal's own workspace (no fork in its id) is never a child's; a fork only when it is this child's, of
+  // whichever of its principal's workspaces its parent worked in (a pinned parent's is its own, `principalWorkspaceId`).
+  if (!workspaceId.includes(FORK)) return false;
+  return workspaceId === childForkOf(workspaceId, run.runId);
 }
 
 /** The cipher binds org, key and purpose; this binds the manifest's identity. */

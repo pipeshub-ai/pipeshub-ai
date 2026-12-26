@@ -5,7 +5,7 @@ clause. These tests pin that the other stores never did: a clause on a field wit
 points that carry the value, and a value no point carries selects nothing. A delete built on either cannot reach
 the rest of the record.
 
-Requires: docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml up -d
+Requires: docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml up -d
 Run: pytest tests/integration/vector_db/test_unindexed_filter_other_stores.py -m integration --timeout=120
 
 pgvector is not covered here: it needs the migrated kernel database of ``tests/integration/db``. Its filter compiler

@@ -48,6 +48,20 @@ describe('redisConnectionConfigFromEnv', () => {
     expect(config.keyNamespace).to.equal('tenant-a');
   });
 
+  it('refuses a key namespace with a curly brace', () => {
+    for (const value of ['{team}', 'team{a', 'team}a', '{']) {
+      process.env.REDIS_KEY_NAMESPACE = value;
+      expect(() => redisConnectionConfigFromEnv()).to.throw(
+        /REDIS_KEY_NAMESPACE=.*curly brace.*CROSSSLOT/,
+      );
+    }
+  });
+
+  it('keeps a key namespace without braces', () => {
+    process.env.REDIS_KEY_NAMESPACE = 'a:b.c_d';
+    expect(redisConnectionConfigFromEnv().keyNamespace).to.equal('a:b.c_d');
+  });
+
   it('treats an empty REDIS_PASSWORD as unset', () => {
     process.env.REDIS_PASSWORD = '';
     const config = redisConnectionConfigFromEnv();

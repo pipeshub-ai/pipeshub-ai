@@ -77,6 +77,31 @@ export interface ContentProjects {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+}
+
+export interface ContentPrompts {
+  org_id: string;
+  id: string;
+  created_by: string;
+  title: string;
+  content: string;
+  visibility: Generated<string>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface ConversationAnswerClosures {
+  org_id: string;
+  id: string;
+  session_id: string;
+  row_id: string;
+  ver: string;
+  rev: number;
+  payload: unknown;
+  size: number;
+  digest: string;
+  at: Date;
 }
 
 export interface ConversationChatMessages {
@@ -105,6 +130,20 @@ export interface ConversationChatMessages {
   sender_id: string | null;
   label: unknown;
   harness: unknown;
+  label_ver: string | null;
+  provenance: unknown;
+  label_history: Generated<unknown>;
+  consent: unknown;
+  consent_to: Generated<unknown>;
+  share_requests: Generated<unknown>;
+  unavailable_tools: Generated<unknown>;
+  change_rev: number | null;
+  removed_at: Date | null;
+  removed_by: string | null;
+  author_user_id: string | null;
+  requested_by: string | null;
+  in_reply_to: string | null;
+  content_rev: number | null;
 }
 
 export interface ConversationChatSessionMembers {
@@ -156,6 +195,28 @@ export interface ConversationChatSessions {
   coding_engine_pin: string | null;
   repository: unknown;
   harness_seen: unknown;
+  deleted_at: string | null;
+  access_revoked_at: string | null;
+  rev: Generated<number>;
+  failed_run_by: string | null;
+  is_temporary: Generated<boolean>;
+  expires_at: Date | null;
+  memory_on: boolean | null;
+}
+
+export interface ConversationCitationVerifications {
+  org_id: string;
+  id: string;
+  citation_id: string;
+  status: string;
+  last_verified_at: Date | null;
+  verified_revision: string | null;
+  checks: Generated<unknown>;
+  policy_mode: string;
+  policy_max_age_ms: string | null;
+  last_attempt_at: Date | null;
+  last_attempt_status: string | null;
+  version: string;
 }
 
 export interface ConversationCitations {
@@ -170,6 +231,16 @@ export interface ConversationCitations {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+}
+
+export interface ConversationRedactedRecords {
+  org_id: string;
+  id: string;
+  record_id: string;
+  at: Date;
+  version: number | null;
+  done_at: Date | null;
+  request: string | null;
 }
 
 export interface ConversationSemanticSearchMembers {
@@ -220,6 +291,11 @@ export interface IdentityOrgLogos {
   version: Generated<number>;
 }
 
+export interface IdentityOrgSlugs {
+  slug: string;
+  org_id: string;
+}
+
 export interface IdentityOrgs {
   org_id: string;
   slug: Generated<string>;
@@ -239,6 +315,8 @@ export interface IdentityOrgs {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+  erase: unknown;
 }
 
 export interface IdentitySessionFamilies {
@@ -317,6 +395,7 @@ export interface IdentityUserGroups {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: string | null;
 }
 
 export interface IdentityUserPictures {
@@ -352,6 +431,8 @@ export interface IdentityUsers {
   version: Generated<number>;
   created_at: Date;
   updated_at: Date;
+  deleted_at: Date | null;
+  purge: unknown;
 }
 
 export interface IntegrationsSlackThreads {
@@ -472,6 +553,7 @@ export interface OauthApps {
   created_at: Date;
   updated_at: Date;
   owner_format: number | null;
+  deleted_at: string | null;
 }
 
 export interface OauthAuthorizationCodes {
@@ -638,6 +720,7 @@ export interface PlatformNotifications {
   version: Generated<number>;
   updated_at: Date;
   visible_at: Date | null;
+  dedupe_key: string | null;
 }
 
 export interface PlatformOutbox {
@@ -671,14 +754,19 @@ export interface DB {
   'content.documents': ContentDocuments;
   'content.project_members': ContentProjectMembers;
   'content.projects': ContentProjects;
+  'content.prompts': ContentPrompts;
+  'conversation.answer_closures': ConversationAnswerClosures;
   'conversation.chat_messages': ConversationChatMessages;
   'conversation.chat_session_members': ConversationChatSessionMembers;
   'conversation.chat_sessions': ConversationChatSessions;
+  'conversation.citation_verifications': ConversationCitationVerifications;
   'conversation.citations': ConversationCitations;
+  'conversation.redacted_records': ConversationRedactedRecords;
   'conversation.semantic_search_members': ConversationSemanticSearchMembers;
   'conversation.semantic_searches': ConversationSemanticSearches;
   'identity.org_auth_config': IdentityOrgAuthConfig;
   'identity.org_logos': IdentityOrgLogos;
+  'identity.org_slugs': IdentityOrgSlugs;
   'identity.orgs': IdentityOrgs;
   'identity.session_families': IdentitySessionFamilies;
   'identity.slug_counters': IdentitySlugCounters;

@@ -122,8 +122,8 @@ export interface SessionStoreEraser {
   /**
    * Event content reduced to tombstones, v1 events, the runs' command
    * receipts, the session's admission receipts, the fork requests naming the
-   * session (SS3, `forkRecords` where the store keeps them), the runs' inputs,
-   * and a caller's idempotency key an older build left on a run (`runKeys`).
+   * session (SS3, `forkRecords` where the store keeps them), the runs' text
+   * (`eraseRunText`), and a caller's idempotency key an older build left on a run (`runKeys`).
    */
   tombstoneJournal(
     orgId: string,
@@ -138,6 +138,39 @@ export interface SessionStoreEraser {
     runInputs: number;
     runKeys?: number;
   }>;
+  /**
+   * What the session's ended runs keep of what a person wrote or chose: the
+   * input, the definition, the names and paths in the pin, the schedule's
+   * name. Ids, limits, the model route and the counters stay. `runInputs`
+   * counts the runs whose input, definition or other fields of the run itself
+   * were cleared, not those that only kept names in the pin or the skills; a
+   * run cleared before counts nothing.
+   */
+  eraseRunText(
+    orgId: string,
+    sessionId: string,
+  ): Promise<{ runInputs: number }>;
+}
+
+export interface ErasedSession {
+  orgId: string;
+  sessionId: string;
+}
+
+/**
+ * Completed erasures whose `journal` step ran before it called
+ * `eraseRunText`: the retention sweeper calls it for each, once.
+ */
+export interface ErasuresKeepingRunText {
+  /**
+   * Those among the next `limit` erasure records after `after`, in record
+   * order, and where to read on; `next` null: no record follows.
+   */
+  keepingRunText(
+    after: ErasedSession | null,
+    limit: number,
+  ): Promise<{ sessions: ErasedSession[]; next: ErasedSession | null }>;
+  runTextErased(orgId: string, sessionId: string): Promise<void>;
 }
 
 /** A conversation as erasure must see it before each step: still deleted, gone, or live. */
@@ -157,7 +190,9 @@ export interface ConversationStateLookup {
  * service refused some, `attachmentsUnrecorded` (of those, uploads older than
  * the uploader record that the sender holds no OWNER edge to) and
  * `attachmentsMarkedRemoved` (messages of other conversations naming an erased
- * upload) only when non-zero.
+ * upload) only when non-zero. `answerClosures` (the reader check's stored
+ * closures of the chat's answer versions) only when some were removed: a
+ * store that keeps none has none to count.
  */
 export type ConversationErasure = {
   citations: number;
@@ -168,6 +203,7 @@ export type ConversationErasure = {
   attachmentsRefused?: number;
   attachmentsUnrecorded?: number;
   attachmentsMarkedRemoved?: number;
+  answerClosures?: number;
 };
 
 /**

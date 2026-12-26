@@ -99,8 +99,8 @@ class OutcomePresenter:
             )
             return self._opened(text, file.name, closing)
         if outcome.missing and (outcome.reason == UNFINISHED or not text):
-            # Nothing stands in for the file: a text the run could not save as it is not the file.
-            return Framed("", self._unwritten(outcome, outcome.missing[0]))
+            # Nothing stands in for the file; an answer the run ended with still stands, before the note (KEEP-ANSWER).
+            return Framed(text, self._unwritten(outcome, outcome.missing[0]))
         if text:
             return Framed(text, self._closing(outcome.reason))
         return Framed("", self.no_answer(outcome.reason))
@@ -159,10 +159,13 @@ class OutcomePresenter:
 
     def _unwritten(self, outcome: Partial, name: str) -> str:
         """The answer of a run that owes ``name`` and has nothing to stand in for it: that it is not written, what was
-        gathered and whether it was kept, and the action that matches."""
+        gathered and whether it was kept, and the action that matches; when the run's answer stands, only that the file
+        is left to write."""
         cut = outcome.reason != UNFINISHED
         because = {"because": self._w(f"outcome.reason.{outcome.reason}.because")} if cut else {}
         delivered = outcome.delivered
+        if delivered.answered:
+            return self._w("outcome.unwritten.answered", name=name)
         if not delivered.material:
             lead = self._w(f"outcome.unwritten.lead.nothing.{'cut' if cut else 'end'}", name=name, **because)
             return f"{lead}\n\n{self._w('outcome.unwritten.retry')}"

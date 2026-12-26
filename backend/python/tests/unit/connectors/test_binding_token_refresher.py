@@ -354,6 +354,9 @@ class _Started:
     def __init__(self, name: str, log: list[str]) -> None:
         self.name, self.log = name, log
 
+    def set_graph_provider(self, graph_provider: object) -> None:
+        self.graph_provider = graph_provider
+
     async def start(self, wait_for_initial_refresh: bool = True) -> None:
         self.log.append(f"start {self.name}")
 

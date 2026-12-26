@@ -19,6 +19,7 @@ import logging
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any
 
+from app.agent_loop_lib.tool_call_events import TOOL_CALL_EVENTS
 from harness_core import bindings
 
 if TYPE_CHECKING:
@@ -141,8 +142,10 @@ class AppLogLines:
             logger.log(level, event, extra=event_fields(event, fields), stacklevel=3)
 
     def log_failure(self, logger: logging.Logger, event: str, exc: BaseException, /, **fields: Any) -> None:
-        from app.utils.error_class import log_failure
+        from app.utils.error_class import log_failure, model_key_level
 
+        if event == "llm_call.failed" and fields.get("level") is None:
+            fields["level"] = model_key_level(fields.get("error_class"))  # a refused key alerts once an hour per org
         # The kernel's caller is the line's `[file:line]`: past this method and `harness_core.log_lines`.
         log_failure(logger, event, exc, stacklevel=3, **fields)
 
@@ -212,6 +215,7 @@ def install() -> None:
             special_route_fallback=_special_route_fallback,
             output_limits=_output_limits,
             log_lines=APP_LOG_LINES,
+            tool_call_observer=TOOL_CALL_EVENTS,
         )
     )
 
@@ -251,6 +255,6 @@ def skills_resource_limits() -> tuple[int, int]:
     from app.utils.env_config import env_int
 
     return (
-        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES", 1024 * 1024),
-        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_BYTES", 5 * 1024 * 1024),
+        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_FILE_BYTES", 25 * 1024 * 1024),
+        env_int("PIPESHUB_SKILLS_MAX_RESOURCE_BYTES", 50 * 1024 * 1024),
     )

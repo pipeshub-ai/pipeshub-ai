@@ -5,13 +5,13 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import type { AuthMethod } from '../api';
-import SingleProvider from './single-provider';
+import SingleProvider, { type SingleProviderProps } from './single-provider';
 import AuthTitleSection from '../components/auth-title-section';
 import { useScrollEdges } from '@/lib/hooks/use-scroll-edges';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 
-export interface MultipleProvidersProps {
+export interface MultipleProvidersProps extends Pick<SingleProviderProps, 'confirmedEmail' | 'onNextStep'> {
   /** Auth methods returned by initAuth (always 2+). */
   allowedMethods: AuthMethod[];
   /** Provider-specific config (redirect URLs etc.). */
@@ -40,6 +40,8 @@ function getTabConfig(method: AuthMethod, t: TFunction): TabConfig {
       };
     case 'otp':
       return { method, label: t('auth.login.tabEmailOtp'), icon: 'mail_lock', iconType: 'material' };
+    case 'samlSso':
+      return { method, label: 'SSO', icon: 'security', iconType: 'material' };
     case 'google':
       return {
         method,
@@ -72,6 +74,8 @@ export default function MultipleProviders({
   allowedMethods,
   authProviders,
   onBack,
+  confirmedEmail,
+  onNextStep,
 }: MultipleProvidersProps) {
   const [activeMethod, setActiveMethod] = useState<AuthMethod>(allowedMethods[0]);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -201,6 +205,8 @@ export default function MultipleProviders({
         authProviders={authProviders}
         onBack={onBack}
         hideTitle
+        confirmedEmail={confirmedEmail}
+        onNextStep={onNextStep}
       />
     </Box>
   );

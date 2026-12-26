@@ -3,42 +3,32 @@ import { AuthenticatedUserRequest } from '../../../libs/middlewares/types';
 import { CrawlingSchedulerService } from '../services/crawling_service';
 import { bindLogContext } from '../../../libs/context/request-context';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
-import { CrawlingJobData } from '../schema/interface';
-import { Job } from 'bullmq';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../../../libs/errors/http.errors';
+import {
+  BadRequestError,
+  ForbiddenError,
+} from '../../../libs/errors/http.errors';
 import {
   buildProxyHeaders,
   isUserAdmin,
 } from '../../tokens_manager/controllers/connector.controllers';
-import { executeConnectorCommand, handleBackendError } from '../../tokens_manager/utils/connector.utils';
-import { HttpMethod } from '../../../libs/enums/http-methods.enum';
+import {
+  ConnectorInstanceSummary,
+  fetchConnectorInstanceSummary,
+} from '../../tokens_manager/utils/connector.utils';
 import { AppConfig } from '../../tokens_manager/config/config';
 
-export const handleConnectorResponse = (
-  connectorResponse: any,
-  operation: string,
-  failureMessage: string,
-) => {
-  if (connectorResponse && connectorResponse.statusCode !== 200) {
-    throw handleBackendError(connectorResponse, operation);
-  }
-  const connectorsData = connectorResponse.data;
-  if (!connectorsData) {
-    throw new NotFoundError(`${operation} failed: ${failureMessage}`);
-  }
-  return connectorsData.connector;
-};
-
-const validateConnectorAccess = async (req: AuthenticatedUserRequest, connectorId: string, appConfig: AppConfig) => {
+const validateConnectorAccess = async (
+  req: AuthenticatedUserRequest,
+  connectorId: string,
+  appConfig: AppConfig,
+): Promise<ConnectorInstanceSummary> => {
   const { userId } = req.user as { userId: string };
   const isAdmin = await isUserAdmin(req);
-  const headers = buildProxyHeaders(req);
-  const connectorResponse = await executeConnectorCommand(
-    `${appConfig.connectorBackend}/api/v1/connectors/${encodeURIComponent(connectorId)}`,
-    HttpMethod.GET,
-    headers,
+  const connector = await fetchConnectorInstanceSummary(
+    connectorId,
+    appConfig,
+    buildProxyHeaders(req),
   );
-  const connector = handleConnectorResponse(connectorResponse, 'get connector instance' , 'Connector instance not found');
 
   if (connector.scope === 'team' && !isAdmin) {
     throw new ForbiddenError('You are not authorized to schedule this connector');
@@ -51,6 +41,13 @@ const validateConnectorAccess = async (req: AuthenticatedUserRequest, connectorI
   bindLogContext({ connector_id: connectorId, connector_type: connector.type });
   return connector;
 };
+
+// The type a connector's schedule is kept under: its own, whatever the address says. With the address's, a wrong one
+// answered "removed" and left the schedule running.
+const ownType = (
+  instance: ConnectorInstanceSummary,
+  inAddress: string,
+): string => instance.type || inAddress;
 
 export const scheduleCrawlingJob =
   (crawlingService: CrawlingSchedulerService, appConfig: AppConfig) =>
@@ -72,7 +69,7 @@ export const scheduleCrawlingJob =
         throw new BadRequestError('Connector type is missing for this connector');
       }
 
-      const job: Job<CrawlingJobData> = await crawlingService.scheduleJob(
+      const job = await crawlingService.scheduleJob(
         connectorType,
         connectorId,
         scheduleConfig,
@@ -84,6 +81,12 @@ export const scheduleCrawlingJob =
         },
       );
 
+      if (job === null) {
+        res
+          .status(HTTP_STATUS.OK)
+          .json({ success: true, message: 'Schedule turned off', data: null });
+        return;
+      }
       res.status(HTTP_STATUS.CREATED).json({
         success: true,
         message: 'Crawling job scheduled successfully',
@@ -107,10 +110,13 @@ export const getCrawlingJobStatus =
     const { orgId } = req.user as { orgId: string };
 
     try {
-
-      await validateConnectorAccess(req, connectorId, appConfig);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
       const jobStatus = await crawlingService.getJobStatus(
-        connector,
+        ownType(instance, connector),
         connectorId,
         orgId,
       );
@@ -141,8 +147,16 @@ export const removeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.removeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      await crawlingService.removeJob(
+        ownType(instance, connector),
+        connectorId,
+        orgId,
+      );
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
@@ -195,14 +209,19 @@ export const pauseCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.pauseJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.pauseJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job paused successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           pausedAt: new Date(),
         },
@@ -219,14 +238,19 @@ export const resumeCrawlingJob =
     const { orgId } = req.user as { orgId: string };
 
     try {
-      await validateConnectorAccess(req, connectorId, appConfig);
-      await crawlingService.resumeJob(connector, connectorId, orgId);
+      const instance = await validateConnectorAccess(
+        req,
+        connectorId,
+        appConfig,
+      );
+      const type = ownType(instance, connector);
+      await crawlingService.resumeJob(type, connectorId, orgId);
 
       res.status(HTTP_STATUS.OK).json({
         success: true,
         message: 'Crawling job resumed successfully',
         data: {
-          connector,
+          connector: type,
           orgId,
           resumedAt: new Date(),
         },

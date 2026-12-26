@@ -130,10 +130,10 @@ class TestCrossIssueReferences:
     ) -> tuple[str, AsyncMock]:
         """Enrich a ticket whose epic link is the key PROJ-1 (own key PROJ-12)."""
         issue = {"id": "10324", "fields": {"customfield_9": value}}
-        custom = {"epic_link": "customfield_9"}
+        custom = {"epic_link": ["customfield_9"]}
         if parent_link is not None:
             issue["fields"]["customfield_8"] = parent_link
-            custom["parent_link"] = "customfield_8"
+            custom["parent_link"] = ["customfield_8"]
         base = "Record: PROJ-12\nTicket Information:\n* Status: Open\n"
 
         async def fetch(*_a: object, by_key: bool = False, **_k: object) -> dict:
@@ -214,12 +214,12 @@ class TestCrossIssueReferences:
 
 
 class TestBaseContextParentId:
-    """The base context's ``External Parent ID`` line follows the same access rule."""
+    """The parent issue is named (``External Parent ID``) only when the viewer can read it: the record header never names it."""
 
     async def _run(self, readable, issue: dict | None = None) -> str:
         ticket = _ticket_record(parent_external_record_id="777")
         base = ticket.to_llm_context()
-        assert "External Parent ID: 777" in base
+        assert "External Parent ID" not in base
         found = {"10324": {"id": "10324", "fields": {}}} if issue is None else {"10324": issue}
         with patch(
             "app.connectors.sources.atlassian.jira.enrichment.service._get_data_source",
@@ -250,8 +250,7 @@ class TestBaseContextParentId:
         }[mode]
         issue = {} if mode == "no_issue" else None  # empty issue: nothing fetched
         merged = await self._run(check, issue)
-        assert "External Parent ID: 777" not in merged
-        assert "External Parent ID: N/A" in merged
+        assert "External Parent ID" not in merged
 
 
     @pytest.mark.asyncio
@@ -265,8 +264,7 @@ class TestBaseContextParentId:
             merged = await ticket.to_llm_context_with_live_fields(
                 config_service=AsyncMock(), readable_issue_ids=AsyncMock(return_value={"777"}),
             )
-        assert "External Parent ID: 777" not in merged
-        assert "External Parent ID: N/A" in merged
+        assert "External Parent ID" not in merged
 
 class TestEnrichTicketLlmContext:
     @pytest.mark.asyncio
@@ -322,7 +320,7 @@ class TestEnrichTicketLlmContext:
         mock_ds = MagicMock()
         enrichment_service._is_cloud.clear()
 
-        async def _build_ds(_config, connector_id, _connector_name):
+        async def _build_ds(_config, connector_id, _connector_name, _public_only_for=None):
             enrichment_service._is_cloud[connector_id] = True
             return mock_ds
 
@@ -533,7 +531,7 @@ class TestDiscoverCustomFields:
 
         with patch(
             "app.connectors.sources.atlassian.jira.enrichment.service.discover_custom_field_ids",
-            new=AsyncMock(return_value={"sprint": "customfield_1"}),
+            new=AsyncMock(return_value={"sprint": ["customfield_1"]}),
         ) as mock_discover, patch(
             "app.connectors.sources.atlassian.jira.enrichment.service._get_data_source",
             new=AsyncMock(),
@@ -545,7 +543,7 @@ class TestDiscoverCustomFields:
                 ds=mock_ds,
             )
 
-        assert result == {"sprint": "customfield_1"}
+        assert result == {"sprint": ["customfield_1"]}
         mock_get.assert_not_awaited()
         mock_discover.assert_awaited_once_with(
             mock_ds,
@@ -749,3 +747,37 @@ class TestUnavailableConnectorIsNotRetriedOnEveryAnswer:
 
         assert first is None and second is not None
         assert mock_build.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_value_in_the_second_field_of_a_name_reaches_the_context() -> None:
+    """The site has two "Severity" fields and the issue fills the second."""
+    issue = {"id": "10324", "fields": {"customfield_1": None, "customfield_2": {"value": "Sev 2"}}}
+    module = "app.connectors.sources.atlassian.jira.enrichment.service"
+    fetch = AsyncMock(return_value={"10324": issue})
+    with patch(f"{module}._get_data_source", new=AsyncMock(return_value=MagicMock())), patch(
+        f"{module}.discover_custom_field_ids",
+        new=AsyncMock(return_value={"severity": ["customfield_1", "customfield_2"]}),
+    ), patch(f"{module}.batch_fetch_issues", new=fetch):
+        merged = await enrich_ticket_llm_context(_BASE, _ticket_record(), AsyncMock())
+    assert "Severity: Sev 2" in merged
+    assert fetch.await_args.kwargs["discovered_custom_ids"] == {"severity": ["customfield_1", "customfield_2"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, "SEC-1"])
+async def test_two_epic_link_fields_name_no_unreadable_issue(first: str | None) -> None:
+    """Whichever of two epic link fields the issue fills, an epic the viewer cannot read stays unnamed."""
+    second = "PUB-2" if first else "SEC-1"
+    issue = {"id": "10324", "fields": {"customfield_1": first, "customfield_2": second}}
+    epics = {"501": {"id": "501", "key": "SEC-1"}, "502": {"id": "502", "key": "PUB-2"}}
+    module = "app.connectors.sources.atlassian.jira.enrichment.service"
+    fetch = AsyncMock(side_effect=lambda *_, by_key=False, **__: epics if by_key else {"10324": issue})
+    check = AsyncMock(return_value={"502"})
+    with patch(f"{module}._get_data_source", new=AsyncMock(return_value=MagicMock())), patch(
+        f"{module}.discover_custom_field_ids",
+        new=AsyncMock(return_value={"epic_link": ["customfield_1", "customfield_2"]}),
+    ), patch(f"{module}.batch_fetch_issues", new=fetch):
+        merged = await enrich_ticket_llm_context(_BASE, _ticket_record(), AsyncMock(), check)
+    check.assert_awaited_once()
+    assert "SEC-1" not in merged

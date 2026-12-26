@@ -407,7 +407,7 @@ describe('PERF-C: the org admission window outside the admission transaction (Mo
                 },
               },
             ],
-            { updatePipeline: true, upsert: true, new: true, session },
+            { updatePipeline: true, upsert: true, returnDocument: 'after', session },
           ).lean();
           return window.count;
         });

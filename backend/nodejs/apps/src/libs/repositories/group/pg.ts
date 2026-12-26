@@ -22,6 +22,7 @@ import type {
   GroupSummaryDto,
   GroupType,
 } from './types';
+import { PURGEABLE_GROUP_TYPES } from './types';
 import type { Tx } from '../uow';
 import { kernelTx } from '../pg';
 import type { Importable, ImportStats, NeutralDoc } from '../import';
@@ -35,13 +36,14 @@ interface GroupRow {
   type: GroupType;
   is_deleted: boolean;
   deleted_by: string | null;
+  deleted_at?: string | null;
   version: number;
   created_at: Date;
   updated_at: Date;
   users: string[];
 }
 
-const COLS = `g.id, g.org_id, g.slug, g.name, g.type, g.is_deleted, g.deleted_by, g.version, g.created_at, g.updated_at,
+const COLS = `g.id, g.org_id, g.slug, g.name, g.type, g.is_deleted, g.deleted_by, g.deleted_at, g.version, g.created_at, g.updated_at,
   COALESCE((SELECT array_agg(m.user_id::text ORDER BY m.pos, m.user_id) FROM identity.user_group_members m WHERE m.org_id = g.org_id AND m.group_id = g.id), '{}') AS users`;
 
 function dto(r: GroupRow): GroupDto {
@@ -54,6 +56,7 @@ function dto(r: GroupRow): GroupDto {
     users: r.users,
     isDeleted: r.is_deleted,
     ...(r.deleted_by !== null && { deletedBy: r.deleted_by }),
+    ...(r.deleted_at != null && { deletedAt: Number(r.deleted_at) }),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     __v: r.version,
@@ -222,19 +225,65 @@ export class PgGroupRepository implements GroupRepository, Importable {
   ): Promise<GroupDto | null> {
     const oid = oidOf(id);
     if (oid === undefined) return null;
+    const now = new Date();
     return inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const { rows } = await k.query<GroupRow>(
-        `/* pipeshub:identity.group_soft_delete */ UPDATE identity.user_groups g SET is_deleted = true, deleted_by = $3, updated_at = $4
+        `/* pipeshub:identity.group_soft_delete */ UPDATE identity.user_groups g SET is_deleted = true, deleted_by = $3, updated_at = $4, deleted_at = $5
           WHERE g.org_id = $1 AND g.id = $2::text AND NOT g.is_deleted RETURNING ${COLS}`,
         [
           k.orgId,
           oid,
           deletedBy === undefined ? null : (oidOf(deletedBy) ?? null),
-          new Date(),
+          now,
+          now.getTime(),
         ],
       );
       return rows[0] ? dto(rows[0]) : null;
+    });
+  }
+
+  async listPurgeDue(
+    orgId: string,
+    cutoff: Date,
+    limit: number,
+    after?: string,
+  ): Promise<GroupDto[]> {
+    return inUnit(undefined, { write: false }, async (k) => {
+      assertOrg(k, orgId);
+      const { rows } = await k.query<GroupRow>(
+        `/* pipeshub:identity.group_list_purge_due */ SELECT ${COLS} FROM identity.user_groups g
+          WHERE g.org_id = $1 AND g.is_deleted AND g.type = ANY($5::text[]) AND COALESCE(g.deleted_at, (extract(epoch FROM g.updated_at) * 1000)::bigint) <= $2
+            AND ($4::text IS NULL OR g.id > $4::text)
+          ORDER BY g.id LIMIT $3`,
+        [
+          k.orgId,
+          cutoff.getTime(),
+          limit,
+          after ?? null,
+          [...PURGEABLE_GROUP_TYPES],
+        ],
+      );
+      return rows.map(dto);
+    });
+  }
+
+  /** Its member rows go with it (the foreign key cascades). */
+  async purgeDeleted(
+    orgId: string,
+    id: string,
+    cutoff: Date,
+  ): Promise<boolean> {
+    const oid = oidOf(id);
+    if (oid === undefined) return false;
+    return inUnit(undefined, { write: true }, async (k) => {
+      assertOrg(k, orgId);
+      const { rowCount } = await k.query(
+        `/* pipeshub:identity.group_purge_deleted */ DELETE FROM identity.user_groups g
+          WHERE g.org_id = $1 AND g.id = $2::text AND g.is_deleted AND g.type = ANY($4::text[]) AND COALESCE(g.deleted_at, (extract(epoch FROM g.updated_at) * 1000)::bigint) <= $3`,
+        [k.orgId, oid, cutoff.getTime(), [...PURGEABLE_GROUP_TYPES]],
+      );
+      return (rowCount ?? 0) > 0;
     });
   }
 
@@ -295,7 +344,8 @@ export class PgGroupRepository implements GroupRepository, Importable {
     await inUnit(undefined, { write: true }, async (k) => {
       assertOrg(k, orgId);
       const found = await k.query<{ id: string }>(
-        '/* pipeshub:identity.group_touch_any */ UPDATE identity.user_groups g SET updated_at = $3 WHERE g.org_id = $1 AND g.id = ANY($2::text[]) RETURNING g.id',
+        // A deleted group keeps its delete time: `updated_at` is the purge clock of one deleted before `deleted_at` was written.
+        '/* pipeshub:identity.group_touch_any */ UPDATE identity.user_groups g SET updated_at = CASE WHEN g.is_deleted THEN g.updated_at ELSE $3 END WHERE g.org_id = $1 AND g.id = ANY($2::text[]) RETURNING g.id',
         [k.orgId, groups, new Date()],
       );
       if (found.rows.length > 0)

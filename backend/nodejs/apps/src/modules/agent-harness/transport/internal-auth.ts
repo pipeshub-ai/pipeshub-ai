@@ -270,12 +270,15 @@ export function asWorkerNamedOrg<T>(
 /**
  * SEC-C-09: the size of the JSON body each kind of internal route takes, parsed only after its guard. A worker's
  * journal commit is the largest (events and their payloads); a credential route takes a few fields; a gateway's
- * report is a few KiB.
+ * report is a few KiB. Workers cut their commits to fit 'attempt-token' (`COMMIT_MAX_BYTES` in
+ * backend/python/harness_core/journal/bounds.py, pinned to this value by a test): change both together.
  */
 export const INTERNAL_JSON_LIMITS = {
   'worker-credential': '1mb',
   'attempt-token': '10mb',
   'run-token': '256kb',
+  // A worker's live frames: `NODE_BATCH_BYTES` in app/harness/livebus_node.py, escaped once more.
+  'live-frames': '1mb',
   edition: '1mb',
 } as const;
 
@@ -284,7 +287,7 @@ const jsonBody = (limit: string): RequestHandler => express.json({ limit });
 /** A guard, then its route's JSON parser: nothing reads a body before the caller is verified. */
 export function thenJson(
   guard: RequestHandler,
-  kind: Exclude<HarnessRouteGuard, 'run-token'>,
+  kind: Exclude<HarnessRouteGuard, 'run-token'> | 'live-frames',
 ): RequestHandler[] {
   return [guard, jsonBody(INTERNAL_JSON_LIMITS[kind])];
 }

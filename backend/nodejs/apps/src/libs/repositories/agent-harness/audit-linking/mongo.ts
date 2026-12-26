@@ -162,7 +162,7 @@ export async function linkPendingAudit(db: Db, orgId: string): Promise<number> {
       }
       await linkAuditAppends(db, orgId, linkOrder(appends), session);
       await pending.deleteMany(
-        { _id: { $in: appends.map((append) => append._id) } },
+        { orgId, _id: { $in: appends.map((append) => append._id) } },
         { session },
       );
     }, DURABLE_TRANSACTION_OPTIONS);

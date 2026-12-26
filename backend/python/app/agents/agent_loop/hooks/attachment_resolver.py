@@ -35,6 +35,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from app.utils.error_class import error_text
+
 if TYPE_CHECKING:
     from app.agent_loop_lib.hooks.middleware.context import TurnContext
     from app.agent_loop_lib.hooks.middleware.pipeline import Middleware, Next
@@ -151,9 +153,11 @@ async def resolve_attachments_for_goal(
             is_service_account=context.is_service_account,
             render_budget=RenderBudget(max_chars=max(max_chars, 0)),
             outcomes=outcomes,
+            conversation_id=context.conversation_id,
+            acl_version=context.acl_version,
         )
     except Exception as exc:
-        log.warning("Failed to resolve attachments: %s", exc)
+        log.warning("Failed to resolve attachments: %s", error_text(exc))
         if own:
             state["resolved_attachment_blocks"] = []
         return "", []
@@ -161,6 +165,10 @@ async def resolve_attachments_for_goal(
     _merge_records_into_state(state, attachment_records)
     if own:
         state["resolved_attachment_blocks"] = blocks
+        # The records this turn's own attachments rendered: a citation id they show may name them in a fetch.
+        state[CURRENT_ATTACHMENT_RECORDS_KEY] = {
+            str(record["id"]) for record in attachment_records.values() if isinstance(record, dict) and record.get("id")
+        }
 
     if not blocks:
         return "", []
@@ -315,6 +323,7 @@ async def _rehydrate_citation_maps(
     """
     from app.modules.artifacts.reader import record_artifact_reader
     from app.utils.chat_helpers import CitationRefMapper, record_to_message_content
+    from app.utils.citation_fields import mark_fetched
     from app.utils.record_access import (
         attachment_reader_id,
         caller_can_read_virtual_record,
@@ -348,6 +357,8 @@ async def _rehydrate_citation_maps(
             virtual_record_id=vrid,
             logger=logger,
             is_service_account=context.is_service_account,
+            conversation_id=context.conversation_id,
+            acl_version=context.acl_version,
         ):
             continue
         try:
@@ -355,7 +366,7 @@ async def _rehydrate_citation_maps(
                 vrid, context.org_id,
             )
             if record:
-                vrmap[vrid] = record
+                vrmap[vrid] = mark_fetched(record)
                 record_to_message_content(
                     record, ref_mapper=ref_mapper, is_multimodal_llm=False,
                 )
@@ -365,7 +376,7 @@ async def _rehydrate_citation_maps(
         except Exception as exc:
             logger.warning(
                 "Failed to rehydrate attachment %s (vrid=%s): %s",
-                att.get("recordName", "unknown"), vrid, exc,
+                att.get("recordName", "unknown"), vrid, error_text(exc),
             )
 
     return resolved_ids
@@ -401,6 +412,9 @@ def _register_fetch_tool(
 
     if run_scope is not None and getattr(run_scope, "visible_tools", None) is not None:
         run_scope.visible_tools.add(_FETCH_FULL_RECORD_TOOL_NAME)
+
+
+CURRENT_ATTACHMENT_RECORDS_KEY = "current_attachment_record_ids"
 
 
 def _merge_records_into_state(
@@ -445,6 +459,8 @@ async def resolve_history_attachments(
     is_service_account: bool = False,
     render_budget: "RenderBudget | None" = None,
     outcomes: "list[RecordRenderOutcome] | None" = None,
+    conversation_id: str | None = None,
+    acl_version: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Resolve document and image attachments from blob for a historical turn.
 
@@ -487,6 +503,7 @@ async def resolve_history_attachments(
     from app.modules.artifacts.reader import record_artifact_reader
     from app.utils.attachment_utils import render_attachment_record
     from app.utils.chat_helpers import ImageBudget
+    from app.utils.citation_fields import mark_fetched
     from app.utils.image_admission import ImageOrigin
     from app.utils.record_access import caller_can_read_virtual_record
 
@@ -520,6 +537,8 @@ async def resolve_history_attachments(
             virtual_record_id=vrid,
             logger=logger,
             is_service_account=is_service_account,
+            conversation_id=conversation_id,
+            acl_version=acl_version,
         ):
             continue
 
@@ -538,7 +557,7 @@ async def resolve_history_attachments(
                     )
                     if not record:
                         continue
-                    vrmap[vrid] = record
+                    vrmap[vrid] = mark_fetched(record)
                 content_list, ref_mapper = render_attachment_record(
                     record, ref_mapper=ref_mapper, is_multimodal_llm=False,
                     image_budget=None, image_admission=None,
@@ -566,7 +585,7 @@ async def resolve_history_attachments(
                 if not record:
                     continue
                 if vrid not in vrmap:
-                    vrmap[vrid] = record
+                    vrmap[vrid] = mark_fetched(record)
                 blocks = _extract_image_urls_from_record(
                     record, image_budget, image_admission=image_admission,
                 )

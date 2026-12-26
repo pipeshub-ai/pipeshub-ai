@@ -15,10 +15,10 @@ A test fails when PipesHub and GitHub disagree, when a sync that did not work re
 
 ## Run
 
-They need the integration graph stores from `deployment/docker-compose/docker-compose.integration.graph-db.yml`, and `graphql-core` (in the `dev` extra):
+They need the integration graph stores from `deployment/docker-compose/integration/docker-compose.integration.graph-db.yml`, and `graphql-core` (in the `dev` extra):
 
 ```bash
-cd deployment/docker-compose && docker compose -f docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
+cd deployment/docker-compose && docker compose -f integration/docker-compose.integration.graph-db.yml up -d --wait neo4j-graph-it arango-graph-it
 cd ../../backend/python
 pytest tests/integration/github_teams -m integration -k neo4j --timeout=300
 pytest tests/integration/github_teams -m integration -k arango --timeout=300
@@ -62,6 +62,7 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | Behaviour | Source | Confidence |
 |---|---|---|
 | `GET /repositories/{id}` answers like `/repos/{owner}/{repo}` (200 readable, 404 otherwise). It is not in the OpenAPI document. | Live: 200 for cli/cli's id, 404 for an unknown id | High |
+| Repository `size` is in KB: the bytes of the default branch's files, rounded up (0 for an empty repository). The connector prices a first listing from it | OpenAPI description (`size`: "The size of the repository, in kilobytes"); the real value also counts history, so the simulator's is a lower bound | Medium |
 | Issue listing `since` is inclusive (an issue updated exactly at `since` is returned) | Docs say "after". Live: inclusive | High |
 | `page=N` on listings is an offset, so a list that changes between requests shifts | Docs ("page" parameter). Live: the issues `Link` header also offers an `after=` keyset cursor, which the connector follows on the issues listing (next row) | High |
 | The issues listing refuses `page` once page × per_page reaches 10,000 items, with a 422 asking for cursor pagination (`after`/`before`). Its `next` link carries `after=` next to `page=`, and there is no `last` link. `after` is not in the OpenAPI description, so `sim/spec.py` allows it there by name. Switch `issues_page_limit` | Live, apache/airflow at per_page=100 (2026-10-24): page 99 → 200, page 100 → 422 with that message; page 1's only link is `rel="next"` with `after=`. Small repositories were not checked | High |
@@ -77,6 +78,9 @@ To use other servers, set `NEO4J_IT_URI`, `NEO4J_IT_PASSWORD`, `ARANGO_IT_URL` a
 | GraphQL `repository.object(expression:)` answers the same Commit for `HEAD`, a branch name or a full commit sha, and `null` (no error) for a ref that does not exist | Live, octocat/Hello-World (2026-10-26): `HEAD`, `master` and its sha gave the same oid, `test` its own, `no-such-branch` gave `null` | High |
 | GraphQL `refs(refPrefix: "refs/heads/", query:)` matches `query` anywhere in a branch name, ignoring case. Cursors are keysets | Live, pipeshub-ai/pipeshub-ai (2026-10-26): `ix`, `fix`, `FIX` and `Fix` all matched `fix/...` branches. Cursor format not checked; the connector only passes back `endCursor` | High for matching, Medium for cursors |
 | `GET /repos/{owner}/{repo}/commits?sha=` starts from that branch or commit. An unknown ref answers 404 | OpenAPI params. Live, octocat/Hello-World: `sha=no-such-branch` gave 404 | High |
+| `GET /repos/{o}/{r}/commits/{ref}` answers a commit that only a fork of the repository holds (one object store per fork network) and a force-pushed-away one with 200; an unknown id or name answers **422** "No commit found for SHA", not 404 | Live, octocat/Hello-World (2026-11-28): a fork-only commit (fork musukonger1616-lab/Hello-World, 2 commits ahead) answered 200 on the parent for `commits/{sha}` and `git/commits/{sha}`; an unknown 40-hex id and an unknown name both gave 422 | High |
+| `compare/{base}...{head}` for that fork-only commit (a child of the tip) is `behind`; for an ancestor of the tip `ahead`; for the tip `identical` | Live, same repositories: `compare/{fork sha}...master` `behind`, `compare/master...{fork sha}` `ahead`, ancestor...master `ahead` | High |
+| `GET /repos/{o}/{r}/git/ref/heads/<branch>` and `.../git/ref/tags/<tag>` are exact (singular), `/` in a nested tag name works encoded or not; the qualified `refs/heads/..` form is 404; an annotated tag's `object.type` is `tag` and needs `git/tags/{sha}` to be peeled | Live, octocat/Hello-World and apache/airflow (`providers-amazon/1.0.0`) | High |
 | `affiliation=all` collaborators include outside collaborators, direct members, team members (child teams included), base-permission members and owners. `permissions` booleans give the base role | OpenAPI description of repos/list-collaborators | High |
 | `/collaborators` needs push access (403 otherwise) | OpenAPI description | High |
 | Internal repositories readable by organisation members, not by outside collaborators | GitHub docs (quoted in `projects.py`) | High |

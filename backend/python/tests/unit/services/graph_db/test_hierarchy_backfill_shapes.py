@@ -123,7 +123,7 @@ async def test_arango_hangs_a_cross_group_child_off_its_own_group() -> None:
 
     assert [len(bind["pairs"]) for _, bind in writes] == [2, 1], "three pairs in batches of two"
     for write, _ in writes:
-        assert 'INSERT {_from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",' in write
+        assert '_from: pr[0], _to: pr[1], relationshipType: "PARENT_CHILD",' in write and 'u1-' in write  # keyed as every other writer of the edge
         assert "INTO @@nr" in write and "INTO @@ip" not in write
         # Re-checked when written, so a second run, or a sync in between, adds nothing.
         assert "FILTER h._from == pr[0] AND h._to == pr[1] AND h.relationshipType IN @hierarchy" in write

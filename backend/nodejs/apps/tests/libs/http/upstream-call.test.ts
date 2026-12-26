@@ -10,6 +10,7 @@ import { Logger } from '../../../src/libs/services/logger.service'
 import * as seam from '../../../src/libs/services/structured-logging'
 import { runWithRequestContext, setContextIdentity } from '../../../src/libs/context/request-context'
 import { InternalServerError } from '../../../src/libs/errors/http.errors'
+import { isClientSafeError, serverFailureMessage } from '../../../src/libs/errors/reader-friendly'
 import {
   checkUpstreamUrl,
   endUpstreamCall,
@@ -26,6 +27,8 @@ const ORG = '64f0c0ffee0000000000000a'
 const USER = '64f0c0ffee0000000000000b'
 const TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlLXNlY3JldA'
 const BODY_SECRET = 'alice@example.com'
+const REFUSED_MESSAGE = serverFailureMessage('reach one of its services')
+const reasonOf = (error: unknown): string | undefined => (error as { cause?: { reason?: string } }).cause?.reason
 
 const refusedFetch = (): TypeError =>
   new TypeError('fetch failed', {
@@ -369,9 +372,13 @@ describe('upstream-call: one upstream.call.end per outbound attempt', () => {
         const error = await refusal(url)
 
         expect(error).to.be.instanceOf(InternalServerError)
-        expect((error as Error).message).to.include(reason)
-        expect((error as Error).message).to.not.include('169.254').and.not.include('query.internal').and.not.include('gw:3000')
-        expect((error as Error).message).to.not.include('data:').and.not.include('file:')
+        expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+        expect(isClientSafeError(error as Error)).to.equal(true)
+        expect(reasonOf(error)).to.include(reason)
+        expect(Object.keys(error as object), 'the cause must not be enumerable').to.not.include('cause')
+        const seen = JSON.stringify({ message: (error as Error).message, cause: (error as { cause?: unknown }).cause })
+        expect(seen).to.not.include('169.254').and.not.include('query.internal').and.not.include('gw:3000')
+        expect(seen).to.not.include('data:').and.not.include('file:')
         expect(fetchStub.called, 'fetch reached').to.equal(false)
         expect(lines()).to.deep.equal([])
       })
@@ -551,17 +558,18 @@ describe('upstream-call: one upstream.call.end per outbound attempt', () => {
       for (const path of ['/r/away', '/r/other-port']) {
         const error = await refusedWith(path)
         expect(error, path).to.be.instanceOf(InternalServerError)
-        expect((error as Error).message).to.include('not a registered PipesHub service').and.not.include('unregistered.invalid')
+        expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+        expect(reasonOf(error)).to.include('not a registered PipesHub service').and.not.include('unregistered.invalid')
       }
       expect(fetchSpy.getCalls().map((c) => new URL(c.args[0] as string).pathname)).to.deep.equal(['/r/away', '/r/other-port'])
     })
 
-    it('refuses a malformed Location like an invalid URL, with no cause and without its text, marked as not to be retried', async () => {
+    it('refuses a malformed Location like an invalid URL, with only the check\'s reason as its cause and without its text, marked as not to be retried', async () => {
       const error = await refusedWith('/r/malformed')
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.equal('Blocked request: URL is not valid')
-      expect((error as { cause?: unknown }).cause).to.equal(undefined)
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect((error as { cause?: unknown }).cause).to.deep.equal({ reason: 'Blocked request: URL is not valid' })
       expect(isUpstreamRefusal(error)).to.equal(true)
       expect(seen).to.have.length(1)
     })
@@ -570,8 +578,8 @@ describe('upstream-call: one upstream.call.end per outbound attempt', () => {
       const error = await refusedWith('/r/custom-scheme')
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.equal('Blocked request: URL scheme must be http or https')
-      expect((error as Error).message).to.not.include('private-test-marker')
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect(reasonOf(error)).to.equal('Blocked request: URL scheme must be http or https')
       expect(isUpstreamRefusal(error)).to.equal(true)
       expect(seen).to.have.length(1)
     })
@@ -580,7 +588,8 @@ describe('upstream-call: one upstream.call.end per outbound attempt', () => {
       const error = await refusedWith('/r/cross', { method: 'POST', body: 'x', mode: 'same-origin' })
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.equal('Blocked request: cross-origin redirect in same-origin mode')
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect(reasonOf(error)).to.equal('Blocked request: cross-origin redirect in same-origin mode')
       expect(isUpstreamRefusal(error)).to.equal(true)
       expect(sent.map((s) => s.origin)).to.deep.equal([base])
     })
@@ -605,7 +614,8 @@ describe('upstream-call: one upstream.call.end per outbound attempt', () => {
       const error = await refusedWith('/r/loop')
 
       expect(error).to.be.instanceOf(InternalServerError)
-      expect((error as Error).message).to.include('too many redirects')
+      expect((error as Error).message).to.equal(REFUSED_MESSAGE)
+      expect(reasonOf(error)).to.include('too many redirects')
       expect(seen).to.have.length(21)
       expect(cancel.callCount).to.equal(21)
     })

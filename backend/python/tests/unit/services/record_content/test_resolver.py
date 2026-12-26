@@ -272,7 +272,9 @@ class TestGraphOutage:
     "Record not found" for a file that exists, and gave up on it."""
 
     async def test_a_failed_lookup_is_unavailable_not_not_found(self, graph: AsyncMock, config: MagicMock) -> None:
-        down = RuntimeError("Neo4j driver not connected")  # what the Neo4j client raises, stamped as the db layer does
+        from app.exceptions.graph_db_exceptions import Neo4jUnavailableError
+
+        down = Neo4jUnavailableError("Neo4j driver not connected")  # what the Neo4j client raises, stamped as the db layer does
         mark_error(down, "unavailable")
         graph.get_record_by_id = AsyncMock(side_effect=down)
         resolver = RecordContentResolver(graph_provider=graph, config_service=config)

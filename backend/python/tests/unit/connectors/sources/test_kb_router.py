@@ -4,7 +4,10 @@ Tests all route handler functions by using the FastAPI TestClient approach
 with mocked dependencies (KnowledgeBaseService, KafkaService).
 """
 
+import json
+
 import pytest
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import FastAPI, HTTPException
@@ -121,6 +124,14 @@ def _build_test_app(kb_service=None, kafka_service=None):
 # ===========================================================================
 # _parse_comma_separated_str tests
 # ===========================================================================
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
+
+
 class TestParseCommaSeparatedStr:
     def test_none_returns_none(self):
         assert _parse_comma_separated_str(None) is None
@@ -164,7 +175,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()
@@ -1031,7 +1042,7 @@ def _make_request(body=None, user=None):
     if body is not None:
         request.json = AsyncMock(return_value=body)
     else:
-        request.json = AsyncMock(side_effect=Exception("No body"))
+        request.json = AsyncMock(side_effect=json.JSONDecodeError("Expecting value", "", 0))  # what an empty body raises
 
     # Mock container
     mock_container = MagicMock()

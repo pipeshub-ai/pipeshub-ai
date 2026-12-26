@@ -1,12 +1,48 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { createReadStream, mkdirSync, rmSync, type ReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import multer from 'multer';
 
 import { LargePayloadError } from '../errors/http.errors';
+
+/** multer's codes for an upload past one of its size or count limits; every other code is a malformed upload. */
+const UPLOAD_LIMIT_CODES: ReadonlySet<string> = new Set([
+  'LIMIT_FILE_SIZE',
+  'LIMIT_FILE_COUNT',
+  'LIMIT_PART_COUNT',
+  'LIMIT_FIELD_KEY',
+  'LIMIT_FIELD_VALUE',
+  'LIMIT_FIELD_COUNT',
+]);
+
+/** The upload went past a size or count limit (413), rather than being sent wrong (400). */
+export const isUploadLimit = (code: unknown): boolean =>
+  typeof code === 'string' && UPLOAD_LIMIT_CODES.has(code);
+
+// shortcut: busboy 1.6 gives its parse errors no code, so they are known by message; a pinned test fails if an upgrade renames one.
+export const BUSBOY_PARSE_ERRORS: ReadonlySet<string> = new Set([
+  'Unexpected end of form',
+  'Unexpected end of file',
+  'Malformed part header',
+  'Multipart: Boundary not found',
+  'Malformed urlencoded form',
+  'Malformed content type',
+  'Missing Content-Type',
+]);
+
+/** busboy could not read the multipart body. Its message can quote the Content-Type header, so it is never shown. */
+export function isMultipartParseError(error: Error): boolean {
+  // This runs inside the error middleware, and not every error has a message (an AxiosError built without one).
+  const { message } = error as { message?: unknown };
+  return (
+    typeof message === 'string' &&
+    (BUSBOY_PARSE_ERRORS.has(message) ||
+      message.startsWith('Unsupported content type'))
+  );
+}
 
 /**
  * Every multipart reader in the API is built here (SEC-C-08), so each one is metered the same way: the bytes of
@@ -124,7 +160,7 @@ export function createMulter(
 const requestUploadDir = (req: Request, res: Response): string => {
   const holder = req as Request & { uploadDir?: string };
   if (holder.uploadDir === undefined) {
-    const dir = join(tmpdir(), `pipeshub-upload-${randomUUID()}`);
+    const dir = join(tmpdir(), `${UPLOAD_DIR_PREFIX}${randomUUID()}`);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     holder.uploadDir = dir;
     res.once('close', () => rmSync(dir, { recursive: true, force: true }));
@@ -147,6 +183,24 @@ export function requestDiskStorage(): multer.StorageEngine {
     },
     filename: (_req, _file, cb) => cb(null, randomUUID()),
   });
+}
+
+const UPLOAD_DIR_PREFIX = 'pipeshub-upload-';
+
+/**
+ * A stream of a file `requestDiskStorage` wrote. The path is multer's, never the client's; it is checked to be in one
+ * of the request upload folders all the same, so nothing else on disk can be read through it.
+ */
+export function openUploadedFile(file: Express.Multer.File): ReadStream {
+  const path = resolve(file.path);
+  const tmp = resolve(tmpdir()) + sep;
+  if (
+    !path.startsWith(tmp) ||
+    !path.slice(tmp.length).startsWith(UPLOAD_DIR_PREFIX)
+  ) {
+    throw new Error('An uploaded file is outside the upload folder');
+  }
+  return createReadStream(path);
 }
 
 /** One uploaded file's bytes: from disk when streamed there, else the buffer memory storage kept. */

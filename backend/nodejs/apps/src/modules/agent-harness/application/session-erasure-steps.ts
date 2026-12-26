@@ -1,3 +1,4 @@
+import type { PartRegistry } from '../ports/part-registry';
 import { HarnessConflictError } from '../domain/errors';
 import { TERMINAL_RUN_STATUSES } from '../domain/execution';
 import { JournalEventInput } from '../domain/journal';
@@ -10,6 +11,7 @@ import {
   ErasureJob,
   ErasureStep,
   ErasureStepOutcome,
+  SANDBOX_FOLDER_ERASE_ATTEMPTS,
   erasureCancelCommandId,
 } from '../domain/session-erasure';
 import { JournalPreparer, JournalStore } from '../ports/journal-store';
@@ -30,6 +32,7 @@ import { MemoryStore } from '../ports/memory-store';
 import type { DataEraserExtension } from '../ports/data-eraser-extension';
 import type { CodingEnginePreferences } from '../ports/coding-engines';
 import { ErasureOwnershipLostError } from './session-erasure';
+import { harnessLogMeta, HarnessLogger } from './harness-log';
 import { ExecutionService } from './execution-service';
 import { SessionWorkspaceKeys } from './session-workspace-keys';
 
@@ -44,8 +47,12 @@ export interface ErasureStepDependencies<Tx> {
   liveBus: LiveBusEraser | null;
   /** Absent: this deployment runs no sandbox broker, so no session folder exists. */
   sandboxFolders?: SandboxFolderEraser | null;
+  /** Where a sandbox folder erasure given up on is reported. */
+  logger?: HarnessLogger;
   /** Governed memories (P7.3); absent: this deployment keeps none. */
   memories?: Pick<MemoryStore, 'eraseSession'> | null;
+  /** The parts layer's holders of the conversation (MEM-V2 V1.1), taken with its memories. */
+  parts?: Pick<PartRegistry, 'removeHolders'> | null;
   /** Stores this build does not know of (`DataEraserExtension`); absent: none. */
   extension?: Pick<DataEraserExtension, 'eraseSession'> | null;
   /** Messages waiting as next runs (SS2); absent: none can exist here. */
@@ -178,10 +185,18 @@ export function createErasureSteps<Tx>(
     }),
     // After the runs ended, so none of them can propose another (P7.3).
     step('memories', async (job) => {
-      if (deps.memories === undefined || deps.memories === null) return done();
-      return done({
-        memories: await deps.memories.eraseSession(job.orgId, job.sessionId),
-      });
+      const counts: Record<string, number> = {};
+      if (deps.memories !== undefined && deps.memories !== null)
+        counts['memories'] = await deps.memories.eraseSession(
+          job.orgId,
+          job.sessionId,
+        );
+      if (deps.parts !== undefined && deps.parts !== null)
+        counts['memoryParts'] = await deps.parts.removeHolders(
+          job.orgId,
+          job.sessionId,
+        );
+      return done(counts);
     }),
     step('extension_stores', async (job) => {
       if (deps.extension === undefined || deps.extension === null)
@@ -241,12 +256,27 @@ export function createErasureSteps<Tx>(
       if (deps.sandboxFolders === undefined || deps.sandboxFolders === null) {
         return done();
       }
-      return done({
-        sandboxFolders: await deps.sandboxFolders.eraseSession(
-          job.orgId,
-          job.sessionId,
-        ),
-      });
+      try {
+        return done({
+          sandboxFolders: await deps.sandboxFolders.eraseSession(
+            job.orgId,
+            job.sessionId,
+          ),
+        });
+      } catch (error) {
+        // `failures` counts this step's earlier failed attempts; the runner retries a throw with backoff.
+        if (job.failures + 1 < SANDBOX_FOLDER_ERASE_ATTEMPTS) throw error;
+        deps.logger?.error(
+          'session_erasure.sandbox_folders_failed',
+          harnessLogMeta('session_erasure.sandbox_folders_failed', {
+            orgId: job.orgId,
+            sessionId: job.sessionId,
+            attempts: job.failures + 1,
+            errorType: error instanceof Error ? error.name : typeof error,
+          }),
+        );
+        return done({ sandboxFolders: 0, sandboxFoldersFailed: 1 });
+      }
     }),
     step('payloads', async (job, context) =>
       done(

@@ -25,6 +25,8 @@ export const UNMAPPED_TABLES: Record<string, string> = {
   'platform.jobs': 'job state',
   'platform.consumer_inbox': 'consumer de-duplication, rebuilt by use',
   'platform.deployment_profile': 'deployment profile, not application data',
+  // shortcut: the memories' carrier writes no rows here; before memories carry citations (V1.2) it must index the memories it copies
+  'harness.memory_cited_records': "memory's reverse index of cited records, derived from the memories' citations by the memory store; no memory carries citations yet",
   'identity.session_families': 'refresh-token families of the old store (session_families is not copied, ADR-WEB-02 D9): each person signs in once more',
 };
 
@@ -35,6 +37,7 @@ export const ALLOWED_UNMAPPED_SCHEMA_PATHS: Record<string, string> = {};
 export function reachedTables(): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of MAPPINGS) for (const t of [m.table, ...(m.children ?? []).map((c) => c.table)]) out.set(t, `mapped by ${m.collection}`);
+  for (const m of MAPPINGS) for (const t of m.sideTables ?? []) out.set(t, `written with ${m.collection}`);
   for (const c of CARRIERS) for (const t of c.tables) out.set(t, `carried by ${c.name}`);
   for (const h of HELD) for (const t of h.tables) out.set(t, `held with ${h.collection}`);
   for (const i of IGNORED) for (const t of i.tables ?? []) out.set(t, `not copied with ${i.collection}`);
@@ -69,7 +72,13 @@ export function columnProblems(have: (table: string) => string[]): string[] {
 /** Tables of the document-store schemas that nothing reaches or lists. */
 export function unreachedTables(tables: string[]): string[] {
   const reached = reachedTables();
-  return tables.filter((t) => DOC_STORE_SCHEMAS.includes(t.split('.')[0] as string) && !reached.has(t) && !(t in UNMAPPED_TABLES));
+  return tables.filter(
+    (t) =>
+      DOC_STORE_SCHEMAS.includes(t.split('.')[0] as string) &&
+      !reached.has(t) &&
+      !(t in UNMAPPED_TABLES) &&
+      !(t in EDITION_DOCSTORE_COVERAGE.unmappedTables),
+  );
 }
 
 /**

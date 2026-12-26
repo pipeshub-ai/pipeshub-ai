@@ -47,7 +47,7 @@ jobs:
       # This is the one step needing network; the tests above have already run,
       # so a mirror outage costs the lint and not the test result.
       - name: Install shellcheck
-        run: sudo apt-get update && sudo apt-get install -y shellcheck
+        run: sudo apt-get update -o Acquire::Retries=5 && sudo apt-get install -y -o Acquire::Retries=5 shellcheck
 
       - name: Lint the shell helpers
         run: |

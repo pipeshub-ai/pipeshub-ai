@@ -411,7 +411,9 @@ class FakePgTx:
     async def fetchval(self, sql: str, *args: Any) -> None:  # noqa: ANN401
         self.world.statements.append(["lock", self.world.sql_name(sql), list(args)])
 
-    async def fetch(self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str) -> list[dict]:
+    async def fetch(
+        self, sql: str, group: str, topics: list[str], limit: int, visibility: float, consumer: str, *_turn: int
+    ) -> list[dict]:
         self.world.statements.append(["claim", self.world.sql_name(sql), [group, topics, limit, visibility, consumer]])
         rows = self.world.rows
         out: list[dict] = []
@@ -484,7 +486,7 @@ async def run_pg(
         runtime.rows.setdefault(topic, []).append({
             "topic": topic, "message_id": i + 1, "attempts": 1, "msg_key": m.record_id,
             # a delivery no consumer has opened yet: the claim returns its admission columns empty, as the real statement does
-            "admission_ms": None, "admission_mac": None,
+            "admission_ms": None, "admission_mac": None, "accepted_at": None,
             "value": json.dumps({"eventType": "newRecord", "payload": m.envelope()["payload"], "requestId": f"req-{i}"}),
         })
     saved_ordered = os.environ.get("PG_QUEUE_ORDERED_TOPICS")

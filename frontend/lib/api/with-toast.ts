@@ -16,9 +16,6 @@ export interface WithToastOptions<T> {
   /**
    * When true, the error is rethrown after the error toast is shown.
    * Default: false — swallow errors so fire-and-forget callsites stay clean.
-   * Note: the axios interceptor already displays a generic error toast for
-   * non-suppressed requests; prefer calling the underlying API with
-   * `{ suppressErrorToast: true }` when using this helper to avoid duplicates.
    */
   rethrow?: boolean;
 }
@@ -39,9 +36,8 @@ export interface WithToastOptions<T> {
  *     }
  *   );
  *
- * IMPORTANT: axios already shows an error toast globally; pass
- * `{ suppressErrorToast: true }` to the underlying apiClient call to avoid
- * showing two error toasts.
+ * A string `error` is the title; the server's reason for an API failure goes
+ * under it (see `toast.promise`), whether or not the call was quiet.
  */
 export async function withToast<T>(
   fn: () => Promise<T>,

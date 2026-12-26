@@ -16,12 +16,21 @@ BEGIN
   IF EXISTS (SELECT 1 FROM unnest(p_virtual_record_ids) e WHERE e IS NULL) THEN RAISE EXCEPTION 'stage_states_unheld: p_virtual_record_ids has a NULL item' USING ERRCODE = '22023'; END IF;
   IF EXISTS (SELECT 1 FROM unnest(p_virtual_record_ids) e WHERE e IS NOT NULL AND length(e) NOT BETWEEN 1 AND 200) THEN RAISE EXCEPTION 'stage_states_unheld: p_virtual_record_ids has an item of the wrong length' USING ERRCODE = '22023'; END IF;
   IF v_org IS NULL THEN RETURN; END IF;       -- no org (or someone else's): no rows, the same answer
-  RETURN QUERY SELECT s.doc->>'virtualRecordId', s.doc->>'rev', s.doc->>'updatedAtMs' FROM graph.nodes s
-    WHERE s.org_id = v_org AND s.coll = 'stageStates' AND s.doc->>'virtualRecordId' = ANY(p_virtual_record_ids) AND s.doc->>'rev' IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = s.doc->>'virtualRecordId' AND r.doc->>'contentRev' = s.doc->>'rev')
-      AND NOT EXISTS (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = s.doc->>'virtualRecordId'
-        AND r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true')
-    LIMIT 100000;
+  DECLARE v_vrids text[]; v_revs text[]; v_at text[];
+  BEGIN
+    -- one index read per virtual record: as one = ANY read the planner takes most of the org's stage states to match and may scan them all. The
+    -- grouping on the key (one row per state) keeps the read from being merged into a join without capping it: the bound applies after the record tests,
+    -- so an answer of 100,000 still tells the caller it may be partial.
+    SELECT array_agg(x.v), array_agg(x.rev), array_agg(x.at) INTO v_vrids, v_revs, v_at FROM (SELECT DISTINCT e FROM unnest(p_virtual_record_ids) e) i
+      CROSS JOIN LATERAL (SELECT s.doc->>'virtualRecordId' AS v, s.doc->>'rev' AS rev, s.doc->>'updatedAtMs' AS at FROM graph.nodes s
+        WHERE s.org_id = v_org AND s.coll = 'stageStates' AND s.doc->>'virtualRecordId' = i.e AND s.doc->>'rev' IS NOT NULL GROUP BY s.org_id, s.coll, s.id) x;
+    -- a scalar subquery is never turned into a join: each test stays one probe per stage state
+    RETURN QUERY SELECT u.v, u.rev, u.at FROM unnest(v_vrids, v_revs, v_at) AS u(v, rev, at)
+      WHERE (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = u.v AND r.doc->>'contentRev' = u.rev LIMIT 1) IS NULL
+        AND (SELECT 1 FROM graph.nodes r WHERE r.org_id = v_org AND r.coll = 'records' AND r.doc->>'virtualRecordId' = u.v
+          AND r.doc->>'hasIndexedCopy' = 'true' AND r.doc->>'indexingStatus' IS NOT NULL AND r.doc->>'indexingStatus' <> 'COMPLETED' AND coalesce(r.doc->>'isPlaceholder', 'false') <> 'true' LIMIT 1) IS NULL
+      LIMIT 100000;
+  END;
 END $fn$;
 REVOKE ALL ON FUNCTION graph.stage_states_unheld(text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION graph.stage_states_unheld(text[]) TO pipeshub_connectors;

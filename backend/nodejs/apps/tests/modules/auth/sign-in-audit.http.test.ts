@@ -18,7 +18,6 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import axios from 'axios';
 import nock from 'nock';
-import winston from 'winston';
 import { generateKeyPairSync, KeyObject } from 'crypto';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -62,6 +61,7 @@ import { deriveUserActionSecret } from '../../../src/libs/utils/jwtKeys';
 import { TokenScopes } from '../../../src/libs/enums/token-scopes.enum';
 import type { ICacheService } from '../../../src/libs/services/cache/cacheService.interface';
 import { createMockRedisService } from '../../helpers/mock-redis';
+import { captureLogRecords } from '../../helpers/log-capture';
 import { useCommunitySignInLists } from '../../helpers/sign-in-lists';
 import { stubGoogleIdTokenCheck } from '../../helpers/google-id-token';
 import { GOOGLE_SIGN_IN_FAILED } from '../../../src/modules/auth/utils/googleIdTokenValidation';
@@ -131,6 +131,13 @@ describe('the check that a log does not quote a token segment', () => {
 
 describe('auth audit lines (HTTP)', function () {
   this.timeout(20000);
+
+  // Sign out tells the person's live sockets through the notification module, which the app loads at boot. Loaded once
+  // here, so its first compile (seconds under ts-node) is not paid inside a request's 5 s limit.
+  before(async function () {
+    this.timeout(120000);
+    await import('../../../src/modules/notification/container/notification.container');
+  });
   useCommunitySignInLists();
 
   let server: Server;
@@ -151,11 +158,9 @@ describe('auth audit lines (HTTP)', function () {
   let configFails: boolean;
   let otpCodes: string[];
   let iam: Record<string, (...args: any[]) => Promise<any>>;
-  let savedLevel: string;
   let maxAuthRequestsPerMinute: number;
   let googleCheck: sinon.SinonStub;
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const audits = () =>
     records
       .filter((r) => r.service === 'audit')
@@ -288,7 +293,8 @@ describe('auth audit lines (HTTP)', function () {
   }
 
   beforeEach(async () => {
-    records = [];
+    // Email is set up here; its own tests cover the refusal when it is not.
+    sinon.stub(UserAccountController.prototype as unknown as { assertSignInEmailReady: () => Promise<void> }, 'assertSignInEmailReady').resolves()
     otpCodes = [];
     steps = [['password', 'otp', 'google', 'microsoft']];
     jit = false;
@@ -303,15 +309,9 @@ describe('auth audit lines (HTTP)', function () {
     configFails = false;
     maxAuthRequestsPerMinute = 10000;
     delete process.env.TURNSTILE_SECRET_KEY;
-    savedLevel = root().level;
-    root().level = 'debug';
-    // Every winston root, not just the current one: modules keep the logger they got at load, and other test files
-    // replace the root, so a per-instance stub misses lines depending on test order. Only this test's requests
-    // count: other work in the same mocha worker (timers, sweeps, reconnects) logs meanwhile.
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Record<string, any>) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level: modules keep the root they got at load, which another file may have
+    // replaced since. Only this test's requests count: other work in the same mocha worker logs meanwhile.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
 
     directory = { [alice.email]: { ...alice }, [bob.email]: { ...bob } };
     creds = {};
@@ -358,8 +358,10 @@ describe('auth audit lines (HTTP)', function () {
       record: async (a: Rec) => { if (a.activityType === 'PASSWORD CHANGED') lastPasswordChange = new Date(Date.now() + 1000); },
       latestSessionEnding: async () => sessionEnding,
       latestPasswordChange: async () => (lastPasswordChange ? { createdAt: lastPasswordChange } : null),
+      listSessionEndingSince: async () => [],
     } as any);
     sinon.stub(orgRepo, 'getOrgRepository').returns({
+      isActive: async () => true,
       getFirstLive: async () => ({ _id: orgId, shortName: 'Acme' }),
       getLive: async () => ({ _id: orgId, shortName: 'Acme' }),
     } as any);
@@ -397,7 +399,6 @@ describe('auth audit lines (HTTP)', function () {
     sinon.restore();
     registerUpstreams({});
     nock.cleanAll();
-    root().level = savedLevel;
     delete process.env.TURNSTILE_SECRET_KEY;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));

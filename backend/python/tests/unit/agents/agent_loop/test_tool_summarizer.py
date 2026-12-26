@@ -384,6 +384,11 @@ class TestSandbox:
         summary = self.summarizer.summarize_result("run_code", {}, _result(content=json.dumps(data)))
         assert summary.result_summary == "exit 0 · 55 · report.csv, chart.png"
 
+    def test_run_code_result_names_registered_files_and_no_internals(self) -> None:
+        files = [{"artifact_id": "a1", "name": "squares.csv", "artifact_type": "SPREADSHEET", "size_bytes": 157}]
+        summary = self.summarizer.summarize_result("run_code", {}, _result(content={"exit_code": 0, "artifacts": files}))
+        assert summary.result_summary == "exit 0 · squares.csv"
+
     def test_run_code_result_from_a_dict(self) -> None:
         summary = self.summarizer.summarize_result("run_code", {}, _result(content={"stdout": "55\n", "exit_code": 0}))
         assert summary.result_summary == "exit 0 · 55"

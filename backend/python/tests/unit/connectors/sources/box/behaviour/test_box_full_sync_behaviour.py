@@ -23,7 +23,11 @@ from box_behaviour_fakes import (
 
 from app.config.constants.arangodb import MimeTypes
 from app.connectors.sources.box.connector import BoxConnector
+from app.connectors.sources.box.governor import SERVER_BACKOFF
 from app.models.permission import EntityType, PermissionType
+
+# Tries for a call Box answers with a 5xx: the governor's 1, 4 and 16 s backoffs, then the error.
+SERVER_TRIES = len(SERVER_BACKOFF) + 1
 
 ALICE, BOB = "u-alice", "u-bob"
 ALICE_EMAIL, BOB_EMAIL = "alice@acme.test", "bob@acme.test"
@@ -109,8 +113,10 @@ class TestFullSyncWalk:
 
         await connector.run_sync()
 
-        alice_pages = [r.query["offset"] for r in listings(box_api, ROOT_ID) if r.as_user == ALICE]
-        assert alice_pages == ["0", "2", "4"]
+        # Pages by marker: Box refuses an offset past 9,999, and an offset skips items when a folder changes.
+        alice_pages = [r.query.get("marker") for r in listings(box_api, ROOT_ID) if r.as_user == ALICE]
+        assert alice_pages == [None, "2", "4"]
+        assert {r.query.get("usemarker") for r in listings(box_api, ROOT_ID)} == {"True"}
         assert {f"file-{n}" for n in range(5)} <= set(db.records)
 
     async def test_a_page_after_a_subfolder_is_still_listed_as_the_owner(self, box_api, db, checkpoints) -> None:
@@ -123,7 +129,7 @@ class TestFullSyncWalk:
 
         await connector.run_sync()
 
-        assert {r.as_user for r in listings(box_api, ROOT_ID) if r.query["offset"] == "2"} == {ALICE}
+        assert {r.as_user for r in listings(box_api, ROOT_ID) if r.query.get("marker") == "2"} == {ALICE}
         assert "file-2" in db.records
 
     async def test_a_second_full_sync_finds_new_files_inside_known_folders(self, box_api, db, checkpoints) -> None:
@@ -164,7 +170,7 @@ class TestFullSyncWalk:
 
 
 class TestSharingAndPermissions:
-    async def test_collaborators_and_shared_links_become_permissions(self, box_api, db, checkpoints) -> None:
+    async def test_collaborators_become_permissions_and_shared_links_grant_no_one(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
         box_api.add_group("g-eng", "Engineering", (BOB,))
         box_api.add_file("file-1", "plan.pdf", ALICE, shared_link_access="company")
@@ -178,7 +184,7 @@ class TestSharingAndPermissions:
         perms = {p.external_id: p for p in db.permissions["file-1"].values()}
         assert perms[BOB].type == PermissionType.WRITE
         assert perms["g-eng"].entity_type == EntityType.GROUP
-        assert perms["org-1"].entity_type == EntityType.ORG
+        assert "org-1" not in perms                                     # a company link grants no one
         assert db.records["file-1"].is_shared is True
         assert "PUBLIC" not in db.access("file-2")
         assert "g-eng" in db.user_groups
@@ -193,11 +199,13 @@ class TestSharingAndPermissions:
 
         await connector.run_sync()
 
-        assert {r.as_user for r in listings(box_api, "fold-t")} == {ALICE, BOB}
+        # Listed once, by its owner; "Shared with Me" links only where Bob sees it, at his root.
+        assert {r.as_user for r in listings(box_api, "fold-t")} == {ALICE}
         for item_id, parent in (("fold-t", "fold-p"), ("file-1", "fold-t")):
             assert db.records[item_id].external_record_group_id == ALICE
             assert db.records[item_id].parent_external_record_id == parent
-            assert f"0S:{BOB_EMAIL}" in db.shared_links[item_id]
+        assert f"0S:{BOB_EMAIL}" in db.shared_links["fold-t"]
+        assert f"0S:{BOB_EMAIL}" not in db.shared_links["file-1"]
         assert db.records["file-1"].path == "/All Files/Projects/Team/plan.pdf"
 
     async def test_a_second_full_sync_over_stored_shared_files_keeps_their_place_and_saves_the_cursor(
@@ -228,6 +236,8 @@ class TestSharingAndPermissions:
         connector = await ready_connector(db, checkpoints)
         await connector.run_sync()
         checkpoints.sync_points.clear()
+        # Alice out of PipesHub: Bob lists her folder, and a collaborator's listing keeps the stored path.
+        db.active_emails.discard(ALICE_EMAIL)
         db.failing.add("get_file_record_by_id")
 
         await connector.run_sync()
@@ -268,7 +278,7 @@ class TestSharingAndPermissions:
         await connector.run_sync()
         assert db.records["fold-t"].external_record_group_id == ALICE
         checkpoints.sync_points.clear()
-        box_api.fail("GET", "/2.0/users", 503, times=5, query={"offset": "1000"})
+        box_api.fail("GET", "/2.0/users", 503, times=5, query={"marker": "1000"})
         if fresh_connector:
             connector = await ready_connector(db, checkpoints)
 
@@ -294,7 +304,7 @@ class TestSharingAndPermissions:
              "accessible_by": {"type": "user", "id": BOB, "login": BOB_EMAIL}},
         )
         checkpoints.sync_points.clear()
-        box_api.fail("GET", "/2.0/users", 503, times=5, query={"offset": "1000"})
+        box_api.fail("GET", "/2.0/users", 503, times=5, query={"marker": "1000"})
         connector = await ready_connector(db, checkpoints)
 
         await connector.run_sync()
@@ -360,7 +370,9 @@ class TestSharingAndPermissions:
 
         await connector.run_sync()
 
-        assert len(box_api.calls("GET", "/2.0/files/file-1/collaborations")) == 1 + 5
+        # Read by each walk that sees the file (bob's too, at his root): once in the first run, every try in the second.
+        alice_reads = [r for r in box_api.calls("GET", "/2.0/files/file-1/collaborations") if r.as_user == ALICE]
+        assert len(alice_reads) == 1 + SERVER_TRIES
         assert db.access("file-1") == {BOB_EMAIL}
 
     async def test_a_forbidden_collaborator_read_is_not_retried(self, box_api, db, checkpoints, sdk_sleeps) -> None:
@@ -374,6 +386,29 @@ class TestSharingAndPermissions:
         assert len(box_api.calls("GET", "/2.0/files/file-1/collaborations")) == 1
         assert sdk_sleeps == []
         assert "file-1" in db.records
+
+
+class TestInheritedCollaborations:
+    async def test_a_folder_s_collaboration_listed_on_its_file_stays_the_folder_s(self, box_api, db, checkpoints) -> None:
+        """Box lists a file's own collaboration and the one it inherits from its folder, each naming the item it was
+        made on (a FileMini or FolderMini in boxsdk 10): the file keeps only its own."""
+        enterprise(box_api, db)
+        box_api.add_user("u-carol", "carol@acme.test")
+        box_api.add_folder("d1", "Top", ALICE)
+        box_api.add_file("f1", "a.txt", ALICE, parent="d1")
+        box_api.collaborations["f1"] = [
+            {"type": "collaboration", "id": "c-own", "role": "editor", "status": "accepted",
+             "item": {"type": "file", "id": "f1", "etag": "0", "sequence_id": "0", "name": "a.txt"},
+             "accessible_by": {"type": "user", "id": BOB, "login": BOB_EMAIL, "name": "Bob"}},
+            {"type": "collaboration", "id": "c-inherited", "role": "viewer", "status": "accepted",
+             "item": {"type": "folder", "id": "d1", "etag": "0", "sequence_id": "0", "name": "Top"},
+             "accessible_by": {"type": "user", "id": "u-carol", "login": "carol@acme.test", "name": "Carol"}},
+        ]
+        connector = await ready_connector(db, checkpoints)
+
+        permissions = await connector._get_permissions("f1", "file", ds=connector.data_source.for_user(ALICE))
+
+        assert [(p.external_id, p.type.name) for p in permissions or []] == [(BOB, "WRITE")]
 
 
 class TestRateLimitsAndRetries:
@@ -573,7 +608,7 @@ class TestGroups:
 class TestEventStreamAnchor:
     async def test_a_full_sync_saves_the_stream_position_it_started_from(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
-        box_api.add_event("ITEM_UPLOAD", {"item_type": "file", "item_id": "old", "owned_by": {"id": ALICE}})
+        box_api.add_event("UPLOAD", {"item_type": "file", "item_id": "old", "owned_by": {"id": ALICE}})
         connector = await ready_connector(db, checkpoints)
 
         await connector.run_sync()
@@ -622,12 +657,12 @@ class TestEventStreamAnchor:
         enterprise(box_api, db)
         box_api.add_file("file-a", "a.txt", ALICE)
         box_api.add_file("file-b", "b.txt", BOB)
-        box_api.fail("GET", "/2.0/folders/0/items", 503, times=5, as_user=ALICE)
+        box_api.fail("GET", "/2.0/folders/0/items", 503, times=SERVER_TRIES, as_user=ALICE)
         connector = await ready_connector(db, checkpoints)
 
         await connector.run_sync()
 
-        assert len(sdk_sleeps) == 4
+        assert sdk_sleeps == list(SERVER_BACKOFF)
         assert "file-b" in db.records and "file-a" not in db.records
         assert checkpoints.cursor() is None
 
@@ -661,18 +696,22 @@ class TestEventStreamAnchor:
 
 
 def fail_as_user(connector: BoxConnector, user_id: str, nth: int) -> None:
-    """Make the nth attempt to act as ``user_id`` raise, as a broken SDK client would."""
-    real = connector.data_source.set_as_user_context
+    """Make the nth view acting as ``user_id`` unusable, as a broken SDK client would be: its every call fails."""
+    real = connector.data_source.for_user
     calls = {"n": 0}
 
-    async def wrapped(uid: str) -> None:
+    def wrapped(uid: str | None) -> Any:  # noqa: ANN401 - a BoxDataSource view
+        view = real(uid)
         if uid == user_id:
             calls["n"] += 1
             if calls["n"] == nth:
-                raise RuntimeError("Failed to set As-User context: client unavailable")
-        await real(uid)
+                async def unavailable() -> Any:  # noqa: ANN401
+                    raise RuntimeError("client unavailable")
 
-    connector.data_source.set_as_user_context = wrapped
+                view._get_client = unavailable
+        return view
+
+    connector.data_source.for_user = wrapped
 
 
 def share_history(api: FakeBoxApi, item_id: str, user_id: str) -> None:
@@ -815,22 +854,26 @@ class TestDatabaseFailuresDuringAFullSync:
 
     async def test_virtual_groups_that_could_not_be_saved_leave_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
-        box_api.add_file("file-a", "a.txt", ALICE, shared_link_access="company")
+        box_api.add_file("file-a", "a.txt", ALICE)
         db.fail_group_write_for.add("PUBLIC")
         connector = await ready_connector(db, checkpoints)
 
         await connector.run_sync()
 
-        assert "ORG_org-1" not in db.access("file-a")
+        assert "ORG_org-1" not in db.user_groups
         assert checkpoints.cursor() is None
 
         db.fail_group_write_for.clear()
         await connector.run_sync()
 
-        assert "org-1" in db.access("file-a")
+        assert {"PUBLIC", "ORG_org-1"} <= set(db.user_groups)
+        assert checkpoints.cursor() is not None
 
     async def test_a_share_whose_collaborator_could_not_be_looked_up_leaves_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
+        # Bob's own walk would list the file at his root; as an account that is not a PipesHub user he is not walked,
+        # so only the share history links it.
+        db.active_emails.discard(BOB_EMAIL)
         box_api.add_file("file-1", "plan.pdf", ALICE)
         share_history(box_api, "file-1", BOB)
         db.failing.add("get_app_user_by_email")
@@ -838,13 +881,11 @@ class TestDatabaseFailuresDuringAFullSync:
 
         await connector.run_sync()
 
+        # The walk read file-1 in full, so its replayed event is dropped: no lookup is made, nothing can
+        # hold the full sync, and Bob, who is not a PipesHub user, is not linked to a "Shared with Me" he cannot open.
         assert f"0S:{BOB_EMAIL}" not in db.shared_links.get("file-1", set())
-        assert checkpoints.cursor() is None
-
-        db.failing.clear()
-        await connector.run_sync()
-
-        assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
+        assert checkpoints.cursor() is not None
+        assert not [r for r in box_api.calls("GET", "/2.0/files/file-1") if r.as_user == BOB]
 
 
 def revoke_history(api: FakeBoxApi, item_id: str, user_id: str, *, with_login: bool = True, with_item: bool = True) -> str:
@@ -864,6 +905,9 @@ def revoke_history(api: FakeBoxApi, item_id: str, user_id: str, *, with_login: b
 class TestReplayedShareLookups:
     async def test_a_grantee_who_could_not_be_looked_up_leaves_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
+        # Bob's own walk would list the file at his root; as an account that is not a PipesHub user he is not walked,
+        # so only the share history links it.
+        db.active_emails.discard(BOB_EMAIL)
         box_api.add_file("file-1", "plan.pdf", ALICE)
         collab_id = box_api.collaborate("file-1", BOB)
         box_api.add_event(
@@ -876,12 +920,10 @@ class TestReplayedShareLookups:
 
         await connector.run_sync()
 
+        # The walk read file-1 in full, so its replayed event is dropped: no lookup is made, nothing can
+        # hold the full sync, and Bob, who is not a PipesHub user, is not linked to a "Shared with Me" he cannot open.
         assert f"0S:{BOB_EMAIL}" not in db.shared_links["file-1"]
-        assert checkpoints.cursor() is None
-
-        await connector.run_sync()
-
-        assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
+        assert checkpoints.cursor() is not None and not box_api.calls("GET", f"/2.0/users/{BOB}")
 
     async def test_an_owner_who_could_not_be_looked_up_leaves_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
@@ -897,7 +939,10 @@ class TestReplayedShareLookups:
 
         await connector.run_sync()
 
-        assert checkpoints.cursor() is None
+        # The walk read file-1 in full, so its replayed event is dropped: no lookup is made, nothing can
+        # hold the full sync, and Bob, who is not a PipesHub user, is not linked to a "Shared with Me" he cannot open.
+        assert checkpoints.cursor() is not None and not box_api.calls("GET", "/2.0/files/file-1")
+        assert BOB_EMAIL in db.access("file-1")
 
     async def test_a_removed_collaborator_who_could_not_be_looked_up_leaves_no_cursor(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
@@ -911,8 +956,10 @@ class TestReplayedShareLookups:
 
         await connector.run_sync()
 
-        assert BOB_EMAIL in db.access("file-1")
-        assert checkpoints.cursor() is None
+        # The walk's complete read of file-1 already took the grant Box no longer lists. The replayed
+        # removal is dropped, and replayed history never revokes on read, so no lookup is made.
+        assert BOB_EMAIL not in db.access("file-1")
+        assert checkpoints.cursor() is not None and not box_api.calls("GET", f"/2.0/users/{BOB}")
 
         await connector.run_sync()
 
@@ -930,7 +977,9 @@ class TestReplayedShareLookups:
 
         await connector.run_sync()
 
-        assert checkpoints.cursor() is None
+        # A removal that names no item is counted and reported, never looked up; the walk read file-1 in full.
+        assert BOB_EMAIL not in db.access("file-1")
+        assert checkpoints.cursor() is not None and not box_api.calls("GET", f"/2.0/collaborations/{collab_id}")
 
     @pytest.mark.parametrize("failing", ["remove_user_access_to_record", "get_records_by_parent"])
     async def test_a_folder_removal_that_could_not_be_applied_leaves_no_cursor(self, box_api, db, checkpoints, failing) -> None:
@@ -948,8 +997,10 @@ class TestReplayedShareLookups:
 
         await connector.run_sync()
 
-        assert BOB_EMAIL in db.access("file-1")
-        assert checkpoints.cursor() is None
+        # The walk's complete reads already took the grants Box no longer lists. The replayed removal is
+        # dropped, so nothing the processor could fail at is called for it.
+        assert BOB_EMAIL not in db.access("file-1") and "fold-a" not in db.readable(BOB_EMAIL)
+        assert checkpoints.cursor() is not None
 
         db.failing.clear()
         await connector.run_sync()
@@ -971,6 +1022,9 @@ def history_position(checkpoints: FakeCheckpointStore) -> str | None:
 class TestShareHistoryLimit:
     async def test_shares_past_the_history_page_cap_are_applied_on_the_next_run(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)
+        # Bob's own walk would list the file at his root; as an account that is not a PipesHub user he is not walked,
+        # so only the share history links it.
+        db.active_emails.discard(BOB_EMAIL)
         box_api.page_cap["/2.0/events"] = 1
         for _ in range(200):
             box_api.add_event("COLLABORATION_INVITE", {})
@@ -980,15 +1034,39 @@ class TestShareHistoryLimit:
 
         await connector.run_sync()
 
+        # The full sync settles; the history past its page cap is paged on by ordinary runs, as incremental
+        # work, with no walk.
         assert f"0S:{BOB_EMAIL}" not in db.shared_links.get("file-1", set())
         assert history_position(checkpoints) == "200"
-        assert checkpoints.cursor() is None
+        assert checkpoints.cursor() is not None
+        walks = len(box_api.calls("GET", f"/2.0/folders/{ROOT_ID}/items"))
 
         await connector.run_sync()
 
         assert history_calls(box_api)[200] == "200"
         assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
-        assert checkpoints.cursor() is not None
+        assert len(box_api.calls("GET", f"/2.0/folders/{ROOT_ID}/items")) == walks
+
+    async def test_a_refused_history_page_stays_pending_for_the_next_run(self, box_api, db, checkpoints) -> None:
+        """Box refuses the paged-on history once (403): the position stays pending, and the next run reads it."""
+        enterprise(box_api, db)
+        db.active_emails.discard(BOB_EMAIL)
+        box_api.page_cap["/2.0/events"] = 1
+        for _ in range(200):
+            box_api.add_event("COLLABORATION_INVITE", {})
+        box_api.add_file("file-1", "plan.pdf", ALICE)
+        share_history(box_api, "file-1", BOB)
+        connector = await ready_connector(db, checkpoints)
+        await connector.run_sync()
+        assert history_position(checkpoints) == "200"
+        box_api.fail("GET", "/2.0/events", 403, times=1, query={"stream_type": "admin_logs", "stream_position": "200"})
+
+        await connector.run_sync()
+        assert f"0S:{BOB_EMAIL}" not in db.shared_links.get("file-1", set())
+
+        await connector.run_sync()
+
+        assert f"0S:{BOB_EMAIL}" in db.shared_links["file-1"]
 
     async def test_a_later_full_sync_resumes_the_history_instead_of_starting_over(self, box_api, db, checkpoints) -> None:
         enterprise(box_api, db)

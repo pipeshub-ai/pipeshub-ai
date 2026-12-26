@@ -2,7 +2,7 @@
  * The record stream route answers a conditional request only to someone who may read the record.
  *
  * A second user in the same organisation, with no access to the record, sends the record's real ETag
- * (and `*`) through the gateway. The answer must be a refusal with no ETag and no file bytes, never a 304.
+ * (and `*`) through the gateway. The answer must be a refusal (404, the same as a missing record) with no ETag and no file bytes, never a 304.
  */
 import { request } from '@playwright/test';
 import { test, expect, apiBaseURL } from '../fixtures/api-context.fixture';
@@ -12,7 +12,7 @@ import { accessTokenFromSession } from '../helpers/session.helper';
 import { createTestKb, deleteTestKb, makeKbName, uploadFileByApi } from './kb-upload.helpers';
 
 test.describe('Conditional record stream', () => {
-  test('another user gets 403 even with a valid ETag @smoke', async ({ browser, apiContext }) => {
+  test('another user is refused (as a missing record) even with a valid ETag @smoke', async ({ browser, apiContext }) => {
     test.setTimeout(240_000);
     expect(await ensureSmtpConfigured(apiContext), 'SMTP must be configured to invite the second user').toBe(true);
 
@@ -47,7 +47,8 @@ test.describe('Conditional record stream', () => {
       try {
         for (const validator of [etag, '*']) {
           const res = await other.get(`/api/v1/knowledgeBase/stream/record/${recordId}`, { headers: { 'If-None-Match': validator } });
-          expect(res.status(), `If-None-Match ${validator} from a user with no access`).toBe(403);
+          // A read the person may not make is answered as a missing record (404), so the route is no existence oracle; never a 304.
+          expect(res.status(), `If-None-Match ${validator} from a user with no access`).toBe(404);
           expect(res.headers()['etag'], 'a refusal carries no ETag').toBeUndefined();
           expect((await res.body()).includes('conditional secret'), 'a refusal carries no file bytes').toBe(false);
         }

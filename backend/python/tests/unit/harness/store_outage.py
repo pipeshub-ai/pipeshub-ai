@@ -20,6 +20,9 @@ class DownStore:
         if raise_on_error:
             raise ConnectionError(f"kv down reading {key}")
 
+    async def get_raw(self, key: str) -> None:
+        raise ConnectionError(f"kv down reading {key}")
+
 
 def outage_configuration_service() -> ConfigurationService:
     config = object.__new__(ConfigurationService)

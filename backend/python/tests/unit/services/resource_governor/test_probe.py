@@ -6,6 +6,7 @@ real parsing logic without touching the actual host's cgroup.
 """
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,6 +17,7 @@ from app.services.resource_governor.probe import (
     BaselineMemoryTracker,
     SystemResourceProbe,
 )
+from tests.support.log_capture import assert_not_logged, logged_line
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -97,6 +99,31 @@ class TestCgroupV2Memory:
         # cap here — the difference between a pool at its ceiling and one
         # pinned at its floor.
         assert (old_convention - working_set) / limit > 0.12
+
+    def test_swapped_out_memory_counts_toward_working_set(self, tmp_path: Path) -> None:
+        """``memory.current`` excludes pages already swapped out, so a container
+        that is thrashing swap would read as having plenty of headroom. The
+        swapped bytes are still live memory and must count."""
+        gib = 1024 ** 3
+        _write(tmp_path / "memory.max", str(4 * gib))
+        _write(tmp_path / "memory.current", str(2 * gib))
+        _write(tmp_path / "memory.swap.current", str(1 * gib))
+        _write(tmp_path / "memory.stat", f"file {int(0.5 * gib)}\n")
+
+        _, working_set, source = probe_mod._resolve_memory()
+
+        assert source == "cgroup_v2"
+        assert working_set == 2 * gib - int(0.5 * gib) + 1 * gib
+
+    def test_missing_swap_file_adds_nothing(self, tmp_path: Path) -> None:
+        gib = 1024 ** 3
+        _write(tmp_path / "memory.max", str(4 * gib))
+        _write(tmp_path / "memory.current", str(2 * gib))
+        _write(tmp_path / "memory.stat", f"file {int(0.5 * gib)}\n")
+
+        _, working_set, _ = probe_mod._resolve_memory()
+
+        assert working_set == 2 * gib - int(0.5 * gib)
 
     def test_max_sentinel_falls_through(self, tmp_path: Path) -> None:
         _write(tmp_path / "memory.max", "max")
@@ -745,3 +772,175 @@ class TestPressureSample:
         sample = probe_mod.read_pressure(0.2, 0.2)
         assert sample.cpu_psi_some_avg10 is None and sample.oom_kills_total is None
         assert (sample.cpu_saturated, sample.mem_saturated) == (False, False)
+
+
+class TestHostMemoryShortfall:
+    """The cgroup's limit may be larger than what the host can still give it (container limits that
+    add up to more than the machine, no swap). The probe then counts the missing memory as used, so
+    the brake trips on the host's headroom before the host stalls."""
+
+    GIB = 1024 ** 3
+
+    def _cgroup(self, tmp_path: Path, limit_gib: int, used_gib: int) -> None:
+        _write(tmp_path / "memory.max", str(limit_gib * self.GIB))
+        _write(tmp_path / "memory.current", str(used_gib * self.GIB))
+        _write(tmp_path / "memory.stat", "file 0\n")
+
+    def _meminfo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, available_gib: float) -> None:
+        meminfo = tmp_path / "meminfo"
+        _write(meminfo, f"MemTotal: {32 * 1024 * 1024} kB\nMemAvailable: {int(available_gib * 1024 * 1024)} kB\n")
+        monkeypatch.setattr(probe_mod, "_PROC_MEMINFO", meminfo)
+
+    def test_host_short_of_cgroup_headroom_counts_as_used(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # A 27 GiB cgroup half used while the host has 2 GiB left.
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+
+        snap = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3)).snapshot()
+
+        assert snap.mem_host_short_bytes == 11 * self.GIB
+        assert snap.mem_working_set_raw_bytes == 25 * self.GIB
+        assert snap.mem_working_set_bytes == 25 * self.GIB
+        assert snap.mem_pressure_raw is not None and snap.mem_pressure_raw >= MEM_HARD
+
+    def test_free_memory_is_the_hosts_when_that_is_smaller(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from app.services.resource_governor.policy import _free_memory_gb
+
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+
+        snap = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3)).snapshot()
+
+        assert _free_memory_gb(snap) == pytest.approx(2.0)
+
+    def test_host_with_room_changes_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._cgroup(tmp_path, limit_gib=10, used_gib=4)
+        self._meminfo(tmp_path, monkeypatch, available_gib=20)
+
+        snap = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3)).snapshot()
+
+        assert snap.mem_host_short_bytes == 0
+        assert snap.mem_working_set_raw_bytes == 4 * self.GIB
+        assert snap.mem_pressure_raw is not None and snap.mem_pressure_raw < MEM_SOFT
+
+    def test_unreadable_meminfo_changes_nothing(self, tmp_path: Path) -> None:
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+
+        snap = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3)).snapshot()
+
+        assert snap.mem_host_short_bytes == 0
+        assert snap.mem_working_set_raw_bytes == 14 * self.GIB
+
+    def test_meminfo_source_is_not_counted_twice(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # No cgroup limit: the reading is already the host's own.
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+
+        snap = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3)).snapshot()
+
+        assert "mem=proc_meminfo" in snap.source
+        assert snap.mem_host_short_bytes == 0
+        assert snap.mem_working_set_raw_bytes == 30 * self.GIB
+
+    def test_baseline_is_calibrated_on_the_cgroup_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        self._cgroup(tmp_path, limit_gib=8, used_gib=2)
+        self._meminfo(tmp_path, monkeypatch, available_gib=1)
+        tracker = BaselineMemoryTracker(calibration_samples=1)
+
+        snap = SystemResourceProbe(baseline_tracker=tracker).snapshot()
+
+        assert snap.mem_baseline_bytes == 2 * self.GIB
+        assert snap.mem_host_short_bytes == 5 * self.GIB
+        assert snap.mem_working_set_raw_bytes == 7 * self.GIB
+
+    def test_logs_once_when_short_and_once_when_cleared(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()
+            sut.snapshot()
+            self._meminfo(tmp_path, monkeypatch, available_gib=20)
+            sut.snapshot()
+
+        events = [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+        assert events == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short").getMessage() == (
+            "resource_governor.host_memory_short"
+        )
+        assert logged_line(caplog.records, logging.INFO, "resource_governor.host_memory_short_cleared")
+
+    def test_an_unreadable_host_reading_is_not_the_host_recovering(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        def events() -> list[str]:
+            return [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()
+            monkeypatch.setattr(probe_mod, "_PROC_MEMINFO", tmp_path / "gone")
+            blind = sut.snapshot()
+            assert blind.mem_host_short_bytes == 0  # nothing is added on a guess
+            assert_not_logged(caplog.records, "resource_governor.host_memory_short_cleared")  # and no recovery on one either
+            self._meminfo(tmp_path, monkeypatch, available_gib=20)
+            sut.snapshot()
+
+        assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+
+    def test_a_lost_cgroup_reading_is_not_the_host_recovering(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The other side of the comparison: the cgroup's working set goes unreadable (the probe may fall back to another
+        # source). Nothing can be compared, so nothing is said about the host.
+        self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+        self._meminfo(tmp_path, monkeypatch, available_gib=2)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        def events() -> list[str]:
+            return [r.getMessage() for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()
+            (tmp_path / "memory.current").unlink()
+            sut.snapshot()
+            assert_not_logged(caplog.records, "resource_governor.host_memory_short_cleared")
+            self._cgroup(tmp_path, limit_gib=27, used_gib=14)
+            self._meminfo(tmp_path, monkeypatch, available_gib=20)
+            sut.snapshot()
+
+        assert events() == ["resource_governor.host_memory_short", "resource_governor.host_memory_short_cleared"]
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short")
+        assert logged_line(caplog.records, logging.INFO, "resource_governor.host_memory_short_cleared")
+
+    def test_a_peek_counts_the_shortfall_and_commits_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # The look before the first sample (policy.startup_brake) and the committed-memory ledger read peek(): a short host
+        # must read as short there too, or a start on a short host admits against room the host does not have.
+        self._cgroup(tmp_path, limit_gib=8, used_gib=2)
+        self._meminfo(tmp_path, monkeypatch, available_gib=1)
+        sut = SystemResourceProbe(baseline_tracker=BaselineMemoryTracker(calibration_samples=3))
+
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            peeked = sut.peek()
+
+        assert peeked.mem_host_short_bytes == 5 * self.GIB
+        assert peeked.mem_working_set_raw_bytes == 7 * self.GIB
+        assert peeked.mem_working_set_bytes == 7 * self.GIB
+        assert peeked.mem_own_bytes == 2 * self.GIB
+        assert not [r for r in caplog.records if r.getMessage().startswith("resource_governor.host_memory")]
+        with caplog.at_level("INFO", logger=probe_mod.logger.name):
+            sut.snapshot()  # the transition is still the first sample's to log
+        assert logged_line(caplog.records, logging.WARNING, "resource_governor.host_memory_short")

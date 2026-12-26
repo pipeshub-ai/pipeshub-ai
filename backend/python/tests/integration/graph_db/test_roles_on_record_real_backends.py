@@ -2,7 +2,7 @@
 own permission edge into a record, from each store's edge shape, on Neo4j and ArangoDB. PostgreSQL is in
 ``postgres/test_roles_on_record.py``.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_roles_on_record_real_backends.py -m integration
 """

@@ -19,6 +19,9 @@ import { auditProjection } from '../domain/audit';
 import { contentRefsIn } from '../domain/payload-references';
 import type { JournalAppendRecorder } from '../ports/journal-append-recorder';
 
+/** Reads of a page whose payload was missing before it counts as gone (`readResolved`). */
+export const PAYLOAD_REREADS = 3;
+
 const sha256 = (bytes: Buffer): string =>
   `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 
@@ -94,6 +97,28 @@ export class JournalService {
         taken = { ...taken, [recorder.name]: item };
     }
     return taken;
+  }
+
+  /**
+   * Reads a page with `read` and resolves it; a payload missing is read again, up to `attempts` times: a deleted
+   * record's redaction may have replaced it since the page was read, and the page read again names the new one.
+   */
+  async readResolved(
+    read: () => Promise<JournalEvent[]>,
+    attempts = PAYLOAD_REREADS,
+  ): Promise<JournalEvent[]> {
+    for (let attempt = 1; ; attempt++) {
+      const events = await read();
+      try {
+        return await this.resolve(events);
+      } catch (error) {
+        if (
+          !(error instanceof JournalPayloadMissingError) ||
+          attempt >= attempts
+        )
+          throw error;
+      }
+    }
   }
 
   /** Inlines claim-checked payloads; throws JournalPayloadMissingError. */

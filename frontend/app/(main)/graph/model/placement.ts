@@ -14,6 +14,10 @@ export type Side = -1 | 1;
 export const CELL_WIDTH = 240;
 export const CELL_HEIGHT = 72;
 
+/** Where a cell is drawn, in pixels: columns wide enough for a named pill, rows one pill and a gap tall. */
+export const COLUMN_PX = 320;
+export const ROW_PX = 40;
+
 /**
  * Rows either side of the parent a column of `total` neighbours uses, so the block they make is about as
  * wide as it is tall (a cell is 240 by 72): a single tall column fits to a speck, and so does a very wide strip.

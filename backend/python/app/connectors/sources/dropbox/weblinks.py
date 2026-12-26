@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING
 
 from dropbox.sharing import LinkAudience, SharedLinkSettings
 
+from app.connectors.sources.dropbox.errors import error_kind
+
 if TYPE_CHECKING:
     import logging
 
@@ -49,5 +51,5 @@ class WebLinks:
             existing = await self.data_source.sharing_list_shared_links(path=entry.path_lower, direct_only=True, **scope)
             if existing.success and getattr(existing.data, "links", None):
                 return existing.data.links[0].url
-        self.logger.debug("No shared link for %s (%s); citing the Dropbox web app", entry.path_lower, created.error)
+        self.logger.debug("No shared link for %s (%s); citing the Dropbox web app", entry.path_lower, error_kind(created.error))
         return home_url(getattr(entry, "path_display", None) or entry.path_lower)

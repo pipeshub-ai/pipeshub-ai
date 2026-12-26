@@ -3,6 +3,7 @@ import { expect } from 'chai'
 import sinon from 'sinon'
 import crypto from 'crypto'
 import { EncryptionService } from '../../../src/libs/encryptor/encryptor'
+import { SecretUnavailable } from '../../../src/libs/errors/encryption.errors'
 
 describe('EncryptionService', () => {
   // Generate a valid 256-bit key for AES-256-GCM
@@ -29,6 +30,36 @@ describe('EncryptionService', () => {
       const service1 = EncryptionService.getInstance(algorithm, secretKey)
       const service2 = EncryptionService.getInstance(algorithm, secretKey)
       expect(service1).to.equal(service2)
+    })
+  })
+
+  describe('getInstance without a key', () => {
+    it('does not poison a later call that has a key', () => {
+      EncryptionService.getInstance(algorithm, undefined as unknown as string)
+      const keyed = EncryptionService.getInstance(algorithm, secretKey)
+      const sealed = keyed.encrypt('hello')
+      expect(keyed.decrypt(sealed)).to.equal('hello')
+      expect(EncryptionService.getInstance(algorithm, secretKey)).to.equal(keyed)
+    })
+
+    it('does not replace an instance that already has a key', () => {
+      const keyed = EncryptionService.getInstance(algorithm, secretKey)
+      expect(EncryptionService.getInstance(algorithm, '')).to.equal(keyed)
+      expect(keyed.decrypt(keyed.encrypt('x'))).to.equal('x')
+    })
+
+    it('answers an instance that fails loudly on use, with a clear error', () => {
+      const keyless = EncryptionService.getInstance(algorithm, '')
+      expect(keyless).to.be.instanceOf(EncryptionService)
+      expect(() => keyless.encrypt('x')).to.throw(/No encryption key/)
+      expect(() => keyless.decrypt('a:b:c')).to.throw(/No encryption key/)
+      expect(() => keyless.decrypt(null)).to.throw(/No encryption key/)
+    })
+
+    it('caches nothing: the keyless instance is not the singleton', () => {
+      const keyless = EncryptionService.getInstance(algorithm, '')
+      expect((EncryptionService as any).instance).to.equal(undefined)
+      expect(EncryptionService.getInstance(algorithm, secretKey)).to.not.equal(keyless)
     })
   })
 
@@ -152,7 +183,8 @@ describe('EncryptionService', () => {
         service.decrypt('aabbcc:ddeeff')
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -162,7 +194,8 @@ describe('EncryptionService', () => {
         service.decrypt('notvalidencrypted')
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -178,7 +211,8 @@ describe('EncryptionService', () => {
         service.decrypt(tampered)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -194,7 +228,8 @@ describe('EncryptionService', () => {
         service.decrypt(tampered)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
 
@@ -211,7 +246,8 @@ describe('EncryptionService', () => {
         service2.decrypt(encrypted)
         expect.fail('Should have thrown')
       } catch (err: any) {
-        expect(err.message).to.include('Decryption failed')
+        expect(err).to.be.instanceOf(SecretUnavailable)
+        expect(err.code).to.equal('CONFIG_UNREADABLE')
       }
     })
   })

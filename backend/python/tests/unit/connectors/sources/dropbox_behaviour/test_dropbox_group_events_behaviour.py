@@ -102,6 +102,14 @@ async def refused_removal_of_ben(connector: DropboxConnector, api: DropboxApiStu
 
 
 class TestGroupEvents:
+    async def test_an_added_member_is_named_by_its_team_member_id(self, connector, api, db) -> None:
+        """A membership to a re-used address is written only for the account the event names (TeamMemberLogInfo)."""
+        api.page("c1", [member_added(ENG, CAL)], next_cursor="c2")
+
+        await sync(connector)
+
+        assert db.added_by == [(CAL, f"dbmid:{CAL}")]
+
     async def test_a_removed_member_loses_group_membership_and_the_cursor_moves_on(self, connector, api, db) -> None:
         api.page("c1", [member_removed(ENG, BEN), group_deleted(OLD)], next_cursor="c2")
 
@@ -226,3 +234,21 @@ class TestGroupEvents:
         assert api.cursors_read() == ["c1", "c2"]
         assert db.members(ENG) == [ANA, CAL]
         assert await saved_cursor(connector) == "c3"
+
+
+async def _no_licence(connector_id: str | None) -> bool:
+    return True  # what the processor's licence gate answers for a company-wide connector with no key
+
+
+class TestWithoutALicenceKey:
+    """The licence gate holds: the group events are not read, and wait under the saved cursor for a key."""
+
+    async def test_a_gated_run_reads_no_group_events_and_keeps_the_cursor(self, connector, api, db) -> None:
+        api.page("c1", [member_removed(ENG, BEN)], next_cursor="c2")
+        db.skips_permission_writes = _no_licence
+
+        await sync(connector)
+
+        assert api.calls == []
+        assert await saved_cursor(connector) == "c1"
+        assert db.members(ENG) == [ANA, BEN]

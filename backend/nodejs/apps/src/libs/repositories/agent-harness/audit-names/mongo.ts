@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
-import type { ChatTitleReader } from '../../../../modules/agent-harness/ports/chat-titles';
+import type {
+  ChatTitleReader,
+  ChatTitleView,
+} from '../../../../modules/agent-harness/ports/chat-titles';
 import type {
   MemberProfile,
   OrgMemberProfiles,
@@ -64,22 +67,37 @@ export class HarnessMemberProfiles implements OrgMemberProfiles {
  * an admin page (AUDITUI). A deleted chat is absent, as an erased one is.
  */
 export class HarnessChatTitles implements ChatTitleReader {
+  constructor(private readonly view?: ChatTitleView) {}
+
   async titles(
     orgId: string,
     sessionIds: readonly string[],
+    viewerId?: string,
   ): Promise<Map<string, string>> {
     const ids = objectIds(sessionIds);
     const found = new Map<string, string>();
     if (ids.length === 0 || !mongoose.isValidObjectId(orgId)) return found;
+    const view = viewerId === undefined ? undefined : this.view;
     const sessions = await ChatSession.find({
       _id: { $in: ids },
       orgId,
       isDeleted: false,
     })
-      .select('title')
+      // For a person's view, what it reads: who owns the chat, who it is shared with and how, and any added field; all
+      // but the run's state and errors.
+      .select(
+        view === undefined
+          ? 'title'
+          : '-activeRun -conversationErrors -compactedSummary -metadata',
+      )
       .lean<Array<{ _id: unknown; title?: string }>>();
     for (const session of sessions) {
-      found.set(String(session._id), session.title ?? '');
+      found.set(
+        String(session._id),
+        (view === undefined
+          ? session.title
+          : view(session.title, session, viewerId as string)) ?? '',
+      );
     }
     return found;
   }

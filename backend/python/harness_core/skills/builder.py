@@ -110,7 +110,7 @@ class StoredSkillBundleBuilder:
             self._log.info("skill_bundle.resolved", skill=pin.name, digest=pin.bundle_digest, via="stored")
             return _ref(pin.name, pin.bundle_digest, head)
         try:
-            files = await pinned_content(self._source, scope.tenant_id, pin, self._limits)
+            files = await self.pinned_files(scope.tenant_id, pin)
         except SkillBundleUnavailable as exc:
             raise self._refused(exc, pin.name) from None
         try:
@@ -120,6 +120,11 @@ class StoredSkillBundleBuilder:
         via = "history" if bundle.digest == pin.bundle_digest else "legacy_pin"
         self._log.info("skill_bundle.resolved", skill=pin.name, digest=bundle.digest, via=via)
         return bundle
+
+    async def pinned_files(self, tenant_id: str, pin: SkillPin) -> Mapping[str, bytes]:
+        """The content ``pin`` names (``pinned_content``). A builder whose source can find it without reading every
+        version overrides this."""
+        return await pinned_content(self._source, tenant_id, pin, self._limits)
 
     def _refused[E: Exception](self, error: E, name: str) -> E:
         self._log.warning("skill_bundle.refused", reason=getattr(error, "reason", "skill_bundle_error"), skill=name)

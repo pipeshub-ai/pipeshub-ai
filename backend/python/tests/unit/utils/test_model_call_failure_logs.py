@@ -38,16 +38,17 @@ def log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
 
 
 @pytest.mark.parametrize(
-    ("error", "error_class", "level"),
+    ("error", "error_class", "levels"),
     [
-        (lambda: openai_error(400), "bad_request", logging.WARNING),
-        (lambda: openai_error(401), "misconfigured", logging.ERROR),
-        (lambda: httpx_error(400), "bad_request", logging.WARNING),
+        (lambda: openai_error(400), "bad_request", [logging.WARNING] * 2),
+        # A refused key alerts once per org and hour (error_class.model_key_level); its repeats warn.
+        (lambda: openai_error(401), "misconfigured", [logging.ERROR, logging.WARNING]),
+        (lambda: httpx_error(400), "bad_request", [logging.WARNING] * 2),
         # An answer that does not fit the schema is the model's, not our bug.
-        (lambda: schema_mismatch(GrepCommandResult), "bad_request", logging.WARNING),
+        (lambda: schema_mismatch(GrepCommandResult), "bad_request", [logging.WARNING] * 2),
     ],
 )
-async def test_each_failed_grep_generation_attempt_is_one_text_free_line(log, error, error_class, level) -> None:
+async def test_each_failed_grep_generation_attempt_is_one_text_free_line(log, error, error_class, levels) -> None:
     structured = MagicMock(ainvoke=AsyncMock(side_effect=[error(), error()]))
     with patch("app.utils.streaming._apply_structured_output", return_value=structured), patch(
         "app.agent_loop_lib.transport.opik_tracing.build_langchain_opik_callbacks", return_value=[],
@@ -56,7 +57,7 @@ async def test_each_failed_grep_generation_attempt_is_one_text_free_line(log, er
 
     lines = [r for r in log.records if r.getMessage() == "grep_generation.failed"]
     assert [r.attempt for r in lines] == [1, 2]
-    assert {(r.error_class, r.levelno) for r in lines} == {(error_class, level)}
+    assert [(r.error_class, r.levelno) for r in lines] == [(error_class, level) for level in levels]
     assert_text_free(log.records, *SENTINELS)
 
 
@@ -129,8 +130,8 @@ async def test_a_retried_async_embedding_names_the_type_only(log) -> None:
             fn, max_retries=2, operation="aembed_query", service_name="retrieval",
         ) == "ok"
 
-    (note,) = [r for r in log.records if "retrying" in r.getMessage()]
-    assert note.error_type == "RateLimitError"
+    (note,) = [r for r in log.records if r.getMessage() == "embedding.retry"]
+    assert (note.error_type, note.attempt, note.max_attempts, note.service_name) == ("RateLimitError", 1, 2, "retrieval")
     assert_text_free(log.records, *SENTINELS)
 
 

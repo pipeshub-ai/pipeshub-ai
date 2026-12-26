@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -269,3 +268,46 @@ class TestListing:
         await ds.aclose()
         assert client.is_closed
         assert ds._rest._client is None
+
+
+class TestAttachmentToken:
+    """github.com answers 404 to an anonymous request for an upload it will not show
+    without sign-in. Asking again with the token is allowed only when the caller says so."""
+
+    @pytest.fixture()
+    def seen(self, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+        from app.sources.external.github import github_async
+
+        seen: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            auth = request.headers.get("Authorization")
+            seen.append(auth)
+            return httpx.Response(200, content=b"img") if auth else httpx.Response(404)
+
+        real = httpx.AsyncClient
+        monkeypatch.setattr(
+            github_async.httpx, "AsyncClient",
+            lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}),
+        )
+        return seen
+
+    async def test_a_refused_upload_is_not_asked_for_again_without_permission(self, seen: list) -> None:
+        res = await _data_source(lambda r: httpx.Response(500)).get_img_bytes(
+            "https://github.com/user-attachments/assets/1",
+        )
+        assert res.success is False and res.status_code == 404
+        assert seen == [None]
+
+    async def test_a_refused_upload_is_asked_for_again_with_the_token_when_allowed(self, seen: list) -> None:
+        res = await _data_source(lambda r: httpx.Response(500)).get_img_bytes(
+            "https://github.com/user-attachments/assets/1", with_token=True,
+        )
+        assert res.success is True and res.data == b"img"
+        assert seen == [None, "Bearer dummy-token"]
+
+    async def test_a_file_stream_without_permission_never_carries_the_token(self, seen: list) -> None:
+        ds = _data_source(lambda r: httpx.Response(500))
+        with pytest.raises(httpx.HTTPStatusError):
+            [c async for c in ds.get_attachment_files_content("https://github.com/user-attachments/files/1/x.pdf")]
+        assert seen == [None]

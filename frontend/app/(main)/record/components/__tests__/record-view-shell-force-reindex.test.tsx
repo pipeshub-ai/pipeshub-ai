@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
@@ -21,6 +21,7 @@ vi.mock('@/app/components/ui/auth-guard', () => ({ LoadingScreen: () => <div>loa
 vi.mock('@/app/(main)/knowledge-base/api', () => {
   const getRecordDetails = vi.fn(async (..._args: unknown[]) => ({
     record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD', indexingStatus: env.status },
+    permissions: [{ relationship: 'OWNER' }],
   }));
   return {
     KnowledgeBaseApi: {
@@ -50,6 +51,7 @@ vi.mock('@/lib/record-content', async () => {
 
 import { KnowledgeBaseApi } from '@/app/(main)/knowledge-base/api';
 import { RecordViewShell } from '../record-view-shell';
+import { useToastStore } from '@/lib/store/toast-store';
 
 const reindexItem = KnowledgeBaseApi.reindexItem as unknown as ReturnType<typeof vi.fn>;
 
@@ -87,5 +89,56 @@ describe('RecordViewShell reindex', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Retry indexing' }));
     await waitFor(() => expect(reindexItem).toHaveBeenCalledTimes(1));
     expect(reindexItem).toHaveBeenCalledWith('r1');
+  });
+
+  it('offers no reindex for a file that can never index, and still offers delete', async () => {
+    env.status = 'FILE_TYPE_NOT_SUPPORTED';
+    renderShell();
+    expect(await screen.findByRole('button', { name: /Delete record/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Retry indexing|Force reindex|Reindex|Start indexing/ })).toBeNull();
+  });
+
+  it('keeps reading the record while it is queued, until it is done', async () => {
+    env.status = 'FAILED';
+    const getRecordDetails = KnowledgeBaseApi.getRecordDetails as unknown as ReturnType<typeof vi.fn>;
+    renderShell();
+    const retry = await screen.findByRole('button', { name: 'Retry indexing' });
+    vi.useFakeTimers();
+    try {
+      env.status = 'QUEUED';
+      fireEvent.click(retry);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(screen.queryByRole('button', { name: 'Force reindex' })).toBeNull();
+
+      env.status = 'COMPLETED'; // done long after the click: no reload is needed to see it
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(screen.getByRole('button', { name: 'Force reindex' })).toBeTruthy();
+
+      const reads = getRecordDetails.mock.calls.length;
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(getRecordDetails).toHaveBeenCalledTimes(reads);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a refused reindex says why under its title: the call is quiet, so this toast is the only one", async () => {
+    env.status = 'FAILED';
+    useToastStore.getState().clearAll();
+    // What apiClient rejects with for the quiet reindex call.
+    reindexItem.mockRejectedValueOnce({
+      type: 'VALIDATION_ERROR',
+      statusCode: 400,
+      message: 'This connector is paused; resume it to reindex its records',
+      requestId: 'req-4',
+    });
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry indexing' }));
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.filter((t) => t.variant === 'error').map((t) => [t.title, t.description])).toEqual([
+        ['Failed to submit reindex request', 'This connector is paused; resume it to reindex its records. Reference: req-4'],
+      ]),
+    );
   });
 });

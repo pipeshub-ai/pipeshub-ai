@@ -7,7 +7,6 @@ Covers:
 """
 from __future__ import annotations
 
-import base64
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,7 +16,6 @@ from fastapi import HTTPException
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.core.base.data_processor.pr_links import Linked
 from app.connectors.sources.gitlab.comments import CommentsHelper
-from app.connectors.sources.gitlab.constants import MR_FILE_INLINE_CONTENT_MAX_BYTES
 
 from .conftest import make_mock_connector, failed_res
 
@@ -99,6 +97,14 @@ class TestBuildCommentBlocks:
         assert len(blocks) == 1
         assert "alice" in blocks[0].name
 
+    async def test_system_note_on_an_issue_is_dropped(self) -> None:
+        c, helper = self._make_comments_helper()
+        notes = [_make_note("mentioned in issue secret/vault#3", "gitlab", system=True), _make_note("real", "bob")]
+        c.runtime.ds_call = AsyncMock(return_value=_ok_res(notes))
+
+        blocks, _ = await helper.build_comment_blocks("https://gitlab.com/ns/proj/-/issues/7", 0, _make_record())
+        assert [b.name for b in blocks] == ["Comment by bob on issue 7"]
+
     async def test_api_failure_raises_exception(self) -> None:
         c, helper = self._make_comments_helper()
         c.runtime.ds_call = AsyncMock(
@@ -175,35 +181,26 @@ class TestBuildMergeRequestCommentBlocks:
             )
         assert exc_info.value.status_code == HttpStatusCode.CONFLICT.value
 
-    async def test_system_comment_includes_system_label(self) -> None:
+    async def test_system_note_is_dropped_and_comment_kept(self) -> None:
         c, helper = self._make_mr_helper()
-        sys_note = _make_note("merged", "gitlab", system=True)
-        file_changes_res = _ok_res({"changes": []})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-
-        c.runtime.ds_call = AsyncMock(
-            side_effect=[_ok_res([sys_note]), file_changes_res, mr_res]
-        )
-        record = _make_record()
+        sys_note = _make_note("mentioned in issue secret/vault#3", "gitlab", system=True)
+        comment = _make_note("looks good", "bob")
+        c.runtime.ds_call = AsyncMock(side_effect=[_ok_res([sys_note, comment]), _ok_res({"changes": []})])
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
-            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record()
         )
-        assert any("System" in b.name for b in blocks)
+        assert [b.name for b in blocks] == ["Comment by bob on merge request 1"]
+        assert "secret/vault" not in blocks[0].data
 
     async def test_file_change_block_created_for_each_file(self) -> None:
         c, helper = self._make_mr_helper()
         file_changes_res = _ok_res({"changes": [self._make_file_change("a.py"), self._make_file_change("b.py")]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        file_content_res = _ok_res(MagicMock(content=""))
 
         c.runtime.ds_call = AsyncMock(
             side_effect=[
                 _ok_res([]),  # notes
                 file_changes_res,
-                mr_res,
-                file_content_res,  # file content for a.py
-                file_content_res,  # file content for b.py
             ]
         )
         record = _make_record()
@@ -217,10 +214,9 @@ class TestBuildMergeRequestCommentBlocks:
         c, helper = self._make_mr_helper()
         review = _make_review_note("inline comment", "src/a.py")
         file_changes_res = _ok_res({"changes": []})
-        mr_res = _ok_res(MagicMock(sha="abc"))
 
         c.runtime.ds_call = AsyncMock(
-            side_effect=[_ok_res([review]), file_changes_res, mr_res]
+            side_effect=[_ok_res([review]), file_changes_res]
         )
         record = _make_record()
 
@@ -285,7 +281,7 @@ class TestMrCommentAdditionalPaths:
         c.attachments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
         return c, CommentsHelper(c)
 
-    async def test_list_merge_request_changes_failure_raises(self) -> None:
+    async def test_list_merge_request_diffs_failure_raises(self) -> None:
         """When list_merge_request_changes fails, exception is raised."""
         c, helper = self._make_mr_helper()
         notes_res = _ok_res([])  # empty notes
@@ -298,27 +294,6 @@ class TestMrCommentAdditionalPaths:
                 "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
             )
         assert exc_info.value.status_code == HttpStatusCode.FORBIDDEN.value
-
-    async def test_non_review_comment_no_username_system_naming(self) -> None:
-        """System comment without username uses 'System Comment on merge request' name."""
-        c, helper = self._make_mr_helper()
-        sys_note = MagicMock()
-        sys_note.body = "auto merged"
-        sys_note.system = True
-        sys_note.position = None
-        sys_note.author = {}  # no username
-        sys_note.updated_at = "2024-01-01T00:00:00Z"
-        sys_note.created_at = "2024-01-01T00:00:00Z"
-
-        file_changes_res = _ok_res({"changes": []})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        c.runtime.ds_call = AsyncMock(side_effect=[_ok_res([sys_note]), file_changes_res, mr_res])
-        record = _make_record()
-
-        blocks, _ = await helper.build_merge_request_comment_blocks(
-            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
-        )
-        assert any("System Comment on merge request" in b.name for b in blocks)
 
     async def test_file_with_a_diff_is_built_without_a_content_fetch(self) -> None:
         """A file with a diff is never fetched, so a broken contents API cannot drop it."""
@@ -344,37 +319,6 @@ class TestMrCommentAdditionalPaths:
         assert len(blocks) == 1
         assert c.runtime.ds_call.await_count == 2
 
-    async def test_undecodable_content_is_not_inlined(self) -> None:
-        """Content that is not valid base64 is left out, not inlined as raw text."""
-        c, helper = self._make_mr_helper()
-        file_change = {
-            "new_path": "src/a.py",
-            "diff": "",
-            "new_file": False,
-            "deleted_file": False,
-            "generated_file": False,
-            "too_large": True,
-        }
-        notes_res = _ok_res([])
-        changes_res = _ok_res({"changes": [file_change]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-
-        # Return invalid base64 content
-        file_obj = MagicMock()
-        file_obj.content = "not-valid-base64!!!"
-        file_obj.size = 19
-        content_res = _ok_res(file_obj)
-
-        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res, mr_res, content_res])
-        record = _make_record()
-
-        blocks, _ = await helper.build_merge_request_comment_blocks(
-            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, record
-        )
-        # Block should still be created even with bad base64
-        assert len(blocks) == 1
-        assert "not-valid-base64" not in blocks[0].data
-
     async def test_deleted_file_label_in_block_data(self) -> None:
         """Deleted file produces '[Deleted file]' label in block data."""
         c, helper = self._make_mr_helper()
@@ -388,9 +332,7 @@ class TestMrCommentAdditionalPaths:
         }
         notes_res = _ok_res([])
         changes_res = _ok_res({"changes": [file_change]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        # Deleted file: no get_file_content call (is_new_file=False and is_deleted_file=True)
-        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res, mr_res])
+        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res])
         record = _make_record()
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
@@ -412,12 +354,7 @@ class TestMrCommentAdditionalPaths:
         }
         notes_res = _ok_res([])
         changes_res = _ok_res({"changes": [file_change]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        file_obj = MagicMock()
-        file_obj.content = ""
-        content_res = _ok_res(file_obj)
-
-        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res, mr_res, content_res])
+        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res])
         record = _make_record()
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
@@ -439,12 +376,7 @@ class TestMrCommentAdditionalPaths:
         }
         notes_res = _ok_res([])
         changes_res = _ok_res({"changes": [file_change]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        file_obj = MagicMock()
-        file_obj.content = ""
-        content_res = _ok_res(file_obj)
-
-        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res, mr_res, content_res])
+        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res])
         record = _make_record()
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
@@ -466,12 +398,7 @@ class TestMrCommentAdditionalPaths:
         }
         notes_res = _ok_res([])
         changes_res = _ok_res({"changes": [file_change]})
-        mr_res = _ok_res(MagicMock(sha="abc"))
-        file_obj = MagicMock()
-        file_obj.content = ""
-        content_res = _ok_res(file_obj)
-
-        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res, mr_res, content_res])
+        c.runtime.ds_call = AsyncMock(side_effect=[notes_res, changes_res])
         record = _make_record()
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
@@ -480,28 +407,21 @@ class TestMrCommentAdditionalPaths:
         assert len(blocks) == 1
         assert "[New file]" in blocks[0].data
 
-    async def test_secrets_in_file_content_and_diff_are_redacted(self) -> None:
+    async def test_secrets_in_a_diff_are_redacted(self) -> None:
         c, helper = self._make_mr_helper()
         key = "AKIAIOSFODNN7EXAMPLA"
         base = {"deleted_file": False, "generated_file": False, "renamed_file": False, "collapsed": False}
         changes = [
             {**base, "new_path": "cfg.py", "diff": f"+AWS_KEY = '{key}'", "new_file": True, "too_large": False},
-            # No diff: the file's text at the head is fetched and inlined instead.
-            {**base, "new_path": "big.py", "diff": "", "new_file": False, "too_large": True},
         ]
-        file_obj = MagicMock()
-        file_obj.content = base64.b64encode(f"AWS_KEY = '{key}'\n".encode()).decode()
-        file_obj.size = 40
-        c.runtime.ds_call = AsyncMock(side_effect=[
-            _ok_res([]), _ok_res({"changes": changes}), _ok_res(MagicMock(sha="abc")), _ok_res(file_obj),
-        ])
+        c.runtime.ds_call = AsyncMock(side_effect=[_ok_res([]), _ok_res({"changes": changes})])
 
         blocks, _ = await helper.build_merge_request_comment_blocks(
             "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record()
         )
         text = "".join(b.data for b in blocks)
         assert key not in text
-        assert text.count("«REDACTED:aws-access-key»") == 2
+        assert text.count("«REDACTED:aws-access-key»") == 1
 
 
 # ===========================================================================
@@ -526,23 +446,14 @@ def _change(path: str = "src/a.py", diff: str = "@@ -1 +1 @@\n-a\n+b", **flags: 
     }
 
 
-def _file(text: bytes, size: int | None = None) -> MagicMock:
-    file_obj = MagicMock()
-    file_obj.content = base64.b64encode(text).decode()
-    file_obj.size = len(text) if size is None else size
-    return file_obj
-
-
 class TestMrFileChangeContent:
-    """A changed file's group holds its diff, not the whole file.
+    """A changed file's group holds its diff, never the whole file.
 
-    The file is fetched only when GitLab gives no diff for it, since its text
-    at the merge request's head is then the only view of the change.
+    A file GitLab gives no diff for says so and is not fetched: any call other
+    than the notes and changes listings fails the test.
     """
 
-    def _run(self, changes: list[dict], files: dict[str, object] | None = None,
-             payload: dict | None = None,
-             mr_sha: str | None = "abc") -> tuple[MagicMock, CommentsHelper, list[tuple[str, dict]]]:
+    def _run(self, changes: list[dict], **payload: object) -> tuple[MagicMock, CommentsHelper, list[tuple[str, dict]]]:
         c = make_mock_connector()
         c.attachments = MagicMock()
         c.attachments.embed_images_as_base64 = AsyncMock(return_value="text")
@@ -550,24 +461,14 @@ class TestMrFileChangeContent:
         c.attachments.make_child_records_of_attachments = AsyncMock(return_value=([], []))
         ds = c.data_source
         calls: list[tuple[str, dict]] = []
-        files = files or {}
 
         async def ds_call(fn: object, **kwargs: object) -> MagicMock:
             if fn is ds.list_merge_request_notes:
                 calls.append(("notes", kwargs))
                 return _ok_res([])
-            if fn is ds.list_merge_request_changes:
+            if fn is ds.list_merge_request_diffs:
                 calls.append(("changes", kwargs))
-                return _ok_res({**(payload or {}), "changes": changes})
-            if fn is ds.get_merge_request:
-                calls.append(("mr", kwargs))
-                return _ok_res(MagicMock(sha=mr_sha))
-            if fn is ds.get_file_content:
-                calls.append(("file", kwargs))
-                found = files.get(kwargs["file_path"])
-                if isinstance(found, MagicMock):
-                    return _ok_res(found)
-                return MagicMock(success=False, data=None, error="404 File Not Found")
+                return _ok_res({"sha": "abc", "changes": changes, **payload})
             raise AssertionError(f"unexpected call {fn}")
 
         c.runtime.ds_call = AsyncMock(side_effect=ds_call)
@@ -580,7 +481,7 @@ class TestMrFileChangeContent:
         return {b.name.removeprefix("block for file "): b.data for b in blocks}
 
     async def test_file_with_a_diff_is_not_fetched_or_inlined(self) -> None:
-        _, helper, calls = self._run([_change("src/a.py")], files={"src/a.py": _file(b"whole file")})
+        _, helper, calls = self._run([_change("src/a.py")])
 
         groups = await self._groups(helper)
 
@@ -595,49 +496,19 @@ class TestMrFileChangeContent:
         assert groups["src/new.py"] == "[New file]\n\nDiff content\n\n```diff\n@@ -0,0 +1 @@\n+x\n```"
         assert "file" not in [name for name, _ in calls]
 
-    async def test_one_content_call_per_file_without_a_diff(self) -> None:
-        changes = [_change("a.py"), _change("b.py"), _change("c.py"),
-                   _change("package-lock.json", diff="", too_large=True)]
-        _, helper, calls = self._run(changes, files={"package-lock.json": _file(b'{"lockfileVersion": 3}')})
+    async def test_file_without_a_diff_is_named_and_not_fetched(self) -> None:
+        changes = [_change("a.py"), _change("package-lock.json", diff="", too_large=True),
+                   _change("collapsed.py", diff="", collapsed=True), _change("empty.py", diff="")]
+        _, helper, calls = self._run(changes)
 
         groups = await self._groups(helper)
 
-        assert [(name, kw.get("file_path")) for name, kw in calls if name in ("mr", "file")] == [
-            ("mr", None), ("file", "package-lock.json"),
-        ]
-        assert next(kw for name, kw in calls if name == "file")["ref"] == "abc"
-        assert groups["package-lock.json"] == (
-            'Existing file\n\nFull file content:\n\n```\n{"lockfileVersion": 3}\n```\n\nDiff content\n\n\n\n[TRUNCATED] Diff'
-        )
-        assert all("Full file content" not in groups[p] for p in ("a.py", "b.py", "c.py"))
-
-    async def test_head_sha_from_the_changes_payload_skips_the_merge_request_fetch(self) -> None:
-        _, helper, calls = self._run(
-            [_change("big.py", diff="", too_large=True)], files={"big.py": _file(b"x = 1")},
-            payload={"sha": "def"},
-        )
-
-        await self._groups(helper)
-
-        assert [name for name, _ in calls] == ["notes", "changes", "file"]
-        assert calls[-1][1]["ref"] == "def"
-
-    async def test_merge_request_is_fetched_once_for_several_files_without_a_diff(self) -> None:
-        changes = [_change(p, diff="", too_large=True) for p in ("a.py", "b.py")]
-        _, helper, calls = self._run(changes, files={"a.py": _file(b"a"), "b.py": _file(b"b")})
-
-        await self._groups(helper)
-
-        assert [name for name, _ in calls] == ["notes", "changes", "mr", "file", "file"]
-
-    async def test_collapsed_or_empty_diff_is_fetched_and_inlined(self) -> None:
-        changes = [_change("collapsed.py", diff="", collapsed=True), _change("empty.py", diff="")]
-        _, helper, _ = self._run(changes, files={"collapsed.py": _file(b"c = 1"), "empty.py": _file(b"e = 1")})
-
-        groups = await self._groups(helper)
-
-        assert "Full file content:\n\n```python\nc = 1\n```" in groups["collapsed.py"]
-        assert "Full file content:\n\n```python\ne = 1\n```" in groups["empty.py"]
+        assert [name for name, _ in calls] == ["notes", "changes"]
+        no_diff = "Existing file\n\nDiff content\n\n(no textual diff available)"
+        assert groups["package-lock.json"] == no_diff + "\n\n[TRUNCATED] Diff"
+        assert groups["collapsed.py"] == no_diff
+        assert groups["empty.py"] == no_diff
+        assert all("Full file content" not in g for g in groups.values())
 
     async def test_deleted_file_without_a_diff_is_not_fetched(self) -> None:
         _, helper, calls = self._run([_change("gone.py", diff="", deleted_file=True, too_large=True, b_mode="0")])
@@ -662,16 +533,15 @@ class TestMrFileChangeContent:
 
         assert groups["b.py"] == "Existing file\n\nRenamed from a.py.\n\nDiff content\n\n```diff\n@@ -1 +1 @@\n-a\n+b\n```"
 
-    async def test_too_large_rename_is_still_fetched(self) -> None:
-        _, helper, calls = self._run(
-            [_change("b.py", diff="", renamed_file=True, old_path="a.py", too_large=True)],
-            files={"b.py": _file(b"b = 2")},
-        )
+    async def test_too_large_rename_names_its_old_path_and_is_not_fetched(self) -> None:
+        _, helper, calls = self._run([_change("b.py", diff="", renamed_file=True, old_path="a.py", too_large=True)])
 
         groups = await self._groups(helper)
 
-        assert [kw["file_path"] for name, kw in calls if name == "file"] == ["b.py"]
-        assert "Renamed from a.py." in groups["b.py"] and "b = 2" in groups["b.py"]
+        assert groups["b.py"] == (
+            "Existing file\n\nRenamed from a.py.\n\nDiff content\n\n(no textual diff available)\n\n[TRUNCATED] Diff"
+        )
+        assert "file" not in [name for name, _ in calls]
 
     async def test_mode_change_without_a_diff_is_not_fetched(self) -> None:
         _, helper, calls = self._run([_change("run.sh", diff="", b_mode="100755")])
@@ -689,7 +559,7 @@ class TestMrFileChangeContent:
         assert groups["__init__.py"] == "[New file]"
         assert "file" not in [name for name, _ in calls]
 
-    async def test_empty_diff_without_the_size_flags_is_fetched(self) -> None:
+    async def test_empty_diff_without_the_size_flags_says_there_is_no_diff(self) -> None:
         # GitLab before 18.4 sends neither ``too_large`` nor ``collapsed`` but
         # still empties a diff over its limit, so an empty diff cannot be
         # read as "no text changed", even for a new file or a rename.
@@ -698,49 +568,13 @@ class TestMrFileChangeContent:
                    _change("run.sh", diff="", b_mode="100755")]
         for change in changes:
             del change["too_large"], change["collapsed"]
-        files = {"src/new.py": _file(b"n = 1"), "src/b.py": _file(b"b = 2"), "run.sh": _file(b"echo hi")}
-        _, helper, calls = self._run(changes, files=files)
+        _, helper, calls = self._run(changes)
 
         groups = await self._groups(helper)
 
-        assert [kw["file_path"] for name, kw in calls if name == "file"] == ["src/new.py", "src/b.py", "run.sh"]
-        assert "n = 1" in groups["src/new.py"]
-        assert "Renamed from src/a.py." in groups["src/b.py"] and "b = 2" in groups["src/b.py"]
-        assert "echo hi" in groups["run.sh"]
-
-    async def test_binary_file_without_a_diff_is_not_inlined(self) -> None:
-        changes = [_change("logo.png", diff="", too_large=True), _change("blob.bin", diff="", too_large=True)]
-        files = {"logo.png": _file(b"\x89PNG\r\n\x1a\n\xff\xfe"), "blob.bin": _file(b"text\x00more")}
-        _, helper, _ = self._run(changes, files=files)
-
-        groups = await self._groups(helper)
-
-        for path in ("logo.png", "blob.bin"):
-            assert "Full file content" not in groups[path]
-            assert files[path].content not in groups[path]
-
-    async def test_file_over_the_limit_is_omitted_with_a_note(self) -> None:
-        limit = MR_FILE_INLINE_CONTENT_MAX_BYTES
-        changes = [_change("declared.json", diff="", too_large=True), _change("decoded.json", diff="", too_large=True)]
-        files = {
-            "declared.json": _file(b"{}", size=limit + 1),
-            "decoded.json": _file(b"x" * (limit + 5), size=None),
-        }
-        files["decoded.json"].size = None
-        _, helper, _ = self._run(changes, files=files)
-
-        groups = await self._groups(helper)
-
-        assert f"Full file content: omitted ({limit + 1} bytes exceeds the {limit}-byte limit)" in groups["declared.json"]
-        assert f"Full file content: omitted ({limit + 5} bytes exceeds the {limit}-byte limit)" in groups["decoded.json"]
-        assert "xxxx" not in groups["decoded.json"]
-
-    async def test_failed_content_fetch_keeps_the_file_group(self) -> None:
-        _, helper, _ = self._run([_change("big.py", diff="", too_large=True)], files={})
-
-        groups = await self._groups(helper)
-
-        assert groups["big.py"] == "Existing file\n\nDiff content\n\n\n\n[TRUNCATED] Diff"
+        assert [name for name, _ in calls] == ["notes", "changes"]
+        assert all(g.endswith("Diff content\n\n(no textual diff available)") for g in groups.values())
+        assert "Renamed from src/a.py." in groups["src/b.py"]
 
     async def test_each_file_group_says_what_changed_as_data_beside_its_markdown(self) -> None:
         """Path, previous path and status in GitHub's words; GitLab gives no line counts (None)."""
@@ -758,6 +592,66 @@ class TestMrFileChangeContent:
             "src/gone.py": ("removed", None), "src/moved.py": ("renamed", "src/old.py")}
         assert all(m.path == p and m.additions is None and m.deletions is None for p, m in meta.items())
         assert isinstance(next(b for b in blocks if b.file_change_metadata).data, str)
+
+    async def test_omitted_files_are_named_and_still_linked(self) -> None:
+        c, helper, _ = self._run([
+            _change("src/a.py"),
+            {"new_path": "src/b.py", "old_path": "src/b.py", "omitted": True, "new_file": True,
+             "deleted_file": False, "renamed_file": False},
+            {"new_path": "src/n.py", "old_path": "src/o.py", "omitted": True, "new_file": False,
+             "deleted_file": False, "renamed_file": True},
+        ], truncated=True, omitted_count=2, omitted_exact=True)
+        c.repos.synced_project_path = AsyncMock(return_value="a/b/proj")
+        c.data_entities_processor.on_pr_file_changes = AsyncMock(return_value=Linked(3, 0))
+        blocks, _ = await helper.build_merge_request_comment_blocks(
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record())
+        assert [b.name for b in blocks if b.file_change_metadata] == ["block for file src/a.py"]
+        _, changes, _ = c.data_entities_processor.on_pr_file_changes.await_args.args
+        assert [(ch.path, ch.status, ch.previous_path) for ch in changes] == [
+            ("src/a.py", "modified", None), ("src/b.py", "added", None), ("src/n.py", "renamed", "src/o.py")]
+
+    async def _not_indexed(self, helper: CommentsHelper) -> str:
+        blocks, _ = await helper.build_merge_request_comment_blocks(
+            "https://gitlab.com/ns/proj/-/merge_requests/1", 0, _make_record())
+        return next(b.data for b in blocks if b.name == "files not indexed")
+
+    @staticmethod
+    def _omitted(n: int, pad: str = "") -> list[dict]:
+        return [{"new_path": f"{pad}o{i:05d}.py", "old_path": f"{pad}o{i:05d}.py", "omitted": True,
+                 "new_file": False, "deleted_file": False, "renamed_file": False} for i in range(n)]
+
+    async def test_an_exact_omitted_count_is_stated_as_a_number(self) -> None:
+        _, helper, _ = self._run(self._omitted(3), truncated=True, omitted_count=10, omitted_exact=True)
+        text = await self._not_indexed(helper)
+        assert text.startswith("Diff not indexed: 10 more files.")
+        assert text.splitlines()[-1] == "... and 7 more files."
+
+    async def test_a_count_that_is_a_lower_bound_says_at_least(self) -> None:
+        _, helper, _ = self._run(self._omitted(3), truncated=True, omitted_count=5001, omitted_exact=False)
+        text = await self._not_indexed(helper)
+        assert text.startswith("Diff not indexed: at least 5001 files.")
+        assert "5001 more files" not in text and text.splitlines()[-1] == "... and 4998 or more files."
+
+    async def test_the_listed_names_have_a_byte_budget_and_the_rest_are_counted(self) -> None:
+        _, helper, _ = self._run(self._omitted(5000, pad="d/" * 50), truncated=True, omitted_count=5000,
+                                 omitted_exact=True)
+        text = await self._not_indexed(helper)
+        listed = text.count("\n- ")
+        assert 0 < listed < 5000 and len(text.encode()) <= 101_000
+        assert text.splitlines()[-1] == f"... and {5000 - listed} more files."
+
+    @pytest.mark.parametrize(("extra", "listed"), [(0, 10), (1, 9)])
+    async def test_the_name_text_budget_is_inclusive_at_its_edge(self, extra: int, listed: int) -> None:
+        """Ten names that fill MR_OMITTED_NAMES_TEXT_BYTES exactly are all listed; one byte more drops the last."""
+        from app.connectors.sources.gitlab.comments import MR_OMITTED_NAMES_TEXT_BYTES
+
+        line_bytes = MR_OMITTED_NAMES_TEXT_BYTES // 10            # "- " + path + "\n" per name
+        files = self._omitted(10, pad="p" * (line_bytes - len("- o00000.py\n")))
+        files[-1]["new_path"] = files[-1]["old_path"] = "q" * extra + files[-1]["new_path"]
+        _, helper, _ = self._run(files, truncated=True, omitted_count=10, omitted_exact=True)
+        text = await self._not_indexed(helper)
+        assert text.count("\n- ") == listed
+        assert (text.splitlines()[-1] == "... and 1 more files.") is (listed == 9)
 
     @pytest.mark.parametrize("mr_url, base_url", [
         ("https://gitlab.com/a/b/proj/-/merge_requests/1", "https://gitlab.com"),          # nested groups

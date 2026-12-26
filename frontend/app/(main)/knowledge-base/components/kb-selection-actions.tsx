@@ -27,7 +27,7 @@ export function KbSelectionActions(_props: KbSelectionActionsProps) {
       <Text size="1" style={{ color: 'var(--slate-11)' }}>
         {t('kb.selectionActionsNotice')}
       </Text>
-      <EnterpriseBadge tooltip={t('kb.selectionActionsNoticeEnterprise')} />
+      <EnterpriseBadge availableIn="enterprise" tooltip={t('kb.selectionActionsNoticeEnterprise')} />
     </Flex>
   );
 }

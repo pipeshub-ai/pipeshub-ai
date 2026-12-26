@@ -25,6 +25,7 @@ import {
   deleteOAuthConfig,
 } from '../controllers/oauth.controllers';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { guardPathParams } from '../../../libs/middlewares/safe-path-params.middleware';
 import { bindConnectorLogFields } from '../utils/connector.utils';
@@ -95,6 +96,8 @@ const createOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required'),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of an unreadable stored list, carried to the connector service (which decides).
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -105,6 +108,16 @@ const oauthConfigIdSchema = z.object({
   params: z.object({
     connectorType: z.string().min(1, 'Connector type is required'),
     configId: z.string().min(1, 'Config ID is required'),
+  }),
+});
+
+/**
+ * Schema for deleting an OAuth config: validation keeps only the query this declares.
+ */
+const deleteOAuthConfigSchema = z.object({
+  params: oauthConfigIdSchema.shape.params,
+  query: z.object({
+    force: z.enum(['true', 'false']).optional(),
   }),
 });
 
@@ -120,6 +133,7 @@ const updateOAuthConfigSchema = z.object({
     oauthInstanceName: z.string().min(1, 'OAuth instance name is required').optional(),
     config: z.any().optional(),
     baseUrl: z.string().optional(),
+    replaceUnreadable: z.boolean().optional(),
   }),
 });
 
@@ -201,6 +215,9 @@ export function createOAuthRouter(container: Container): Router {
   router.post(
     '/:connectorType',
     authMiddleware.authenticate,
+    // An OAuth app holds a client secret and the URLs a user's grant is sent to, and a
+    // connector that links it signs in through it: interactive session only.
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(createOAuthConfigSchema),
     createOAuthConfig(config)
@@ -225,6 +242,7 @@ export function createOAuthRouter(container: Container): Router {
   router.put(
     '/:connectorType/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateOAuthConfigSchema),
     updateOAuthConfig(config)
@@ -237,8 +255,9 @@ export function createOAuthRouter(container: Container): Router {
   router.delete(
     '/:connectorType/:configId',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONNECTOR_DELETE),
-    ValidationMiddleware.validate(oauthConfigIdSchema),
+    ValidationMiddleware.validate(deleteOAuthConfigSchema),
     deleteOAuthConfig(config)
   );
 

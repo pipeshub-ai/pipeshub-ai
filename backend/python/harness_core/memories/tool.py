@@ -25,6 +25,8 @@ from harness_core.memories.types import (
     MemoryScope,
     MemoryUnavailable,
 )
+from harness_core.memories.unavailable import check_unavailable
+from harness_core.security.token_patterns import redact_tokens
 from harness_core.tools.base import ParameterType, Tag, Tool, ToolOutput, ToolParameter
 from harness_core.tools.tags import EFFECT_TAG_KEY
 
@@ -34,6 +36,11 @@ if TYPE_CHECKING:
     from harness_core.memories.ports import MemorySource
 
 REMEMBER_TOOL = "remember"
+UNCONFIRMED_UNAVAILABLE = (
+    "Memory could not be checked part way through. Memories listed with an id were proposed for review. The one "
+    "marked unconfirmed may or may not have been saved (it would appear on the user's Memories page). The rest "
+    "were not saved. Tell the user only what was proposed, and that they can check their Memories page."
+)
 # One call's items; Node keeps at most this many proposals per run anyway (MAX_PROPOSALS_PER_RUN).
 MAX_MEMORIES_PER_CALL = 10
 _ITEM_FIELDS = ("content", "kind", "scope")
@@ -71,8 +78,11 @@ class RememberTool(Tool):
     @override
     def description(self) -> str:
         return (
-            "Propose durable facts or preferences worth remembering in later conversations, in your own words, only "
-            "when the user states them or clearly implies they should persist. Put exactly one fact or preference in "
+            "Propose durable facts or preferences worth remembering in later conversations, in your own words: what "
+            "the user asks you to remember, and lasting facts about themselves they mention even in passing while "
+            "asking for something else (their role or title, company, team, what they are responsible for, where they "
+            "are or their time zone, the tools they use, how they like answers). Not details of the task itself or "
+            "one-off requests. Put exactly one fact or preference in "
             f"each item of `memories` (one sentence, at most {RELEASE_DEFAULTS.memory.max_chars} characters): when the "
             "user tells you several things, give each its own item, never one item listing them, because the user "
             "reviews, corrects and deletes memories one at a time and deleting a combined one loses every fact in it. "
@@ -144,6 +154,12 @@ class RememberTool(Tool):
             if scope not in self._scopes:
                 results.append(_not_kept(item, "That scope is not available in this conversation."))
                 continue
+            # The words say never to keep a secret; this holds when a model keeps one anyway (remember, and the
+            # coding hand-off's list, which reaches here), as ADR-MEM-02's pass drops it. Echoed masked.
+            masked = redact_tokens(str(item["content"]))
+            if masked != item["content"]:
+                results.append(_not_kept({**item, "content": masked}, "Not kept: memories never hold a secret or credential."))
+                continue
             replaces = item.get(REPLACES_FIELD)
             proposal = MemoryProposal(
                 str(item["content"]), cast("MemoryKind", item["kind"]), scope, replaces if replaces else None
@@ -154,7 +170,12 @@ class RememberTool(Tool):
                 results.append(_not_kept(item, f"Not kept ({exc.detail})."))
                 continue
             except MemoryUnavailable:
-                return ToolOutput(success=False, error="Memory is unavailable right now; carry on without it.")
+                # The host may have stored this proposal and lost the answer: it is unconfirmed, never "not kept".
+                # Those proposed before stay proposed; those after were never sent.
+                return ToolOutput(
+                    success=True,
+                    data={**check_unavailable(UNCONFIRMED_UNAVAILABLE), "items": results + _after_outage(items, item)},
+                )
             results.append({"memoryId": proposed.memory_id, "status": "proposed for review"})
         if not any("memoryId" in r for r in results):
             return ToolOutput(success=False, error=" ".join(str(r["reason"]) for r in results))
@@ -174,6 +195,21 @@ def _invalid(items: object) -> str | None:
         if item.get(REPLACES_FIELD) is not None and not isinstance(item[REPLACES_FIELD], str):
             return f"memories[{index}].{REPLACES_FIELD} must be a memory id."
     return None
+
+
+def _after_outage(items: object, failed: dict[str, Any]) -> list[dict[str, Any]]:
+    """The item whose proposal met the outage (unconfirmed) and every item after it (not sent), each masked as the
+    normal path masks it: they never reached the secret check."""
+    listed = cast("list[dict[str, Any]]", items)
+    at = next(i for i, x in enumerate(listed) if x is failed)
+    return [
+        {
+            "content": redact_tokens(str(item["content"])),
+            "kept": None if index == at else False,
+            "reason": "Unconfirmed: memory could not be checked." if index == at else "Not saved: memory could not be checked.",
+        }
+        for index, item in enumerate(listed[at:], start=at)
+    ]
 
 
 def _not_kept(item: dict[str, Any], reason: str) -> dict[str, Any]:

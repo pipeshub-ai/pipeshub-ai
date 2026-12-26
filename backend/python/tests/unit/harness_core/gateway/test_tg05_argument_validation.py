@@ -144,7 +144,7 @@ def test_tg05_a_schema_the_validator_cannot_read_never_refuses_the_call() -> Non
     assert check.check("t", broken, {"q": 1}) == ()
 
 
-def validating_endpoint() -> tuple[RunToolEndpoint, list[str], RequestEffectLog]:
+def validating_endpoint(schema: dict[str, Any] | None = None) -> tuple[RunToolEndpoint, list[str], RequestEffectLog]:
     runs: list[str] = []
     tool = offered("search")
 
@@ -154,7 +154,7 @@ def validating_endpoint() -> tuple[RunToolEndpoint, list[str], RequestEffectLog]
 
     log = RequestEffectLog()
     catalog = InMemoryToolCatalog(
-        [CatalogTool(ToolSchema(name="search", description="Search.", input_schema=SCHEMA), tool.effect, execute)],
+        [CatalogTool(ToolSchema(name="search", description="Search.", input_schema=SCHEMA if schema is None else schema), tool.effect, execute)],
         [tool.effect.tool_id],
     )
     endpoint = RunToolEndpoint(
@@ -188,3 +188,27 @@ async def test_tg05_corrected_arguments_then_run() -> None:
     result = await endpoint.call_tool(claims_for(BINDING), "search", {"query": "q3", "limit": 5})
     assert (result.is_error, result.disposition, result.text) == (False, "executed", "found q3")
     assert runs == ["search"]
+
+
+async def test_g148_a_tool_whose_schema_is_broken_is_refused_as_not_retryable() -> None:
+    """R49-5: no corrected arguments will ever be accepted, so the model is told not to retry. A call that reaches the
+    broken reference is refused (decided per call, as jsonschema decides it)."""
+    broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
+    endpoint, runs, log = validating_endpoint(broken)
+    for call in ({"query": "q"}, {"query": 1}):
+        result = await endpoint.call_tool(claims_for(BINDING), "search", call)
+        assert (result.is_error, result.disposition, result.reason_code, result.retryable) == (
+            True, "refused", "tool_schema_unreadable", False,
+        )
+        assert "unresolvable reference" in result.text and "/$defs/missing" in result.text
+        assert "do not retry" in result.text and "Correct the arguments" not in result.text
+    assert runs == [] and log.outcomes() == ()
+
+
+async def test_g148_a_broken_tool_is_logged_once_not_on_every_refused_call(caplog: pytest.LogCaptureFixture) -> None:
+    broken = {"type": "object", "properties": {"query": {"$ref": "#/$defs/missing"}}}
+    endpoint, _, _ = validating_endpoint(broken)
+    with caplog.at_level("INFO"):
+        for _ in range(4):
+            await endpoint.call_tool(claims_for(BINDING), "search", {"query": "q"})
+    assert sum("gateway.tool_schema_unreadable" in record.getMessage() for record in caplog.records) == 1

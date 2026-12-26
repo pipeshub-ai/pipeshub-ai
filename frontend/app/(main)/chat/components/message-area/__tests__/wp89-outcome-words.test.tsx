@@ -25,6 +25,7 @@ import { hasLegacyOutcomeWords, runOutcomeOf } from '../../../run-outcome';
 import type { MessagePart } from '../../../types';
 import { useActivityPanelStore } from '../../activity-panel/activity-panel-store';
 import { WorkspaceTree } from '../../activity-panel/workspace-tree';
+import { ChatPageOptionsContext } from '../../../chat-page-options';
 import { buildActivitySummary, EngineCommandRow, RunNotices } from '../agent-activity';
 import { OutcomeNotice } from '../outcome-notice';
 
@@ -36,6 +37,7 @@ function finalPart(runOutcome: Record<string, unknown>): MessagePart[] {
 
 const UNWRITTEN = { kind: 'partial', reason: 'time', action: 'continue', missing: 'report.md', sources: 21, kept: true, opening: false, closing: 'English' };
 const NOTHING = { kind: 'partial', reason: 'turns', action: 'retry', missing: 'report.md', sources: 0, kept: false, opening: false, closing: 'English' };
+const ANSWERED = { kind: 'partial', reason: 'unfinished', action: 'continue', missing: 'report.md', sources: 0, kept: false, answered: true, opening: false, closing: 'English' };
 const ENGINE_FILE = { kind: 'partial', reason: 'time', action: 'continue', file: { name: 'report.md', by: 'engine' }, sources: 3, kept: true, opening: true, closing: 'English' };
 
 const lines = () => screen.getByTestId('outcome-notice').textContent ?? '';
@@ -69,6 +71,15 @@ describe('WP89-F: the run’s outcome, worded by the chat', () => {
     expect(screen.getByTestId('outcome-action').textContent).toContain('Try again');
   });
 
+  it('KEEP-ANSWER: the run’s answer stands, so the note says the file was not written and offers Continue', () => {
+    render(<Theme><OutcomeNotice outcome={runOutcomeOf(undefined, finalPart(ANSWERED))!} actionable /></Theme>);
+    expect(lines()).toContain("report.md isn't written yet.");
+    expect(lines()).toContain("The answer is above; the file wasn't written. Ask for the file again to get it.");
+    expect(lines()).not.toContain('It stopped before it gathered anything.');
+    expect(screen.getByTestId('outcome-action').dataset.action).toBe('continue');
+    expect(screen.getByTestId('outcome-action').textContent).toContain('Continue');
+  });
+
   it('WP89-F3: the engine’s file is the result; the answer is its opening and the note names the file', () => {
     render(<Theme><OutcomeNotice outcome={runOutcomeOf(undefined, finalPart(ENGINE_FILE))!} /></Theme>);
     expect(lines()).toContain('report.md holds what the task had written when it stopped');
@@ -78,7 +89,7 @@ describe('WP89-F: the run’s outcome, worded by the chat', () => {
 
   it.each(LOCALES)('WP89-F4: %s words every outcome line, translated', (locale) => {
     const keys = ['unwritten', 'endedWithout', 'nothingGathered', 'kept', 'lost', 'writtenByEngine', 'savedPartial',
-      'writtenFromGathered', 'fullReport', 'partial', 'continue', 'retry'].map((k) => `chat.outcome.${k}`);
+      'writtenFromGathered', 'fullReport', 'partial', 'continue', 'retry', 'answeredAbove'].map((k) => `chat.outcome.${k}`);
     for (const key of [...keys, 'agentActivity.summary.costSoFar', 'activityPanel.section.workspace', 'agentActivity.command.fullLogInActivity']) {
       expect(i18n.exists(key, { lng: locale, fallbackLng: false }), `${locale} ${key}`).toBe(true);
       if (!locale.startsWith('en') && key !== 'chat.outcome.retry')
@@ -136,6 +147,18 @@ describe('WP89-F: the steps’ header, the command log, the drawer’s files, th
     expect(tree).toContain('handoff.json');
     expect(screen.getByText(/Read only\./)).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
+  });
+
+  it('WP89-F8: an embedded page, which reaches only search and chat, shows no workspace tree and lists nothing', () => {
+    listWorkspaceFiles.mockClear();
+    render(
+      <ChatPageOptionsContext.Provider value={{ embedded: true }}>
+        <Theme><WorkspaceTree run={RUN} /></Theme>
+      </ChatPageOptionsContext.Provider>,
+    );
+    expect(screen.queryByTestId('activity-section-workspace')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Workspace files/ })).toBeNull();
+    expect(listWorkspaceFiles).not.toHaveBeenCalled();
   });
 
   it('WP89-F9: a retire after a resume shows again, live; the latest state stands', () => {

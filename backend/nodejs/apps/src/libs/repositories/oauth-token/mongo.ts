@@ -5,11 +5,14 @@ import { AuthorizationCode } from '../../../modules/oauth_provider/schema/author
 import { OAuthDeviceCode } from '../../../modules/oauth_provider/schema/oauth.device_code.schema';
 import { OAuthAgentRegistration } from '../../../modules/oauth_provider/schema/oauth.agent_registration.schema';
 import { mapMongoError } from '../mongo';
+import { ConflictError } from '../../errors/http.errors';
 import { toPlain } from '../plain';
 import type { KnowledgeLimit } from '../../../modules/oauth_provider/types/oauth.types';
 import {
   AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
+  OWNER_DEACTIVATED,
+  OWNER_REMOVED,
   REFRESH_ROTATED,
   REFRESH_REUSE_DETECTED,
   type AccessTokenDto,
@@ -49,6 +52,8 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         actorUserId:
           input.actorUserId === undefined ? undefined : oid(input.actorUserId),
         knowledgeLimit: input.knowledgeLimit,
+        parentRefreshTokenId:
+          input.signInId === undefined ? undefined : oid(input.signInId),
       });
       return toPlain<AccessTokenDto>(stored);
     } catch (error) {
@@ -66,6 +71,7 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         scopes: input.scopes,
         expiresAt: input.expiresAt,
         knowledgeLimit: input.knowledgeLimit,
+        previousTokenHash: input.signInId,
       });
       return toPlain<RefreshTokenDto>(stored);
     } catch (error) {
@@ -78,6 +84,13 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       tokenHash: { $eq: tokenHash },
     });
     return stored ? toPlain<RefreshTokenDto>(stored) : null;
+  }
+
+  async findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null> {
+    const stored = await OAuthAccessToken.findOne({
+      tokenHash: { $eq: tokenHash },
+    });
+    return stored ? toPlain<AccessTokenDto>(stored) : null;
   }
 
   async rotateRefresh(id: string): Promise<boolean> {
@@ -173,18 +186,45 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     ]);
   }
 
-  async revokeAllForUser(userId: string): Promise<void> {
+  async revokeAllForUser(userId: string, reason?: string): Promise<void> {
     const userObjId = oid(userId);
+    const revoked = {
+      isRevoked: true,
+      revokedAt: new Date(),
+      ...(reason === undefined ? {} : { revokedReason: reason }),
+    };
     await Promise.all([
       OAuthAccessToken.updateMany(
         { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
-        { isRevoked: true, revokedAt: new Date() },
+        revoked,
       ),
       OAuthRefreshToken.updateMany(
         { userId: { $eq: userObjId }, isRevoked: { $eq: false } },
-        { isRevoked: true, revokedAt: new Date() },
+        revoked,
       ),
     ]);
+    if (reason === OWNER_REMOVED) {
+      await OAuthAccessToken.updateMany(
+        {
+          userId: { $eq: userObjId },
+          isRevoked: { $eq: true },
+          revokedReason: { $eq: OWNER_DEACTIVATED },
+        },
+        { revokedReason: OWNER_REMOVED },
+      );
+    }
+  }
+
+  async deleteRevokedAccessForUser(
+    orgId: string,
+    userId: string,
+  ): Promise<number> {
+    const { deletedCount } = await OAuthAccessToken.deleteMany({
+      orgId: { $eq: oid(orgId) },
+      userId: { $eq: oid(userId) },
+      isRevoked: { $eq: true },
+    });
+    return deletedCount;
   }
 
   async revokeAllForClientUser(
@@ -226,6 +266,34 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
       OAuthRefreshToken.updateMany(
         { clientId: { $eq: clientId }, userId: userObjId, isRevoked: false },
         { isRevoked: true, revokedAt: new Date(), revokedReason: reason },
+      ),
+    ]);
+  }
+
+  async revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
+    reason: string,
+  ): Promise<void> {
+    const held = {
+      clientId: { $eq: clientId },
+      userId: oid(userId),
+      isRevoked: false,
+    };
+    const revoked = {
+      isRevoked: true,
+      revokedAt: new Date(),
+      revokedReason: reason,
+    };
+    await Promise.all([
+      OAuthAccessToken.updateMany(
+        { ...held, parentRefreshTokenId: oid(signInId) },
+        revoked,
+      ),
+      OAuthRefreshToken.updateMany(
+        { ...held, previousTokenHash: { $eq: signInId } },
+        revoked,
       ),
     ]);
   }
@@ -333,7 +401,23 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
         revokedReason: reason,
       },
     );
-    return result.modifiedCount > 0;
+    if (result.modifiedCount > 0) return true;
+    const cleared = await OAuthAccessToken.updateOne(
+      {
+        _id: { $eq: oid(id) },
+        clientId: { $eq: clientId },
+        isRevoked: { $eq: true },
+        revokedReason: { $eq: OWNER_REMOVED },
+      },
+      {
+        $set: {
+          revokedBy: oid(revokedBy),
+          ...(reason === undefined ? {} : { revokedReason: reason }),
+        },
+        ...(reason === undefined ? { $unset: { revokedReason: 1 } } : {}),
+      },
+    );
+    return cleared.modifiedCount > 0;
   }
 
   async listLiveForClient(
@@ -380,12 +464,19 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     }).exec();
   }
 
-  async listLiveAccessForClientPage(
+  async listAccessForClientPage(
     clientId: string,
     page: number,
     limit: number,
   ): Promise<{ rows: AccessTokenDto[]; total: number }> {
-    const filter = { clientId: { $eq: clientId }, ...liveSince() };
+    const filter = {
+      clientId: { $eq: clientId },
+      expiresAt: { $gt: new Date() },
+      $or: [
+        { isRevoked: { $eq: false } },
+        { revokedReason: { $eq: OWNER_REMOVED } },
+      ],
+    };
     const [tokens, total] = await Promise.all([
       OAuthAccessToken.find(filter)
         .sort({ createdAt: -1, _id: -1 })
@@ -462,6 +553,20 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
     });
   }
 
+  async hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    const filter = {
+      clientId: { $eq: clientId },
+      $or: [{ expiresAt: { $gt: new Date() } }, { createdAt: { $gt: since } }],
+    };
+    const found = await Promise.all([
+      OAuthAccessToken.exists(filter),
+      OAuthRefreshToken.exists(filter),
+      AuthorizationCode.exists(filter),
+      OAuthDeviceCode.exists(filter),
+    ]);
+    return found.some((f) => f !== null);
+  }
+
   async createDevice(input: NewDeviceCode): Promise<void> {
     try {
       await OAuthDeviceCode.create({
@@ -499,19 +604,40 @@ export class MongoOAuthTokenRepository implements OAuthTokenRepository {
           orgId: string;
         },
   ): Promise<void> {
-    await OAuthDeviceCode.updateOne(
-      { _id: oid(id) },
+    if (decision.status !== OAuthDeviceCodeStatus.APPROVED) {
+      // A denial leaves an approved request as it is, as on PostgreSQL, and says so rather than report a denial that never happened.
+      const denied = await OAuthDeviceCode.updateOne(
+        {
+          _id: oid(id),
+          status: {
+            $in: [OAuthDeviceCodeStatus.PENDING, OAuthDeviceCodeStatus.DENIED],
+          },
+        },
+        { $set: { status: decision.status } },
+      );
+      if (denied.matchedCount !== 1)
+        throw new ConflictError(
+          'This device authorization can no longer be denied.',
+        );
+      return;
+    }
+    const approver = {
+      status: OAuthDeviceCodeStatus.APPROVED,
+      userId: oid(decision.userId),
+      orgId: oid(decision.orgId),
+    };
+    // Only a pending request, or one this person already approved (a repeated confirm): a decided request stays decided.
+    const approved = await OAuthDeviceCode.updateOne(
       {
-        $set:
-          decision.status === OAuthDeviceCodeStatus.APPROVED
-            ? {
-                status: decision.status,
-                userId: oid(decision.userId),
-                orgId: oid(decision.orgId),
-              }
-            : { status: decision.status },
+        _id: oid(id),
+        $or: [{ status: OAuthDeviceCodeStatus.PENDING }, approver],
       },
+      { $set: approver },
     );
+    if (approved.matchedCount !== 1)
+      throw new ConflictError(
+        'This device authorization can no longer be approved.',
+      );
   }
 
   async recordDevicePoll(id: string, at: Date): Promise<void> {

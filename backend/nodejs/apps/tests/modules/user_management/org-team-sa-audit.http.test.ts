@@ -14,7 +14,6 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import express from 'express';
-import winston from 'winston';
 import sharp from 'sharp';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
@@ -43,12 +42,14 @@ import * as groupRepo from '../../../src/libs/repositories/group';
 import * as orgRepo from '../../../src/libs/repositories/org';
 import * as activityRepo from '../../../src/libs/repositories/activity';
 import * as pictureRepo from '../../../src/libs/repositories/picture';
+import * as projectRepo from '../../../src/libs/repositories/project';
 import * as oauthAppRepo from '../../../src/libs/repositories/oauth-app';
 import * as seam from '../../../src/libs/services/structured-logging';
 import { FakeBackend, Reply } from '../tokens_manager/routes/connectors-http-harness';
 import { registerUpstreams } from '../../../src/libs/http/upstream-call';
 import { registerAppUpstreams } from '../../../src/modules/tokens_manager/config/config';
 import { recordOrgHarnessReader } from '../../../src/modules/agent-harness/config';
+import { captureLogRecords } from '../../helpers/log-capture';
 
 const JWT_SECRET = 'n4c-audit-jwt-secret';
 const SCOPED_SECRET = 'n4c-audit-scoped-secret';
@@ -98,7 +99,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   let restoreInFlight: boolean;
   let activeKeys: number | undefined;
 
-  const root = () => (Logger.getInstance() as any).logger as winston.Logger;
   const token = (u: Row) => authJwtGenerator(JWT_SECRET, u.email, u._id, u.orgId, u.fullName, 'business', u.role);
   const live = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && !u.isDeleted) ?? null;
   const liveSa = (o: string, id: string) => users.find((u) => u._id === id && u.orgId === o && u.kind === 'service' && !u.isDeleted) ?? null;
@@ -123,7 +123,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
 
   async function send(method: string, path: string, who: Row, init: { body?: unknown; form?: FormData } = {}) {
     records.length = 0;
-    const headers: Record<string, string> = { 'x-request-id': `${OUR_REQUESTS}-${++seq}`, authorization: `Bearer ${token(who)}` };
+    const requestId = `${OUR_REQUESTS}-${++seq}`;
+    const headers: Record<string, string> = { 'x-request-id': requestId, authorization: `Bearer ${token(who)}` };
     if (init.body !== undefined) headers['content-type'] = 'application/json';
     const res = await fetch(`${baseUrl}${path}`, {
       method,
@@ -134,12 +135,15 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     const text = await res.text();
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : undefined; } catch { /* plain text */ }
-    // The access line is written on 'close'; wait for it, bounded, so every test sees whole requests.
+    // The access line is written on 'close', which can land after the next request has started: wait for this
+    // request's own, bounded, and keep only its lines, so a late line of the one before can neither end the wait
+    // early nor be counted here.
     const deadline = Date.now() + 2000;
-    while (!records.some((r) => r.message === 'http.request.end')) {
+    while (!records.some((r) => r.message === 'http.request.end' && r.request_id === requestId)) {
       if (Date.now() > deadline) expect.fail(`no http.request.end; saw ${records.map((r) => r.message).join(', ')}`);
       await new Promise((resolve) => setImmediate(resolve));
     }
+    records.splice(0, records.length, ...records.filter((r) => r.request_id === requestId));
     return { status: res.status, body: parsed };
   }
   const call = (method: string, path: string, who: Row, body?: unknown) => send(method, path, who, { body });
@@ -148,7 +152,6 @@ describe('org, team and service-account audit lines (HTTP)', function () {
   after(async () => { await backend.stop(); });
 
   beforeEach(async () => {
-    records = [];
     backend.reset();
     logo = { logo: 'bG9nbw==' };
     publishFails = false;
@@ -156,11 +159,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     createRace = false;
     restoreInFlight = false;
     activeKeys = undefined;
-    root().level = 'debug';
-    sinon.stub(winston.Logger.prototype, 'log').callsFake(function (this: unknown, info: Row) {
-      if (String(info.request_id).startsWith(OUR_REQUESTS)) records.push(info);
-      return this;
-    } as any);
+    // Every winston root at every level; only this file's requests count.
+    records = captureLogRecords((r) => String(r.request_id).startsWith(OUR_REQUESTS));
     const mk = (fullName: string, email: string, role: string, extra: Row = {}): Row =>
       ({ _id: oid(), orgId, email, fullName, role, hasLoggedIn: true, isDeleted: false, kind: 'user', ...extra });
     ada = mk('Ada Lovelace', 'ada@acme.test', 'admin');
@@ -183,7 +183,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       getRoleSnapshot: async (o: string, id: string) => { const u = live(o, id); return u ? { role: u.role, kind: u.kind } : null; },
       getByEmail: async (e: string) => users.find((u) => u.email === e) ?? null,
       create: async (o: string, f: Row) => {
-        if (createRace) throw new UniqueConstraintError('users', 'email');
+        if (createRace) throw new UniqueConstraintError('users', { key: 'email' });
         const u = { _id: oid(), orgId: o, isDeleted: false, ...f }; users.push(u); return { ...u };
       },
       restoreServiceAccount: async (o: string, id: string, f: Row) => {
@@ -205,6 +205,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       removeFromAll: async () => undefined,
     }));
     sinon.stub(orgRepo, 'getOrgRepository').returns(fake('org', {
+      isActive: async () => true,
       getLive: async (o: string) => (o === orgId ? { _id: orgId, registeredName: 'Acme Ltd', isDeleted: false } : null),
       update: async (o: string, f: Row) => ({ _id: o, ...f }),
       softDelete: async (o: string) => ({ _id: o, isDeleted: true }),
@@ -214,6 +215,8 @@ describe('org, team and service-account audit lines (HTTP)', function () {
     }));
     sinon.stub(activityRepo, 'getActivityRepository').returns(fake('activity', { latestSessionEnding: async () => null, latestPasswordChange: async () => null }));
     sinon.stub(pictureRepo, 'getPictureRepository').returns(fake('picture', { listSet: async () => [] }));
+    // What a deleted account owned goes to the admin who deletes it.
+    sinon.stub(projectRepo, 'getProjectRepository').returns(fake('project', { transferOwner: async () => [] }));
     const tokenApp = { clientId: `svc-system:${orgId}` };
     sinon.stub(oauthAppRepo, 'getOAuthAppRepository').returns(fake('oauth-app', {
       findByClientId: async () => tokenApp,
@@ -232,7 +235,7 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       revokeDelegatedTokensForActor: async () => 0,
       revokeAllTokensForApp: async () => undefined,
     };
-    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'] };
+    const configService = { getMcpScopes: async () => ['kb:read', 'semantic:write', 'agent:execute'], getMcpScopesVersion: async () => undefined };
     const scopeValidator = { validateScopesForApp: () => undefined, getScopeDefinitions: () => [] };
     const delegation = { revokeAllForServiceAccount: async () => undefined };
     const tokenService = new ServiceTokenService(...([logger, { encrypt: (s: string) => s }, configService, oauthTokens, scopeValidator, delegation] as unknown as ConstructorParameters<typeof ServiceTokenService>));
@@ -349,9 +352,9 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       expect(audits()).to.deep.equal([{ event: 'team.create', outcome: 'success', reason: 'no_team_id', actor: ada._id }]);
     });
 
-    it('T1b [guard] the team service fails → 500, no line', async () => {
+    it('T1b [guard] the team service fails → 502, no line', async () => {
       reply('POST', '/api/v1/entity/team', refused(500, 'Failed to create team'));
-      expect((await call('POST', '/api/v1/teams', ada, { name: TEAM_NAME, userIds: [max._id] })).status).to.equal(500);
+      expect((await call('POST', '/api/v1/teams', ada, { name: TEAM_NAME, userIds: [max._id] })).status).to.equal(502);
       expect(audits()).to.deep.equal([]);
     });
 
@@ -417,6 +420,15 @@ describe('org, team and service-account audit lines (HTTP)', function () {
       reply('PUT', teamPath(TEAM_ID), refused(409, 'A team with this name already exists'));
       expect((await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { name: 'Taken' })).status).to.equal(409);
       expect(audits()).to.deep.equal([{ event: 'team.update', outcome: 'failure', reason: 'name_taken', actor: ada._id, target: TEAM_ID }]);
+    });
+
+    it('T5c another edit of the team kept winning (409 with its own reason) → no name_taken line; the reader gets its words', async () => {
+      const message = 'Someone else changed this team at the same time. Refresh the page and try again.';
+      reply('PUT', teamPath(TEAM_ID), { status: 409, body: { detail: { reasonCode: 'team_changed_meanwhile', message } } });
+      const res = await call('PUT', `/api/v1/teams/${TEAM_ID}`, ada, { updateUserRoles: [{ userId: max._id, role: 'WRITER' }] });
+      expect(res.status).to.equal(409);
+      expect(res.body.error).to.include({ message, reasonCode: 'team_changed_meanwhile' });
+      expect(audits()).to.deep.equal([]);
     });
 
     it('T6 delete → team.delete success', async () => {

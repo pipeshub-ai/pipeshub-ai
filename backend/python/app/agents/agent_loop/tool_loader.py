@@ -15,7 +15,7 @@ The loader's responsibility is loading and registration: of each attached
 toolset, only the tools picked for the agent (`agent_toolsets[].tools`).
 Policy on how tools are called is a separate concern. It does, however,
 record WHY a toolset failed to load into `context.toolset_load_failures`
-(`"not_authenticated"` vs `"error"`) and WHICH loaded toolsets are
+(`"not_authenticated"`, `"misconfigured"` or `"error"`) and WHICH loaded toolsets are
 `essential=True` metadata into `context.essential_toolset_names`, and which
 instance each external toolset tool runs on, for the approval gate
 (`tool_approvals.TOOLSET_TOOLS_BY_PATH`) — all facts only this loop can
@@ -40,6 +40,7 @@ from app.agent_loop_lib.tools.tags import (
     PROVIDER_TAG_KEY,
     TAG_EFFECT_READ,
     TAG_EFFECT_WRITE,
+    TAG_PEOPLE_ENUMERATE,
     TAG_PROVIDER_PLATFORM,
     TAG_SINK_NONE,
     TAG_UI_ONLY,
@@ -62,8 +63,10 @@ from app.connectors.core.registry.tool_builder import ToolProvider
 from app.harness.tool_identity.settings import instance_tool_ids_enabled
 from app.services.artifact_registry.models import artifact_owner_id
 from app.services.graph_db.interface.graph_db_provider import CONNECTION_APPS_FILTER_KEY
+from app.sources.client.config_error import ClientConfigError
 from app.utils.error_class import log_failure
 from app.utils.logging_fields import log_event, log_once
+from app.utils.record_access import knowledge_user_id_of
 from harness_core.mcp_hub.names import export_description
 from harness_core.tool_identity import ToolBinding, scoped_group, scoped_tool
 
@@ -72,6 +75,7 @@ if TYPE_CHECKING:
 
     from app.agent_loop_lib.tools.base import Tool
     from app.agents.agent_loop.context import AgentContext
+    from app.agents.agent_tool_confirmation import CredentialAccount
     from app.web.models import CallerContext
     from app.web.services import WebFetchService
 
@@ -224,6 +228,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
         and allowed_sql_connector_ids
     ):
         try:
+            from app.services.artifact_registry import Actor
             from app.utils.execute_query import create_execute_query_tool
             execute_query_tool = create_execute_query_tool(
                 config_service=config_service,
@@ -231,7 +236,8 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 org_id=state.get("org_id"),
                 conversation_id=state.get("conversation_id"),
                 blob_store=state.get("blob_store"),
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
+                run_id=Actor.from_context(context).run_id,
                 allowed_connector_ids=allowed_sql_connector_ids,
                 artifact_owner_user_id=artifact_owner_id(state),
             )
@@ -259,7 +265,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 blob_store=state.get("blob_store"),
                 config_service=config_service,
                 tool_state=state,
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
                 caller_user_id=caller_user_id_of(state.get("user_info")),
             )
             setattr(slack_thread_tool, "_original_name", "slack.fetch_slack_thread")
@@ -272,7 +278,7 @@ def _build_dynamic_tools(context: "AgentContext") -> list["Tool"]:
                 config_service=config_service,
                 graph_provider=state.get("graph_provider"),
                 org_id=state.get("org_id", ""),
-                user_id=state.get("user_id"),
+                user_id=knowledge_user_id_of(state),
                 caller_user_id=caller_user_id_of(state.get("user_info")),
                 tool_state=state,
             )
@@ -345,6 +351,73 @@ def _page_image_options(web_search_config: dict, fetch_service: "WebFetchService
     return {"image_loader": load, "max_images": settings["maxImages"]}
 
 
+def shares_credential(context: "AgentContext") -> bool:
+    """The run's tools use a credential that is not the asker's own: a service account agent's."""
+    owner = context.credential_owner
+    return bool(owner) and owner != context.user_id
+
+
+class PeopleListGate:
+    """Which `people=enumerate` tools a run on a shared credential may be offered: only those the agent's tool
+    list names and an org admin confirmed (`agent_tool_confirmation`: a confirmation covers the tools selected
+    when it was given, on the toolset instances bound then, with the credentials they held then). The
+    confirmation is read once per load, and only when such a tool is named; a read that fails raises, so the
+    toolset fails to load rather than offer them."""
+
+    def __init__(self, context: "AgentContext") -> None:
+        self._context = context
+        self._confirmation: dict[str, Any] | None = None
+        self._confirmed: dict[str, frozenset[str]] | None = None
+
+    async def _confirmed_tools(self) -> dict[str, frozenset[str]]:
+        if self._confirmed is None:
+            from app.agents.agent_tool_confirmation import (
+                confirmed_tools,
+                read_confirmation,
+            )
+
+            context = self._context
+            self._confirmation = await read_confirmation(
+                context.config_service, context.org_id, str(context.credential_owner or ""),
+            )
+            self._confirmed = confirmed_tools(self._confirmation, context.agent_toolsets)
+        return self._confirmed
+
+    async def hold(
+        self, ts_name: str, tools: list["Tool"], selected: set[str] | None, *,
+        instance_id: str | None = None, account: "CredentialAccount | None" = None,
+    ) -> list["Tool"]:
+        """``account``: the credential the toolset's client on ``instance_id`` was built with, which a
+        confirmation must cover (None: unknown, so not covered)."""
+        listing = [t for t in tools if TAG_PEOPLE_ENUMERATE in t.tags]
+        if not listing or not shares_credential(self._context):
+            return tools
+        # Not named on the agent: never offered by default. Named: offered once an admin confirmed that tool.
+        if selected is None:
+            held, reason = {t.name for t in listing}, "not_selected"
+        else:
+            from app.agents.agent_tool_confirmation import admits_credential, confirmed_instance_tools
+
+            confirmed = await self._confirmed_tools()
+            # Only what the agent names now: an entry with no tools loads them all, and a confirmation given when an
+            # earlier list named a listing tool must not bring it back.
+            covered = {
+                tool for name, names in confirmed.items() if configured_name_matches(ts_name, name) for tool in names
+            } & selected
+            # Confirmed for this instance's entry: a tool the admin saw picked on another instance of the type is not.
+            covered &= confirmed_instance_tools(self._confirmation).get(str(instance_id or ""), frozenset())
+            held, reason = {t.name for t in listing if _short_name(t) not in covered}, "not_confirmed"
+            if len(held) < len(listing) and not admits_credential(self._confirmation, instance_id, account):
+                held, reason = {t.name for t in listing}, "credential_not_confirmed"
+        if not held:
+            return tools
+        log_event(
+            logger, "toolset.people_lists_held", toolset=ts_name, tools=len(held),
+            agent_key=self._context.credential_owner, reason=reason,
+        )
+        return [t for t in tools if t.name not in held]
+
+
 def _normalized_toolset_name(toolset: dict) -> str:
     """An agent toolset entry's name in the form `configured_name_matches` compares."""
     return (toolset.get("name") or "").lower().replace(" ", "").replace("_", "")
@@ -377,6 +450,7 @@ class PipesHubToolLoader:
         toolset_reg = get_toolset_registry()
 
         instance_creator = ToolInstanceCreator(context)
+        people_lists = PeopleListGate(context)
         loaded_apps: set[str] = set()
         tool_count = 0
 
@@ -443,6 +517,7 @@ class PipesHubToolLoader:
                         ts_path_prefix,
                         target=target,
                         external=external,
+                        people_lists=people_lists,
                     )
                 loaded_apps.add(ts_name)
             except Exception as e:
@@ -453,6 +528,17 @@ class PipesHubToolLoader:
                 # summary) can proactively tell the user to authenticate
                 # instead of the toolset silently vanishing with no signal
                 # (see AgentContext.toolset_load_failures's docstring).
+                if isinstance(e, ClientConfigError):
+                    # Settings whoever set the toolset up must fix: our own message, for the agent to pass on.
+                    context.toolset_load_failures[ts_name] = "misconfigured"
+                    context.toolset_misconfigurations[ts_name] = str(e)
+                    if e.fix:
+                        context.toolset_config_fixes[ts_name] = e.fix
+                    log_failure(
+                        logger, "toolset.load_failed", e, toolset=ts_name, outcome="failure", reason="misconfigured",
+                        level=logging.WARNING, include_error_text=False,
+                    )
+                    continue
                 reason = "not_authenticated" if _is_auth_error(e) else "error"
                 context.toolset_load_failures[ts_name] = reason
                 # Once, here (the instance creator raises): no error text, a provider's answer can quote the request.
@@ -491,6 +577,7 @@ class PipesHubToolLoader:
         *,
         target: dict | None,
         external: bool,
+        people_lists: PeopleListGate | None = None,
     ) -> int:
         """Registers one toolset: the type's (``target`` None, today's names) or one configured
         instance's, under its own group and paths; records each tool's binding. Returns the count."""
@@ -542,8 +629,28 @@ class PipesHubToolLoader:
             if ui_only:
                 tools = [t for t in tools if TAG_UI_ONLY not in t.tags]
                 log_event(logger, "toolset.ui_tools_withheld", level=logging.DEBUG, toolset=ts_name, tools=len(ui_only))
+        # Tools merged into another this request: still callable by
+        # their old name, never offered (``retired_tools_for_request``).
+        retired = (
+            instance.retired_tools_for_request(toolset.tools)
+            if callable(getattr(ts_class, "retired_tools_for_request", None)) else []
+        )
         is_internal = ts_meta.get("isInternal", False)
-        selected = None if is_internal else PipesHubToolLoader._selected_tool_names(ts_name, context.agent_toolsets)
+        # The type's toolset runs with the bound instance's credential: another instance's entries pick nothing here.
+        bound_instance = binding.get("instanceId") if binding is not None else None
+        selected = None if is_internal else PipesHubToolLoader._selected_tool_names(
+            ts_name, context.agent_toolsets, instance_id=instance_id,
+            bound_instance_id=str(bound_instance) if instance_id is None and bound_instance else None,
+        )
+        # An entry with no tools loads them all, but a listing tool is offered only where some entry names it.
+        explicit = None if is_internal else PipesHubToolLoader._selected_tool_names(
+            ts_name, context.agent_toolsets, instance_id=instance_id,
+            bound_instance_id=str(bound_instance) if instance_id is None and bound_instance else None,
+            explicit_only=True,
+        )
+        if selected is not None and retired:
+            # An agent saved with a merged tool picked gets what it was merged into.
+            selected = selected | {successor for t, successor in retired if _short_name(t) in selected}
         if selected is not None:
             # Same name the agent builder lists and saves: the last segment of the @tool path.
             tools = [t for t in tools if t.declared_path.rsplit("/", 1)[-1] in selected]
@@ -552,7 +659,19 @@ class PipesHubToolLoader:
             stale = selected - {t.declared_path.rsplit("/", 1)[-1] for t in toolset.tools}
             if stale:
                 log_event(logger, "toolset.tools_missing", level=logging.WARNING, toolset=ts_name, missing=len(stale))
-        bound_instance = binding.get("instanceId") if binding is not None else None
+        gate = people_lists or PeopleListGate(context)
+        account = instance_creator.credential_account(str(bound_instance) if bound_instance else None)
+        named = selected if selected is not None else explicit
+        if named is not None and retired:
+            named = named | {successor for t, successor in retired if _short_name(t) in named}
+        tools = await gate.hold(ts_name, tools, named, instance_id=bound_instance, account=account)
+        if retired:
+            kept = {
+                t.name for t in await gate.hold(
+                    ts_name, [t for t, _ in retired], named, instance_id=bound_instance, account=account,
+                )
+            }
+            retired = [(t, successor) for t, successor in retired if t.name in kept]
         if bound_instance:
             from app.harness.write_identity.ports import write_identity_port
 
@@ -600,6 +719,16 @@ class PipesHubToolLoader:
                     t.declared_path.rsplit("/", 1)[-1],
                 )
 
+        for t, _ in retired:
+            if selected is not None and _short_name(t) not in selected:
+                continue
+            try:
+                registry.register_hidden_tool(t, extra_tags=provider_tags)
+            except (DuplicateToolPathError, DuplicateToolNameError):
+                continue
+        if retired:
+            log_event(logger, "toolset.retired_tools_callable", level=logging.DEBUG, toolset=ts_name, tools=len(retired))
+
         registered_names = [t.name for t in toolset.tools if registry.has(t.name)]
         if registered_names:
             try:
@@ -631,25 +760,43 @@ class PipesHubToolLoader:
         return any(configured_name_matches(ts_name, cfg_name) for cfg_name in configured_apps)
 
     @staticmethod
-    def _selected_tool_names(ts_name: str, agent_toolsets: list[dict]) -> set[str] | None:
+    def _selected_tool_names(
+        ts_name: str, agent_toolsets: list[dict], *, instance_id: str | None = None,
+        bound_instance_id: str | None = None, explicit_only: bool = False,
+    ) -> set[str] | None:
         """The tool names picked for toolset *ts_name* — in the agent builder,
         narrowed by the chat composer's picks — across every entry for it (the
-        assistant has one per instance). ``None`` when any entry lists no tool:
-        an entry saved without tools has always loaded all of them.
+        assistant has one per instance), or, for one instance's toolset
+        (``instance_id``), across that instance's entries only: another
+        instance's picks run with another account. ``bound_instance_id``: the
+        type's toolset runs with that instance's credential, so only its entries
+        and entries saved without an instance count. ``None`` when any entry lists
+        no tool: an entry saved without tools has always loaded all of them.
+        ``explicit_only``: the names entries list, ignoring entries that list none.
         """
         selected: set[str] = set()
         for ts in agent_toolsets:
             name = _normalized_toolset_name(ts)
             if not name or not configured_name_matches(ts_name, name):
                 continue
+            entry_instance = str(ts.get("instanceId") or "")
+            if instance_id is not None and entry_instance != instance_id:
+                continue
+            if bound_instance_id is not None and entry_instance and entry_instance != bound_instance_id:
+                continue
             picked = {
                 tool_name for t in ts.get("tools") or []
                 if isinstance(t, dict) and isinstance(tool_name := t.get("name"), str) and tool_name
             }
-            if not picked:
+            if not picked and not explicit_only:
                 return None
             selected |= picked
         return selected or None
+
+
+def _short_name(tool: "Tool") -> str:
+    """The name the agent builder lists and saves: the last segment of the @tool path."""
+    return tool.declared_path.rsplit("/", 1)[-1]
 
 
 __all__ = ["PipesHubToolLoader", "toolset_provider_tags"]

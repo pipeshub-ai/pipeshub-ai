@@ -1,10 +1,13 @@
 import 'reflect-metadata';
+import { EventEmitter } from 'events';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
 import {
   OutboxDispatcher,
+  changeLaneConcurrency,
   kickOutbox,
+  wakeOutbox,
 } from '../../../../src/libs/services/outbox/outbox.dispatcher';
 import {
   setOutboxRepository,
@@ -12,6 +15,12 @@ import {
   type OutboxRepository,
 } from '../../../../src/libs/repositories/outbox';
 import { OutboxEvent } from '../../../../src/libs/repositories/outbox/schema/outbox.schema';
+import { outboxAppended } from '../../../../src/libs/repositories/outbox/wake';
+import {
+  getRootId,
+  runWithRequestContext,
+  withRequestIdHeader,
+} from '../../../../src/libs/context/request-context';
 
 function makeLogger() {
   return {
@@ -103,6 +112,26 @@ describe('OutboxDispatcher', () => {
       value: '{"eventType":"userAdded"}',
     });
     expect(update.firstCall.args[1].$set.status).to.equal('published');
+  });
+
+  it('delivers an event under the id of the request that stored it, or a fresh sys- root', async () => {
+    const stored = runWithRequestContext({ rootId: 'web-abc' }, () =>
+      withRequestIdHeader({ eventType: 'userAdded' }),
+    );
+    expect(stored).to.deep.equal({ eventType: 'userAdded', 'x-request-id': 'web-abc' });
+    expect(withRequestIdHeader({ eventType: 'x' })).to.deep.equal({ eventType: 'x' });
+
+    stubClaims([row({ headers: stored }), row()]);
+    const seen: (string | undefined)[] = [];
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async () => {
+        seen.push(getRootId());
+      }),
+    });
+    await new OutboxDispatcher(producer as any, makeLogger() as any).drain();
+
+    expect(seen[0]).to.equal('web-abc');
+    expect(seen[1]).to.match(/^sys-/);
   });
 
   it('keeps a failed event for another try instead of losing it', async () => {
@@ -324,6 +353,177 @@ describe('OutboxDispatcher', () => {
     release!();
     await first;
   });
+
+  describe('waking instead of waiting for the poll', () => {
+    /** Lets the stubbed database calls of a pass run; nothing here waits on a timer. */
+    const settle = async () => {
+      for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    };
+    /** A poll so long that only a wake can have delivered anything in a test. */
+    const NEVER = 60 * 60 * 1000;
+    let running: OutboxDispatcher[] = [];
+    const startDispatcher = (producer: ReturnType<typeof makeProducer>, logger = makeLogger(), inserts: (() => unknown) | null = null) => {
+      const dispatcher = new OutboxDispatcher(producer as any, logger as any, NEVER, undefined, { inserts: inserts as any });
+      dispatcher.start();
+      running.push(dispatcher);
+      return dispatcher;
+    };
+    afterEach(async () => {
+      await Promise.all(running.map((d) => d.stop()));
+      running = [];
+    });
+
+    it('a row written outside a transaction goes out at once', async () => {
+      stubClaims([row()]);
+      const producer = makeProducer();
+      startDispatcher(producer);
+
+      wakeOutbox();
+      await settle();
+
+      expect(producer.publish.calledOnce).to.equal(true);
+    });
+
+    it('a row written in a transaction goes out once its session ends, never before the commit, and several rows wake it once', async () => {
+      const { find } = stubClaims([row()]);
+      const producer = makeProducer();
+      startDispatcher(producer);
+      const session = new EventEmitter();
+
+      wakeOutbox(session as never);
+      wakeOutbox(session as never);
+      await settle();
+      expect(find.called, 'nothing is looked for before the commit').to.equal(false);
+      expect(session.listenerCount('ended')).to.equal(1);
+
+      session.emit('ended');
+      await settle();
+      expect(producer.publish.calledOnce).to.equal(true);
+    });
+
+    it('a wake during a pass makes it look once more, so a row written meanwhile is not left for the poll', async () => {
+      const first = row();
+      const second = row({ orderingKey: 'user:org-1:user-2' });
+      const page = (rows: unknown[]) =>
+        ({ sort: () => ({ skip: (n: number) => ({ limit: () => ({ exec: async () => (n === 0 ? rows : []) }) }) }) }) as any;
+      const find = sinon.stub(OutboxEvent, 'find');
+      find.onCall(0).returns(page([first]));
+      find.onCall(1).returns(page([]));
+      find.onCall(2).returns(page([second]));
+      find.returns(page([]));
+      sinon.stub(OutboxEvent, 'exists').resolves(null as any);
+      const claim = sinon.stub(OutboxEvent, 'findOneAndUpdate');
+      claim.onCall(0).returns({ exec: async () => first } as any);
+      claim.onCall(1).returns({ exec: async () => second } as any);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const producer = makeProducer({ publish: sinon.stub().onFirstCall().callsFake(() => gate).resolves() });
+      const dispatcher = startDispatcher(producer);
+
+      const pass = dispatcher.drain();
+      await settle();
+      // The second row is written while the first is being published.
+      wakeOutbox();
+      release();
+      expect(await pass).to.equal(2);
+      expect(producer.publish.args.map((a) => a[1].key)).to.deep.equal(['userAdded', 'userAdded']);
+      expect(find.callCount).to.equal(4);
+    });
+
+    it('a row another instance wrote wakes it through the insert stream; a stream that breaks opens again while the poll carries on', async () => {
+      const clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+      try {
+        stubClaims([row()]);
+        const producer = makeProducer();
+        const logger = makeLogger();
+        const streams: Array<EventEmitter & { close: sinon.SinonStub }> = [];
+        const open = sinon.stub().callsFake(() => {
+          const stream = Object.assign(new EventEmitter(), { close: sinon.stub().resolves() });
+          streams.push(stream);
+          return stream;
+        });
+        const dispatcher = startDispatcher(producer, logger, open);
+        expect(open.callCount).to.equal(1);
+
+        streams[0]!.emit('change', { _id: { _data: 'token' } });
+        await settle();
+        expect(producer.publish.calledOnce).to.equal(true);
+
+        streams[0]!.emit('error', new Error('primary stepped down'));
+        expect(logger.warn.calledOnce).to.equal(true);
+        expect(streams[0]!.close.calledOnce).to.equal(true);
+        clock.tick(999);
+        expect(open.callCount).to.equal(1);
+        clock.tick(1);
+        expect(open.callCount).to.equal(2);
+
+        await dispatcher.stop();
+        expect(streams[1]!.close.calledOnce).to.equal(true);
+        clock.tick(60_000);
+        expect(open.callCount).to.equal(2);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it('a stopped dispatcher is not woken', async () => {
+      const { find } = stubClaims([row()]);
+      const dispatcher = startDispatcher(makeProducer());
+      await dispatcher.stop();
+
+      wakeOutbox();
+      await settle();
+
+      expect(find.called).to.equal(false);
+    });
+
+    it('opens no insert stream on a standalone server, where there are none', () => {
+      const before = process.env.REPLICA_SET_AVAILABLE;
+      process.env.REPLICA_SET_AVAILABLE = 'false';
+      try {
+        const logger = makeLogger();
+        const dispatcher = new OutboxDispatcher(makeProducer() as any, logger as any, NEVER);
+        dispatcher.start();
+        running.push(dispatcher);
+        expect(logger.info.firstCall.args[1]).to.deep.include({ wakesOnInsert: false });
+      } finally {
+        if (before === undefined) delete process.env.REPLICA_SET_AVAILABLE;
+        else process.env.REPLICA_SET_AVAILABLE = before;
+      }
+    });
+
+    // With the replica-set flag on, the insert stream opens exactly when the outbox lives on MongoDB.
+    for (const [store, keep, wakes] of [
+      ['postgres', undefined, false],
+      ['postgres', 'outbox', true],
+      ['mongo', undefined, true],
+    ] as const) {
+      it(`DOC_STORE=${store}${keep ? ` keeping ${keep} on MongoDB` : ''}: ${wakes ? 'opens' : 'opens no'} MongoDB insert stream`, () => {
+        const before = { rs: process.env.REPLICA_SET_AVAILABLE, store: process.env.DOC_STORE, keep: process.env.DOC_STORE_MONGO_REPOS };
+        process.env.REPLICA_SET_AVAILABLE = 'true';
+        process.env.DOC_STORE = store;
+        if (keep) process.env.DOC_STORE_MONGO_REPOS = keep;
+        else delete process.env.DOC_STORE_MONGO_REPOS;
+        // A fake stream, so the case that opens one touches no database; put back in `finally` whatever happens.
+        const opened = sinon.stub(OutboxDispatcher.prototype as any, 'watchInserts');
+        try {
+          const logger = makeLogger();
+          const dispatcher = new OutboxDispatcher(makeProducer() as any, logger as any, NEVER);
+          dispatcher.start();
+          running.push(dispatcher);
+          expect(logger.info.firstCall.args[1]).to.deep.include({ wakesOnInsert: wakes });
+        } finally {
+          opened.restore();
+          for (const [k, v] of [['REPLICA_SET_AVAILABLE', before.rs], ['DOC_STORE', before.store], ['DOC_STORE_MONGO_REPOS', before.keep]] as const) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+          }
+        }
+      });
+    }
+  });
 });
 
 /**
@@ -467,5 +667,170 @@ describe('kickOutbox', () => {
 
     kickOutbox();
     expect(producer.publish.called).to.equal(false);
+  });
+});
+
+describe('dispatch lanes', () => {
+  const HOUR = 60 * 60 * 1000;
+  let dispatchers: OutboxDispatcher[] = [];
+  const make = (producer: unknown, options: ConstructorParameters<typeof OutboxDispatcher>[4]) => {
+    const d = new OutboxDispatcher(producer as any, makeLogger() as any, HOUR, undefined, { inserts: null, ...options });
+    dispatchers.push(d);
+    return d;
+  };
+
+  afterEach(async () => {
+    await Promise.all(dispatchers.map((d) => d.stop()));
+    dispatchers = [];
+    setOutboxRepository();
+    sinon.restore();
+  });
+
+  it('asks the store only for its lane’s topics; a dispatcher without a lane asks for every topic', async () => {
+    const claims: unknown[] = [];
+    setOutboxRepository({ claimNext: async (o: unknown) => (claims.push(o), null) } as unknown as OutboxRepository);
+    await make(makeProducer(), { topics: { only: ['conversation-changes'] } }).drain();
+    await make(makeProducer(), {}).drain();
+    expect((claims[0] as { topics?: unknown }).topics).to.deep.equal({ only: ['conversation-changes'] });
+    expect(claims[1]).to.not.have.property('topics');
+  });
+
+  it('with concurrency K publishes K rows at once, and stop waits for every pass', async () => {
+    const outbox = memoryOutbox();
+    setOutboxRepository(outbox.repo);
+    for (let i = 0; i < 8; i += 1) outbox.add(`r${i}`);
+    let inFlight = 0;
+    let most = 0;
+    const gate: Array<() => void> = [];
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async () => {
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        await new Promise<void>((resolve) => gate.push(resolve));
+        inFlight -= 1;
+      }),
+    });
+    const d = make(producer, { concurrency: 4 });
+    const drained = d.drain();
+    await until(() => gate.length === 4);
+    expect(most).to.equal(4);
+    while (outbox.published.length < 8) {
+      gate.splice(0).forEach((open) => open());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    expect(await drained).to.equal(8);
+    expect(most).to.equal(4);
+  });
+
+  it('a store that committed rows in this process wakes every started dispatcher, and a stopped one no more', async () => {
+    const outbox = memoryOutbox();
+    setOutboxRepository(outbox.repo);
+    const producer = makeProducer();
+    const d = make(producer, { topics: { only: ['conversation-changes'] } });
+    d.start();
+    outbox.add('change');
+    outboxAppended();
+    await until(() => outbox.published.length === 1);
+    await d.stop();
+    outbox.add('later');
+    outboxAppended();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(outbox.published).to.deep.equal(['change']);
+  });
+
+  it('the change lane’s concurrency: 4 by default, held to 1..16', () => {
+    expect(changeLaneConcurrency(undefined)).to.equal(4);
+    expect(changeLaneConcurrency('nope')).to.equal(4);
+    expect(changeLaneConcurrency('0')).to.equal(1);
+    expect(changeLaneConcurrency('8')).to.equal(8);
+    expect(changeLaneConcurrency('99')).to.equal(16);
+  });
+});
+
+describe('dispatch lanes: batches', () => {
+  afterEach(() => {
+    setOutboxRepository();
+    sinon.restore();
+  });
+
+  it('with a batch, publishes each claim’s rows together, marks the sent ones and leaves a failed one for its retry', async () => {
+    const rowOf = (id: string, topic = 'conversation-changes') =>
+      ({ _id: id, topic, key: id, orderingKey: id, value: '{}', status: 'publishing', attempts: 0, nextAttemptAt: new Date(), createdAt: new Date() }) as OutboxEventRow;
+    const claims = [[rowOf('a'), rowOf('b'), rowOf('bad')], []];
+    const limits: number[] = [];
+    const marked: string[][] = [];
+    const failed: string[] = [];
+    setOutboxRepository({
+      claimBatch: async (_o: unknown, limit: number) => (limits.push(limit), claims.shift() ?? []),
+      markPublished: async (id: string) => void marked.push([id]),
+      markPublishedMany: async (ids: string[]) => void marked.push([...ids]),
+      markFailed: async (id: string) => void failed.push(id),
+    } as unknown as OutboxRepository);
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async (_t: string, m: { key: string }) => {
+        if (m.key === 'bad') throw new Error('broker refused');
+      }),
+    });
+    const delivered = await new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 }).drain();
+    expect(limits).to.deep.equal([50, 50]);
+    expect(delivered).to.equal(2);
+    expect(marked.flat().sort()).to.deep.equal(['a', 'b']);
+    expect(failed).to.deep.equal(['bad']);
+  });
+
+  const batchRow = (id: string) =>
+    ({ _id: id, topic: 'conversation-changes', key: id, orderingKey: id, value: '{}', status: 'publishing', attempts: 0, nextAttemptAt: new Date(), createdAt: new Date() }) as OutboxEventRow;
+
+  it('marks a row once it is out, without waiting for a slower row of its claim', async () => {
+    const claims = [[batchRow('fast'), batchRow('slow')], []];
+    const marked: string[] = [];
+    setOutboxRepository({
+      claimBatch: async () => claims.shift() ?? [],
+      markPublished: async (id: string) => void marked.push(id),
+      markPublishedMany: async (ids: string[]) => void marked.push(...ids),
+    } as unknown as OutboxRepository);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async (_t: string, m: { key: string }) => {
+        if (m.key === 'slow') await slow;
+      }),
+    });
+    const drained = new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 }).drain();
+    await until(() => marked.includes('fast'));
+    expect(marked).to.deep.equal(['fast']);
+    release();
+    expect(await drained).to.equal(2);
+    expect(marked).to.deep.equal(['fast', 'slow']);
+  });
+
+  it('a failure that cannot be recorded ends the pass only after the claim’s other publishes have settled', async () => {
+    const claims = [[batchRow('bad'), batchRow('slow')], []];
+    setOutboxRepository({
+      claimBatch: async () => claims.shift() ?? [],
+      markPublished: async () => undefined,
+      markPublishedMany: async () => undefined,
+      markFailed: async () => {
+        throw new Error('store down');
+      },
+    } as unknown as OutboxRepository);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    let slowDone = false;
+    const producer = makeProducer({
+      publish: sinon.stub().callsFake(async (_t: string, m: { key: string }) => {
+        if (m.key === 'bad') throw new Error('broker refused');
+        await slow;
+        slowDone = true;
+      }),
+    });
+    const d = new OutboxDispatcher(producer as any, makeLogger() as any, 60_000, undefined, { inserts: null, batch: 50 });
+    let ended = false;
+    const drained = d.drain().then((n) => ((ended = true), n));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(ended).to.equal(false);
+    release();
+    await drained;
+    expect(slowDone).to.equal(true);
   });
 });

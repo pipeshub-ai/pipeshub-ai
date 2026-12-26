@@ -51,6 +51,7 @@ from app.model_gateway_main import control_plane_pin
 from app.modules.agents.qna.tool_system import code_execution_enabled
 from app.sandbox.roots import operator_root
 from app.sandbox_broker_main import warm_pool_max
+from app.utils.env_flags import env_flag
 from tests.cohesion.support import REPO_ROOT
 from tests.support.mcp_tool_admission import mcp_approvals_required  # noqa: F401 - the fixture, used by name
 from tests.unit.agents.adapter.conftest import make_context
@@ -117,7 +118,8 @@ PROBES: dict[str, Callable[[], object]] = {
     "MCP_ALLOW_CUSTOM_STDIO": custom_stdio_allowed,
     "PIPESHUB_ENABLE_SKILLS": skills_enabled,
     "PIPESHUB_ENABLE_CODE_EXECUTION": lambda: code_execution_enabled({}),  # type: ignore[arg-type]
-    "PIPESHUB_SKILLS_AUTO_APPROVE": lambda: skills_manager_config().auto_approve,
+    # Ignored by the governor; still parsed with the one vocabulary, only to log that it is ignored.
+    "PIPESHUB_SKILLS_AUTO_APPROVE": lambda: env_flag("PIPESHUB_SKILLS_AUTO_APPROVE"),
     "PIPESHUB_SKILLS_WRITE_APPROVAL": lambda: skills_manager_config().write_approval,
     "PIPESHUB_SKILLS_LEARNING_ENABLED": lambda: skills_manager_config().learning_enabled,
     "PIPESHUB_AGENT_TRANSPORT": _transport_provider,
@@ -394,10 +396,10 @@ async def test_p28_hub_off_is_todays_path_and_on_refuses_what_the_matrix_says(
 # P2.2: instance-scoped tool ids (feature instance_tool_ids)
 
 
-def test_p22_off_keys_toolsets_by_type_as_today_and_on_keeps_instances(
+def test_p22_off_refuses_two_instances_of_one_type_and_on_keeps_instances(
     monkeypatch: pytest.MonkeyPatch, all_off: None
 ) -> None:
-    from app.api.routes.agent import _parse_toolsets
+    from app.api.routes.agent import InvalidRequestError, _parse_toolsets
 
     two = [
         {"name": "jira", "instanceId": "a", "tools": [{"name": "search_issues"}]},
@@ -405,6 +407,8 @@ def test_p22_off_keys_toolsets_by_type_as_today_and_on_keeps_instances(
     ]
     assert FEATURES["instance_tool_ids"]["whenOff"] == "legacy"
     assert not instance_tool_ids_enabled()
-    assert list(_parse_toolsets(two)) == ["jira"], reason("instance_tool_ids", "INSTANCE_TOOL_IDS")
+    # Keyed by type, one instance's tools would run with the other's credentials.
+    with pytest.raises(InvalidRequestError):
+        _parse_toolsets(two)
     monkeypatch.setenv("INSTANCE_TOOL_IDS", "true")
     assert len(_parse_toolsets(two)) == 2

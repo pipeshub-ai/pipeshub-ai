@@ -16,6 +16,7 @@ import {
   registerEntityTools,
 } from './entity.tools';
 import { PUBLIC_MCP_TOOLS } from './constants/allowed-tools';
+import { AGENTS_TOOL, AGENTS_TOOL_SCOPES } from './step-up';
 
 /** One argument of a tool, flattened from its input schema for people to read. */
 export interface McpAccessToolArgument {
@@ -74,6 +75,29 @@ export function registeredTools(server: unknown): RegisteredTools {
 
 const noop = (): void => undefined;
 
+/**
+ * The package's server with the names of the tools it registered, taken as it is built: before this app registers
+ * any, whatever order the registrars are later called in. A name in neither set is this app's (`inRepoToolWrites`).
+ */
+export function withPackageTools<T extends { server: unknown }>(
+  created: T,
+): T & { fromPackage: ReadonlySet<string> } {
+  return {
+    ...created,
+    fromPackage: new Set(Object.keys(registeredTools(created.server))),
+  };
+}
+
+/**
+ * Whether a tool this app registers (not the package) writes. It writes unless it declares
+ * `readOnlyHint: true`, so a new one is hidden while write tools are off until it says otherwise.
+ */
+export function inRepoToolWrites(
+  tool: Pick<RegisteredTool, 'annotations'>,
+): boolean {
+  return tool.annotations?.readOnlyHint !== true;
+}
+
 interface JsonSchema {
   type?: string | string[];
   enum?: unknown[];
@@ -130,7 +154,8 @@ export function toolArguments(inputSchema: unknown): McpAccessToolArgument[] {
 }
 
 /**
- * The scopes a tool needs. The package states its own; the code tools need
+ * The scopes a tool needs. The package states its own; the agents tool also needs
+ * conversation:chat, since it is mounted only for a token that can chat; the code tools need
  * code:read, and the entity tools a search scope (semantic:read, or
  * semantic:write, which the query service accepts too), as the MCP endpoint
  * checks them before mounting the tools.
@@ -139,6 +164,7 @@ function toolScopes(
   name: string,
   packageScopes: (tool: string) => readonly string[] | undefined,
 ): string[] {
+  if (name === AGENTS_TOOL) return [...AGENTS_TOOL_SCOPES];
   if ((CODE_GRAPH_TOOL_NAMES as readonly string[]).includes(name))
     return ['code:read'];
   if ((ENTITY_TOOL_NAMES as readonly string[]).includes(name))
@@ -151,26 +177,30 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
     await import('@pipeshub-ai/mcp/esm/mcp-server/server.js');
   const { requiredOAuthScopes } =
     await import('@pipeshub-ai/mcp/esm/mcp-server/oauth-scopes.js');
-  const mount = (scopes?: Array<'read'>): RegisteredTools => {
-    const { server } = createMCPServer({
-      logger: {
-        level: 'error',
-        info: noop,
-        debug: noop,
-        warning: noop,
-        error: noop,
-      },
-      dynamic: false,
-      // The catalog lists what a request's server can mount, so it applies the same allowlist.
-      allowedTools: [...PUBLIC_MCP_TOOLS],
-      // Lists the citation tools, which a per-request server shows only to clients with views.
-      apps: true,
-      scopes,
-      serverURL: 'http://127.0.0.1/api/v1',
-      getSDK: () => {
-        throw new Error('The tool catalog never calls a tool.');
-      },
-    });
+  const mount = (
+    scopes?: Array<'read'>,
+  ): { tools: RegisteredTools; fromPackage: ReadonlySet<string> } => {
+    const { server, fromPackage } = withPackageTools(
+      createMCPServer({
+        logger: {
+          level: 'error',
+          info: noop,
+          debug: noop,
+          warning: noop,
+          error: noop,
+        },
+        dynamic: false,
+        // The catalog lists what a request's server can mount, so it applies the same allowlist.
+        allowedTools: [...PUBLIC_MCP_TOOLS],
+        // Lists the citation tools, which a per-request server shows only to clients with views.
+        apps: true,
+        scopes,
+        serverURL: 'http://127.0.0.1/api/v1',
+        getSDK: () => {
+          throw new Error('The tool catalog never calls a tool.');
+        },
+      }),
+    );
     registerCodeGraphTools(server, {
       aiBackend: '',
       authorization: '',
@@ -180,15 +210,17 @@ async function buildCatalog(): Promise<McpAccessTool[]> {
       { aiBackend: '', authorization: '' },
       ALL_ENTITY_CAPABILITIES,
     );
-    return registeredTools(server);
+    return { tools: registeredTools(server), fromPackage };
   };
-  const all = mount();
+  const { tools: all, fromPackage } = mount();
   // The package's `read` scope is what it serves when writing is not allowed.
-  const readOnly = mount(['read']);
+  const { tools: readOnly } = mount(['read']);
   return Object.entries(all).map(([name, tool]) => ({
     name,
     title: tool.title ?? tool.annotations?.title ?? name,
-    writes: !(name in readOnly),
+    writes: fromPackage.has(name)
+      ? !(name in readOnly)
+      : inRepoToolWrites(tool),
     description: tool.description ?? '',
     arguments: toolArguments(tool.inputSchema),
     hints: {

@@ -8,12 +8,19 @@
  * What a failure's error message carries about its run (code, servers, stop,
  * outcome) is one mapping both writers call, `runFailureFields`: the test
  * compares how each writer stores it, not two copies of the mapping.
+ *
+ * The history a model is sent seals each row with its id and the version of
+ * its text, so two writes of one conversation never share a ledger digest:
+ * each writer's ledger must be the one its own stored rows give instead.
  */
+import { forOrg } from '../../../src/libs/context/orgContext';
 import 'reflect-metadata';
 import { expect } from 'chai';
 import mongoose, { ClientSession, Types } from 'mongoose';
 import type { CommandStartedEvent } from 'mongodb';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { getConversationRepository } from '../../../src/libs/repositories/conversation';
+import { scheduledConversationOrigin } from '../../../src/modules/agent-harness/transport/scheduled-turn-mark';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import Citation from '../../../src/modules/enterprise_search/schema/citation.schema';
 import { HarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
@@ -21,6 +28,7 @@ import {
   HarnessConversationWriter,
   runFailureFields,
 } from '../../../src/libs/repositories/agent-harness/conversation-writer/mongo';
+import { setHostAnswerFields } from '../../../src/modules/agent-harness/application/host-answer-fields';
 import { HarnessHistorySource } from '../../../src/libs/repositories/agent-harness/history-source/mongo';
 import {
   appendMessages,
@@ -28,8 +36,8 @@ import {
   markConversationFailed,
   saveCompleteConversation,
 } from '../../../src/modules/enterprise_search/utils/utils';
-import { historyTurns } from '../../../src/modules/enterprise_search/utils/utils';
-import { extendLedger, HistoryLedger } from '../../../src/modules/agent-harness/domain/session-import';
+import { sealedHistoryTurns } from '../../../src/modules/enterprise_search/utils/utils';
+import { EMPTY_LEDGER, extendLedger, HistoryLedger } from '../../../src/modules/agent-harness/domain/session-import';
 import { inMongoTransaction, mongoTx } from '../../../src/libs/repositories/agent-harness/durable-transaction/mongo';
 import { HarnessRun } from '../../../src/modules/agent-harness/domain/execution';
 import { RunTranscript, UserTurn } from '../../../src/modules/agent-harness/ports/conversation-writer';
@@ -74,7 +82,7 @@ class LegacyWriter {
         plain,
         written.map((message) => ({
           seq: message.seq,
-          turns: JSON.parse(JSON.stringify(historyTurns(message))) as Array<Record<string, unknown>>,
+          turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<Record<string, unknown>>,
           provenance: null,
         })),
         lastSeq,
@@ -171,19 +179,42 @@ const answer = (text: string, extra: Record<string, unknown> = {}): RunTranscrip
   label: { complete: true, sources: [{ kind: 'attachment', recordId: 'r-9' }] } as never,
 });
 
-/** What a stored document says less what two writes of it never share (ids, clocks). */
-const comparable = (value: unknown): unknown => {
+/**
+ * What a stored document says less what two writes of it never share (ids, clocks): a row's text version
+ * (`labelVer`) is minted at its write, so it is compared as there; the ledger's digest, which covers the rows' ids and
+ * versions, is checked against each session's own rows (`ownLedger`).
+ */
+const comparable = (value: unknown, key?: string): unknown => {
   if (value instanceof Types.ObjectId) return 'id';
   if (value instanceof Date) return 'date';
-  if (Array.isArray(value)) return value.map(comparable);
+  if (key === 'labelVer' && typeof value === 'string' && Types.ObjectId.isValid(value)) return 'version';
+  if (key === 'harnessLedger' && value !== null && typeof value === 'object') {
+    return comparable({ ...value, digest: 'digest' });
+  }
+  if (Array.isArray(value)) return value.map((inner) => comparable(inner));
   if (value !== null && typeof value === 'object') {
     return Object.fromEntries(
       Object.entries(value)
-        .filter(([key]) => !['_id', 'lastActivityAt', 'timestamp', 'createdAt', 'updatedAt'].includes(key))
-        .map(([key, inner]) => [key, comparable(inner)]),
+        .filter(([field]) => !['_id', 'lastActivityAt', 'timestamp', 'createdAt', 'updatedAt'].includes(field))
+        .map(([field, inner]) => [field, comparable(inner, field)]),
     );
   }
   return value;
+};
+
+/** The ledger the session's stored rows give, read as the next import reads them (the history legacy sends). */
+const ownLedger = async (sessionId: string, seq: number): Promise<HistoryLedger> => {
+  const rows = (await ChatSessionMessage.find({ sessionId }).sort({ seq: 1 }).lean()) as unknown as Array<
+    IMessage & { seq: number }
+  >;
+  return extendLedger(
+    EMPTY_LEDGER,
+    rows.map((message) => ({
+      seq: message.seq,
+      turns: JSON.parse(JSON.stringify(sealedHistoryTurns(message))) as Array<Record<string, unknown>>,
+    })),
+    seq,
+  );
 };
 
 const storedState = async (sessionId: string) => {
@@ -194,6 +225,9 @@ const storedState = async (sessionId: string) => {
   })
     .sort({ content: 1 })
     .lean();
+  const ledger = (session as { harnessLedger?: HistoryLedger } | null)?.harnessLedger;
+  expect(ledger, 'the session keeps its ledger').to.not.equal(undefined);
+  expect(ledger, 'the ledger accounts for the stored rows').to.deep.equal(await ownLedger(sessionId, ledger!.seq));
   return comparable({ session, messages, citations });
 };
 
@@ -289,6 +323,24 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
     });
   }
 
+  it('ADR-SCH-02 D3: a scheduled run\'s conversation records its schedule, read back as the chat\'s header reads it', async () => {
+    const sessionId = new Types.ObjectId().toString();
+    const origin = { kind: 'schedule' as const, scheduleId: 'sch-1', firingId: 'fir-1', scheduleName: 'Morning joke' };
+    await inMongoTransaction((tx) =>
+      new HarnessChatSessionRepository().createDurableSession(
+        { orgId: ORG, actorId: OWNER, sessionId, title: 'Morning joke', model: MODEL as never, now: 1, origin },
+        tx,
+      ),
+    );
+    // Read as the chat's header reads it: in the request of its org.
+    const read = (id: string) => forOrg(ORG, 'test', () => getConversationRepository().findById(id));
+    const stored = await read(sessionId);
+    expect(scheduledConversationOrigin(stored?.metadata as never)).to.deep.equal(origin);
+    // A person's own chat records none.
+    const own = await newSession();
+    expect(scheduledConversationOrigin((await read(own))?.metadata as never)).to.equal(null);
+  });
+
   it('PERFE2-7: the next import reads the history the ledger accounts for', async () => {
     const sessionId = await conversation(leanWrite, true);
     const history = await inMongoTransaction((tx) => new HarnessHistorySource().read({ orgId: ORG, sessionId }, tx));
@@ -340,5 +392,98 @@ describe('PERFE2: the lean conversation writer stores what the legacy writer sto
       client.off('commandStarted', count);
     }
     expect(commands).to.deep.equal(['find chatSessions', 'bulkWrite', 'commitTransaction']);
+  });
+
+  describe("a run whose host pinned its earlier turns: the host's fields on its rows", () => {
+    const HOST = new Types.ObjectId().toString();
+    const QUESTION = new Types.ObjectId().toString();
+    let built: ReturnType<typeof setHostAnswerFields>;
+    beforeEach(() => {
+      built = setHostAnswerFields(undefined);
+    });
+    afterEach(() => setHostAnswerFields(built));
+
+    const hosted = (sessionId: string): HarnessRun =>
+      ({
+        ...runOf(sessionId),
+        userMessageKey: QUESTION,
+        turnRows: { answer: { requestedBy: HOST }, basis: { kept: 'with the run' } },
+      }) as HarnessRun;
+    const rowsOf = (sessionId: string) =>
+      ChatSessionMessage.find({ sessionId }).sort({ seq: 1 }).lean() as unknown as Promise<Array<Record<string, unknown>>>;
+    const hostFieldsOf = (row: Record<string, unknown> | undefined) => ({
+      requestedBy: String(row?.['requestedBy']),
+      inReplyTo: String(row?.['inReplyTo']),
+      runId: row?.['runId'],
+    });
+
+    it('the answer, each question card before it, and the failure in its place carry them', async () => {
+      // A field the maker adds that the schema keeps.
+      const answered = new Types.ObjectId().toString();
+      setHostAnswerFields(() => ({ authorUserId: answered }));
+      const sessionId = await newSession();
+      runs = 0;
+      const run = hosted(sessionId);
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(run, { ...answer('Ten.'), questions: [{ toolData: { questions: [{ question: 'Which country?' }] } }] } as RunTranscript, tx),
+      );
+      const failing = hosted(sessionId);
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(failing, { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+      );
+      const [card, reply, failure] = await rowsOf(sessionId);
+      expect(card?.['messageType']).to.equal('tool_call');
+      expect(hostFieldsOf(card)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: run.runId });
+      expect(card, "the maker's fields go on an answer only").to.not.have.property('authorUserId');
+      expect(reply?.['messageType']).to.equal('bot_response');
+      expect(reply?.['content']).to.equal('Ten.');
+      expect(hostFieldsOf(reply)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: run.runId });
+      expect(String(reply?.['authorUserId'])).to.equal(answered);
+      expect(failure?.['messageType']).to.equal('error');
+      expect(failure?.['errorCode']).to.equal('quarantined');
+      expect(hostFieldsOf(failure)).to.deep.equal({ requestedBy: HOST, inReplyTo: QUESTION, runId: failing.runId });
+      expect(String(failure?.['authorUserId'])).to.equal(answered);
+    });
+
+    it("a run without them writes no host's fields; only its answer gets the maker's", async () => {
+      const answered = new Types.ObjectId().toString();
+      setHostAnswerFields(() => ({ authorUserId: answered }));
+      const sessionId = await newSession();
+      runs = 0;
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(runOf(sessionId), { ...answer('Ten.'), questions: [{ toolData: { q: 1 } }] } as RunTranscript, tx),
+      );
+      await inMongoTransaction((tx) =>
+        lean.saveRunTranscript(runOf(sessionId), { kind: 'failure', code: 'quarantined', message: 'It kept failing.' }, tx),
+      );
+      const rows = await rowsOf(sessionId);
+      expect(rows.map((row) => row['messageType'])).to.deep.equal(['tool_call', 'bot_response', 'error']);
+      for (const row of rows) {
+        expect(row).to.not.have.any.keys('requestedBy', 'inReplyTo');
+      }
+      expect(String(rows[1]?.['authorUserId'])).to.equal(answered);
+      expect(rows[0]).to.not.have.property('authorUserId');
+      expect(rows[2]).to.not.have.property('authorUserId');
+    });
+
+    it("a question keeps the host's fields, under the harness's own", async () => {
+      const sessionId = await newSession();
+      const id = await inMongoTransaction((tx) =>
+        lean.appendUserTurn(
+          { orgId: ORG, sessionId },
+          {
+            query: 'What is PTO?',
+            chatMode: 'quick',
+            attachments: [],
+            hostFields: { authorUserId: HOST, messageType: 'bot_response', content: 'not the question' },
+          },
+          tx,
+        ),
+      );
+      const row = (await ChatSessionMessage.findById(id).lean()) as unknown as Record<string, unknown>;
+      expect(row['messageType']).to.equal('user_query');
+      expect(row['content']).to.equal('What is PTO?');
+      expect(String(row['authorUserId'])).to.equal(HOST);
+    });
   });
 });

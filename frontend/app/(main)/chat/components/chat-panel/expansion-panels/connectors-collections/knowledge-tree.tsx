@@ -1,18 +1,26 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, Checkbox, Flex, Text, Tooltip } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
+import { useDeferredLoading } from '@/app/components/ui/use-deferred-loading';
 import { KnowledgeHubApi } from '@/app/(main)/knowledge-base/api';
+import { useKnowledgeHubViewer } from '@/app/(main)/knowledge-base/knowledge-hub-viewer';
 import { KB_MIN_SEARCH_QUERY_LENGTH } from '@/app/(main)/knowledge-base/utils';
 import type { KnowledgeHubNode, NodeType } from '@/app/(main)/knowledge-base/types';
 import { KbNodeNameIcon } from '@/app/(main)/knowledge-base/utils/kb-node-name-icon';
 import { useChatStore } from '@/chat/store';
+import { HIDDEN_NODE_TYPE, isHiddenSource } from '@/chat/project-types';
 import type { ChatKnowledgeFilters, CollectionMeta } from '@/chat/types';
-import { BELOW_APP_KEYS, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
+import { BELOW_APP_KEYS, bucketFor, checkStateOf, selectedIds, toggleNode } from '@/chat/utils/tree-selection';
+import { useRecordPickLockOf } from '@/chat/utils/record-pick-lock-of';
 import { CollectionLeadingIcon } from './collection-row';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { useAuthStore } from '@/config';
+import { checkSources } from '@/chat/utils/check-sources';
+import { getCurrentUserId } from '@/chat/utils/current-user-id';
 
 const CHILDREN_PAGE_SIZE = 20;
 const INDENT_PER_LEVEL_PX = 16;
@@ -40,6 +48,8 @@ export interface KnowledgeTreeNode {
   placeUnknown?: boolean;
   /** Shown after the name, e.g. where a search result sits. */
   subtitle?: string;
+  /** Shown in place of an empty or unchecked `name` ("Loading…"); never cached or saved as the name. */
+  label?: string;
 }
 
 interface TreeSelectionProps {
@@ -96,16 +106,27 @@ export function useNodeSelection(
 
   // Until a search result's place is known, a ticked node above it would not
   // show it as included, so ticking it could select it twice.
-  const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown);
+  const pickLock = useRecordPickLockOf();
+  // Files and folders are picked as records; a build's own filter may not combine with that. A pick already made stays removable.
+  // A folder with a pick under it (partly selected) is locked too: ticking it would swap that pick for a new one on the folder.
+  const pickLocked =
+    pickLock !== null && bucketFor(node.nodeType) === 'records' && (state === 'unchecked' || state === 'indeterminate');
+  const locked = readOnly || state === 'inherited' || Boolean(node.placeUnknown) || pickLocked;
   const toggle = useCallback(() => {
     if (locked) return;
+    // Marked as one you can't open, yet listed: access may be back, so it is asked again.
+    if (state === 'unchecked' && useChatStore.getState().collectionMetaCache[node.id]?.unavailable) {
+      void checkSources({ [bucketFor(node.nodeType)]: [node.id] });
+    }
     remember();
     onSelectionChange(toggleNode(filters, node, ancestorsOf));
-  }, [locked, node, filters, ancestorsOf, onSelectionChange, remember]);
+  }, [locked, state, node, filters, ancestorsOf, onSelectionChange, remember]);
 
   return {
     state,
     locked,
+    /** Why a file or folder cannot be picked now, when that is the reason it is locked. */
+    pickLockReason: pickLocked ? pickLock : null,
     toggle,
     /** Name of the selected ancestor that includes this node, when it is locked. */
     includedByName: includedById ? (metaCache[includedById]?.name ?? '') : '',
@@ -116,17 +137,34 @@ export function NodeCheckbox({
   name,
   description,
   selection,
+  inOption = false,
 }: {
   name: string;
   /** Where the node sits, so two nodes of one name can be told apart. */
   description?: string;
   selection: ReturnType<typeof useNodeSelection>;
+  /**
+   * The box sits in a listbox option, which may hold no focusable control (axe nested-interactive). It is then inert, so
+   * a click passes to the span around it, which ticks; the list's own tick key ticks from the keyboard.
+   */
+  inOption?: boolean;
 }) {
   const { t } = useTranslation();
-  const { state, locked, toggle, includedByName } = selection;
+  const { state, locked, toggle, includedByName, pickLockReason } = selection;
   const checkbox = (
-    <span style={{ display: 'flex', alignItems: 'center', flexShrink: 0, lineHeight: 0 }}>
+    <span
+      style={{ display: 'flex', alignItems: 'center', flexShrink: 0, lineHeight: 0 }}
+      onClick={
+        inOption
+          ? (e) => {
+              e.stopPropagation();
+              if (!locked) toggle();
+            }
+          : undefined
+      }
+    >
       <Checkbox
+        inert={inOption || undefined}
         size="1"
         variant="classic"
         checked={state === 'indeterminate' ? 'indeterminate' : state !== 'unchecked'}
@@ -137,6 +175,7 @@ export function NodeCheckbox({
       />
     </span>
   );
+  if (pickLockReason) return <Tooltip content={pickLockReason}>{checkbox}</Tooltip>;
   if (state !== 'inherited' || !includedByName) return checkbox;
   return <Tooltip content={t('chat.treeIncludedWith', { name: includedByName })}>{checkbox}</Tooltip>;
 }
@@ -226,11 +265,15 @@ const NO_CHILDREN: ChildrenState = { items: [], nextCursor: null, status: 'loadi
  * any other node.
  */
 export function useNodeChildren(nodeType: string, nodeId: string) {
+  const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<ChildrenState>(NO_CHILDREN);
-  const currentRef = useRef(nodeId);
+  // Bumped on every node or viewer change: a page asked before it is dropped,
+  // even for the same node and viewer again (A, then B, then A).
+  const generationRef = useRef(0);
 
   const load = useCallback(
     async (cursor: string | null) => {
+      const generation = generationRef.current;
       setState((s) => (cursor ? { ...s, loadingMore: true } : { ...NO_CHILDREN, items: s.loadedFor === nodeId ? s.items : [] }));
       try {
         const res = await KnowledgeHubApi.getNodeChildren(nodeType as NodeType, nodeId, {
@@ -241,8 +284,9 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           ...(cursor ? { cursor } : {}),
           // The row shows the failure; a node the user cannot open is not a toast.
           quiet: true,
+          ...(viewer ? { viewer } : {}),
         });
-        if (currentRef.current !== nodeId) return;
+        if (generationRef.current !== generation) return;
         setState((s) => {
           const kept = cursor && s.loadedFor === nodeId ? s.items : [];
           const seen = new Set(kept.map((item) => item.id));
@@ -255,15 +299,15 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
           };
         });
       } catch {
-        if (currentRef.current !== nodeId) return;
+        if (generationRef.current !== generation) return;
         setState((s) => (cursor ? { ...s, loadingMore: false } : { ...s, status: 'error' }));
       }
     },
-    [nodeType, nodeId]
+    [nodeType, nodeId, viewer]
   );
 
   useEffect(() => {
-    currentRef.current = nodeId;
+    generationRef.current += 1;
     if (nodeId) void load(null);
     else setState(NO_CHILDREN);
   }, [load, nodeId]);
@@ -280,47 +324,26 @@ export function useNodeChildren(nodeType: string, nodeId: string) {
   };
 }
 
-export function TreeLoadShimmer({ indent }: { indent?: string }) {
-  const widths = ['72%', '54%', '64%'];
+/** The loading rows of a picker list: the shared list skeleton, at the list's indent. */
+export function TreeLoadShimmer({
+  indent,
+  exiting,
+  appearDelayMs,
+}: {
+  indent?: string;
+  exiting?: boolean;
+  /** 0 when the caller already waits with useDeferredLoading. */
+  appearDelayMs?: number;
+}) {
+  const { t } = useTranslation();
   return (
-    <Flex direction="column" role="status" aria-busy="true" style={{ width: '100%' }}>
-      {widths.map((width, i) => (
-        <Flex
-          key={i}
-          align="center"
-          gap="2"
-          style={{
-            paddingLeft: indent,
-            height: 32,
-            animation: 'kb-row-in 380ms ease both',
-            animationDelay: `${i * 70}ms`,
-          }}
-        >
-          <Box
-            style={{
-              width: 14,
-              height: 14,
-              borderRadius: 3,
-              flexShrink: 0,
-              backgroundColor: 'var(--olive-4)',
-              animation: 'shimmer-pulse 1.4s ease-in-out infinite',
-              animationDelay: `${i * 70}ms`,
-            }}
-          />
-          <Box
-            style={{
-              height: 10,
-              width,
-              maxWidth: 160,
-              borderRadius: 4,
-              backgroundColor: 'var(--olive-4)',
-              animation: 'shimmer-pulse 1.4s ease-in-out infinite',
-              animationDelay: `${i * 70}ms`,
-            }}
-          />
-        </Flex>
-      ))}
-    </Flex>
+    <ListSkeleton
+      variant="menu-row"
+      exiting={exiting}
+      appearDelayMs={appearDelayMs}
+      statusLabel={t('chat.loadingSources', { defaultValue: 'Loading sources…' })}
+      style={indent ? { paddingLeft: indent, boxSizing: 'border-box' } : undefined}
+    />
   );
 }
 
@@ -334,12 +357,15 @@ export function KnowledgeTreeChildren({
 }: TreeSelectionProps & { parent: KnowledgeTreeNode; depth: number }) {
   const { t } = useTranslation();
   const { items, status, nextCursor, loadingMore, retry, loadMore } = useNodeChildren(parent.nodeType, parent.id);
+  const loading = useDeferredLoading(status === 'loading');
   const indent = `calc(var(--space-3) + ${depth * INDENT_PER_LEVEL_PX}px)`;
   const note: React.CSSProperties = { paddingLeft: indent, height: 'var(--space-6)' };
 
-  if (status === 'loading') {
-    return <TreeLoadShimmer indent={indent} />;
+  if (loading.visible) {
+    return <TreeLoadShimmer indent={indent} exiting={loading.exiting} appearDelayMs={0} />;
   }
+  // A fast load shows nothing until its rows arrive.
+  if (status === 'loading') return null;
   if (status === 'error') {
     return (
       <Flex align="center" gap="2" style={note}>
@@ -369,14 +395,9 @@ export function KnowledgeTreeChildren({
   const ancestorIds = [...parent.ancestorIds, parent.id];
   return (
     <Flex direction="column" gap="1" style={{ width: '100%', minWidth: 0 }}>
-      {items.map((item, index) => (
-        <Box
-          key={item.id}
-          style={{
-            animation: 'kb-row-in 320ms ease both',
-            animationDelay: `${Math.min(index, 12) * 40}ms`,
-          }}
-        >
+      {/* Rows that replace a skeleton arrive at once, without a staggered entrance. */}
+      {items.map((item) => (
+        <Box key={item.id}>
         <KnowledgeTreeRow
           node={{
             id: item.id,
@@ -433,7 +454,7 @@ export function KnowledgeTreeRow({
           paddingLeft: `calc(var(--space-3) + ${depth * INDENT_PER_LEVEL_PX}px)`,
           paddingRight: 'var(--space-2)',
           borderRadius: 'var(--radius-1)',
-          backgroundColor: hovered ? 'var(--olive-3)' : 'transparent',
+          backgroundColor: hovered ? 'var(--fill-muted)' : 'transparent',
           cursor: selection.locked ? 'default' : 'pointer',
         }}
       >
@@ -463,7 +484,7 @@ export function KnowledgeTreeRow({
           truncate
           title={node.name}
           style={{
-            color: 'var(--slate-11)',
+            color: 'var(--text-secondary)',
             flexShrink: node.subtitle ? 0 : 1,
             maxWidth: node.subtitle ? '60%' : undefined,
             minWidth: node.subtitle ? undefined : NAME_MIN_PX,
@@ -492,16 +513,56 @@ export function KnowledgeTreeRow({
   );
 }
 
+/** Lookups running at once, whichever hooks asked. */
 const MAX_PLACE_LOOKUPS = 20;
 const MAX_PLACE_ATTEMPTS = 3;
 const PLACE_RETRY_MS = 3000;
+// What one hook learns outlives it: the @ menu mounts a new hook each time it opens, and a lookup asked by the last one
+// may still be failing or waiting to be asked again. Keyed per viewer (`askedAs`).
+/** Asked: in flight, or waiting for its next attempt. */
 const placeAsked = new Set<string>();
+/** Asked and not answered yet. */
+const placeInFlight = new Set<string>();
+/** Attempts that failed with a server or network error, until one succeeds or Retry starts again. */
 const placeAttempts = new Map<string, number>();
-// The places are forgotten with the chat store at session end, so the next person must ask again.
-onSessionEnd(() => {
+/** The next attempt of a lookup that failed, while it waits. */
+const placeRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Every mounted hook: a retry timer or a failure may belong to a hook that is gone, so all of them hear of it. */
+const placeListeners = new Set<() => void>();
+const placesChanged = () => placeListeners.forEach((listener) => listener());
+/** Bumped when the session ends or another person signs in: an answer to a lookup asked before then changes nothing. */
+let placeEpoch = 0;
+/**
+ * Forgets every lookup: they were the last person's. A hook still showing sources asks again at once for the next
+ * person, so nothing waits on a request of the last session, which never settles.
+ */
+function forgetPlaces(): void {
+  placeEpoch += 1;
+  placeRetryTimers.forEach((timer) => clearTimeout(timer));
+  placeRetryTimers.clear();
   placeAsked.clear();
+  placeInFlight.clear();
   placeAttempts.clear();
-});
+  // Signed out, nobody is shown sources: the hooks ask when the next person signs in.
+  if (getCurrentUserId() !== null) placesChanged();
+}
+// The places are forgotten with the chat store at session end, so the next person must ask again.
+onSessionEnd(forgetPlaces);
+let placesUserId: string | null | undefined;
+/**
+ * Another person signed in without a session end. Installed by the first hook, not as this module loads: modules that
+ * load with the app's config import this one.
+ */
+function watchPlacesUser(): void {
+  if (placesUserId !== undefined) return;
+  placesUserId = getCurrentUserId();
+  useAuthStore.subscribe(() => {
+    const userId = getCurrentUserId();
+    if (userId === placesUserId) return;
+    placesUserId = userId;
+    forgetPlaces();
+  });
+}
 
 /**
  * Learns where nodes sit in the tree when it was not walked down to them: a
@@ -511,22 +572,71 @@ onSessionEnd(() => {
  *
  * `nodes` give each id the type its lookup needs; a record group looked up as a
  * record is a 400.
+ *
+ * Returns the ids whose lookup has failed (a server or network error, not a
+ * refusal) and that are not placed yet, those among them that failed on every
+ * attempt, and `retry`, which asks for them again. A node this hook meets while
+ * its lookup waits for its next attempt is asked at once, within the same
+ * attempts.
  */
-export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): void {
+export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): NodePlacesState {
+  // Asked per viewer: someone else may reach what you cannot.
+  const viewer = useKnowledgeHubViewer();
+  const askedAs = useCallback((id: string) => `${viewer?.id ?? ''}\u0000${id}`, [viewer]);
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const setCollectionMetaCache = useChatStore((s) => s.setCollectionMetaCache);
   const [retryTick, setRetryTick] = useState(0);
+  // The nodes this hook has met: the first time, one waiting for its next attempt is asked now.
+  const met = useRef(new Set<string>());
+  // What `met` holds belongs to this epoch; after a session end or a change of person it starts over.
+  const epoch = useRef(placeEpoch);
+  useEffect(() => {
+    watchPlacesUser();
+    const listener = () => setRetryTick((n) => n + 1);
+    placeListeners.add(listener);
+    return () => {
+      placeListeners.delete(listener);
+    };
+  }, []);
+  // Every node not placed yet. What was already asked is left out in the effect, not here: `placeAsked` changes
+  // outside React, and a key read from it during a render React throws away would never change again.
   const unplaced = nodes
-    .filter(({ id }) => !metaCache[id]?.ancestorIds && !placeAsked.has(id))
-    .slice(0, MAX_PLACE_LOOKUPS)
+    // A stand-in for a source you can't open names nothing to look up.
+    .filter(({ id, nodeType }) => !isHiddenSource(id) && nodeType !== HIDDEN_NODE_TYPE && metaCache[id]?.nodeType !== HIDDEN_NODE_TYPE)
+    // Your own refusal (unavailable, no place) does not answer for another viewer.
+    .filter(({ id }) => !metaCache[id]?.ancestorIds || (viewer && metaCache[id]?.unavailable))
     .map(({ id, nodeType }) => `${id}:${nodeType}`)
     .join(',');
 
   useEffect(() => {
-    for (const entry of unplaced ? unplaced.split(',') : []) {
+    if (epoch.current !== placeEpoch) {
+      epoch.current = placeEpoch;
+      met.current.clear();
+    }
+    const askedIn = placeEpoch;
+    const entries = unplaced ? unplaced.split(',') : [];
+    for (const entry of entries) {
+      const key = askedAs(entry.split(':')[0]);
+      if (met.current.has(key)) continue;
+      met.current.add(key);
+      // Met again (the menu opened anew) while it waits: ask now, still within its attempts.
+      const timer = placeRetryTimers.get(key);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        placeRetryTimers.delete(key);
+        placeAsked.delete(key);
+      }
+    }
+    const batch = entries
+      .filter((entry) => {
+        const id = entry.split(':')[0];
+        return id && !placeAsked.has(askedAs(id));
+      })
+      .slice(0, Math.max(0, MAX_PLACE_LOOKUPS - placeInFlight.size));
+    for (const entry of batch) {
       const [id, typeHint] = entry.split(':');
-      if (!id || placeAsked.has(id)) continue;
-      placeAsked.add(id);
+      placeAsked.add(askedAs(id));
+      placeInFlight.add(askedAs(id));
       const cachedType = useChatStore.getState().collectionMetaCache[id]?.nodeType;
       void KnowledgeHubApi.getNodeChildren((typeHint || cachedType || 'record') as NodeType, id, {
         onlyContainers: false,
@@ -534,11 +644,15 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
         include: 'breadcrumbs',
         // A node deleted or no longer readable is not an error the user can act on here.
         quiet: true,
+        ...(viewer ? { viewer } : {}),
       })
         .then((res) => {
+          // Asked for the last person, or in the last session.
+          if (askedIn !== placeEpoch) return;
           const path = res.breadcrumbs ?? [];
           const self = path[path.length - 1];
           if (self?.id !== id) return;
+          placeAttempts.delete(askedAs(id));
           const cache = useChatStore.getState().collectionMetaCache;
           const update: Record<string, CollectionMeta> = {};
           // The nodes above learn their own place from the same path.
@@ -559,35 +673,98 @@ export function useNodePlaces(nodes: Array<{ id: string; nodeType: string }>): v
             nodeType: known?.nodeType || self.nodeType,
             connector: known?.connector ?? '',
             ancestorIds: path.slice(0, -1).map((crumb) => crumb.id),
+            // The mark is your own chat's; the account opening the node does not lift it.
+            ...(viewer && known?.unavailable ? { unavailable: true } : {}),
           };
           setCollectionMetaCache(update);
         })
         .catch((err: { statusCode?: number }) => {
+          if (askedIn !== placeEpoch) return;
           // Not found or not readable: a pill that says so, never its raw id.
           const status = err?.statusCode ?? 0;
-          if (status >= 400 && status < 500) {
+          // A place is the same for everyone, but whether a node can be opened
+          // is not: what another viewer cannot open is left unmarked, since
+          // the mark is shared with your own chat.
+          // Any other failure says nothing about access: asked again, as after a server error.
+          const refused = status === 403 || status === 404;
+          if (refused && viewer) return;
+          if (refused) {
+            placeAttempts.delete(askedAs(id));
             const known = useChatStore.getState().collectionMetaCache[id];
             setCollectionMetaCache({
               [id]: {
-                name: known?.name ?? '',
+                // A name seen while it could be opened is not kept: a source you can't open shows no name.
+                name: '',
                 nodeType: known?.nodeType || typeHint || 'record',
                 connector: known?.connector ?? '',
                 ancestorIds: known?.ancestorIds ?? [],
                 unavailable: true,
+                refusedAt: Date.now(),
               },
             });
             return;
           }
-          const attempts = (placeAttempts.get(id) ?? 0) + 1;
-          placeAttempts.set(id, attempts);
-          if (attempts >= MAX_PLACE_ATTEMPTS) return;
-          setTimeout(() => {
-            placeAsked.delete(id);
-            setRetryTick((n) => n + 1);
-          }, PLACE_RETRY_MS * attempts);
+          const key = askedAs(id);
+          const attempts = (placeAttempts.get(key) ?? 0) + 1;
+          placeAttempts.set(key, attempts);
+          if (attempts < MAX_PLACE_ATTEMPTS) {
+            placeRetryTimers.set(
+              key,
+              setTimeout(() => {
+                placeRetryTimers.delete(key);
+                placeAsked.delete(key);
+                placesChanged();
+              }, PLACE_RETRY_MS * attempts)
+            );
+          }
+          // Every hook showing it learns it failed, the one that asked may be gone.
+          placesChanged();
+        })
+        .finally(() => {
+          if (askedIn !== placeEpoch) return;
+          placeInFlight.delete(askedAs(id));
+          // Room for the next ones, which another hook may be waiting to ask.
+          placesChanged();
         });
     }
-  }, [unplaced, retryTick, setCollectionMetaCache]);
+  }, [unplaced, retryTick, viewer, askedAs, setCollectionMetaCache]);
+
+  const attemptsOf = (id: string) => (metaCache[id]?.ancestorIds ? 0 : (placeAttempts.get(askedAs(id)) ?? 0));
+  const failingKey = nodes
+    .filter(({ id }) => attemptsOf(id) > 0)
+    .map(({ id }) => id)
+    .join(',');
+  const failedKey = nodes
+    .filter(({ id }) => attemptsOf(id) >= MAX_PLACE_ATTEMPTS)
+    .map(({ id }) => id)
+    .join(',');
+  const retry = useCallback(() => {
+    for (const id of failingKey ? failingKey.split(',') : []) {
+      const key = askedAs(id);
+      // One still being asked keeps its request; the others start again.
+      if (placeInFlight.has(key)) continue;
+      const timer = placeRetryTimers.get(key);
+      if (timer !== undefined) clearTimeout(timer);
+      placeRetryTimers.delete(key);
+      placeAsked.delete(key);
+      placeAttempts.delete(key);
+    }
+    placesChanged();
+  }, [failingKey, askedAs]);
+  const failing = useMemo(() => (failingKey ? failingKey.split(',') : []), [failingKey]);
+  const failed = useMemo(() => (failedKey ? failedKey.split(',') : []), [failedKey]);
+  return { failing, failed, retry };
+}
+
+export interface NodePlacesState {
+  /**
+   * Ids not placed whose lookup failed at least once: shown as not loaded until one attempt succeeds, also while the
+   * next attempt waits or runs, and in every hook that meets them later.
+   */
+  failing: readonly string[];
+  /** Those of `failing` that failed on every attempt: no attempt follows unless `retry` is called. */
+  failed: readonly string[];
+  retry(): void;
 }
 
 export function useSelectionPlaces(filters: ChatKnowledgeFilters): void {
@@ -605,13 +782,25 @@ const ROOT_ROW: React.CSSProperties = {
   minWidth: 0,
   boxSizing: 'border-box',
   height: 'var(--space-7)',
-  backgroundColor: 'var(--olive-2)',
-  border: '1px solid var(--olive-3)',
+  backgroundColor: 'var(--surface-subtle)',
+  border: '1px solid var(--border-subtle)',
   borderRadius: 'var(--radius-1)',
   paddingLeft: 'var(--space-3)',
   paddingRight: 'var(--space-2)',
-  transition: 'background-color 0.15s',
+  transition: 'background-color var(--motion-micro) var(--motion-ease)',
   cursor: 'pointer',
+};
+
+/**
+ * How a root row is drawn. `apps-panel` is the chat's apps panel: the medium
+ * radius, even side padding and a 16px mark. Other pickers keep the default.
+ */
+export type KnowledgeTreeRootAppearance = 'default' | 'apps-panel';
+
+const APPS_PANEL_ROOT_ROW: React.CSSProperties = {
+  ...ROOT_ROW,
+  borderRadius: 'var(--radius-2)',
+  paddingLeft: 'var(--space-2)',
 };
 
 /**
@@ -623,24 +812,28 @@ export function KnowledgeTreeRoot({
   filters,
   onSelectionChange,
   readOnly,
-}: TreeSelectionProps & { node: KnowledgeTreeNode }) {
+  appearance = 'default',
+}: TreeSelectionProps & { node: KnowledgeTreeNode; appearance?: KnowledgeTreeRootAppearance }) {
   const [expanded, setExpanded] = useState(false);
   const [everExpanded, setEverExpanded] = useState(false);
   useSelectionPlaces(filters);
   const selection = useNodeSelection(node, { filters, onSelectionChange, readOnly });
   const isCollection = node.nodeType === 'app' && (node.connector ?? '').trim().toUpperCase() === 'KB';
+  const appsPanel = appearance === 'apps-panel';
+  const markSize = appsPanel ? 16 : 20;
+  const shownName = node.label ?? node.name;
 
   return (
     <Flex direction="column" gap="1" style={{ width: '100%', minWidth: 0 }}>
       <Flex
         align="center"
         gap="2"
-        style={{ ...ROOT_ROW, cursor: selection.locked ? 'default' : 'pointer' }}
+        style={{ ...(appsPanel ? APPS_PANEL_ROOT_ROW : ROOT_ROW), cursor: selection.locked ? 'default' : 'pointer' }}
         onClick={selection.toggle}
         role="presentation"
       >
         <ExpandArrow
-          name={node.name}
+          name={shownName}
           hasChildren={Boolean(node.hasChildren)}
           expanded={expanded}
           onToggle={() => {
@@ -648,10 +841,10 @@ export function KnowledgeTreeRoot({
             setEverExpanded(true);
           }}
         />
-        <NodeCheckbox name={node.name} selection={selection} />
+        <NodeCheckbox name={shownName} selection={selection} />
         <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
           {isCollection ? (
-            <CollectionLeadingIcon sourceType="KB" size={20} />
+            <CollectionLeadingIcon sourceType="KB" size={markSize} />
           ) : (
             <KbNodeNameIcon
               isKnowledgeHub
@@ -660,12 +853,12 @@ export function KnowledgeTreeRoot({
               mimeType={node.mimeType}
               extension={node.extension}
               name={node.name}
-              size={20}
+              size={markSize}
             />
           )}
         </span>
-        <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-11)' }}>
-          {node.name}
+        <Text size="2" weight="medium" truncate style={{ color: 'var(--text-secondary)' }}>
+          {shownName}
         </Text>
       </Flex>
       {everExpanded ? (
@@ -708,7 +901,7 @@ export function KnowledgeTreeGroup({
         <span style={{ display: 'inline-flex', flexShrink: 0, alignItems: 'center', lineHeight: 0 }} aria-hidden>
           {icon}
         </span>
-        <Text size="2" weight="medium" truncate style={{ color: 'var(--slate-11)', minWidth: 0 }}>
+        <Text size="2" weight="medium" truncate style={{ color: 'var(--text-secondary)', minWidth: 0 }}>
           {title}
         </Text>
         {meta ? (
@@ -753,6 +946,8 @@ type SearchParent = { id: string; nodeType: string };
 /** A next page still to load, under one root, or everywhere when there is no parent. */
 interface SearchPage {
   parent?: SearchParent;
+  /** The names of the apps and collections themselves, not what is in them. */
+  roots?: boolean;
   cursor: string;
 }
 
@@ -787,6 +982,7 @@ function mergeUnique(kept: KnowledgeHubNode[], more: KnowledgeHubNode[]): Knowle
 }
 
 function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
+  const viewer = useKnowledgeHubViewer();
   const [state, setState] = useState<SearchState>(IDLE_SEARCH);
   // Roots given but none listed means nowhere to look, never everywhere.
   const rootsKey =
@@ -797,18 +993,25 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
   const controllerRef = useRef<AbortController | null>(null);
 
   const fetchPages = useCallback(
-    async (pages: Array<{ parent?: SearchParent; cursor?: string }>, signal: AbortSignal) => {
-      const results = await inBatches(pages, ({ parent, cursor }) =>
-        KnowledgeHubApi.searchNodes({ q: query, parent, origins, limit: SEARCH_PAGE_SIZE, cursor, signal }).then(
-          (page) => ({ parent, items: page.items, cursor: page.pagination?.nextCursor ?? null })
-        )
+    async (pages: Array<Partial<SearchPage>>, signal: AbortSignal) => {
+      const results = await inBatches(pages, ({ parent, roots, cursor }) =>
+        KnowledgeHubApi.searchNodes({
+          q: query,
+          parent,
+          origins,
+          limit: SEARCH_PAGE_SIZE,
+          cursor,
+          signal,
+          ...(roots ? { flattened: false, nodeTypes: 'app' } : {}),
+          ...(viewer ? { viewer } : {}),
+        }).then((page) => ({ parent, roots, items: page.items, cursor: page.pagination?.nextCursor ?? null }))
       );
       return {
         items: results.reduce<KnowledgeHubNode[]>((all, page) => mergeUnique(all, page.items), []),
-        more: results.flatMap(({ parent, cursor }) => (cursor ? [{ parent, cursor }] : [])),
+        more: results.flatMap(({ parent, roots, cursor }) => (cursor ? [{ parent, roots, cursor }] : [])),
       };
     },
-    [query, origins]
+    [query, origins, viewer]
   );
 
   useEffect(() => {
@@ -825,9 +1028,11 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
     const controller = new AbortController();
     controllerRef.current = controller;
     setState({ ...IDLE_SEARCH, status: 'loading' });
-    const firstPages: Array<{ parent?: SearchParent }> =
+    // Searching everywhere never returns an app or a collection itself, and the picker lists only the pages it has
+    // loaded, so their names are asked for too, first.
+    const firstPages: Array<Partial<SearchPage>> =
       rootsKey === null
-        ? [{}]
+        ? [{ roots: true }, {}]
         : rootsKey.split(',').map((entry) => {
             const at = entry.indexOf(':');
             return { parent: { nodeType: entry.slice(0, at), id: entry.slice(at + 1) } };
@@ -862,7 +1067,8 @@ function useKnowledgeSearch(query: string, scope: KnowledgeSearchScope) {
 
 /**
  * Folders, record groups and records whose name contains `query`, at any
- * depth, each with where it sits and the same checkbox as in the tree.
+ * depth, and (searching everywhere) the apps and collections of that name,
+ * each with where it sits and the same checkbox as in the tree.
  * `excludeIds` are rows the picker already lists (matching roots).
  */
 export function KnowledgeSearchResults({
@@ -885,6 +1091,7 @@ export function KnowledgeSearchResults({
   const metaCache = useChatStore((s) => s.collectionMetaCache);
   const shown = items.filter((item) => !excludeIds.has(item.id));
   useNodePlaces(shown.filter((item) => item.nodeType !== 'app').map((item) => ({ id: item.id, nodeType: item.nodeType })));
+  const loading = useDeferredLoading(status === 'loading');
 
   const note: React.CSSProperties = { paddingLeft: 'var(--space-1)', minHeight: 'var(--space-6)' };
   if (status === 'idle') return null;
@@ -897,9 +1104,11 @@ export function KnowledgeSearchResults({
       </Flex>
     );
   }
-  if (status === 'loading') {
-    return <TreeLoadShimmer />;
+  if (loading.visible && (status === 'loading' || status === 'ready')) {
+    return <TreeLoadShimmer exiting={loading.exiting} appearDelayMs={0} />;
   }
+  // A fast search shows nothing until its rows arrive.
+  if (status === 'loading') return null;
   if (status === 'error') {
     return (
       <Flex align="center" style={note} role="alert">
@@ -926,17 +1135,11 @@ export function KnowledgeSearchResults({
           {t('chat.treeSearchMatches')}
         </Text>
       </Flex>
-      {shown.map((item, index) => {
+      {shown.map((item) => {
         const ancestorIds = item.nodeType === 'app' ? [] : metaCache[item.id]?.ancestorIds;
         const path = (ancestorIds ?? []).map((id) => metaCache[id]?.name).filter(Boolean);
         return (
-          <Box
-            key={item.id}
-            style={{
-              animation: 'kb-row-in 320ms ease both',
-              animationDelay: `${Math.min(index, 12) * 40}ms`,
-            }}
-          >
+          <Box key={item.id}>
           <KnowledgeTreeRow
             node={{
               id: item.id,

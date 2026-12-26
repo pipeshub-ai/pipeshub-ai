@@ -42,3 +42,25 @@ class FakeLeases(IDistributedLeaseManager):
         """The holder's term ran out and a newer run took the lease (its renewer has not looked yet)."""
         for pool in list(self.owner):
             self.owner[pool] = "a newer run"
+
+
+class OwnedLeases(FakeLeases):
+    """``FakeLeases`` whose batch renewal answers per holder, and whose acquire can be made to fail (a lease store that is down)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.acquired: list[str] = []
+        self.acquire_error: Exception | None = None
+        self.renew_many_calls: list[list[tuple[str, str]]] = []
+
+    async def try_acquire(self, pool: str, owner: str, limit: int, lease_seconds: float) -> bool:
+        if self.acquire_error is not None:
+            raise self.acquire_error
+        taken = await super().try_acquire(pool, owner, limit, lease_seconds)
+        if taken:
+            self.acquired.append(pool)
+        return taken
+
+    async def renew_many(self, leases: Sequence[tuple[str, str]], lease_seconds: float) -> dict:
+        self.renew_many_calls.append(list(leases))
+        return {(pool, owner): self.renews and self.owner.get(pool) == owner for pool, owner in leases}

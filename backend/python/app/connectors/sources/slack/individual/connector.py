@@ -44,7 +44,6 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from enum import IntEnum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import urlparse
@@ -69,6 +68,7 @@ from app.connectors.core.base.data_processor.record_links import (
     related_for_urls,
 )
 from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
     map_source_status,
     not_downloadable,
     to_stream_error,
@@ -105,7 +105,19 @@ from app.connectors.core.registry.filters import (
 )
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.sources.slack.common.apps import SlackApp
+from app.connectors.sources.slack.common.bursts import (
+    SlackRegroupMixin,
+    burst_revision,
+    bursts_to_write,
+    channel_burst_id,
+    channel_record_ids,
+    thread_burst_id,
+    thread_group_id,
+    thread_record_ids,
+)
+from app.connectors.sources.slack.common.full_sync_keep import SlackFullSyncKeepMixin
 from app.connectors.sources.slack.common.people import file_uploader
+from app.connectors.sources.slack.common.rate_limits import Tier
 from app.connectors.sources.slack.common.stream_errors import (
     sanitize_retry_after,
     slack_stream_error,
@@ -113,6 +125,7 @@ from app.connectors.sources.slack.common.stream_errors import (
 from app.connectors.sources.slack.common.token_renewal import (
     RenewingSlackDataSource,
     SlackTokenRenewal,
+    source_outage,
 )
 from app.models.blocks import (
     Block,
@@ -143,6 +156,7 @@ from app.models.entities import (
 )
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.streaming import create_stream_record_response
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
@@ -261,14 +275,6 @@ class DeferredThread:
     msg: dict[str, Any]
     ctx: ProcessingContext
     rg_id: Optional[str]
-
-
-class Tier(IntEnum):
-    """Slack Web API rate-limit tier."""
-
-    T2 = 2
-    T3 = 3
-    T4 = 4
 
 
 class RateLimiter:
@@ -448,7 +454,7 @@ class RateLimiter:
             description="Enable indexing of links shared in messages", default_value=True))
     )\
     .build_decorator()
-class SlackIndividualConnector(BaseConnector):
+class SlackIndividualConnector(SlackFullSyncKeepMixin, SlackRegroupMixin, BaseConnector):
     """
     Slack Individual Connector — personal-scope graph-aware implementation.
 
@@ -469,6 +475,9 @@ class SlackIndividualConnector(BaseConnector):
     via ProcessingContext — mid-batch updates to the instance caches cannot affect
     in-flight processing.
     """
+
+    _replies_page_size = PAGE_SIZE_THREADS
+    _delete_empty_pending_threads = True
 
     # ── Constructor ────────────────────────────────────────────────────────────
 
@@ -541,6 +550,10 @@ class SlackIndividualConnector(BaseConnector):
         self.channel_id_to_name_cache:     dict[str, str] = {}
         # Key: Slack channel_id  Value: im, mpim, or channel.
         self.channel_type_cache:           dict[str, str] = {}
+        # Listed channels whose history Slack refused this run; their stored records are kept.
+        self._kept_channel_ids: set[str] = set()
+        # Of those, the oldest message ts read before Slack refused a later page.
+        self._kept_channel_read_from: dict[str, str] = {}
 
         # ── Channel-filter cache ──────────────────────────────────────────
         self.channel_filter_cache: dict[str, dict[str, str]] = {}
@@ -562,6 +575,8 @@ class SlackIndividualConnector(BaseConnector):
         FilterOperator.LAST_180_DAYS: 180 * 86400,
         FilterOperator.LAST_365_DAYS: 365 * 86400,
     }
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         """A full sync reads messages from the sync window on, and a thread only
@@ -761,60 +776,60 @@ class SlackIndividualConnector(BaseConnector):
         Phase 3 — Messages    (sync_channel_messages)     → per-RecordGroup checkpoint
         Phase 4 — Thread-growth (_sync_thread_growth)      → incremental thread detection
         """
-        try:
-            self.logger.info(
-                f"🚀 Slack Individual sync — org {self.data_entities_processor.org_id}, "
-                f"user {self.authenticated_user_id}"
+        self.logger.info(
+            f"🚀 Slack Individual sync — org {self.data_entities_processor.org_id}, "
+            f"user {self.authenticated_user_id}"
+        )
+
+        if not self.external_client:
+            raise RuntimeError("Call init() first.")
+
+        # Set when a read fails and the sync carries on without it; see
+        # full_sync_coverage.
+        self._full_sync_read_failed = False
+        self._kept_channel_ids = set()
+        self._kept_channel_read_from = {}
+
+        self.sync_filters, self.indexing_filters = await load_connector_filters(
+            self.config_service, "slack", self.connector_id, self.logger
+        )
+        self.logger.info(
+            "sync_filters: %s", self.sync_filters
+        )
+
+        # Phase 1 — Users (warms all user caches as a side-effect)
+        # Only the authenticated user gets an AppUser node + User-App edge.
+        # All other workspace members are cached in-memory only (for @mention
+        # text replacement and display names).
+        await self._sync_users()
+        if not self.authenticated_user_email:
+            raise RuntimeError(
+                "Cannot proceed: authenticated user email could not be resolved. "
+                "Aborting sync to prevent creating inaccessible records."
             )
+        # Phase 2 — Channels → RecordGroups + HAS_PERMISSION (auth user only)
+        channels = await self._sync_channels()
 
-            if not self.external_client:
-                raise RuntimeError("Call init() first.")
+        # Phase 3 — Messages per channel (per-RecordGroup sync point)
+        self.progress.set_units("channel", 0, sum(1 for rg in channels if rg.external_group_id))
+        for rg in channels:
+            if rg.external_group_id:
+                try:
+                    await self.sync_channel_messages(rg.external_group_id)
+                except Exception as exc:
+                    self._full_sync_read_failed = True
+                    log_skipped_part(
+                        self.logger, exc, f"Channel message sync failed for "
+                        f"{rg.external_group_id}: {exc}",
+                    )
+                self.progress.advance_units("channel")
 
-            # Set when a read fails and the sync carries on without it; see
-            # full_sync_coverage.
-            self._full_sync_read_failed = False
+        await self._keep_unread_channels()
 
-            self.sync_filters, self.indexing_filters = await load_connector_filters(
-                self.config_service, "slack", self.connector_id, self.logger
-            )
-            self.logger.info(
-                "sync_filters: %s", self.sync_filters
-            )
+        # Phase 4 — Thread-growth detection (edit detection bypassed for now)
+        await self._sync_thread_growth()
 
-            # Phase 1 — Users (warms all user caches as a side-effect)
-            # Only the authenticated user gets an AppUser node + User-App edge.
-            # All other workspace members are cached in-memory only (for @mention
-            # text replacement and display names).
-            await self._sync_users()
-            if not self.authenticated_user_email:
-                raise RuntimeError(
-                    "Cannot proceed: authenticated user email could not be resolved. "
-                    "Aborting sync to prevent creating inaccessible records."
-                )
-            # Phase 2 — Channels → RecordGroups + HAS_PERMISSION (auth user only)
-            channels = await self._sync_channels()
-
-            # Phase 3 — Messages per channel (per-RecordGroup sync point)
-            for rg in channels:
-                if rg.external_group_id:
-                    try:
-                        await self.sync_channel_messages(rg.external_group_id)
-                    except Exception as exc:
-                        self._full_sync_read_failed = True
-                        self.logger.error(
-                            f"Channel message sync failed for "
-                            f"{rg.external_group_id}: {exc}",
-                            exc_info=True,
-                        )
-
-            # Phase 4 — Thread-growth detection (edit detection bypassed for now)
-            await self._sync_thread_growth()
-
-            self.logger.info("✅ Slack Individual sync complete")
-
-        except Exception as exc:
-            self.logger.error(f"❌ Sync failed: {exc}", exc_info=True)
-            raise
+        self.logger.info("✅ Slack Individual sync complete")
 
     # =========================================================================
     # 2.  Phase 1 — User sync
@@ -844,7 +859,7 @@ class SlackIndividualConnector(BaseConnector):
 
         slack_uid = self.authenticated_user_id
         if not slack_uid or not email:
-            self.logger.error(
+            self.logger.warning(
                 "Cannot sync user: missing Slack user ID or email"
             )
             return
@@ -904,7 +919,7 @@ class SlackIndividualConnector(BaseConnector):
                 updated_at=updated_at,
             )
         except Exception as exc:
-            self.logger.error(f"_to_app_user failed for {uid}: {exc}")
+            log_skipped_part(self.logger, exc, f"_to_app_user failed for {uid}: {exc}")
             return None
 
     async def _build_user_id_caches(self) -> None:
@@ -933,7 +948,7 @@ class SlackIndividualConnector(BaseConnector):
                 f"user_id_to_internal_id_cache warmed: {len(self.user_id_to_internal_id_cache)} entries"
             )
         except Exception as exc:
-            self.logger.error(f"_build_user_id_caches failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"_build_user_id_caches failed: {exc}")
 
     async def _warm_all_user_caches(self) -> None:
         """
@@ -1000,7 +1015,7 @@ class SlackIndividualConnector(BaseConnector):
                 f"{len(self.user_id_to_email_cache)} emails"
             )
         except Exception as exc:
-            self.logger.error(f"❌ Failed to warm user caches: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Failed to warm user caches: {exc}")
 
     async def _sync_deactivated_user_ids(self) -> None:
         """Refresh deactivated Slack user IDs used to hide stale DM filter options."""
@@ -1209,8 +1224,8 @@ class SlackIndividualConnector(BaseConnector):
                     # Not written, so not seen: without this the unlink after the
                     # sync would take the channel's links away.
                     self._full_sync_read_failed = True
-                    self.logger.error(
-                        f"❌ Failed to process channel {cd.get('name')}: {exc}"
+                    log_skipped_part(
+                        self.logger, exc, f"❌ Failed to process channel {cd.get('name')}: {exc}"
                     )
 
             if batch:
@@ -1219,7 +1234,7 @@ class SlackIndividualConnector(BaseConnector):
                     ext_id = rg_item.external_group_id
                     if ext_id and rg_item.id:
                         self.channel_groups_cache[ext_id] = rg_item.id
-                self.logger.info(f"Synced batch of {len(batch)} channels")
+                self.logger.debug(f"Synced batch of {len(batch)} channels")
 
             cursor = data.get("response_metadata", {}).get("next_cursor", "")
             if not cursor:
@@ -1281,8 +1296,8 @@ class SlackIndividualConnector(BaseConnector):
                     break
 
             except Exception as exc:
-                self.logger.error(
-                    f"_fetch_channel_members({channel_id}): {exc}", exc_info=True
+                log_skipped_part(
+                    self.logger, exc, f"_fetch_channel_members({channel_id}): {exc}"
                 )
                 break
 
@@ -1405,7 +1420,7 @@ class SlackIndividualConnector(BaseConnector):
                 hide_children=True,
             )
         except Exception as exc:
-            self.logger.error(f"_to_channel_record_group({cid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_channel_record_group({cid}): {exc}")
             return None
 
     # =========================================================================
@@ -1456,7 +1471,7 @@ class SlackIndividualConnector(BaseConnector):
         The checkpoint is written ONLY after ALL pages succeed, guaranteeing
         at-least-once delivery even if the process crashes mid-channel.
         """
-        self.logger.info(f"📨 Syncing messages — channel: {channel_id}")
+        self.logger.debug(f"📨 Syncing messages — channel: {channel_id}")
 
         # Per-channel (per-RecordGroup) sync point
         sync_key      = generate_record_sync_point_key(
@@ -1469,7 +1484,7 @@ class SlackIndividualConnector(BaseConnector):
         if not last_ts:
             last_ts = self._compute_sync_window_oldest()
 
-        self.logger.info(
+        self.logger.debug(
             f"  {'Incremental from ts=' + last_ts if last_ts else 'Full sync (no window limit)'}"
         )
 
@@ -1484,16 +1499,15 @@ class SlackIndividualConnector(BaseConnector):
 
         cursor:     Optional[str] = None
         newest_ts:  Optional[str] = None   # newest across ALL pages (Slack newest-first)
+        oldest_read: Optional[str] = None
         total_msgs = 0
         all_deferred_threads: list[DeferredThread] = []
         # Set when a page fails for a reason that is not a permanent skip
         # (rate limit, server error, no response). Older pages were never
         # fetched, so the checkpoint must not move past them.
         history_error: Optional[str] = None
-        # Threads whose replies were not all read (a failed replies page, or
-        # an exception while processing the thread). Their parents must stay
-        # inside the next sync's window, so the channel checkpoint waits too.
-        incomplete_threads = 0
+        # Messages read in this sync that no saved record holds: a stored record spanning one is kept.
+        unsaved: set[str] = set()
 
         while True:
             await self.rate_limiter.acquire(Tier.T3)
@@ -1512,8 +1526,9 @@ class SlackIndividualConnector(BaseConnector):
                     self.logger.warning(
                         f"Skipping channel {channel_id}: {error}"
                     )
+                    self._kept_channel_ids.add(channel_id)
                 else:
-                    self.logger.error(
+                    self.logger.warning(
                         f"❌ conversations.history({channel_id}) failed: {error}"
                     )
                     history_error = error
@@ -1526,6 +1541,7 @@ class SlackIndividualConnector(BaseConnector):
             # Slack returns newest-first; first message of the first page is the global newest
             if newest_ts is None:
                 newest_ts = msgs[0].get("ts")
+            oldest_read = msgs[-1].get("ts") or oldest_read
 
             records, deferred_threads = await self._process_message_batch(msgs, ctx)
 
@@ -1536,9 +1552,10 @@ class SlackIndividualConnector(BaseConnector):
             )
 
             await self._enrich_link_records_linked_id(records)
+            await self._save_and_delete_regrouped(
+                records, msgs, lambda ts: channel_record_ids(channel_id, ts), channel_id, unsaved=unsaved,
+            )
             if records:
-                await self.data_entities_processor.on_new_records(records)
-
                 total_msgs += sum(
                     1 for r, _ in records if r.record_type == RecordType.MESSAGE
                 )
@@ -1549,108 +1566,11 @@ class SlackIndividualConnector(BaseConnector):
             if not cursor:
                 break
 
-        # Process deferred threads after all channel records have been published.
-        # Full vs. incremental is gated on the per-thread sync_point, not on RG-node
-        # existence: a full sync deletes sync_points and sync edges but keeps RG
-        # nodes, so gating on RG existence would silently take the incremental
-        # path on full sync and leave the thread RG's BELONGS_TO /
-        # INHERIT_PERMISSIONS / PERMISSION edges unrecreated.
-        # Sync_point absent ⇒ _process_thread (re-emits the RG and refetches all
-        # replies, recreating every edge through on_new_record_groups /
-        # on_new_records).
-        if all_deferred_threads:
-            self.logger.info(
-                f"📨 Processing {len(all_deferred_threads)} deferred threads for channel {channel_id}"
-            )
-            for dt in all_deferred_threads:
-                ts = dt.msg.get("ts", "")
-                thread_sp_key = generate_record_sync_point_key(
-                    RecordType.MESSAGE.value, "slack_thread",
-                    f"{dt.ctx.channel_id}_{ts}",
-                )
-                try:
-                    sp_data = await self.audit_log_sync_point.read_sync_point(
-                        thread_sp_key
-                    )
-                    last_reply_ts = (sp_data or {}).get("last_reply_ts")
-
-                    existing_rg_id = ""
-                    if last_reply_ts:
-                        try:
-                            existing_rg = await self.data_entities_processor.get_record_group_by_external_id(
-                                connector_id=self.connector_id,
-                                external_id=f"thread_{dt.ctx.channel_id}_{ts}",
-                            )
-                            if existing_rg:
-                                existing_rg_id = existing_rg.id or ""
-                        except Exception as exc:
-                            self.logger.debug(
-                                f"[DeferredThread] RG lookup for thread {ts}: {exc}"
-                            )
-
-                    # No checkpoint, or checkpoint exists but the RG node was
-                    # removed (orphan sync_point) ⇒ full path so the RG is
-                    # rebuilt and edges reasserted.
-                    if not last_reply_ts or not existing_rg_id:
-                        self.logger.info(
-                            f"[DeferredThread] Processing thread parent ts={ts}, "
-                            f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (full)"
-                        )
-                        replies_complete = await self._process_thread(
-                            dt.msg, dt.ctx, dt.rg_id
-                        )
-                    else:
-                        self.logger.info(
-                            f"[DeferredThread] Processing thread parent ts={ts}, "
-                            f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (incremental)"
-                        )
-                        replies_complete = await self._process_thread_incremental(
-                            dt.msg, dt.ctx, existing_rg_id, last_reply_ts
-                        )
-
-                    if not replies_complete:
-                        incomplete_threads += 1
-                        self.logger.warning(
-                            f"[DeferredThread] Thread checkpoint NOT updated for ts={ts}, "
-                            f"channel={dt.ctx.channel_id}: replies were only partly fetched"
-                        )
-                        continue
-
-                    latest_reply = dt.msg.get("latest_reply") or ts
-                    await self.audit_log_sync_point.update_sync_point(
-                        thread_sp_key, {"last_reply_ts": latest_reply}
-                    )
-                except Exception as exc:
-                    incomplete_threads += 1
-                    self.logger.error(
-                        f"[DeferredThread] Thread processing FAILED for ts={ts}, "
-                        f"channel={dt.ctx.channel_id}: {exc}",
-                        exc_info=True,
-                    )
-
-        if history_error or incomplete_threads:
-            self._full_sync_read_failed = True
-
-        # Persist checkpoint ONLY after all pages succeed
-        if history_error:
-            self.logger.warning(
-                f"⚠️ Checkpoint NOT updated for {channel_id}: conversations.history "
-                f"failed part-way ({history_error}) after {total_msgs} messages; "
-                f"the next sync starts again from the previous checkpoint"
-            )
-        elif incomplete_threads:
-            self.logger.warning(
-                f"⚠️ Checkpoint NOT updated for {channel_id}: replies of "
-                f"{incomplete_threads} thread(s) could not all be read; the next "
-                f"sync starts again from the previous checkpoint"
-            )
-        elif newest_ts:
-            await self.messages_sync_point.update_sync_point(
-                sync_key, {"last_sync_time": newest_ts}
-            )
-            self.logger.info(f"📍 Checkpoint updated for {channel_id}: ts={newest_ts}")
-
-        self.logger.info(f"✅ {total_msgs} messages synced for {channel_id}")
+        await self._finish_channel_messages(
+            channel_id, sync_key, all_deferred_threads,
+            newest_ts=newest_ts, oldest_read=oldest_read,
+            history_error=history_error, total_msgs=total_msgs,
+        )
 
     # ── Message batch processing ───────────────────────────────────────────────
 
@@ -1942,80 +1862,18 @@ class SlackIndividualConnector(BaseConnector):
                 parent_external_group_id=ctx.channel_id,
                 inherit_permissions=True,
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadRG] Built SLACK_THREAD RecordGroup: "
                 f"ext_id={ext_group_id}, parent_ext_id={ctx.channel_id}, "
                 f"name={name[:60]}, auto_id={rg.id}"
             )
             return rg
         except Exception as exc:
-            self.logger.error(
-                f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
+            log_skipped_part(
+                self.logger, exc, f"[ThreadRG] Failed to build RecordGroup for thread_ts={thread_ts}, "
                 f"channel={ctx.channel_id}: {exc}",
-                exc_info=True,
             )
             return None
-
-    async def _fetch_thread_replies_raw(
-        self,
-        channel_id: str,
-        thread_ts: str,
-        ctx: ProcessingContext,
-        oldest: Optional[str] = None,
-    ) -> tuple[list[dict[str, Any]], bool]:
-        """Fetch raw thread replies (excluding the parent) via conversations.replies.
-
-        Args:
-            oldest: If set, only replies with ts > oldest are returned
-                    (Slack ``oldest`` is exclusive lower bound).
-
-        Returns:
-            ``(replies, complete)``. ``complete`` is False when a page failed
-            before the cursor ran out; ``replies`` then holds only the pages
-            fetched so far, and the caller must not record the thread as synced.
-        """
-        replies: list[dict[str, Any]] = []
-        cursor:  Optional[str] = None
-        seen:    set[str] = set()
-
-        while True:
-            await ctx.rate_limiter.acquire(Tier.T3)
-            ds   = await self._fresh_datasource()
-            kwargs: dict[str, Any] = dict(
-                channel=channel_id, ts=thread_ts,
-                limit=PAGE_SIZE_THREADS, cursor=cursor,
-            )
-            if oldest:
-                kwargs["oldest"] = oldest
-            resp = await ds.conversations_replies(**kwargs)
-            if not resp or not resp.success:
-                error = getattr(resp, "error", "no response")
-                # The thread or channel is gone: nothing more can be read, so
-                # a retry would fail the same way. Treat it as finished, but only
-                # before any page was fetched; after that the replies are partial.
-                if cursor is None and error in ("thread_not_found", "channel_not_found", "not_in_channel"):
-                    self.logger.warning(
-                        f"Skipping replies of thread ts={thread_ts} in {channel_id}: {error}"
-                    )
-                    return replies, True
-                self.logger.warning(
-                    f"conversations.replies({channel_id}, ts={thread_ts}) failed: "
-                    f"{error}; returning {len(replies)} replies fetched so far as incomplete"
-                )
-                return replies, False
-
-            for md in resp.data.get("messages", []):
-                ts = md.get("ts")
-                if not ts or ts == thread_ts or ts in seen:
-                    continue
-                seen.add(ts)
-                replies.append(md)
-
-            cursor = resp.data.get("response_metadata", {}).get("next_cursor", "")
-            if not cursor:
-                break
-
-        return replies, True
 
     async def _build_thread_burst_record(
         self,
@@ -2047,9 +1905,7 @@ class SlackIndividualConnector(BaseConnector):
         src_ts_ms  = int(float(first_ts) * 1000)
         last_ts_ms = int(float(last_ts) * 1000) if last_ts else src_ts_ms
 
-        all_ts_str = "|".join(sorted(m.get("ts", "") for m in burst.messages))
-        burst_hash = hashlib.md5(all_ts_str.encode()).hexdigest()[:8]
-        burst_id   = f"thread_burst_{ctx.channel_id}_{thread_ts}_{burst_hash}"
+        burst_id = thread_burst_id(ctx.channel_id, thread_ts, first_ts)
 
         bc = self._build_burst_block_containers(
             burst.messages, burst_id, ctx,
@@ -2077,6 +1933,7 @@ class SlackIndividualConnector(BaseConnector):
                 record_name=f"{channel_name}_{self._slack_ts_to_utc_label(first_ts)}",
                 record_type=RecordType.MESSAGE,
                 external_record_id=burst_id,
+                external_revision_id=burst_revision(burst.messages),
                 external_record_group_id=f"thread_{ctx.channel_id}_{thread_ts}",
                 record_group_id=thread_rg_id,
                 root_record_group_id=self._root_rg_id(ctx),
@@ -2107,7 +1964,7 @@ class SlackIndividualConnector(BaseConnector):
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_build_thread_burst_record({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_build_thread_burst_record({burst_id}): {exc}")
             return None
 
     # =========================================================================
@@ -2119,12 +1976,14 @@ class SlackIndividualConnector(BaseConnector):
         parent_msg: dict[str, Any],
         ctx: ProcessingContext,
         rg_id: Optional[str],
-    ) -> bool:
+    ) -> Optional[bool]:
         """
         Full thread processing for a thread-parent message.
 
-        Returns False when the replies could only be partly fetched, so the
-        caller must not write the thread's sync point.
+        Returns True when every reply was read, False when the replies could
+        only be partly fetched (the read is incomplete), and None when Slack
+        refused them and the stored records were kept instead. Only True lets
+        the caller write the thread's sync point.
 
         Creates:
           1. SLACK_THREAD RecordGroup
@@ -2134,7 +1993,7 @@ class SlackIndividualConnector(BaseConnector):
         """
         ts = parent_msg.get("ts", "")
         reply_count = parent_msg.get("reply_count", 0)
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Starting full thread processing: "
             f"ts={ts}, channel={ctx.channel_id}, reply_count={reply_count}, "
             f"channel_rg_id={rg_id}"
@@ -2151,7 +2010,7 @@ class SlackIndividualConnector(BaseConnector):
         try:
             await self.data_entities_processor.on_new_record_groups([(thread_rg, [])])
         except Exception as exc:
-            self.logger.error(
+            self.logger.debug(
                 f"[ThreadProcess] on_new_record_groups FAILED for thread ts={ts}, "
                 f"channel={ctx.channel_id}, ext_id={thread_rg.external_group_id}: {exc}",
                 exc_info=True,
@@ -2159,7 +2018,7 @@ class SlackIndividualConnector(BaseConnector):
             raise
 
         thread_rg_id = thread_rg.id or ""
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Thread RecordGroup persisted: "
             f"id={thread_rg_id}, ext_id={thread_rg.external_group_id}, "
             f"group_type={thread_rg.group_type}"
@@ -2168,9 +2027,14 @@ class SlackIndividualConnector(BaseConnector):
         replies, replies_complete = await self._fetch_thread_replies_raw(
             ctx.channel_id, ts, ctx
         )
+        if replies_complete is None or (replies_complete and not replies and reply_count > 0):
+            # Slack refused the replies: a parent-only burst would get a new id and
+            # leave the stored thread bursts unseen, so keep those instead.
+            await self._keep_unread_thread(thread_rg.external_group_id)
+            return None
         all_msgs = [parent_msg] + replies
         await self._warm_user_cache_for_messages(all_msgs, ctx)
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Fetched {len(replies)} replies for thread ts={ts}"
         )
 
@@ -2196,7 +2060,7 @@ class SlackIndividualConnector(BaseConnector):
                     file_children_by_ts.setdefault(mts, []).append(cr)
 
         # -- Thread-burst MessageRecords (5-min windows, indexed) ---------------
-        bursts = self._detect_bursts(all_msgs)
+        bursts = bursts_to_write(self._detect_bursts(all_msgs), replies_complete=replies_complete)
         burst_recs_batch: list[tuple[Record, list[Permission]]] = []
 
         for burst in bursts:
@@ -2255,13 +2119,16 @@ class SlackIndividualConnector(BaseConnector):
             burst_file_count = sum(
                 1 for r, _ in burst_recs_batch if getattr(r, 'record_type', None) == RecordType.FILE
             )
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadProcess] Creating {burst_msg_count} burst records and "
                 f"{burst_file_count} file records for thread ts={ts}"
             )
-            await self.data_entities_processor.on_new_records(burst_recs_batch)
+            await self._save_and_delete_regrouped(
+                burst_recs_batch, all_msgs, lambda mts: thread_record_ids(ctx.channel_id, ts, mts),
+                thread_group_id(ctx.channel_id, ts), unsaved=set(), delete=bool(replies_complete),
+            )
 
-        self.logger.info(
+        self.logger.debug(
             f"[ThreadProcess] Completed thread processing for ts={ts}, "
             f"channel={ctx.channel_id}: thread_rg_id={thread_rg_id}, "
             f"{len(burst_recs_batch)} burst/file records"
@@ -2274,23 +2141,29 @@ class SlackIndividualConnector(BaseConnector):
         ctx: ProcessingContext,
         thread_rg_id: str,
         last_reply_ts: str,
-    ) -> bool:
+    ) -> Optional[bool]:
         """
         Incremental thread processing: only fetch and process replies newer
         than ``last_reply_ts``.
 
         Creates thread-burst/single records for the new replies only.
-        Returns False when the new replies could only be partly fetched.
+        Returns False when the new replies could only be partly fetched (their
+        last burst, perhaps cut short, is not written), and None when Slack
+        refused them (the stored records are kept), so the caller must not
+        move the thread's sync point.
         """
         thread_ts = parent_msg.get("ts", "")
         new_replies, replies_complete = await self._fetch_thread_replies_raw(
             ctx.channel_id, thread_ts, ctx, oldest=last_reply_ts,
         )
+        if replies_complete is None:
+            await self._keep_unread_thread(f"thread_{ctx.channel_id}_{thread_ts}")
+            return None
         if not new_replies:
             return replies_complete
         await self._warm_user_cache_for_messages(new_replies, ctx)
 
-        self.logger.info(
+        self.logger.debug(
             f"  Thread {thread_ts}: {len(new_replies)} new replies "
             f"(after ts={last_reply_ts})"
         )
@@ -2317,7 +2190,7 @@ class SlackIndividualConnector(BaseConnector):
                     file_children_by_ts.setdefault(mts, []).append(cr)
 
         # -- Thread-burst MessageRecords for new replies -----------------------
-        bursts = self._detect_bursts(new_replies)
+        bursts = bursts_to_write(self._detect_bursts(new_replies), replies_complete=replies_complete)
         burst_recs_batch: list[tuple[Record, list[Permission]]] = []
 
         for burst in bursts:
@@ -2366,7 +2239,10 @@ class SlackIndividualConnector(BaseConnector):
             )
 
             await self._enrich_link_records_linked_id(burst_recs_batch)
-            await self.data_entities_processor.on_new_records(burst_recs_batch)
+            await self._save_and_delete_regrouped(
+                burst_recs_batch, new_replies, lambda mts: thread_record_ids(ctx.channel_id, thread_ts, mts),
+                thread_group_id(ctx.channel_id, thread_ts), unsaved=set(), delete=bool(replies_complete),
+            )
 
         return replies_complete
 
@@ -2423,9 +2299,7 @@ class SlackIndividualConnector(BaseConnector):
                     file_children_by_ts.setdefault(ts, []).append(cr)
 
         # ── Generate burst id ─────────────────────────────────────────────────
-        all_ts_str = "|".join(sorted([m.get("ts", "") for m in burst.messages]))
-        ts_hash = hashlib.md5(all_ts_str.encode()).hexdigest()[:8]
-        burst_id = f"burst_{ctx.channel_id}_{ts_hash}"
+        burst_id = channel_burst_id(ctx.channel_id, first_ts)
 
         # ── Build block_containers ────────────────────────────────────────────
         bc = self._build_burst_block_containers(
@@ -2453,6 +2327,7 @@ class SlackIndividualConnector(BaseConnector):
                 record_name=f"{channel_name}_{self._slack_ts_to_utc_label(first_ts)}",
                 record_type=RecordType.MESSAGE,
                 external_record_id=burst_id,
+                external_revision_id=burst_revision(burst.messages),
                 external_record_group_id=ctx.channel_id,
                 record_group_id=rg_id,
                 root_record_group_id=self._root_rg_id(ctx),
@@ -2482,7 +2357,7 @@ class SlackIndividualConnector(BaseConnector):
                 related_external_records=self._related_for_messages(burst.messages),
             )
         except Exception as exc:
-            self.logger.error(f"_process_burst create burst_rec ({burst_id}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_burst create burst_rec ({burst_id}): {exc}")
             return recs, deferred_threads
 
         recs.append((burst_rec, []))
@@ -2514,7 +2389,7 @@ class SlackIndividualConnector(BaseConnector):
                 deferred_threads.append(DeferredThread(msg=msg, ctx=ctx, rg_id=rg_id))
 
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"[BurstThread] Found {len(deferred_threads)} thread parent(s) "
                 f"in burst, channel={ctx.channel_id} (deferred)"
             )
@@ -2616,7 +2491,7 @@ class SlackIndividualConnector(BaseConnector):
                 related_external_records=self._related_for_messages([msg]),
             )
         except Exception as exc:
-            self.logger.error(f"_process_single({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_single({ts}): {exc}")
             return recs, deferred_threads
 
         recs.append((rec, []))
@@ -2775,7 +2650,7 @@ class SlackIndividualConnector(BaseConnector):
                 authored_by=file_uploader(fd, ctx.user_id_to_email, ctx.user_id_to_name),
             )
         except Exception as exc:
-            self.logger.error(f"_process_file_raw({fid}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_file_raw({fid}): {exc}")
             return None
 
     async def _process_file(
@@ -2831,9 +2706,11 @@ class SlackIndividualConnector(BaseConnector):
                 is_dependent_node=True,
                 parent_node_id=parent.id,
                 inherit_permissions=True,
+                # The full-sync window keeps or unlinks a link with its message.
+                source_created_at=parent.source_created_at,
             )
         except Exception as exc:
-            self.logger.error(f"_process_link({url[:60]}): {exc}")
+            log_skipped_part(self.logger, exc, f"_process_link({url[:60]}): {exc}")
             return None
 
     async def _enrich_link_records_linked_id(
@@ -2934,7 +2811,7 @@ class SlackIndividualConnector(BaseConnector):
                 preview_renderable=False,
             )
         except Exception as exc:
-            self.logger.error(f"_to_message_record({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_to_message_record({ts}): {exc}")
             return None
 
     @staticmethod
@@ -3083,15 +2960,14 @@ class SlackIndividualConnector(BaseConnector):
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Thread-growth detection failed for {cid}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Thread-growth detection failed for {cid}: {exc}",
                     )
 
             self.logger.info("✅ Thread-growth detection complete")
 
         except Exception as exc:
-            self.logger.error(f"❌ Thread-growth detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Thread-growth detection failed: {exc}")
 
     async def _scan_channel_thread_growth(
         self, channel_id: str, oldest_ts: Optional[str]
@@ -3100,9 +2976,10 @@ class SlackIndividualConnector(BaseConnector):
         Paginate through channel history within [oldest_ts, now] and call
         ``_handle_new_thread()`` for every thread-root message (reply_count > 0).
 
-        Returns True when the whole range was scanned (or the channel is gone
-        for good), False when a page failed part-way or a thread's replies
-        could not all be read, so the caller must not advance its checkpoint.
+        Returns True when the whole range was scanned, False when Slack refused
+        or failed a page, or a thread's replies could not all be read, so the
+        caller must not advance its checkpoint. A thread whose replies Slack
+        refused goes to the channel's pending threads instead.
         """
         SKIP_SUBTYPES: frozenset = frozenset({
             "channel_join",        "channel_leave",
@@ -3135,16 +3012,15 @@ class SlackIndividualConnector(BaseConnector):
                     kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history for thread-growth in {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history for thread-growth in {channel_id}: {exc}",
                 )
                 return False
 
             if not resp or not resp.success:
                 error = getattr(resp, "error", "no response")
-                if error in ("channel_not_found", "not_in_channel"):
-                    return True
+                # channel_not_found / not_in_channel included: the channel is still
+                # listed, so the range is unread, not empty.
                 self.logger.warning(
                     f"conversations.history for thread-growth in {channel_id} "
                     f"failed: {error}"
@@ -3175,13 +3051,15 @@ class SlackIndividualConnector(BaseConnector):
 
                 if md.get("reply_count", 0) > 0 and md.get("thread_ts") == ts:
                     try:
-                        if not await self._handle_new_thread(md, channel_id, ts):
+                        result = await self._handle_new_thread(md, channel_id, ts)
+                        if result is None:
+                            await self._add_pending_thread(channel_id, ts)
+                        elif not result:
                             threads_complete = False
                     except Exception as exc:
                         threads_complete = False
-                        self.logger.error(
-                            f"Thread-growth for ts={ts} in {channel_id}: {exc}",
-                            exc_info=True,
+                        log_skipped_part(
+                            self.logger, exc, f"Thread-growth for ts={ts} in {channel_id}: {exc}",
                         )
 
             cursor = (
@@ -3263,15 +3141,15 @@ class SlackIndividualConnector(BaseConnector):
                         chan_key, {"last_check_time": now_ms}
                     )
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change detection failed for {cid}: {exc}", exc_info=True
+                    log_skipped_part(
+                        self.logger, exc, f"Change detection failed for {cid}: {exc}"
                     )
                     # Do NOT update checkpoint — next run will retry from old window.
 
             self.logger.info(f"✅ Change detection — {total_updated} records updated")
 
         except Exception as exc:
-            self.logger.error(f"❌ Change detection failed: {exc}", exc_info=True)
+            log_skipped_part(self.logger, exc, f"❌ Change detection failed: {exc}")
 
     async def _refresh_user_caches(self) -> None:
         """
@@ -3299,7 +3177,7 @@ class SlackIndividualConnector(BaseConnector):
                             u.source_user_id, u.full_name
                         )
         except Exception as exc:
-            self.logger.error(f"_refresh_user_caches: {exc}")
+            log_skipped_part(self.logger, exc, f"_refresh_user_caches: {exc}")
 
     async def _find_burst_record_by_message_ts(
         self, channel_id: str, ts: str
@@ -3321,7 +3199,7 @@ class SlackIndividualConnector(BaseConnector):
                     ts=ts,
                 )
         except Exception as exc:
-            self.logger.error(f"_find_burst_record_by_message_ts({ts}): {exc}")
+            log_skipped_part(self.logger, exc, f"_find_burst_record_by_message_ts({ts}): {exc}")
             return None
 
     async def _check_channel_changes(
@@ -3393,9 +3271,8 @@ class SlackIndividualConnector(BaseConnector):
                     hist_kwargs["oldest"] = oldest_ts
                 resp = await ds.conversations_history(**hist_kwargs)
             except Exception as exc:
-                self.logger.error(
-                    f"conversations.history page {page} for {channel_id}: {exc}",
-                    exc_info=True,
+                log_skipped_part(
+                    self.logger, exc, f"conversations.history page {page} for {channel_id}: {exc}",
                 )
                 break
 
@@ -3462,9 +3339,8 @@ class SlackIndividualConnector(BaseConnector):
                         await self._handle_new_thread(md, channel_id, ts)
 
                 except Exception as exc:
-                    self.logger.error(
-                        f"Change check ts={ts} in {channel_id}: {exc}",
-                        exc_info=True,
+                    log_skipped_part(
+                        self.logger, exc, f"Change check ts={ts} in {channel_id}: {exc}",
                     )
 
             # ── Advance pagination cursor ──────────────────────────────────
@@ -3499,7 +3375,7 @@ class SlackIndividualConnector(BaseConnector):
                 connector_id=self.connector_id, external_record_id=ts
             )
         except Exception as exc:
-            self.logger.error(f"DB lookup for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"DB lookup for ts={ts}: {exc}")
             return 0
 
         if existing_base:
@@ -3602,7 +3478,7 @@ class SlackIndividualConnector(BaseConnector):
                 key=lambda m: m["ts"],
             )
         except Exception as exc:
-            self.logger.error(f"Fetching burst messages for ts={ts}: {exc}")
+            log_skipped_part(self.logger, exc, f"Fetching burst messages for ts={ts}: {exc}")
             return 0
 
         if not burst_msgs:
@@ -3636,18 +3512,6 @@ class SlackIndividualConnector(BaseConnector):
         if ctx.root_resolved:
             return ctx.root_rg_id
         return ctx.root_rg_id or ctx.channel_groups_map.get(ctx.channel_id)
-
-    @staticmethod
-    def _channel_ext_id(external_group_id: str) -> str:
-        """The Slack channel id behind a record's external group id.
-
-        Threaded records carry the thread group's id, ``thread_{channel}_{ts}``.
-        """
-        if external_group_id.startswith("thread_"):
-            parts = external_group_id.split("_", 2)  # ["thread", channel_id, thread_ts]
-            if len(parts) >= 2:
-                return parts[1]
-        return external_group_id
 
     async def _reindex_root_rg_id(
         self, rec: Record, external_group_id: str
@@ -3686,12 +3550,13 @@ class SlackIndividualConnector(BaseConnector):
 
     async def _handle_new_thread(
         self, md: dict[str, Any], channel_id: str, ts: str
-    ) -> bool:
+    ) -> Optional[bool]:
         """
         Handle a thread root discovered during change detection.
 
         Returns False when the thread's replies could not all be read, so
-        the thread-growth scan must not advance its checkpoint.
+        the thread-growth scan must not advance its checkpoint, and None when
+        Slack refused them (the stored records were kept).
 
         Decision is gated on the per-thread sync_point, not on whether the
         thread RecordGroup node already exists. A full sync deletes sync_points
@@ -3738,16 +3603,18 @@ class SlackIndividualConnector(BaseConnector):
                 if existing_rg:
                     thread_rg_id = existing_rg.id or ""
             except Exception as exc:
-                self.logger.error(f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
+                log_skipped_part(self.logger, exc, f"[ThreadGrowth] RG lookup for thread {ts}: {exc}")
 
         # No checkpoint, or checkpoint exists but RG node missing/lookup
         # failed (orphan sync_point) ⇒ full path that rebuilds the RG.
         if not last_reply_ts or not thread_rg_id:
-            self.logger.info(
+            self.logger.debug(
                 f"[ThreadGrowth] Fresh sync for thread ts={ts}, channel={channel_id}, "
                 f"reply_count={md.get('reply_count')}, channel_rg_id={rg_id}"
             )
             replies_complete = await self._process_thread(md, ctx, rg_id)
+            if replies_complete is None:
+                return None
             if not replies_complete:
                 self.logger.warning(
                     f"[ThreadGrowth] Thread checkpoint NOT updated for ts={ts}, "
@@ -3765,6 +3632,8 @@ class SlackIndividualConnector(BaseConnector):
         replies_complete = await self._process_thread_incremental(
             md, ctx, thread_rg_id, last_reply_ts,
         )
+        if replies_complete is None:
+            return None
         if not replies_complete:
             self.logger.warning(
                 f"[ThreadGrowth] Thread checkpoint NOT updated for ts={ts}, "
@@ -3829,7 +3698,7 @@ class SlackIndividualConnector(BaseConnector):
                         result[cid] = rg.id
                         self.channel_groups_cache[cid] = rg.id
             except Exception as exc:
-                self.logger.error(f"_channel_group_map DB fallback: {exc}")
+                log_skipped_part(self.logger, exc, f"_channel_group_map DB fallback: {exc}")
 
         return result
 
@@ -4364,7 +4233,7 @@ class SlackIndividualConnector(BaseConnector):
         if not record_results:
             return
 
-        self.logger.info(f"Re-indexing {len(record_results)} records…")
+        self.logger.debug(f"Re-indexing {len(record_results)} records…")
         updated:     list[tuple[Record, list[Permission]]] = []
         not_updated: list[Record]                          = []
 
@@ -4376,7 +4245,7 @@ class SlackIndividualConnector(BaseConnector):
                 else:
                     not_updated.append(rec)
             except Exception as exc:
-                self.logger.error(f"reindex check failed for {rec.id}: {exc}")
+                log_skipped_part(self.logger, exc, f"reindex check failed for {rec.id}: {exc}")
 
         for rec, perms in updated:
             await self.data_entities_processor.on_record_content_update(rec)
@@ -4386,7 +4255,7 @@ class SlackIndividualConnector(BaseConnector):
         if not_updated:
             await self.data_entities_processor.reindex_existing_records(not_updated)
 
-        self.logger.info(
+        self.logger.debug(
             f"Reindex done — updated: {len(updated)}, unchanged: {len(not_updated)}"
         )
 
@@ -4630,53 +4499,45 @@ class SlackIndividualConnector(BaseConnector):
         if filter_key != "channel_ids":
             raise ValueError(f"Unknown filter key: {filter_key}")
 
-        try:
-            page  = max(1, page)
-            limit = max(1, min(limit, 100))
+        page  = max(1, page)
+        limit = max(1, min(limit, 100))
 
-            if not self.channel_filter_cache or not search or not search.strip():
-                await self._populate_channel_filter_cache()
+        if not self.channel_filter_cache or not search or not search.strip():
+            await self._populate_channel_filter_cache()
 
-            channels = list(self.channel_filter_cache.values())
-            channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
+        channels = list(self.channel_filter_cache.values())
+        channels.sort(key=lambda c: (c.get("label", "").lower(), c.get("id", "")))
 
-            if search and search.strip():
-                sl = search.strip().lower()
-                channels = [
-                    c for c in channels
-                    if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
-                ]
-
-            if cursor:
-                try:
-                    offset = max(0, int(cursor))
-                except ValueError:
-                    offset = 0
-            else:
-                offset = (page - 1) * limit
-
-            page_items = channels[offset : offset + limit]
-            options = [
-                FilterOption(id=item["id"], label=item["label"])
-                for item in page_items
+        if search and search.strip():
+            sl = search.strip().lower()
+            channels = [
+                c for c in channels
+                if sl in c.get("label", "").lower() or sl in c.get("id", "").lower()
             ]
 
-            next_offset = offset + len(page_items)
-            has_more    = next_offset < len(channels)
-            next_cursor = str(next_offset) if has_more else None
+        if cursor:
+            try:
+                offset = max(0, int(cursor))
+            except ValueError:
+                offset = 0
+        else:
+            offset = (page - 1) * limit
 
-            return FilterOptionsResponse(
-                success=True, options=options, page=page, limit=limit,
-                has_more=has_more,
-                cursor=next_cursor,
-            )
+        page_items = channels[offset : offset + limit]
+        options = [
+            FilterOption(id=item["id"], label=item["label"])
+            for item in page_items
+        ]
 
-        except Exception as exc:
-            self.logger.error(f"get_filter_options: {exc}", exc_info=True)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit,
-                has_more=False, message=str(exc),
-            )
+        next_offset = offset + len(page_items)
+        has_more    = next_offset < len(channels)
+        next_cursor = str(next_offset) if has_more else None
+
+        return FilterOptionsResponse(
+            success=True, options=options, page=page, limit=limit,
+            has_more=has_more,
+            cursor=next_cursor,
+        )
 
     # =========================================================================
     # 14.  BaseConnector interface
@@ -4686,8 +4547,13 @@ class SlackIndividualConnector(BaseConnector):
         try:
             ds   = await self._fresh_datasource()
             resp = await ds.check_token_scopes()
+            outage = source_outage(resp)
+            if outage is not None:
+                raise outage
             return bool(resp and resp.success)
         except Exception as exc:
+            if is_source_outage(exc):
+                raise
             self.logger.error(f"Connection test failed: {exc}")
             return False
 

@@ -12,6 +12,7 @@ export interface UserGroup extends Document {
   users: Array<Types.ObjectId>;
   isDeleted?: boolean;
   deletedBy?: Types.ObjectId;
+  deletedAt?: number;
 }
 const userGroupsSchema = new Schema<UserGroup>(
   {
@@ -33,6 +34,7 @@ const userGroupsSchema = new Schema<UserGroup>(
     users: [{ type: Schema.Types.ObjectId }],
     isDeleted: { type: Boolean, default: false },
     deletedBy: { type: Schema.Types.ObjectId, ref: 'users' },
+    deletedAt: { type: Number },
   },
   { timestamps: true },
 );

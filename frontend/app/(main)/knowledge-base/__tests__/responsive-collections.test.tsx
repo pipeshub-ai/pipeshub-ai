@@ -85,7 +85,7 @@ describe('collections layout below desktop', () => {
     env.mobile = true;
     env.belowDesktop = true;
     const { container } = renderInTheme(
-      <Header pageViewMode="collections" onFind={() => {}} onRefresh={() => {}} onShare={() => {}} onRecentlyDeletedClick={() => {}} onUpload={() => {}} />,
+      <Header pageViewMode="collections" onFind={() => {}} onRefresh={() => {}} onShare={() => {}} onUpload={() => {}} />,
     );
     expect(screen.getByRole('button', { name: 'Find' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Share collection' })).toBeTruthy();

@@ -3,7 +3,7 @@
 The Node side is real: its internal router, controller, ExecutionService,
 JournalService, attempt-token authority and error middleware over the
 in-memory store (``tests/modules/agent-harness/support/journal-http-server.ts``).
-Skipped where the Node workspace has no ``node_modules``.
+Skipped where the Node workspace has no ``node_modules``, except under ``PXH_REQUIRE_NODE=1`` (CI), where that fails.
 """
 
 from __future__ import annotations
@@ -130,7 +130,10 @@ class _NodeServer:
 @pytest.fixture(scope="module")
 def node_server() -> Iterator[_NodeServer]:
     if not (NODE_APP / "node_modules").is_dir() or shutil.which("npx") is None:
-        pytest.skip("the Node workspace is not installed (npm ci)")
+        missing = "the Node workspace is not installed (npm ci)"
+        if os.environ.get("PXH_REQUIRE_NODE") == "1":
+            pytest.fail(f"PXH_REQUIRE_NODE=1 but {missing}")
+        pytest.skip(missing)
     server = _NodeServer()
     yield server
     server.control.close()

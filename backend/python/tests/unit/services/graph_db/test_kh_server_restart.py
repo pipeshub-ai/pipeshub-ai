@@ -93,7 +93,7 @@ async def test_a_slow_read_holds_a_request_back_no_longer_than_the_wait() -> Non
     p = provider(server)
     p._KH_SERVER_WAIT_S = 0.05
     await asyncio.wait_for(p._kh_query("MATCH (a:App) RETURN a"), 2)
-    assert len(server.statements) == 1
+    assert len(server.statements) == 2  # planned and run
     answered.set()
     await vars(p)["_kh_server"]["check"]
     assert vars(p)["_kh_server"]["started"] == 1000  # the read still lands, for the requests after

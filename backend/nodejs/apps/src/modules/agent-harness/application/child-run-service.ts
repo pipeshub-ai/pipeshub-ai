@@ -37,6 +37,7 @@ import type { GroupAccess } from '../ports/group-access';
 import type { EngineEligibility } from './engine-eligibility';
 import {
   HarnessConflictError,
+  HarnessForbiddenError,
   HarnessGroupAccessRefusedError,
   HarnessModelAccessRefusedError,
   HarnessNotFoundError,
@@ -80,6 +81,8 @@ import {
 import { JournalService } from './journal-service';
 import type { EngineCarry } from './engine-carry';
 import { snapshotTtlDays } from '../domain/snapshot-ttl';
+import { type RunInputSeal, UNSEALED_RUN_INPUT } from './run-input-seal';
+import { turnDatesOfInput, turnRecordFiltersOf } from '../domain/turn-filters';
 import {
   elapsedMs,
   harnessLogMeta,
@@ -152,6 +155,11 @@ const NO_MODEL: RunInputSnapshot['model'] = { chatMode: 'auto' };
 
 export interface ChildRunServiceOptions {
   runs: Pick<ExecutionStore, 'get' | 'readClaimSubject'>;
+  /**
+   * Opens the parent's stored input, whose filters are sealed at rest, so a child inherits the turn's people
+   * (`childInput`). Absent: the input is read as stored (a store without a data key).
+   */
+  inputs?: Pick<RunInputSeal, 'open'>;
   children: ChildRunStore;
   journals: JournalService;
   logger?: HarnessLogger;
@@ -227,6 +235,7 @@ interface AskedModel extends RoleModel {
  */
 export class ChildRunService {
   private readonly runs: Pick<ExecutionStore, 'get' | 'readClaimSubject'>;
+  private readonly inputs: Pick<RunInputSeal, 'open'>;
   private readonly children: ChildRunStore;
   private readonly journals: JournalService;
   private readonly logger: HarnessLogger;
@@ -261,6 +270,7 @@ export class ChildRunService {
 
   constructor(options: ChildRunServiceOptions) {
     this.runs = options.runs;
+    this.inputs = options.inputs ?? UNSEALED_RUN_INPUT;
     this.children = options.children;
     this.journals = options.journals;
     this.logger = options.logger ?? silentHarnessLogger;
@@ -659,7 +669,7 @@ export class ChildRunService {
         }),
         maxChildren: parentSpec.budgets.maxChildren,
         input: childInput(
-          parent,
+          await this.inputs.open(parent),
           request.goal,
           model,
           // CTL-6: the turn's own input artifacts go to the engine it hands off to, never to a worker's choice.
@@ -918,18 +928,26 @@ export class ChildRunService {
         ...(signIn !== undefined ? { signIn } : {}),
       });
     } catch (error) {
-      if (error instanceof HarnessModelAccessRefusedError) {
+      // A coder agent that does not grant the asked model: a refused call the model reads, not a failed run.
+      const refused =
+        error instanceof HarnessForbiddenError
+          ? new HarnessModelAccessRefusedError(
+              'route_unavailable',
+              error.message,
+            )
+          : error;
+      if (refused instanceof HarnessModelAccessRefusedError) {
         this.logger.warn(
           'child.refused',
           harnessLogMeta('child.refused', {
             ...fields,
-            reason: error.code,
+            reason: refused.code,
             dimension: 'access',
             depth,
           }),
         );
       }
-      throw error;
+      throw refused;
     }
     if (decided === null) {
       throw new HarnessUnavailableError('No model access for an engine child');
@@ -1091,8 +1109,8 @@ function inputModel(
 /**
  * A child's input: its goal as the query, its model choice (its parent's, or its role's), the parent's clock and
  * the person's locale (G-52: the child's own run says the answer language, so its task text does not); for a
- * `code_task` engine child, the turn's input artifacts (CTL-6); and the task's parts its brief shows (BGUI-10).
- * Nothing else of the parent's turn.
+ * `code_task` engine child, the turn's input artifacts (CTL-6); the task's parts its brief shows (BGUI-10); and the
+ * turn's people, which bound every search of the turn. Nothing else of the parent's turn.
  */
 export function childInput(
   parent: HarnessRun,
@@ -1106,7 +1124,8 @@ export function childInput(
   return {
     query: goal,
     recordIds: [],
-    filters: {},
+    // The turn's people hold the child's searches too: run without them it would widen the turn.
+    filters: turnRecordFiltersOf(input?.filters),
     attachments: [],
     model: input !== null ? inputModel(input.model, model) : NO_MODEL,
     ...(input?.timezone !== undefined ? { timezone: input.timezone } : {}),
@@ -1117,6 +1136,8 @@ export function childInput(
     ...(input?.keywordSearchBudget !== undefined
       ? { keywordSearchBudget: input.keywordSearchBudget }
       : {}),
+    // The turn's dates reach the child too, so its search and `find_records` stay inside them.
+    ...turnDatesOfInput(input),
     ...(artifacts.length > 0
       ? { inputArtifacts: structuredClone(artifacts) }
       : {}),

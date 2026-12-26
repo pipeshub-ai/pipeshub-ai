@@ -1,19 +1,29 @@
 import { Request, Response, NextFunction } from 'express';
+import multer from 'multer';
 import { Logger } from '../services/logger.service';
-import { BaseError, ErrorMetadata } from '../errors/base.error';
+import {
+  BaseError,
+  ErrorMetadata,
+  logMessageOf,
+  withCause,
+} from '../errors/base.error';
 import {
   REASON_CODE_PATTERN,
   unansweredCallError,
 } from '../errors/backend-error';
 import {
   BadRequestError,
+  CompareAndSetExhaustedError,
   ExpectedRefusalError,
   HttpError,
   LargePayloadError,
   UnsupportedMediaTypeError,
 } from '../errors/http.errors';
+import { DomainHttpError } from '../errors/domain-http.error';
+import { publicFieldErrors } from '../utils/field-errors';
 import { isClientSafeError, isReaderWritten } from '../errors/reader-friendly';
 import { jsonResponse } from '../utils/error.middleware.utils';
+import { DROPPED_KEYS } from '../utils/dropped-keys';
 import { classifyRequestError, levelFor } from '../utils/error-class';
 import {
   markRequestError,
@@ -21,6 +31,9 @@ import {
   routeTemplate,
 } from './access-log.middleware';
 import { INVALID_PATH_SEGMENT_MESSAGE } from './safe-path-params.middleware';
+import { refusalReason } from '../services/audit';
+import { isMultipartParseError, isUploadLimit } from '../utils/multer.utils';
+import { redactSecretsInText } from '../utils/log-redaction.utils';
 
 /**
  * What a reader is told when the failure is in PipesHub's own plumbing (a
@@ -60,7 +73,9 @@ function bodyParserError(error: Error): HttpError | null {
         'The request body does not match its Content-Length.',
       );
     case 'entity.too.large':
-      return new LargePayloadError('The request body is too large.');
+      return new LargePayloadError('The request body is too large.', {
+        reasonCode: 'body_too_large',
+      });
     case 'parameters.too.many':
       return new LargePayloadError('The form body has too many fields.');
     case 'encoding.unsupported':
@@ -89,12 +104,66 @@ function malformedPathError(error: Error): HttpError | null {
     : null;
 }
 
+const UPLOAD_TOO_LARGE_MESSAGE =
+  "The upload is too large: a file, or the number of files or fields, is over this route's limit.";
+const UPLOAD_UNREADABLE_MESSAGE =
+  'The upload could not be read. Send it as multipart/form-data with the expected file field.';
+
+/**
+ * Maps a multer or busboy refusal of a multipart body to 413 (past a size or
+ * count limit) or 400 (sent wrong). Their messages can quote a field name or
+ * the Content-Type header, so fixed sentences replace them.
+ */
+function multipartError(error: Error): HttpError | null {
+  if (error instanceof multer.MulterError) {
+    const refusal = isUploadLimit(error.code)
+      ? new LargePayloadError(UPLOAD_TOO_LARGE_MESSAGE)
+      : new BadRequestError(UPLOAD_UNREADABLE_MESSAGE);
+    // multer's code (a fixed enum, never client text) tells the log which limit; the cause is not sent.
+    return withCause(refusal, { code: error.code });
+  }
+  return isMultipartParseError(error)
+    ? new BadRequestError(UPLOAD_UNREADABLE_MESSAGE)
+    : null;
+}
+
 const omitAccessNotices = (
   metadata: ErrorMetadata | undefined,
 ): ErrorMetadata | undefined => {
   if (!metadata || !('accessNotices' in metadata)) return metadata;
   const { accessNotices: _sent, ...rest } = metadata;
   return rest;
+};
+
+const MAX_RELAYED_REASON_CHARS = 300;
+// About a sentence: what the Slack preview has room for after the fields before it.
+const SHORT_MESSAGE_MAX = 160;
+
+/**
+ * The cookie that carries the one-time code of a browser SAML sign-in to its exchange route. Named here, not imported
+ * from that route, because this folder does not depend on a module's routes; a test holds the two names together.
+ */
+export const SAML_HANDOFF_COOKIE_NAME = 'pipeshub_saml_handoff';
+
+/** The request carries the sign-in handoff cookie: an exact match on the cookie's name, never a substring. */
+const sentHandoffCookie = (cookieHeader: unknown): boolean =>
+  typeof cookieHeader === 'string' &&
+  cookieHeader
+    .split(';')
+    .some((part) => part.split('=')[0]?.trim() === SAML_HANDOFF_COOKIE_NAME);
+
+/**
+ * The request sent no bearer, no sign-in session token and no sign-in handoff cookie. Its 401 is the answer an
+ * anonymous caller is meant to get (the probe every MCP client sends before it starts OAuth), not a credential that
+ * was checked and refused.
+ */
+const sentNoCredential = (req: Request): boolean => {
+  const headers = req.headers as Request['headers'] | undefined;
+  return (
+    !headers?.authorization &&
+    !headers?.['x-session-token'] &&
+    !sentHandoffCookie(headers?.cookie)
+  );
 };
 
 export class ErrorMiddleware {
@@ -122,7 +191,11 @@ export class ErrorMiddleware {
       const newObj: { [key: string]: any } = {};
       for (const key in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
-          if (key !== 'stack' && key !== 'stackTrace') {
+          if (
+            key !== 'stack' &&
+            key !== 'stackTrace' &&
+            !DROPPED_KEYS.has(key)
+          ) {
             newObj[key] = cloneAndSanitize(obj[key], seen);
           }
         }
@@ -153,6 +226,7 @@ export class ErrorMiddleware {
             ? error
             : (bodyParserError(error) ??
               malformedPathError(error) ??
+              multipartError(error) ??
               unansweredCallError(error));
         // Logged even when the response has started (a stream that failed
         // midway): controllers no longer log what they pass on.
@@ -202,6 +276,19 @@ export class ErrorMiddleware {
     }
   }
 
+  /**
+   * Why, on the line itself: Slack's preview shows only the first characters, and the full error is further on. A
+   * message written for the reader that names people (`withLogMessage`) gives its fixed log sentence instead.
+   */
+  private static shortMessage(error: Error): string | undefined {
+    const message = logMessageOf(error) ?? error.message;
+    if (typeof message !== 'string' || message === '') return undefined;
+    const text = redactSecretsInText(message).replace(/\s+/g, ' ').trim();
+    return text.length > SHORT_MESSAGE_MAX
+      ? `${text.slice(0, SHORT_MESSAGE_MAX - 1)}…`
+      : text;
+  }
+
   private static writeRequestError(
     error: Error,
     req: Request,
@@ -214,15 +301,28 @@ export class ErrorMiddleware {
         : 500;
     const errorClass = classifyRequestError(error, status);
     markRequestError(res, errorClass);
-    // A refusal the route expects (a lost claim race, a role that may not write) is routine.
+    // A refusal the route expects (a lost claim race, a role that may not write) is routine; a compare-and-set that
+    // lost every attempt is answered 409 but more likely a stuck store, so it alerts. A 401 for a request that sent
+    // no credential is routine too; a wrong submitted credential (`bad_request`), a refused token and a refusal an
+    // audit event names (a sign-in step sent without its session) stay at warn.
     const level =
-      error instanceof ExpectedRefusalError ? 'info' : levelFor(errorClass);
+      error instanceof ExpectedRefusalError
+        ? 'info'
+        : error instanceof CompareAndSetExhaustedError
+          ? 'error'
+          : status === 401 &&
+              errorClass === 'auth_expired' &&
+              sentNoCredential(req) &&
+              refusalReason(error) === undefined
+            ? 'info'
+            : levelFor(errorClass);
     this.logger[level]('http.request.error', {
       method: req.method,
       route: routeTemplate(req),
       status,
       error_class: errorClass,
       error_type: error.name,
+      error_message: this.shortMessage(error),
       outcome: 'failure',
       event_name: 'http.request.error',
       error,
@@ -270,6 +370,31 @@ export class ErrorMiddleware {
       REASON_CODE_PATTERN.test(reasonCode)
         ? reasonCode
         : undefined;
+    const fieldErrors = isInternalPlumbing
+      ? undefined
+      : publicFieldErrors(error);
+
+    // The reason another service gave in words (a model check's "budget exceeded: ..."): text written to be read, already
+    // masked where it was made, capped here. Never for a failure whose details describe our internals.
+    const reason: unknown = error.metadata?.reason;
+    const relayedReason =
+      !isInternalPlumbing && typeof reason === 'string' && reason.trim() !== ''
+        ? reason.slice(0, MAX_RELAYED_REASON_CHARS)
+        : undefined;
+
+    // A relayed 4xx refusal's other fields (backend-error's `relayedDetails`), so a client can act on them. A domain
+    // error's own `publicDetails` come first; a 5xx never carries a service's fields.
+    const relayed: unknown = error.metadata?.relayedDetails;
+    const details =
+      error instanceof DomainHttpError && error.publicDetails
+        ? error.publicDetails
+        : error.statusCode >= 400 &&
+            error.statusCode < 500 &&
+            typeof relayed === 'object' &&
+            relayed !== null &&
+            !Array.isArray(relayed)
+          ? relayed
+          : undefined;
 
     const errorResponse = {
       error: {
@@ -278,7 +403,12 @@ export class ErrorMiddleware {
           ? INFRASTRUCTURE_FAILURE_MESSAGE
           : error.message,
         ...(relayedCode && { reasonCode: relayedCode }),
+        ...(relayedReason && { reason: relayedReason }),
         ...(requestId && { requestId }),
+        // Which input each problem belongs to, so a form can mark the field
+        // instead of showing the sentence as a toast.
+        ...(fieldErrors && { fieldErrors }),
+        ...(details && !isInternalPlumbing && { details }),
         // Only include metadata in development, and never for a failure whose
         // details describe our internals.
         // The access notices are sent at the top level; left out here, the sanitizer would meet the same array twice and

@@ -108,6 +108,26 @@ def test_qa11_6_the_token_vector_modules_are_up_to_date(tmp_path: Path) -> None:
         _assert_same(REPO / out, tmp_path / out)
 
 
+def test_the_installers_gvisor_release_floor_is_up_to_date(tmp_path: Path) -> None:
+    """GVREL: install.sh's minimum gVisor release and known-bad ranges are the policy data's, not a copy kept by hand."""
+    GENERATE.main(["--skip-python", "--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
+    fresh = (tmp_path / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8")
+    assert (REPO / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8") == fresh, "run contracts/harness/generate.sh"
+    assert "\nGVISOR_MIN_RELEASE=20261130.0\nGVISOR_KNOWN_BAD=(20261019.0-20261123.2)\n" in fresh
+
+
+def test_the_installer_block_follows_the_policy_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A changed floor changes the installer's block, and only it."""
+    block = GENERATE._installer_gvisor_block()
+    monkeypatch.setattr(GENERATE, "_installer_gvisor_block", lambda: block.replace("20261130.0", "20990101.0"))
+    GENERATE.main(["--skip-python", "--skip-ts", "--skip-vectors", "--into", str(tmp_path)])
+    old = (REPO / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8").splitlines()
+    new = (tmp_path / GENERATE.INSTALLER_OUT).read_text(encoding="utf-8").splitlines()
+    assert [(a, b) for a, b in zip(old, new, strict=True) if a != b] == [
+        (line, line.replace("20261130.0", "20990101.0")) for line in old if line.startswith("GVISOR_MIN_RELEASE=")
+    ]
+
+
 def test_frontend_targets_import_only_the_zod_3_api() -> None:
     imports = {
         line.strip()

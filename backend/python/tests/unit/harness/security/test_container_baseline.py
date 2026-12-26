@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.support import edition_defaults
+
 REPO = Path(__file__).resolve().parents[6]
 COMPOSE_DIR = REPO / "deployment" / "docker-compose"
 E2E_DIR = REPO / "deployment" / "e2e"
@@ -28,29 +30,34 @@ CHART = REPO / "deployment" / "helm" / "pipeshub-ai"
 
 # The files an install runs: the base file and the overlays its docs name. The other Compose files under
 # deployment/docker-compose are classified below, so a new file must be placed in one list or the other.
-SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compose.agent-harness.yml",
+SHIPPED = ("docker-compose.yml", "docker-compose.monitoring.yml", "docker-compose.monitoring-postgres.yml",
+           "docker-compose.agent-harness.yml",
            "docker-compose.egress-tunnels.yml", "docker-compose.secret-key-file.yml",
            # Main's opt-in PostgreSQL document store (#5274): install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-docstore.yml",
+           # Its shadow reads during the online move (#5978): in PIPESHUB_COMPOSE_OVERRIDES until the switch.
+           "docker-compose.docstore-shadow.yml",
+           # The graph on PostgreSQL, layered after the document store: install.sh runs it from PIPESHUB_COMPOSE_OVERRIDES.
+           "docker-compose.postgres-graph.yml",
+           # Rootful Podman: layered on an install as docs/deployment/podman.md says.
+           "docker-compose.podman.yml",
            # Main's parsing split (PIPESHUB_ROLE=parsing): an operator layers it on an install, as the indexing docs say.
            "docker-compose.parsing.yml",
            # Main's PostgreSQL-only install (#5769) and its backups (#5837): install.sh runs them from
            # PIPESHUB_COMPOSE_OVERRIDES.
            "docker-compose.postgres-only.yml", "docker-compose.postgres-backup.yml",
            # Main's own MongoDB login for the API (#6416): listed in PIPESHUB_COMPOSE_OVERRIDES.
-           "docker-compose.mongo-app-user.yml")
-# Contributor builds, legacy layouts and integration fixtures: never what install.sh or the docs start for an
-# install. docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a
-# service the base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline.
-NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml",
-               "docker-compose.integration.arango.yml", "docker-compose.integration.neo4j.yml",
-               "docker-compose.integration.bookstack-sim.yml", "docker-compose.integration.graph-db.yml",
-               "docker-compose.integration.kv.yml", "docker-compose.integration.messaging.yml",
-               "docker-compose.integration.redis-cluster.yml", "docker-compose.integration.salesforce-sim.yml",
-               "docker-compose.integration.servicenow-sim.yml", "docker-compose.integration.sharepoint-sim.yml",
-               "docker-compose.integration.vector-db.yml", "docker-compose.integration.zammad-sim.yml",
-               # Main's cost-class benchmark stack, started only by integration-tests/perf.
-               "docker-compose.bench.yml")
+           "docker-compose.mongo-app-user.yml",
+           # HTTPS in front of the app, databases of the operator's own, and the parsing container on PostgreSQL alone.
+           "docker-compose.https.yml", "docker-compose.external-mongodb.yml", "docker-compose.external-redis.yml",
+           "docker-compose.external-qdrant.yml", "docker-compose.external-neo4j.yml",
+           "docker-compose.postgres-only.parsing.yml", "docker-compose.external-redis.parsing.yml",
+           *edition_defaults.shipped_compose_files_extra())
+# Contributor builds and legacy layouts: never what install.sh or the docs start for an install.
+# docker-compose.sandbox-legacy.yml belongs to the legacy Docker proxy (R38-EGRESS). They may not weaken a service the
+# base file hardens (test_no_compose_file_opens_a_hole), but they are not held to the full baseline. The integration
+# fixtures live in integration/ (INTEGRATION_FILES below).
+NOT_SHIPPED = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml", "docker-compose.sandbox-legacy.yml")
 
 # Each capability a service adds back, and only those. The reason is beside each in docker-compose.yml; widening
 # one means changing this table in the same review.
@@ -61,9 +68,12 @@ CAP_ADD = {
     "parsing": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "SETPCAP"},
     "mongodb": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
     # The stock PostgreSQL entrypoint owns its directories for the postgres user, then drops to it with gosu.
-    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID"},
+    # KILL: the init stays root as PID 1 while the server runs as postgres (init: true, see stop_signal_gaps).
+    "postgres": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "neo4j": {"CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"},
     "redis": {"CHOWN", "DAC_READ_SEARCH", "SETUID", "SETGID"},
+    # Ports 80 and 443; the image's binary carries the file capability and will not exec without it.
+    "caddy": {"NET_BIND_SERVICE"},
     # ADR-OPS-03: hands each etcd client its own certificate files; no network, read-only root.
     "etcd-tls": {"CHOWN"},
     # R51-COMPAT (ADR-OPS-07): started as root when DOCKER_GID is unset, it takes the socket's group and drops to uid
@@ -72,7 +82,7 @@ CAP_ADD = {
 }
 # The sandbox-facing services, and the others whose image writes only to their volumes.
 READ_ONLY = {"egress-proxy", "sandbox-broker", "sandbox-image", "redis", "etcd", "etcd-tls", "web-readers-gateway",
-             "docker-socket-proxy"}
+             "docker-socket-proxy", "caddy"}
 # R38IDENT-FU-1: the Docker API policy proxy, the only socket holder, is part of the sandbox plane too.
 SANDBOX_PLANE = ("egress-proxy", "sandbox-broker", "docker-socket-proxy")
 
@@ -86,8 +96,12 @@ class _Loader(yaml.SafeLoader):
 
 
 _Loader.add_constructor("!reset", lambda loader, node: _Reset())
+class _OverrideList(list):
+    """A sequence written ``!override``: it replaces what it extends instead of merging with it."""
+
+
 _Loader.add_constructor("!override", lambda loader, node: (
-    loader.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+    _OverrideList(loader.construct_sequence(node)) if isinstance(node, yaml.SequenceNode)
     else loader.construct_mapping(node) if isinstance(node, yaml.MappingNode) else loader.construct_scalar(node)))
 
 
@@ -110,6 +124,8 @@ def _opts(svc: dict[str, Any]) -> list[str]:
 
 def holes(svc: dict[str, Any]) -> list[str]:
     """What in one service definition gives a container more than the baseline allows, wherever it appears."""
+    reset = {k for k, v in svc.items() if isinstance(v, _Reset)}
+    svc = {k: v for k, v in svc.items() if k not in reset}   # a key written `!reset` is absent, and reported below
     found = []
     if svc.get("privileged") is True:
         found.append("privileged")
@@ -126,10 +142,10 @@ def holes(svc: dict[str, Any]) -> list[str]:
     )
     if any(str(c).upper().removeprefix("CAP_") == "ALL" for c in svc.get("cap_add") or []):
         found.append("cap_add ALL")
-    if "cap_drop" in svc and not isinstance(svc["cap_drop"], _Reset) \
+    if "cap_drop" in svc \
             and [str(c).upper() for c in svc["cap_drop"] or []] != ["ALL"]:
         found.append("cap_drop narrowed")
-    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if isinstance(svc.get(key), _Reset))
+    found.extend(f"{key} reset" for key in ("cap_drop", "security_opt", "read_only", "user") if key in reset)
     if svc.get("read_only") is False:
         found.append("read_only: false")
     found.extend(f"device {vol}" for vol in svc.get("devices") or [])
@@ -151,6 +167,14 @@ def _cap_set(svc: dict[str, Any]) -> set[str]:
     return {str(c).upper().removeprefix("CAP_") for c in svc.get("cap_add") or []}
 
 
+def _entrypoint_is_init(svc: dict[str, Any]) -> bool:
+    """The service names an init itself as its entrypoint (``["tini", "-g", "--", wrapper, ...]``): PID 1 is that init, as
+    the image's own entrypoint would have made it, and it runs as the service's user."""
+    entrypoint = svc.get("entrypoint")
+    words = entrypoint.split() if isinstance(entrypoint, str) else list(entrypoint or [])
+    return bool(words) and Path(str(words[0])).name in INIT_BINARIES
+
+
 def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     """Whether ``docker stop`` reaches the server (R43SOCK-FU-3, ADR-OPS-02 Amendment R44-STOP).
 
@@ -160,7 +184,8 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
     with no drain and no clean shutdown. KILL is held for nothing else."""
     caps = _cap_set(svc)
     entrypoint_kept = "entrypoint" not in svc
-    init = svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+    init = (svc.get("init") is True or (entrypoint_kept and _image_repo(_image_ref(svc)) in IMAGE_INITS)
+            or _entrypoint_is_init(svc))
     root_init = init and is_root(svc.get("user"))
     if root_init and "SETUID" in caps and "KILL" not in caps:
         return ["its init stays root and cannot signal the user the service drops to (add KILL)"]
@@ -171,7 +196,10 @@ def stop_signal_gaps(svc: dict[str, Any]) -> list[str]:
 
 def baseline_gaps(name: str, svc: dict[str, Any]) -> list[str]:
     """What a shipped service is missing of the baseline."""
-    gaps = holes(svc) + stop_signal_gaps(svc)
+    gaps = holes(svc)
+    # a key written `!reset` is already reported by holes(); for the rest of the baseline it is simply absent
+    svc = {k: v for k, v in svc.items() if not isinstance(v, _Reset)}
+    gaps += stop_signal_gaps(svc)
     if [str(c).upper() for c in svc.get("cap_drop") or []] != ["ALL"]:
         gaps.append("cap_drop is not [ALL]")
     if "no-new-privileges:true" not in _opts(svc):
@@ -195,23 +223,82 @@ def test_every_compose_file_is_classified() -> None:
     assert on_disk == set(SHIPPED) | set(NOT_SHIPPED), "classify the new Compose file in SHIPPED or NOT_SHIPPED"
 
 
+def _merged(definition: object, change: object) -> object:
+    """``change`` laid over ``definition``, as far as the baseline cares: lists add up, mappings merge, a reset removes."""
+    if isinstance(definition, dict) and isinstance(change, dict):
+        out = {**definition, **{k: _merged(definition.get(k), v) for k, v in change.items()}}
+        return {k: v for k, v in out.items() if not isinstance(v, _Reset)}
+    if isinstance(definition, list) and isinstance(change, list):
+        return definition + [v for v in change if v not in definition]
+    return change
+
+
 def shipped_gaps(files: tuple[str, ...] = SHIPPED) -> dict[str, list[str]]:
-    """Every service a shipped file defines, against the baseline. An overlay's change to a base-file service merges
-    into the hardened one and is held by test_no_compose_file_opens_a_hole; a service an overlay adds starts from
-    nothing, so it is held here to the whole baseline (main's pg-backup, placement, fold and parsing services)."""
-    base = _services(COMPOSE_DIR / "docker-compose.yml")
+    """Every service a shipped file defines, against the baseline. A service an overlay adds starts from nothing, so it
+    is held here to the whole baseline (main's pg-backup, placement, fold and parsing services). A change to a service
+    another file defines (the base file, or parsing on PostgreSQL) is merged onto that definition, and what the change
+    adds to the definition's own gaps is its."""
+    defined: dict[str, tuple[str, dict[str, Any]]] = {}
+    for file in ("docker-compose.yml", *files):
+        for name, svc in _services(COMPOSE_DIR / file).items():
+            if file == "docker-compose.yml" or svc.keys() & {"image", "build", "extends"}:
+                defined.setdefault(name, (file, svc))
     gaps = {}
     for file in files:
         for name, svc in _services(COMPOSE_DIR / file).items():
-            if file != "docker-compose.yml" and name in base:
-                continue
-            if found := baseline_gaps(name, svc):
+            owner, definition = defined.get(name, (file, svc))
+            if owner == file:
+                found = baseline_gaps(name, _resolved(COMPOSE_DIR / file, svc))
+            else:
+                had = baseline_gaps(name, definition)
+                found = [g for g in baseline_gaps(name, _merged(definition, svc)) if g not in had]
+            if found:
                 gaps[f"{file}:{name}"] = found
     return gaps
 
 
+@pytest.mark.parametrize("service", ["parsing", "pipeshub-ai"])
+def test_an_overlay_cannot_slip_a_capability_in_through_a_partial_definition(tmp_path: Path, service: str) -> None:
+    """A change to a service another file defines is held to the capability table as the definition is."""
+    partial = tmp_path / "docker-compose.partial.yml"
+    partial.write_text(f"services:\n  {service}:\n    cap_add: [SYS_ADMIN]\n")
+    env_only = tmp_path / "docker-compose.env-only.yml"
+    env_only.write_text(f"services:\n  {service}:\n    environment:\n      - A=1\n")
+    files = ("docker-compose.yml", "docker-compose.parsing.yml")
+    gaps = shipped_gaps((*files, str(partial), str(env_only)))
+    assert list(gaps) == [f"{partial}:{service}"] and "SYS_ADMIN" in str(gaps), gaps
+
+
 def test_every_shipped_service_keeps_the_baseline() -> None:
     assert shipped_gaps() == {}
+
+
+def test_a_service_that_extends_one_in_its_own_file_is_held_to_what_it_gets(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pg-restore-copy takes its hardening from pg-backup through `extends`: it passes while the base has it, and
+    fails when the base, or the service itself, drops it."""
+    hardened = ("    cap_drop: [ALL]\n    security_opt: [no-new-privileges:true]\n"
+                "    deploy: {resources: {limits: {memory: 1G, pids: 64}}}\n")
+    monkeypatch.setattr(sys.modules[__name__], "COMPOSE_DIR", tmp_path)
+    (tmp_path / "docker-compose.yml").write_text("services:\n  app:\n    image: a\n", encoding="utf-8")
+
+    def gaps(base: str, extra: str = "") -> list[str]:
+        (tmp_path / "docker-compose.extra.yml").write_text(
+            f"services:\n  b:\n    image: b\n{base}  c:\n    extends: {{service: b}}\n{extra}", encoding="utf-8")
+        return shipped_gaps(("docker-compose.extra.yml",)).get("docker-compose.extra.yml:c", [])
+
+    assert gaps(hardened) == []
+    assert "cap_drop is not [ALL]" in gaps("")
+    # Compose merges sequences: an empty list keeps the inherited capabilities, `!override` and `!reset` remove them
+    assert gaps(hardened, "    cap_drop: []\n") == []
+    assert "cap_drop narrowed" in gaps(hardened, "    cap_drop: !override [CHOWN]\n")
+    assert "cap_drop is not [ALL]" in gaps(hardened, "    cap_drop: !override []\n")
+    assert any("privileged" in g for g in gaps(hardened, "    privileged: true\n"))
+    # a `!reset` on the extending service takes the key away from what it extends
+    assert "user reset" in gaps(hardened, "    user: !reset \"\"\n")
+    assert "read_only reset" in gaps(hardened, "    read_only: !reset false\n")
+    assert "cap_drop reset" in gaps(hardened, "    cap_drop: !reset []\n")
+    assert "security_opt reset" in gaps(hardened, "    security_opt: !reset []\n")
 
 
 def test_a_service_an_overlay_adds_is_held_to_the_baseline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -475,17 +562,41 @@ def test_a_weakened_helm_container_is_caught() -> None:
 
 # --- the contributor, legacy and integration files (R38IDENT-FU-2) -----------------------------------------------
 
-# Compose files one directory down: the beta and hot-reload layouts, and the test-only overlays the shell suites
-# layer on an install. Each is classified like the files above, and none may open a hole.
+# The stacks CI's integration, e2e, SDK and perf jobs run; never shipped to an install.
+INTEGRATION_FILES = ("integration/docker-compose.integration.arango.yml", "integration/docker-compose.integration.neo4j.yml",
+                     "integration/docker-compose.integration.bookstack-sim.yml",
+                     "integration/docker-compose.integration.box-sim.yml",
+                     "integration/docker-compose.integration.google-sim.yml",
+                     "integration/docker-compose.integration.graph-db.yml",
+                     "integration/docker-compose.integration.kv.yml", "integration/docker-compose.integration.messaging.yml",
+                     "integration/docker-compose.integration.redis-cluster.yml",
+                     "integration/docker-compose.integration.salesforce-sim.yml",
+                     "integration/docker-compose.integration.servicenow-sim.yml",
+                     "integration/docker-compose.integration.sharepoint-sim.yml",
+                     "integration/docker-compose.integration.slack-sim.yml",
+                     "integration/docker-compose.integration.vector-db.yml",
+                     "integration/docker-compose.integration.zammad-sim.yml",
+                     "integration/docker-compose.integration.drupal-wiki-sim.yml",
+                     "integration/docker-compose.integration.github-teams-sim.yml",
+                     "integration/docker-compose.integration.gitlab-sim.yml",
+                     "integration/docker-compose.integration.linear-sim.yml",
+                     "integration/docker-compose.integration.zoom-sim.yml",
+                     "integration/docker-compose.integration.zendesk-sim.yml",
+                     "integration/docker-compose.integration.fake-ai.yml",
+                     "integration/docker-compose.integration.parsing.yml",
+                     # Main's cost-class benchmark stack, started only by integration-tests/perf.
+                     "integration/docker-compose.bench.yml")
+# Compose files one directory down: the beta and hot-reload layouts, the test-only overlays the shell suites
+# layer on an install, and the integration stacks. Each is classified like the files above, and none may open a hole.
 SUBDIR_FILES = ("beta/docker-compose.build.neo4j.slim.yml", "beta/docker-compose.build.opensearch.neo4j.yml",
                 "hot-reload/docker-compose.dev.arango.yml", "hot-reload/docker-compose.dev.neo4j.yml",
                 "tests/docker-compose.agent-harness.test.yml", "tests/docker-compose.airgap-install.yml",
-                "tests/docker-compose.sandbox-smoke.yml")
+                "tests/docker-compose.sandbox-smoke.yml", *INTEGRATION_FILES)
 # The files whose services that run an image the base file runs keep the base file's baseline.
 # docker-compose.sandbox-legacy.yml is held by test_every_shipped_service_keeps_the_baseline's rules once its proxy
 # moves off root; the tests/ overlays only layer onto the base file.
 BASELINE_FILES = ("docker-compose.build.neo4j.yml", "docker-compose.prod-legacy.yml",
-                  *(n for n in NOT_SHIPPED if n.startswith("docker-compose.integration.")), *SUBDIR_FILES[:4])
+                  *(n for n in INTEGRATION_FILES if "/docker-compose.integration." in n), *SUBDIR_FILES[:4])
 # Each image repository the base file runs, and the base-file service whose capability table and read-only rule it
 # takes. The app's image takes the service's own name: the app, the legacy Docker API proxy and etcd-tls run it
 # with different privileges.
@@ -518,9 +629,18 @@ def _resolved(path: Path, svc: dict[str, Any]) -> dict[str, Any]:
     ext = svc.get("extends")
     if not isinstance(ext, dict):
         return svc
-    base = _resolved(path.parent / ext["file"], _services(path.parent / ext["file"])[ext["service"]])
+    # no `file`: the service extended is in this very file, as for pg-restore-copy
+    src = path.parent / ext["file"] if ext.get("file") else path
+    base = _resolved(src, _services(src)[ext["service"]])
     merged = {**base, **svc}
-    return {k: v for k, v in merged.items() if k != "extends" and not isinstance(v, _Reset)}
+    # Compose merges these sequences with the extended service's (unique items, the extended ones first); only `!override` or
+    # `!reset` replaces them, so `cap_drop: []` keeps the inherited [ALL]
+    for key in ("cap_drop", "cap_add", "security_opt"):
+        mine, theirs = svc.get(key), base.get(key)
+        if isinstance(mine, list) and not isinstance(mine, _OverrideList) and isinstance(theirs, list):
+            merged[key] = [*theirs, *(item for item in mine if item not in theirs)]
+    # a `!reset` the extending service writes stays: holes() reports `user reset` and the like, which Compose honours
+    return {k: v for k, v in merged.items() if k != "extends"}
 
 
 def same_image_as_the_base(path: Path, name: str, svc: dict[str, Any]) -> str | None:
@@ -623,6 +743,10 @@ def neo4j_memory_gaps(svc: dict[str, Any]) -> list[str]:
     they exceed the limit, and exits 3 at start; so both are set, and fit under the limit together."""
     if _image_repo(_image_ref(svc)) != "neo4j":
         return []
+    # A service of the image that runs a client (neo4j-users runs cypher-shell) starts no server to size.
+    cmd = svc.get("command")
+    if cmd and (cmd if isinstance(cmd, list) else str(cmd).split())[0] not in ("neo4j", "console"):
+        return []
     limit = _bytes(_limits(svc).get("memory"))
     if limit is None:
         return []
@@ -656,6 +780,12 @@ def test_the_neo4j_memory_rule_sees_each_shape(env: object, limit: str | None, e
     if limit:
         svc["deploy"] = {"resources": {"limits": {"memory": limit}}}
     assert neo4j_memory_gaps(svc) == expect
+
+
+def test_the_neo4j_memory_rule_skips_a_client_but_not_the_server() -> None:
+    base: dict[str, Any] = {"image": "neo4j:5.26.0", "deploy": {"resources": {"limits": {"memory": "512M"}}}}
+    assert neo4j_memory_gaps({**base, "command": ["cypher-shell -d system"]}) == []
+    assert neo4j_memory_gaps({**base, "command": ["neo4j"]}) == ["memory limit without a heap and page cache size"]
 
 
 def test_the_same_image_rule_sees_each_shape() -> None:
@@ -698,6 +828,19 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     neo4j = {"image": "neo4j:5.26.0@sha256:ab", "cap_add": ["SETUID", "SETGID"]}
     assert "add KILL" in stop_signal_gaps(neo4j)[0]
     assert stop_signal_gaps({**neo4j, "entrypoint": ["/startup/docker-entrypoint.sh"]}) == []
+    # A service that names the init itself (the Neo4j memory wrapper runs under `tini -g`, as the image's entrypoint does) is
+    # judged as one that has an init: it needs KILL, and may hold it.
+    wrapped = ["tini", "-g", "--", "/pipeshub/memory-entrypoint.sh"]
+    killer = {**neo4j, "cap_add": ["SETUID", "SETGID", "KILL"]}
+    assert stop_signal_gaps({**killer, "entrypoint": wrapped}) == []
+    assert stop_signal_gaps({**killer, "entrypoint": "/usr/bin/tini -g -- /w.sh"}) == []
+    assert "add KILL" in stop_signal_gaps({**neo4j, "entrypoint": wrapped})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": wrapped, "user": "1000:1000"})[0]
+    assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": ["/pipeshub/memory-entrypoint.sh"]})[0]  # no init at all
+    # An empty entrypoint (`entrypoint: ""` / `[]` / null) names no init and must not crash the checker (it raised IndexError).
+    for empty in ("", "   ", [], None):
+        assert "add KILL" not in " ".join(stop_signal_gaps({**neo4j, "entrypoint": empty, "cap_add": ["SETUID", "SETGID"]}))
+        assert "KILL without" in stop_signal_gaps({**killer, "entrypoint": empty, "image": "redis:7"})[0]
     # No hop to another user: same uid as the init (or no SETUID, so no drop), and no KILL is needed or allowed.
     assert stop_signal_gaps({**app, "user": "1000:1000", "cap_add": []}) == []
     assert stop_signal_gaps({"image": "redis:7", "cap_add": ["SETUID", "SETGID"]}) == []
@@ -706,11 +849,28 @@ def test_the_stop_signal_rule_sees_each_shape() -> None:
     assert "KILL without" in stop_signal_gaps({**app, "init": False})[0]
 
 
+_WRAPPER_LAST_LINE = re.compile(r'(\[ "\$\$#" -eq 0 \] \|\| )?exec "\$\$@"')
+
+
+def _runs_under_a_wrapper_that_execs(given: object, command: list[str]) -> bool:
+    """A ``bash -c SCRIPT NAME CMD...`` whose script ends by exec'ing its arguments runs CMD as the same process.
+
+    The last line must be that exec and nothing else, so a commented one (``# exec "$$@"``) or one after a comment
+    on the same line does not pass for it.
+    """
+    if not (isinstance(given, list) and given[:2] == ["bash", "-c"] and given[4:] == command
+            and isinstance(given[2], str)):
+        return False
+    lines = [line.strip() for line in given[2].splitlines() if line.strip()]
+    return bool(lines) and _WRAPPER_LAST_LINE.fullmatch(lines[-1]) is not None
+
+
 def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
     found = {}
     for name, svc in services.items():
         command = IMAGE_EARLY_EXIT.get(_image_repo(_image_ref(svc)))
-        if command is not None and (svc.get("init") is not True or svc.get("command") != command):
+        if command is not None and (svc.get("init") is not True or (
+                svc.get("command") != command and not _runs_under_a_wrapper_that_execs(svc.get("command"), command))):
             found[name] = f"runs the image's command as PID 1; run {command} under init: true"
     return found
 
@@ -718,6 +878,14 @@ def _early_exit_gaps(services: dict[str, dict[str, Any]]) -> dict[str, str]:
 def test_no_shipped_service_runs_a_command_that_exits_before_its_server() -> None:
     assert _early_exit_gaps(_services(COMPOSE_DIR / "docker-compose.yml")) == {}
     assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.15.5"}}) != {}
+    wrapped = ["bash", "-c", 'check\n[ "$$#" -eq 0 ] || exec "$$@"\n', "guard", "./qdrant"]
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True, "command": wrapped}}) == {}
+    assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                        "command": [*wrapped[:4], "./entrypoint.sh"]}}) != {}
+    for script in ['check\n# exec "$$@"\n', 'check\n./entrypoint.sh # exec "$$@"\n', 'exec "$$@"\ncheck\n', ""]:
+        not_wrapped = ["bash", "-c", script, "guard", "./qdrant"]
+        assert _early_exit_gaps({"qdrant": {"image": "qdrant/qdrant:v1.20.2", "init": True,
+                                            "command": not_wrapped}}) != {}, script
 
 
 def _local_image(ref: str) -> dict[str, Any] | None:
@@ -752,6 +920,20 @@ _DROPPED_CHILD = ["setpriv", "--reuid=999", "--regid=999", "--clear-groups", "--
                   "sh", "-c", "trap 'exit 0' TERM; sleep 600 & wait"]
 
 
+def _trap_is_set(top: str) -> bool:
+    """The ``sleep 600`` process itself is up, so the shell ran ``trap`` first. The init's and the shell's own command
+    lines hold the text too, so a substring match is true from the first ``docker top`` and the stop races the trap."""
+    return any(line.split(None, 1)[1:] == ["sleep 600"] for line in top.splitlines())
+
+
+def test_the_stop_probe_waits_for_the_trap() -> None:
+    init = "PID COMMAND\n1 /sbin/docker-init -- setpriv --reuid=999 -- sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    shell = init + "7 sh -c trap 'exit 0' TERM; sleep 600 & wait\n"
+    assert not _trap_is_set(init)
+    assert not _trap_is_set(shell)
+    assert _trap_is_set(shell + "8 sleep 600\n")
+
+
 def _stop_exit(caps: set[str]) -> tuple[int, str]:
     name = f"pxh-stop-probe-{secrets.token_hex(4)}"
     run = ["docker", "run", "-d", "--name", name, "--label", "pipeshub.harness.owner=stop-probe", "--init",
@@ -764,7 +946,7 @@ def _stop_exit(caps: set[str]) -> tuple[int, str]:
         while time.monotonic() < deadline:
             top = subprocess.run(["docker", "top", name, "-eo", "pid,args"], capture_output=True, text=True,
                                  check=False).stdout
-            if "sleep 600" in top:
+            if _trap_is_set(top):
                 break
             time.sleep(0.2)
         subprocess.run(["docker", "stop", "-t", "20", name], check=True, capture_output=True, timeout=60)
@@ -789,3 +971,99 @@ def test_the_base_files_capabilities_let_the_init_stop_the_service(service: str)
     assert (code, "forwarding signal" in logs) == (0, False), logs
     code, logs = _stop_exit(caps - {"KILL"})
     assert code == 1 and "Unexpected error when forwarding signal" in logs, logs
+
+
+MODEL_SERVER = REPO / "deployment" / "model-server" / "docker-compose.yml"
+
+
+def _llama_services() -> dict[str, dict[str, Any]]:
+    services = {f"model-server/{name}": svc for name, svc in _services(MODEL_SERVER).items()}
+    services["local-llm"] = _services(COMPOSE_DIR / "docker-compose.yml")["local-llm"]
+    return services
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_adds_back_no_capability_and_asks_for_no_priority(name: str) -> None:
+    """The server runs as its own non-root user, which holds no capability: every one stays dropped, and it asks for
+    no process priority it could not raise."""
+    svc = _llama_services()[name]
+    assert [str(c).upper() for c in svc.get("cap_drop") or []] == ["ALL"]
+    assert _cap_set(svc) == set()
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "--prio" not in command
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_servers_weights_stay_in_memory(name: str) -> None:
+    """Every token reads all the weights, so one page of them on swap stalls the answer (0.2 tokens/s). They load
+    into anonymous memory (-lm none), and the server gets no swap: memory + swap equals its memory limit."""
+    svc = _llama_services()[name]
+    command = " ".join(str(arg) for arg in svc.get("command") or [])
+    assert "-lm none" in command
+    assert svc.get("memswap_limit") is not None
+    assert str(svc["memswap_limit"]) == str(_limits(svc)["memory"])
+
+
+# The watch the model server's entrypoint starts before llama-server: Compose's `$$` escape is still in the file.
+SWAP_WATCH = re.compile(r"\( while sleep 300; do .*?model_server\.swapped .*?done \) & ")
+
+
+def _entry_script(svc: dict[str, Any]) -> str:
+    entrypoint = svc.get("entrypoint") or []
+    assert entrypoint[:2] == ["/bin/sh", "-c"], entrypoint
+    return str(entrypoint[2])
+
+
+@pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
+def test_the_model_server_watches_for_its_weights_in_swap_and_still_starts_the_same_server(name: str) -> None:
+    """Under Docker's systemd driver the no-swap limit lives only in the cgroup (the unit keeps MemorySwapMax=infinity),
+    so a later re-apply of the unit lifts it. Each server starts the same watch in the background, then execs
+    llama-server with its own arguments: the server replaces the shell, so the container's stop signal reaches it."""
+    services = _llama_services()
+    script = _entry_script(services[name])
+    watches = SWAP_WATCH.findall(script)
+    assert len(watches) == 1, script
+    assert watches[0] == SWAP_WATCH.search(_entry_script(services["local-llm"])).group(0)
+    gpu = " -ngl 999" if name == "model-server/llama-gpu" else ""
+    assert script.endswith(f'exec /app/llama-server{gpu} "$$@"'), script
+    assert services[name]["entrypoint"][3] == "llama-server"
+
+
+@pytest.mark.parametrize(
+    ("swap_max", "swap_current", "warns"),
+    [
+        ("max", "1242912768", True),  # the limit was lifted and 1.2 GiB of the weights went to swap
+        ("12884901888", "4096", True),  # some swap allowed and used: still not what the service asks for
+        ("0", "0", False),  # the limit holds
+        ("max", "0", False),  # lifted, but nothing swapped yet: no harm to report
+        (None, None, False),  # no swap accounting on the host: nothing to read, nothing said
+    ],
+)
+def test_the_swap_watch_warns_only_when_weights_are_in_swap(
+    tmp_path: Path, swap_max: str | None, swap_current: str | None, warns: bool
+) -> None:
+    for name, value in (("memory.swap.max", swap_max), ("memory.swap.current", swap_current)):
+        if value is not None:
+            (tmp_path / name).write_text(value + "\n")
+    watch = SWAP_WATCH.search(_entry_script(_llama_services()["local-llm"])).group(0)
+    # One round, in the foreground, against these files instead of the container's own cgroup.
+    one_round = (
+        watch.replace("$$", "$")
+        .replace("/sys/fs/cgroup", str(tmp_path))
+        .replace("( while sleep 300; do ", "( for _ in 1; do ")
+        .removesuffix(" & ")
+    )
+    out = subprocess.run(["/bin/sh", "-c", one_round], capture_output=True, text=True, timeout=10, check=False)
+    assert out.stdout == ""
+    if warns:
+        assert out.stderr.startswith(f"model_server.swapped swap_bytes={swap_current} swap_max={swap_max}:"), out.stderr
+        assert "restart this service" in out.stderr
+    else:
+        assert out.stderr == "", out.stderr
+
+
+def test_on_one_box_the_local_model_server_outweighs_the_other_services() -> None:
+    """The same-host server keeps chat ahead with a CPU weight; the standalone package, alone on its machine, has none."""
+    services = _llama_services()
+    assert services["local-llm"].get("cpu_shares") == 4096
+    assert all("cpu_shares" not in svc for name, svc in services.items() if name.startswith("model-server/"))

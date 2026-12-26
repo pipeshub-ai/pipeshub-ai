@@ -29,6 +29,25 @@ class OracleTest(unittest.TestCase):
         self.assertTrue(e["card"])
         self.assertEqual((e["outcome"], e["effects"]), ("approved:written", 1))
 
+    def test_a_regenerate_after_a_deny_is_declined_by_node_in_both_turns(self):
+        # ADR-GRANT-01 D9 (04 EM-07): the first turn's Deny holds for the conversation.
+        e = ca.oracle(row(tool_family="toolset", decision="deny", action="regenerate"))
+        self.assertTrue(e["card"])
+        self.assertEqual((e["outcome"], e["effects"]), ("denied:interaction_denied", 0))
+        sent = ca.oracle(row(tool_family="toolset", decision="deny"))
+        self.assertEqual(sent["outcome"], "denied:user")
+        approved = ca.oracle(row(tool_family="toolset", decision="allow_once", action="regenerate"))
+        self.assertEqual((approved["outcome"], approved["effects"]), ("approved:written", 1))
+
+    def test_a_durable_mcp_write_nobody_set_a_rule_for_asks(self):
+        # Main's per-tool rules narrow a durable run too: an MCP write starts at ask, a toolset write runs.
+        mcp = ca.oracle(row(tool_family="mcp", flow_guard="off", decision="allow_once"))
+        self.assertTrue(mcp["card"])
+        self.assertEqual((mcp["outcome"], mcp["effects"]), ("approved:written", 1))
+        toolset = ca.oracle(row(tool_family="toolset", flow_guard="off"))
+        self.assertFalse(toolset["card"])
+        self.assertEqual((toolset["outcome"], toolset["effects"]), ("written", 1))
+
     def test_org_deny_refuses_without_a_card(self):
         e = ca.oracle(row(tool_family="mcp", flow_guard="org_deny"))
         self.assertFalse(e["card"])

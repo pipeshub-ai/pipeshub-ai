@@ -31,6 +31,8 @@ from app.agents.actions.knowledge_graph.ops.timeline import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from app.agent_loop_lib.hooks.middleware.context import AgentLifecycleContext
     from app.agents.agent_loop.context import AgentContext
 
@@ -111,22 +113,49 @@ _TIME_CUE = re.compile(
 )
 
 
-def asks_for_period_summary(query: str | None) -> bool:
-    """Whether ``query`` asks what happened over a span of time."""
+# A year or date that names a thing, not a period, and so is no time cue: a year inside an identifier
+# ("IA-2026-07", "SA-2027-004"), a year after a capitalised word that is not the question's first
+# ("Policy Manual 2027"; not a month, a quarter or a recap word), and a date after a noun it dates
+# ("the board meeting of 10 December 2026", "the letter dated May 3").
+_NOT_A_PERIOD = re.compile(
+    rf"\b(?!q[1-4]\b|h[12]\b)(?-i:[A-Z][A-Z0-9]*)(?:[-/][a-z0-9]+)*[-/]{_YEAR}(?:[-/][a-z0-9]+)*\b"
+    rf"|(?<=\w )(?!{_MONTH}\b|q[1-4]\b)(?-i:[A-Z])[a-z]*\s+{_YEAR}\b"
+    r"|\b(?:meeting|call|letter|minutes|pack|memo|invoice|order|session|workshop|visit|email|notice|report)"
+    rf"\s+(?:of|dated)\s+(?:the\s+)?(?:\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?)"
+    rf"(?:,?\s+{_YEAR})?\b",
+    re.IGNORECASE,
+)
+
+
+def asks_for_period_summary(query: str | None, *, years_in_names: bool = True) -> bool:
+    """Whether ``query`` asks what happened over a span of time. ``years_in_names=False`` reads a year or date that
+    names a document (`_NOT_A_PERIOD`) as no time cue."""
     if not query or not query.strip():
         return False
     if any(pattern.search(query) for pattern in _SPAN_PATTERNS):
         return True
-    return any(pattern.search(query) for pattern in _RECAP_PATTERNS) and bool(_TIME_CUE.search(query))
+    cues = query if years_in_names else _NOT_A_PERIOD.sub(" ", query)
+    return any(pattern.search(query) for pattern in _RECAP_PATTERNS) and bool(_TIME_CUE.search(cues))
 
 
-def timeline_replaces_prefetch(query: str | None) -> bool:
+def timeline_replaces_prefetch(query: str | None, granted: Collection[str] | None = None) -> bool:
     """Whether enterprise-search chat skips its one upfront search for this
     question. That search is the top matches overall, bunched around one
     moment; handed to the model as the context to answer from, it would be the
     summary the timeline exists to replace. The model searches with the
-    timeline tool instead, pointed there by the hint section."""
-    return timeline_summaries_enabled() and asks_for_period_summary(query)
+    timeline tool instead, pointed there by the hint section.
+
+    ``granted`` is the turn's tool set where its mode fixes one (an AI mode's
+    profile); None is the turn's own grant, which holds the timeline tool
+    wherever the switch is on, and is read exactly as before. A set without the
+    timeline tool keeps the search: nothing would replace it, and the turn
+    would answer from nothing. A set with it does not read a year that names a
+    document ("Policy Manual 2027", "IA-2026-07") as a period."""
+    if granted is not None and TIMELINE_TOOL_NAME not in granted:
+        return False
+    # shortcut: names with a year read as periods on the turn's own grant (cloud), as they always have; apply
+    # `_NOT_A_PERIOD` there too once cloud's behaviour may change.
+    return timeline_summaries_enabled() and asks_for_period_summary(query, years_in_names=granted is None)
 
 
 def _timeline_granted(scope: Any) -> bool:  # noqa: ANN401

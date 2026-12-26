@@ -10,7 +10,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 from app.services.messaging.kafka.handlers.record import RecordEventHandler
 
-__all__ = ["make_record_handler"]
+__all__ = ["conditional_write_via", "make_record_handler"]
+
+
+def conditional_write_via(provider: Any) -> AsyncMock:  # noqa: ANN401
+    """A graph double's ``update_node_fields_if`` whose conditions hold (no newer run wrote the record): the write goes
+    through the double's own ``update_node``, read at call time, so a test that watches the status writes sees it and a
+    store that is down still raises."""
+
+    async def write(key: str, collection: str, updates: dict[str, Any], conditions: Any, transaction: str | None = None, **_: Any) -> Any:  # noqa: ANN401
+        return await provider.update_node(key, collection, updates)
+
+    return AsyncMock(side_effect=write)
 
 
 def make_record_handler(
@@ -21,7 +32,10 @@ def make_record_handler(
 ) -> RecordEventHandler:
     """Create a RecordEventHandler with mock dependencies."""
     logger = logger or MagicMock()
-    config_service = config_service or AsyncMock()
+    if config_service is None:
+        config_service = AsyncMock()
+        # No Redis in unit tests: fail at once instead of dialling a mock host for seconds on every replay-set call.
+        config_service.get_redis_config.side_effect = ConnectionError("no Redis in unit tests")
     event_processor = event_processor or MagicMock()
     producer = producer if producer is not None else AsyncMock()
 
@@ -30,6 +44,8 @@ def make_record_handler(
         event_processor.graph_provider = AsyncMock()
     elif not isinstance(event_processor.graph_provider, AsyncMock):
         event_processor.graph_provider = AsyncMock()
+    if "update_node_fields_if" not in event_processor.graph_provider._mock_children:  # a test that set its own keeps it
+        event_processor.graph_provider.update_node_fields_if = conditional_write_via(event_processor.graph_provider)
     if not hasattr(event_processor, "processor") or event_processor.processor is None:
         event_processor.processor = MagicMock()
         event_processor.processor.indexing_pipeline = AsyncMock()
@@ -44,9 +60,12 @@ def make_record_handler(
     if "stage_ingress" not in vars(event_processor) and isinstance(event_processor, MagicMock):
         event_processor.stage_ingress = None
 
-    return RecordEventHandler(
+    handler = RecordEventHandler(
         logger=logger,
         config_service=config_service,
         event_processor=event_processor,
         producer=producer,
     )
+    # No Node in unit tests: a delete's conversation redaction is recorded, not sent.
+    handler._redact_conversations = AsyncMock()
+    return handler

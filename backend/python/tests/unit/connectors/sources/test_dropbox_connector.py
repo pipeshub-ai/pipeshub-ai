@@ -36,6 +36,8 @@ from app.connectors.sources.dropbox_individual.connector import (
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
 from app.models.entities import AppUser
 from app.models.permission import EntityType, Permission, PermissionType
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import logged_line
 from app.connectors.core.base.connector.connector_service import ConnectorInitError
 
 
@@ -104,6 +106,7 @@ def mock_data_entities_processor():
     proc.org_id = "org-123"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
@@ -972,6 +975,7 @@ def _make_dropbox_connector(mock_logger, mock_data_entities_processor,
     connector.dropbox_cursor_sync_point = MagicMock()
     connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={})
     connector.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
+    connector.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     return connector
 
 
@@ -1191,14 +1195,14 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].type == PermissionType.WRITE
 
     async def test_folder_no_shared_id_returns_empty(self, dropbox_connector):
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "folder-id", False, "team-member", shared_folder_id=None
+            "folder-id", is_file=False, team_member_id="team-member", shared_folder_id=None
         )
         assert perms == []
 
@@ -1208,7 +1212,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert perms is None  # unread, so the stored grants are kept
 
@@ -1227,7 +1231,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 0
 
@@ -1245,7 +1249,7 @@ class TestDropboxConvertPermissions:
         )
 
         perms = await dropbox_connector._convert_dropbox_permissions_to_permissions(
-            "file-id", True, "team-member"
+            "file-id", is_file=True, team_member_id="team-member"
         )
         assert len(perms) == 1
         assert perms[0].entity_type == EntityType.GROUP
@@ -1313,11 +1317,14 @@ def _make_connector():
     dep.on_new_app_users = AsyncMock()
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.get_all_active_users = AsyncMock(return_value=[])
     dep.reindex_existing_records = AsyncMock()
     dsp = MagicMock()
     cs = AsyncMock()
-    return DropboxConnector(logger, dep, dsp, cs, "conn-dbx-1", "team", "test-user-id")
+    conn = DropboxConnector(logger, dep, dsp, cs, "conn-dbx-1", "team", "test-user-id")
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
+    return conn
 
 
 def _make_file_metadata(name="test.pdf"):
@@ -1731,6 +1738,7 @@ def mock_data_entities_processor_fullcov():
     proc.org_id = "org-123"
     proc.on_new_app_users = AsyncMock()
     proc.on_new_record_groups = AsyncMock()
+    proc.skips_permission_writes = AsyncMock(return_value=False)
     proc.on_new_records = AsyncMock()
     proc.on_new_user_groups = AsyncMock()
     proc.on_record_deleted = AsyncMock()
@@ -1809,6 +1817,7 @@ def connector(mock_logger_fullcov, mock_data_entities_processor_fullcov,
     conn.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
     conn.user_sync_point = AsyncMock()
     conn.user_group_sync_point = AsyncMock()
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     return conn
 
 
@@ -2640,6 +2649,37 @@ class TestHandleGroupMembershipEvent:
         await connector._handle_group_membership_event(event, "group_remove_member")
         connector.data_entities_processor.on_user_group_member_removed.assert_called_once()
 
+    async def test_failed_removal_names_the_group_not_the_member(self, connector) -> None:
+        # The error's text is logged when the event is queued for the next run (docs/logging.md, "Personal data").
+        from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+        gp = _make_group_participant("g1", "TestGroup")
+        up = _make_user_participant("user@test.com", "Ann Example")
+        event = _make_event("group_remove_member", participants=[gp, up])
+        connector.data_entities_processor.on_user_group_member_removed.side_effect = LookupError(
+            "no user with email user@test.com"
+        )
+
+        with pytest.raises(GroupAccessRemovalError) as raised:
+            await connector._handle_group_membership_event(event, "group_remove_member")
+        assert str(raised.value) == "Could not remove a member from group g1: LookupError"
+        assert raised.value.group_id == "g1"
+
+    async def test_failed_group_delete_does_not_carry_the_errors_text(self, connector) -> None:
+        # Logged when the event is queued for the next run; the error's text can quote a member's email.
+        from app.ee.permission_sync.dropbox_team import GroupAccessRemovalError
+
+        gp = _make_group_participant("g1", "TestGroup")
+        event = _make_event("group_delete", participants=[gp])
+        connector.data_entities_processor.on_user_group_deleted.side_effect = LookupError(
+            "member ann@test.com could not be unlinked"
+        )
+
+        with pytest.raises(GroupAccessRemovalError) as raised:
+            await connector._handle_group_deleted_event(event)
+        assert "ann@test.com" not in str(raised.value)
+        assert str(raised.value).endswith(": LookupError") and raised.value.group_deleted is True
+
     async def test_missing_group_id(self, connector):
         up = _make_user_participant("user@test.com", "User")
         event = _make_event("group_add_member", participants=[up])
@@ -3011,6 +3051,18 @@ class TestSyncPersonalRecordGroups:
         args = connector.data_entities_processor.on_new_record_groups.call_args[0][0]
         assert len(args) == 0
 
+    async def test_the_owner_grant_names_the_member_so_a_reused_address_still_reaches_its_holder(self, connector) -> None:
+        from app.connectors.core.base.data_processor.source_accounts import (
+            SourceAccounts,
+        )
+
+        user = _make_app_user()
+        await connector.sync_personal_record_groups([user])
+        ((_, [grant]),) = connector.data_entities_processor.on_new_record_groups.call_args[0][0]
+        accounts = SourceAccounts(MagicMock(), "conn-123", MagicMock(), logging.getLogger("t"))
+        accounts.reused = {user.email: user.source_user_id}     # the check the processor applies (_holds_address)
+        assert accounts.admits(grant.email, grant.external_id)
+
 
 # ===========================================================================
 # _create_and_sync_single_record_group
@@ -3130,6 +3182,48 @@ class TestSyncRecordGroupChangesWithCursor:
 
         await connector._sync_record_group_changes_with_cursor([])
         connector._process_record_group_event.assert_called_once()
+
+    async def test_logs_one_summary_for_every_page(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.dropbox.team_folder_changes")
+        caplog.set_level(logging.DEBUG, logger="test.dropbox.team_folder_changes")
+        connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={"cursor": "rc1"})
+        pages = [
+            _make_dropbox_response(success=True, data=MagicMock(
+                events=[_make_event("team_folder_create"), _make_event("team_folder_rename")], cursor="rc2", has_more=True
+            )),
+            _make_dropbox_response(success=True, data=MagicMock(
+                events=[_make_event("team_folder_create")], cursor="rc3", has_more=False
+            )),
+        ]
+        connector.data_source.team_log_get_events_continue = AsyncMock(side_effect=pages)
+        connector._process_record_group_event = AsyncMock()
+
+        await connector._sync_record_group_changes_with_cursor([])
+
+        assert connector._process_record_group_event.await_count == 3
+        assert log_record_fields(logged_line(caplog.records, logging.INFO, "Read the team folder changes"))["events"] == 3
+        assert [r.levelno for r in caplog.records if "team folder events" in r.getMessage()] == [logging.DEBUG, logging.DEBUG]
+
+    async def test_a_cursor_reset_still_logs_the_summary(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.dropbox.team_folder_reset")
+        caplog.set_level(logging.DEBUG, logger="test.dropbox.team_folder_reset")
+        connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(return_value={"cursor": "rc1"})
+        pages = [
+            _make_dropbox_response(success=True, data=MagicMock(
+                events=[_make_event("team_folder_create"), _make_event("team_folder_rename")], cursor="rc2", has_more=True
+            )),
+            _make_dropbox_response(success=False, error="reset"),
+        ]
+        connector.data_source.team_log_get_events_continue = AsyncMock(side_effect=pages)
+        connector._process_record_group_event = AsyncMock()
+        connector._initialize_event_cursor = AsyncMock()
+
+        with patch("app.connectors.sources.dropbox.connector.is_cursor_reset", return_value=True):
+            await connector._sync_record_group_changes_with_cursor([])
+
+        connector._initialize_event_cursor.assert_awaited_once()
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Read the team folder changes"))
+        assert (fields["events"], fields["cursor_reset"]) == (2, True)
 
     async def test_api_failure(self, connector):
         connector.dropbox_cursor_sync_point.read_sync_point = AsyncMock(
@@ -3381,6 +3475,29 @@ class TestSyncSharingChangesWithCursor:
         connector._resync_record_by_external_id.assert_awaited_once_with(
             external_id="id:file1", team_member_id="tm:1", user_email="user@test.com", ns_id="ns:1",
         )
+
+    async def test_sharing_changes_get_one_summary(self, connector, caplog) -> None:
+        connector.logger = logging.getLogger("test.dropbox.sharing_summary")
+        caplog.set_level(logging.DEBUG, logger="test.dropbox.sharing_summary")
+        actor = MagicMock()
+        actor.team_member_id = "tm:1"
+        actor.email = "user@test.com"
+        event = _make_event("shared_content_add_member", assets=[_make_file_asset("id:file1", "ns:1")])
+        event.actor = MagicMock()
+        event.actor.is_admin.return_value = False
+        event.actor.get_user.return_value = actor
+        pages = [
+            _make_dropbox_response(success=True, data=MagicMock(events=[event], cursor="sc2", has_more=True)),
+            _make_dropbox_response(success=False, error="error"),
+        ]
+        connector.data_source.team_log_get_events_continue = AsyncMock(side_effect=pages)
+        connector._resync_record_by_external_id = AsyncMock()
+
+        await connector._sync_sharing_changes_with_cursor("key1", "sc1")
+
+        fields = log_record_fields(logged_line(caplog.records, logging.INFO, "Read the sharing changes"))
+        assert (fields["events"], fields["complete"]) == (1, False)
+        logged_line(caplog.records, logging.DEBUG, "Processing permission change event")
 
     async def test_folder_sharing_event(self, connector):
         actor = MagicMock()
@@ -3887,8 +4004,8 @@ class TestCheckAndFetchUpdatedRecord:
 
         await connector._check_and_fetch_updated_record("org1", record)
         assert [c.kwargs for c in connector.data_source.files_get_metadata.call_args_list] == [
-            {"path": "ext:1", "team_member_id": "tm:1", "team_folder_id": "ns:1"},
-            {"path": "ext:1", "team_member_id": "tm:2", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:1", "team_folder_id": "ns:1"},
+            {"path": "ext:1", "include_has_explicit_shared_members": True, "team_member_id": "tm:2", "team_folder_id": "ns:1"},
         ]
         assert connector._process_dropbox_entry.call_args.kwargs["user_id"] == "tm:2"
 

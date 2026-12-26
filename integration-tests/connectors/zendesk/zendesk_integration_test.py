@@ -98,7 +98,7 @@ class TestZendeskLive:
         assert record.source_created_at == _source_ms(ticket["created_at"])
         assert record.source_updated_at == _source_ms(ticket["updated_at"])
 
-    async def test_07_ticket_tags_match_source(
+    async def test_07_ticket_leaves_out_agent_only_fields(
         self,
         zendesk_connector: str,
         zendesk_source: dict[str, Any],
@@ -109,7 +109,9 @@ class TestZendeskLive:
             zendesk_connector, str(ticket["id"])
         )
         assert record is not None
-        assert set(record.labels) == set(ticket.get("tags") or [])
+        # Zendesk shows tags and the assignee to agents only, and end users may read this ticket.
+        assert ticket.get("tags") and ticket.get("assignee_id"), "the seeded ticket has nothing to leave out"
+        assert not record.labels and not record.assignee and not record.assignee_email, record
 
     async def test_08_ticket_status_is_typed(
         self,
@@ -126,7 +128,8 @@ class TestZendeskLive:
             "new": "NEW",
             "open": "OPEN",
             "pending": "PENDING",
-            "hold": "BLOCKED",
+            # As end users see it: Zendesk shows them an on-hold ticket as open.
+            "hold": "OPEN",
             "solved": "RESOLVED",
             "closed": "CLOSED",
         }

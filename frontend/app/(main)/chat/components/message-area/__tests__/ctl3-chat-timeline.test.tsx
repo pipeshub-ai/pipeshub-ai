@@ -50,7 +50,8 @@ const PLAN: SSEPlanEvent = {
 function openConversation(patch: Record<string, unknown> = {}) {
   const store = useChatStore.getState();
   const slotId = store.createSlot('conv-1');
-  store.updateSlot(slotId, { isInitialized: true, threadAgentId: 'agent-1', isOwner: true, ...patch });
+  // A chat on the harness (the conversation GET's `durable`): its answers' saved run ids are harness runs.
+  store.updateSlot(slotId, { isInitialized: true, threadAgentId: 'agent-1', isOwner: true, durable: true, ...patch });
   store.setActiveSlot(slotId);
 }
 
@@ -131,6 +132,20 @@ describe('CTL-3: a finished answer', () => {
     openConversation();
     renderAnswer({ runId: undefined });
     expect(screen.queryByRole('button', { name: 'View activity' })).toBeNull();
+  });
+
+  it.each([
+    ['a one-person chat', { threadAgentId: null }],
+    ['a group chat', { threadAgentId: null, isShared: true }],
+    ['an agent chat', {}],
+    ['an agent group chat', { isShared: true }],
+  ])('keeps the steps line of an old-loop answer in %s, with no "View activity" (its run id is no harness run)', (_, patch) => {
+    // Today's loop saves its own run id on the answer; the chat is not on the harness (`durable` false).
+    openConversation({ durable: false, ...patch });
+    renderAnswer();
+    expect(screen.getByRole('button', { name: /Searched the knowledge base · Read the full record · 53s/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'View activity' })).toBeNull();
+    expect(useActivityPanelStore.getState().open).toBe(false);
   });
 });
 

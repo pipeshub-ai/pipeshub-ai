@@ -169,7 +169,7 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
     ['GET', `/instances/${TOOLSET}/oauth/authorize`, undefined],
     ['GET', `/instances/${TOOLSET}/status`, undefined],
     ['GET', `/instances/${TOOLSET}/tool-rules`, undefined],
-    ['PUT', `/instances/${TOOLSET}/tool-rules`, { tools: { search: 'allow' } }],
+    ['PUT', `/instances/${TOOLSET}/tool-rules`, { tools: { search: 'allow' }, revision: 0 }],
     ['GET', '/oauth-configs/jira', undefined],
     ['PUT', '/oauth-configs/jira/cfg-1', { config: { clientId: 'c' } }],
     ['DELETE', '/oauth-configs/jira/cfg-1', undefined],
@@ -181,13 +181,13 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
     ['GET', `/agents/${AGENT}/instances/${TOOLSET}/oauth/authorize`, undefined],
   ] as const) {
     it(`${method} ${path}: a connector-service 500 is one failure line, and the controller writes nothing`, async () => {
-      const backendPath = `/api/v1/toolsets${path}`.split('?')[0]
+      const [backendPath = ''] = `/api/v1/toolsets${path}`.split('?')
       backend.on(method, backendPath, { status: 500, body: { detail: 'Internal Server Error' } })
 
       const status = await send(method, `/api/v1/toolsets${path}`, body)
 
       expect(backend.callsTo(method, backendPath).length, 'the request must reach the connector service').to.be.at.least(1)
-      expect(status).to.equal(500)
+      expect(status).to.equal(502)
       expect(visible().filter((r) => !REQUEST_LINES.has(r.message))).to.deep.equal([])
       expect(mine().filter((r) => level(r) === 'error')).to.deep.equal([])
       expect(byMessage('http.request.error').map((r) => [level(r), r.error_class])).to.deep.equal([['warn', 'upstream_5xx']])
@@ -210,7 +210,7 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
       ['http.request.error', 'warn', TOOLSET],
       ['http.request.end', 'info', TOOLSET],
     ])
-    expect(byMessage('http.request.error')[0].error_class).to.equal('not_found')
+    expect(byMessage('http.request.error')[0]?.error_class).to.equal('not_found')
   })
 
   it('the connector service being down is no ERROR, and every line names the toolset', async () => {
@@ -243,7 +243,7 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
 
       const lines = visible()
       expect(lines.map((r) => r.message)).to.deep.equal(['http.request.end'])
-      expect({ toolset_id: lines[0].toolset_id, agent_id: lines[0].agent_id }).to.deep.equal({
+      expect({ toolset_id: lines[0]?.toolset_id, agent_id: lines[0]?.agent_id }).to.deep.equal({
         toolset_id: undefined,
         agent_id: undefined,
         ...fields,
@@ -268,7 +268,7 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
     it(`MCP servers ${method} ${path}: a connector-service 500 is one WARN failure line, each line with the server`, async () => {
       backend.on(method, `/api/v1/mcp-servers${path}`, { status: 500, body: { detail: 'Internal Server Error' } })
 
-      expect(await send(method, `/api/v1/mcp-servers${path}`)).to.equal(500)
+      expect(await send(method, `/api/v1/mcp-servers${path}`)).to.equal(502)
 
       expect(visible().filter((r) => !REQUEST_LINES.has(r.message))).to.deep.equal([])
       expect(mine().filter((r) => level(r) === 'error')).to.deep.equal([])
@@ -276,7 +276,6 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
       expect(proxyDebugUserIds('MCP servers proxy:')).to.deep.equal([undefined])
       for (const line of visible()) {
         expect({ mcp_server_id: line.mcp_server_id, agent_id: line.agent_id, toolset_id: line.toolset_id }).to.deep.equal({
-          mcp_server_id: undefined,
           agent_id: undefined,
           toolset_id: undefined,
           ...fields,
@@ -288,7 +287,7 @@ describe('Toolset, MCP server and API toolset proxies: a request is logged once,
   it('API toolsets: a connector-service 500 is one WARN failure line, each line with toolset_id', async () => {
     backend.on('GET', `/api/v1/api-toolsets/instances/${TOOLSET}`, { status: 500, body: { detail: 'Internal Server Error' } })
 
-    expect(await send('GET', `/api/v1/api-toolsets/instances/${TOOLSET}`)).to.equal(500)
+    expect(await send('GET', `/api/v1/api-toolsets/instances/${TOOLSET}`)).to.equal(502)
 
     expect(visible().filter((r) => !REQUEST_LINES.has(r.message))).to.deep.equal([])
     expect(mine().filter((r) => level(r) === 'error')).to.deep.equal([])

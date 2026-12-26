@@ -7,9 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.agents.registry.toolset_registry import ToolsetRegistry
-from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
+from app.connectors.core.base.token_service.oauth_service import OAuthToken
 from app.connectors.core.base.token_service.toolset_token_refresh_service import (
     INITIAL_RETRY_DELAY,
     LOCK_TIMEOUT,
@@ -22,12 +21,25 @@ from app.connectors.core.base.token_service.toolset_token_refresh_service import
     TOKEN_REFRESH_MAX_RETRIES,
     ToolsetTokenRefreshService,
 )
+from app.connectors.core.registry.auth_builder import OAuthConfig, OAuthScopeType
 from app.utils.oauth_config import get_oauth_config
-
+from tests.support.config_double import bridge_cas
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _refresh_lock_stays_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The config mocks here keep no lock key, so the shared refresh lock would read as lost before every save. The lock
+    itself is tested in tests/unit/utils/test_cluster_refresh_lock.py and test_refresh_persist_guards.py."""
+    from app.utils.cluster_refresh_lock import HeldLock
+
+    async def held(_self: HeldLock) -> bool:
+        return True
+
+    monkeypatch.setattr(HeldLock, "held", held)
 
 
 def _make_service(config_service=None):
@@ -1231,7 +1243,8 @@ class TestPerformTokenRefresh:
     async def test_non_oauth_type_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "API_TOKEN"}
+            "auth": {"type": "API_TOKEN"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
 
@@ -1241,7 +1254,8 @@ class TestPerformTokenRefresh:
     async def test_missing_token_url_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1256,7 +1270,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_id_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1271,7 +1286,8 @@ class TestPerformTokenRefresh:
     async def test_missing_client_secret_raises(self):
         cs = AsyncMock()
         cs.get_config = AsyncMock(return_value={
-            "auth": {"type": "OAUTH"}
+            "auth": {"type": "OAUTH"},
+            "credentials": {"refresh_token": "rt_123"},
         })
         svc = _make_service(cs)
         svc._build_complete_oauth_config = AsyncMock(return_value={
@@ -1287,10 +1303,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token(access_token="at_new", refresh_token="rt_new")
@@ -1319,15 +1336,48 @@ class TestPerformTokenRefresh:
         cs.set_config.assert_awaited()
         mock_provider.close.assert_awaited_once()
 
+    async def test_refresh_does_not_write_back_a_sign_in_deleted_during_the_refresh(self) -> None:
+        from app.connectors.core.base.token_service.toolset_token_refresh_service import (
+            CredentialRemovedError,
+        )
+
+        cs = AsyncMock()
+        config = {"auth": {"type": "OAUTH"}, "credentials": {"refresh_token": "rt_old"}}
+        # Read at the start of the refresh, then gone by the time the new token is stored.
+        cs.get_config = AsyncMock(side_effect=[config, None])
+        cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
+        svc = _make_service(cs)
+        svc._build_complete_oauth_config = AsyncMock(return_value={
+            "clientId": "cid", "clientSecret": "csecret", "tokenUrl": "https://token.example.com",
+            "authorizeUrl": "", "redirectUri": "", "scopes": [],
+        })
+        mock_provider = AsyncMock()
+        mock_provider.refresh_access_token = AsyncMock(return_value=_make_token())
+        mock_provider.close = AsyncMock()
+
+        with patch(
+            "app.connectors.core.base.token_service.toolset_token_refresh_service.get_oauth_config"
+        ), patch(
+            "app.connectors.core.base.token_service.oauth_service.OAuthProvider",
+            return_value=mock_provider
+        ):
+            with pytest.raises(CredentialRemovedError):
+                await svc._perform_token_refresh("/services/toolsets/inst/agent", "googledrive", "rt_123")
+
+        cs.set_config.assert_not_awaited()
+        mock_provider.close.assert_awaited_once()
+
     async def test_refresh_retries_on_verification_failure(self):
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         # First set_config returns False, second returns True
         cs.set_config = AsyncMock(side_effect=[False, True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1359,10 +1409,11 @@ class TestPerformTokenRefresh:
         cs = AsyncMock()
         config = {
             "auth": {"type": "OAUTH"},
-            "credentials": {"refresh_token": "rt_old"},
+            "credentials": {"refresh_token": "rt_123"},
         }
-        cs.get_config = AsyncMock(return_value=config)
+        cs.get_config = AsyncMock(side_effect=lambda *a, **k: __import__("copy").deepcopy(config))  # a store hands out copies
         cs.set_config = AsyncMock(return_value=False)  # Always fails
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1398,6 +1449,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(side_effect=[Exception("etcd write error"), True])
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1433,6 +1485,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -1467,6 +1520,7 @@ class TestPerformTokenRefresh:
         }
         cs.get_config = AsyncMock(return_value=config)
         cs.set_config = AsyncMock(return_value=True)
+        bridge_cas(cs)
         svc = _make_service(cs)
 
         new_token = _make_token()
@@ -2463,7 +2517,7 @@ class TestRegistryFallbackRealRegistry:
 
     async def test_unknown_toolset_still_fails_with_missing_token_url(self) -> None:
         cs = AsyncMock()
-        cs.get_config = AsyncMock(return_value=_personal_sign_in("nosuchtoolset"))
+        cs.get_config = AsyncMock(return_value={**_personal_sign_in("nosuchtoolset"), "credentials": {"refresh_token": "rt"}})
         svc = _make_service(cs)
         with (
             patch("app.api.routes.toolset_resolvers.find_personal_instance", new_callable=AsyncMock,
@@ -2616,6 +2670,7 @@ class TestPersonalRefreshEndToEnd:
 
         cs.get_config = AsyncMock(side_effect=_get_config)
         cs.set_config = AsyncMock(side_effect=_set_config)
+        bridge_cas(cs)
         svc = _make_service(cs)
         new_token = _make_token(access_token="new_at", refresh_token="rt")
 
@@ -2628,7 +2683,7 @@ class TestPersonalRefreshEndToEnd:
         ):
             result = await svc._perform_token_refresh(PERSONAL_PATH, "gmail", "rt")
 
-        refresh.assert_awaited_once_with("rt")
+        refresh.assert_awaited_once_with("rt", persist=False)
         assert result.access_token == "new_at"
         saved = store[PERSONAL_PATH]
         assert saved["credentials"]["access_token"] == "new_at"

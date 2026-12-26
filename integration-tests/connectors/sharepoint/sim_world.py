@@ -4,7 +4,7 @@
 
 The simulator answers Entra ID sign-in, Microsoft Graph and SharePoint REST. The PipesHub container reaches
 it under Microsoft's own host names, through a TLS front its trust store accepts
-(deployment/docker-compose/docker-compose.integration.sharepoint-sim.yml); this process drives it through
+(deployment/docker-compose/integration/docker-compose.integration.sharepoint-sim.yml); this process drives it through
 its control API on the published port (``SHAREPOINT_SIM_URL``).
 
 Each test loads a tenant, creates a connector for it, syncs, changes the tenant and syncs again. After a

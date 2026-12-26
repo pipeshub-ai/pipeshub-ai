@@ -43,6 +43,10 @@ class OrgRecordingThreads implements SlackThreadRepository {
   async saveConversationId(): Promise<void> {
     this.seen.push({ op: 'save', orgId: getCurrentOrgId() })
   }
+  async deleteByConversationIds(): Promise<number> {
+    this.seen.push({ op: 'delete', orgId: getCurrentOrgId() })
+    return 0
+  }
 }
 
 describe('Slack bot edition seam (BOTSEAM-1)', () => {

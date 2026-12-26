@@ -185,7 +185,7 @@ class TestConcurrencyCeilingEnvVars:
     These properties must treat "unset" and "empty string" identically
     rather than raising on ``int("")``."""
 
-    def test_max_concurrent_parsing_defaults_when_unset(self, monkeypatch):
+    def test_max_concurrent_parsing_defaults_mode(self, monkeypatch):
         from app.services.messaging.config import messaging_env
 
         monkeypatch.delenv("MAX_CONCURRENT_PARSING", raising=False)
@@ -205,7 +205,7 @@ class TestConcurrencyCeilingEnvVars:
         monkeypatch.setenv("MAX_CONCURRENT_PARSING", "12")
         assert messaging_env.max_concurrent_parsing == 12
 
-    def test_max_concurrent_indexing_defaults_when_unset(self, monkeypatch):
+    def test_max_concurrent_indexing_defaults_mode(self, monkeypatch):
         from app.services.messaging.config import messaging_env
 
         monkeypatch.delenv("MAX_CONCURRENT_INDEXING", raising=False)
@@ -223,7 +223,7 @@ class TestConcurrencyCeilingEnvVars:
         monkeypatch.setenv("MAX_CONCURRENT_INDEXING", "20")
         assert messaging_env.max_concurrent_indexing == 20
 
-    def test_env_max_concurrent_parsing_none_when_unset_or_empty(self, monkeypatch):
+    def test_env_max_concurrent_parsing_none_mode_or_empty(self, monkeypatch):
         from app.services.messaging.config import messaging_env
 
         monkeypatch.delenv("MAX_CONCURRENT_PARSING", raising=False)
@@ -235,7 +235,7 @@ class TestConcurrencyCeilingEnvVars:
         monkeypatch.setenv("MAX_CONCURRENT_PARSING", "9")
         assert messaging_env.env_max_concurrent_parsing == 9
 
-    def test_env_max_concurrent_indexing_none_when_unset_or_empty(self, monkeypatch):
+    def test_env_max_concurrent_indexing_none_mode_or_empty(self, monkeypatch):
         from app.services.messaging.config import messaging_env
 
         monkeypatch.delenv("MAX_CONCURRENT_INDEXING", raising=False)
@@ -247,7 +247,7 @@ class TestConcurrencyCeilingEnvVars:
         monkeypatch.setenv("MAX_CONCURRENT_INDEXING", "11")
         assert messaging_env.env_max_concurrent_indexing == 11
 
-    def test_max_pending_indexing_tasks_derives_when_unset(self, monkeypatch):
+    def test_max_pending_indexing_tasks_derives_mode(self, monkeypatch):
         from app.services.messaging.config import messaging_env
 
         monkeypatch.delenv("MAX_PENDING_INDEXING_TASKS", raising=False)
@@ -291,7 +291,7 @@ class TestEmptyEnvVarsFallBackToDefaults:
             ("MAX_DELIVERY_ATTEMPTS", "max_delivery_attempts", 3),
             ("RECORD_PROCESSING_TIMEOUT", "record_processing_timeout", 1800.0),
             ("PDF_RECORD_PROCESSING_TIMEOUT", "pdf_record_processing_timeout", 5400.0),
-            ("SHUTDOWN_TASK_TIMEOUT", "shutdown_task_timeout", 240.0),
+            ("SHUTDOWN_TASK_TIMEOUT", "shutdown_task_timeout", 20.0),
         ],
     )
     def test_empty_string_is_treated_as_unset(

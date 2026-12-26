@@ -1,5 +1,5 @@
 // start / stop / status / health. The launcher owns every other process: PostgreSQL, the Python services process_monitor.sh
-// starts (each its own process, with its own database login), the placement and fold workers, and the Node API. Each runs in its
+// starts (each its own process, with its own database login), the placement, fold and upkeep workers, and the Node API. Each runs in its
 // own process group, so a stop reaches its worker pools.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
@@ -95,6 +95,19 @@ export const groupAlive = (pgid: number): boolean => {
   if (pgid <= 1) return false;
   try { process.kill(-pgid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ESRCH"; }
 };
+
+// process_monitor.sh's order: indexing reads record content from the connector and writes through Node (and calls embedding
+// and docling) until its consumer stops, so query and indexing stop first, the connector next, then the rest.
+const STOP_ORDER: ProcessName[][] = [["query", "indexing"], ["connectors"]];
+// process_monitor.sh's drain wait (its floor), shared by both groups above. Here it bounds indexing's lifespan teardown and the
+// unwind of the records its PostgreSQL consumer cancels; an attempt still unwinding after it is killed and counts, as in compose.
+const DRAIN_WAIT_S = 40;
+
+/** SIGTERM to each group, then wait until every group is gone or `until` passes. */
+async function terminate(pgids: number[], until: number): Promise<void> {
+  pgids.forEach((p) => group(p, "SIGTERM"));
+  while (Date.now() < until && pgids.some(groupAlive)) await sleep(200);
+}
 
 /** SIGKILL is not proof of exit (a process in an uninterruptible wait outlives it): wait until each group is gone, or throw. */
 async function killGroups(pgids: number[], waitMs = 10_000): Promise<void> {
@@ -431,6 +444,7 @@ export async function start(o: Options, emit: Emit): Promise<number> {
     for (const svc of PY_SERVICES) spawnService(svc, lay.python, ["-m", `app.${svc}_main`], lay.pythonDir, envs[svc]);
     spawnService("placement", lay.python, ["-m", "db.maintain", "placement", "--watch"], lay.appDir, envs.placement);
     spawnService("fold", lay.python, ["-m", "db.maintain", "fold", "--watch"], lay.appDir, envs.fold);
+    spawnService("upkeep", lay.python, ["-m", "db.maintain", "upkeep", "--watch"], lay.appDir, envs.upkeep);
     spawnService("node", lay.node, ["dist/index.js"], lay.backendDir, envs.node);
     progress(emit, "health");
     const ok = await waitHealthy(`http://${HOST}:${ports.api}`, o.healthTimeoutS ?? 300, () => !stopping);
@@ -448,10 +462,11 @@ export async function start(o: Options, emit: Emit): Promise<number> {
   // The phase is only for status: a failed write (a full disk) must not keep the processes below running.
   state.phase = "stopping"; try { save(); } catch { /* best effort */ }
   emit({ event: "stopping" });
-  const pids = [...procs.values()].map((p) => p.pid).filter((p): p is number => !!p);
-  pids.forEach((p) => group(p, "SIGTERM"));
-  const until = Date.now() + (o.stopWaitS ?? 30) * 1000;
-  while (Date.now() < until && pids.some((p) => alive(p))) await sleep(200);
+  const pidsOf = (names: ProcessName[]) => names.map((n) => procs.get(n)?.pid).filter((p): p is number => !!p);
+  const drainUntil = Date.now() + DRAIN_WAIT_S * 1000;
+  for (const names of STOP_ORDER) await terminate(pidsOf(names), drainUntil);
+  await terminate(pidsOf([...procs.keys()].filter((n) => !STOP_ORDER.flat().includes(n))), Date.now() + (o.stopWaitS ?? 30) * 1000);
+  const pids = pidsOf([...procs.keys()]);
   let failed: Error | undefined;
   try { await killGroups(pids); } catch (e) { failed = e as Error; }
   try { await stopPostgres(lay); } catch (e) { failed ??= e as Error; }
@@ -521,8 +536,8 @@ export async function stop(o: Options, emit: Emit): Promise<number> {
 }
 
 // Long enough for a launcher that is still cleaning up a crashed run (a leftover step: up to 70 s; pg_ctl stop: up to 60 s) to
-// finish that cleanup, see the signal, and stop its own services (stopWaitS).
-const launcherStopMs = (o: Options) => ((o.stopWaitS ?? 30) + 140) * 1000;
+// finish that cleanup, see the signal, and stop its own services (DRAIN_WAIT_S, then stopWaitS).
+const launcherStopMs = (o: Options) => (DRAIN_WAIT_S + (o.stopWaitS ?? 30) + 140) * 1000;
 
 async function stopPid(pid: number, dataDir: string, lay: Layout, o: Options, emit: Emit): Promise<number> {
   try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ }

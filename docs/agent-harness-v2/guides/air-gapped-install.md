@@ -15,7 +15,7 @@ supply each piece offline. The settings named here are checked against the shipp
 | Store images (MongoDB, Redis, Qdrant, Neo4j, …) | Docker Hub, Quay | Load them under the same names (Compose), or set each repository (Helm) |
 | Coding-engine images (`pxh-*-tools`) | Built on the deployment by `deployment/sandbox-images/engine-build.sh` | Build on a connected host, then `docker load` on the Docker host the sandbox broker uses |
 | Engine binaries | The engines' release downloads, at image build time only | Inside the images; nothing is downloaded at run time |
-| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; import a skill from an uploaded archive, not from npm or GitHub |
+| Skills | Built-in packs ship in the image; an org's own skills are stored in its graph | Nothing to mirror; set `SKILL_IMPORT_FROM_INTERNET=false` (Helm: `config.skillImportFromInternet`) so imports from npm, GitHub, the skill catalog or a URL are refused before any request, and import a skill from an uploaded archive |
 | Embedding and layout models | Hugging Face, at image build time (the `latest` image) or at first use (`slim`) | Use the `latest` image, or carry a filled model cache; set `HF_HUB_OFFLINE=1` |
 | Chat and engine models | A hosted provider | An in-network endpoint: Ollama, LM Studio or any OpenAI-compatible server ([ai-models.md](../../ai-models.md)) |
 
@@ -39,8 +39,37 @@ PIPESHUB_SANDBOX_IMAGE=registry.internal:5000/pipeshubai/pipeshub-sandbox:<tag> 
 
 **From the release's offline bundle (recommended).** Each signed release attaches, per CPU architecture,
 `pipeshub-offline-<version>-<arch>.manifest`, its signature `….manifest.sigstore.json`, the archive parts it names
-(`….tar.gz.00`, `.01`, …: the app and sandbox images) and `sigstore-trusted-root.json`. Copy them into one folder
-on the host, put `cosign` (v2.4 or newer, checked against its published checksum) on the `PATH`, and run:
+(`….tar.gz.00`, `.01`, …: every image of a default install),
+`pipeshub-offline-<version>-<arch>-deploy.tar.gz` (the Compose files and `install.sh`), `….SHA256SUMS` and
+`sigstore-trusted-root.json`. Copy them into one folder on the host.
+
+Check them **before unpacking the deploy archive**: the installer is inside it. The signature is checked against
+`sigstore-trusted-root.json`, which travels in the same folder, so whoever can replace the folder can replace it too.
+Compare it first with the SHA-256 below, taken from a source that did not travel with the bundle: open this page on
+github.com from a connected machine, at the tag of the release you are installing.
+
+| File | SHA-256 |
+|---|---|
+| `sigstore-trusted-root.json` | `6494e21ea73fa7ee769f85f57d5a3e6a08725eae1e38c755fc3517c9e6bc0b66` |
+
+Then run this in the folder, with the root SHA-256, version and architecture filled in. It needs `cosign` (v2.4 or
+newer, checked against its published checksum) on the `PATH`, and stops at the first check that fails:
+
+```bash
+root_sha256=<the SHA-256 above, from github.com>
+m=pipeshub-offline-<version>-<arch>.manifest
+deploy=pipeshub-offline-<version>-<arch>-deploy.tar.gz
+echo "$root_sha256  sigstore-trusted-root.json" | sha256sum -c - \
+  && cosign verify-blob --offline --new-bundle-format --bundle "$m.sigstore.json" --trusted-root sigstore-trusted-root.json \
+    --certificate-identity-regexp '^https://github\.com/pipeshub-ai/pipeshub-ai/\.github/workflows/release-publish\.yml@refs/tags/v[0-9]' \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$m" \
+  && grep -q "^file $deploy " "$m" \
+  && awk -v f="$deploy" '$1 == "file" && $2 == f { print $3 "  " $2 }' "$m" | sha256sum -c - \
+  && tar -xzf "$deploy"
+```
+
+`….SHA256SUMS` checks that every file was copied whole; it is not signed, so it proves nothing about their origin.
+Then `cd deployment/docker-compose` and run:
 
 ```sh
 ./install.sh --offline-bundle /media/pipeshub/pipeshub-offline-<version>-amd64.manifest
@@ -52,8 +81,8 @@ checked against the Sigstore trusted root the installer pins by SHA-256. Then ea
 signed manifest, then `docker load`, then that every image the manifest names is present. Any failure stops the
 install with what to do; nothing is loaded or started. `--offline-bundle` implies `--no-pull` and takes the version
 from the manifest. `PIPESHUB_IMAGE_VERIFY=warn` does not skip the signature here (the release signs every bundle it
-publishes); `off` skips it and still checks the checksums. A bundle you built and signed yourself is checked with
-`PIPESHUB_IMAGE_PUBKEY`.
+publishes); `off` skips it and still checks the checksums. PipesHub's releases are signed
+keyless; `PIPESHUB_IMAGE_PUBKEY` is only for a bundle or mirror you signed with your own key.
 
 With `--no-pull` (or `PIPESHUB_NO_PULL=1`) the installer uses the images already on the host instead of refreshing
 them, and an upgrade keeps the sandbox image you set. Docker still pulls an image the install names and the host
@@ -69,10 +98,13 @@ a connected host):
 | Service | Image |
 |---|---|
 | `mongodb` | `mongo:8.0.17` (`MONGO_IMAGE_TAG` sets the tag) |
+| `mongodb-users` | `mongo:8.0.17` (the same image) |
 | `redis` | `redis:7.4.12-bookworm` |
-| `qdrant` | `qdrant/qdrant:v1.15.5` |
+| `qdrant` | `qdrant/qdrant:v1.20.2`; upgrading a volume last opened by 1.15 also needs `qdrant/qdrant:v1.15.5`, `v1.16.3`, `v1.17.1`, `v1.18.3` and `v1.19.2`, which `install.sh` runs one after another (Qdrant migrates one minor release at a time; the `qdrant` service's storage guard refuses a volume more than one minor behind its image, see [ADVANCED_DEPLOYMENT.md](../../../deployment/docker-compose/ADVANCED_DEPLOYMENT.md#qdrant-storage-upgrades)) |
 | `neo4j` | `neo4j:5.26.0` |
+| `neo4j-users` | `neo4j:5.26.0` (the same image) |
 | `arango` | `arangodb:3.12.4` |
+| `arango-users` | `arangodb:3.12.4` (the same image) |
 | `etcd` | `quay.io/coreos/etcd:v3.5.17` |
 | `zookeeper` | `confluentinc/cp-zookeeper:7.9.0` |
 | `kafka-1` | `confluentinc/cp-kafka:7.9.0` |
@@ -80,17 +112,38 @@ a connected host):
 | `web-readers-gateway` | `nginx:1.27.5-alpine` |
 | `searxng` | `searxng/searxng:2026.9.30-a9d990033` |
 | `crawl4ai` | `unclecode/crawl4ai:0.9.4` |
-| `postgres` | `pipeshubai/postgres:18-1` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
-| `pgbouncer` | `pipeshubai/postgres:18-1` (the same image) |
+| `postgres` | `pipeshubai/postgres:18-9` (`PG_IMAGE`, `PG_MAJOR` and `PG_IMAGE_REV` set it; built from `deployment/docker-compose/postgres`) |
+| `pgbouncer` | `pipeshubai/postgres:18-9` (the same image) |
 | `pipeshub-migrate` | `pipeshubai/pipeshub-migrate:latest` (`PIPESHUB_MIGRATE_IMAGE` and `IMAGE_TAG` set it; built from `backend/db/Dockerfile`) |
-| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile) |
-| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile) |
+| `postgres-exporter` | `quay.io/prometheuscommunity/postgres-exporter:v0.20.1@sha256:ac5ec343104fae0e2d84a27bb8d69b38430a11910c5382cad85d478d2bab713e` (`postgres-metrics` profile, on by default with PostgreSQL) |
+| `pgbouncer-exporter` | `quay.io/prometheuscommunity/pgbouncer-exporter:v0.12.1@sha256:30f31b6c2efdad3647f8182cc7c1a3a19e42bae5d17387694989f969371c230d` (`postgres-metrics` profile, on by default with PostgreSQL) |
+| `local-llm` | `ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373` (`local-ai` profile; its model file is copied into `LOCAL_LLM_MODELS_DIR`, see `deployment/docker-compose/scripts/local-ai-model.sh`) |
 
 Only the services of your profile run (`slim` uses Neo4j and Redis; `full` adds ArangoDB, etcd and Kafka; web
 search is optional and needs the internet anyway). The PostgreSQL services run only under the `postgres` and `postgres-migrate` profiles, and Compose builds
 their two images (`pull_policy: build`), which needs the internet: build them on a connected host and `docker load` them
-under these names. The monitoring overlay takes `PROMETHEUS_IMAGE` and
+under these names. With PostgreSQL, the installer also turns on the `postgres-metrics` profile unless you run it with
+`PIPESHUB_PG_METRICS=off`, so mirror the two exporter images above as well, or turn the profile off. The monitoring overlay takes `PROMETHEUS_IMAGE` and
 `GRAFANA_IMAGE`.
+
+`local-llm` is named by digest, and `docker load` restores an image's tags, not the digest it was pulled by, on
+Docker's classic image store. So the offline host, and the connected host that saves the image, must use Docker's
+containerd image store (`docker info -f '{{.DriverStatus}}'` names the containerd snapshotter; [Docker: containerd
+image store](https://docs.docker.com/engine/storage/containerd/)). Save it under a tag and check the digest name on
+the offline host before you install:
+
+```bash
+# Connected host
+docker pull ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+docker tag ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373 \
+  ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm
+docker save ghcr.io/ggml-org/llama.cpp:pipeshub-local-llm -o local-llm.tar
+# Offline host: the second command must print the image, not "No such image"
+docker load -i local-llm.tar
+docker image inspect -f '{{.Id}}' ghcr.io/ggml-org/llama.cpp@sha256:7749304db2a3d77d469eaebd7c7d094a54e132ad3e060955531bca4cdcba0373
+```
+
+An image saved by its digest alone loads untagged, and the digest name does not find it.
 
 ### Helm
 
@@ -108,11 +161,14 @@ global:
   imageRegistry: registry.internal:5000
   security:
     allowInsecureImages: true
+config:
+  skillImportFromInternet: "false"
 ```
 
 Add `imagePullSecrets` if the registry needs credentials. The chart's MongoDB and Redis charts are vendored, so
 `helm dependency build` needs no network. With this file every image the chart renders comes from the mirror
-(the test renders the chart with it and checks every `image:`).
+(the test renders the chart with it and checks every `image:`). Its `config` block turns off skill import from the
+internet.
 
 ### Coding-engine images
 
@@ -130,10 +186,13 @@ the bare name is no longer allowed; digest and binary pins still hold:
 | Gemini CLI | `pxh-gemini-tools:0.63.0-ph7` |
 | Goose | `pxh-goose-tools:1.57.0-ph7` |
 | Qwen Code | `pxh-qwen-tools:0.26.5-ph7` |
-| DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-ph7` |
+| DeepSeek Harness | `pxh-dsh-tools:0.2.2-rc.1-l3-ph7` |
+
+Claude Code has one row per version this release accepts; you need the image of only the one your admin's
+`claude` binary is, and new conversations use the newest one present.
 
 On a connected host with the same CPU architecture, build each engine you will run
-(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`,
+(`deployment/sandbox-images/engine-build.sh KIND`; DeepSeek Harness's build also installs the npm tree of its pinned lock, so it needs the npm registry; Claude Code takes the admin's own binary with `--binary PATH`, or, on a host that already runs PipesHub (it needs that install's `.env`), with `./install.sh --add-claude-code PATH`, which checks the binary against the accepted versions first;
 and `--asset PATH` takes a release download you carried in), save them, and load them on the Docker host the
 broker uses:
 
@@ -143,36 +202,78 @@ docker load -i pxh-engines.tar.gz
 ```
 
 Or push them to your mirror under the same names and set `HARNESS_ENGINE_IMAGE_REGISTRY=registry.internal:5000`.
-Coding engines are off until `.env` sets `HARNESS_ENGINE_RUNS=true` (and, in production, gVisor:
-[GVISOR.md](../../../deployment/docker-compose/GVISOR.md)).
 Without that setting a copy in your registry under another name is not used: pull it and `docker tag` it to the
 name above. An image
 the broker can neither find nor pull makes its engine unavailable (`broker.engine_image_unavailable`), and admins
 see it refused before any run starts; the other engines keep working. The chart ships no egress proxy, which
 engine sandboxes need, so coding engines run on Compose until the deferred Helm agent-sandbox work (P5.3).
 
+Coding engines are off until `./install.sh --enable-engines` turns them on. With the images loaded it needs no
+network and nothing on the host but Docker: it reads which images the app image's own allowlist names with the app
+image's own Python (`docker run --pull=never --network none`, so the app image must be loaded first), looks for them
+under the names the worker runs (`{registry}/{name}` with `HARNESS_ENGINE_IMAGE_REGISTRY`, pulled from that
+registry when they are missing here) and builds nothing. Only building a missing image needs more on the host:
+`engine-build.sh` runs there with `curl`, `python3`, `sha256sum`, `tar` and a route to github.com, pypi.org and
+registry.npmjs.org, and the installer names the first one missing before it changes anything. A clone of the
+repository is used for the build only when its allowlist pins exactly the images the app image names.
+gVisor's download needs a route out, so on an air-gapped host install it by hand first
+([GVISOR.md](../../../deployment/docker-compose/GVISOR.md), "By hand", with the files carried in); without it the
+installer says so and engine runs are refused.
+
 ## Models
 
 - **Chat and engine models.** Add an Ollama, LM Studio or OpenAI-compatible model in Workspace → **AI models**
   with its in-network address. The Model Gateway serves engines from the same configured models, so engines need
   no route out either.
-- **Embeddings.** The built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`. The `latest` image
-  carries it; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
+- **Embeddings.** With no embedding model saved, the built-in embedding server (port 8002) runs `BAAI/bge-large-en-v1.5`
+  (`BAAI/bge-m3` when `PIPESHUB_AI_MODE` is a Private mode; `python -m app.ai_mode.prefetch` fetches it). The `latest` image
+  carries bge-large; the `slim` image downloads it on first use. Offline, use `latest`, or fill the `pipeshub_hf_cache`
   volume on a connected host, then set `HF_HUB_OFFLINE=1` and `TRANSFORMERS_OFFLINE=1` in `.env`.
-- **Document layout.** The image carries the layout model of the pdfplumber parser. Docling's own models (its
-  layout model `docling-project/docling-layout-heron` and its table model `docling-project/docling-models`) are
-  not in the image: Docling downloads them the first time it parses a complex PDF, which fails with no route out.
-  Fill them into the Hugging Face volume on a connected host with the same image, which builds the parser's own
-  converter and prints each model it now holds:
+- **Document layout.** The image carries the models Docling's PDF pipeline loads (the layout model
+  `docling-project/docling-layout-heron` and the table model `docling-project/docling-models`, both table modes) in
+  `/opt/pipeshub/docling-models`, at pinned commits, with their licence texts and a `NOTICE`. A complex PDF parses
+  with no route out and no fill step. Check the directory on any host with:
 
   ```sh
-  docker compose -p pipeshub-ai run --rm --no-deps -w /app/python pipeshub-ai \
+  docker run --rm --entrypoint python -w /app/python IMAGE -m app.modules.parsers.pdf.docling_models verify
+  ```
+
+  A directory you mount elsewhere is named by `PIPESHUB_DOCLING_MODELS_DIR`; `off` makes Docling read the Hugging
+  Face cache as before, and `DOCLING_ARTIFACTS_PATH` (Docling's own setting) wins over both. Only an image built
+  with `BUNDLE_DOCLING_MODELS=0`, or an install that sets `off`, needs the cache filled. On a connected host, with
+  the same image, this (with `off`, so the image's copy is not used) builds the parser's own converter and prints each model it now holds:
+
+  ```sh
+  docker compose -p pipeshub-ai run --rm --no-deps -w /app/python \
+    -e PIPESHUB_DOCLING_MODELS_DIR=off pipeshub-ai \
     python -m app.modules.parsers.pdf.docling_models
   ```
 
+  The fill stops with an error when `DOCLING_ARTIFACTS_PATH` is set in that container (Docling would read that
+  directory and download nothing), so run it without that variable. The offline host then runs without it too, or
+  sets the same variable and mounts that directory.
+
+  The Compose files do not forward `PIPESHUB_DOCLING_MODELS_DIR` or `DOCLING_ARTIFACTS_PATH` from `.env`: the `-e`
+  above applies to the fill container only. Pass the setting to the running service with an override file, with the
+  directory mounted when you name one:
+
+  ```yaml
+  # docker-compose.override.yml
+  services:
+    pipeshub-ai:
+      environment:
+        - PIPESHUB_DOCLING_MODELS_DIR=off          # or the mounted directory, e.g. /models/docling
+      # volumes:
+      #   - ./docling-models:/models/docling:ro
+  ```
+
+  A named directory that fails `verify DIR` (run it on the connected host first) is not used: the parser falls back
+  to the Hugging Face cache (log line `docling.models.source source=hub reason=verify_failed`), and offline that
+  works only when the cache was filled as above.
+
   Then move the `pipeshub_hf_cache` volume to the air-gapped host (for example `tar` it out of a container that
-  mounts it) before the first start, and keep `HF_HUB_OFFLINE=1`. The layout model has no pinned revision upstream:
-  the cache holds what was current when you filled it, and stays so offline.
+  mounts it) before the first start, and keep `HF_HUB_OFFLINE=1`. The cache holds what was current when you filled
+  it, and stays so offline.
 
 ## Checked with no route out
 
@@ -187,9 +288,9 @@ proxy to the gateways only) and the chat-loop harness project run on it. It runs
 
 `deployment/docker-compose/tests/airgap_install_smoke.sh` (R25-OPS) runs this page as written, with the image built
 from the repository's `Dockerfile`: it lists every image the install names with `docker compose config --images`
-and stops if one is missing (nothing is pulled), fills Docling's models with
-`python -m app.modules.parsers.pdf.docling_models`, then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
-`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
+and stops if one is missing (nothing is pulled), checks Docling's models are in the image (and fills a volume with
+`python -m app.modules.parsers.pdf.docling_models` as an image built without them needs), then runs `install.sh --yes --no-pull` with `PIPESHUB_IMAGE`,
+`PIPESHUB_SANDBOX_IMAGE`, `TELEMETRY_COLLECTION_FLAG=false`, `UPDATE_CHECK=off`, `HF_HUB_OFFLINE=1` and `HARNESS_ENGINE_RUNS=true`, and
 an overlay (`PIPESHUB_COMPOSE_OVERRIDES`) that makes the `pipeshub` network internal and publishes the app only
 through the inbound-only ingress. On that install, `airgap_check.py` holds (every network internal but the
 ingress's, the app can neither connect out nor resolve a name), a scripted chat turn answers, an engine agent's
@@ -201,6 +302,19 @@ run on hardened runc (`PIPESHUB_ENGINES_WITHOUT_GVISOR=true`); keep gVisor in pr
 
 - **Product telemetry** is on unless you set `TELEMETRY_COLLECTION_FLAG=false` (Helm: `telemetry.collection.enabled`).
   Turn it off on an air-gapped install.
+- **The update check** asks GitHub once a day, when an admin opens the app, whether a newer release is out, and
+  sends no data about the install. It is on unless you set `UPDATE_CHECK=off` (Helm: `updateCheck.enabled: "off"`).
+  Turn it off on an air-gapped install; without a route out it only fails quietly and retries hourly. `install.sh`
+  does not save it, so put `UPDATE_CHECK=off` in your `PIPESHUB_ENV_EXTRA` file on a first install, or add the line to `.env`.
+- **Skill import** from npm, GitHub, the skill catalog or a URL is refused with `SKILL_IMPORT_FROM_INTERNET=false`
+  (Helm: `config.skillImportFromInternet: "false"`). Uploading a skill as a `.zip` or `.tar.gz` still works. The
+  installer does not write this key, and a value exported in your shell is lost when the installer re-runs itself
+  with `sudo`, so keep it in the `.env` file the installer writes next to the Compose files:
+  - At install time, put `SKILL_IMPORT_FROM_INTERNET=false` in a file and pass it as `PIPESHUB_ENV_EXTRA=<file>`;
+    the installer appends that file to the `.env` it writes, and later runs keep the line.
+  - On a running install, add the line to `.env` and recreate the app:
+    `docker compose -p <project> --env-file .env up -d --force-recreate --no-deps pipeshub-ai` (with the same `-f`
+    files as your install).
 - **Engines** run with their telemetry, update checks and sharing off, fixed in their launch settings, and their
   sandboxes reach only PipesHub's gateways through the egress proxy.
 - **Connectors and web search** need the services they connect to; an air-gapped install indexes only sources

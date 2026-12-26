@@ -43,7 +43,7 @@ from harness_core.engines.events import (
 )
 from harness_core.engines.native import MAX_UNKNOWN_EVENTS
 from harness_core.failpoints import afailpoint
-from harness_core.journal.commit_parts import MAX_COMMIT_EVENTS
+from harness_core.journal.commit_parts import pack
 from harness_core.journal.types import NewEvent
 from harness_core.workspace.changes import diff_files
 from harness_core.workspace.events import workspace_committed
@@ -276,9 +276,9 @@ class JournalEngineEventSink:
             events, first = self._pending, self._first
             self._pending, self._first = [], None
             turn = self._turn()
-            for start in range(0, len(events), MAX_COMMIT_EVENTS):
-                seq = first if start == 0 else turn.allocate()
-                await self.commit(command_id(self.run_id, turn.turn_id, seq), events[start : start + MAX_COMMIT_EVENTS])
+            for index, part in enumerate(pack(events)):
+                seq = first if index == 0 else turn.allocate()
+                await self.commit(command_id(self.run_id, turn.turn_id, seq), part)
 
 
 __all__ = ["FLUSH_EVENTS", "SEQ_SPAN", "SNAPSHOTTED", "JournalEngineEventSink", "TurnBinding"]

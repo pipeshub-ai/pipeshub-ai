@@ -159,7 +159,7 @@ async function mockBackend(page: Page): Promise<Traffic> {
       route.request().method() !== 'GET'
         ? route.fallback()
         : json(route, {
-            conversation: { ...savedConversation(), id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, activeRunId: null },
+            conversation: { ...savedConversation(), id: SESSION_ID, access: { isOwner: true, accessLevel: 'OWNER' }, durable: true, activeRunId: null },
             filters: {},
             meta: {},
           }),
@@ -196,7 +196,7 @@ test.describe('Chat — the activity panel and suggested next steps (UX5, needs 
     const chip = page.getByRole('button', { name: FOLLOWUPS[1] as string });
     await expect(chip).toBeVisible();
     await chip.click();
-    const composer = page.locator('textarea').last();
+    const composer = page.getByTestId('chat-composer').last();
     await expect(composer).toHaveValue(FOLLOWUPS[1] as string);
     await expect(composer).toBeFocused();
     expect(traffic.sent).toEqual([]);

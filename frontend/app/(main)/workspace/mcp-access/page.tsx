@@ -1,14 +1,16 @@
 'use client';
 
+import { McpAccessSkeleton } from '@/app/(main)/workspace/components/settings-skeletons';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useRouter } from 'next/navigation';
 import { Badge, Box, Button, Flex, Heading, Switch, Text, TextField } from '@radix-ui/themes';
 import { SettingsSaveBar, SettingsSection } from '../components';
+import { LoadFailed } from '@/app/(main)/workspace/components/load-failed';
 import { SettingsPageContainer } from '@/app/(main)/workspace/components/settings-page-container';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
 import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
 import { McpAccessApi, type McpAccessPolicy, type McpAccessTool } from './api';
@@ -100,6 +102,7 @@ export default function McpAccessPage() {
   const [form, setForm] = useState<McpAccessPolicy | null>(null);
   const [tools, setTools] = useState<McpAccessTool[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<ToolFilter>('all');
@@ -116,6 +119,7 @@ export default function McpAccessPage() {
   useEffect(() => {
     if (!isProfileInitialized || isAdmin === false) return;
     let cancelled = false;
+    setLoadFailed(false);
     void (async () => {
       const [policyResult, toolsResult] = await Promise.allSettled([
         McpAccessApi.getPolicy(),
@@ -133,7 +137,7 @@ export default function McpAccessPage() {
     return () => {
       cancelled = true;
     };
-  }, [isProfileInitialized, isAdmin]);
+  }, [isProfileInitialized, isAdmin, attempt]);
 
   const endpoint = useMemo(() => {
     const origin = getApiBaseUrl() || (typeof window === 'undefined' ? '' : window.location.origin);
@@ -165,12 +169,9 @@ export default function McpAccessPage() {
       setSaved(stored);
       setForm(stored);
       addToast({ variant: 'success', title: t('workspace.mcpAccess.toasts.saveSuccess') });
-    } catch {
-      addToast({
-        variant: 'error',
-        title: t('workspace.mcpAccess.toasts.saveError'),
-        description: t('workspace.mcpAccess.toasts.saveErrorDescription'),
-      });
+    } catch (err: unknown) {
+      // A quiet call: this toast is the only place the server's reason shows.
+      toastApiFailure(err, t('workspace.mcpAccess.toasts.saveError'));
     } finally {
       setIsSaving(false);
     }
@@ -180,9 +181,7 @@ export default function McpAccessPage() {
 
   if (!loadFailed && (!form || tools === null)) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', width: '100%' }}>
-        <LottieLoader variant="loader" size={48} showLabel />
-      </Flex>
+      <McpAccessSkeleton />
     );
   }
 
@@ -218,7 +217,7 @@ export default function McpAccessPage() {
   return (
     <Box style={{ height: '100%', overflowY: 'auto' }}>
       <SettingsPageContainer>
-        <Flex justify="between" align="end" gap="3" wrap="wrap" style={{ marginBottom: 'var(--space-6)' }}>
+        <Flex justify="between" align="start" gap="3" wrap="wrap" style={{ marginBottom: 'var(--space-6)' }}>
           <Box style={{ minWidth: 0 }}>
             <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
               {t('workspace.mcpAccess.title')}
@@ -240,9 +239,7 @@ export default function McpAccessPage() {
         </Flex>
 
         {loadFailed || !form ? (
-          <Text size="2" style={{ color: 'var(--red-a11)' }}>
-            {t('workspace.mcpAccess.loadError')}
-          </Text>
+          <LoadFailed title={t('workspace.mcpAccess.loadError')} onRetry={() => setAttempt((n) => n + 1)} />
         ) : (
           <Flex direction="column" gap="5" style={{ paddingBottom: 'var(--space-9)' }}>
             <McpConnectCard url={endpoint} />

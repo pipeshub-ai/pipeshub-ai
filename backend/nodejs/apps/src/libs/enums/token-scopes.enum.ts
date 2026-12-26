@@ -13,6 +13,8 @@ export const TokenScopes = Object.freeze({
   AGENT_ERASE: 'agent:erase',
   // The usage report and budget notices asking the query service for one org's agent names (WP-51).
   AGENT_NAMES: 'agent:names',
+  // Citation checks asking the query service's verifier about one org's citations (MEM-V2-CIT-3b).
+  CITATION_VERIFY: 'citation:verify',
   VALIDATE_EMAIL: 'email:validate',
   ENTITY_USER_WRITE: 'entity:user:write',
   ORG_EMAIL_VERIFY: 'org:email:verify',
@@ -42,6 +44,24 @@ export const TokenScopes = Object.freeze({
   // Node user and org deletion -> connectors: erase the principal's personal
   // toolset and MCP instances (C-14); the org is the token's.
   PRINCIPAL_ERASE: 'principal:erase',
+  // Node's memory reconciliation -> connectors: the org's chat-record nodes in
+  // memory's own graph collection (memory v2 CHAT-3); the org is the token's.
+  MEMORY_GRAPH: 'memory:graph',
+  // Connectors' abandoned-upload sweep -> Node: which of the org's chat
+  // attachments a message carries. Never accepted by the Python services.
+  CONVERSATION_ATTACHMENT_REFS: 'conversation:attachment-refs',
+  // The Python services -> Node: which chat files a person may open now through
+  // a chat that holds them. Never accepted by the Python services.
+  CONVERSATION_FILE_READERS: 'conversation:file-readers',
+  // Connectors' janitor -> Node: mark or look up the org's conversations for
+  // their lifecycle (an agent's chats on its purge). Never accepted by the
+  // Python services.
+  CONVERSATION_PURGE: 'conversation:purge',
+  // Connectors' project purge -> Node: remove the token's org's projects
+  // deleted longer ago than the grace window. Never accepted by the Python services.
+  PROJECT_PURGE: 'project:purge',
+  // A short-lived link to one record's file, held by the browser that asked for it (knowledge-base download).
+  RECORD_DOWNLOAD: 'record:download',
 } as const);
 
 // Create a type for the TokenScopes keys
@@ -56,6 +76,7 @@ export const USER_ACTION_TOKEN_SCOPES: ReadonlySet<TokenScopes> =
     TokenScopes.TOKEN_REFRESH,
     TokenScopes.ORG_EMAIL_VERIFY,
     TokenScopes.EMAIL_VERIFIED,
+    TokenScopes.RECORD_DOWNLOAD,
   ]);
 
 export const isUserActionScope = (scope: string): boolean =>

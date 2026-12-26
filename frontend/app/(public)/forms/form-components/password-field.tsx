@@ -1,7 +1,8 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useState } from 'react';
-import { Flex, Text, TextField, IconButton } from '@radix-ui/themes';
+import { Flex, Text, TextField } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -99,22 +100,7 @@ const PasswordField = React.forwardRef<HTMLInputElement, PasswordFieldProps>(fun
         }}
       >
         <TextField.Slot side="right">
-          <IconButton
-            type="button"
-            className="touch-hit"
-            size="1"
-            variant="ghost"
-            color="gray"
-            onClick={() => setVisible((v) => !v)}
-            aria-label={visible ? t('auth.common.hidePassword') : t('auth.common.showPassword')}
-          >
-            <span
-              className="material-icons-outlined"
-              style={{ fontSize: '16px', color: 'var(--gray-11)' }}
-            >
-              {visible ? 'visibility_off' : 'visibility'}
-            </span>
-          </IconButton>
+          <PasswordRevealButton shown={visible} onToggle={() => setVisible((v) => !v)} />
         </TextField.Slot>
       </TextField.Root>
 
@@ -137,15 +123,20 @@ const PasswordField = React.forwardRef<HTMLInputElement, PasswordFieldProps>(fun
               size="2"
               asChild
               style={{
+                background: 'none',
+                border: 'none',
+                padding: 0,
+                fontFamily: 'inherit',
                 color: 'var(--accent-11)',
                 fontWeight: 500,
                 cursor: forgotLoading ? 'wait' : 'pointer',
                 userSelect: 'none',
                 flexShrink: 0,
               }}
-              onClick={onForgotPassword}
             >
-              <span>{forgotLoading ? t('auth.common.sending') : t('auth.common.forgotPassword')}</span>
+              <button type="button" onClick={onForgotPassword} disabled={forgotLoading}>
+                {forgotLoading ? t('auth.common.sending') : t('auth.common.forgotPassword')}
+              </button>
             </Text>
           )}
         </Flex>

@@ -27,6 +27,8 @@ from app.modules.parsers.parse_pool import (
 from app.modules.parsers.parse_pool_lanes import LanePool
 from app.services.resource_governor.kinds import SCALES, ParseKind
 from app.services.resource_governor.lanes import LaneBudget, plan_lanes
+from tests.support.app_tree import may_contain_name
+from tests.support.app_tree import sources as app_sources
 from tests.unit.lane_gauge import FakeClock, Mem
 from tests.unit.modules.parsers.lane_pool_support import StubHub, wait_for
 
@@ -232,7 +234,7 @@ def test_a_heavier_job_that_takes_a_worker_freed_while_its_spawn_was_refused_is_
 
     (entry,) = entries(pool)
     assert len(hub.workers) == 1
-    assert entry.charged_bytes >= int(1.25 * GIB)
+    assert entry.charged_bytes >= int(1.5 * GIB)  # PDF layout lane charge is 1.5 GiB (PDF_LAYOUT_LANE_GB): 1.5 GiB resident was measured in a running container, 1.25 was charged
     assert budget.stats()["growth_by_kind"].get(ParseKind.PDF_LAYOUT.value)
 
 
@@ -252,7 +254,7 @@ def test_heavier_job_on_a_light_worker_is_admitted_as_growth(
     assert wait_for(lambda: pool.stats()["busy"] == 1)
     (entry,) = entries(pool)
     assert entry is light, "the warm worker took the job"
-    assert entry.charged_bytes == int(1.25 * GIB) + 2 * MIB
+    assert entry.charged_bytes == int(1.5 * GIB) + 2 * MIB  # PDF layout lane charge is 1.5 GiB (PDF_LAYOUT_LANE_GB): 1.5 GiB resident was measured in a running container, 1.25 was charged
     assert budget.stats()["window_bytes"] == before + entry.charged_bytes - light_charge
     assert budget.held_count()[1] == tokens, "growth takes no token"
     assert len(hub.workers) == 1
@@ -273,7 +275,7 @@ def test_growth_is_charged_once_per_worker(
     (entry,) = entries(pool)
     window = budget.stats()["window_bytes"]
     submit(pool, quick, kind=ParseKind.TEXT, size=10 * 1024).future.result(timeout=10)
-    assert entry.charged_bytes == int(1.25 * GIB) + MIB, "the mark is a high-water mark: it never goes down"
+    assert entry.charged_bytes == int(1.5 * GIB) + MIB, "the mark is a high-water mark: it never goes down"
     assert budget.stats()["window_bytes"] == window
 
 
@@ -371,7 +373,7 @@ def test_a_spawn_is_charged_by_its_kind(
     ]
     assert wait_for(lambda: pool.stats()["busy"] == 3)
     charges = sorted(e.charged_bytes for e in entries(pool))
-    assert charges == sorted([int(1.25 * GIB) + MIB, int(0.65 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
+    assert charges == sorted([int(1.5 * GIB) + MIB, int(0.65 * GIB), int(0.064 * GIB + 64 * 5 * MIB)])
     stats = pool.stats()
     assert stats["charged_resident_bytes"] == sum(charges)
     assert stats["by_kind"] == {"pdf_layout": {"spawns": 1}, "render": {"spawns": 1}, "code": {"spawns": 1}}
@@ -443,19 +445,32 @@ def _pool_calls_in(tree: ast.AST) -> list[ast.Call]:
     return calls
 
 
-@functools.cache
-def _pool_calls() -> list[tuple[str, int, ast.Call]]:
-    """Every pool call site under ``app``, parsed once for the tests below (about 2,000 files)."""
+def _pool_calls_under(root: Path) -> list[tuple[str, int, ast.Call]]:
     found = []
-    for path in APP.rglob("*.py"):
-        if path.name in ("parse_pool.py", "parse_pool_lanes.py"):
+    for path, text in app_sources(root):
+        # A call is a pool call only through a name bound to the parse_pool module or its functions, so the file names ``parse_pool``.
+        if path.name in ("parse_pool.py", "parse_pool_lanes.py") or not may_contain_name(text, "parse_pool"):
             continue
         try:
-            tree = ast.parse(path.read_text())
+            tree = ast.parse(text)
         except SyntaxError:
             continue
-        found.extend((str(path.relative_to(APP)), call.lineno, call) for call in _pool_calls_in(tree))
+        found.extend((str(path.relative_to(root)), call.lineno, call) for call in _pool_calls_in(tree))
     return found
+
+
+@functools.cache
+def _pool_calls() -> list[tuple[str, int, ast.Call]]:
+    """Every pool call site under ``app``, parsed once for the tests below."""
+    return _pool_calls_under(APP)
+
+
+def test_the_scan_finds_a_pool_call_in_a_planted_module(tmp_path: Path) -> None:
+    """The prefilter keeps a module that calls the pool, however it spells the name, and drops one that does not."""
+    (tmp_path / "planted.py").write_text("from app.modules.parsers import parse_pool as pp\npp.submit(f)\n")
+    (tmp_path / "fullwidth.py").write_text("from app.modules.parsers import parse_ｐool\nparse_ｐool.run_blocking(f)\n")
+    (tmp_path / "other.py").write_text("executor.submit(f)\n")
+    assert sorted((path, line) for path, line, _ in _pool_calls_under(tmp_path)) == [("fullwidth.py", 2), ("planted.py", 2)]
 
 
 @pytest.mark.parametrize(
@@ -542,16 +557,27 @@ def test_interactive_pool_jobs_are_not_charged_and_say_so_in_health(
 
 
 def test_burst_of_pdf_permits_is_bounded_by_lane_admission(
-    make_budget: Callable[..., LaneBudget], make_pool: Callable[..., LanePool], hub: StubHub
+    make_budget: Callable[..., LaneBudget], make_pool: Callable[..., LanePool], hub: StubHub, clock: FakeClock
 ) -> None:
     """Eight layout jobs on a 10 GiB box with 3 GiB in use: workers are admitted by bytes, not by count."""
-    budget = make_budget(32, mem=Mem(10 * GIB, 3 * GIB), warmup_seconds=2.0)  # allowance 8: the bytes are what stops the burst
+    budget = make_budget(32, clock=clock, mem=Mem(10 * GIB, 3 * GIB), warmup_seconds=2.0)  # the clock stands still, so the 2 s spawn window never expires; allowance 8: the bytes are what stops the burst
+    refused = threading.Event()
+    real_admit = budget.admit_spawn
+
+    def spy(*args: object, **kwargs: object):  # noqa: ANN202
+        ticket = real_admit(*args, **kwargs)
+        if ticket is None:
+            refused.set()
+        return ticket
+
+    budget.admit_spawn = spy  # type: ignore[method-assign]
     pool = make_pool(budget, hub=hub, threads=8)
     release = threading.Event()
     jobs = [submit(pool, hold, release, kind=ParseKind.PDF_LAYOUT, size=MIB) for _ in range(8)]
-    assert wait_for(lambda: len(hub.workers) >= 3)
-    time.sleep(0.5)
-    assert len(hub.alive_workers()) == 3, "3 + 3 x 1.25 GiB is 6.75 of 10 GiB; a fourth is 8.0"
+    assert wait_for(lambda: len(hub.workers) >= 2)
+    assert refused.wait(10), "no spawn was refused"  # the third worker was asked for and refused: signalled by admit_spawn itself
+    # At 1.5 GiB a layout worker: 3 + 2 x 1.5 is 6.0 of 10 GiB; a third makes 7.5, over the 0.70 soft mark (it was three at 1.25 GiB)
+    assert len(hub.alive_workers()) == 2
     assert budget.stats()["window_bytes"] > 0
     release.set()
     for job in jobs:

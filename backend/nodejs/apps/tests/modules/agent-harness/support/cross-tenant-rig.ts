@@ -80,6 +80,12 @@ import { InMemoryMembership } from '../../control-plane/support/in-memory-servic
 import { continueAs } from '../../../helpers/request-org-context';
 import { bindingProof, ringBindingKey } from '../../../../src/modules/agent-harness/domain/sandbox-binding';
 import { ensureRigSecretKey } from './rig-secret-key';
+import { CONVERSATION_TYPES } from '../../../../src/modules/enterprise_search/services/conversation/conversation.types';
+import { DefaultConversationGuards } from '../../../../src/modules/enterprise_search/services/conversation/http/default-conversation-guards';
+import { RepositoryConversationHistory } from '../../../../src/modules/enterprise_search/services/conversation/persistence/message-history';
+import { ProjectServiceAccessAdapter } from '../../../../src/modules/projects/services/project-access.adapter';
+import { MongoUserDirectory } from '../../../../src/modules/user_management/services/user-directory.service';
+import { createCodingEnginePreferences } from '../../../../src/libs/repositories/agent-harness/coding-engine-preferences';
 
 export type Role = 'owner' | 'peer' | 'admin' | 'member' | 'orgAdmin';
 
@@ -233,6 +239,19 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     storageBackend: 'http://127.0.0.1:9',
     storage: { storageType: 'local' },
   });
+  // The conversation routes' guards and the turn handlers' dependencies, as the chat container binds them.
+  container
+    .bind(CONVERSATION_TYPES.ConversationGuards)
+    .toConstantValue(new DefaultConversationGuards({ projects: new ProjectServiceAccessAdapter() }));
+  container.bind(CONVERSATION_TYPES.ConversationTurnDeps).toConstantValue({
+    feed: new RepositoryConversationHistory(),
+    users: new MongoUserDirectory(),
+    appConfig: container.get('AppConfig'),
+  });
+  // Every switchable harness route is mounted, so the sweep covers each: the packet's gate binds only with its switch on.
+  const personalChoices = createCodingEnginePreferences();
+  const packetSwitch = process.env.HARNESS_MEMORY_PACKET;
+  process.env.HARNESS_MEMORY_PACKET = 'true';
   bindAgentHarness(container, {
     sessions: new HarnessChatSessionRepository(),
     conversations: new HarnessConversationWriter(),
@@ -260,7 +279,14 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     orgMembers: approverDirectory,
     auditNames: { members: new HarnessMemberProfiles(), chats: new HarnessChatTitles() },
     approvalSettings: { document: approvals },
-    memory: { policies: createMemoryPolicyStore(store, platformCipher) },
+    // The person's choices and the agents' opt-ins bind the serve gate, and with the switch on the packet's gate.
+    memory: { policies: createMemoryPolicyStore(store, platformCipher), choices: personalChoices, optIns: personalChoices },
+    // Binds the memory index authority, so its worker-only routes are mounted and swept; the rig starts no consumer.
+    memoryParts: {
+      consumer: () => {
+        throw new Error('the cross-tenant rig starts no part consumer');
+      },
+    },
     modelAccounts: new ModelAccountVault(kv, platformCipher),
     modelAccess: { models: new InMemoryConfiguredModels() },
     codingEnginePreferences: new MongoCodingEnginePreferences(),
@@ -274,6 +300,7 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
     schedules: { actors: new HarnessActorAuthority(() => 'qa26-jwt'), setting: { enabled: async () => true } },
     forks: {
       store: new HarnessSessionForkStore(),
+      sources: async <T>(_copier: unknown, messages: readonly T[]) => [...messages],
       artifacts: { copy: async () => new Map() },
       objects: { get: async () => null, put: async () => undefined },
     },
@@ -285,6 +312,8 @@ export async function startCrossTenantRig(tenants: readonly Tenant[]): Promise<C
       agentDeletions: { committed: async () => false },
     },
   } as never);
+  if (packetSwitch === undefined) delete process.env.HARNESS_MEMORY_PACKET;
+  else process.env.HARNESS_MEMORY_PACKET = packetSwitch;
   await prepareAgentHarnessStore(logger, process.env, container.get(AGENT_HARNESS_CAPABILITIES));
   await prepareAgentHarnessAuthority(container, logger);
   const authority = container.get<HarnessAuthority>(AGENT_HARNESS_AUTHORITY);
@@ -567,7 +596,9 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     reviewedBy: null,
     reviewedAt: null,
   });
-  await memories.propose(memory(`mem-user-${tag}`, 'user', `Remembers ${t.privateText}`));
+  // Not a hex neighbour of the other tenant's id: the IDOR sweep guesses `…a` → `…b`, and the memory routes read the
+  // caller's own memories, so that guess would be B's own memory, rightly found.
+  await memories.propose(memory(`mem-user-${tag}-own`, 'user', `Remembers ${t.privateText}`));
   await memories.propose(memory(`mem-agent-${tag}`, 'agent', `Agent remembers ${t.privateText}`));
   // AUDITUI: a download on the org's chain, so the download-audit routes have the org's records to keep.
   await new ChainWorkspaceDownloadAudit(new MongoAuditChainStore(), inMongoTransaction).record({
@@ -599,7 +630,7 @@ export async function seedTenant(rig: CrossTenantRig, t: Tenant): Promise<Seeded
     revision: '1',
     reservationKey: reservation.status === 200 ? `res-${tag}` : `res-${tag}-unreserved`,
     scheduleId: String(json(schedule).schedule.id),
-    memoryId: `mem-user-${tag}`,
+    memoryId: `mem-user-${tag}-own`,
     agentMemoryId: `mem-agent-${tag}`,
     publicationId: `pub-${tag}`,
     unknownRunId: agentRunId,

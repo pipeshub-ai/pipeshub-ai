@@ -1,7 +1,7 @@
 """Connect the production graph providers to the integration graph stores.
 
 The backend-matrix workflow starts Neo4j and ArangoDB from
-deployment/docker-compose/docker-compose.integration.graph-db.yml and sets
+deployment/docker-compose/integration/docker-compose.integration.graph-db.yml and sets
 NEO4J_IT_URI, NEO4J_IT_PASSWORD, ARANGO_IT_URL and ARANGO_IT_PASSWORD. A local
 run exports the URL of each backend it means to use (the ports in that file are
 bolt://localhost:17687 and http://localhost:18529); an unset one is skipped.
@@ -17,12 +17,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.config.constants.arangodb import GraphNames
+from app.config.constants.arangodb import CollectionNames, GraphNames
 from app.services.graph_db.arango.arango_http_provider import (
     EDGE_COLLECTIONS,
     NODE_COLLECTIONS,
     ArangoHTTPProvider,
 )
+from app.services.graph_db.memory_collections import MEMORY_NODE_COLLECTIONS
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support import it_backends
 
@@ -50,6 +51,7 @@ async def connect_neo4j(logger: logging.Logger, monkeypatch: pytest.MonkeyPatch)
         raise ConnectionError("Neo4jProvider.connect returned False")
     if not await _neo4j_schema_present(provider):
         await provider.ensure_schema()
+        await provider._await_indexes_online()      # a start does not wait for its indexes; the cases that read a plan need them online
     return provider
 
 
@@ -90,7 +92,7 @@ async def connect_arango(logger: logging.Logger, database: str) -> IGraphDBProvi
 
 
 async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
-    """Whether every collection exists with the validation rule the product applies.
+    """Whether every collection exists with the validation rule the product applies, and the unique indexes ``ensure_schema`` builds.
 
     ensure_schema rewrites each collection's properties, which takes the collection's lock even when
     nothing changes. With two test workers on one store that request waits for the other worker's open
@@ -100,13 +102,18 @@ async def _arango_schema_present(provider: ArangoHTTPProvider) -> bool:
     """
     client = provider.http_client
     session = await client._get_session()
-    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS]:
+    for name, schema in [*NODE_COLLECTIONS, *EDGE_COLLECTIONS, *((n, None) for n in MEMORY_NODE_COLLECTIONS)]:
         async with session.get(f"{client.base_url}/_db/{client.database}/_api/collection/{name}/properties") as resp:
             if resp.status != 200:
                 return False
             have = (await resp.json()).get("schema") or {}
         if schema and have.get("rule") != schema.get("rule"):
             return False
+    # A store left by an older run can have the collections and not the indexes the product has since added: the unique edge index
+    # that closes the entityRelations UPSERT race is one, and a test on such a store would run without it.
+    unique = [tuple(i.get("fields") or ()) for i in await client.get_indexes(CollectionNames.ENTITY_RELATIONS.value) if i.get("unique")]
+    if ("_from", "_to", "edgeType") not in unique:
+        return False
     return await client.has_graph(GraphNames.KNOWLEDGE_GRAPH.value)
 
 

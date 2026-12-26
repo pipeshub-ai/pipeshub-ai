@@ -12,6 +12,8 @@ import { InMemoryRunWakeup } from '../../../../src/modules/agent-harness/adapter
 import { InteractionService } from '../../../../src/modules/agent-harness/application/interaction-service';
 import { HarnessConflictError } from '../../../../src/modules/agent-harness/domain/errors';
 import {
+  approvalWaitMs,
+  waitForPersonMs,
   canWorkerTransition,
   CommitBatch,
   HarnessRun,
@@ -312,7 +314,7 @@ export class RunWorld {
 
   private async commit(run: WorldRun, token: Token, step: CommitStep): Promise<Outcome> {
     const stored = await this.h.service.get(run.orgId, run.runId);
-    const ix = `ix-${String(run.interactions + 1)}`;
+    const ix = `ix.approve.${String(run.interactions + 1)}`;
     const requested = workerEvent('interaction.requested', {
       interactionId: ix,
       kind: 'approval',
@@ -452,6 +454,8 @@ interface ModelRun {
   lease: number | null;
   notBefore: number;
   deadline: number;
+  /** FIX-P1-F3: the working time held while the run waits for a person; null when not held. */
+  workLeft: number | null;
   open: string[];
   pending: number;
   claimed: boolean;
@@ -623,6 +627,11 @@ export class RunModel {
         run.resolved += 1;
         run.open = run.open.slice(1);
         if (RESUMABLE_RUN_STATUSES.has(run.status)) {
+          // The answer gives the held working time back, counted from now.
+          if (run.status === 'waiting_approval' && run.workLeft !== null) {
+            run.deadline = this.now + run.workLeft;
+            run.workLeft = null;
+          }
           run.status = 'queued';
           run.lease = null;
           run.notBefore = this.now;
@@ -650,6 +659,7 @@ export class RunModel {
       lease: null,
       notBefore: this.now,
       deadline: this.now + DEADLINE_MS,
+      workLeft: null,
       open: [],
       pending: 0,
       claimed: false,
@@ -662,7 +672,7 @@ export class RunModel {
   }
 
   private commit(run: ModelRun, step: CommitStep): void {
-    const ix = `ix-${String(run.interactions + 1)}`;
+    const ix = `ix.approve.${String(run.interactions + 1)}`;
     if (step === 'ask' || step === 'suspend_approval') {
       run.interactions += 1;
       if (!run.open.includes(ix)) run.open = [...run.open, ix].sort();
@@ -672,10 +682,17 @@ export class RunModel {
       run.lease = null;
     };
     switch (step) {
-      case 'suspend_approval':
+      case 'suspend_approval': {
+        // FIX-P1-F3, stated here rather than read from the store's helper so a regression in it cannot agree with
+        // itself: the run keeps the working time it has left and stays answerable for the deployment's wait window
+        // (never less than its working deadline gave it); an approval's window is the shorter approval wait
+        // (APPROVAL-DEADLINE).
+        run.workLeft = Math.max(0, run.deadline - this.now);
+        run.deadline = Math.max(run.deadline, this.now + Math.min(approvalWaitMs(), waitForPersonMs()));
         leave('waiting_approval');
         run.attempts = 0;
         return;
+      }
       case 'suspend_input':
         leave('paused');
         run.attempts = 0;
@@ -719,6 +736,19 @@ export class RunModel {
           run.notBefore = this.now;
           run.queuedTimes += 1;
         }
+      } else if (
+        run.status === 'waiting_approval' &&
+        run.workLeft !== null &&
+        run.open.length > 0 &&
+        run.deadline <= this.now
+      ) {
+        // APPROVAL-DEADLINE: the approval expires and the run resumes with its held working time.
+        run.open = [];
+        run.deadline = this.now + run.workLeft;
+        run.workLeft = null;
+        run.status = 'queued';
+        run.notBefore = this.now;
+        run.queuedTimes += 1;
       } else if (IDLE.has(run.status) && run.deadline <= this.now) {
         this.end(run, 'failed');
       }
@@ -727,8 +757,8 @@ export class RunModel {
 
   /** The store agrees with the specification, and the run invariants hold. */
   agree(snapshot: WorldSnapshot): void {
-    expect(snapshot.runs.map((r) => [r.status, r.fence, r.attempts, r.open])).to.deep.equal(
-      this.runs.map((r) => [r.status, r.fence, r.attempts, r.open]),
+    expect(snapshot.runs.map((r) => [r.status, r.fence, r.attempts, r.open, r.deadline])).to.deep.equal(
+      this.runs.map((r) => [r.status, r.fence, r.attempts, r.open, r.deadline]),
     );
     expect(snapshot.active.map((runId) => (runId === null ? null : snapshot.runs.findIndex((r) => r.runId === runId)))).to.deep.equal(
       this.active.map((at) => at ?? null),

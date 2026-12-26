@@ -18,7 +18,8 @@
  */
 
 /** Link text that only marks a citation: the number replaces it. Mirrors the backend's rule. */
-const GENERIC_LINK_TEXT = /^\s*(?:sources?|src|citations?|cite|references?|ref\s*\d*|link|\[?\^?\d+\]?|https?:\/\/\S*)?\s*$/i;
+const GENERIC_LINK_TEXT =
+  /^(?:(?:sources?|src|citations?|cite|references?|link|fonte|fonti|fuentes?|quellen?|zdroje?|स्रोत|출처|来源|來源|出处|出處)(?:\s*#)?(?:\s*\d+)?|ref\s*\d*|\[?\^?\d+\]?|https?:\/\/\S*)?$/i;
 
 /** The words of a citation's link text the reader keeps: none when it only marks the citation. */
 export function citationLinkLabel(linkText: string): string {
@@ -55,8 +56,6 @@ export function processMarkdownContent(content: string): string {
 
   return (
     content
-      // Fix escaped newlines
-      .replace(/\\n/g, '\n')
       // Strip ALL numbered citation links [N](url) / [[N]](url) → [N] / [[N]]
       .replace(NUMBERED_CITATION_LINK, '$1$2$3')
       // Convert citation links using tiny-ref URLs [source](refN) or

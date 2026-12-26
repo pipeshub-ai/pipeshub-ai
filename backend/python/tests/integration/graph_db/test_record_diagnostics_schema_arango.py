@@ -9,7 +9,7 @@ checks that:
 * a record carrying the four diagnostics inserts and updates;
 * a value of the wrong type is still refused (error 1620).
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait arango-graph-it
   cd backend/python && pytest tests/integration/graph_db/test_record_diagnostics_schema_arango.py -m integration
 """

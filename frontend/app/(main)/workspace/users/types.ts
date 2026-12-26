@@ -25,6 +25,8 @@ export interface User {
   createdAtTimestamp?: number;
   /** Unix timestamp in milliseconds (absent for pending users) */
   updatedAtTimestamp?: number;
+  /** Newest sign-in or session renewal, in milliseconds (absent for a user who never signed in) */
+  lastActiveTimestamp?: number;
 
   // ── Derived fields (computed during API merge) ──
 
@@ -39,7 +41,7 @@ export interface User {
 
   /** Account blocked (credentials); from GET /api/v1/users?isBlocked=true merge */
   isBlocked?: boolean;
-  /** Account deactivated by an admin (SEC-AZ-08); from GET /api/v1/users */
+  /** Account deactivated by an admin (SEC-AZ-08); from GET /api/v1/users. Cannot sign in or be added to a chat. */
   isDisabled?: boolean;
 }
 
@@ -129,7 +131,7 @@ import type { DateFilterType } from '@/app/components/ui/date-range-picker';
 export interface UsersFilter {
   roles?: string[];
   groups?: string[];
-  statuses?: ('Active' | 'Pending' | 'Blocked')[];
+  statuses?: ('Active' | 'Pending' | 'Blocked' | 'Deactivated')[];
   lastActiveAfter?: string;
   lastActiveBefore?: string;
   lastActiveDateType?: DateFilterType;

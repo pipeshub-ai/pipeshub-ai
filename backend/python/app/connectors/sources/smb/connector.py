@@ -19,8 +19,10 @@ from app.connectors.core.address_policy import public_only_for_scope
 from app.connectors.core.base.connector.connector_service import (
     BaseConnector,
     ConnectionCheckResult,
+    ConnectorInitError,
     replace_action_item,
 )
+from app.connectors.core.base.error.stream_errors import is_source_outage
 from app.connectors.core.base.sync_point.sync_point import (
     SyncDataPointType,
     SyncPoint,
@@ -61,6 +63,7 @@ from app.connectors.sources.network_share.operations import (
     stream_file,
     walk_shares,
 )
+from app.connectors.sources.network_share.permissions import share_permissions
 from app.connectors.sources.network_share.record_mapper import RecordMapper
 from app.connectors.sources.smb.auth import STANDARD_PORTS, auth_problems, port_of
 from app.connectors.sources.smb.common.apps import SmbApp
@@ -69,6 +72,7 @@ from app.services.notification.types import NotificationSeverity, NotificationTy
 from app.sources.client.smb.errors import describe
 from app.sources.client.smb.smb import SmbClient
 from app.sources.external.smb.smb import SmbDataSource
+from app.utils.encryption.encryption_service import SecretUnavailable
 
 if TYPE_CHECKING:
     from logging import Logger
@@ -232,16 +236,13 @@ class SmbConnector(BaseConnector):
                 ConfigPaths.CONNECTOR_CONFIG_PATH.format(connector_id=self.connector_id)
             )
             if not config:
-                await self._auth_error("Configuration not found", "SMB configuration not found.")
-                return False
+                raise await self._init_error("Configuration not found", "SMB configuration not found.")
             auth = config.get("auth") or {}
             if not auth.get("password"):
-                await self._auth_error("Credentials missing", "SMB password is required.")
-                return False
+                raise await self._init_error("Credentials missing", "SMB password is required.")
             port = port_of(auth)
             if self.scope != ConnectorScope.TEAM.value and port not in STANDARD_PORTS:
-                await self._auth_error("Port not allowed", _personal_port_message(port))
-                return False
+                raise await self._init_error("Port not allowed", _personal_port_message(port))
             self.configured_share = (auth.get("share") or "").strip() or None
             await self._load_creator_email()
             self.data_source = await self._build_data_source()
@@ -250,12 +251,17 @@ class SmbConnector(BaseConnector):
             )
             return True
         except NetworkShareAuthError as exc:
-            await self._auth_error("Authentication failed", str(exc))
-            return False
+            raise await self._init_error("Authentication failed", str(exc)) from exc
+        except (SecretUnavailable, ConnectorInitError):
+            raise
         except Exception as exc:
             self.logger.exception("SMB init failed")
-            await self._auth_error("Connection failed", await self._describe(exc))
-            return False
+            raise await self._init_error("Connection failed", await self._describe(exc)) from exc
+
+    async def _init_error(self, title: str, message: str) -> ConnectorInitError:
+        """Notifies of a failed ``init`` and gives the error that shows the same words where it was started."""
+        await self._auth_error(title, message)
+        return ConnectorInitError(message)
 
     async def _describe(self, exc: BaseException) -> str:
         """``exc`` as one sentence a user can act on; the raw error is in the logs."""
@@ -291,10 +297,12 @@ class SmbConnector(BaseConnector):
         except (DirectoryListingError, ShareListingError, OSError, FileNotFoundError) as exc:
             self.logger.warning("SMB connection test failed: %r", exc)
             await self._auth_error("Connection test failed", await self._describe(exc))
+            if is_source_outage(exc):
+                raise
             return False
 
     @classmethod
-    def auth_config_problems(cls, auth_config: dict[str, Any]) -> list[str]:
+    def auth_config_problems(cls, auth_config: dict[str, Any], *, public_only: bool = True) -> list[str]:
         return auth_problems(auth_config)
 
     @classmethod
@@ -375,6 +383,8 @@ class SmbConnector(BaseConnector):
             )
             raise
 
+    full_sync_deletes_unseen = True
+
     def full_sync_coverage(self) -> FullSyncCoverage:
         """Only a walk that read everything may let a full sync unlink what it did not see."""
         return self._last_walk.coverage() if self._last_walk is not None else FullSyncCoverage(complete=False)
@@ -401,9 +411,7 @@ class SmbConnector(BaseConnector):
             processor=self.data_entities_processor,
             connector_name=self.connector_name,
             connector_id=self.connector_id,
-            scope=self.scope,
-            created_by=self.created_by,
-            creator_email=self.creator_email,
+            permissions=await share_permissions(self),
             description_prefix="SMB share",
         )
         report = await walk_shares(
@@ -492,7 +500,7 @@ class SmbConnector(BaseConnector):
             return
         if not self.created_by:
             return
-        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by)
+        creator = await self.data_entities_processor.get_user_by_user_id(self.created_by, org_id=self.data_entities_processor.org_id)
         if creator and getattr(creator, "email", None):
             await self.data_entities_processor.on_new_app_users(self.get_app_users([creator]))
 

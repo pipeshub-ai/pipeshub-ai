@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'crypto';
-import jwt from 'jsonwebtoken';
 import { UnauthorizedError } from '../../libs/errors/http.errors';
 import {
   getSessionFamilyRepository,
   SessionFamily,
   SessionFamilyRepository,
 } from '../../libs/repositories/session-family';
+import { unverifiedClaims } from '../../libs/services/authtoken.service';
 import { refreshTokenJwtGenerator } from '../../libs/utils/createJwt';
+import { hasSessionStart } from '../../libs/utils/userActivities.utils';
 
 /**
  * Refresh-token rotation with reuse detection (ADR-WEB-02 D9, R43AUTH-FU-1).
@@ -49,6 +50,8 @@ export interface RefreshClaims {
   sid?: unknown;
   jti?: unknown;
   exp?: unknown;
+  /** When the sign-in began (ms): passed on unchanged by every replacement token. */
+  sst?: unknown;
 }
 
 export type RotationOutcome =
@@ -75,15 +78,25 @@ export class SessionRotation {
     private readonly clock: () => Date = () => new Date(),
   ) {}
 
-  /** A sign-in: a new family and its first refresh token. */
-  async start(userId: string, orgId: string): Promise<RotatedSession> {
+  /**
+   * A sign-in: a new family and its first refresh token. `sessionStart` is the session start the sign-in's access token
+   * carries, so a session that ends in between ends both.
+   */
+  async start(
+    userId: string,
+    orgId: string,
+    sessionStart?: number,
+  ): Promise<RotatedSession> {
     const familyId = newId();
     const tokenId = newId();
     // The lifetime is the one REFRESH_TOKEN_EXPIRY sets; read it back from a token signed with it.
-    const probe = refreshTokenJwtGenerator(userId, orgId, this.secret(), {
-      sid: familyId,
-      jti: tokenId,
-    });
+    const probe = refreshTokenJwtGenerator(
+      userId,
+      orgId,
+      this.secret(),
+      { sid: familyId, jti: tokenId },
+      sessionStart,
+    );
     const exp = (
       JSON.parse(
         Buffer.from(probe.split('.')[1] ?? '', 'base64url').toString('utf8'),
@@ -133,6 +146,9 @@ export class SessionRotation {
     const now = this.clock();
     const repo = this.repo();
     const { userId, orgId } = claims;
+    // A refresh token never starts a session: one that does not say when its session began cannot be renewed.
+    if (!hasSessionStart(claims.sst)) throw new UnauthorizedError(SESSION_GONE);
+    const sessionStart = claims.sst;
     let familyId: string;
     let tokenId: string;
     if (typeof claims.sid === 'string' && typeof claims.jti === 'string') {
@@ -166,6 +182,7 @@ export class SessionRotation {
             familyId,
             next,
             family.expiresAt,
+            sessionStart,
           ),
           familyId,
           outcome: 'rotated',
@@ -189,6 +206,7 @@ export class SessionRotation {
           familyId,
           family.currentTokenId,
           family.expiresAt,
+          sessionStart,
         ),
         familyId,
         outcome: 'grace',
@@ -216,7 +234,7 @@ export class SessionRotation {
     const repo = this.repo();
     let ended = 0;
     for (const token of tokens) {
-      const sid = (jwt.decode(token) as { sid?: unknown } | null)?.sid;
+      const sid = unverifiedClaims(token)?.['sid'];
       if (typeof sid !== 'string' || !sid) continue;
       const family = await repo.get(orgId, sid);
       if (!family || family.userId !== userId || family.revokedAt !== null)
@@ -251,7 +269,14 @@ export class SessionRotation {
     });
     if (!adopted) return null;
     return {
-      refreshToken: this.mint(userId, orgId, familyId, next, expiresAt),
+      refreshToken: this.mint(
+        userId,
+        orgId,
+        familyId,
+        next,
+        expiresAt,
+        claims.sst as number,
+      ),
       familyId,
       outcome: 'adopted',
     };
@@ -279,11 +304,14 @@ export class SessionRotation {
     familyId: string,
     tokenId: string,
     expiresAt: Date,
+    sessionStart: number,
   ): string {
-    return refreshTokenJwtGenerator(userId, orgId, this.secret(), {
-      sid: familyId,
-      jti: tokenId,
-      expiresAtSeconds: seconds(expiresAt),
-    });
+    return refreshTokenJwtGenerator(
+      userId,
+      orgId,
+      this.secret(),
+      { sid: familyId, jti: tokenId, expiresAtSeconds: seconds(expiresAt) },
+      sessionStart,
+    );
   }
 }

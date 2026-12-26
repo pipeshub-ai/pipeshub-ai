@@ -15,11 +15,16 @@ import { attachContainerMiddleware } from '../../auth/middlewares/attachContaine
 import { FileProcessorFactory } from '../../../libs/middlewares/file_processor/fp.factory';
 import { FileProcessingType } from '../../../libs/middlewares/file_processor/fp.constant';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import { requireSessionAuth } from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { emailCheck } from '../../../libs/utils/zod-formats';
 import { TokenScopes } from '../../../libs/enums/token-scopes.enum';
 import { getOrgRepository } from '../../../libs/repositories/org';
 import { NotFoundError } from '../../../libs/errors/http.errors';
+import { createKeyedRateLimiter } from '../../../libs/middlewares/rate-limit.middleware';
+import { Logger } from '../../../libs/services/logger.service';
+
+export const ORG_CREATION_ATTEMPTS_PER_MINUTE = 10;
 
 export const OrgCreationBody = z
   .object({
@@ -27,6 +32,8 @@ export const OrgCreationBody = z
     shortName: z.string().optional(),
     contactEmail: z.string().check(emailCheck('Invalid email format')),
     registeredName: z.string().optional(), // Will be enforced conditionally
+    // A missing or malformed value is refused by the token check (403), never echoed by a validation error.
+    setupToken: z.string().optional().catch(undefined),
     adminFullName: z.string().min(1, 'Admin full name required'),
     password: z
       .string()
@@ -39,6 +46,8 @@ export const OrgCreationBody = z
     // Where the signup came from; a malformed value is dropped, never a 400.
     ref: z.string().optional().catch(undefined),
     referrerDomain: z.string().optional().catch(undefined),
+    // The admin ticked "Don't email me" in the sign-up notice; a malformed value is dropped, never a 400.
+    contactOptOut: z.boolean().optional().catch(undefined),
     permanentAddress: z
       .object({
         addressLine1: z.string().optional(),
@@ -108,6 +117,18 @@ export function createOrgRouter(container: Container) {
 
   router.use(attachContainerMiddleware(container));
 
+  // Anyone may call org creation on a new install, so guesses at the setup token are limited per address.
+  const orgCreationRateLimiter = createKeyedRateLimiter(
+    Logger.getInstance({ service: 'OrgRouter' }),
+    {
+      prefix: 'org-create',
+      maxRequestsPerMinute: ORG_CREATION_ATTEMPTS_PER_MINUTE,
+      message:
+        'Too many attempts to create the organisation. Please try again later.',
+      shared: true,
+    },
+  );
+
   router.get(
     '/exists',
     async (_req: Request, res: Response, next: NextFunction) => {
@@ -123,6 +144,7 @@ export function createOrgRouter(container: Container) {
   router.post(
     '/',
     ValidationMiddleware.validate(OrgCreationValidationSchema),
+    orgCreationRateLimiter,
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const orgController = container.get<OrgController>('OrgController');
@@ -170,6 +192,7 @@ export function createOrgRouter(container: Container) {
   router.delete(
     '/',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.ORG_ADMIN),
     userAdminCheck,
     async (

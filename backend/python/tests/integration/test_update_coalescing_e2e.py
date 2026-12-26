@@ -6,8 +6,8 @@ classify and entities stages registered as in the runtime (a recording producer 
 EventProcessor.on_event with a counting parser that does what the sink does on success. The stage workers are
 simulated by settling the dispatched stage states COMPLETED. The broker and download legs are not covered here.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.vector-db.yml \
-    -f deployment/docker-compose/docker-compose.integration.graph-db.yml \
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.vector-db.yml \
+    -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \
     up -d --wait qdrant-vector-it neo4j-graph-it arango-graph-it
   cd backend/python && pytest tests/integration/test_update_coalescing_e2e.py -m integration
 
@@ -37,6 +37,7 @@ from app.events.dedup import DedupDecision
 from app.events.events import EventProcessor
 from app.modules.indexing import run as run_module
 from app.modules.indexing.run import IndexingPipeline
+from app.modules.indexing.stored_content_cleanup import StoredContentCleanup
 from app.modules.pipeline.coordinator import Coordinator
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.pipeline.ingress import StageIngress
@@ -113,7 +114,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         w.org, w.c1, w.c2, w.record, w.vrid = f"org-uc-{s}", f"conn-uc-{s}", f"conn2-uc-{s}", f"rec-uc-{s}", f"vr-uc-{s}"
         w.collection = await registry.ensure_collection(RecordContext(org_id=w.org), embedding_size=DIM)
         pipeline = IndexingPipeline(logger=logger, config_service=make_config_service(), graph_provider=graph,
-                                    collection_registry=registry, vector_db_service=qdrant)
+                                    collection_registry=registry, vector_db_service=qdrant, stored_content=StoredContentCleanup(logger, graph, AsyncMock()))
         for c in (w.c1, w.c2):
             await graph.batch_upsert_nodes([{"id": c, "orgId": w.org, "name": "c", "type": "SLACK", "appGroup": "Slack",
                                              "scope": "team", "isActive": True, "createdAtTimestamp": 1, "updatedAtTimestamp": 1}], APPS)
@@ -171,7 +172,6 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
         processor.process_delimited_document = MagicMock(side_effect=parse)
         ep = EventProcessor(logger, processor, graph, make_config_service(), stage_ingress=ingress)
         ep._check_duplicate_by_md5 = AsyncMock(return_value=DedupDecision())
-        ep._spawn_abandoned_vrid_cleanup = MagicMock()
         w.sync_calls = 0
         real_sync = pipeline.sync_vector_membership
 

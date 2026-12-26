@@ -1,5 +1,6 @@
 import type { ClientSession } from 'mongoose';
 import { OutboxEvent } from '../../outbox/schema/outbox.schema';
+import { withRequestIdHeader } from '../../../context/request-context';
 import { AfterCommitPublisher } from '../../../utils/after-commit';
 import type { ChangeEvent } from '../../../../modules/control-plane/contracts/generated';
 import { changeEventMessage } from '../../../../modules/control-plane/domain/change-message';
@@ -36,11 +37,14 @@ export class MongoChangeOutbox implements ChangeOutbox {
       return Promise.resolve();
     });
     const session = tx.session as ClientSession | undefined;
+    const message = changeEventMessage(event);
     await tx.enlist(async () => {
       await OutboxEvent.create(
         [
           {
-            ...changeEventMessage(event),
+            ...message,
+            // Like OutboxRepository.append: the delivery keeps the root of the work that wrote it.
+            headers: withRequestIdHeader(),
             status: 'pending' as const,
             attempts: 0,
             nextAttemptAt: this.now(),

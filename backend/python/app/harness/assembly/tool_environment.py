@@ -13,13 +13,13 @@ stay in the context; nothing in it reaches the kernel, the journal or the
 from __future__ import annotations
 
 import asyncio
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from app.agents.run_definition import ASSISTANT_AGENT_KEY
 from app.harness.classification import in_tool_call
+from app.modules.retrieval.turn_filters import TURN_TIME_RANGE_KEY
 from app.utils.run_model_scope import RunModelScope, run_model_scope
 from harness_core.driver import RunRefused
 from harness_core.logs import HarnessLog
@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from app.harness.assembly.context import AgentRef, Attachment, RunContext
     from app.harness.assembly.model import ResolvedModel
     from app.harness.assembly.services import RunServices
+    from app.harness.run_usage import RunUsageScope
 
 NO_KB_SELECTED = "NO_KB_SELECTED"
 WEB_SOURCE = "web"
@@ -94,9 +95,14 @@ class ToolEnvironment:
     # The built-in assistant's turn (its prefetch and attachments), for the goal step.
     chat: ChatTurn | None = None
     unavailable: tuple[UnavailableItem, ...] = ()
+    # MCP servers the agent runs without as if they were never attached (``usable_mcp_servers``).
+    left_out_mcp: frozenset[str] = frozenset()
     # Where a chat model a tool's helper builds for itself goes (``helper_model_scope``): through the run's ledger
     # and provider slot. Set by the assembler once the run's metering is known.
     helper_models: RunModelScope | None = None
+    # What the attempt's spend is recorded and checked as (``RunUsagePort.begin``), bound around each tool call too:
+    # an engine's tool calls run on the tool gateway's tasks, not the attempt's. Set by the assembler once begun.
+    usage: RunUsageScope | None = None
 
     def __post_init__(self) -> None:
         # Every tool of this run, the engines' through the Tool Gateway included, runs in this context.
@@ -106,26 +112,31 @@ class ToolEnvironment:
         """Entered around each of the run's tool calls (``RegistryToolPort``'s ``around``), in whichever task runs
         it: a model a helper builds there is the run's (WP-49), and every model call made there is classified as
         reading the records the call reads (``in_tool_call``, WP-55)."""
-        return _tool_call(self.helper_models)
+        return _tool_call(self.helper_models, self.usage)
 
     def narrowed(self, run: RunContext) -> RunContext:
         """``run`` without the MCP servers it could not connect as servers to load. Their granted tools stay granted,
         listed masked (``UnconnectedMcpTool``, OWD-7 "mask, don't remove"), with nothing pinned of them to load: the
         server cannot be asked for its tools without its credential. An unconnected toolset stays whole: its tools
-        answer ``credential_missing``."""
+        answer ``credential_missing``. A server left out (``left_out_mcp``) goes with its tools: nothing is listed."""
         from app.harness.assembly.items.pins import Offer
 
-        gone = {item.instance for item in self.unavailable if item.kind == MCP_SOURCE}
+        gone = {item.instance for item in self.unavailable if item.kind == MCP_SOURCE} | self.left_out_mcp
         if not gone:
             return run
         servers = tuple(i for i in run.mcp_instances if i not in gone)
-        kept = Offer(run.tool_ids, servers, run.skills, ()).narrowed(run)
+        tools = tuple(
+            t for t in run.tool_ids
+            if not (t.startswith(f"{MCP_SOURCE}@") and parse_tool_id(t)[1] in self.left_out_mcp)
+        )
+        kept = Offer(tools, servers, run.skills, ()).narrowed(run)
         pins = tuple(
             pin
             for pin in kept.descriptor_pins
             if not (pin.kind == "tool" and pin.ref.startswith(f"{MCP_SOURCE}@") and parse_tool_id(pin.ref)[1] in gone)
         )
-        return kept.model_copy(update={"descriptor_pins": pins})
+        first_use = tuple(i for i in run.mcp_at_first_use if i not in self.left_out_mcp)
+        return kept.model_copy(update={"descriptor_pins": pins, "mcp_at_first_use": first_use})
 
 
 def _grants(run: RunContext) -> tuple[
@@ -232,6 +243,10 @@ def _narrow_mcp(
         names = granted.get(str(server.get("instanceId")))
         if not names:
             continue
+        if server.get("allTools") is True:
+            # The approved tools of a server saved with all of its tools: the saved list may lack them.
+            kept.extend(_granted_mcp_tools([server], granted))
+            continue
         tools = [t for t in server.get("tools") or [] if t.get("name") in names]
         if tools:
             kept.append({**server, "tools": tools})
@@ -249,6 +264,20 @@ def _masked_tools(server: dict[str, Any]) -> tuple[tuple[str, str], ...]:
             if t.get("name")
         )
     )
+
+
+def _whole_server_stand_ins(
+    server: dict[str, Any], attached: list[dict[str, Any]], carried: dict[str, str] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """What an unconnected server granted whole is listed as, so a call still leads to its connect request: the tools a
+    child's carried pin names, else those the agent was saved with, else one named ``connect``. Its real list is read
+    once it is connected."""
+    from app.agents.mcp.service import mcp_tool_full_name
+
+    if carried:
+        return tuple(sorted((mcp_tool_full_name(server, name), name) for name in carried))
+    saved = next((s for s in attached if s.get("instanceId") == server.get("instanceId")), server)
+    return _masked_tools(saved) or ((mcp_tool_full_name(server, "connect"), "connect"),)
 
 
 def _attachment(attachment: Attachment) -> dict[str, str]:
@@ -282,7 +311,11 @@ async def pinned_agent_version(
     them) is never a reason to refuse a run that ran before versions: the run takes the latest published version
     instead, and an agent with none gets version 1 from its live definition, as its first read would give it.
     What the run may use is still the pin's grant, which narrows whichever definition it reads."""
-    from app.agents.versions import AgentVersionStore, pinned_agent
+    from app.agents.versions import (
+        AgentVersionStore,
+        pinned_agent,
+        without_replaced_skills,
+    )
 
     if ref.definition_version >= EDIT_STAMP_FLOOR:
         return live
@@ -294,7 +327,7 @@ async def pinned_agent_version(
             "run.agent_version_unavailable",
             agentKey=ref.agent_key, pinned=ref.definition_version, used=version.version,
         )
-    return pinned_agent(live, version)
+    return await without_replaced_skills(graph, run.org_id, pinned_agent(live, version), version)
 
 
 def _log(run: RunContext) -> HarnessLog:
@@ -353,9 +386,12 @@ async def _system_assistant(
     try:
         # A toolset whose saved sign-in was withdrawn stays the actor's (WP-64): the pin's grant of it resolves, and
         # its tools wait on the connect card, as an agent's unconnected toolset's do, never a lost capability.
+        # Actions off: nothing of the assistant's toolsets or MCP servers is read. The repository's pull-request tool
+        # comes from the run's grant (`with_repository_toolset`), not from here.
+        off = {"actions_enabled": False, "mcp_enabled": False, "api_toolsets": False} if run.actions_off else {}
         agent, _ = await get_assistant_agent(
             run.actor_id, run.org_id, services.config_service(), graph, catalog, services.logger(),
-            include_withdrawn_toolsets=True,
+            include_withdrawn_toolsets=True, **off,
         )
     except MCPInstancesUnavailable as exc:
         raise RunRefused("mcp_server_config_missing", "the organization's MCP servers could not be read") from exc
@@ -374,34 +410,24 @@ async def _identity(
     logger: Any,  # noqa: ANN401
     *,
     user_context_enabled: bool | None = None,
-) -> tuple[dict[str, Any], bool]:
-    """The user info the tools act as, and whether it is the agent's service account. ``user_context_enabled``:
-    the Labs switch the built-in assistant honours (the system assistant definition); an agent has its own."""
+) -> dict[str, Any]:
+    """The user info the tools act as: the person the run was admitted for, whatever kind of agent it runs. The
+    actor must still be a live person's account. ``user_context_enabled``: the Labs switch the built-in assistant
+    honours (the system assistant definition); an agent has its own."""
     from fastapi import HTTPException
 
     from app.api.routes.agent import (
         AgentNotFoundError,
         _apply_user_context_gate,
         _enrich_user_info,
-        _enrich_user_info_for_service_account_agent_chat,
         _get_user_document,
-        _resolve_service_account_caller_identity,
+        _require_live_person,
     )
 
     user_context = {"userId": run.actor_id, "orgId": run.org_id}
     try:
-        if agent is not None and agent.get("isServiceAccount", False):
-            enriched = await _enrich_user_info_for_service_account_agent_chat(
-                agent, graph, logger, run.org_id
-            )
-            caller = SimpleNamespace(
-                callerDisplayName=run.caller_display_name, callerEmail=run.caller_email
-            )
-            enriched = await _resolve_service_account_caller_identity(
-                enriched, caller, user_context, graph, logger  # type: ignore[arg-type]
-            )
-            return enriched, True
         user_doc = await _get_user_document(run.actor_id, graph, logger)
+        _require_live_person(user_doc)
         enriched = await _enrich_user_info(user_context, user_doc)
         if agent is not None and run.agent is not None and not is_system_assistant(run):
             permitted = await graph.check_agent_permission(
@@ -415,21 +441,31 @@ async def _identity(
     except AgentNotFoundError as exc:
         raise RunRefused("agent_not_found", str(exc)) from exc
     except HTTPException as exc:
+        # A failed read (5xx) is not a refusal: it fails this attempt, so the run is assembled again.
+        if exc.status_code >= 500:
+            raise
         raise _refused("identity_unavailable", exc) from exc
-    return enriched, False
+    return enriched
 
 
-async def _artifact_owner(run: RunContext, graph: Any) -> str | None:  # noqa: ANN401
-    """Who owns what a service-account agent makes in this run: the person chatting (main #4433), as the agent
-    route decides it; a service identity (``via`` service: the Slack bot) leaves it the agent creator's."""
+async def _knowledge_identity(run: RunContext, agent: dict[str, Any], graph: Any, logger: Any) -> str:  # noqa: ANN401
+    """The ``userId`` a service-account agent's knowledge is read as (its bound account, else its creator), as the
+    agent route decides it; an identity that can no longer be used refuses the run."""
     from fastapi import HTTPException
 
-    from app.api.routes.agent import _service_account_artifact_owner
+    from app.api.routes.agent import (
+        AgentNotFoundError,
+        _service_agent_knowledge_user_id,
+    )
 
-    caller = {"userId": run.actor_id, "orgId": run.org_id, "isServiceAccount": run.via == "service"}
     try:
-        return await _service_account_artifact_owner(caller, graph, run.org_id)
+        return await _service_agent_knowledge_user_id(agent, graph, logger, run.org_id)
+    except AgentNotFoundError as exc:
+        raise RunRefused("agent_not_found", str(exc)) from exc
     except HTTPException as exc:
+        # A failed read (5xx) is not a refusal: it fails this attempt, so the run is assembled again.
+        if exc.status_code >= 500:
+            raise
         raise _refused("identity_unavailable", exc) from exc
 
 
@@ -439,12 +475,16 @@ async def _turn_scope(
     user_info: dict[str, Any],
     graph: Any,  # noqa: ANN401
     logger: Any,  # noqa: ANN401
+    config_service: Any,  # noqa: ANN401
+    *,
+    knowledge_user_id: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """This attempt's filters and knowledge, as main's agent route builds them (``_resolve_turn_filters``) from the
     pin: the agent's live sources bounded by the pinned limits, the selection resolved again as the identity that
     searches, the agent's sources bound for reads by id. Projects route legacy, so no project bound."""
     from app.api.routes.agent import (
         _filter_knowledge_by_enabled_sources,
+        _licensed_for_a_run,
         _resolve_turn_filters,
     )
     from app.harness.assembly.scope import (
@@ -452,6 +492,7 @@ async def _turn_scope(
         requested_filters,
         selection_refused,
     )
+    from app.modules.agents.knowledge_scope import service_account_knowledge
     from app.modules.retrieval.selection_scope import (
         SelectionNotReadyError,
         SelectionTooLargeError,
@@ -463,7 +504,24 @@ async def _turn_scope(
     knowledge = list((agent or {}).get("knowledge") or [])
     if not universal:
         knowledge = await bounded_agent_knowledge(knowledge, run.knowledge.source_limits, graph, run.org_id)
-    requested = requested_filters(run.knowledge)
+    reader = knowledge_user_id or user_info.get("userId")
+    # As main's agent route (chat_stream): anyone the agent is shared with may use a service-account agent, so it keeps
+    # only what the whole org shares, and a collection only when it is bound to a service account. An unbound one reads
+    # as its creator, so no collection is put back either, the caller's own project collections included. Without
+    # a licence (or when it cannot be read) an unbound one keeps open sources only.
+    collections_allowed = agent is None or not agent.get("isServiceAccount", False) or bool(
+        agent.get("serviceAccountUserId")
+    )
+    open_sources_only = False
+    if agent is not None and agent.get("isServiceAccount", False):
+        open_sources_only = not collections_allowed and not await _licensed_for_a_run(config_service, logger)
+        knowledge = await service_account_knowledge(
+            graph, knowledge, str(reader or ""), run.org_id, logger,
+            bound=collections_allowed,
+            licensed=not open_sources_only,
+        )
+    # The turn's people and types pass through, and narrow inside the agent's sources.
+    requested = {**requested_filters(run.knowledge), **run.turn_filters}
     try:
         filters = await _resolve_turn_filters(
             agent_id=agent_id,
@@ -474,13 +532,17 @@ async def _turn_scope(
             org_id=run.org_id,
             logger=logger,
             project_sources=None,
-            retrieval_user_id=user_info.get("userId"),
+            retrieval_user_id=reader,
+            admit_project_collections=collections_allowed,
+            strict=run.knowledge.strict_scope,
         )
     except (SelectionTooLargeError, SelectionNotReadyError) as exc:
         raise selection_refused(exc, agent_limit=not universal and not has_selection(requested)) from exc
     if not filters.get("kb") and not universal:
         filters["kb"] = [NO_KB_SELECTED]
-    if run.knowledge.strict_scope:
+    # An agent held to open sources keeps a strict scope, so a scope with none left reads as nothing, not as
+    # everything its creator can read.
+    if run.knowledge.strict_scope or open_sources_only:
         filters["strictScope"] = True
     return filters, _filter_knowledge_by_enabled_sources(knowledge, filters)
 
@@ -488,11 +550,26 @@ async def _turn_scope(
 async def build_tool_environment(
     run: RunContext, services: RunServices, model: ResolvedModel
 ) -> ToolEnvironment:
+    await refuse_in_private_mode(run, services)
     if run.chat is not None:
         from app.harness.assembly.chat import build_chat_environment
 
         return await build_chat_environment(run, services, model)
     return await _agent_environment(run, services, model)
+
+
+async def refuse_in_private_mode(run: RunContext, services: RunServices) -> None:
+    """A durable run in a Private AI mode is refused, assistant or agent: its turn is not built the way a Private
+    mode requires (`app.agents.chat_modes.private_mode`). A mode that cannot be decided raises: nothing runs."""
+    from app.agents.chat_modes.private_mode import (
+        DURABLE_OFF_CODE,
+        DURABLE_OFF_MESSAGE,
+        chat_profile,
+    )
+    from harness_core.driver.refusal import RunRefused
+
+    if (await chat_profile(services.config_service(), run.org_id)).private:
+        raise RunRefused(DURABLE_OFF_CODE, DURABLE_OFF_MESSAGE)
 
 
 async def _agent_environment(
@@ -508,6 +585,7 @@ async def _agent_environment(
         _get_org_info,
         _resolve_mcp_server_configs,
         _resolve_toolset_configs,
+        usable_mcp_servers,
     )
     from app.api.routes.chatbot import load_system_prompts
     from app.harness.assembly.items.credentials import bound_installations
@@ -522,7 +600,10 @@ async def _agent_environment(
         exclude_from_state,
         note_org_real_data,
     )
-    from app.services.featureflag.platform_settings import is_user_context_enabled
+    from app.services.featureflag.platform_settings import (
+        is_user_context_enabled,
+        response_language,
+    )
     from app.utils.attachment_utils import keep_accessible_attachments
     from app.utils.connector_instances import fetch_user_connector_instances
     from app.utils.execute_query import connector_instances_have_sql
@@ -544,7 +625,7 @@ async def _agent_environment(
         if not agent:
             raise RunRefused("agent_not_found", f"agent {run.agent.agent_key} is gone")
         agent = await pinned_agent_version(graph, run, run.agent, agent)
-    user_info, is_service_account = await _identity(
+    user_info = await _identity(
         run, agent, graph, logger,
         user_context_enabled=await is_user_context_enabled(config_service) if system_assistant else None,
     )
@@ -558,12 +639,28 @@ async def _agent_environment(
         granted_toolsets,
         run.repository_toolset,
     )
-    mcp_servers = _narrow_mcp(
-        list((agent or {}).get("mcpServers") or []), granted_mcp, frozenset(run.mcp_at_first_use)
+    mcp_servers = list((agent or {}).get("mcpServers") or [])
+    # The run is the person's it was admitted for; a service-account agent's actions use the connections stored
+    # on the agent, and its knowledge is read as its bound account, else its creator (the agent route's rule).
+    service_agent = bool(
+        run.agent is not None and not system_assistant and agent and agent.get("isServiceAccount", False)
     )
-    credential_owner = (
-        run.agent.agent_key if is_service_account and run.agent is not None else run.actor_id
-    )
+    left_out: frozenset[str] = frozenset()
+    named = granted_mcp or run.mcp_at_first_use
+    if mcp_servers and named and agent is not None and run.agent is not None and not system_assistant:
+        # Asked at every claim: a server the pin names may have been taken away since. Before the narrowing, which drops
+        # a server that no longer has any of its granted tools: those must go too.
+        usable = await usable_mcp_servers(
+            mcp_servers, config_service, run.org_id, run.actor_id, agent=agent, agent_id=run.agent.agent_key,
+        )
+        left_out = frozenset(str(s.get("instanceId")) for s in mcp_servers if s not in usable)
+        mcp_servers = usable
+    mcp_servers = _narrow_mcp(mcp_servers, granted_mcp, frozenset(run.mcp_at_first_use))
+    knowledge_user_id = run.actor_id
+    credential_owner = run.actor_id
+    if service_agent and agent is not None and run.agent is not None:
+        knowledge_user_id = await _knowledge_identity(run, agent, graph, logger)
+        credential_owner = run.agent.agent_key
     # An installation whose record is its pinned binding's (CPD-10) is leased when its item loads: its old
     # record is neither read nor required here.
     bound = bound_installations(pinned_items(run))
@@ -579,7 +676,7 @@ async def _agent_environment(
             executing_user_id=run.actor_id,
             prefetched={},
             agent_id=agent_label,
-            is_service_account=is_service_account,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
@@ -601,17 +698,22 @@ async def _agent_environment(
             credential_lookup_id=credential_owner,
             executing_user_id=run.actor_id,
             agent_id=agent_label,
-            is_service_account=is_service_account,
+            is_service_account=service_agent,
             logger=logger,
             bound=bound,
         )
         for server in (s for s in mcp_servers if s not in ready):
             name = server.get("displayName") or server.get("name") or str(server.get("instanceId"))
             _admit_without(run, server, name, "mcp_server_config_missing")
-            unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, _masked_tools(server)))
+            tools = _masked_tools(server) or _whole_server_stand_ins(
+                server, (agent or {}).get("mcpServers") or [], run.mcp_carried_pins.get(str(server.get("instanceId"))),
+            )
+            unavailable.append(UnavailableItem(MCP_SOURCE, str(server.get("instanceId")), name, tools))
         mcp_servers = ready
 
-    filters, agent_knowledge = await _turn_scope(run, agent, user_info, graph, logger)
+    filters, agent_knowledge = await _turn_scope(
+        run, agent, user_info, graph, logger, config_service, knowledge_user_id=knowledge_user_id,
+    )
     attachments, previous_conversations = await keep_accessible_attachments(
         graph,
         org_id=run.org_id,
@@ -621,13 +723,24 @@ async def _agent_environment(
         previous_conversations=[dict(turn) for turn in run.previous_conversations],
         logger=logger,
     )
-    connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId")]
+    # As chat_stream: a limited connector the caller cannot open is named by its id on the prompt, and gets no config
+    # (its sync filters' labels would name it). shortcut: a durable run carries no request role, so an org admin is
+    # weighed as a member here and sees the id; read the role into RunContext if admins need the names.
+    from app.modules.agents.knowledge_scope import (
+        hide_closed_own_collections,
+        hide_limited_names,
+    )
+
+    hidden = await hide_limited_names(graph, agent_knowledge, run.actor_id, run.org_id, logger, is_admin=False)
+    await hide_closed_own_collections(
+        graph, [((agent or {}).get("createdBy"), agent_knowledge)], user_info["_key"], run.org_id, logger,
+    )
+    connector_ids = [k["connectorId"] for k in agent_knowledge if k.get("connectorId") and k["connectorId"] not in hidden]
     web_search_config = (
         await resolve_web_search(config_service, logger, provider=web_provider)
         if web_provider
         else None
     )
-    artifact_owner = await _artifact_owner(run, graph) if is_service_account else None
     query_info: dict[str, Any] = {
         "query": run.query,
         "messages": [],
@@ -642,22 +755,34 @@ async def _agent_environment(
             if system_assistant
             else None
         ),
+        # As legacy's: the Labs answer language is the assistant's; a saved agent follows its own instructions.
+        "response_language": await response_language(config_service) if agent is None or system_assistant else None,
         "timezone": run.timezone,
         "currentTime": run.prompt_time,
+        "admittedOn": run.admitted_on,
         "locale": run.locale,
         "includeRetrievalContext": run.include_retrieval_context,
         "keywordSearchBudget": run.keyword_search_budget,
+        TURN_TIME_RANGE_KEY: run.turn_time_range,
         "toolsets": toolsets,
         "mcpServers": mcp_servers,
         "mcpServerConfigs": mcp_server_configs,
         "knowledge": agent_knowledge,
-        "skills": list(run.skills) or None,
+        # The run's offer is its whole scope (`with_offered_skills`): none offered is none, not the person's own.
+        "skills": list(run.skills),
+        # The agent's owner, as the chat route names it: the pin's (a child's carries its parent's), else the agent's
+        # creator. An assigned skill is offered only while its owner can see it.
+        "agentOwnerKey": (
+            run.resolved.scope.agent_owner if run.resolved is not None else None
+        ) or (agent or {}).get("createdBy"),
         "connector_configs": await fetch_connector_configs(config_service, connector_ids),
         "toolsetConfigs": toolset_configs,
         "conversationId": run.session_id,
-        "is_service_account": is_service_account,
+        # Stays False for every agent: the run is the person's (approval cards included).
+        "is_service_account": False,
+        "service_agent": service_agent,
         "credentialOwner": credential_owner,
-        "artifact_owner_user_id": artifact_owner,
+        "knowledgeUserId": knowledge_user_id,
         "isPlaceholderAgent": agent is None or system_assistant,
         "modelName": run.model.model_name,
         "modelKey": run.model.model_key,
@@ -713,13 +838,16 @@ async def _agent_environment(
         is_reasoning_model=model.is_reasoning,
         run_id=run.run_id,
     )
+    context.agent_assigned_skills = [
+        skill["name"] for skill in (agent or {}).get("skills") or [] if isinstance(skill, dict) and skill.get("name")
+    ]
     _log(run).info(
         "run.tool_environment",
         toolsets=len(toolsets),
         mcpServers=len(mcp_servers),
         knowledgeSources=len(agent_knowledge),
         webSearch=web_search_config is not None,
-        serviceAccount=is_service_account,
+        serviceAccount=bool((agent or {}).get("isServiceAccount", False)),
     )
     return ToolEnvironment(
         context=context,
@@ -728,12 +856,13 @@ async def _agent_environment(
         granted_toolsets=granted_toolsets,
         granted_mcp=granted_mcp,
         unavailable=tuple(unavailable),
+        left_out_mcp=left_out,
     )
 
 
 @contextmanager
-def _tool_call(helper_models: RunModelScope | None) -> Iterator[None]:
-    with in_tool_call():
+def _tool_call(helper_models: RunModelScope | None, usage: RunUsageScope | None) -> Iterator[None]:
+    with in_tool_call(), usage.bound() if usage is not None else nullcontext():
         if helper_models is None:
             yield
             return

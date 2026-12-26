@@ -282,24 +282,31 @@ class DevOverride(BaseModel):
     ]
 
 
-class EngineIsolation(BaseModel):
+class GvisorReleaseRange(BaseModel):
     model_config = ConfigDict(
         extra='forbid',
         populate_by_name=True,
     )
-    dev_override: Annotated[
-        DevOverride,
-        Field(
-            alias='devOverride',
-            description="Dev and test only, off by default: with the variable `env` set to `true`, every release engine profile's floor is `isolationMin` instead, and admins see a persistent warning while it is on. An org ceiling that asks for more still refuses.",
-        ),
-    ]
-    install_guide: Annotated[
+    first: Annotated[
         StrictStr,
         Field(
-            alias='installGuide',
-            description="Where an admin reads how to install the floor's runtime (gVisor's runsc on Docker Compose).",
-            pattern='^https://[^\\s]{1,500}$',
+            description='A gVisor release, `YYYYMMDD.N`: the date part, then the point release.',
+            pattern='^[0-9]{8}\\.[0-9]{1,4}$',
+        ),
+    ]
+    last: Annotated[
+        StrictStr,
+        Field(
+            description='A gVisor release, `YYYYMMDD.N`: the date part, then the point release.',
+            pattern='^[0-9]{8}\\.[0-9]{1,4}$',
+        ),
+    ]
+    reference: Annotated[
+        StrictStr,
+        Field(
+            description='Where the flaw and its fix are recorded.',
+            max_length=508,
+            pattern='^https://[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
         ),
     ]
 
@@ -340,6 +347,66 @@ class EngineProfileDefaults(BaseModel):
     account_kinds: Annotated[
         list[common.AccessAccountKind],
         Field(alias='accountKinds', max_length=5, min_length=1),
+    ]
+
+
+class Gvisor(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    min_release: Annotated[
+        StrictStr,
+        Field(
+            alias='minRelease',
+            description='The oldest gVisor release engines run on (`YYYYMMDD.N`, as `runsc --version` reports `release-YYYYMMDD.N`).',
+            pattern='^[0-9]{8}\\.[0-9]{1,4}$',
+        ),
+    ]
+    known_bad: Annotated[
+        list[GvisorReleaseRange],
+        Field(
+            alias='knownBad',
+            description='Releases with a published sandbox escape, each range inclusive at both ends. Kept when the minimum moves past them, so a lowered minimum cannot readmit them.',
+            max_length=32,
+        ),
+    ]
+    release_env: Annotated[
+        StrictStr,
+        Field(
+            alias='releaseEnv',
+            description="The variable the installer writes the daemon's runsc release to (Docker does not report a runtime's version) and the sandbox broker reports in its health. Unset or malformed is an unknown release: refused for engines on a production install.",
+            pattern='^[A-Z][A-Z0-9_]{0,63}$',
+        ),
+    ]
+
+
+class EngineIsolation(BaseModel):
+    model_config = ConfigDict(
+        extra='forbid',
+        populate_by_name=True,
+    )
+    dev_override: Annotated[
+        DevOverride,
+        Field(
+            alias='devOverride',
+            description="Dev and test only, off by default: with the variable `env` set to `true`, every release engine profile's floor is `isolationMin` instead, and admins see a persistent warning while it is on. An org ceiling that asks for more still refuses.",
+        ),
+    ]
+    install_guide: Annotated[
+        StrictStr,
+        Field(
+            alias='installGuide',
+            description="Where an admin reads how to install the floor's runtime (gVisor's runsc on Docker Compose).",
+            max_length=508,
+            pattern='^https://[^\\t-\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+$',
+        ),
+    ]
+    gvisor: Annotated[
+        Gvisor,
+        Field(
+            description='The gVisor releases coding engines may run on, read by the installer (deployment/docker-compose/install.sh, generated from this) and by the run-time engine floor. A runsc below `minRelease`, inside a `knownBad` range, or of a release nobody recorded does not count as gVisor for engines: a production install refuses engine runs on it; run_code sandboxes are not engine runs and keep their own floor.'
+        ),
     ]
 
 

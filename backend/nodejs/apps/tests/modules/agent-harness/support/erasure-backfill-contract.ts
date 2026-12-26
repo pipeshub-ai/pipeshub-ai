@@ -84,9 +84,21 @@ export function describeErasureBackfillStoreContract(
       expect((await store.items(digest, 'a', 1)).map((i) => i.sessionId)).to.deep.equal(['b']);
       expect((await store.batchItems(digest, O1, 0)).map((i) => i.sessionId)).to.deep.equal(['a', 'b']);
       expect(await store.batchItems(digest, O2, 0)).to.deep.equal([]);
-      await store.setItemStates(digest, [{ sessionId: 'b', state: 'enqueued' }]);
+      await store.setItemStates(digest, O1, [{ sessionId: 'b', state: 'enqueued' }]);
       expect((await store.batchItems(digest, O1, 0)).map((i) => i.state)).to.deep.equal(['planned', 'enqueued']);
       expect((await store.items(digest, null, 10))[0]).to.deep.equal(item(digest, 'a', 0));
+    });
+
+    it("sets only the named org's item states: another org's item of the plan is left as it is", async () => {
+      const store = await create();
+      const digest = `sha256:${hex()}`;
+      await store.putItems([item(digest, 'a', 0, O1), item(digest, 'z', 0, O2)]);
+      await store.setItemStates(digest, O1, [
+        { sessionId: 'a', state: 'erased' },
+        { sessionId: 'z', state: 'erased' },
+      ]);
+      expect((await store.batchItems(digest, O1, 0)).map((i) => i.state)).to.deep.equal(['erased']);
+      expect((await store.batchItems(digest, O2, 0)).map((i) => i.state)).to.deep.equal(['planned']);
     });
 
     it('moves the cursor only from where it is (compare-and-set)', async () => {

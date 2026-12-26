@@ -23,7 +23,7 @@ and `backend/python/tests/cohesion/test_sec_sc_supply_chain.py` runs the same ca
 | `PY-LOCK-SUBSET` | `runtime.lock` and `dev.lock` disagree on a package's version or files. |
 | `PY-INSTALL` | A Dockerfile, workflow, shell script, Makefile, or a code block of CONTRIBUTING.md or one of its translations (`docs/i18n/*/CONTRIBUTING.md`) runs `pip install` or `uv pip install` without `--require-hashes`, runs `uv sync` without `--locked`, or resolves an environment at run time (`uv run --with`, `uvx`, `uv tool install`, `pipx install`). A shell script's quoted text is a message, not a command. |
 | `DENYLIST` | A Python lock, `integration-tests/uv.lock` or a `package-lock.json` holds a release listed in `contracts/supply-chain/denylist.json`, or a direct requirement in `pyproject.toml` admits one. |
-| `NODE-INTEGRITY` | A `package-lock.json` entry has no sha512 `integrity`, or resolves outside the npm registry (the SheetJS CDN is allowed for `xlsx`). Also fails on a version 1 lock, or on a `package.json` with dependencies and no lock. |
+| `NODE-INTEGRITY` | A `package-lock.json` entry has no sha512 `integrity`, or resolves outside the npm registry (the SheetJS CDN is allowed for `xlsx`). A `file:` entry passes only as a vendored tarball inside the repository whose sha512, computed by the check, is the lock's one integrity value. Its path is plain relative segments (letters, digits, `._@+-`, no segment starting with a dot): npm reads the target as a URL, so `~`, `.`, `..`, `%`, `\`, `?`, `#` and drive letters would make it open a different file. Also fails on a version 1 lock, or on a `package.json` with dependencies and no lock. |
 | `NODE-CI` | Any of the files `PY-INSTALL` reads runs `npm install`, `npm i`, `yarn install` or `pnpm install`. These must be `npm ci`. |
 | `NODE-NPX` | Any of those files, or a `package.json` script, runs `npx` with a command no committed `package-lock.json` installs, or with a version (`npx x@1`) or a `--package` no lock holds. Such an `npx` fetches the newest release from the registry. |
 | `NODE-SCRIPTS` | A Dockerfile's or a CI workflow's `npm ci` lacks `--ignore-scripts` and is not a listed `scriptedInstalls` entry of `contracts/supply-chain/install-scripts.json`; a lock package with an install script is not listed there (or is listed and has none now); an `npm rebuild NAME` names a package not marked `rebuild`. |
@@ -76,6 +76,10 @@ Dockerfiles, CI and the dev setup install them. It runs in four steps:
 3. It installs `vcs.lock` with `--no-deps`.
 4. It installs the project itself, if `--project` is given.
 
+In GitHub Actions the `runtime` and `dev` sets are installed by uv instead of pip, from the same locks with the same
+`--require-hashes --no-deps`, because uv unpacks wheels in parallel. pip installs uv first, from its hashed entry in
+`tools.lock`. Image builds and local installs use pip. `INSTALL_WITH=pip` or `INSTALL_WITH=uv` chooses by hand.
+
 The script refuses any interpreter other than CPython 3.12.
 
 The legacy code sandbox image installs its own Python packages. Its lock is
@@ -109,6 +113,8 @@ are used:
 - `deployment/sandbox/tsx/` for the sandbox image's tsx;
 - `backend/nodejs/apps/docker/pm2/` for the standalone Node image's pm2;
 - `.github/tools/spectral/` for CI's Spectral.
+
+CI's Node licence scanner (license-scan.yml) is locked the same way, in `.github/tools/license-checker/`.
 
 `frontend/package-lock.json` had 580 entries with neither `resolved` nor `integrity`. npm drops them, and
 `main` has the same gap. Each entry was filled from the registry's metadata for that exact name and version, so no
@@ -160,8 +166,11 @@ What stays by tag is a decision per category (recorded in the file's `$comment`)
   together; `deployment/helm/tests/install_deps_test.sh` checks every platform has one.
 - `ACTION-PIN`: every non-local action is a 40-hex commit, the tag kept as a comment; Dependabot moves both.
 - `scripts/workflow_lint.py`: per-job write permissions, `persist-credentials: false`, inputs through `env:`, an LLM
-  agent with file tools only, no `pull_request_target`, and CODEOWNERS on what CI and installs trust. Excused jobs
-  are in `contracts/supply-chain/workflow-exceptions.json`.
+  agent with file tools only, no `pull_request_target` unless the workflow is excepted, and CODEOWNERS on what CI
+  and installs trust. Excused jobs are in `contracts/supply-chain/workflow-exceptions.json`. A `pull_request_target`
+  workflow is allowed only when it is listed there with job `*` and a non-blank reason, and its file is pinned by the
+  SHA-256 of its bytes under `privileged` in `.github/workflow-trust-pins.json`; the exception fails when the reason
+  is blank, the file is unpinned or changed, or it excuses nothing (the `WF-TRIGGER` row of ADR-SEC-05).
 
 ## Updating a dependency safely
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { Tx } from '../../uow';
 import {
   ORG_ERASURE_STEPS,
@@ -19,6 +20,7 @@ import type {
 import { getConversationRepository } from '../../conversation';
 import { getNotificationRepository } from '../../notification';
 import { getOutboxRepository } from '../../outbox';
+import { CONVERSATION_CHANGES_TOPIC } from '../../conversation/changes';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
 import { PgPolicyStore } from '../../../../modules/control-plane';
 import { runFromDocument } from '../execution/document';
@@ -27,6 +29,7 @@ import {
   decodeDoc,
   docParam,
   jobsUnit,
+  jobsUnitAcrossOrgs,
   orgUnit,
   rowRegion,
 } from '../pg-documents/pg';
@@ -49,6 +52,7 @@ const toJob = (doc: StoredJob): PrincipalErasureJob => ({
   cursor: doc.cursor ?? null,
   transfers: [...doc.transfers],
   journaled: doc.journaled,
+  incarnation: doc.incarnation ?? null,
   counts: { ...doc.counts },
   extension: doc.extension ?? null,
   failures: doc.failures,
@@ -97,6 +101,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: [],
       journaled: 0,
+      incarnation: randomUUID(),
       counts: {},
       extension: request.extension ?? null,
       failures: 0,
@@ -147,18 +152,27 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       cursor: null,
       transfers: request.transfers,
       journaled: 0,
+      incarnation: randomUUID(),
       counts: {},
       failures: 0,
       nextAttemptAt: request.requestedAt,
       lastErrorType: null,
     };
-    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it.
+    // A user deleted again (re-invited, then deleted) adds to the waiting job rather than replacing it, and starts it
+    // again from its first step: the new transfers' workspaces and whatever the person made since need every step.
+    // `journaled` is kept, so moves already journaled are not journaled twice. Every request gives it a new
+    // `incarnation`, so a pass that read the job before cannot write over or remove the re-armed or recreated job.
     await orgOrJobsUnit(tx, request.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_request_user */ INSERT INTO harness.principal_erasures AS j
            (org_id, id, doc, region) VALUES ($1, $2, $3::jsonb, $4)
          ON CONFLICT (org_id, id) DO UPDATE
-           SET doc = jsonb_set(j.doc, '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
+           SET doc = jsonb_set(
+             j.doc || jsonb_build_object(
+               'step', EXCLUDED.doc->'step', 'cursor', 'null'::jsonb, 'failures', 0,
+               'nextAttemptAt', EXCLUDED.doc->'nextAttemptAt', 'lastErrorType', 'null'::jsonb,
+               'incarnation', EXCLUDED.doc->'incarnation'),
+             '{transfers}', (j.doc->'transfers') || (EXCLUDED.doc->'transfers'))`,
         [
           request.orgId,
           userErasureJobId(request.orgId, request.userId),
@@ -189,7 +203,7 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
   }
 
   due(now: number, limit: number): Promise<PrincipalErasureJob[]> {
-    return jobsUnit(REASON, { write: false }, async (k) => {
+    return jobsUnitAcrossOrgs(REASON, { write: false }, async (k) => {
       const { rows } = await k.query<{ doc: unknown }>(
         `/* pipeshub:harness.principal_erasures_due */ SELECT doc FROM harness.principal_erasures
           WHERE next_attempt_at_ms <= $1 ORDER BY next_attempt_at_ms, org_id, id LIMIT $2`,
@@ -219,19 +233,26 @@ export class PgPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.principal_erasures_progress */ UPDATE harness.principal_erasures
             SET doc = doc || $4::jsonb
-          WHERE org_id = $1 AND id = $2 AND step = $3`,
-        [job.orgId, jobId(job), expectedStep, docParam(progress)],
+          WHERE org_id = $1 AND id = $2 AND step = $3 AND doc->>'incarnation' IS NOT DISTINCT FROM $5::text`,
+        [
+          job.orgId,
+          jobId(job),
+          expectedStep,
+          docParam(progress),
+          job.incarnation,
+        ],
       );
       return rowCount === 1;
     });
   }
 
+  /** A writer's copy is current only while no later request re-armed or recreated the job (`incarnation`). */
   async remove(job: PrincipalErasureJob): Promise<void> {
     await orgOrJobsUnit(undefined, job.orgId, REASON, { write: true }, (k) =>
       k.query(
         `/* pipeshub:harness.principal_erasures_remove */ DELETE FROM harness.principal_erasures
-          WHERE org_id = $1 AND id = $2`,
-        [job.orgId, jobId(job)],
+          WHERE org_id = $1 AND id = $2 AND doc->>'incarnation' IS NOT DISTINCT FROM $3::text`,
+        [job.orgId, jobId(job), job.incarnation],
       ),
     );
   }
@@ -260,6 +281,7 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   budget_reservations: 'org_stores',
   audit_chain_checks: 'org_stores',
   sandbox_snapshots: 'org_stores',
+  journal_record_refs: 'org_stores',
   personal_choices: 'org_stores',
   workspace_heads: 'org_stores',
   workspace_manifests: 'org_stores',
@@ -288,6 +310,15 @@ export const PG_ORG_TABLE_COVERAGE: Readonly<
   audit_anchors: 'audit',
   data_keys: 'data_keys',
   memories: 'principals',
+  // ADR-MEM-03 D4: erased with the person, the conversation and the org by the memory store's own hooks, as memories are.
+  memory_tombstones: 'principals',
+  // ON DELETE CASCADE from harness.memories: gone whenever the memory store erases its memories.
+  memory_cited_records: 'principals',
+  // MEM-V2 V1.1: the parts registry, erased with the org by its own principal eraser (`agentMemoryParts`).
+  memory_part_holders: 'principals',
+  memory_parts: 'principals',
+  // MEM-V2 V1.3: the projector's change sequences, erased with the org beside the parts registry (`withMemoryParts`).
+  memory_index_feed: 'principals',
   schedules: 'principals',
   engine_signins: 'principals',
   // ADR-INBOX-01: the inbox store's own user and org hooks erase them.
@@ -327,6 +358,8 @@ const ORG_BATCH_DELETES: Readonly<Record<string, string>> = {
     WHERE ctid IN (SELECT ctid FROM harness.audit_chain_checks WHERE org_id = $1 LIMIT $2)`,
   sandbox_snapshots: `/* pipeshub:harness.org_erase_sandbox_snapshots */ DELETE FROM harness.sandbox_snapshots
     WHERE ctid IN (SELECT ctid FROM harness.sandbox_snapshots WHERE org_id = $1 LIMIT $2)`,
+  journal_record_refs: `/* pipeshub:harness.org_erase_journal_record_refs */ DELETE FROM harness.journal_record_refs
+    WHERE ctid IN (SELECT ctid FROM harness.journal_record_refs WHERE org_id = $1 LIMIT $2)`,
   personal_choices: `/* pipeshub:harness.org_erase_personal_choices */ DELETE FROM harness.personal_choices
     WHERE ctid IN (SELECT ctid FROM harness.personal_choices WHERE org_id = $1 LIMIT $2)`,
   workspace_heads: `/* pipeshub:harness.org_erase_workspace_heads */ DELETE FROM harness.workspace_heads
@@ -531,6 +564,16 @@ export class PgOrgData implements OrgDataStore<Tx> {
       for (;;) {
         const removed = await getOutboxRepository().eraseDeliveredForOrg(
           orgId,
+          ORG_BATCH,
+        );
+        if (removed === 0) break;
+        add('outbox', removed);
+      }
+      // The org's conversation change rows go too, delivered or not: they name only its own conversations.
+      for (;;) {
+        const removed = await getOutboxRepository().eraseTopicForOrg(
+          orgId,
+          CONVERSATION_CHANGES_TOPIC,
           ORG_BATCH,
         );
         if (removed === 0) break;

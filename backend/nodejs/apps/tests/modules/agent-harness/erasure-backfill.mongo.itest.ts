@@ -87,6 +87,21 @@ describe('E7B erasure backfill on a MongoDB replica set', function () {
     seed: seedConversations,
   }));
 
+  it("counts only the session org's documents: another org's under the same session id are not counted", async () => {
+    const org = new Types.ObjectId().toHexString();
+    const other = new Types.ObjectId();
+    const sessionId = new Types.ObjectId().toHexString();
+    await seedConversations([{ orgId: org, sessionId, deleted: true, messages: 1, runs: 1 }]);
+    const session = new Types.ObjectId(sessionId);
+    await mongoose.connection.collection('chatSessionMessages').insertOne({ sessionId: session, orgId: other, seq: 9, messageType: 'bot_response', content: SENTINEL });
+    await mongoose.connection.collection('conversations').insertOne({ _id: session, orgId: other });
+    await mongoose.connection.collection('agentRuns').insertOne({ orgId: other.toHexString(), sessionId, runId: 'foreign', status: 'completed' });
+    const source = new HarnessConversationBackfillSource();
+    for (const seen of [await source.observe(org, [sessionId]), await source.deletedAfter(null, 100, null)]) {
+      expect(seen.find((o) => o.sessionId === sessionId)?.counts).to.deep.include({ chatSessionMessages: 1, legacyCopies: 0, agentRuns: 1 });
+    }
+  });
+
   const sweeper = () =>
     new RetentionSweeper<ClientSession>({
       store: new MongoRetentionStore(),

@@ -4,7 +4,9 @@ import React, { useEffect, useState } from 'react';
 import { Button, Code, Dialog, Flex, Select, Switch, Text, TextArea } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
 import { AIModelsApi } from '../api';
+import { resolveConnectionSecretError } from '../resolve-model-config-save-error';
 import type {
   ConfiguredModel,
   IdentityForwardingMode,
@@ -14,7 +16,9 @@ import type {
 } from '../types';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
 
-const TEMPLATE_PLACEHOLDERS = '{{subject}}, {{groups}}, {{workload}}, {{request_id}}';
+/** The names the server fills in (`ALLOWED_PLACEHOLDERS`); it refuses any other. */
+const TEMPLATE_PLACEHOLDERS =
+  '{{SUBJECT}}, {{EMAIL}}, {{GROUP_IDS}}, {{ORG_ID}}, {{WORKLOAD}}, {{REQUEST_ID}}, {{CONVERSATION_ID}}, {{AGENT_ID}}';
 const SERVICE_KEY_FIELD = 'identityForwardingServiceApiKey';
 
 const PRESETS: ReadonlyArray<{ value: IdentityForwardingPreset; label?: string; labelKey?: string }> = [
@@ -86,7 +90,8 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
   }, [model]);
 
   const useTemplate = mode === 'template';
-  const needsTemplates = useTemplate && preset === 'custom';
+  // A preset sends its own headers and these too, so templates that exist are always shown.
+  const needsTemplates = useTemplate && (preset === 'custom' || templates.trim() !== '');
 
   const formConfiguration = (): Record<string, unknown> => ({
     identityForwardingEnabled: enabled,
@@ -110,7 +115,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
       );
     } catch (err: unknown) {
       setPreview(null);
-      setError(err instanceof Error ? err.message : t('workspace.aiModels.identity.previewFailed'));
+      setError(getUserFacingErrorMessage(err, t('workspace.aiModels.identity.previewFailed')));
     } finally {
       setPreviewing(false);
     }
@@ -137,7 +142,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
       onSaved?.();
       onClose();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t('workspace.aiModels.identity.saveFailed'));
+      setError(resolveConnectionSecretError(err, t, 'workspace.aiModels.identity.saveFailed'));
     } finally {
       setSaving(false);
     }
@@ -195,7 +200,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
                   <TextArea
                     value={templates}
                     rows={4}
-                    placeholder="x-end-user: {{subject}}"
+                    placeholder="x-end-user: {{SUBJECT}}"
                     onChange={(event) => setTemplates(event.target.value)}
                   />
                   <Text size="1" style={{ color: 'var(--gray-11)' }}>
@@ -232,7 +237,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
           {preview ? (
             <Flex direction="column" gap="2">
               <Text size="2" weight="medium">{t('workspace.aiModels.identity.previewTitle')}</Text>
-              {preview.headers ? (
+              {preview.headers && Object.keys(preview.headers).length > 0 ? (
                 <Flex direction="column" gap="1">
                   {Object.entries(preview.headers).map(([name, value]) => (
                     <Text key={name} size="1" style={{ wordBreak: 'break-all' }}>
@@ -258,7 +263,7 @@ export function IdentityForwardingDialog({ model, onClose, onSaved }: IdentityFo
               {t('workspace.aiModels.identity.preview')}
             </Button>
             <Flex gap="2">
-              <Button type="button" variant="soft" color="gray" onClick={onClose}>
+              <Button type="button" variant="outline" color="gray" onClick={onClose}>
                 {t('workspace.aiModels.cancel')}
               </Button>
               <Button type="button" disabled={saving} onClick={() => void save()}>

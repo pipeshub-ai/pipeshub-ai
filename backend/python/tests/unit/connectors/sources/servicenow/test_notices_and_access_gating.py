@@ -18,6 +18,7 @@ from test_permissions import Instance, _connector, _people, _sync
 from app.connectors.core.base.connector.connector_service import (
     ConnectorInitError,
 )
+from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
 from app.connectors.sources.servicenow.servicenow import connector as connector_module
 from app.connectors.sources.servicenow.servicenow.connector import ServiceNowConnector
 from app.connectors.sources.servicenow.servicenow.constants import ServiceNowDefaults
@@ -35,6 +36,22 @@ from app.sources.external.servicenow.models import (
     TableAPIResponse,
 )
 from app.sources.external.servicenow.servicenow import ServiceNowDataSource
+from app.utils.logger import log_record_fields
+from tests.support.log_capture import assert_not_logged, logged_line
+
+RUNNER_LOG = "test.servicenow.runner"
+
+
+async def _sync_in_runner(sc, inst: Instance) -> None:
+    """One sync as the service runs it, so the runner's sync_run.end is part of what is logged."""
+    inst.fake.tables = inst.tables()
+    graph = AsyncMock()
+    graph.get_document = AsyncMock(return_value={"id": "c1", "status": "SYNCING"})
+    try:
+        await run_sync_task(sc, "c1", graph, logging.getLogger(RUNNER_LOG))
+    finally:
+        await join_cleanup_tasks()
+
 
 T0 = "2024-06-01 00:00:00"
 NAME = "IT Knowledge"
@@ -570,7 +587,7 @@ async def test_webhook_is_a_no_op_that_logs_nothing(servicenow_connector, caplog
 
 
 @pytest.mark.asyncio
-async def test_a_failed_group_page_logs_one_traceback(servicenow_connector, caplog) -> None:
+async def test_a_failed_group_page_is_one_failure_line_written_by_the_runner(servicenow_connector, caplog) -> None:
     sc = servicenow_connector
     inst = Instance()
     _people(inst)
@@ -581,9 +598,15 @@ async def test_a_failed_group_page_logs_one_traceback(servicenow_connector, capl
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(ServiceNowAPIError):
-        await _sync(sc, inst)
+        await _sync_in_runner(sc, inst)
 
-    assert len([r for r in caplog.records if r.exc_info]) == 1
+    # The connector writes no line of its own: the run's sync_run.end is the one failure line. A 503 is an outage,
+    # so that line is a WARNING without a stack; nothing writes a second one.
+    assert_not_logged(caplog.records, "Error during sync", "Sync stopped")
+    assert not [r for r in caplog.records if r.exc_info]
+    assert [r.getMessage() for r in caplog.records].count("sync_run.end") == 1
+    end = logged_line(caplog.records, logging.WARNING, "sync_run.end")
+    assert log_record_fields(end)["error_type"] == "ServiceNowAPIError"
 
 
 @pytest.mark.asyncio
@@ -596,10 +619,13 @@ async def test_a_rate_limit_stop_logs_no_traceback(servicenow_connector, caplog)
     caplog.set_level(logging.DEBUG)
 
     with pytest.raises(ServiceNowRateLimited):
-        await _sync(sc, inst)
+        await _sync_in_runner(sc, inst)
 
+    assert_not_logged(caplog.records, "Error during sync", "Sync stopped")
     assert not [r for r in caplog.records if r.exc_info]
-    assert any("Sync stopped" in r.getMessage() for r in caplog.records)
+    assert [r.getMessage() for r in caplog.records].count("sync_run.end") == 1
+    end = logged_line(caplog.records, logging.WARNING, "sync_run.end")
+    assert log_record_fields(end)["error_class"] == "rate_limited"
 
 
 def test_transform_failure_does_not_log_body(servicenow_connector, caplog) -> None:
@@ -705,6 +731,29 @@ async def test_no_change_reads_and_writes_no_access(servicenow_connector) -> Non
     p.on_new_user_groups.assert_not_awaited()
     assert not [kb for c in p.on_new_record_groups.await_args_list for kb, _ in c.args[0] if kb.external_group_id in inst.kbs]
     assert {k: graph.readers(k) for k in graph.store.records} == readers
+
+
+# The tables only grants depend on: an unlicensed connector writes none of them, so it does not read them.
+GRANT_TABLES = ("user_criteria", "kb_uc_can_read_mtom", "kb_uc_cannot_read_mtom", "kb_uc_can_contribute_mtom",
+                "kb_uc_cannot_contribute_mtom", "sys_user_grmember", "sys_user_has_role")
+
+
+@pytest.mark.asyncio
+async def test_an_unlicensed_connector_reads_no_grant_table_to_decide_the_reread(servicenow_connector) -> None:
+    """Without a licence key no grant is written, so the access check reads none of the tables only grants depend on,
+    and a change in one of them does not make the next run re-read the articles with criteria."""
+    sc = servicenow_connector
+    sc.data_entities_processor.skips_permission_writes = AsyncMock(return_value=True)
+    inst, _ = _criteria_model(sc)
+    await _sync(sc, inst)
+    _later(sc)
+    inst.members.append(("plain", "g-hr"))
+
+    await _sync(sc, inst)
+
+    assert _reread(inst.fake) == []
+    for table in GRANT_TABLES:
+        assert inst.fake.calls_to(table) == [], table
 
 
 @pytest.mark.asyncio

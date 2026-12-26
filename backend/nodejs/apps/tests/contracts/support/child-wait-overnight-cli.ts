@@ -47,6 +47,7 @@ async function main(answerAfterH: number): Promise<Record<string, unknown>> {
   h.setAgentDefinition((agentKey) => agentDefinition({ agentKey, maxChildren: 2 }));
   const children = new ChildRunService({
     runs: backend.executionStore,
+    inputs: backend.inputs,
     children: backend.childRuns!,
     journals: new JournalService(backend.payloads, testCipher()),
   });

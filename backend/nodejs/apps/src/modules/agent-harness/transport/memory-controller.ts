@@ -9,12 +9,15 @@ import {
   silentHarnessLogger,
 } from '../application/harness-log';
 import { MemoryService } from '../application/memory-service';
+import {
+  MAX_PACKET_KEYS,
+  type MemoryPacketService,
+} from '../application/memory-packet';
 import { AttemptClaims } from '../domain/authority';
 import {
-  HarnessMemoryRefusedError,
   HarnessUnauthorizedError,
+  HarnessUnavailableError,
 } from '../domain/errors';
-import { transportError as publicError } from './errors';
 import { HarnessAttemptRequest, logAuthorityRefusal } from './internal-auth';
 import { attemptClaims, transportError } from './internal-controller';
 
@@ -30,6 +33,25 @@ export const recallMemoriesSchema = z.object({
   query: z.object(attempt).strict(),
 });
 
+/** ADR-MEM-03 D3: a run's model looking a memory up in its own words. */
+export const searchMemoriesSchema = z.object({
+  params: runParams,
+  query: z
+    .object({ ...attempt, q: z.string().trim().min(1).max(500) })
+    .strict(),
+});
+
+/** Memory v2 B1: the passages the worker's memory index found for the run's request, to be gated; none: a probe. */
+export const memoryPacketSchema = z.object({
+  params: runParams,
+  body: z
+    .object({
+      ...attempt,
+      contentKeys: z.array(z.string().min(1).max(128)).max(MAX_PACKET_KEYS),
+    })
+    .strict(),
+});
+
 export const proposeMemorySchema = z.object({
   params: runParams,
   body: z
@@ -39,6 +61,27 @@ export const proposeMemorySchema = z.object({
       kind: z.string().min(1).max(32),
       scope: z.string().min(1).max(32),
       replaces: z.string().min(1).max(128).nullable().optional(),
+    })
+    .strict(),
+});
+
+const memoryParams = runParams.extend({ memoryId: boundedId });
+
+/** ADR-MEM-04 D1: whether the run may ask its person to forget a memory, before the card is shown. */
+export const forgettableMemorySchema = z.object({
+  params: memoryParams,
+  query: z.object(attempt).strict(),
+});
+
+/** ADR-MEM-04 D3: forget a memory on the person's own approval of the call (its interaction and call digest). */
+export const forgetMemorySchema = z.object({
+  params: memoryParams,
+  body: z
+    .object({
+      ...attempt,
+      interactionId: boundedId,
+      callArgsDigest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
+      calledAs: boundedId.optional(),
     })
     .strict(),
 });
@@ -59,13 +102,36 @@ export class AgentHarnessMemoryController {
     private readonly memories: MemoryService,
     private readonly authority: HarnessAuthority,
     private readonly logger: HarnessLogger = silentHarnessLogger,
+    private readonly packets: MemoryPacketService | null = null,
   ) {}
+
+  /** Memory v2 B1: served only while this Node names `memory_packet` on its claims, which needs the service bound. */
+  packet = this.handle(async (claims, req) => {
+    const { body } = memoryPacketSchema.parse(req);
+    const { contentKeys, ...fenced } = body;
+    await this.authority.authorizeAttempt(claims, fenced);
+    if (this.packets === null) {
+      throw new HarnessUnavailableError('The memory packet is not served here');
+    }
+    return this.packets.serve(claims.orgId, claims.runId, contentKeys);
+  });
 
   recall = this.handle(async (claims, req) => {
     const { query } = recallMemoriesSchema.parse(req);
     await this.authority.authorizeAttempt(claims, query);
+    const [memories, proposed] = await Promise.all([
+      this.memories.recallForRun(claims.orgId, claims.runId),
+      this.memories.proposedInTurn(claims.orgId, claims.runId),
+    ]);
+    return { memories, proposed };
+  });
+
+  search = this.handle(async (claims, req) => {
+    const { query } = searchMemoriesSchema.parse(req);
+    const { q, ...fenced } = query;
+    await this.authority.authorizeAttempt(claims, fenced);
     return {
-      memories: await this.memories.recallForRun(claims.orgId, claims.runId),
+      memories: await this.memories.searchForRun(claims.orgId, claims.runId, q),
     };
   });
 
@@ -78,6 +144,32 @@ export class AgentHarnessMemoryController {
       scope: body.scope,
       ...(body.replaces !== undefined ? { replaces: body.replaces } : {}),
     });
+  });
+
+  forgettable = this.handle(async (claims, req) => {
+    const { params, query } = forgettableMemorySchema.parse(req);
+    await this.authority.authorizeAttempt(claims, query);
+    return this.memories.forgettableForRun(
+      claims.orgId,
+      claims.runId,
+      params.memoryId,
+    );
+  });
+
+  forget = this.handle(async (claims, req) => {
+    const { params, body } = forgetMemorySchema.parse(req);
+    const { interactionId, callArgsDigest, calledAs, ...fenced } = body;
+    await this.authority.authorizeAttempt(claims, fenced);
+    return this.memories.forgetForRun(
+      claims.orgId,
+      claims.runId,
+      params.memoryId,
+      {
+        interactionId,
+        callArgsDigest,
+        ...(calledAs !== undefined ? { calledAs } : {}),
+      },
+    );
   });
 
   private handle(
@@ -110,7 +202,6 @@ export class AgentHarnessMemoryController {
       );
       return new BadRequestError('Invalid memory request');
     }
-    if (error instanceof HarnessMemoryRefusedError) return publicError(error);
     return transportError(error);
   }
 }

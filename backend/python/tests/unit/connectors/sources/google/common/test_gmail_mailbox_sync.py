@@ -7,6 +7,7 @@ of scope, and an expired history leads to a full read that removes what Gmail no
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +21,7 @@ from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
 
@@ -363,3 +365,241 @@ async def test_a_page_refused_mid_read_fails_the_mailbox_instead_of_looping() ->
     gmail.users_threads_list = page_two_always_refused  # type: ignore[method-assign]
     with pytest.raises(HttpError):
         await make(gmail, store, point).run()
+
+
+class Unanswered:
+    """build_records for a mailbox where Google does not answer for a file some messages link to (`missing`)."""
+
+    def __init__(self, *missing: str) -> None:
+        self.missing = set(missing)
+        self.built: list[str] = []
+
+    async def __call__(self, message: dict, thread_id: str) -> list:
+        self.built.append(message["id"])
+        records = await build_records(message, thread_id)
+        if message["id"] in self.missing:
+            raise RecordsIncomplete(records)
+        return records
+
+
+def with_build(sync: GmailMailboxSync, build: Unanswered) -> GmailMailboxSync:
+    sync.build_records = build
+    return sync
+
+
+@pytest.mark.asyncio
+async def test_a_thread_whose_records_are_incomplete_is_read_again_until_they_are_complete() -> None:
+    # A link stored with placeholder values was never replaced: an unchanged mail is not read again. The mail is
+    # stored, and its thread is read again on the next sync until every record could be built.
+    gmail, store, point = mailbox_of(3), FakeStore(), FakeSyncPoint()
+    build = Unanswered("m1")
+    await with_build(make(gmail, store, point), build).run()
+    assert {"m0", "m1", "m2"} <= set(store.records)
+    assert point.data["k"]["retryThreads"] == ["t1"]
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()  # Google still does not answer
+    assert build.built == ["m1"] and point.data["k"]["retryThreads"] == ["t1"]
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == ["m1"] and point.data["k"]["retryThreads"] == []
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == []
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_thread_does_not_hold_back_removing_what_gmail_no_longer_has() -> None:
+    # The thread was read, so the full read saw all its messages: only a thread that could not be read keeps the
+    # removal for a later read.
+    gmail, store, point = mailbox_of(3), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.delete("m2")
+    gmail.min_history = gmail.history_id + 1
+    await with_build(make(gmail, store, point), Unanswered("m1")).run()
+    assert "m2" not in store.records and {"m0", "m1"} <= set(store.records)
+    assert point.data["k"]["retryThreads"] == ["t1"] and not point.data["k"]["fullSyncReconcile"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_message_with_incomplete_records_is_read_again_through_its_thread() -> None:
+    gmail, store, point = mailbox_of(2), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.add("m9", "t9", ["INBOX"], 5000)
+    build = Unanswered("m9")
+    await with_build(make(gmail, store, point), build).run()
+    assert "m9" in store.records and point.data["k"]["retryThreads"] == ["t9"]
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, point), build).run()
+    assert build.built == ["m9"] and point.data["k"]["retryThreads"] == []
+
+
+class CheckpointFailsOnce(FakeSyncPoint):
+    """Refuses the first write that moves the history id on, as a store going down or the process stopping right
+    after the run stored its records would."""
+
+    def __init__(self, data: dict[str, dict]) -> None:
+        super().__init__()
+        self.data = data
+        self.failed = False
+
+    async def update_sync_point(self, key: str, value: dict) -> None:
+        if not self.failed and value.get("historyId") != self.data.get(key, {}).get("historyId"):
+            self.failed = True
+            raise RuntimeError("checkpoint store down")
+        await super().update_sync_point(key, value)
+
+
+@pytest.mark.asyncio
+async def test_a_retry_is_kept_when_the_checkpoint_after_the_records_is_lost() -> None:
+    # The partial mail is stored before the run's last checkpoint. Were the retry saved only with it, a lost
+    # checkpoint would lose the retry too, and replaying the history finds the stored mail unchanged and never
+    # builds it again.
+    gmail, store, point = mailbox_of(2), FakeStore(), FakeSyncPoint()
+    await make(gmail, store, point).run()
+    gmail.add("m9", "t9", ["INBOX"], 5000)
+    build = Unanswered("m9")
+    failing = CheckpointFailsOnce(point.data)
+    with pytest.raises(RuntimeError):
+        await with_build(make(gmail, store, failing), build).run()
+    assert "m9" in store.records
+    build.missing.clear()
+    build.built.clear()
+    await with_build(make(gmail, store, failing), build).run()
+    assert build.built == ["m9"] and failing.data["k"]["retryThreads"] == []
+
+
+class WatchedLock(asyncio.Lock):
+    """A write lock that says when a second writer has to wait for it."""
+
+    def __init__(self, contended: asyncio.Event) -> None:
+        super().__init__()
+        self.contended = contended
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.contended.set()
+        return await super().acquire()
+
+
+class OverlapStore(FakeStore):
+    """Records how many writes (new records, moves, deletes) run at once.
+
+    A write of a kind in `hold` waits inside the store until that kind's event is set, so a test can keep one write
+    open while the other mailbox reaches its own write. `competitor` is set once a second write is inside the store.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.running = 0
+        self.most_at_once = 0
+        self.kinds_at_once: set[frozenset[str]] = set()
+        self._now: list[str] = []
+        self.hold: dict[str, asyncio.Event] = {}
+        self.entered: dict[str, asyncio.Event] = {kind: asyncio.Event() for kind in ("new", "move", "delete")}
+        self.competitor = asyncio.Event()
+
+    async def _write(self, kind: str, write: Any) -> None:  # noqa: ANN401 - the wrapped store call
+        self.running += 1
+        self._now.append(kind)
+        self.most_at_once = max(self.most_at_once, self.running)
+        if self.running > 1:
+            self.kinds_at_once.add(frozenset(self._now))
+            self.competitor.set()
+        self.entered[kind].set()
+        try:
+            if kind in self.hold:
+                await self.hold[kind].wait()
+            await write
+        finally:
+            self.running -= 1
+            self._now.remove(kind)
+
+    async def on_new_records(self, batch: list, replace_permissions: bool = True) -> None:
+        await self._write("new", super().on_new_records(batch, replace_permissions))
+
+    async def on_record_metadata_update(self, record: SimpleNamespace) -> None:
+        await self._write("move", super().on_record_metadata_update(record))
+
+    async def on_record_deleted(self, record_id: str) -> None:
+        await self._write("delete", super().on_record_deleted(record_id))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_lock,most_at_once", [(True, 1), (False, 2)])
+async def test_mailboxes_sharing_a_write_lock_write_one_at_a_time(shared_lock: bool, most_at_once: int) -> None:
+    # Side-by-side mailboxes link the same people, and their concurrent record transactions deadlocked on them.
+    store = OverlapStore()
+    lock = WatchedLock(store.competitor) if shared_lock else None
+    release = store.hold["new"] = asyncio.Event()
+    syncs = []
+    for _ in range(2):
+        sync = make(mailbox_of(4), store, FakeSyncPoint())
+        sync.write_lock = lock
+        syncs.append(sync)
+    both = asyncio.gather(*(s.run() for s in syncs))
+    # The first write stays open until the other mailbox is inside the store too, or waiting for the lock.
+    await asyncio.wait_for(store.competitor.wait(), timeout=10)
+    release.set()
+    await asyncio.wait_for(both, timeout=10)
+    assert store.most_at_once == most_at_once
+    assert set(store.records) == {f"m{i}" for i in range(4)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shared_lock", [True, False])
+@pytest.mark.parametrize("kind", ["move", "delete"])
+async def test_moves_and_deletes_take_the_write_lock_too(shared_lock: bool, kind: str) -> None:
+    # A move rewrites a mail's person edges and a delete detaches them, so either one running beside another
+    # mailbox's record write locks the same people in a different order, like two record writes do.
+    store = OverlapStore()
+    first = mailbox_of(6)
+    first_point = FakeSyncPoint()
+    await make(first, store, first_point).run()
+    first.relabel("m0", ["Label_3"])  # archived: leaves INBOX
+    first.relabel("m1", ["SENT"])
+    first.delete("m2")
+    first.relabel("m3", ["TRASH"])
+    first.delete("m4")
+    second = FakeGmail()
+    for i in range(8):
+        second.add(f"n{i}", f"u{i}", ["INBOX"], 2000 + i)
+    store.most_at_once, store.kinds_at_once = 0, set()
+    lock = WatchedLock(store.competitor) if shared_lock else None
+    release = store.hold[kind] = asyncio.Event()
+    changes, reads = make(first, store, first_point), make(second, store, FakeSyncPoint())
+    changes.write_lock = reads.write_lock = lock
+    changing = asyncio.ensure_future(changes.run())
+    await asyncio.wait_for(store.entered[kind].wait(), timeout=10)
+    # The other mailbox starts its first read while the move or delete is still open.
+    reading = asyncio.ensure_future(reads.run())
+    await asyncio.wait_for(store.competitor.wait(), timeout=10)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(changing, reading), timeout=10)
+    assert changes.stats["moved"] == 2 and changes.stats["deleted"] == 3
+    assert store.records["m0"].external_record_group_id == f"{MAILBOX}:OTHERS"
+    assert store.records["m1"].external_record_group_id == f"{MAILBOX}:SENT"
+    assert not {"m2", "m3", "m4"} & set(store.records)
+    assert {f"n{i}" for i in range(8)} <= set(store.records)
+    if shared_lock:
+        assert store.most_at_once == 1
+    else:
+        assert frozenset({kind, "new"}) in store.kinds_at_once
+
+
+@pytest.mark.asyncio
+async def test_a_move_writes_the_records_still_queued_under_the_lock() -> None:
+    # A move flushes the queue first, and that flush takes the lock: holding it around the flush would hang here.
+    gmail = mailbox_of(2)
+    store = FakeStore()
+    sync = make(gmail, store, FakeSyncPoint())
+    sync.write_lock = asyncio.Lock()
+    sync.batch_size = 10
+    await sync._add_message(gmail.messages["m0"], "t0", None)
+    assert "m0" not in store.records
+    await asyncio.wait_for(sync._move(dict(gmail.messages["m1"], labelIds=["SENT"]), "t1"), timeout=5)
+    assert store.writes == 1
+    assert store.records["m0"].external_record_group_id == f"{MAILBOX}:INBOX"
+    assert store.records["m1"].external_record_group_id == f"{MAILBOX}:SENT"
+    assert not sync.write_lock.locked()

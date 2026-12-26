@@ -82,3 +82,23 @@ async def test_asked_to_raise_a_record_is_read_typed_and_a_missing_one_is_none(g
         assert await graph.get_record_by_id(f"no-such-{record_id}", raise_on_error=True) is None
     finally:
         await _remove(graph, record_id)
+
+
+async def test_a_typed_read_keeps_a_hidden_link_hidden_and_a_save_back_stores_it_hidden(graph: IGraphDBProvider) -> None:
+    record_id = f"rec-hidden-{uuid.uuid4().hex[:12]}"
+    record = FileRecord(
+        id=record_id, org_id=f"org-hidden-{record_id}", record_name="report.pdf", record_type=RecordType.FILE,
+        external_record_id=f"ext-{record_id}", version=1, origin=OriginTypes.CONNECTOR,
+        connector_name=Connectors.S3, connector_id=f"s3-{record_id}", mime_type="application/pdf",
+        weburl=f"https://console.example.com/{record_id}", hide_weburl=True, is_file=True,
+    )
+    await graph.batch_upsert_records([record])
+    try:
+        got = await graph.get_record_by_id(record_id)
+        assert isinstance(got, FileRecord) and got.hide_weburl is True
+        got.record_name = "renamed.pdf"
+        await graph.batch_upsert_records([got])
+        again = await graph.get_record_by_id(record_id)
+        assert again.record_name == "renamed.pdf" and again.hide_weburl is True
+    finally:
+        await _remove(graph, record_id)

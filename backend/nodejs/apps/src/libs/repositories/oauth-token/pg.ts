@@ -28,6 +28,8 @@ import {
 import {
   AgentRegistrationStatus,
   OAuthDeviceCodeStatus,
+  OWNER_DEACTIVATED,
+  OWNER_REMOVED,
   REFRESH_ROTATED,
   REFRESH_REUSE_DETECTED,
   type AccessTokenDto,
@@ -320,8 +322,8 @@ export class PgOAuthTokenRepository
     const i = stripNul(input, 'oauth-token', 'access');
     return inOrgUnit(i.orgId, undefined, true, async (k) => {
       const { rows } = await k.query<AccessRow>(
-        `/* pipeshub:oauth.access_issue */ INSERT INTO oauth.access_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, name, actor_user_id, knowledge_limit, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11) RETURNING ${ACCESS}`,
+        `/* pipeshub:oauth.access_issue */ INSERT INTO oauth.access_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, name, actor_user_id, knowledge_limit, parent_refresh_token_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) RETURNING ${ACCESS}`,
         [
           k.orgId,
           newObjectId(),
@@ -333,6 +335,7 @@ export class PgOAuthTokenRepository
           i.name ?? null,
           i.actorUserId ?? null,
           i.knowledgeLimit ?? null,
+          i.signInId ?? null,
           new Date(),
         ],
       );
@@ -344,8 +347,8 @@ export class PgOAuthTokenRepository
     const i = stripNul(input, 'oauth-token', 'refresh');
     return inOrgUnit(i.orgId, undefined, true, async (k) => {
       const { rows } = await k.query<RefreshRow>(
-        `/* pipeshub:oauth.refresh_issue */ INSERT INTO oauth.refresh_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, knowledge_limit, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $9) RETURNING ${REFRESH}`,
+        `/* pipeshub:oauth.refresh_issue */ INSERT INTO oauth.refresh_tokens (org_id, id, token_hash, client_id, user_id, scopes, expires_at, knowledge_limit, previous_token_hash, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $10) RETURNING ${REFRESH}`,
         [
           k.orgId,
           newObjectId(),
@@ -357,6 +360,7 @@ export class PgOAuthTokenRepository
           i.knowledgeLimit === undefined
             ? null
             : JSON.stringify(i.knowledgeLimit),
+          i.signInId ?? null,
           new Date(),
         ],
       );
@@ -376,6 +380,22 @@ export class PgOAuthTokenRepository
           [k.orgId, tokenHash],
         );
         return rows[0] ? refreshDto(rows[0]) : null;
+      },
+    );
+  }
+
+  findAccessByHash(tokenHash: string): Promise<AccessTokenDto | null> {
+    return inKeyUnit<AccessTokenDto | null>(
+      () => accessOrg(tokenHash),
+      false,
+      null,
+      async (k) => {
+        if (!goodKey(tokenHash)) return null;
+        const { rows } = await k.query<AccessRow>(
+          `/* pipeshub:oauth.access_by_hash */ SELECT ${ACCESS} FROM oauth.access_tokens WHERE org_id = $1 AND token_hash = $2`,
+          [k.orgId, tokenHash],
+        );
+        return rows[0] ? accessDto(rows[0]) : null;
       },
     );
   }
@@ -520,12 +540,35 @@ export class PgOAuthTokenRepository
     );
   }
 
-  async revokeAllForUser(userId: string): Promise<void> {
+  async revokeAllForUser(userId: string, reason?: string): Promise<void> {
     const u = id24(userId);
     if (!u) return;
-    await inUnit(undefined, { write: true }, (k) =>
-      this.revokeBoth(k, 'user_id = $3', [u]),
-    );
+    await inUnit(undefined, { write: true }, async (k) => {
+      await this.revokeBoth(k, 'user_id = $3', [u], reason);
+      if (reason === OWNER_REMOVED) {
+        await k.query(
+          `/* pipeshub:oauth.access_deactivated_to_removed */ UPDATE oauth.access_tokens SET revoked_reason = $3, updated_at = $4
+            WHERE org_id = $1 AND user_id = $2 AND is_revoked AND revoked_reason = $5`,
+          [k.orgId, u, OWNER_REMOVED, new Date(), OWNER_DEACTIVATED],
+        );
+      }
+    });
+  }
+
+  async deleteRevokedAccessForUser(
+    orgId: string,
+    userId: string,
+  ): Promise<number> {
+    const org = id24(orgId);
+    const u = id24(userId);
+    if (!org || !u) return 0;
+    return inUnit(undefined, { write: true }, async (k) => {
+      const { rowCount } = await k.query(
+        '/* pipeshub:oauth.access_delete_for_user */ DELETE FROM oauth.access_tokens WHERE org_id = $1 AND user_id = $2 AND is_revoked',
+        [org, u],
+      );
+      return rowCount ?? 0;
+    });
   }
 
   async revokeAllForClientUser(
@@ -561,6 +604,42 @@ export class PgOAuthTokenRepository
           [clientId, u],
           stripNul(reason, 'oauth-token', 'reason'),
         ),
+    );
+  }
+
+  async revokeSignInBecause(
+    clientId: string,
+    userId: string,
+    signInId: string,
+    reason: string,
+  ): Promise<void> {
+    const u = id24(userId);
+    const signIn = id24(signInId);
+    if (!u || !signIn) return;
+    await inKeyUnit(
+      () => clientOrg(clientId),
+      true,
+      undefined,
+      async (k) => {
+        const args = [
+          k.orgId,
+          new Date(),
+          clientId,
+          u,
+          signIn,
+          stripNul(reason, 'oauth-token', 'reason'),
+        ];
+        await k.query(
+          `/* pipeshub:oauth.access_revoke_sign_in */ UPDATE oauth.access_tokens SET is_revoked = true, revoked_at = $2, updated_at = $2, revoked_reason = $6
+            WHERE org_id = $1 AND client_id = $3 AND user_id = $4 AND parent_refresh_token_id = $5 AND NOT is_revoked`,
+          args,
+        );
+        await k.query(
+          `/* pipeshub:oauth.refresh_revoke_sign_in */ UPDATE oauth.refresh_tokens SET is_revoked = true, revoked_at = $2, updated_at = $2, revoked_reason = $6
+            WHERE org_id = $1 AND client_id = $3 AND user_id = $4 AND previous_token_hash = $5 AND NOT is_revoked`,
+          args,
+        );
+      },
     );
   }
 
@@ -600,8 +679,8 @@ export class PgOAuthTokenRepository
       async (k) => {
         const now = new Date();
         const r = await k.query(
-          `/* pipeshub:oauth.access_revoke_by_id */ UPDATE oauth.access_tokens SET is_revoked = true, revoked_at = $5, updated_at = $5, revoked_by = $6, revoked_reason = $7
-           WHERE org_id = $1 AND id = $2 AND client_id = $3 AND ($4::text IS NULL OR user_id = $4) AND NOT is_revoked`,
+          `/* pipeshub:oauth.access_revoke_by_id */ UPDATE oauth.access_tokens SET is_revoked = true, revoked_at = CASE WHEN is_revoked THEN revoked_at ELSE $5 END, updated_at = $5, revoked_by = $6, revoked_reason = $7
+           WHERE org_id = $1 AND id = $2 AND client_id = $3 AND ($4::text IS NULL OR user_id = $4) AND (NOT is_revoked OR ($4::text IS NULL AND revoked_reason = $8))`,
           [
             k.orgId,
             tid,
@@ -612,6 +691,7 @@ export class PgOAuthTokenRepository
             reason === undefined
               ? null
               : stripNul(reason, 'oauth-token', 'reason'),
+            OWNER_REMOVED,
           ],
         );
         return (r.rowCount ?? 0) > 0;
@@ -750,7 +830,7 @@ export class PgOAuthTokenRepository
     );
   }
 
-  async listLiveAccessForClientPage(
+  async listAccessForClientPage(
     clientId: string,
     page: number,
     limit: number,
@@ -762,13 +842,13 @@ export class PgOAuthTokenRepository
       async (k) => {
         const now = new Date();
         const total = await k.query<{ n: string }>(
-          `/* pipeshub:oauth.access_count_for_client */ SELECT count(*) AS n FROM oauth.access_tokens WHERE org_id = $1 AND client_id = $2 AND NOT is_revoked AND expires_at > $3`,
-          [k.orgId, clientId, now],
+          `/* pipeshub:oauth.access_count_for_client */ SELECT count(*) AS n FROM oauth.access_tokens WHERE org_id = $1 AND client_id = $2 AND expires_at > $3 AND (NOT is_revoked OR revoked_reason = $4)`,
+          [k.orgId, clientId, now, OWNER_REMOVED],
         );
         const { rows } = await k.query<AccessRow>(
-          `/* pipeshub:oauth.access_page_for_client */ SELECT ${ACCESS} FROM oauth.access_tokens WHERE org_id = $1 AND client_id = $2 AND NOT is_revoked AND expires_at > $3
-           ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5`,
-          [k.orgId, clientId, now, limit, (page - 1) * limit],
+          `/* pipeshub:oauth.access_page_for_client */ SELECT ${ACCESS} FROM oauth.access_tokens WHERE org_id = $1 AND client_id = $2 AND expires_at > $3 AND (NOT is_revoked OR revoked_reason = $4)
+           ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6`,
+          [k.orgId, clientId, now, OWNER_REMOVED, limit, (page - 1) * limit],
         );
         return {
           rows: rows.map(accessDto),
@@ -903,6 +983,24 @@ export class PgOAuthTokenRepository
     );
   }
 
+  hasGrantRowsSince(clientId: string, since: Date): Promise<boolean> {
+    return inKeyUnit(
+      () => clientOrg(clientId),
+      false,
+      false,
+      async (k) => {
+        const live = (table: string): string =>
+          `EXISTS (SELECT 1 FROM ${table} WHERE org_id = $1 AND client_id = $2 AND (expires_at > $3 OR created_at > $4))`;
+        const { rows } = await k.query<{ held: boolean }>(
+          `/* pipeshub:oauth.client_grant_rows_since */ SELECT ${live('oauth.access_tokens')} OR ${live('oauth.refresh_tokens')}
+             OR ${live('oauth.authorization_codes')} OR ${live('oauth.device_authorizations')} AS held`,
+          [k.orgId, clientId, new Date(), since],
+        );
+        return rows[0]?.held === true;
+      },
+    );
+  }
+
   // ---- device authorizations (the install's organisation) ------------------------------------------------------------------
   async createDevice(input: NewDeviceCode): Promise<void> {
     const i = stripNul(input, 'oauth-token', 'device');
@@ -994,11 +1092,16 @@ export class PgOAuthTokenRepository
     if (!did) return;
     if (decision.status === OAuthDeviceCodeStatus.DENIED) {
       await inKeyUnit(installOrg, true, undefined, async (k) => {
-        await k.query(
+        const denied = await k.query(
           `/* pipeshub:oauth.device_deny */ UPDATE oauth.device_authorizations SET status = 'denied', updated_at = $3
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'denied')`,
           [k.orgId, did, new Date()],
         );
+        // nothing matched: the request was approved or used meanwhile. Say so rather than report a denial that never happened.
+        if (denied.rowCount !== 1)
+          throw new ConflictError(
+            'This device authorization can no longer be denied.',
+          );
       });
       return;
     }

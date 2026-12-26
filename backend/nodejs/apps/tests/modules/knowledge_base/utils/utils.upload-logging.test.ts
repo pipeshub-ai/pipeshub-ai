@@ -168,7 +168,9 @@ describe('knowledge base upload logging', () => {
   describe('a signed-URL upload started by createPlaceholderDocument', () => {
     const nodeEnv = process.env.NODE_ENV
     afterEach(() => {
-      process.env.NODE_ENV = nodeEnv
+      // an unset NODE_ENV is put back unset: assigning undefined would set the text 'undefined'
+      if (nodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = nodeEnv
     })
 
     it('fails with the plain storage message, carrying the refusal as its cause; the signed URL is in no line', async () => {
@@ -236,7 +238,7 @@ describe('knowledge base upload logging', () => {
     const batch = (results: PlaceholderResultWithMetadata[]) =>
       run(async () => {
         const startedAt = Date.now()
-        const { failure, ...counts } = await processUploadsInBackground(results, 'org-1', 'kb-1', startedAt, PY, {}, logger, sinon.stub())
+        const { failure, ...counts } = await processUploadsInBackground(results, 'org-1', 'kb-1', startedAt, PY, {}, logger, sinon.stub(), { secret: 'test-scoped-secret', userId: 'user-1' })
         logUploadBatchEnd(logger, { files: results.length, ...counts }, startedAt, failure)
         return counts
       })

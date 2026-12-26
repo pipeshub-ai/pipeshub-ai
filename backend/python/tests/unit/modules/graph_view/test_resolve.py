@@ -4,7 +4,7 @@ import json
 import pytest
 from fastapi.responses import JSONResponse
 
-from app.agents.actions.code_graph.repos import CodeRepo
+from app.agents.actions.code_graph.repos import CodeRepo, ambiguous_repo_message
 from app.api.routes import graph_view as routes
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from tests.unit.agents.actions.code_graph.conftest import CONN, ORG
@@ -96,11 +96,12 @@ def test_a_repo_outside_reach_is_the_same_404_and_an_ambiguous_one_says_so(monke
     assert gone.status_code == 404 and gone.content == missing.content
 
     async def two(*a, **k) -> JSONResponse:
-        return JSONResponse({"error": "More than one repository matches shop.", "repos": ["a/shop"]}, status_code=409)
+        return JSONResponse({"error": ambiguous_repo_message("shop", ["a/shop", "b/shop"]), "repos": ["a/shop", "b/shop"]}, status_code=409)
 
     monkeypatch.setattr(routes, "_target", two)
     res = resolve(world, repo="shop", filePath="a.py")
-    assert res.status_code == 409 and json.loads(res.content)["detail"] == "More than one repository matches shop."
+    # The view shows these words to a person: the matches, not the agent tool's "call again with `repo`".
+    assert res.status_code == 409 and json.loads(res.content)["detail"] == "Matching repositories: a/shop, b/shop."
 
 
 def test_a_failed_check_is_a_503_not_a_404() -> None:

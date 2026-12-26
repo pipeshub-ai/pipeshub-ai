@@ -96,6 +96,24 @@ export class HarnessUnavailableError extends Error {
   }
 }
 
+/**
+ * The org's memory policy or the person's memory switch could not be read. Memory is unavailable for that run:
+ * nothing is served and nothing settles until it can be read. Never read as "off" or as "always review".
+ */
+export class MemoryCheckUnavailableError extends HarnessUnavailableError {
+  /**
+   * `userId`: the person whose own switch could not be read (it is theirs alone); absent: the org's policy.
+   */
+  constructor(
+    cause: unknown,
+    readonly userId?: string,
+  ) {
+    super('Memory could not be checked');
+    this.name = 'MemoryCheckUnavailableError';
+    this.cause = cause;
+  }
+}
+
 /** A participant whose role does not allow sending turns (SS0); the code says which role. */
 export class HarnessSessionRoleRefusedError extends Error {
   constructor(
@@ -253,6 +271,18 @@ export class HarnessForbiddenError extends Error {
   constructor(message = 'The actor may not use this agent') {
     super(message);
     this.name = 'HarnessForbiddenError';
+  }
+}
+
+/**
+ * An agent that does not exist or that the caller may not use, answered as missing (404) so the answer does not
+ * say whether it exists. A `HarnessForbiddenError` on purpose: every refusal classifier (admission, scheduled runs)
+ * still reads it as the agent refused, not as an outage.
+ */
+export class AgentNotVisibleError extends HarnessForbiddenError {
+  constructor() {
+    super('Agent not found');
+    this.name = 'AgentNotVisibleError';
   }
 }
 

@@ -37,6 +37,8 @@ import { planSessionImport } from '../../../src/modules/agent-harness/domain/ses
 import { forkTranscript } from '../../../src/modules/agent-harness/domain/session-forks'
 import type { HarnessRun } from '../../../src/modules/agent-harness/domain/execution'
 import { connectHarnessMongo, disconnectHarnessMongo, registerHarnessModels } from '../agent-harness/support/harness-mongo'
+import { behindGuard, realGuards } from './helpers/guarded-chat'
+import { asRequestUser } from '../../helpers/request-org-context'
 
 registerHarnessModels([Citation, AgentSessionForkModel] as unknown as Array<mongoose.Model<never>>)
 
@@ -182,22 +184,26 @@ describeIfMongo('FORKFIX: forked conversations never ask for another conversatio
       end: () => res,
     }
     const req = { params, body: {}, query: {}, headers: {}, user: { userId: String(userId), orgId: String(orgId) }, context: { requestId: 'r1' } }
-    await handler(req as never, res as never, ((e: { statusCode?: number }) => {
-      out.error = e
-    }) as never)
+    // As the auth middleware runs it: in the org of the signed-in user.
+    await asRequestUser({ userId: String(userId), orgId: String(orgId) }, () =>
+      handler(req as never, res as never, ((e: { statusCode?: number }) => {
+        out.error = e
+      }) as never),
+    )
     return out
   }
 
+  // As the routes mount them: the guard grants the chat (`fork`, `read`), then the handler runs.
   const forkAt = async (agent: boolean, sessionId: Types.ObjectId, messageId: unknown, as = owner) =>
     agent
-      ? call(forkAgentConversation(APP_CONFIG) as never, as, { agentKey: AGENT, conversationId: String(sessionId), messageId: String(messageId) })
-      : call(forkConversation(APP_CONFIG) as never, as, { conversationId: String(sessionId), messageId: String(messageId) })
+      ? call(behindGuard(realGuards(), 'fork', forkAgentConversation(APP_CONFIG) as never, 'agent'), as, { agentKey: AGENT, conversationId: String(sessionId), messageId: String(messageId) })
+      : call(behindGuard(realGuards(), 'fork', forkConversation(APP_CONFIG) as never), as, { conversationId: String(sessionId), messageId: String(messageId) })
 
   /** What the web app reads on open: the conversation GET. */
   const open = async (agent: boolean, conversationId: string, as = owner) => {
     const got = agent
-      ? await call(getAgentConversationById(APP_CONFIG, {}) as never, as, { agentKey: AGENT, conversationId })
-      : await call(getConversationById(APP_CONFIG, {}) as never, as, { conversationId })
+      ? await call(behindGuard(realGuards(), 'read', getAgentConversationById(APP_CONFIG, {}) as never, 'agent'), as, { agentKey: AGENT, conversationId })
+      : await call(behindGuard(realGuards(), 'read', getConversationById(APP_CONFIG, undefined, {}) as never), as, { conversationId })
     return got
   }
 

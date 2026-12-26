@@ -6,6 +6,7 @@ import {
   AGUI_CUSTOM,
 } from '../../../../src/modules/agent-harness/projection/frames';
 import {
+  WAITING_CAPABILITY,
   WAITING_PROVIDER,
   WAITING_SANDBOX,
   WAITING_STORE,
@@ -96,6 +97,7 @@ describe('UX-01: ui-stream-events.json is all the harness sends the web app', ()
       WAITING_PROVIDER,
       WAITING_SANDBOX,
       WAITING_STORE,
+      WAITING_CAPABILITY,
       // A sub-agent's snapshot: running, then its ChildStatus; a root run's end: completed, failed or cancelled.
       'running',
       'completed',

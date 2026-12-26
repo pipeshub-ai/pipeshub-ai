@@ -15,6 +15,8 @@ import {
   Response,
   NextFunction,
 } from 'express';
+import { requireFileSetup } from '../../enterprise_search/utils/default-chat-model';
+import { KeyValueStoreService } from '../../../libs/services/keyValueStore.service';
 import { createHash } from 'node:crypto';
 import { Container } from 'inversify';
 import { z } from 'zod';
@@ -57,6 +59,7 @@ import {
   updateConnectorInstanceFiltersSyncConfig,
   deleteConnectorInstance,
   updateConnectorInstanceName,
+  updateConnectorRecordsWhenOff,
   getOAuthAuthorizationUrl,
   handleOAuthCallback,
   getConnectorInstanceFilterOptions,
@@ -68,7 +71,9 @@ import {
   getConnectorEgressIps,
   getActiveAgentInstances,
   getConnectorStats,
+  getConnectorProgress,
   getPermissionStatus,
+  getConnectorDeletionStatus,
   setPermissionFilter,
   listMyPerUserConnectors,
   getMyConnectorConnection,
@@ -82,6 +87,7 @@ import {
   setMyConnectorReminders,
   proxyUserAccessLink,
   getRecordContent,
+  getRecordBlockPosition,
   navigateKnowledgeGraph,
   lookupRecord,
   cleanupVectorStore,
@@ -118,6 +124,11 @@ import {
 import { integerCheck } from '../../../libs/utils/zod-formats';
 import { ConnectorId, ConnectorIdToNameMap } from '../../../libs/types/connector.types';
 import { requireScopes } from '../../../libs/middlewares/require-scopes.middleware';
+import {
+  AllowlistOptions,
+  DelegatedAllowlist,
+  requireSessionAuthExcept,
+} from '../../../libs/middlewares/require-session-auth.middleware';
 import { OAuthScopeNames } from '../../../libs/enums/oauth-scopes.enum';
 import { CrawlingSchedulerService } from '../../crawling_manager/services/crawling_service';
 
@@ -215,6 +226,44 @@ const refreshTokenFor = async (
     refreshTokenExpiry:
       googleExpiry ?? (expiryAhead ? storedExpiry : undefined),
   };
+};
+
+/**
+ * What a token may send when it changes or creates a connector: names, sync and filter
+ * settings, and which sign-in form the connector uses. Everything else the controllers read
+ * (`auth`, `baseUrl`, `oauthConfigId`, and any key added later) holds a credential, links an
+ * OAuth app or names the host credentials are sent to, so it takes an interactive session.
+ * Allowed keys, and why each is safe:
+ *  - `sync`, `filters`: schedules and what to index; neither holds a credential or a host.
+ *  - `connectorType`, `instanceName`, `scope`: which connector, what to call it, who owns it.
+ *  - `authType`: picks the sign-in form; the credentials for it are in `auth`, which is refused.
+ *  - `connectorId`: which saved connector the connection check reads stored settings from.
+ *  - `config` (create): only its `sync` and `filters`; `config.auth` is refused.
+ */
+const CONNECTOR_UPDATE_ALLOWED: DelegatedAllowlist = {
+  sync: true,
+  filters: true,
+};
+const CONNECTOR_AUTH_UPDATE_ALLOWED: DelegatedAllowlist = {};
+const CONNECTOR_CREATE_ALLOWED: DelegatedAllowlist = {
+  connectorType: true,
+  instanceName: true,
+  scope: true,
+  authType: true,
+  config: ['sync', 'filters'],
+};
+const CONNECTOR_TEST_ALLOWED: DelegatedAllowlist = {
+  authType: true,
+  connectorId: true,
+};
+
+// An off-list key is refused whenever it is present, even empty, because an empty `auth` on a
+// save route clears what is stored. These are the empty ones a real caller sends and that store
+// nothing: the SDK connection-check examples send `auth: {}` (and the check's schema requires
+// `auth`), and mcp-server `add_web_source` and the SDK create examples send `config: { auth: {} }`.
+const EMPTY_AUTH_OK: AllowlistOptions = { emptyAllowed: ['auth'] };
+const EMPTY_CONFIG_AUTH_OK: AllowlistOptions = {
+  emptyAllowed: ['config.auth'],
 };
 
 // ============================================================================
@@ -345,6 +394,8 @@ const updateConnectorInstanceConfigSchema = z.object({
     sync: z.any().optional(),
     filters: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -358,6 +409,8 @@ const updateConnectorInstanceAuthConfigSchema = z.object({
   body: z.object({
     auth: z.any().optional(),
     baseUrl: z.string().optional(),
+    // Explicit replacement of stored settings that cannot be read (admin session only; checked by the connector service).
+    replaceUnreadable: z.boolean().optional(),
   }),
   params: z.object({
     connectorId: z.string().min(1, 'Connector ID is required'),
@@ -417,6 +470,20 @@ const saveConnectorInstanceFilterOptionsSchema = z.object({
 // The connector service pages filter options 100 at a time at most.
 const FILTER_OPTIONS_LIMIT_MESSAGE = 'Limit must be between 1 and 100.';
 
+// The same limit as the connector service's label lookup.
+const MAX_FILTER_LABEL_IDS = 100;
+const MAX_FILTER_LABEL_IDS_MESSAGE =
+  'At most 100 ids can be looked up at once.';
+
+// ``{"0": "a", "1": "b"}``: the values in index order. Any other key (``ids[a]=1``) is refused.
+const indexedStrings = z
+  .record(z.string().regex(/^\d+$/), z.string())
+  .transform((val) =>
+    Object.keys(val)
+      .sort((a, b) => Number(a) - Number(b))
+      .map((key) => val[key] as string),
+  );
+
 /**
  * Schema for getting filter field options (dynamic with pagination)
  */
@@ -448,6 +515,20 @@ const getFilterFieldOptionsSchema = z.object({
         if (val === undefined || val === null) return undefined;
         return Array.isArray(val) ? val : [val];
       }),
+    // Saved values to look up instead of listing options (the form shows their labels again). Express's query
+    // parser gives an object keyed by index, not an array, for more than 20 values of one key.
+    ids: z
+      .union([z.string(), z.array(z.string()), indexedStrings])
+      .optional()
+      .transform((val) =>
+        val === undefined || Array.isArray(val) ? val : [val],
+      )
+      .pipe(
+        z
+          .array(z.string())
+          .max(MAX_FILTER_LABEL_IDS, MAX_FILTER_LABEL_IDS_MESSAGE)
+          .optional(),
+      ),
   }),
 });
 
@@ -461,6 +542,8 @@ const connectorToggleSchema = z.object({
     // state, which a retried request undoes.
     enabled: z.boolean().optional(),
     fullSync: z.boolean().optional(),
+    // A temporary off before a configuration save: it hides the connector's records only after 30 minutes.
+    forConfigSave: z.boolean().optional(),
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().max(255).optional(),
   }),
@@ -557,6 +640,29 @@ export const reindexConnectorSchema = z.object({
  */
 const getConnectorStatsSchema = z.object({
   params: z.object({ connectorId: z.string().min(1) }),
+});
+
+/** A block index is a signed 32-bit integer wherever it is stored or linked. */
+const MAX_BLOCK_INDEX = 2 ** 31 - 1;
+
+/** A block of a record, by its index: where a citation link points (`#blockIndex=N`). */
+export const getRecordBlockPositionSchema = z.object({
+  params: z.object({
+    recordId: z.string().min(1),
+    blockIndex: z.preprocess(
+      (arg) => (arg === '' ? undefined : Number(arg)),
+      z.number().check(integerCheck()).min(0).max(MAX_BLOCK_INDEX),
+    ),
+  }),
+});
+
+/**
+ * Schema for getting what a connector is doing now: `summary` for cards,
+ * `full` (adds the stats and why records are not searchable) for the panel.
+ */
+const getConnectorProgressSchema = z.object({
+  params: z.object({ connectorId: z.string().min(1) }),
+  query: z.object({ detail: z.enum(['summary', 'full']).optional() }),
 });
 
 /**
@@ -743,6 +849,9 @@ export function createConnectorRouter(
   bindConnectorLogFields(router);
   let config = container.get<AppConfig>('AppConfig');
   const authMiddleware = container.get<AuthMiddleware>('AuthMiddleware');
+  const keyValueStoreService = container.isBound('KeyValueStoreService')
+    ? container.get<KeyValueStoreService>('KeyValueStoreService')
+    : undefined;
   const eventService = container.get<EntitiesEventProducer>('EntitiesEventProducer');
   const scheduler = crawlingContainer.get<CrawlingSchedulerService>(
     CrawlingSchedulerService,
@@ -789,6 +898,7 @@ export function createConnectorRouter(
   router.post(
     '/registry/:connectorType/test-connection',
     authMiddleware.authenticate,
+    requireSessionAuthExcept(CONNECTOR_TEST_ALLOWED, EMPTY_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(testConnectorConnectionSchema),
     testConnectorConnection(config)
@@ -828,7 +938,11 @@ export function createConnectorRouter(
   router.post(
     '/',
     authMiddleware.authenticate,
+    // A token may create a connector without credentials; setting them, or linking an OAuth
+    // app, takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_CREATE_ALLOWED, EMPTY_CONFIG_AUTH_OK),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(createConnectorInstanceSchema),
     createConnectorInstance(config)
   );
@@ -952,6 +1066,18 @@ export function createConnectorRouter(
     deleteConnectorInstance(config, scheduler)
   );
 
+  /**
+   * GET /:connectorId/deletion
+   * How far a connector's removal has got (an admin or the creator; 404 once it is gone)
+   */
+  router.get(
+    '/:connectorId/deletion',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(connectorIdParamSchema),
+    getConnectorDeletionStatus(config),
+  );
+
   // ============================================================================
   // Stats & Sync Routes
   // ============================================================================
@@ -966,6 +1092,18 @@ export function createConnectorRouter(
     requireScopes(OAuthScopeNames.CONNECTOR_READ, OAuthScopeNames.KB_READ),
     ValidationMiddleware.validate(getConnectorStatsSchema),
     getConnectorStats(config),
+  );
+
+  /**
+   * GET /:connectorId/progress
+   * The running sync, recent runs, the last failure and indexing progress
+   */
+  router.get(
+    '/:connectorId/progress',
+    authMiddleware.authenticate.bind(authMiddleware),
+    requireScopes(OAuthScopeNames.CONNECTOR_READ, OAuthScopeNames.KB_READ),
+    ValidationMiddleware.validate(getConnectorProgressSchema),
+    getConnectorProgress(config),
   );
 
   /**
@@ -1133,6 +1271,19 @@ export function createConnectorRouter(
   );
 
   /**
+   * GET /record/:recordId/blocks/:blockIndex
+   * Where a block is in its record's file (page, slide, sheet and row, box), so a citation link opens at it
+   */
+  router.get(
+    '/record/:recordId/blocks/:blockIndex',
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- AuthMiddleware binds authenticate in its constructor
+    authMiddleware.authenticate,
+    requireScopes(OAuthScopeNames.CONNECTOR_READ),
+    ValidationMiddleware.validate(getRecordBlockPositionSchema),
+    getRecordBlockPosition(config),
+  );
+
+  /**
    * POST /vector-store/cleanup
    * Drop and recreate the shared records vector collection. Admin only.
    */
@@ -1155,6 +1306,7 @@ export function createConnectorRouter(
     requireVectorStoreRebuild(),
     userAdminCheck,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    requireFileSetup(keyValueStoreService),
     reindexVectorStore(config),
   );
 
@@ -1168,6 +1320,7 @@ export function createConnectorRouter(
     '/:connectorId/reindex',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(reindexConnectorSchema),
     reindexConnector(config),
   );
@@ -1180,6 +1333,7 @@ export function createConnectorRouter(
     '/:connectorId/resync',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE, OAuthScopeNames.KB_WRITE),
+    requireFileSetup(keyValueStoreService),
     ValidationMiddleware.validate(resyncConnectorSchema),
     resyncConnectorRecords(recordRelationService, config),
   );
@@ -1219,6 +1373,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config',
     authMiddleware.authenticate,
+    // A token may change sync and filter settings; anything else takes an interactive session.
+    requireSessionAuthExcept(CONNECTOR_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceConfigSchema),
     updateConnectorInstanceConfig(config, scheduler)
@@ -1231,6 +1387,8 @@ export function createConnectorRouter(
   router.put(
     '/:connectorId/config/auth',
     authMiddleware.authenticate,
+    // A token may send no key here: credential changes take an interactive session.
+    requireSessionAuthExcept(CONNECTOR_AUTH_UPDATE_ALLOWED),
     requireScopes(OAuthScopeNames.CONNECTOR_WRITE),
     ValidationMiddleware.validate(updateConnectorInstanceAuthConfigSchema),
     updateConnectorInstanceAuthConfig(config)
@@ -1263,6 +1421,26 @@ export function createConnectorRouter(
       })
     ),
     updateConnectorInstanceName(config)
+  );
+
+  /**
+   * PUT /instances/:connectorId/records-when-off
+   * Whether the connector's records stay searchable ('keep') or are hidden ('hide') while it is off
+   */
+  router.put(
+    '/:connectorId/records-when-off',
+    authMiddleware.authenticate.bind(authMiddleware),
+    // The toggle's scope: whoever may turn the connector off decides what that off hides.
+    requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    ValidationMiddleware.validate(
+      z.object({
+        body: z.object({ recordsWhenOff: z.enum(['keep', 'hide']) }).strict(),
+        params: z.object({
+          connectorId: z.string().min(1, 'Connector ID is required'),
+        }),
+      }),
+    ),
+    updateConnectorRecordsWhenOff(config),
   );
 
   // ============================================================================
@@ -1346,6 +1524,16 @@ export function createConnectorRouter(
     '/:connectorId/toggle',
     authMiddleware.authenticate,
     requireScopes(OAuthScopeNames.CONNECTOR_SYNC),
+    // Turning a sync off, or the agent switch, indexes nothing.
+    (req, res, next) => {
+      const body = req.body as { type?: string; enabled?: boolean } | undefined;
+      // Without `enabled` the service flips the state, so it may be turning a sync off.
+      if (body?.type === 'agent' || body?.enabled !== true) {
+        next();
+        return;
+      }
+      void requireFileSetup(keyValueStoreService)(req, res, next);
+    },
     ValidationMiddleware.validate(connectorToggleSchema),
     toggleConnectorInstance(config, scheduler)
   );

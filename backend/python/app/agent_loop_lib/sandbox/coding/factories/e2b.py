@@ -31,7 +31,8 @@ class E2BFactoryConfig(BaseModel):
     api_key: SecretStr | None = None
     template: str = "base"
     e2b_timeout: int = 300
-    allow_internet_access: bool = True
+    # Off unless configured (the settings loader maps SANDBOX_ALLOW_NETWORK here): E2B's own default is internet on.
+    allow_internet_access: bool = False
 
 
 class E2BCodingSandboxFactory(SandboxBackendFactory):

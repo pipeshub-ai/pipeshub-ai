@@ -92,8 +92,7 @@ class World:
 
         self.swap._require_points = require_then_race  # type: ignore[method-assign]
         self.ep = EventProcessor(MagicMock(), MagicMock(), self.graph, MagicMock())
-        self.ep._spawn_abandoned_vrid_cleanup = MagicMock()
-        self.ep._rewrite_or_delete_vrid_vectors = AsyncMock(side_effect=lambda v: self._release("o", v))
+        self.ep._release_abandoned_vrid = AsyncMock(side_effect=lambda org, v: self._release(org, v))
         self.runs: dict[str, dict] = {}
         self.n = 0
 

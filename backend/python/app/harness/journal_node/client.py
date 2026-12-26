@@ -24,7 +24,6 @@ from app.harness.contracts.state import HarnessRun, PinnedRunSpec
 from app.harness.journal_node.http import NodeServiceClient
 from app.harness.placement import deployment_region
 from app.harness.worker.capabilities import WORKER_CAPABILITIES
-from harness_core.contracts import dump_contract
 from harness_core.contracts.generated.node_capabilities import NodeCapabilities
 from harness_core.journal.children import (
     ChildAdmitted,
@@ -32,18 +31,17 @@ from harness_core.journal.children import (
     ChildRefused,
     JoinReady,
 )
+from harness_core.journal.commit_parts import commit_body, event_wire, transition_wire
 from harness_core.journal.types import (
+    LIVE_FRAMES,
     AttemptToken,
-    Cancelled,
     Claim,
     CommandConflict,
     CommitReceipt,
     CommitRejected,
     CompactAsk,
-    Complete,
     ContentMissing,
     EventRejected,
-    Fail,
     InputArtifactRef,
     InputPending,
     InteractionResolved,
@@ -52,11 +50,8 @@ from harness_core.journal.types import (
     JournalUnavailable,
     LeaseGrant,
     OwnershipLost,
-    Quarantine,
     RunNotClaimable,
-    Suspend,
     WriterNotAllowed,
-    Yield,
 )
 from harness_core.logs import HarnessLog
 from harness_core.priority import PriorityClass, parse_class
@@ -73,7 +68,7 @@ if TYPE_CHECKING:
     from harness_core.budget.ports import BudgetAccounts
     from harness_core.contracts.generated.worker_capabilities import WorkerCapabilities
     from harness_core.journal.children import ChildRequest
-    from harness_core.journal.types import CommitRequest, NewEvent, Transition
+    from harness_core.journal.types import CommitRequest, NewEvent
     from harness_core.memories.ports import MemorySource
 
 ClaimRole = Literal["inline", "dispatched"]
@@ -92,13 +87,13 @@ _LOST: frozenset[ErrorCode] = frozenset(
 )
 # Node's child admission refusals (P6.1) by their reason code.
 _CHILD_REFUSALS = {refusal.value.upper(): refusal for refusal in ChildRefusal}
-_ACCESS_GROUPS = frozenset({"model_access", "model_account", "engine_profile"})
+_ACCESS_GROUPS = frozenset({"model_access", "model_account", "engine_profile", "group_access"})
 _ENGINE_CONFLICTS = frozenset({"ENGINE_UNAVAILABLE", "ENGINE_OFF"})
 
 
 def _access_refusal(code: str) -> bool:
-    """A refusal of a child's model access, model account or engine (Node's catalog groups, no engine image, or an
-    engine an admin turned off since the turn started, WP-111)."""
+    """A refusal of a child's model access, model account, groups or engine (Node's catalog groups, no engine image,
+    or an engine an admin turned off since the turn started, WP-111)."""
     entry = ERROR_CODES.get(code)  # type: ignore[call-overload]
     return code in _ENGINE_CONFLICTS or (entry is not None and entry.group in _ACCESS_GROUPS)
 LOGGER = "app.harness.journal_node"
@@ -136,6 +131,8 @@ class _Attempt:
     fence: int
     token: str
     head: int
+    # What the Node of this claim accepts (``NodeClaim.accepts``).
+    accepts: frozenset[str] = frozenset()
 
     def log(self) -> HarnessLog:
         return HarnessLog.named(
@@ -275,71 +272,8 @@ def _event(document: dict[str, Any]) -> JournalEvent:
 
 
 def _event_input(event: NewEvent) -> dict[str, JsonValue]:
-    wire: dict[str, JsonValue] = {
-        "type": event.type,
-        "schemaVersion": 1,
-        "critical": event.critical,
-        "visibility": event.visibility,
-        "data": event.data,
-    }
-    if event.labels is not None:
-        wire["labels"] = event.labels
-    return wire
-
-
-def transition_wire(transition: Transition) -> dict[str, JsonValue]:
-    """The Node transition for a worker ``Transition`` (the S1 status plus its detail)."""
-    match transition:
-        case Suspend(reason=reason, interaction_id=interaction_id):
-            detail: dict[str, JsonValue] = {"kind": "suspend", "reason": reason}
-            if interaction_id is not None:
-                detail["interactionId"] = interaction_id
-            status = "waiting_approval" if reason == "approval" else "paused"
-            return {"status": status, "detail": detail}
-        case Yield(not_before=not_before, reason=reason, checkpoint_ref=ref):
-            detail = {"kind": "yield", "reason": reason, "notBefore": not_before}
-            if ref is not None:
-                detail["checkpointRef"] = ref
-            return {"status": "queued", "detail": detail}
-        case Complete(outcome=outcome, leaves_input=leaves_input, child_result=result, truncated_by=truncated_by):
-            wire: dict[str, JsonValue] = {
-                "status": "completed",
-                "outcome": "needs_input" if outcome == "needs_input" else "answer",
-            }
-            if leaves_input:
-                wire["leavesInput"] = True
-            if truncated_by is not None:
-                wire["truncatedBy"] = truncated_by
-            if result is not None:
-                wire["childResult"] = {
-                    "resultRef": dump_contract(result.result_ref),
-                    "labels": dict(result.labels),
-                }
-            return wire
-        case Fail(error_type=error_type, message=message, servers=servers, memory_limit_mb=memory_limit_mb):
-            wire = {"status": "failed", "errorType": error_type}
-            failed: dict[str, JsonValue] = {"kind": "fail"}
-            if message:
-                failed["message"] = message
-            if servers:
-                failed["servers"] = list(servers)
-            if memory_limit_mb is not None:
-                failed["memoryLimitMb"] = memory_limit_mb
-            wire["detail"] = failed
-            return wire
-        case Cancelled():
-            return {"status": "cancelled"}
-        case Quarantine(attempts=attempts, last_error_type=last_error_type):
-            detail = {"kind": "quarantine", "attempts": attempts}
-            if last_error_type:
-                detail["lastErrorType"] = last_error_type
-            return {
-                "status": "failed",
-                "errorType": last_error_type or "quarantined",
-                "detail": detail,
-            }
-        case _:  # pragma: no cover - exhaustive
-            raise CommitRejected(f"unknown transition {transition!r}")
+    # One form for what is sent and what ``pack`` measures against Node's body limit.
+    return event_wire(event)
 
 
 class NodeJournal:
@@ -383,6 +317,11 @@ class NodeJournal:
     def lease_ms(self) -> int:
         return self._lease_ms
 
+    def advertise(self, capabilities: WorkerCapabilities) -> None:
+        """What the next claims advertise: a worker's engines join once its sandbox broker answers, after its first
+        claims (Node reads the features each claim names)."""
+        self._capabilities = cast("dict[str, JsonValue]", capabilities.model_dump(mode="json", by_alias=True))
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._node.aclose()
@@ -398,7 +337,8 @@ class NodeJournal:
         above: PriorityClass | None = None,
     ) -> NodeClaim | None:
         """``above``: a full worker that will preempt a run of that class asks only for a higher one (G-45); sent
-        only once a claim from this Node named ``priority_preemption``."""
+        only once a claim from this Node named ``priority_preemption``. Above the highest class it announces what the
+        claims now advertise, only once a claim named ``capability_announcements`` (no run is above it there)."""
         log = HarnessLog.named(LOGGER, orgId=org_id, runId=run_id, role=self._role)
         started = time.monotonic()
         credential = await self._credentials.worker_credential()
@@ -495,6 +435,7 @@ class NodeJournal:
         if pinned is None:
             await self._retire_v1(run, attempt)
             return None
+        attempt.accepts = node_accepts(fields.get("nodeCapabilities"), attempt.log())
         token = AttemptToken(run.run_id, run.attempt_id, run.fence)
         return NodeClaim(
             run_id=run.run_id,
@@ -520,7 +461,7 @@ class NodeJournal:
             memories=self._memories(token),
             followups=AttemptFollowups(self.attempt_route(token)),
             attempt_route=self.attempt_route(token),
-            accepts=node_accepts(body.get("nodeCapabilities"), attempt.log()),
+            accepts=attempt.accepts,
             compact=_compact_ask(run),
             trigger_context=_trigger_context(run),
             priority_class=parse_class(body.get("priorityClass")),
@@ -571,16 +512,7 @@ class NodeJournal:
 
     async def commit(self, request: CommitRequest) -> CommitReceipt:
         attempt = self._attempt(request.token)
-        body: dict[str, JsonValue] = {
-            "commandId": request.command_id,
-            "attemptId": attempt.attempt_id,
-            "fence": attempt.fence,
-            "events": [_event_input(event) for event in request.events],
-            "legacyEvents": [],
-            "outbox": [],
-        }
-        if request.transition is not None:
-            body["transition"] = transition_wire(request.transition)
+        body = commit_body(request.command_id, attempt.attempt_id, attempt.fence, request.events, request.transition)
         log = attempt.log().bind(commandId=request.command_id)
         started = time.monotonic()
         response = await self._send(
@@ -796,6 +728,17 @@ class NodeJournal:
         """The attempt's authenticated route for stores beyond the journal."""
         _ = self._attempt(token)
         return AttemptRoute(self, token)
+
+    def live_route(self, run_id: str, fence: int) -> AttemptRoute | None:
+        """Where that attempt's live frames go, one that already left this worker included (its suggested questions
+        follow its end); ``None``: not claimed here, or its Node takes no live frames."""
+        for attempts in (self._attempts, self._settling):
+            for run, attempt_id, held in attempts:
+                if run == run_id and held == fence:
+                    if LIVE_FRAMES not in attempts[(run, attempt_id, held)].accepts:
+                        return None
+                    return AttemptRoute(self, AttemptToken(run, attempt_id, held))
+        return None
 
     def attempt_org(self, token: AttemptToken) -> str:
         return self._attempt(token).org_id

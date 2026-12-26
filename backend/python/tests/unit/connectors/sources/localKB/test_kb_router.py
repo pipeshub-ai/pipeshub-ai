@@ -1,6 +1,7 @@
 import inspect
 import json
 import re
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -53,6 +54,14 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
         return await call_next(request)
 
     return app, _kb, _kafka
+
+
+@pytest.fixture(autouse=True)
+def _upload_grant_is_checked_elsewhere() -> Iterator[None]:
+    """These tests are about the handlers' plumbing with a mocked service. The grant check itself
+    (a missing, forged, expired or mis-bound grant is refused) is tested in test_kb_upload_grant.py."""
+    with patch("app.connectors.sources.localKB.api.kb_router._granted_documents", AsyncMock(return_value=frozenset())):
+        yield
 
 
 class TestParseCommaSeparatedStr:
@@ -453,6 +462,77 @@ class TestDeleteKnowledgeBase:
         client = TestClient(app)
         resp = client.delete("/api/v1/kb/kb1")
         assert resp.status_code == 500
+
+
+def _oauth(*scopes: str) -> dict:
+    return {"userId": "user1", "orgId": "org1", "isOAuth": True, "oauthScopes": list(scopes)}
+
+
+class TestProjectScopeOnlyOnProjectKb:
+    """Node's project routes call these KB routes with the caller's project-scoped token."""
+
+    OK = {
+        "delete_knowledge_base": {"success": True},
+        "create_kb_permissions": {"success": True, "grantedCount": 1, "grantedUsers": ["u2"],
+                                  "grantedTeams": [], "role": "READER", "kbId": "kb1", "details": {}},
+        "remove_kb_permission": {"success": True, "userIds": ["u2"], "teamIds": [], "kbId": "kb1"},
+    }
+    CALLS = [
+        ("delete", "/api/v1/kb/kb1", None, "delete_knowledge_base", "project:delete", "kb:delete"),
+        ("post", "/api/v1/kb/kb1/permissions", {"userIds": ["u2"], "role": "READER"},
+         "create_kb_permissions", "project:write", "kb:write"),
+        ("delete", "/api/v1/kb/kb1/permissions", {"userIds": ["u2"]},
+         "remove_kb_permission", "project:write", "kb:delete"),
+    ]
+
+    def _call(self, user, kb_doc, method, path, body, service_method) -> tuple:
+        app, kb_svc, _ = _make_app(user=user)
+        app.state.graph_provider.get_document = AsyncMock(return_value=kb_doc)
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        return resp, getattr(kb_svc, service_method)
+
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_project_scope_reaches_project_linked_kb(self, method, path, body, service_method, project_scope, _) -> None:
+        kb_doc = {"id": "kb1", "orgId": "org1", "isHidden": True}
+        resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
+        assert resp.status_code == 200
+        called.assert_awaited_once()
+
+    @pytest.mark.parametrize("kb_doc", [
+        {"id": "kb1", "orgId": "org1", "isHidden": False},
+        {"id": "kb1", "orgId": "org1"},
+        {"id": "kb1", "orgId": "org2", "isHidden": True},
+        None,
+    ])
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_project_scope_refused_on_any_other_kb(self, kb_doc, method, path, body, service_method, project_scope, _) -> None:
+        resp, called = self._call(_oauth(project_scope), kb_doc, method, path, body, service_method)
+        assert resp.status_code == 403
+        called.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,_,kb_scope", CALLS)
+    def test_kb_scope_unchanged_and_skips_the_lookup(self, method, path, body, service_method, _, kb_scope) -> None:
+        app, kb_svc, _k = _make_app(user=_oauth(kb_scope))
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        assert resp.status_code == 200
+        app.state.graph_provider.get_document.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,_,__", CALLS)
+    def test_token_with_neither_scope_refused(self, method, path, body, service_method, _, __) -> None:
+        resp, called = self._call(_oauth("kb:read"), {"orgId": "org1", "isHidden": True}, method, path, body, service_method)
+        assert resp.status_code == 403
+        called.assert_not_awaited()
+
+    @pytest.mark.parametrize("method,path,body,service_method,project_scope,_", CALLS)
+    def test_failed_kb_read_is_retryable(self, method, path, body, service_method, project_scope, _) -> None:
+        app, kb_svc, _k = _make_app(user=_oauth(project_scope))
+        app.state.graph_provider.get_document = AsyncMock(side_effect=ConnectionError("graph down"))
+        setattr(kb_svc, service_method, AsyncMock(return_value=self.OK[service_method]))
+        resp = TestClient(app).request(method, path, json=body)
+        assert resp.status_code == 503
+        getattr(kb_svc, service_method).assert_not_awaited()
 
 
 class TestCreateFolderInKbRoot:
@@ -1083,6 +1163,52 @@ class TestUpdateRecord:
         resp = client.put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
         assert resp.status_code == 200
 
+    def test_the_person_is_read_in_the_org_the_request_is_bound_to(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The org comes from the request's bound context, not from a field of its user payload."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        monkeypatch.setattr("app.connectors.sources.localKB.api.kb_router._bound_org_id", lambda: "org-bound")
+        gp = app.state.graph_provider
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(return_value={"_key": "uk1"})
+        gp.get_user_kb_permission = AsyncMock(return_value="OWNER")
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+
+        assert resp.status_code == 200
+        gp.get_user_by_user_id.assert_awaited_once_with("user1", org_id="org-bound", raise_on_error=True)
+
+    def test_a_failed_user_read_leaves_the_role_unknown(self) -> None:
+        """The update went through; a store failure while reloading the person is not a revoked role."""
+        app, kb_svc, _ = _make_app()
+        kb_svc.update_record = AsyncMock(return_value={
+            "success": True, "recordId": "r1",
+            "updatedRecord": {"id": "r1", "name": "new"},
+            "timestamp": 1234567890,
+        })
+        gp = app.state.graph_provider
+
+        async def read(_user_id: str, *, org_id: str | None = None, raise_on_error: bool = False) -> dict | None:
+            if raise_on_error:
+                raise RuntimeError("graph down")
+            return {"_key": "uk1", "orgId": org_id}
+
+        gp._get_kb_context_for_record = AsyncMock(return_value={"kb_id": "kb1", "kb_name": "KB"})
+        gp.get_user_by_user_id = AsyncMock(side_effect=read)
+        gp.get_user_kb_permission = AsyncMock(return_value=None)
+        gp.get_knowledge_base = AsyncMock(return_value={"id": "kb1", "name": "KB"})
+        gp.get_knowledge_hub_parent_node = AsyncMock(return_value=None)
+
+        resp = TestClient(app).put("/api/v1/kb/record/r1", json={"updates": {"name": "new"}})
+        assert resp.status_code == 200
+        assert resp.json()["userPermission"] is None
+
     def test_invalid_body(self):
         app, kb_svc, _ = _make_app()
         client = TestClient(app)
@@ -1216,7 +1342,7 @@ class TestMoveRecord:
 # Merged from test_kb_router_full_coverage.py
 # =============================================================================
 
-def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
+def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None, user=None):
     app = FastAPI()
     app.include_router(kb_router)
 
@@ -1246,7 +1372,7 @@ def _make_app(kb_service_mock=None, kafka_service_mock=None, logger_mock=None):
 
     @app.middleware("http")
     async def inject_user(request, call_next):
-        request.state.user = {"userId": "user1", "orgId": "org1"}
+        request.state.user = user or {"userId": "user1", "orgId": "org1"}
         return await call_next(request)
 
     return app, _kb, _kafka

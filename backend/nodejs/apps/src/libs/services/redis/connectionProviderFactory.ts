@@ -30,12 +30,12 @@ const logger = Logger.getInstance({ service: 'redis-provider-factory' });
  * `REDIS_MODE`, or `postgres` when the key-value store and the broker are both PostgreSQL (nothing then needs a Redis server).
  * `postgres` and `inprocess` name deployments with no Redis: the provider they give out refuses to open a connection.
  */
-export function defaultRedisMode(): string {
-  const explicit = process.env.REDIS_MODE;
+export function defaultRedisMode(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.REDIS_MODE;
   if (explicit) return explicit;
   if (
-    (process.env.KV_STORE_TYPE ?? '').toLowerCase() === 'postgres' &&
-    (process.env.MESSAGE_BROKER ?? '').toLowerCase() === 'postgres'
+    (env.KV_STORE_TYPE ?? '').toLowerCase() === 'postgres' &&
+    (env.MESSAGE_BROKER ?? '').toLowerCase() === 'postgres'
   )
     return 'postgres';
   return 'standalone';

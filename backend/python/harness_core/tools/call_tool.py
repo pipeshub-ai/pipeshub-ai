@@ -34,12 +34,29 @@ CALL_TOOL_INPUT_SCHEMA: Final[dict[str, Any]] = {
 
 
 def unwrap_call(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any]] | str:
-    """``call_tool``'s target and its arguments, or why the call is malformed (the text the model is shown)."""
+    """``call_tool``'s target and its arguments, or why the call is malformed (the text the model is shown, which
+    says exactly what to send instead).
+
+    A model sometimes wraps the call twice: ``call_tool(name="call_tool", arguments={"name": X, "arguments": {...}})``.
+    It means X, so one such layer is unwrapped; a deeper one is refused."""
     name, inner = arguments.get("name"), arguments.get("arguments", {})
-    if not isinstance(name, str) or not name or name in (SEARCH_TOOLS, CALL_TOOL, FETCH_TOOLS):
-        return "call_tool needs the name of a tool search_tools found"
+    if name == CALL_TOOL and isinstance(inner, dict):
+        nested = inner.get("name")
+        if isinstance(nested, str) and nested and nested != CALL_TOOL:
+            name, inner = nested, inner.get("arguments", {})
+    if name in (SEARCH_TOOLS, FETCH_TOOLS):
+        return f"{name} is not called through call_tool: call {name} directly."
+    if not isinstance(name, str) or not name or name == CALL_TOOL:
+        return (
+            'call_tool needs "name", the exact name of a tool search_tools or fetch_tools found, and "arguments", '
+            'that tool\'s own arguments. Send it once, not wrapped in another call_tool: '
+            'call_tool(name="<the tool\'s name>", arguments={...}).'
+        )
     if not isinstance(inner, dict):
-        return "call_tool's arguments must be an object"
+        return (
+            f'call_tool\'s "arguments" must be an object holding {name[:128]}\'s own arguments. Send it as '
+            f'call_tool(name="{name[:128]}", arguments={{...}}).'
+        )
     return name, dict(inner)
 
 

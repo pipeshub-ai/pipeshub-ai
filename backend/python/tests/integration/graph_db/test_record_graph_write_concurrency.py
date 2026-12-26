@@ -6,7 +6,7 @@ explicit transactions on and off.
 Enrichment runs the real ``GraphDBTransformer.save_metadata_to_db`` in its
 own graph transaction per record, as the indexing service does.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_record_graph_write_concurrency.py -m integration

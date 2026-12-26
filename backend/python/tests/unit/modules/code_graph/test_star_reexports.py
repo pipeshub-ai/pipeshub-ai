@@ -135,3 +135,96 @@ async def test_a_direct_star_import_brings_only_the_literal_all_else_the_public_
     await _build(graph)
     assert _targets(graph, CALLS, "app/user.py") == {"lib/with_all.py::function:pub",
                                                     "lib/without_all.py::function:open_fn"}
+
+
+INHERITS = RecordRelations.INHERITS.value
+
+BASE = b'''
+class Model:
+    pass
+
+
+class Field:
+    pass
+'''
+
+INIT_WITH_BASE = b'''
+from pkg.models.base import Model
+from pkg.models.fields import *  # noqa
+'''
+
+SUBCLASSES = b'''
+from pkg import models
+
+
+class Article(models.Model):
+    pass
+
+
+class Stamp(models.DateTimeField):
+    pass
+'''
+
+
+async def test_a_base_class_through_a_reexport_is_the_defining_class(graph, index_file) -> None:
+    # django: 1,750 `models.Model` subclasses had no INHERITS, and a second `class Field` elsewhere
+    # took the edge by bare name.
+    await index_file("recP", "pkg/__init__.py", b'"""pkg."""\n', "python")
+    await index_file("recI", "pkg/models/__init__.py", INIT_WITH_BASE, "python")
+    await index_file("recB", "pkg/models/base.py", BASE, "python")
+    await index_file("recF", "pkg/models/fields.py", FIELDS, "python")
+    await index_file("recO", "other/model.py", b"class Model:\n    pass\n", "python")
+    await index_file("recS", "app/subclasses.py", SUBCLASSES, "python")
+    await _build(graph)
+    targets = _targets(graph, INHERITS, "app/subclasses.py")
+    assert "pkg/models/base.py::class:Model" in targets
+    assert "pkg/models/fields.py::class:DateTimeField" in targets
+    assert "other/model.py::class:Model" not in targets
+
+
+SCOPED_ALIAS_HELPER = b'''
+def helper():
+    import pkg2.models as m
+
+    class B(m.Model):
+        pass
+    return B
+'''
+
+SCOPED_ALIAS_CLASS = b'''
+class A(m.Model):
+    pass
+'''
+
+
+@pytest.mark.parametrize("helper_first", [True, False])
+@pytest.mark.parametrize("rec", ["recA", "recB", "recC", "recD"])
+async def test_a_base_through_an_alias_is_the_module_level_import(graph, index_file, rec, helper_first) -> None:
+    # A helper's local `import pkg2.models as m` binds `m` only inside it: the module-level class keeps pkg1's.
+    # The overwrite in the file-wide map depended on block-key order, hence several record ids and layouts.
+    parts = [b"import pkg1.models as m\n", SCOPED_ALIAS_HELPER, SCOPED_ALIAS_CLASS]
+    if not helper_first:
+        parts = [parts[0], parts[2], parts[1]]
+    for pkg in ("pkg1", "pkg2"):
+        await index_file(f"{pkg}i", f"{pkg}/__init__.py", b"", "python")
+        await index_file(f"{pkg}m", f"{pkg}/models.py", b"class Model:\n    pass\n", "python")
+    await index_file(rec, "app/user.py", b"\n".join(parts), "python")
+    await _build(graph)
+    assert _targets(graph, INHERITS, "app/user.py") == {"pkg1/models.py::class:Model", "pkg2/models.py::class:Model"}
+    a = next(e for e in graph.code_edges(INHERITS) if graph.blocks[e["_from"].split("/", 1)[1]]["name"] == "A")
+    assert graph.blocks[a["_to"].split("/", 1)[1]]["recordId"] == "pkg1m"
+
+
+@pytest.mark.parametrize("decoy", [True, False])
+async def test_a_base_through_an_aliased_reexport_is_the_defining_class(graph, index_file, decoy) -> None:
+    # `from .x import A as B` in the package, then `class C(pkg.B)`: no class is named B, so a candidate by that
+    # name was another file's `B` (or nothing), while the base chain already reached A.
+    await index_file("recP", "pkg/__init__.py", b"from .x import A as B\n", "python")
+    await index_file("recX", "pkg/x.py", b"class A:\n    def hello(self):\n        return 1\n", "python")
+    if decoy:
+        await index_file("recO", "other/b.py", b"class B:\n    pass\n", "python")
+    await index_file("recU", "app/u.py", b"import pkg\n\n\nclass C(pkg.B):\n    def go(self):\n"
+                                         b"        return self.hello()\n", "python")
+    await _build(graph)
+    assert _targets(graph, INHERITS, "app/u.py") == {"pkg/x.py::class:A"}
+    assert _targets(graph, CALLS, "app/u.py") == {"pkg/x.py::method:A.hello"}

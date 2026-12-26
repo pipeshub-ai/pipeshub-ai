@@ -230,6 +230,25 @@ class TestUnavailableItemsStep(PreRunStepContract):
 # ---- DP4 PostRunStep ----
 
 
+class TestMemoryExtractionStep(PostRunStepContract):
+    """ADR-MEM-02's pass: every ending settles to a result the journal holds, as any post-run step's must."""
+
+    @pytest.fixture
+    def post_run_step(self) -> Any:  # noqa: ANN401
+        from app.harness.assembly.memory_extraction import MemoryExtractionStep
+        from harness_core.logs import HarnessLog
+        from harness_core.memories.memory import InMemoryMemorySource
+        from harness_core.testing.model_gateway import RecordedTransport, reply_events
+
+        reply = '{"memories": [{"content": "The user leads the platform team.", "kind": "fact"}]}'
+        return MemoryExtractionStep(
+            RecordedTransport([reply_events(reply)]),
+            InMemoryMemorySource([], write_scopes=("user",), run_id="run-1"),
+            message="I lead the platform team; what should we fix first?",
+            log=HarnessLog.named("test"),
+        )
+
+
 class TestSkillLearningStep(PostRunStepContract):
     @pytest.fixture
     def post_run_step(self) -> SkillLearningStep:

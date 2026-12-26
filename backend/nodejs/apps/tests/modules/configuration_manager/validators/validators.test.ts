@@ -1,6 +1,9 @@
 /// <reference types="mocha" />
 import 'reflect-metadata'
+import { isKnownJanitorTask, registerJanitorTaskNames } from '../../../../src/libs/janitor/data-retention'
+import { ossJanitorTasks } from '../../../../src/libs/services/janitor/registry'
 import { expect } from 'chai'
+import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration_manager/utils/maskConfigSecrets'
 import {
   baseStorageSchema,
   s3ConfigSchema,
@@ -35,11 +38,13 @@ import {
   updateWebSearchSettingsSchema,
   urlSchema,
   publicUrlSchema,
+  modelTypeSchema,
+} from '../../../../src/modules/configuration_manager/validator/validators'
+import {
   metricsCollectionToggleSchema,
   metricsCollectionPushIntervalSchema,
   metricsCollectionRemoteServerSchema,
-  modelTypeSchema,
-} from '../../../../src/modules/configuration_manager/validator/validators'
+} from '../../../../src/plugins/telemetry/settings/validators'
 
 describe('CM Validators', () => {
   describe('baseStorageSchema', () => {
@@ -154,6 +159,15 @@ describe('CM Validators', () => {
       })
       expect(result.success).to.be.true
     })
+
+    it('refuses Azure storage without a way to sign in', () => {
+      const parse = (body: object) =>
+        storageValidationSchema.safeParse({ body: { storageType: 'azureBlob', containerName: 'c', ...body } }).success
+      expect(parse({})).to.be.false
+      expect(parse({ accountName: 'a' })).to.be.false
+      expect(parse({ accountName: 'a', accountKey: 'k' })).to.be.true
+      expect(parse({ azureBlobConnectionString: 's' })).to.be.true
+    })
   })
 
   describe('smtpConfigSchema', () => {
@@ -164,11 +178,76 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    it('takes a port a mail server can have and a sender with an address', () => {
+      const refusedOn = (change: object) =>
+        smtpConfigSchema
+          .safeParse({ body: { host: 'smtp.example.com', port: 587, fromEmail: 'x@y.com', ...change } })
+          .error?.issues.map((i) => i.path.join('.'))
+      for (const port of [0, 65536, 25.5]) expect(refusedOn({ port }), String(port)).to.deep.equal(['body.port'])
+      for (const fromEmail of ['', ' ', 'x', 'x@', 'PipesHub', 'a@b.com, c@d.com'])
+        expect(refusedOn({ fromEmail }), fromEmail).to.deep.equal(['body.fromEmail'])
+      for (const fromEmail of ['root@mailhost', 'PipesHub <noreply@example.com>', CONFIG_SECRET_PLACEHOLDER])
+        expect(refusedOn({ port: 65535, fromEmail }), fromEmail).to.equal(undefined)
+    })
+
     it('should reject missing host', () => {
       const result = smtpConfigSchema.safeParse({
         body: { port: 587, fromEmail: 'x@y.com' },
       })
       expect(result.success).to.be.false
+    })
+
+    it('saves a host typed as a URL as its hostname', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: ' https://Smtp.Gmail.com/ ', port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body).to.deep.equal({
+        host: 'smtp.gmail.com', port: 587, fromEmail: 'x@y.com', username: 'u', password: 'p',
+      })
+    })
+
+    it('drops a port in the host that matches the port field', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'smtps://smtp.gmail.com:465', port: 465, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body.host).to.equal('smtp.gmail.com')
+    })
+
+    it('refuses a port in the host that differs from the port field, on the host field', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'smtp.gmail.com:465', port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      const issue = result.error!.issues[0]!
+      expect(issue.path).to.deep.equal(['body', 'host'])
+      expect(issue.message).to.include('port 465').and.include('587')
+    })
+
+    it('refuses a host that is not a hostname or IP address', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'http://smtp gmail.com/', port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      expect(result.error!.issues[0]!.path).to.deep.equal(['body', 'host'])
+      expect(result.error!.issues[0]!.message).to.include('hostname or IP address')
+    })
+
+    it('passes the masked placeholder for an unchanged host through for the handler to restore', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: CONFIG_SECRET_PLACEHOLDER, port: 587, fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.true
+      expect(result.data!.body.host).to.equal(CONFIG_SECRET_PLACEHOLDER)
+    })
+
+    it('reports only the field type errors when a field is the wrong type', () => {
+      const result = smtpConfigSchema.safeParse({
+        body: { host: 'https://smtp.gmail.com:25/', port: '587', fromEmail: 'x@y.com' },
+      })
+      expect(result.success).to.be.false
+      expect(result.error!.issues.map((i) => i.path.join('.'))).to.deep.equal(['body.port'])
     })
   })
 
@@ -176,6 +255,18 @@ describe('CM Validators', () => {
     it('azureAdConfigSchema should accept valid config', () => {
       const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc' } })
       expect(result.success).to.be.true
+    })
+
+    for (const tenantId of [undefined, '', '  ']) {
+      it(`azureAdConfigSchema should read tenant ID ${JSON.stringify(tenantId)} as common`, () => {
+        const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId } })
+        expect(result.data?.body.tenantId).to.equal('common')
+      })
+    }
+
+    it('azureAdConfigSchema should keep a given tenant ID', () => {
+      const result = azureAdConfigSchema.safeParse({ body: { clientId: 'abc', tenantId: 'acme' } })
+      expect(result.data?.body.tenantId).to.equal('acme')
     })
 
     it('googleAuthConfigSchema should accept valid config', () => {
@@ -202,6 +293,25 @@ describe('CM Validators', () => {
       expect(result.success).to.be.true
     })
 
+    it('accepts switches of the tasks either service runs, and refuses a name no task has', () => {
+      const tasks = (names: string[]) =>
+        platformSettingsSchema.safeParse({
+          body: { featureFlags: {}, fileUploadMaxSizeBytes: 10485760, dataRetention: { tasks: Object.fromEntries(names.map((n) => [n, { dryRun: true }])) } },
+        })
+      expect(tasks(['userPurge', 'orphanVectorPoints']).success).to.be.true
+      const typo = tasks(['userPurge', 'orgPurgee'])
+      expect(typo.success).to.be.false
+      expect(JSON.stringify(typo.error?.issues)).to.include('Unknown janitor task')
+      registerJanitorTaskNames(['editionOnlyTask'])
+      expect(tasks(['editionOnlyTask']).success).to.be.true
+    })
+
+    it('every shared Node janitor task is a known name', () => {
+      const deps = { logger: { info() {}, warn() {}, error() {}, debug() {} } as never, kv: {} as never, appConfig: {} as never }
+      const unknown = ossJanitorTasks(deps).map((t) => t.name).filter((n) => !isKnownJanitorTask(n))
+      expect(unknown).to.deep.equal([])
+    })
+
     it('should reject file size exceeding 1GB', () => {
       const result = platformSettingsSchema.safeParse({
         body: { fileUploadMaxSizeBytes: 2 * 1024 * 1024 * 1024, featureFlags: {} },
@@ -216,6 +326,13 @@ describe('CM Validators', () => {
         body: { name: 'MyBot', botToken: 'xoxb-abc', signingSecret: 'secret123' },
       })
       expect(result.success).to.be.true
+    })
+
+    it('takes the masked placeholder for a secret on an edit only', () => {
+      const body = { name: 'MyBot', botToken: CONFIG_SECRET_PLACEHOLDER, signingSecret: CONFIG_SECRET_PLACEHOLDER }
+      const created = createSlackBotConfigSchema.safeParse({ body })
+      expect(created.error?.issues.map((i) => i.path.join('.'))).to.deep.equal(['body.botToken', 'body.signingSecret'])
+      expect(updateSlackBotConfigSchema.safeParse({ params: { configId: 'cfg1' }, body }).success).to.be.true
     })
 
     it('updateSlackBotConfigSchema should require configId param', () => {
@@ -368,6 +485,14 @@ describe('CM Validators', () => {
       expect(webSearchSettingsSchema.safeParse({ includeImages: false }).success).to.be.true
     })
 
+    it('webSearchSettingsSchema accepts an enable-only update but not an empty one', () => {
+      expect(webSearchSettingsSchema.safeParse({ enabled: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({ enabled: true, includeImages: false }).success).to.be.true
+      expect(webSearchSettingsSchema.safeParse({}).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ maxImages: 5 }).success).to.be.false
+      expect(webSearchSettingsSchema.safeParse({ enabled: 'no' }).success).to.be.false
+    })
+
     it('updateWebSearchSettingsSchema should wrap in body', () => {
       const result = updateWebSearchSettingsSchema.safeParse({
         body: { includeImages: false },
@@ -379,7 +504,11 @@ describe('CM Validators', () => {
   describe('url schemas', () => {
     it('urlSchema should accept valid url', () => {
       expect(urlSchema.safeParse({ body: { url: 'https://example.com' } }).success).to.be.true
-      expect(urlSchema.safeParse({ body: { url: 'not-a-url' } }).success).to.be.false
+      expect(urlSchema.safeParse({ body: { url: 'http://localhost:3000' } }).success).to.be.true
+      for (const url of ['not-a-url', 'ftp://files.example.com/x', 'file:///etc/passwd']) {
+        const refused = urlSchema.safeParse({ body: { url } })
+        expect(refused.error?.issues.map((i) => i.path.join('.')), url).to.deep.equal(['body.url'])
+      }
     })
 
     it('publicUrlSchema should accept optional urls', () => {

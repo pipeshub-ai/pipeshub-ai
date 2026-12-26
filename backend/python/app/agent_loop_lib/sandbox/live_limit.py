@@ -33,11 +33,7 @@ import weakref
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from app.agent_loop_lib.sandbox.capacity import (
-    HoldReason,
-    LiveView,
-    sandbox_state_directory,
-)
+from app.agent_loop_lib.sandbox.capacity import HoldReason, LiveView
 from app.agent_loop_lib.sandbox.host_reading import (
     HostSample,
     LiveMode,
@@ -53,6 +49,8 @@ from app.agent_loop_lib.sandbox.live_record import (
 from app.agent_loop_lib.sandbox.live_settings import MAX_MEMORY_OVERCOMMIT, LiveSettings
 from app.core.org_context import spawn_detached
 from app.services.resource_governor.lane_ledger import pid_alive
+from app.services.resource_governor.shared_slots import sandbox_state_directory
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -455,7 +453,7 @@ class LiveLimit:
             except OSError as exc:
                 logger.warning(
                     "sandbox live limit: the state directory cannot be used (%s); each worker "
-                    "keeps its own live limit", exc,
+                    "keeps its own live limit", error_text(exc),
                 )
         return LiveLedger(None)
 
@@ -657,7 +655,14 @@ class LiveLimit:
         now = self._clock()
         if self._fresh_step(self._ledger.read(), now):
             return None
-        sample = mode.reader.read()
+        with self._ledger.reading() as mine:
+            # Another worker is reading the host for this step; or one read and stepped since the look above, which
+            # this look, after the read lock, sees. So each step reads the host once, however many workers looked.
+            if not mine or self._fresh_step(self._ledger.read(), self._clock()):
+                return None
+            return self._step(mode.reader.read(), profile)
+
+    def _step(self, sample: HostSample | None, profile: LiveProfile) -> LiveRecord | None:
         held = self._held()
         with self._ledger.transaction(STEP_LOCK_BUDGET) as txn:
             if txn is None:

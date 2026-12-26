@@ -3,8 +3,9 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import { Flex, Text, Button, IconButton, Box, DropdownMenu, SegmentedControl } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { IconMenuItem } from '@/app/components/ui/icon-menu-item';
 import { useIsMobile, useIsBelowDesktop } from '@/lib/hooks/use-is-mobile';
-import { MOBILE_HAMBURGER_GUTTER_PX } from '@/app/components/sidebar';
+import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 import { useKnowledgeBaseStore } from '../store';
 import type { ViewMode, PageViewMode, Breadcrumb, NodeType } from '../types';
 import { KbNodeNameIcon } from '../utils/kb-node-name-icon';
@@ -14,7 +15,6 @@ import { ShareHeaderGroup } from '@/app/components/share';
 import type { SharedAvatarMember } from '@/app/components/share';
 import { PermissionLockIcon } from '@/config';
 import { HeaderOverflowMenu } from '@/app/(main)/workspace/components/header-overflow-menu';
-import { SidebarExpandButton } from '@/app/components/sidebar/sidebar-expand-button';
 
 
 // Radix offsets ghost buttons by their own padding; these set their own, so the
@@ -27,7 +27,7 @@ const HEADER_TEXT_BUTTON: React.CSSProperties = {
   padding: '0 8px',
   gap: 6,
   margin: 0,
-  fontSize: '13px',
+  fontSize: '14px',
   fontWeight: 400,
   color: 'var(--neutral-11)',
   borderRadius: 'var(--radius-2)',
@@ -46,8 +46,6 @@ interface KBHeaderProps {
   /** Shown when browsing inside a KB collection */
   showIndexingStatus?: boolean;
   onIndexingStatusClick?: () => void;
-  /** Opens the collection's Recently deleted page; only passed while the trash is on */
-  onRecentlyDeletedClick?: () => void;
 
   // Collections mode only actions (hidden in all-records mode)
   onCreateFolder?: () => void;
@@ -96,6 +94,7 @@ function BreadcrumbItem({
   onInfoClick?: () => void;
   onRename?: (nodeId: string, nodeType: string, newName: string) => Promise<void>;
 }) {
+  const { t } = useTranslation();
   const isClickable = !isLast && !!onClick;
   const canRename = isLast && !!onRename && crumb.nodeType !== 'kb' && crumb.nodeType !== 'all-records';
 
@@ -140,8 +139,12 @@ function BreadcrumbItem({
   };
 
   return (
-    <Flex align="center" gap="2" style={{ flexShrink: 0 }}>
-      <CrumbIcon crumb={crumb} connector={connector} size={18} />
+    // A long name ends in "…": an ancestor's past 192px, the current one's when the row runs out of room. Icons and
+    // the info button never shrink, so they always show.
+    <Flex align="center" gap="2" style={{ flex: '0 1 auto', minWidth: 0 }}>
+      <Flex style={{ flexShrink: 0 }}>
+        <CrumbIcon crumb={crumb} connector={connector} size={18} />
+      </Flex>
       {isEditing ? (
         <input
           ref={inputRef}
@@ -164,43 +167,42 @@ function BreadcrumbItem({
         />
       ) : (
         <Text
+          asChild
           size="2"
           weight="medium"
+          truncate
+          title={crumb.name}
           onClick={canRename ? startEditing : (isClickable ? onClick : undefined)}
           style={{
             color: isLast ? 'var(--slate-12)' : 'var(--slate-11)',
             cursor: canRename ? 'text' : (isClickable ? 'pointer' : 'default'),
-            whiteSpace: 'nowrap',
-          }}
-          onMouseEnter={(e) => {
-            if (isClickable) {
-              (e.target as HTMLElement).style.textDecoration = 'underline';
-            }
-          }}
-          onMouseLeave={(e) => {
-            if (isClickable) {
-              (e.target as HTMLElement).style.textDecoration = 'none';
-            }
+            minWidth: 0,
+            maxWidth: isLast ? undefined : 'calc(var(--space-9) * 3)',
           }}
         >
-          {crumb.name}
+          {/* The open place is the page's heading; the ones above it are the way back. */}
+          {isLast ? (
+            <h1>{crumb.name}</h1>
+          ) : isClickable ? (
+            <button type="button" className="rt-reset crumb-link">{crumb.name}</button>
+          ) : (
+            <span>{crumb.name}</span>
+          )}
         </Text>
       )}
       {isLast && !isEditing && crumb.nodeType !== 'all-records' && (
-        <Box
-          onClick={(e) => {
-            e.stopPropagation();
-            onInfoClick?.();
-          }}
-          style={{
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            flexShrink: 0,
-          }}
+        <IconButton
+          variant="ghost"
+          color="gray"
+          size="1"
+          className="touch-hit ghost-box"
+          aria-label={t('common.showDetails')}
+          title={t('common.showDetails')}
+          onClick={onInfoClick}
+          style={{ flexShrink: 0 }}
         >
           <MaterialIcon name="info" size={16} color="var(--emerald-11)" />
-        </Box>
+        </IconButton>
       )}
     </Flex>
   );
@@ -220,7 +222,6 @@ export function Header({
   onRefresh,
   showIndexingStatus,
   onIndexingStatusClick,
-  onRecentlyDeletedClick,
   onCreateFolder,
   onUpload,
   onShare,
@@ -235,6 +236,7 @@ export function Header({
 }: KBHeaderProps) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
+  const isDrawerLayout = useIsBelowDesktop();
   // Tablets fold the secondary actions too, so the collection name keeps room.
   const foldActions = useIsBelowDesktop();
   const { viewMode, setViewMode, tableData } = useKnowledgeBaseStore();
@@ -307,22 +309,9 @@ export function Header({
       items.push(
         <DropdownMenu.Root key="hidden-crumbs">
           <DropdownMenu.Trigger>
-            <Box
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-                padding: 'var(--space-1) var(--space-2)',
-                borderRadius: 'var(--radius-2)',
-                backgroundColor: 'var(--slate-a3)',
-                flexShrink: 0,
-              }}
-            >
-              <Text size="2" weight="medium" style={{ color: 'var(--slate-11)', lineHeight: 1 }}>
-                ···
-              </Text>
-            </Box>
+            <IconButton variant="soft" color="gray" size="1" className="touch-hit" aria-label={t('common.more')} style={{ flexShrink: 0 }}>
+              <MaterialIcon name="more_horiz" size={16} />
+            </IconButton>
           </DropdownMenu.Trigger>
           <DropdownMenu.Content align="start">
             {hiddenCrumbs.map((crumb) => (
@@ -369,40 +358,40 @@ export function Header({
       gap={isMobile ? '2' : '3'}
       style={{
         height: '40px',
-        // Leave room on the left for the fixed mobile hamburger button so the
-        // breadcrumb does not sit underneath it.
-        padding: isMobile ? `0 var(--space-2) 0 ${MOBILE_HAMBURGER_GUTTER_PX}px` : '0 var(--space-3)',
+        padding: isDrawerLayout ? '0 var(--space-2) 0 var(--space-3)' : '0 var(--space-3)',
         borderBottom: '1px solid var(--olive-3)',
         backdropFilter: 'var(--frost-filter-subtle)',
         backgroundColor: 'var(--effects-translucent)',
         flexShrink: 0,
       }}
     >
-      {/* Left: Breadcrumbs — on mobile, scroll horizontally so every ancestor
-          stays tappable instead of getting clipped by overflow: hidden. */}
-      <Flex
-        align="center"
-        gap="2"
-        wrap="nowrap"
-        className={isMobile ? 'no-scrollbar' : undefined}
-        style={{
-          overflowX: isMobile ? 'auto' : 'hidden',
-          overflowY: 'hidden',
-          minWidth: isMobile ? 0 : 160,
-          flex: 1,
-        }}
-      >
-        {/* Restores a collapsed nav sidebar; without it the app-shell fallback floats over the breadcrumb */}
+      {/* Left: the sidebar toggle leads the row, 8px before the trail and outside its scroll. */}
+      <Flex align="center" gap="2" style={{ minWidth: 0, flex: 1 }}>
         <SidebarExpandButton placement="inline" />
-        {isSearchActive ? (
-          <Flex align="center" gap="2">
-            <Text size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
-              {t('kb.searchResults')}
-            </Text>
-          </Flex>
-        ) : (
-          renderBreadcrumbs()
-        )}
+        {/* Breadcrumbs — on mobile, scroll horizontally so every ancestor
+            stays tappable instead of getting clipped by overflow: hidden. */}
+        <Flex
+          align="center"
+          gap="2"
+          wrap="nowrap"
+          className={isMobile ? 'no-scrollbar' : undefined}
+          style={{
+            overflowX: isMobile ? 'auto' : 'hidden',
+            overflowY: 'hidden',
+            minWidth: isMobile ? 0 : 160,
+            flex: 1,
+          }}
+        >
+          {isSearchActive ? (
+            <Flex align="center" gap="2">
+              <Text asChild size="2" weight="medium" style={{ color: 'var(--slate-12)' }}>
+                <h1>{t('kb.searchResults')}</h1>
+              </Text>
+            </Flex>
+          ) : (
+            renderBreadcrumbs()
+          )}
+        </Flex>
       </Flex>
 
       {/* Right: Actions */}
@@ -437,18 +426,6 @@ export function Header({
               {t('collections.stats.menuLabel', { defaultValue: 'Analytics' })}
             </Button>
           )}
-          {!foldActions && onRecentlyDeletedClick && (
-            <Button
-              variant="ghost"
-              size="1"
-              color="gray"
-              onClick={onRecentlyDeletedClick}
-              style={HEADER_TEXT_BUTTON}
-            >
-              <MaterialIcon name="delete_outline" size={14} color="var(--slate-11)" />
-              {t('collections.trash.menuLabel')}
-            </Button>
-          )}
         </Flex>
 
         {/* Collections mode only actions */}
@@ -467,6 +444,7 @@ export function Header({
                       style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
                       aria-label={t('action.new')}
                       data-testid="new-dropdown-trigger"
+                      data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
                       <MaterialIcon name="add" size={18} color="white" />
@@ -478,6 +456,7 @@ export function Header({
                       size="1"
                       style={{ cursor: createPermissionDenied ? 'not-allowed' : 'pointer' }}
                       data-testid="new-dropdown-trigger"
+                      data-tour={onUpload ? 'kb-new' : undefined}
                       disabled={createPermissionDenied}
                     >
                       <MaterialIcon name="add" size={16} color="white" />
@@ -488,41 +467,39 @@ export function Header({
                 </DropdownMenu.Trigger>
                 <DropdownMenu.Content align="end">
                   {onCreateFolder && (
-                    <DropdownMenu.Item
+                    <IconMenuItem
+                      icon="create_new_folder"
+                      textValue={t('kb.newFolder')}
                       disabled={folderPermissionDenied}
                       onClick={() => {
                         if (folderPermissionDenied) return;
                         onCreateFolder();
                       }}
                     >
-                      <Flex align="center" gap="2">
-                        <MaterialIcon name="create_new_folder" size={16} color="var(--slate-11)" />
-                        <Text size="2">{t('kb.newFolder')}</Text>
-                        {folderPermissionDenied && <PermissionLockIcon />}
-                      </Flex>
-                    </DropdownMenu.Item>
+                      {t('kb.newFolder')}
+                      {folderPermissionDenied && <PermissionLockIcon />}
+                    </IconMenuItem>
                   )}
                   {onUpload && (
-                    <DropdownMenu.Item
+                    <IconMenuItem
+                      icon="file_upload"
+                      textValue={t('dialog.uploadData')}
                       disabled={uploadPermissionDenied}
                       onClick={() => {
                         if (uploadPermissionDenied) return;
                         onUpload();
                       }}
                     >
-                      <Flex align="center" gap="2">
-                        <MaterialIcon name="file_upload" size={16} color="var(--slate-11)" />
-                        <Text size="2">{t('dialog.uploadData')}</Text>
-                        {uploadPermissionDenied && <PermissionLockIcon />}
-                      </Flex>
-                    </DropdownMenu.Item>
+                      {t('dialog.uploadData')}
+                      {uploadPermissionDenied && <PermissionLockIcon />}
+                    </IconMenuItem>
                   )}
                 </DropdownMenu.Content>
               </DropdownMenu.Root>
             )}
 
             {onPublish && (
-              <Button type="button" variant="soft" size="2" onClick={onPublish} aria-label={t('publications.open')}>
+              <Button type="button" variant="soft" size={isMobile ? '2' : '1'} onClick={onPublish} aria-label={t('publications.open')}>
                 <MaterialIcon name="campaign" size={16} />
                 {t('publications.open')}
               </Button>
@@ -564,9 +541,6 @@ export function Header({
               { label: t('action.refresh'), icon: 'refresh', onSelect: onRefresh },
               ...(showIndexingStatus && onIndexingStatusClick
                 ? [{ label: t('collections.stats.menuLabel', { defaultValue: 'Analytics' }), icon: 'analytics', onSelect: onIndexingStatusClick }]
-                : []),
-              ...(onRecentlyDeletedClick
-                ? [{ label: t('collections.trash.menuLabel'), icon: 'delete_outline', onSelect: onRecentlyDeletedClick }]
                 : []),
               viewMode === 'grid'
                 ? { label: t('artifacts.listView'), icon: 'view_list', onSelect: () => setViewMode('list') }

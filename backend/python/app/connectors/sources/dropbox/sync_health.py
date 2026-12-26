@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from app.connectors.sources.dropbox.errors import error_kind
+
 
 class DropboxSyncIncomplete(Exception):
     """Raised at the end of a run that skipped part of Dropbox, so the run is recorded as failed."""
@@ -26,7 +28,9 @@ class SyncHealth:
     relisted: list[str] = field(default_factory=list)
 
     def skipped(self, what: str, error: object) -> None:
-        self.problems.append(f"{what}: {error}")
+        # Both end up on DropboxSyncIncomplete, whose text is logged, and in the owner's notice: an error's own text can
+        # quote a member's email, so an exception is named by its type (callers pass error_kind for a response's error).
+        self.problems.append(f"{what}: {type(error).__name__ if isinstance(error, BaseException) else error}")
 
     def auth_failed(self, error: object) -> None:
         if self.auth_error is None:
@@ -43,7 +47,8 @@ class SyncHealth:
 
     def raise_if_incomplete(self) -> None:
         if self.auth_error is not None:
-            raise DropboxAuthFailed(f"Dropbox refused the connector's credentials: {self.auth_error}")
+            # The kind only: the stored text (read by the owner's notice for a missing scope) can quote an email.
+            raise DropboxAuthFailed(f"Dropbox refused the connector's credentials: {error_kind(self.auth_error)}")
         if self.problems:
             raise DropboxSyncIncomplete(
                 f"Dropbox sync skipped {len(self.problems)} part(s) of the source: {self.summary()}"

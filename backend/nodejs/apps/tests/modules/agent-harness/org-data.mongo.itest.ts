@@ -170,6 +170,21 @@ describe('org data of the org erasure on a MongoDB replica set', function () {
       expect(await new MongoOrgData().eraseStores(org)).to.deep.equal({});
     });
 
+    it("removes the org's conversation change rows, delivered or not, and keeps another org's", async () => {
+      const [org, other] = [oid(), oid()];
+      const change = (o: string, status: string) => ({
+        topic: 'conversation-changes',
+        key: 's',
+        orderingKey: `conversation:${o}:s`,
+        value: JSON.stringify({ eventType: 'conversation.changed', payload: { orgId: o, sessionId: 's', kind: 'messages.added', messageIds: [] } }),
+        status,
+      });
+      await insert('outbox_events', [change(org, 'pending'), change(org, 'published'), change(other, 'pending')]);
+      expect(await new MongoOrgData().eraseStores(org)).to.deep.equal({ outbox_events: 2 });
+      expect(await count('outbox_events', { orderingKey: `conversation:${org}:s` })).to.equal(0);
+      expect(await count('outbox_events', { orderingKey: `conversation:${other}:s` })).to.equal(1);
+    });
+
     it('removes more than one batch, and a plan over several orgs keeps the other orgs', async () => {
       const [org, other] = [oid(), oid()];
       await insert('agentDispatchOutbox', Array.from({ length: 501 }, () => ({ orgId: org })));
@@ -196,6 +211,24 @@ describe('org data of the org erasure on a MongoDB replica set', function () {
       expect(await new MongoOrgData().eraseStores(dotted)).to.deep.equal({ outbox_events: 1, agentSandboxReaps: 1 });
       expect(await count('outbox_events', { value: { $regex: '"ox1"' } })).to.equal(1);
       expect(await count('agentAdmissionQuotas', { _id: `["org","${lookalike}"]` })).to.equal(1);
+    });
+
+    it("removes the org's stored answer closures, which name their org as an ObjectId, and leaves another org's", async () => {
+      const [org, other] = [oid(), oid()];
+      const [mine, theirs] = [new Types.ObjectId(org), new Types.ObjectId(other)];
+      const closure = (orgId: Types.ObjectId) => ({
+        _id: `${oid()}@${oid()}` as never,
+        orgId,
+        sessionId: new Types.ObjectId(),
+        digest: 'd',
+      });
+      await insert('chatAnswerClosures', [closure(mine), closure(mine), closure(theirs)]);
+
+      const counts = await new MongoOrgData().eraseStores(org);
+
+      expect(counts['chatAnswerClosures']).to.equal(2);
+      expect(await count('chatAnswerClosures', { orgId: mine })).to.equal(0);
+      expect(await count('chatAnswerClosures', { orgId: theirs })).to.equal(1);
     });
   });
 

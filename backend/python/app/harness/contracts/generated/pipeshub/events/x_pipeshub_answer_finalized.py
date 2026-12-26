@@ -115,12 +115,12 @@ class Limits(BaseModel):
 
 
 class AnswerErrorCode(
-    RootModel[Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient']]
+    RootModel[Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient', 'model_timeout', 'model_timeout_cpu', 'answer_cut_off', 'answer_cut_off_cpu', 'model_busy', 'model_busy_cpu', 'model_unreachable']]
 ):
     root: Annotated[
-        Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient'],
+        Literal['content_filter', 'quota_exceeded', 'rate_limit', 'auth_error', 'model_not_found', 'request_too_large', 'invalid_request', 'server_error', 'timeout', 'unknown', 'needs_reconciliation', 'deadline_exceeded', 'approval_expired', 'budget_exhausted', 'budget_insufficient', 'model_timeout', 'model_timeout_cpu', 'answer_cut_off', 'answer_cut_off_cpu', 'model_busy', 'model_busy_cpu', 'model_unreachable'],
         Field(
-            description="The errorCode of an error answer (answerMatchType Error) the web app words in the reader's language (ERR-UX): the worker's model-failure classes and run budget stops (error_classification._USER_MESSAGES) and Node's own error answers (deadline_exceeded, approval_expired). The answer's English text is a fallback for older clients only."
+            description="The errorCode of an error answer (answerMatchType Error) the web app words in the reader's language (ERR-UX): the worker's model-failure classes and run budget stops (error_classification._USER_MESSAGES) and Node's own error answers (deadline_exceeded, approval_expired). A model call that ran out of time or never reached the model (error_classification.model_failure_answer): model_timeout (it did not start answering in time), answer_cut_off (it stopped mid-answer; the answer is the text it had shown), model_busy (every slot of the local model stayed busy), model_unreachable (the connection to its server never opened); a _cpu form is the same failure in the Private CPU mode, whose words point at a GPU deployment. The answer's English text is a fallback for older clients only."
         ),
     ]
 
@@ -198,6 +198,13 @@ class PipeshubAnswerFinalizedData(BaseModel):
         Limits | None,
         Field(
             description="R32REPO-FU-1 (ADR-RUN-03 D5): what the run, or a job it handed work to, tried and could not do, read from the journal (a clone declined, refused, not allowed or failed). The web chat words the items above the answer in the reader's language; line is the presenter's English the answer starts with (after the notFound line, when there is one), kept for a surface with no UI, which the web chat leaves out. Absent when nothing was met, or the worker is older than R33-WORDS."
+        ),
+    ] = None
+    source_removed: Annotated[
+        Literal[True] | None,
+        Field(
+            alias='sourceRemoved',
+            description="Set when the run used a record that was since deleted (it read or cited it): a redaction removed the answer whole, so its answer, part texts, reasoning and citations are empty. The web chat words it in the reader's language, and a later turn's history marks the answer as removed. Absent on an answer no redaction changed.",
         ),
     ] = None
 

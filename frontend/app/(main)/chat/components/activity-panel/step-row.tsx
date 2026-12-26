@@ -13,12 +13,14 @@ import {
   EngineCommandRow,
   EngineFileRow,
   formatDuration,
+  RECOVERED_COLOR,
+  RECOVERED_ICON,
   toolActivityLabel as partActivityLabel,
 } from '../message-area/agent-activity';
 import { StepLink, StepTarget, stepOutcome, stepTargetText } from '../message-area/tool-step';
 import { EngineRepoRow } from '../message-area/engine-repo-row';
 import { LinkedText, ToolArguments, ToolResult, toolStatus } from '../message-area/tool-result';
-import { toolFailureText } from '../../harness-errors';
+import { recoveredFailures, toolFailureText } from '../../harness-errors';
 import { redactText } from '../../approval-preview';
 import { toolResultView } from '../../tool-result-view';
 import { withEngineSteps, withoutHelpers } from '../../engine-steps';
@@ -27,6 +29,7 @@ import { useRunTimeline } from '../../hooks/use-run-timeline';
 import { extractToolsetLabel, toolActivityLabel, toolSubject } from '../../utils/tool-display';
 import { completedOutcome, partOfTool, stepItems, stepSubject, toolOfPart, type StepItem } from './activity-steps';
 import { useStepDetail } from './use-step-detail';
+import { Fold } from '@/app/components/ui/fold';
 
 function Icon({ name, size = 16, color }: { name: string; size?: number; color?: string }) {
   return (
@@ -94,7 +97,7 @@ function toolReason(t: TFunction, tool: ActivityTool): string | null {
 }
 
 /** The step's outcome in one line, and the test id the line carries. */
-function outcomeLine(t: TFunction, tool: ActivityTool, part: MessagePart): { text: string; testId: string; color?: 'red' } {
+function outcomeLine(t: TFunction, tool: ActivityTool, part: MessagePart, recovered: boolean): { text: string; testId: string; color?: 'red' } {
   const reason = toolReason(t, tool);
   if (reason) return { text: reason, testId: 'activity-tool-reason' };
   // G-03: a dry run recorded the call as what it would have done; nothing was changed or sent.
@@ -106,9 +109,9 @@ function outcomeLine(t: TFunction, tool: ActivityTool, part: MessagePart): { tex
   }
   if (tool.status === 'failed') {
     return {
-      text: toolFailureText({ errorCode: tool.failure?.code }, toolSubject(tool.name, tool.displayName)),
+      text: toolFailureText({ errorCode: tool.failure?.code }, toolSubject(tool.name, tool.displayName), recovered),
       testId: 'activity-tool-failure',
-      color: 'red',
+      ...(recovered ? {} : { color: 'red' as const }),
     };
   }
   if (tool.status === 'running') return { text: t('activityPanel.steps.running'), testId: 'activity-tool-outcome' };
@@ -175,7 +178,13 @@ function SecondaryToggle({ open, onToggle, controls, label }: { open: boolean; o
 }
 
 /** One step: what was done and its outcome in two lines; its result one click away, its arguments one more. */
-export function StepRow({ tool: line, run, nested = false }: { tool: ActivityTool; run: DurableAgentRunHandle; nested?: boolean }) {
+export function StepRow({ tool: line, run, nested = false, recovered = false }: {
+  tool: ActivityTool;
+  run: DurableAgentRunHandle;
+  nested?: boolean;
+  /** A call the agent made incorrectly and then again with success (`recoveredFailures`): its words, not in red. */
+  recovered?: boolean;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useRowState(`step.open:${line.toolCallId}`, false);
   const [details, setDetails] = useRowState(`step.details:${line.toolCallId}`, false);
@@ -187,11 +196,11 @@ export function StepRow({ tool: line, run, nested = false }: { tool: ActivityToo
   const status = toolStatus(part.status, 'running');
   const app = extractToolsetLabel(tool.name, tool.displayName);
   // A step with facts reads as the chat's row: its action, then the page (linked), query or file (WP-115).
-  const label = part.step || part.skills ? partActivityLabel(part) : toolActivityLabel(tool.name, tool.displayName);
+  const label = part.step || part.skills ? partActivityLabel(part) : toolActivityLabel(tool.name, tool.displayName, tool.status);
   const subject = part.step ? undefined : stepSubject(tool.argsSummary ? redactText(tool.argsSummary).text : undefined);
-  const outcome = outcomeLine(t, tool, part);
+  const outcome = outcomeLine(t, tool, part, recovered);
   const duration = formatDuration(tool.durationMs, t);
-  const icon = STATUS_ICON[tool.status];
+  const icon = recovered ? { name: RECOVERED_ICON, color: RECOVERED_COLOR } : STATUS_ICON[tool.status];
   const result =
     detailState === 'loading' ? (
       <Flex align="center" gap="2" data-testid="activity-tool-loading">
@@ -257,14 +266,14 @@ export function StepRow({ tool: line, run, nested = false }: { tool: ActivityToo
             ) : null}
             {tool.status !== 'completed' ? (
               // Radix's soft badge text is under 4.5:1 on the panel in the light look; its high-contrast text is not (F5).
-              <Badge color={TOOL_COLOR[tool.status]} variant="soft" highContrast>
-                {toolStatusText(t, tool.status)}
+              <Badge color={recovered ? 'gray' : TOOL_COLOR[tool.status]} variant="soft" highContrast>
+                {recovered ? t('activityPanel.tool.retried') : toolStatusText(t, tool.status)}
               </Badge>
             ) : null}
           </Flex>
         </button>
       </h4>
-      {open ? (
+      <Fold open={open}>
         <Flex id={bodyId} direction="column" gap="2" data-testid="activity-tool-body" style={{ padding: '0 var(--space-2) var(--space-2) var(--space-6)' }}>
           {why ? (
             <Text size="1" color="gray" data-testid="activity-tool-why">
@@ -304,20 +313,22 @@ export function StepRow({ tool: line, run, nested = false }: { tool: ActivityToo
             </Box>
           ) : null}
         </Flex>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
 
 /** The same tool called again and again: one row, its calls inside, in order. */
-function GroupRow({ tools, run }: { tools: ActivityTool[]; run: DurableAgentRunHandle }) {
+function GroupRow({ tools, run, recovered }: { tools: ActivityTool[]; run: DurableAgentRunHandle; recovered: ReadonlySet<string> }) {
   const { t } = useTranslation();
   const [open, setOpen] = useRowState(`group.open:${tools[0]?.toolCallId ?? ''}`, false);
   const bodyId = useId();
   const first = tools[0]!;
   const app = extractToolsetLabel(first.name, first.displayName);
   const label = toolActivityLabel(first.name, first.displayName);
-  const failed = tools.filter((tool) => tool.status === 'failed' || tool.status === 'denied' || tool.status === 'blocked').length;
+  const failed = tools.filter(
+    (tool) => (tool.status === 'failed' && !recovered.has(tool.toolCallId)) || tool.status === 'denied' || tool.status === 'blocked',
+  ).length;
   const running = tools.filter((tool) => tool.status === 'running').length;
   const finished = tools.length - failed - running;
   const outcome = [
@@ -351,7 +362,7 @@ function GroupRow({ tools, run }: { tools: ActivityTool[]; run: DurableAgentRunH
           ) : null}
         </button>
       </h4>
-      {open ? (
+      <Fold open={open}>
         <Box id={bodyId} style={{ padding: '0 var(--space-2) var(--space-2) var(--space-6)' }}>
           <VirtualRows
             items={tools}
@@ -360,12 +371,12 @@ function GroupRow({ tools, run }: { tools: ActivityTool[]; run: DurableAgentRunH
             gap="var(--space-1)"
             renderRow={(tool) => (
               <Box style={{ borderTop: '1px solid var(--gray-a4)' }}>
-                <StepRow tool={tool} run={run} nested />
+                <StepRow tool={tool} run={run} nested recovered={recovered.has(tool.toolCallId)} />
               </Box>
             )}
           />
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }
@@ -382,14 +393,14 @@ function QuietRow({ lookup }: { lookup: 'tools' | 'skills' }) {
   );
 }
 
-function StepItemRow({ item, run }: { item: StepItem; run: DurableAgentRunHandle }) {
+function StepItemRow({ item, run, recovered }: { item: StepItem; run: DurableAgentRunHandle; recovered: ReadonlySet<string> }) {
   switch (item.kind) {
     case 'quiet':
       return <QuietRow lookup={item.lookup} />;
     case 'group':
-      return <GroupRow tools={item.tools} run={run} />;
+      return <GroupRow tools={item.tools} run={run} recovered={recovered} />;
     default:
-      return <StepRow tool={item.tool} run={run} />;
+      return <StepRow tool={item.tool} run={run} recovered={recovered.has(item.tool.toolCallId)} />;
   }
 }
 
@@ -402,6 +413,12 @@ const estimateStepItem = (item: StepItem): number => (item.kind === 'quiet' ? 24
 /** A run's steps, in order. */
 export function StepList({ tools, run }: { tools: readonly ActivityTool[]; run: DurableAgentRunHandle }) {
   const items = useMemo(() => stepItems(tools), [tools]);
+  const recovered = useMemo(
+    () => recoveredFailures(tools.map((tool) => ({
+      type: 'tool_call', toolCallId: tool.toolCallId, toolName: tool.name, status: tool.status, errorCode: tool.failure?.code,
+    }))),
+    [tools],
+  );
   return (
     <VirtualRows
       items={items}
@@ -409,7 +426,7 @@ export function StepList({ tools, run }: { tools: readonly ActivityTool[]; run: 
       estimateSize={estimateStepItem}
       gap="var(--space-2)"
       data-testid="activity-steps"
-      renderRow={(item) => <StepItemRow item={item} run={run} />}
+      renderRow={(item) => <StepItemRow item={item} run={run} recovered={recovered} />}
     />
   );
 }

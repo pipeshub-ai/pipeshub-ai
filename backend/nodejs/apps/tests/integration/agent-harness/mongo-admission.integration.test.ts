@@ -18,6 +18,7 @@ import {
 import { HarnessConflictError } from '../../../src/modules/agent-harness/domain/errors';
 import { MongoDispatchOutbox } from '../../../src/libs/repositories/agent-harness/dispatch-outbox/mongo';
 import { OutboxEvent } from '../../../src/libs/repositories/outbox/schema/outbox.schema';
+import { BrokerTopic } from '../../../src/libs/types/messaging.types';
 import { ChatSession } from '../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ChatSessionMessage } from '../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import { HarnessChatSessionRepository } from '../../../src/libs/repositories/agent-harness/chat-session-repository/mongo';
@@ -123,7 +124,10 @@ describeWithMongo('Mongo durable run admission integration', function () {
     expect(await ChatSessionMessage.countDocuments()).to.equal(1);
     expect(await AgentRunModel.countDocuments()).to.equal(1);
     expect(await AgentEventModel.countDocuments()).to.equal(1);
-    expect(await OutboxEvent.countDocuments()).to.equal(1);
+    // The run's dispatch, and the admitted turn's conversation change row, which commits with it on its own topic.
+    expect(await OutboxEvent.countDocuments({ topic: BrokerTopic.AGENT_RUN_EVENTS })).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: BrokerTopic.CONVERSATION_CHANGES })).to.equal(1);
+    expect(await OutboxEvent.countDocuments()).to.equal(2);
     expect(await AgentAdmissionReceiptModel.countDocuments()).to.equal(1);
 
     try {
@@ -153,7 +157,9 @@ describeWithMongo('Mongo durable run admission integration', function () {
 
     expect(await ChatSessionMessage.countDocuments()).to.equal(1);
     expect(await AgentRunModel.countDocuments()).to.equal(1);
-    expect(await OutboxEvent.countDocuments()).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: BrokerTopic.AGENT_RUN_EVENTS })).to.equal(1);
+    expect(await OutboxEvent.countDocuments({ topic: BrokerTopic.CONVERSATION_CHANGES })).to.equal(1);
+    expect(await OutboxEvent.countDocuments()).to.equal(2);
   });
 
   it('atomically creates a durable built-in chat session', async () => {

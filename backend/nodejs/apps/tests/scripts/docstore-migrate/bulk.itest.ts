@@ -5,7 +5,7 @@ import { loadConfig } from '../../../src/scripts/docstore-migrate/config';
 import { MigrationRuntime } from '../../../src/scripts/docstore-migrate/runtime';
 import { JobState } from '../../../src/scripts/docstore-migrate/state';
 import { bulk, StoppedForTest } from '../../../src/scripts/docstore-migrate/bulk';
-import { MAPPINGS } from '../../../src/scripts/docstore-migrate/mapping';
+import { MAPPINGS, isMapped } from '../../../src/scripts/docstore-migrate/mapping';
 import { syncCredentials, verifyCredentials, verifyCredentialsFor } from '../../../src/scripts/docstore-migrate/credentials';
 import { ORG_A, identityDocs } from './fixtures/identity';
 import { at, oid } from './roundtrip';
@@ -139,6 +139,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('upper-case ids in the source: the copy, the verify and the follower agree, with no false difference', async () => {
       const row = async (): Promise<number> =>
         Number((await stack.admin((c) => c.query('SELECT count(*) AS n FROM identity.user_credentials WHERE user_id = $1', [String(UPPER_USER)]))).rows[0].n);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(await row()).to.equal(0);
+        return;
+      }
       expect(await row()).to.equal(1);
       const whole = await verifyCredentials(rt);
       expect(whole.diffs).to.deep.equal([]);
@@ -155,6 +160,11 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
     it('a mixed-case id in the source: the follower keeps the row and the verify finds no difference', async () => {
       const rows = async (): Promise<number> =>
         Number((await stack.admin((c) => c.query('SELECT count(*) AS n FROM identity.user_credentials WHERE user_id = $1', [String(MIXED_USER)]))).rows[0].n);
+      if (!isMapped('userCredentials')) {
+        // a build whose edition replaces the collection carries it through its own carrier: the generic copy leaves it alone
+        expect(await rows()).to.equal(0);
+        return;
+      }
       const hex = [...MIXED_HEX.matchAll(/[a-f]/gi)].map((m) => m.index!);
       for (const parity of [0, 1]) {
         expect(hex.some((i) => i % 2 === parity && MIXED_HEX[i] === MIXED_HEX[i]!.toLowerCase()), `lower at ${parity}`).to.equal(true);

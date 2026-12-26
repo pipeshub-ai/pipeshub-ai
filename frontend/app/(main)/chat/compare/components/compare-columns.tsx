@@ -13,6 +13,7 @@ import { useChatStore } from '../../store';
 import { cancelStreamForSlot } from '../../streaming';
 import { columnIsThinking, columnStatus } from '../column-state';
 import { chooseAnswer, retryBranch } from '../compare-controller';
+import { withReason } from '../../utils/failure-reason';
 import type { ColumnStatus, CompareTurn } from '../types';
 import type { ChatSlot, ModelInfo } from '../../types';
 
@@ -89,7 +90,7 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
             </Button>
           )}
           {onRetry && (
-            <Button size="1" variant="soft" onClick={onRetry}>
+            <Button size="1" variant="soft" color="gray" onClick={onRetry}>
               {t('chat.compare.retry')}
             </Button>
           )}
@@ -217,7 +218,7 @@ export function CompareColumns({
     turn.chooseError === 'conflict'
       ? t('chat.compare.chooseConflict')
       : turn.chooseError
-        ? t('chat.compare.chooseFailed')
+        ? withReason(t('chat.compare.chooseFailed'), turn.chooseReason)
         : null;
 
   return (

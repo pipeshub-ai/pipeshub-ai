@@ -114,12 +114,19 @@ class ProvenanceStamp:
         """``execution`` after the host's review, before anything decides or caches its provenance."""
         return execution if self._review is None else await self._review(name, execution)
 
+    def warn_if_undeclared(self, name: str) -> bool:
+        """Whether ``name`` has no rule; the first time, one ``tools.provenance_undeclared`` line for it."""
+        if self._rule(name) is not None:
+            return False
+        if name not in self._warned:
+            self._warned.add(name)
+            self._log.warning("tools.provenance_undeclared", tool=name[:128])
+        return True
+
     def provenance(self, name: str, execution: ToolExecution) -> ResultProvenance:
         rule = self._rule(name)
         if rule is None:
-            if name not in self._warned:
-                self._warned.add(name)
-                self._log.warning("tools.provenance_undeclared", tool=name[:128])
+            _ = self.warn_if_undeclared(name)
             decided = UNDECLARED
         else:
             decided = rule.provenance(ResultFacts(execution.status, execution.provenance))

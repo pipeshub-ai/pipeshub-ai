@@ -152,6 +152,20 @@ describe('UserGroupController', () => {
       }
     });
 
+    for (const name of ['Admin', 'EVERYONE', ' Standard ']) {
+      it(`refuses the reserved name ${JSON.stringify(name)} in any case`, async () => {
+        req.body = { name, type: 'custom' };
+
+        try {
+          await controller.createUserGroup(req, res);
+          expect.fail('Should have thrown an error');
+        } catch (error: any) {
+          expect(error).to.be.instanceOf(BadRequestError);
+          expect(error.message).to.equal('Group name or type "admin", "everyone", or "standard" cannot be created');
+        }
+      });
+    }
+
     it('should throw BadRequestError for unknown group type', async () => {
       req.body = { name: 'MyGroup', type: 'unknownType' };
 
@@ -451,10 +465,10 @@ describe('UserGroupController', () => {
     };
     let stored: StoredGroup[];
 
-    const group = (id: string, name: string, org: string): StoredGroup => ({
+    const group = (id: string, name: string, org: string, type = 'custom'): StoredGroup => ({
       _id: id,
       name,
-      type: 'custom',
+      type,
       orgId: new mongoose.Types.ObjectId(org),
       isDeleted: false,
       save: sinon.stub().resolves(),
@@ -535,6 +549,44 @@ describe('UserGroupController', () => {
         expect(error.statusCode).to.equal(400);
       }
       expect(stored[0]!.name).to.equal('Design');
+    });
+    it('refuses a rename to a reserved group name in another case', async () => {
+      stored.push(group('g1', 'Design', orgId));
+      req.params.groupId = 'g1';
+      req.body = { name: 'Everyone' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Design');
+    });
+
+    it('lets a renamed standard group take back its own name', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'standard' };
+
+      await controller.updateGroup(req, res);
+
+      expect(stored[0]!.name).to.equal('standard');
+      expect(res.status.calledWith(200)).to.be.true;
+    });
+
+    it('still refuses another reserved name for a standard group', async () => {
+      stored.push(group('g1', 'Members', orgId, 'standard'));
+      req.params.groupId = 'g1';
+      req.body = { name: 'admin' };
+
+      try {
+        await controller.updateGroup(req, res);
+        expect.fail('Should have thrown an error');
+      } catch (error: unknown) {
+        expect(error).to.be.instanceOf(BadRequestError);
+      }
+      expect(stored[0]!.name).to.equal('Members');
     });
   });
 
@@ -775,7 +827,7 @@ describe('UserGroupController', () => {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
 
@@ -792,7 +844,7 @@ describe('UserGroupController', () => {
         await controller.updateGroup(req, res);
         expect.fail('Should have thrown an error');
       } catch (error: any) {
-        expect(error.message).to.equal('Not Allowed');
+        expect(error.message).to.equal("The admin and everyone groups can't be renamed");
       }
     });
   });
@@ -990,6 +1042,53 @@ describe('UserGroupController', () => {
   });
 
   describe('getUsersInGroup', () => {
+    describe('HIDE_EMAIL', () => {
+      const saved = process.env.HIDE_EMAIL;
+      afterEach(() => {
+        if (saved === undefined) delete process.env.HIDE_EMAIL;
+        else process.env.HIDE_EMAIL = saved;
+      });
+
+      for (const [hide, shown] of [
+        ['true', false],
+        ['false', true],
+      ] as const) {
+        it(`members ${shown ? 'keep' : 'lose'} their email when it is ${hide}`, async () => {
+          process.env.HIDE_EMAIL = hide;
+          req.params.groupId = 'g1';
+          req.query = { page: '1', limit: '25' };
+          const id = new mongoose.Types.ObjectId();
+          sinon.stub(UserGroups, 'findOne').returns({
+            lean: sinon.stub().returns({
+              exec: sinon.stub().resolves({ _id: 'g1', users: [id] }),
+            }),
+          } as any);
+          sinon.stub(Users, 'find').returns({
+            select: sinon.stub().returns({
+              skip: sinon.stub().returns({
+                limit: sinon.stub().returns({
+                  lean: sinon.stub().returns({
+                    exec: sinon.stub().resolves([{ _id: id, fullName: 'Alice', email: 'alice@test.com' }]),
+                  }),
+                }),
+              }),
+            }),
+          } as any);
+          sinon.stub(Users, 'countDocuments').resolves(1);
+          sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(false);
+          sinon.stub(UserDisplayPicture, 'find').returns({
+            lean: sinon.stub().returns({ exec: sinon.stub().resolves([]) }),
+          } as any);
+
+          await controller.getUsersInGroup(req, res);
+
+          const [user] = res.json.firstCall.args[0].users;
+          expect(user.fullName).to.equal('Alice');
+          expect(Object.prototype.hasOwnProperty.call(user, 'email')).to.equal(shown);
+        });
+      }
+    });
+
     it('should return paginated users with profilePicture', async () => {
       req.params.groupId = 'g1';
       req.query = { page: '1', limit: '25' };

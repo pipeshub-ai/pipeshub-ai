@@ -20,6 +20,9 @@ recovery leader, finishes the job:
   switched within GR are left alone (the quiet period), and a mapping with no document is left to
   the vrid purge. A writer that has been running longer than ``WRITER_DEADLINE_SECONDS`` does not
   switch, so a document the pass may purge is never switched afterwards.
+  When the janitor's ``metadataStrays`` switch is on, the same pass purges ``metadata_<vrid>`` documents
+  older than G that the mapping's ``record_metadata_doc_id`` does not name; a mapping that names no
+  metadata document leaves them all alone (a writer may yet adopt one).
 
 Both pause while the indexing members are not all known to follow the protocol (an untagged member
 is live, or the membership result is stale): the pause protects data, nothing needs re-arming.
@@ -31,10 +34,10 @@ import asyncio
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
 from app.modules.transformers.stored_write import retired_list
-from app.telemetry.modules.record_storage_metrics import record_retention
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 if TYPE_CHECKING:
@@ -43,6 +46,7 @@ if TYPE_CHECKING:
 
     from app.modules.transformers.blob_storage import BlobStorage
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
+    from app.services.janitor.settings import TaskSettings
     from app.services.messaging.membership import MembershipVerdict
 
 #: GR: how long a retired document is fenced, and how old a retired entry must be, before its purge.
@@ -52,6 +56,8 @@ STRAY_GRACE_SECONDS = 60 * 60
 STRAYS_PER_TICK = 20
 DEFAULT_PAGE_SIZE = 200
 MAPPING = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
+#: The janitor switch (``dataRetention.tasks``) for the replaced-metadata part of the stray pass.
+METADATA_STRAYS_TASK = "metadataStrays"
 
 
 @dataclass
@@ -62,6 +68,8 @@ class StoredRetentionReport:
     held_no_fence: int = 0
     fingerprints: int = 0
     strays_purged: int = 0
+    metadata_strays_purged: int = 0
+    metadata_strays_would_purge: int = 0
     paused: bool = False
     failed: int = 0
     # Mappings with no organisation: nothing is read or purged for them.
@@ -69,7 +77,10 @@ class StoredRetentionReport:
     interrupted: bool = False
 
     def add(self, other: StoredRetentionReport) -> None:
-        for name in ("scanned", "purged", "marked", "held_no_fence", "fingerprints", "strays_purged", "failed", "skipped_no_org"):
+        for name in (
+            "scanned", "purged", "marked", "held_no_fence", "fingerprints", "strays_purged",
+            "metadata_strays_purged", "metadata_strays_would_purge", "failed", "skipped_no_org",
+        ):
             setattr(self, name, getattr(self, name) + getattr(other, name))
         self.paused = self.paused or other.paused
         self.interrupted = self.interrupted or other.interrupted
@@ -121,7 +132,7 @@ class StoredRecordRetention:
                         await self._retire_entries(vrid, org_id, report)
             except Exception as exc:
                 report.failed += 1
-                record_retention("stored_record", "failed")
+                platform_events.emit("record.retention.swept", kind="stored_record", outcome="failed")
                 self.logger.warning(
                     "Stored-record retention: %s not finished; next pass retries: %s: %s",
                     vrid, type(exc).__name__, exc,
@@ -130,10 +141,15 @@ class StoredRecordRetention:
         return next_key, report
 
     async def run_strays(
-        self, after_key: str | None, *, still_leader: Callable[[], bool] | None = None,
+        self,
+        after_key: str | None,
+        *,
+        still_leader: Callable[[], bool] | None = None,
+        metadata: TaskSettings | None = None,
     ) -> tuple[str | None, StoredRetentionReport]:
         """The stray pass over up to ``strays_per_tick`` mappings after ``after_key``; returns the key to
-        continue from (None at the end, so the next call starts over)."""
+        continue from (None at the end, so the next call starts over). ``metadata`` is the ``metadataStrays``
+        switch; None or disabled leaves metadata documents alone."""
         report = StoredRetentionReport()
         pointers = await self.graph.get_switch_pointers(after_key, self.strays_per_tick)
         if not pointers:
@@ -150,10 +166,10 @@ class StoredRecordRetention:
                 continue
             try:
                 with for_org(org_id, job="stored_retention"):
-                    await self._collect_strays(vrid, org_id, report)
+                    await self._collect_strays(vrid, org_id, report, metadata=metadata)
             except Exception as exc:
                 report.failed += 1
-                record_retention("stored_record", "failed")
+                platform_events.emit("record.retention.swept", kind="stored_record", outcome="failed")
                 self.logger.warning(
                     "Stored-record stray pass: %s not finished; next cycle retries: %s: %s",
                     vrid, type(exc).__name__, exc,
@@ -169,7 +185,7 @@ class StoredRecordRetention:
         verdict = await self._membership()
         if not verdict.ok:
             report.paused = True
-            record_retention("stored_record", "paused_membership")
+            platform_events.emit("record.retention.swept", kind="stored_record", outcome="paused_membership")
             return True
         return False
 
@@ -179,7 +195,7 @@ class StoredRecordRetention:
         if vrid and org_id:
             return vrid, str(org_id)
         report.skipped_no_org += 1
-        record_retention("stored_record", "skipped_no_org")
+        platform_events.emit("record.retention.swept", kind="stored_record", outcome="skipped_no_org")
         self.logger.warning("Stored-record retention: mapping %r has no organisation and is skipped", vrid)
         return None
 
@@ -198,7 +214,7 @@ class StoredRecordRetention:
             return
         if self._is_fingerprint(mapping):
             report.fingerprints += 1
-            record_retention("stored_record", "skipped_fingerprint")
+            platform_events.emit("record.retention.swept", kind="stored_record", outcome="skipped_fingerprint")
             return
         now = self._now_ms()
         mapped = mapping.get("documentId")
@@ -222,7 +238,7 @@ class StoredRecordRetention:
                 outcome = await self.blob._retire_document(org_id, document)
                 if outcome == "unavailable":
                     report.held_no_fence += 1
-                    record_retention("stored_record", "held_no_fence")
+                    platform_events.emit("record.retention.swept", kind="stored_record", outcome="held_no_fence")
                 elif outcome == "gone":
                     changed = True
                     continue
@@ -241,7 +257,7 @@ class StoredRecordRetention:
                 continue
             await self.blob.purge_document(org_id, document)
             report.purged += 1
-            record_retention("stored_record", "purged")
+            platform_events.emit("record.retention.swept", kind="stored_record", outcome="purged")
             changed = True
         if changed:
             # No bump: a sweep never makes a writer retry. A refusal means a switch landed; the next pass redoes it.
@@ -249,7 +265,9 @@ class StoredRecordRetention:
                 vrid, MAPPING, {"retired": keep}, {"switchSeq": mapping.get("switchSeq")},
             )
 
-    async def _collect_strays(self, vrid: str, org_id: str, report: StoredRetentionReport) -> None:
+    async def _collect_strays(
+        self, vrid: str, org_id: str, report: StoredRetentionReport, *, metadata: TaskSettings | None = None,
+    ) -> None:
         mapping = await self.graph.get_document(vrid, MAPPING)
         if not mapping or not mapping.get("documentId"):
             return
@@ -263,19 +281,39 @@ class StoredRecordRetention:
         # entry. One that does not (an older release, mid-rollout) would list a copy a writer has just
         # made and not yet switched to: nothing is purged from its answer.
         if any("retiredAt" not in d for d in candidates):
-            record_retention("stored_record", "held_no_age_filter")
+            platform_events.emit("record.retention.swept", kind="stored_record", outcome="held_no_age_filter")
             return
+        with_metadata = metadata is not None and metadata.enabled
         for document in candidates:
-            if document.get("documentName") != f"record_{vrid}":
+            name = document.get("documentName")
+            is_metadata = name == f"metadata_{vrid}"
+            if name != f"record_{vrid}" and not (is_metadata and with_metadata):
                 continue
             document_id = str(document["_id"])
             fresh = await self.graph.get_document(vrid, MAPPING)
             if not fresh or not fresh.get("documentId"):
                 return
             named = {fresh.get("documentId")} | {e.get("doc") for e in retired_list(fresh)}
+            if is_metadata:
+                mapped_metadata = fresh.get("record_metadata_doc_id")
+                if not mapped_metadata or document_id in named or document_id == mapped_metadata:
+                    continue
+                if metadata.dry_run:
+                    report.metadata_strays_would_purge += 1
+                    platform_events.emit("record.retention.swept", kind="stored_record", outcome="stray_metadata_would_purge")
+                    self.logger.info(
+                        "Stored-record stray pass (dry run): would purge metadata document %s of %s; %s is mapped",
+                        document_id, vrid, mapped_metadata,
+                    )
+                    continue
+                await self.blob.purge_document(org_id, document_id)
+                report.metadata_strays_purged += 1
+                platform_events.emit("record.retention.swept", kind="stored_record", outcome="stray_metadata_purged")
+                await asyncio.sleep(0)
+                continue
             if document_id in named:
                 continue
             await self.blob.purge_document(org_id, document_id)
             report.strays_purged += 1
-            record_retention("stored_record", "stray_purged")
+            platform_events.emit("record.retention.swept", kind="stored_record", outcome="stray_purged")
             await asyncio.sleep(0)

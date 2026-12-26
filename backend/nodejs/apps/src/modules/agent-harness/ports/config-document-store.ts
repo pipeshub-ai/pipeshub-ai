@@ -3,6 +3,11 @@ export interface ConfigDocument<T> {
   value: T | null;
   /** Opaque; pass back to `replace` for compare-and-set. null when absent. */
   revision: string | null;
+  /**
+   * Set by a store that holds a previous key (a key rotation) when only that key opened the value: `value` is then
+   * null and `revision` is that value, so the next write re-seals exactly it under the current key.
+   */
+  openedWith?: 'previous';
 }
 
 /**

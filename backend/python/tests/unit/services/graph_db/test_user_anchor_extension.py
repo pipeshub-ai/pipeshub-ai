@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.common.org_scope import aql_user_in_org, cypher_user_in_org
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 ORG, USER = "org-1", "user-1"
@@ -40,10 +41,15 @@ def _arango(cls: type[ArangoHTTPProvider]) -> ArangoHTTPProvider:
 
 
 @pytest.mark.parametrize("read", ["connector", "kb"])
-async def test_the_default_matches_the_user_by_id(read: str) -> None:
+async def test_the_default_matches_the_user_by_id_in_the_request_org(read: str) -> None:
     p = _neo4j(Neo4jProvider)
     await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
-    assert ":User {userId: $userId})" in p.client.execute_query.await_args.args[0]
+    call = p.client.execute_query.await_args
+    var = "u" if read == "connector" else "userDoc"
+    # the user's own node in the request org (cypher_user_in_org), one row: never another org's node through a membership edge
+    assert f"MATCH ({var}:User {{userId: $userId}}) WHERE {cypher_user_in_org(var, '$orgId')} WITH {var} LIMIT 1" in call.args[0]
+    assert "BELONGS_TO" not in call.args[0].split("RETURN")[0].split("WITH " + var + " LIMIT 1")[0]
+    assert (call.kwargs.get("parameters") or call.args[1])["orgId"] == ORG
 
 
 @pytest.mark.parametrize("read", ["connector", "kb"])
@@ -64,12 +70,14 @@ async def test_a_subclass_narrows_both_arango_queries_and_binds_what_it_adds(rea
     assert (call.kwargs.get("bind_vars") or call.args[1])["orgId"] == ORG
 
 
-async def test_the_arango_default_binds_nothing_new() -> None:
+@pytest.mark.parametrize("read", ["connector", "kb"])
+async def test_the_arango_default_matches_the_user_in_the_request_org(read: str) -> None:
     p = _arango(ArangoHTTPProvider)
-    await p._get_kb_virtual_ids(USER, ORG)
+    await (p._get_virtual_ids_for_connector(USER, ORG, "conn-1") if read == "connector" else p._get_kb_virtual_ids(USER, ORG))
     call = p.execute_query.await_args
-    assert "FILTER user.userId == @userId\n" in call.args[0]
-    assert "orgId" not in (call.kwargs.get("bind_vars") or call.args[1])
+    # the user's own node in the request org (aql_user_in_org), one row: never another org's node through a membership edge
+    assert f"FILTER user.userId == @userId FILTER {aql_user_in_org('user', '@anchorOrgId')} LIMIT 1" in call.args[0]
+    assert (call.kwargs.get("bind_vars") or call.args[1])["anchorOrgId"] == ORG
 
 
 async def test_the_accessible_read_resolves_the_asking_user_through_the_extension_point() -> None:

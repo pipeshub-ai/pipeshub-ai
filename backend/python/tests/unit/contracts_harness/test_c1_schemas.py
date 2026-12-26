@@ -46,7 +46,7 @@ EXPECTED_CORE_WRITERS = {
         "input.consumed", "turn.started", "turn.completed", "model.request", "model.response",
         "message.completed", "reasoning.completed", "tool.intent", "tool.denied",
         "tool.unknown", "tool.reconciled", "interaction.requested", "workspace.committed",
-        "context.compacted", "context.cleared", "task.created", "task.updated", "usage.recorded",
+        "context.compacted", "context.cleared", "context.noted", "task.created", "task.updated", "usage.recorded",
         "loop.state_saved",
         # G-05 (GA-04): what the run's verify gate found when it said it was done.
         "verification.recorded",
@@ -196,6 +196,8 @@ def test_ext_event_catalog() -> None:
         "x.pipeshub.provenance.recorded": {"worker"},
         # One approval of an ask that needs several approvals.
         "x.pipeshub.approval.counted": {"node"},
+        # ADR-SCH-01 D3: the schedule an approval in chat made, so the approval makes one schedule only.
+        "x.pipeshub.schedule.created": {"node"},
         "x.pipeshub.artifact.publish_intent": {"worker"},
         "x.pipeshub.artifact.published": {"worker"},
         "x.pipeshub.artifact.presented": {"worker"},

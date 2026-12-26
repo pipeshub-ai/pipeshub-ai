@@ -14,14 +14,14 @@ from tests.integration.test_tool_bounds_neo4j_e2e import (  # noqa: F401
     RG,
     _rec,
     bfs,
+    fresh_w,
     nodes,
-    w,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900)]
 
 
-async def _seed_unplaced(w) -> None:  # noqa: F811
+async def _seed_unplaced(w) -> None:
     now = get_epoch_timestamp_in_ms()
     st = {"createdAtTimestamp": now, "updatedAtTimestamp": now}
     ids = [w.n("U1"), w.n("U2")]
@@ -35,7 +35,9 @@ async def _seed_unplaced(w) -> None:  # noqa: F811
 
 
 @pytest.mark.parametrize("depth", [1, 2, 3])
-async def test_unplaced(w, depth) -> None:  # noqa: F811
+# Each case adds records to the world, so it takes one of its own.
+async def test_unplaced(fresh_w, depth) -> None:  # noqa: F811
+    w = fresh_w
     await _seed_unplaced(w)
     items, _, _ = await nodes(w, w.app, "app", flattened=True, depth=depth, limit=1000)
     got = {i.id for i in items}

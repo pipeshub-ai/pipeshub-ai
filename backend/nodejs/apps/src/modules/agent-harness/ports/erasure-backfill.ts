@@ -64,8 +64,10 @@ export interface ErasureBackfillStore<Tx> {
     to: BackfillCursor,
     tx?: Tx,
   ): Promise<boolean>;
+  /** Only the org's items of the plan: a session of another org named here is left as it is. */
   setItemStates(
     digest: string,
+    orgId: string,
     states: ReadonlyArray<{ sessionId: string; state: BackfillItemState }>,
     tx?: Tx,
   ): Promise<void>;

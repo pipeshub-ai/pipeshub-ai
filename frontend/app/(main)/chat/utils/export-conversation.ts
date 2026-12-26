@@ -7,6 +7,9 @@ import type { ConversationMessage } from '../types';
 import { stripAnswerMarkers } from './parse-download-markers';
 import { saveTextFile } from './save-text-file';
 import { safeFileStem } from './file-name';
+import { chatExtension } from '@/config';
+import { answerErrorText, isCutOffAnswer } from '../harness-errors';
+import type { RowCustom } from '../chat-extension';
 
 export interface ExportLabels {
   you: string;
@@ -91,13 +94,18 @@ export function buildConversationMarkdown(
   for (const message of messages) {
     if (message.role === 'user') {
       const text = getThreadMessagePlainText(message).trim();
-      if (text) blocks.push(`## ${labels.you}\n\n${text}`);
+      const author = chatExtension.answer.questionAuthorName((message.metadata?.custom ?? {}) as RowCustom);
+      if (text) blocks.push(`## ${author ?? labels.you}\n\n${text}`);
     } else if (message.role === 'assistant') {
       const text = answerText(message);
       if (!text) continue;
       const maps = message.metadata?.custom?.citationMaps as CitationMaps | undefined;
       const sources = sourceLines(text, maps);
       const block = [`## ${labels.assistant}`, text];
+      // A cut-off answer is exported with its notice, never as if it were complete.
+      const failure = message.metadata?.custom?.streamError as { code?: string } | undefined;
+      const notice = isCutOffAnswer(failure?.code) ? answerErrorText(failure?.code) : null;
+      if (notice) block.push(`> ${notice}`);
       if (sources.length > 0) block.push(`**${labels.sources}**\n\n${sources.join('\n')}`);
       blocks.push(block.join('\n\n'));
     }

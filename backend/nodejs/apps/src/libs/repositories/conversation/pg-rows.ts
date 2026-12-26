@@ -5,7 +5,6 @@
  */
 import {
   shapeAppliedFilters,
-  shapeCitationMetadata,
   shapeCitationRef,
   shapeFeedback,
   shapeFollowUp,
@@ -16,12 +15,23 @@ import {
   shapeAttachment,
   shapeHarnessFields,
 } from './pg-schema';
+import {
+  asOfItsOwner,
+  HANDED_OVER,
+  ownersFailures,
+  stripHandOvers,
+  type HandedChat,
+} from './chat-files';
+import { clean } from './stored-shapes';
+
+/** Also exported here, beside the row conversions, for callers that import it from this module. */
+export { storedCitationMetadata } from './stored-shapes';
+import { sanitizeUnavailableTools } from '../../../modules/enterprise_search/utils/unavailable-tools';
 import type {
   ChatSessionDto,
   CitationDto,
   MessageDto,
   MessageRow,
-  NewCitation,
   NewMessage,
   SessionErrorDto,
 } from './types';
@@ -56,6 +66,9 @@ export interface SessionRow {
   version: number;
   nulls: string[];
   is_pinned: boolean;
+  rev: number;
+  is_temporary: boolean;
+  expires_at: Date | null;
   created_at: Date;
   updated_at: Date;
   shared_with: Array<{ userId: string; accessLevel: 'read' | 'write' }>;
@@ -81,12 +94,22 @@ export interface MessageSqlRow {
   tools: unknown[];
   reasoning: unknown[];
   parts: unknown[];
+  unavailable_tools: unknown[];
+  /** The version of the stored content; its label columns are never selected with it. */
+  label_ver: string | null;
   created_at: Date;
   updated_at: Date;
   sender_id?: string | null;
   harness?: Record<string, unknown> | null;
+  author_user_id?: string | null;
+  requested_by?: string | null;
+  in_reply_to?: string | null;
+  change_rev?: number | null;
+  consent?: unknown;
   /** Only when the read asked for labels. */
   label?: unknown;
+  /** The row's chat, when it was handed over (`asOfItsOwner`). */
+  handed?: HandedChat | null;
 }
 
 export interface CitationSqlRow {
@@ -144,6 +167,10 @@ export function sessionDto(
   orgId: string,
   s: SessionShape,
 ): ChatSessionDto {
+  // Of a chat that was handed over, only its owner's own failures (`withoutHandOvers`).
+  const failures = r.metadata?.[HANDED_OVER]
+    ? ownersFailures(r.user_id, r.conversation_errors, r.fail_reason)
+    : { errors: r.conversation_errors, failReason: r.fail_reason };
   const o: Record<string, unknown> = {
     _id: r.id,
     orgId,
@@ -153,19 +180,21 @@ export function sessionDto(
     isDeleted: r.is_deleted,
     isArchived: r.is_archived,
     modelInfo: r.model_info,
-    conversationErrors: sessionErrors(r.conversation_errors, s.doc),
+    conversationErrors: sessionErrors(failures.errors, s.doc),
   };
   put(o, 'title', r.title);
   put(o, 'shareLink', r.share_link);
   if (!s.omitSharedWith) o.sharedWith = r.shared_with;
   // A pin belongs to its owner, so a list of chats shared with the reader never shows it.
   if (r.is_pinned && !s.omitSharedWith) o.isPinned = true;
+  if (r.is_temporary) o.isTemporary = true;
+  put(o, 'expiresAt', r.expires_at);
   put(o, 'deletedBy', r.deleted_by);
   if (r.archived_by !== null) o.archivedBy = r.archived_by;
   else if (r.nulls.includes('archived_by')) o.archivedBy = null;
   if (r.last_activity_at) o.lastActivityAt = r.last_activity_at.getTime();
   put(o, 'status', r.status);
-  put(o, 'failReason', r.fail_reason);
+  put(o, 'failReason', failures.failReason);
   if (r.metadata) o.metadata = s.doc ? asMap(r.metadata) : r.metadata;
   put(o, 'agentKey', r.agent_key);
   put(o, 'conversationSource', r.conversation_source);
@@ -175,6 +204,8 @@ export function sessionDto(
     o.compactedAtTimestamp = Number(r.compacted_at_timestamp);
   put(o, 'projectId', r.project_id);
   put(o, 'projectVisibility', r.project_visibility);
+  // The change counter readers holding a copy compare, as the document store returns it.
+  o.rev = r.rev;
   o.createdAt = r.created_at;
   o.updatedAt = r.updated_at;
   if (s.version) o.__v = r.version;
@@ -182,7 +213,7 @@ export function sessionDto(
     o.sessionType = r.session_type;
     o.nextSeq = r.next_seq ?? 0;
   }
-  return o as unknown as ChatSessionDto;
+  return stripHandOvers(o) as unknown as ChatSessionDto;
 }
 
 /** The fields a new session is created with, as the document store would have stored them. */
@@ -209,8 +240,6 @@ export function storedModelInfo(
   return out;
 }
 
-const clean = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? null)) as T;
-
 /** A feedback entry as the document schema stored it: unknown fields dropped, defaults filled. */
 export const storedFeedback = (
   f: Record<string, unknown>,
@@ -222,12 +251,14 @@ export interface StoredMessage {
   feedback: unknown[];
   metadata: Record<string, unknown> | null;
   modelInfo: Record<string, unknown>;
-  appliedFilters: Record<string, unknown>;
+  /** Null when the message carried no scope: the document store keeps the field absent then. */
+  appliedFilters: Record<string, unknown> | null;
   attachments: unknown[];
   referenceData: unknown[];
   tools: unknown[];
   reasoning: unknown[];
   parts: unknown[];
+  unavailableTools: unknown[];
   senderId: string | null;
   label: unknown;
   harness: Record<string, unknown> | null;
@@ -258,12 +289,16 @@ export function storedMessage(m: NewMessage): StoredMessage {
       m.modelInfo as unknown as Record<string, unknown> | undefined,
       MESSAGE_MODEL_FIELDS,
     ),
-    appliedFilters: clean(shapeAppliedFilters(m.appliedFilters)),
+    appliedFilters:
+      m.appliedFilters == null
+        ? null
+        : clean(shapeAppliedFilters(m.appliedFilters)),
     attachments: each(m.attachments, shapeAttachment),
     referenceData,
     tools,
     reasoning,
     parts,
+    unavailableTools: sanitizeUnavailableTools(m.unavailableTools),
     senderId: m.senderId != null ? String(m.senderId) : null,
     label: m.label != null ? clean(m.label) : null,
     harness: clean(shapeHarnessFields(m)),
@@ -274,6 +309,7 @@ export function messageDto(
   r: MessageSqlRow,
   orgId: string,
   citationDocs?: Map<string, CitationDto | undefined>,
+  withSender = false,
 ): MessageRow {
   const o: Record<string, unknown> = {
     _id: r.id,
@@ -290,11 +326,11 @@ export function messageDto(
     followUpQuestions: r.follow_up_questions,
     feedback: r.feedback,
     modelInfo: r.model_info,
-    appliedFilters: r.applied_filters,
     attachments: r.attachments,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   };
+  put(o, 'appliedFilters', r.applied_filters);
   put(o, 'contentFormat', r.content_format);
   put(o, 'status', r.status);
   put(o, 'confidence', r.confidence);
@@ -303,10 +339,28 @@ export function messageDto(
   o.tools = r.tools;
   o.reasoning = r.reasoning;
   o.parts = r.parts;
+  // Absent when none, as the document schema kept it.
+  if (r.unavailable_tools.length) o.unavailableTools = r.unavailable_tools;
   put(o, 'senderId', r.sender_id);
   if (r.harness) Object.assign(o, r.harness);
+  // Who put the files there stays in the store.
+  delete o.filesPutBy;
   put(o, 'label', r.label);
-  return { dto: o as unknown as MessageDto };
+  // The answer's provenance and its label history stay in their columns: a row read back never carries them.
+  put(o, 'labelVer', r.label_ver);
+  put(o, 'authorUserId', r.author_user_id);
+  put(o, 'requestedBy', r.requested_by);
+  put(o, 'inReplyTo', r.in_reply_to);
+  put(o, 'changeRev', r.change_rev);
+  // An answer's share, as the document store returns it; whom it covers and who asked stay on the server.
+  put(o, 'consent', r.consent);
+  return {
+    dto: asOfItsOwner(
+      o,
+      r.handed ?? undefined,
+      withSender,
+    ) as unknown as MessageDto,
+  };
 }
 
 export function citationDto(
@@ -325,8 +379,3 @@ export function citationDto(
   if (withVersion) o.__v = r.version;
   return o as unknown as CitationDto;
 }
-
-/** Citation metadata as the document schema stored it: its fields only, defaults filled, an id on each bounding box. */
-export const storedCitationMetadata = (
-  c: NewCitation,
-): Record<string, unknown> => clean(shapeCitationMetadata(c.metadata));

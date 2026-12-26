@@ -60,14 +60,14 @@ function HeaderCell({
         size="1"
         color="gray"
         onClick={() => onSort(field)}
+        className="table-sort-button"
         style={{ margin: 0, padding: 0, gap: 2, height: 'auto' }}
       >
         {text}
-        <MaterialIcon
-          name={isActive ? (sortOrder === 'asc' ? 'arrow_drop_up' : 'arrow_drop_down') : 'unfold_more'}
-          size={14}
-          color={isActive ? 'var(--slate-12)' : 'var(--slate-11)'}
-        />
+        {/* One arrow that rotates for descending; unsorted columns show it faintly on hover */}
+        <span aria-hidden="true" className="table-sort-arrow" data-dir={isActive ? sortOrder : 'none'}>
+          <MaterialIcon name="arrow_upward" size={13} color={isActive ? 'var(--slate-12)' : 'var(--slate-11)'} />
+        </span>
       </Button>
     </Box>
   );
@@ -129,6 +129,11 @@ function ListRow({
             {item.version > 1 && (
               <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }}>
                 v{item.version}
+              </Badge>
+            )}
+            {item.sourceRemoved && (
+              <Badge size="1" color="gray" variant="soft" style={{ flexShrink: 0 }} title={t('artifacts.sourceRemoved.hint')}>
+                {t('artifacts.sourceRemoved.label')}
               </Badge>
             )}
           </Flex>

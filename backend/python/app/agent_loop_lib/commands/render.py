@@ -35,7 +35,8 @@ COMMAND_ARGUMENTS_RULE = (
 _TYPED_RE = re.compile(r"^/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\s+(.*))?$", re.DOTALL)
 _TOKEN_RE = re.compile(r'(?:([a-z][a-z0-9_]*)=)?(?:"((?:[^"\\]|\\.)*)"|(\S+))', re.DOTALL)
 _ESCAPE_RE = re.compile(r'\\(["\\])')
-_PLACEHOLDER_RE = re.compile(r"\$(ARGUMENTS|[1-9]|[a-z][a-z0-9_]*)")
+# `$1`-`$9` are positional only when no digit, or decimal or thousands part, follows: `$500,000` and `$1.2M` stay text.
+_PLACEHOLDER_RE = re.compile(r"\$(ARGUMENTS|[1-9](?![0-9]|[.,][0-9])|[a-z][a-z0-9_]*)")
 
 
 def utf16_units(text: str) -> int:

@@ -17,7 +17,7 @@ import { isOAuthType } from '@/app/(main)/workspace/connectors/utils/auth-helper
 import { interactionAction } from '../../interaction-wording';
 import { rejectedTime } from '../../connect-cards';
 import type { ApprovalDecision, ConnectTarget, PendingApproval } from '../../types';
-import { activeCardStyle, PausedLine, refusalKey, TARGET } from './approval-card';
+import { activeCardStyle, PausedLine, refusalText, TARGET } from './approval-card';
 
 /** Where the person's sign-in for the item stands: what the Connect button does. */
 type Signin =
@@ -151,7 +151,7 @@ export function ConnectCard({ card, onDecide, isOwner, active = false, paused = 
 
   if (!target) return null;
   const item = target.item;
-  const refused = card.errorCode ? refusalKey(card.errorCode) ?? 'approvalCard.failed' : null;
+  const refused = card.errorCode ? refusalText(t, card.errorCode, card.errorMessage) : null;
 
   const openPage = () => {
     window.open(target.connectPath, '_blank', 'noopener');
@@ -243,7 +243,7 @@ export function ConnectCard({ card, onDecide, isOwner, active = false, paused = 
         ) : null}
         {refused ? (
           <Text size="2" color="red" role="alert">
-            {t(refused)}
+            {refused}
           </Text>
         ) : null}
         <Flex gap="2" justify="end" wrap="wrap" direction={isMobile ? 'column-reverse' : 'row'}>

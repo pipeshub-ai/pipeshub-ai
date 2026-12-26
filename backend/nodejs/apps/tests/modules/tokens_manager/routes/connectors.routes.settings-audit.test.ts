@@ -41,6 +41,7 @@ const SAVES: Save[] = [
   { name: 'O1 OAuth app create', method: 'POST', path: `${O}/Jira`, body: { oauthInstanceName: 'Jira app', config: { clientSecret: SECRET } }, saved: { success: true, oauthConfig: { _id: CREATED } }, event: 'config.connector_oauth_app.create', reason: null, target: CREATED },
   { name: 'O2 OAuth app update', method: 'PUT', path: `${O}/Jira/${ID}`, body: { config: { clientSecret: SECRET } }, event: 'config.connector_oauth_app.update', reason: null, target: ID },
   { name: 'O3 OAuth app delete', method: 'DELETE', path: `${O}/Jira/${ID}`, event: 'config.connector_oauth_app.delete', reason: null, target: ID },
+  { name: 'C10 records when off', method: 'PUT', path: `${C}/${ID}/records-when-off`, body: { recordsWhenOff: 'hide' }, event: 'config.connector.update', reason: 'records_when_off', target: ID },
 ]
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -151,7 +152,7 @@ describe('Connector settings saved by the connector service: config audit lines'
       it(`${JSON.stringify(body)} -> reason ${reason}`, async () => {
         // A sync toggle reads the connector first, and after the save its config, for the schedule.
         h.backend.on('GET', `${C}/${ID}`, { status: 200, body: { connector: { _key: ID, type: 'Jira', isActive: false } } })
-        h.backend.on('GET', `${C}/${ID}/config`, { status: 200, body: { success: true, config: { type: 'Jira', isActive: false, config: { sync: null } } } })
+        h.backend.on('GET', `${C}/internal/all-scheduled`, { status: 200, body: { success: true, items: [{ connectorId: ID, type: 'Jira', orgId: ADMIN.orgId, isActive: false, sync: {} }], hasMore: false } })
         h.backend.on('POST', toggle, { status: 200, body: { success: true } })
         const { id, status, lines } = await send('POST', toggle, body)
         // The schedule reconcile runs after the answer; let it end before the harness closes.

@@ -3,8 +3,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Box, Button, Flex, Text, IconButton } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { pressable } from '@/app/components/ui/pressable';
 import { FileIcon } from '@/app/components/ui/file-icon';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
 import { FilePreviewRenderer } from './renderers/file-preview-renderer';
 import { FileDetailsTab } from './file-details-tab';
@@ -13,7 +13,7 @@ import { VersionSwitcher } from './version-switcher';
 import { useTranslation } from 'react-i18next';
 import { useCitationSync } from './use-citation-sync';
 import { usePdfZoom } from './use-pdf-zoom';
-import { downloadPreviewFile, shouldShowPagination, resolvePreviewIconExtension } from './utils';
+import { downloadPreviewFile, getRendererType, shouldShowPagination, resolvePreviewIconExtension } from './utils';
 import { resolveWebUrl } from './resolve-web-url';
 import { useOrgHref } from '@/lib/navigation';
 import {
@@ -27,6 +27,7 @@ import {
   PREVIEW_TOOLBAR_PAGE,
   PREVIEW_TOOLBAR_VALUE,
 } from './preview-toolbar-styles';
+import { PreviewLoader } from './preview-loader';
 
 export function FilePreviewMobile({
   file,
@@ -46,6 +47,7 @@ export function FilePreviewMobile({
   latestVersion,
   onVersionChange,
   isSwitchingVersion,
+  defaultTab,
 }: FilePreviewProps) {
   const { t } = useTranslation();
   const hasCitations = citations && citations.length > 0;
@@ -54,7 +56,7 @@ export function FilePreviewMobile({
     !!showDownload && !isLoading && !hasError && (!!file.blob || !!file.url);
   const externalWebUrl = resolveWebUrl(recordDetails?.record, file.webUrl);
   const linkedWebUrl = useOrgHref(externalWebUrl ?? undefined);
-  const [showFileInfo, setShowFileInfo] = useState(false);
+  const [showFileInfo, setShowFileInfo] = useState(defaultTab === 'file-details' && !hideFileDetails);
   const [showCitationsSheet, setShowCitationsSheet] = useState(false);
   const [currentPage, setCurrentPage] = useState(initialPage ?? 1);
   const [totalPages, setTotalPages] = useState<number | null>(null);
@@ -144,6 +146,7 @@ export function FilePreviewMobile({
 
   return (
     <Box
+      className="fullscreen-view"
       style={{
         position: 'fixed',
         inset: 0,
@@ -211,13 +214,13 @@ export function FilePreviewMobile({
 
         <Flex align="center" gap="1" style={{ flexShrink: 0 }}>
           {onChat && (
-            <Button size="1" variant="surface" onClick={onChat}>
+            <Button className="touch-hit" size="1" variant="soft" onClick={onChat} style={{ fontWeight: 500, gap: 'var(--space-1)', cursor: 'pointer' }}>
               <MaterialIcon name="assistant" size={16} />
               {t('kb.chatWithSelection')}
             </Button>
           )}
           {canDownload && (
-            <IconButton className="touch-hit"
+            <IconButton className="touch-size"
               variant="ghost"
               color="gray"
               size="1"
@@ -234,7 +237,7 @@ export function FilePreviewMobile({
               <MaterialIcon name="download" size={16} color="var(--slate-11)" />
             </IconButton>
           )}
-          <IconButton className="touch-hit"
+          <IconButton className="touch-size"
             variant="ghost"
             color="gray"
             size="1"
@@ -253,7 +256,7 @@ export function FilePreviewMobile({
           <Flex
             direction="column"
             style={{ height: '100%', overflow: 'auto' }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {/* Back button header */}
             <Flex
@@ -297,18 +300,10 @@ export function FilePreviewMobile({
               transition: 'height 0.2s ease',
               boxSizing: 'border-box',
             }}
-            className="file-preview-scroll-area"
+            className="file-preview-scroll-area keep-scrollbar"
           >
             {isLoading ? (
-              <Flex
-                align="center"
-                justify="center"
-                direction="column"
-                gap="3"
-                style={{ height: '100%' }}
-              >
-                <LottieLoader variant="loader" size={40} showLabel />
-              </Flex>
+              <PreviewLoader />
             ) : hasError ? (
               <Flex
                 direction="column"
@@ -325,6 +320,9 @@ export function FilePreviewMobile({
             ) : (
               <Box
                 style={{
+                  // The PDF viewer fills its parent (height: 100%) and draws no pages without a
+                  // definite height. Other previews keep an auto height so long ones scroll here.
+                  height: getRendererType(file.type || '', file.name) === 'pdf' ? '100%' : undefined,
                   minHeight: '100%',
                   width: '100%',
                   maxWidth: '100%',
@@ -338,6 +336,7 @@ export function FilePreviewMobile({
                   fileName={file.name}
                   fileType={file.type}
                   fileBlob={file.blob}
+                  rangeSource={file.rangeSource}
                   webUrl={linkedWebUrl}
                   previewRenderable={file.previewRenderable}
                   pagination={paginationControls}
@@ -490,7 +489,7 @@ export function FilePreviewMobile({
                   zIndex: 20,
                   isolation: 'isolate',
                 }}
-                onClick={() => setShowCitationsSheet(true)}
+                {...pressable(() => setShowCitationsSheet(true))}
               >
                 <Text size="1" style={{ color: 'var(--accent-12)', whiteSpace: 'nowrap' }}>
                   {t('filePreview.viewCitations')}
@@ -542,7 +541,7 @@ export function FilePreviewMobile({
             <Flex
               direction="column"
               gap="2"
-              className="file-preview-scroll-area"
+              className="file-preview-scroll-area keep-scrollbar"
               style={{ flex: 1, overflow: 'auto'}}
             >
               {citations!.map((citation, index) => (

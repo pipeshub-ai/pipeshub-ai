@@ -182,6 +182,43 @@ describe('the identity control', () => {
     );
     expect(screen.getByText('Try again')).toBeTruthy();
   });
+
+  it('does not ask for a list the server will refuse', async () => {
+    // Listing service accounts is administrator-only. Asking anyway produced a
+    // "you need admin access" toast on page load for an agent the viewer was
+    // only reading, which is what sent this bug in.
+    list.mockResolvedValue({ serviceAccounts: [LIVE] });
+    renderControl({ value: 'sa-live', boundLabel: 'Nightly sync', permissionDenied: true });
+
+    await waitFor(() =>
+      expect(screen.getByText('Searches as Nightly sync')).toBeTruthy()
+    );
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('tells a non-administrator who can change the binding', async () => {
+    renderControl({ permissionDenied: true });
+
+    fireEvent.click(screen.getByRole('button'));
+
+    expect(
+      await screen.findByText(
+        'Only an administrator can change the identity this agent searches as. Ask one to change it.'
+      )
+    ).toBeTruthy();
+    // No picker, and nothing to confirm: the dialog only explains itself.
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.queryByText('Choose')).toBeNull();
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("says why the list could not be loaded, in the server's words", async () => {
+    list.mockRejectedValue({ type: 'AUTHORIZATION_ERROR', statusCode: 403, message: 'Only admins can list service accounts' });
+    renderControl();
+
+    fireEvent.click(screen.getByRole('button'));
+    expect(await screen.findByText('Could not load service accounts. Only admins can list service accounts.')).toBeTruthy();
+  });
 });
 
 describe('what the save sends', () => {

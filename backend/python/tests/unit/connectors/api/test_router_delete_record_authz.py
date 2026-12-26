@@ -7,6 +7,7 @@ mocked, so the tests exercise the actual authorization decision rather than a
 stubbed provider result.
 """
 
+from collections.abc import Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -14,8 +15,11 @@ from fastapi import HTTPException
 
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.api.router import delete_record
+from app.core.org_context import OrgContext, bind
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from tests.support.record_access import InMemoryRecordAccess
+
+pytestmark = pytest.mark.usefixtures("hard_delete_by_default")  # these cover the hard delete
 
 ORG_A = "org-A"
 ORG_B = "org-B"
@@ -25,11 +29,20 @@ CONNECTOR = {"connectorName": "DRIVE", "origin": "CONNECTOR"}
 KB = {"connectorName": "KB", "origin": "UPLOAD"}
 
 
+@pytest.fixture(autouse=True)
+def _caller_org_bound() -> Iterator[None]:
+    """The auth middleware binds the caller's verified org before the route runs; every request here is ORG_A's."""
+    with bind(OrgContext(ORG_A, "user-a", "user", "jwt", "t")):
+        yield
+
+
 def _request(user_id: str = "user-a", org_id: str | None = ORG_A) -> MagicMock:
     user = {"userId": user_id, "orgId": org_id}
     req = MagicMock()
     req.state.user.get = lambda k, default=None: user.get(k, default)
     req.app.container.logger.return_value = MagicMock()
+    # Platform settings never saved (soft delete off). A config service that cannot be read refuses the delete.
+    req.app.container.config_service.return_value.get_config = AsyncMock(return_value={})
     return req
 
 

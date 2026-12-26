@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Final, cast
 
+from app.ai_mode.pinning import RunAiMode, run_ai_mode
 from app.harness.assembly.model import model_refusal, resolved_model
 from app.harness.classification import with_org_classification
 from app.harness.run_policy.resolved import (
@@ -128,6 +129,10 @@ class PinnedRunPolicy:
     async def engine_governance(self, approvals: RunApprovals, profile: EngineProfile) -> LayeredApprovalPolicy:
         return resolved_engine_governance(await self._dimensions(), approvals, profile)
 
+    async def ai_mode(self) -> RunAiMode | None:
+        """What the org's AI mode lets this attempt do: the pinned mode met with the org's current one."""
+        return run_ai_mode(cast("Mapping[str, JsonValue]", await self._dimensions()))
+
     def stages(self) -> Mapping[str, bool]:
         dimensions = cast("Mapping[str, Mapping[str, JsonValue]]", self._config()["dimensions"])
         # A switch only: the section also holds routing lists (``rollout.durable.*``), which no flag reader asks for.
@@ -168,9 +173,13 @@ class PinnedRunPolicy:
     async def _build(
         self, run: RunContext, services: RunServices, model_key: str | None, provider: str, model: str
     ) -> ResolvedModel:
+        from app.ai_mode.funnel import require_local_in_private_mode
+        from app.ai_mode.guard import refuse_unguarded
+        from app.exceptions.indexing_exceptions import AISettingsUnavailableError
         from app.harness.assembly.context import ModelChoice
         from app.harness.credentials.sources import configured_llm_entries
         from app.utils.aimodels import get_generator_model_async
+        from app.utils.llm import LLMUnavailableError
 
         entry: dict[str, Any] | None = None
         # The cached document first; one fresh read before the model counts as gone.
@@ -184,7 +193,14 @@ class PinnedRunPolicy:
             self._log.warning("run_policy.model_refused", reasonCode=MODEL_NO_LONGER_CONFIGURED_CODE, provider=provider)
             raise RunRefused(MODEL_NO_LONGER_CONFIGURED_CODE, MODEL_NO_LONGER_CONFIGURED)
         try:
+            await require_local_in_private_mode(
+                services.config_service(), "llm", str(entry.get("provider")), entry, org_id=run.org_id
+            )
             llm = await get_generator_model_async(str(entry.get("provider")), entry, model, run.model.reasoning_effort)
+            await refuse_unguarded(services.config_service(), llm, org_id=run.org_id)
+        except (LLMUnavailableError, AISettingsUnavailableError):
+            # The settings could not be read just now: the attempt is released and retried, the run is not refused.
+            raise
         except Exception as exc:
             raise model_refusal(exc) from exc
         choice = ModelChoice(

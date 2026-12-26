@@ -1,5 +1,6 @@
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import {
+  ExpectedRefusalError,
   ForbiddenError,
   HttpError,
   NotFoundError,
@@ -7,6 +8,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import {
   ActivityPanelDisabledError,
+  AgentNotVisibleError,
   ConversationDeletedError,
   HarnessApprovalsRefusedError,
   HarnessConflictError,
@@ -27,6 +29,7 @@ import {
   harnessWireCode,
 } from '../domain/errors';
 import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
+import { WorkspaceError } from '../domain/workspace';
 import {
   STORE_UNAVAILABLE_MESSAGE,
   storeTransient,
@@ -34,8 +37,20 @@ import {
 import { dependencyHealth } from '../ops/dependency-health';
 import { ControlPlaneError, controlPlaneHttpError } from '../../control-plane';
 
+/** A workspace refusal as the HTTP error a client reads (`HTTP_AGENT_HARNESS_<code>`). */
+export const workspaceRefusal = (error: WorkspaceError): ExpectedRefusalError =>
+  new ExpectedRefusalError(
+    harnessWireCode(error.code),
+    error.message,
+    ERROR_CODES[error.code].status,
+  );
+
 /** A harness refusal as the HTTP error the public routes answer with. */
 export function transportError(error: unknown): unknown {
+  // Not only the workspace routes bind a workspace: a child's spawn forks one, and its refusal is the same answer.
+  if (error instanceof WorkspaceError) {
+    return workspaceRefusal(error);
+  }
   if (error instanceof ConversationDeletedError) {
     return new HttpError(
       harnessWireCode(error.code),
@@ -64,9 +79,10 @@ export function transportError(error: unknown): unknown {
     );
   }
   if (error instanceof HarnessRunConfigUnavailableError) {
+    // Its message names the turn's internals (a route, a pin, a store): the person who sent it is told what they can do.
     return new HttpError(
       harnessWireCode(error.code),
-      error.message,
+      ERROR_CODES[error.code].nextAction.text,
       ERROR_CODES[error.code].status,
     );
   }
@@ -110,6 +126,9 @@ export function transportError(error: unknown): unknown {
         ...(error.layer !== undefined ? { layer: error.layer } : {}),
       },
     );
+  }
+  if (error instanceof AgentNotVisibleError) {
+    return new NotFoundError(error.message);
   }
   if (error instanceof HarnessForbiddenError) {
     return new ForbiddenError(error.message);

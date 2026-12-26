@@ -2,7 +2,7 @@
   "parent": {
     "schemaVersion": 3,
     "harnessMajor": 2,
-    "foldVersion": 8,
+    "foldVersion": 9,
     "runKind": "interactive",
     "executor": {
       "kind": "loop"
@@ -163,7 +163,7 @@
   "child": {
     "schemaVersion": 3,
     "harnessMajor": 2,
-    "foldVersion": 8,
+    "foldVersion": 9,
     "runKind": "child",
     "executor": {
       "kind": "engine",

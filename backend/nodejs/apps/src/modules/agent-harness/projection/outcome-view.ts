@@ -23,6 +23,8 @@ export interface OutcomeView {
   sources: number;
   /** Its work was saved for the run that continues it. */
   kept: boolean;
+  /** Its answer stands although the file it owes is not written (ADR-RUN-03 D6). */
+  answered?: true;
   /** The answer is the opening of the file, which holds the whole result. */
   opening: boolean;
   /** The presenter's English closing, for surfaces with no UI; a failed run's English message. */
@@ -88,6 +90,7 @@ export function outcomeView(data: Record<string, unknown>): OutcomeView | null {
         ? sources
         : 0,
     kept: delivered['kept'] === true,
+    ...(delivered['answered'] === true ? { answered: true as const } : {}),
     opening: presented['opening'] === true,
     closing,
   };

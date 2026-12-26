@@ -2,23 +2,26 @@ name: SDK Tests
 
 # Tests the TypeScript, Python and Go SDKs against the app built from this commit.
 #   Current run:  SDKs generated from this commit's spec and tests.arazzo.yaml. A failure is BLOCK.
-#   Previous run: the last released SDKs (.github/sdk-test-matrix.yaml) with the tests in their
-#                 tags, only for the languages whose current run passed. A failure is FLAG.
+#   Previous run: the latest GitHub release of each SDK (find_released_sdks.sh) with the tests in
+#                 its tag and the hand-written tests of its release day, only for the languages
+#                 whose current run passed. A failure is FLAG.
 # One job, one app: the three suites run side by side and each test checks only what it created.
 # FLAG does not stop the merge; a person accepts it with a label (sdk-break-approval.yml).
 # integration-tests/sdk_tests/README.md has the rules and the local run steps.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    # Heavy: on a pull request its jobs run only with the ci:full, ci:e2e or ci:sdk label (CONTRIBUTING.md).
     branches:
       - main
     paths:
       - 'backend/**'
       - 'deployment/docker-compose/**'
       - 'integration-tests/sdk_tests/**'
-      - '.github/sdk-test-matrix.yaml'
       - '.github/workflows/sdk-tests.yml'
       - 'Dockerfile'
+      - 'contracts/supply-chain/release-bases.json'
   # Daily at 01:00 IST (Asia/Kolkata); Actions cron is UTC -> 19:30 UTC.
   schedule:
     - cron: '30 19 * * *'
@@ -29,26 +32,35 @@ permissions:
 
 # A new push replaces a pull request's run; a manual run never cancels the nightly one.
 concurrency:
-  group: sdk-tests-${{ github.event.pull_request.number || github.run_id }}
+  group: sdk-tests-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, (contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name) || (github.event.action != 'labeled' && github.event.action != 'unlabeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')))) && 'heavy' || format('other-{0}', github.run_id)) || format('{0}-{1}-{2}', github.event_name, github.ref, github.run_id) }}
   cancel-in-progress: true
 
 env:
+  # A throwaway stack on this runner: creating its first organisation sends this token back.
+  PIPESHUB_SETUP_TOKEN: ci-setup-token-${{ github.run_id }}
   PIPESHUB_BASE_URL: http://localhost:3000
   # The open-api commit whose generation settings this job uses (gen.yaml, workflow.yaml, the
   # overlay, filter_sdk_spec.py and the Speakeasy CLI version in generate-sdks.yml), so the SDK
   # under test equals the published one. Move it when open-api changes them.
-  OPEN_API_REF: 11f2c863fb3ec8fb591ccd98baaa26b83f548603
-  COMPOSE_FILE: docker-compose.integration.neo4j.yml
+  OPEN_API_REF: 97e6d703ec3ac29b2e2bb681c6d5508ac8a5b767
+  COMPOSE_FILE: integration/docker-compose.integration.neo4j.yml
   SDK_WORK_DIR: ${{ github.workspace }}/sdk-work
   SDK_RELEASED_DIR: ${{ github.workspace }}/sdk-released
   SDK_REPORTS_DIR: ${{ github.workspace }}/sdk-reports
+  # The tag of each SDK's latest release, written by find_released_sdks.sh; it goes into the reports zip.
+  SDK_RELEASES: ${{ github.workspace }}/sdk-reports/released-sdks.yaml
 
 jobs:
   sdk-tests:
     name: SDK tests (TypeScript, Python, Go)
     # A fork's pull request gets no secrets; the nightly run covers what forks merge.
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/volume=100gb
+    if: >-
+      github.event_name != 'pull_request' ||
+      (((github.event.action == 'labeled' && contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)) ||
+        (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:full') || contains(github.event.pull_request.labels.*.name, 'ci:e2e') || contains(github.event.pull_request.labels.*.name, 'ci:sdk')) &&
+         (github.event.action != 'unlabeled' || contains(fromJSON('["ci:full","ci:e2e","ci:sdk"]'), github.event.label.name)))) &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: runs-on=${{ github.run_id }}/runner=4cpu-linux-x64/family=m7i+m8i+m6i+m6a+m7a/volume=100gb
     timeout-minutes: 120
     permissions:
       contents: read
@@ -95,6 +107,12 @@ jobs:
           # would send embedding requests to a chat model.
           TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: ${{ secrets.TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME || vars.TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME }}
           TEST_AZURE_OPENAI_EMBEDDING_MODEL: ${{ secrets.TEST_AZURE_OPENAI_EMBEDDING_MODEL || vars.TEST_AZURE_OPENAI_EMBEDDING_MODEL }}
+          # For openAICompatible (a gateway such as Bifrost): base URL with /v1. The models are the
+          # gateway's ids (Bifrost names them provider/model); the variables override the defaults.
+          TEST_OPENAI_COMPATIBLE_API_KEY: ${{ secrets.TEST_OPENAI_COMPATIBLE_API_KEY }}
+          TEST_OPENAI_COMPATIBLE_ENDPOINT: ${{ secrets.TEST_OPENAI_COMPATIBLE_ENDPOINT || vars.TEST_OPENAI_COMPATIBLE_ENDPOINT }}
+          TEST_OPENAI_COMPATIBLE_LLM_MODEL: ${{ vars.TEST_OPENAI_COMPATIBLE_LLM_MODEL || 'openai/gpt-5.6-luna' }}
+          TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL: ${{ vars.TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL || 'openai/text-embedding-3-small' }}
         run: .github/scripts/check_ai_model_provider.sh
 
       - name: Checkout the SDK generation settings
@@ -209,23 +227,26 @@ jobs:
           python3 integration-tests/sdk_tests/check_operation_surface.py streamRecordBuffer "$SDK_WORK_DIR" "$SDK_BASE_DIR"
 
       # The app Dockerfile uses these as FROM stages. From GHCR first, as integration-tests.yml does;
-      # Docker Hub is the fallback per image.
+      # The repository that release-bases.json names is the fallback, per image.
       - name: Pull pre-built base images
         run: |
           for pair in PYTHON_DEPS_IMAGE=python-deps RUNTIME_BASE_IMAGE=runtime; do
-            image="ghcr.io/pipeshub-ai/pipeshub-ai-base:${pair#*=}"
+            image="$(python3 -I scripts/base_ref.py "${pair#*=}" --repository ghcr.io/pipeshub-ai/pipeshub-ai-base)"
             if ! docker pull "$image"; then
-              image="pipeshubai/pipeshub-ai-base:${pair#*=}"
-              echo "::warning::Could not pull the GHCR base image, so this run uses ${image} from Docker Hub."
+              image="$(python3 -I scripts/base_ref.py "${pair#*=}")"
+              echo "::warning::Could not pull the GHCR base image, so this run uses ${image}, from the repository release-bases.json names."
               docker pull "$image" || true
             fi
             echo "${pair%%=*}=${image}" >> "$GITHUB_ENV"
           done
 
+      # The integration compose file requires SECRET_KEY on every `docker compose` call, not only
+      # `up`, so each compose step below (build, up, logs, down) sets it.
       - name: Build the app
         working-directory: deployment/docker-compose
         env:
           DOCKER_BUILDKIT: "1"
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" build pipeshub-ai
 
       - name: Start the app
@@ -263,6 +284,12 @@ jobs:
           # would send embedding requests to a chat model.
           TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME: ${{ secrets.TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME || vars.TEST_AZURE_OPENAI_EMBEDDING_DEPLOYMENT_NAME }}
           TEST_AZURE_OPENAI_EMBEDDING_MODEL: ${{ secrets.TEST_AZURE_OPENAI_EMBEDDING_MODEL || vars.TEST_AZURE_OPENAI_EMBEDDING_MODEL }}
+          # For openAICompatible (a gateway such as Bifrost): base URL with /v1. The models are the
+          # gateway's ids (Bifrost names them provider/model); the variables override the defaults.
+          TEST_OPENAI_COMPATIBLE_API_KEY: ${{ secrets.TEST_OPENAI_COMPATIBLE_API_KEY }}
+          TEST_OPENAI_COMPATIBLE_ENDPOINT: ${{ secrets.TEST_OPENAI_COMPATIBLE_ENDPOINT || vars.TEST_OPENAI_COMPATIBLE_ENDPOINT }}
+          TEST_OPENAI_COMPATIBLE_LLM_MODEL: ${{ vars.TEST_OPENAI_COMPATIBLE_LLM_MODEL || 'openai/gpt-5.6-luna' }}
+          TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL: ${{ vars.TEST_OPENAI_COMPATIBLE_EMBEDDING_MODEL || 'openai/text-embedding-3-small' }}
         run: |
           set -o pipefail
           "$SDK_HELPERS_PYTHON" sdk_tests/provision_sdk_test_env.py 2>&1 \
@@ -280,6 +307,31 @@ jobs:
           "$SDK_HELPERS_PYTHON" integration-tests/sdk_tests/with_oauth_app.py \
             integration-tests/sdk_tests/run_sdk_tests.sh current "$SDK_WORK_DIR" "$SDK_REPORTS_DIR"
 
+      # Read at run time, so a new SDK release is tested from the next run with no file to update.
+      # The only previous-run step with a token: the released SDKs and their tests never get one.
+      # A language it cannot find is left out of the list and reported as not prepared; with none
+      # found there is no list, the previous run then writes no results, and that is a FLAG.
+      - name: Find the last released SDKs
+        id: releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: integration-tests/sdk_tests/find_released_sdks.sh "$SDK_RELEASES"
+
+      # Its own step, with no secret: the release-day tests are fetched and put in place here.
+      # A language whose released SDK cannot be prepared is left out, with the reason in the
+      # reports folder; the others still run.
+      - name: Prepare the last released SDKs
+        id: prepare
+        continue-on-error: true
+        run: |
+          mapfile -t passed < <(python3 integration-tests/sdk_tests/report.py "$SDK_REPORTS_DIR" --current-passed)
+          if [ ${#passed[@]} -eq 0 ]; then
+            echo "No SDK passed the current run; the previous run does not start."
+            exit 0
+          fi
+          integration-tests/sdk_tests/checkout_released_sdks.sh "$SDK_RELEASES" "$SDK_RELEASED_DIR" "${passed[@]}"
+
       - name: 'Previous run: last released SDKs'
         id: previous
         continue-on-error: true
@@ -288,13 +340,16 @@ jobs:
           PIPESHUB_TEST_USER_PASSWORD: ${{ secrets.PIPESHUB_TEST_USER_PASSWORD }}
         run: |
           mapfile -t passed < <(python3 integration-tests/sdk_tests/report.py "$SDK_REPORTS_DIR" --current-passed)
-          if [ ${#passed[@]} -eq 0 ]; then
-            echo "No SDK passed the current run; the previous run does not start."
+          ready=()
+          for lang in "${passed[@]}"; do
+            [ ! -d "$SDK_RELEASED_DIR/pipeshub-sdk-$lang" ] || ready+=("$lang")
+          done
+          if [ ${#ready[@]} -eq 0 ]; then
+            echo "No released SDK is ready; the previous run does not start."
             exit 0
           fi
-          integration-tests/sdk_tests/checkout_released_sdks.sh .github/sdk-test-matrix.yaml "$SDK_RELEASED_DIR" "${passed[@]}"
           "$SDK_HELPERS_PYTHON" integration-tests/sdk_tests/with_oauth_app.py \
-            integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${passed[@]}"
+            integration-tests/sdk_tests/run_sdk_tests.sh previous "$SDK_RELEASED_DIR" "$SDK_REPORTS_DIR" "${ready[@]}"
 
       - name: Report
         id: report
@@ -313,8 +368,10 @@ jobs:
           SDK_TEST_GENERATOR: ${{ format('Speakeasy {0}, open-api {1}', env.SPEAKEASY_VERSION, env.OPEN_API_REF) }}
         run: |
           status=0
+          releases=()
+          [ -f "$SDK_RELEASES" ] && releases=(--releases "$SDK_RELEASES")
           python3 integration-tests/sdk_tests/report.py "$SDK_REPORTS_DIR" --out "$SDK_REPORTS_DIR/report" \
-            --releases .github/sdk-test-matrix.yaml || status=$?
+            "${releases[@]}" || status=$?
           echo "verdict=$(cat "$SDK_REPORTS_DIR/report/verdict.txt")" >> "$GITHUB_OUTPUT"
           exit $status
 
@@ -331,6 +388,8 @@ jobs:
       - name: Collect Docker logs
         if: ${{ always() }}
         working-directory: deployment/docker-compose
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: |
           mkdir -p "$SDK_REPORTS_DIR/docker-logs"
           docker compose -f "$COMPOSE_FILE" ps -a > "$SDK_REPORTS_DIR/docker-logs/_containers.txt" 2>&1 || true
@@ -365,4 +424,6 @@ jobs:
       - name: Stop the app
         if: ${{ always() }}
         working-directory: deployment/docker-compose
+        env:
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
         run: docker compose -f "$COMPOSE_FILE" down -v

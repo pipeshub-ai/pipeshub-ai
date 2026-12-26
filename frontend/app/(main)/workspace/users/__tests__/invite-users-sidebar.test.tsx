@@ -4,7 +4,11 @@ import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react
 import { AxiosError, AxiosHeaders } from 'axios';
 import '@/lib/__tests__/test-i18n';
 
-const usersApi = vi.hoisted(() => ({ inviteUsers: vi.fn(), updateUser: vi.fn() }));
+const usersApi = vi.hoisted(() => ({
+  inviteUsers: vi.fn(),
+  updateUser: vi.fn(),
+  checkInviteStatus: vi.fn(),
+}));
 vi.mock('../api', () => ({ UsersApi: usersApi }));
 const xlsxRead = vi.hoisted(() => ({ fail: null as Error | null }));
 vi.mock('xlsx', async (importOriginal) => {
@@ -54,11 +58,21 @@ vi.mock('../../components', () => ({
   TagInput: ({
     tags,
     error,
+    warnings,
+    warningsSummary,
   }: {
     tags: Array<{ id: string; value: string; isValid?: boolean }>;
     error?: string;
+    warnings?: Record<string, string>;
+    warningsSummary?: string;
   }) => (
     <div>
+      <p data-testid="summary">{warningsSummary}</p>
+      {Object.entries(warnings ?? {}).map(([email, note]) => (
+        <p key={email} data-testid="warning" data-email={email}>
+          {note}
+        </p>
+      ))}
       {tags.map((tag) => (
         <span key={tag.id} data-testid="tag" data-invalid={tag.isValid === false ? 'true' : 'false'}>
           {tag.value}
@@ -125,6 +139,8 @@ beforeEach(() => {
   clearToasts();
   signInAs('admin');
   usersApi.inviteUsers.mockReset();
+  usersApi.checkInviteStatus.mockReset();
+  usersApi.checkInviteStatus.mockResolvedValue({});
   xlsxRead.fail = null;
 });
 
@@ -149,6 +165,64 @@ describe('inviting admins', () => {
   });
 });
 
+describe('warning about addresses already in the workspace', () => {
+  it('asks the server which typed addresses already belong, and passes a note for each', async () => {
+    usersApi.checkInviteStatus.mockResolvedValue({
+      'dave@x.com': 'member',
+      'pat@x.com': 'invited',
+    });
+    openPanel(tags(['Dave@x.com', true], ['pat@x.com', true], ['new@x.com', true]));
+
+    await waitFor(() => expect(screen.getAllByTestId('warning')).toHaveLength(2));
+    expect(usersApi.checkInviteStatus).toHaveBeenCalledWith(['dave@x.com', 'pat@x.com', 'new@x.com']);
+    const notes = Object.fromEntries(
+      screen.getAllByTestId('warning').map((el) => [el.getAttribute('data-email'), el.textContent]),
+    );
+    expect(notes['dave@x.com']).toBe('dave@x.com is already a member, so no invite will be sent to this address.');
+    expect(notes['pat@x.com']).toBe('pat@x.com has already been invited. Sending again will resend their invite.');
+    // Sending stays possible: a resend is a real outcome.
+    expect((sendButton() as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('says that an invite brings a removed account back, and that one being deleted cannot be invited', async () => {
+    usersApi.checkInviteStatus.mockResolvedValue({ 'gone@x.com': 'removed', 'dave@x.com': 'member' });
+    openPanel(tags(['gone@x.com', true], ['dave@x.com', true]));
+
+    await waitFor(() => expect(screen.getAllByTestId('warning')).toHaveLength(2));
+    expect(screen.getAllByTestId('warning')[0].textContent).toBe(
+      'gone@x.com was removed from this workspace. Inviting them brings back their old account and any data still kept for it.',
+    );
+    expect(screen.getByTestId('summary').textContent).toMatch(/bring back/);
+
+    usersApi.checkInviteStatus.mockResolvedValue({ 'going@x.com': 'erasing' });
+    act(() => {
+      useUsersStore.setState({ inviteEmails: tags(['gone@x.com', true], ['going@x.com', true]) });
+    });
+    await waitFor(() => expect(screen.getByTestId('summary').textContent).toMatch(/^going@x\.com is being permanently deleted/));
+  });
+
+  it('does not ask again for an address it already knows, and skips invalid ones', async () => {
+    usersApi.checkInviteStatus.mockResolvedValue({});
+    openPanel(tags(['a@x.com', true], ['not-an-email', false]));
+    await waitFor(() => expect(usersApi.checkInviteStatus).toHaveBeenCalledTimes(1));
+    expect(usersApi.checkInviteStatus).toHaveBeenCalledWith(['a@x.com']);
+
+    act(() => {
+      useUsersStore.setState({ inviteEmails: tags(['a@x.com', true], ['b@x.com', true]) });
+    });
+    await waitFor(() => expect(usersApi.checkInviteStatus).toHaveBeenCalledTimes(2));
+    expect(usersApi.checkInviteStatus).toHaveBeenLastCalledWith(['b@x.com']);
+  });
+
+  it('shows no note, and no error, when the check fails', async () => {
+    usersApi.checkInviteStatus.mockRejectedValue(new Error('offline'));
+    openPanel(tags(['a@x.com', true]));
+    await waitFor(() => expect(usersApi.checkInviteStatus).toHaveBeenCalled());
+    expect(screen.queryAllByTestId('warning')).toHaveLength(0);
+    expect(toasts()).toHaveLength(0);
+  });
+});
+
 describe('sending invites', () => {
   it('says nobody was invited when every address already belongs to a member', async () => {
     usersApi.inviteUsers.mockRejectedValue(
@@ -165,6 +239,30 @@ describe('sending invites', () => {
       description: 'Every address already belongs to an active member.',
     });
     expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
+  });
+
+  it('shows the reason, not "already members", when an account is being permanently deleted', async () => {
+    const message = 'This account is being permanently deleted; try again later.';
+    usersApi.inviteUsers.mockRejectedValue(httpError(409, { error: { code: 'HTTP_CONFLICT', message } }));
+    openPanel(tags(['a@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]).toMatchObject({ variant: 'error', description: message });
+  });
+
+  it('tells a member nothing about an account being permanently deleted', async () => {
+    signInAs('member');
+    usersApi.inviteUsers.mockRejectedValue(
+      httpError(409, { error: { code: 'HTTP_CONFLICT', message: 'This account is being permanently deleted; try again later.' } }),
+    );
+    openPanel(tags(['a@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(1));
+    expect(toasts()[0]).toMatchObject({ variant: 'info', title: 'Already members — no invites sent' });
   });
 
   it('reports how many were invited and how many were already members', async () => {
@@ -199,6 +297,25 @@ describe('sending invites', () => {
       title: 'Invite sent!',
       description: '2 users have been invited',
     });
+  });
+
+  it('keeps the addresses without a free seat listed, and says so', async () => {
+    usersApi.inviteUsers.mockResolvedValue({
+      queued: false,
+      invited: 1,
+      reinvited: 0,
+      restored: 0,
+      alreadyActive: 0,
+      refused: ['b@x.com', 'c@x.com'],
+    });
+    openPanel(tags(['a@x.com', true], ['B@x.com', true], ['c@x.com', true]));
+
+    fireEvent.click(sendButton());
+
+    await waitFor(() => expect(toasts()).toHaveLength(2));
+    expect(toasts().map((toast) => toast.title).sort()).toEqual(['Invite sent!', 'Not everyone was invited']);
+    expect(screen.getAllByTestId('tag').map((tag) => tag.textContent)).toEqual(['B@x.com', 'c@x.com']);
+    expect(useUsersStore.getState().isInvitePanelOpen).toBe(true);
   });
 
   it('will not send while an invalid address is listed', () => {

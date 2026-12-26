@@ -76,7 +76,7 @@ export interface GenerateTokensOptions {
   accessTokenLifetimeOverrideSeconds?: number;
   name?: string;
   // User grants only: PAT and service pseudo-apps store allowedScopes once
-  // and validate against MCP_SCOPES instead.
+  // and validate each request themselves (the caller's role, and MCP_SCOPES).
   recheckAppScopes?: boolean;
   /** Stamps the token with the agent registration (`reg_…`) it was issued under. */
   agentRegistrationId?: string;
@@ -96,6 +96,10 @@ export interface GenerateTokensOptions {
   grantedKnowledgeLimit?: KnowledgeLimit | null;
   /** The resource (RFC 8707) the tokens are for; see `OAuthTokenService.audienceFor`. */
   audience?: string;
+  /** A refresh: what the new refresh token carries, when the access token was asked for with less (RFC 6749 §6). */
+  refreshScopes?: string[];
+  /** A refresh: the sign-in the tokens go on with; left out, a new refresh token starts one. */
+  signInId?: string;
 }
 
 // Token Response (RFC 6749 compliant)
@@ -105,7 +109,6 @@ export interface TokenResponse {
   expires_in: number;
   refresh_token?: string;
   scope: string;
-  id_token?: string;
   /** RFC 8693 section 2.2.1: required on a token-exchange response. */
   issued_token_type?: string;
 }
@@ -138,6 +141,9 @@ export interface TokenRequest {
   redirect_uri?: string;
   client_id: string;
   client_secret?: string;
+  /** RFC 7523 client authentication (private_key_jwt): the assertion's type and the signed JWT. */
+  client_assertion_type?: string;
+  client_assertion?: string;
   refresh_token?: string;
   scope?: string;
   code_verifier?: string;
@@ -371,6 +377,9 @@ export interface OpenIDConfiguration {
   response_types_supported: string[];
   grant_types_supported: string[];
   token_endpoint_auth_methods_supported: string[];
+  token_endpoint_auth_signing_alg_values_supported?: string[];
+  revocation_endpoint_auth_methods_supported: string[];
+  introspection_endpoint_auth_methods_supported: string[];
   subject_types_supported: string[];
   id_token_signing_alg_values_supported: string[];
   claims_supported: string[];
@@ -461,6 +470,8 @@ export interface AdminPatListItem extends PatListItem {
    * all) — the token still needs to be visible/revocable for cleanup,
    * even though there's no live account behind it. */
   ownerDeleted: boolean;
+  /** True for a token that stopped working when its owner was removed. */
+  isRevoked: boolean;
 }
 
 // Request with OAuth user info

@@ -11,6 +11,7 @@ import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 
 const exchange = vi.hoisted(() => vi.fn());
+const completeUserAccessLink = vi.hoisted(() => vi.fn());
 const posts = vi.hoisted(() => ({
   toolsetError: vi.fn(),
   connectorError: vi.fn(),
@@ -18,7 +19,7 @@ const posts = vi.hoisted(() => ({
 }));
 
 vi.mock('@/app/(main)/toolsets/api', () => ({ ToolsetsApi: { completeToolsetOAuthCallback: exchange } }));
-vi.mock('@/app/(main)/workspace/connectors/api', () => ({ ConnectorsApi: { completeConnectorOAuthCallback: exchange } }));
+vi.mock('@/app/(main)/workspace/connectors/api', () => ({ ConnectorsApi: { completeConnectorOAuthCallback: exchange, completeUserAccessLink } }));
 vi.mock('@/app/(main)/workspace/connectors/components/authenticate-tab/use-connector-oauth-popup', () => ({
   OAUTH_CALLBACK_SUCCESS_DISPLAY_MS: 900,
 }));
@@ -38,6 +39,7 @@ vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null })
 vi.mock('@/app/components/ui/lottie-loader', () => ({ LottieLoader: () => null }));
 
 import { clearSessionCache } from '@/lib/api/session-cache';
+import { processedRefusal, serverRefusal } from '@/lib/api/__tests__/public-errors';
 import i18n from '@/lib/i18n/config';
 import { ToolsetOAuthCallbackClient } from '../toolsets/oauth/callback/toolset-oauth-callback-client';
 import { ConnectorOAuthCallbackClient } from '../connectors/oauth/callback/connector-oauth-callback-client';
@@ -119,5 +121,39 @@ describe.each(popups)('the $name sign-in popup at session end', ({ path, Popup, 
     await act(async () => clearSessionCache());
 
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(popups)('the $name sign-in popup when the exchange is refused', ({ path, Popup, told, hint }) => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', `${path}?code=c1&state=s1`);
+  });
+
+  it("shows the server's reason and tells the opener", async () => {
+    exchange.mockRejectedValue(
+      processedRefusal(400, { error: { code: 'HTTP_BAD_REQUEST', message: 'This sign-in was started from another workspace.' } }),
+    );
+    await open(Popup);
+    told('This sign-in was started from another workspace.');
+    expect(screen.getByText('This sign-in was started from another workspace.')).toBeTruthy();
+  });
+
+  it('shows the retry hint instead of a technical message', async () => {
+    exchange.mockRejectedValue(processedRefusal(400, { detail: "KeyError: 'code_verifier'" }));
+    await open(Popup);
+    told(hint());
+    expect(screen.queryByText(/KeyError/)).toBeNull();
+  });
+});
+
+describe('the connector sign-in popup for an emailed connect link', () => {
+  it("shows the server's reason when finishing the link fails", async () => {
+    const state = btoa(JSON.stringify({ linkUser: true }));
+    window.history.replaceState(null, '', `/connectors/oauth/callback/notion?code=c1&state=${state}`);
+    completeUserAccessLink.mockRejectedValue(
+      serverRefusal(410, { error: { code: 'HTTP_GONE', message: 'This connect link was already used.' } }),
+    );
+    await open(() => <ConnectorOAuthCallbackClient />);
+    expect(await screen.findByText('This connect link was already used.')).toBeTruthy();
   });
 });

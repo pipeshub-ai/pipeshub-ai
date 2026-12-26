@@ -26,12 +26,12 @@ async def test_an_unspaced_acquire_passes_a_head_blocked_only_by_the_rate_limite
     await asyncio.sleep(0.02)
     assert gate.head_block == "rate"
 
-    assert await asyncio.wait_for(gate.acquire(timeout=1.0, spaced=False), 3) is True
+    assert await asyncio.wait_for(gate.acquire(timeout=1.0, spaced=False), 3) is not None
     assert gate.head_block == "rate"  # the head still waits for its token
     assert not head.done()
 
     clock[0] += 10.0
-    assert await asyncio.wait_for(head, 3) is True
+    assert await asyncio.wait_for(head, 3) is not None
 
 
 @pytest.mark.asyncio
@@ -47,9 +47,9 @@ async def test_an_unspaced_waiter_queued_behind_the_head_is_admitted_without_a_t
     assert not small.done()
     clock[0] += 10.0  # a token is there, but room is not
     gate.release()  # room for exactly one: the head takes it with the token
-    assert await asyncio.wait_for(head, 3) is True
+    assert await asyncio.wait_for(head, 3) is not None
     gate.release()
-    assert await asyncio.wait_for(small, 3) is True
+    assert await asyncio.wait_for(small, 3) is not None
 
 
 @pytest.mark.asyncio
@@ -60,7 +60,7 @@ async def test_an_unspaced_acquire_does_not_pass_a_head_that_waits_for_room() ->
     head = asyncio.create_task(gate.acquire())
     await asyncio.sleep(0.02)
     assert gate.head_block == "room"
-    assert await gate.acquire(timeout=0.1, spaced=False) is False
+    assert await gate.acquire(timeout=0.1, spaced=False) is None
     head.cancel()
     with pytest.raises(asyncio.CancelledError):
         await head
@@ -83,6 +83,6 @@ async def test_a_newer_unspaced_call_queues_behind_an_older_unspaced_waiter() ->
     assert older in done and newer not in done
     clock[0] += 10.0
     gate.release()
-    assert await asyncio.wait_for(head, 3) is True
+    assert await asyncio.wait_for(head, 3) is not None
     gate.release()
-    assert await asyncio.wait_for(newer, 3) is True
+    assert await asyncio.wait_for(newer, 3) is not None

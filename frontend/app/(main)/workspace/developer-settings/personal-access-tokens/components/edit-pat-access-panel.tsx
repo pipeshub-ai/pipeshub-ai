@@ -15,7 +15,9 @@ import {
   type KnowledgeLimitValue,
 } from '@/app/components/knowledge-limit';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { isProcessedError } from '@/lib/api/api-error';
+import { i18n } from '@/lib/i18n';
 import { WorkspaceRightPanel } from '../../../components/workspace-right-panel';
 import { PatApi } from '../api';
 import type { PatListItem } from '../types';
@@ -120,11 +122,7 @@ export function EditPatAccessPanel({ token, onOpenChange, onSaved, onReload }: E
         });
       } catch (error) {
         if (isRefusal(error)) {
-          addToast({
-            variant: 'error',
-            title: t('workspace.personalAccessTokens.access.undoErrorTitle'),
-            duration: 5000,
-          });
+          toastApiFailure(error, t('workspace.personalAccessTokens.access.undoErrorTitle'));
         } else {
           await reportUnknown();
         }
@@ -154,12 +152,15 @@ export function EditPatAccessPanel({ token, onOpenChange, onSaved, onReload }: E
       });
     } catch (error) {
       if (isRefusal(error)) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.personalAccessTokens.access.errorTitle'),
-          description: t('workspace.personalAccessTokens.access.errorDescription'),
-          duration: 5000,
-        });
+        // A quiet call: the server's reason is said only here. A 400 with no reason in its body
+        // carries the API client's own generic line, which says less than this panel's.
+        const noServerReason =
+          isProcessedError(error) && error.message === i18n.t('apiError.invalidRequest');
+        toastApiFailure(
+          noServerReason ? { ...error, message: '' } : error,
+          t('workspace.personalAccessTokens.access.errorTitle'),
+          t('workspace.personalAccessTokens.access.errorDescription')
+        );
       } else {
         await reportUnknown();
       }

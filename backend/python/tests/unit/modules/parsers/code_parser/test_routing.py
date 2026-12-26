@@ -203,3 +203,22 @@ def test_a_git_lfs_pointer_is_skipped_with_a_reason() -> None:
 def test_an_upload_that_happens_to_look_like_a_pointer_is_still_read() -> None:
     assert plan_code_file("notes.txt", None, "txt", _LFS_POINTER,
                           repository_file=False).route is CodeFileRoute.TEXT
+
+
+def test_hand_written_python_with_long_lines_is_parsed_but_a_bundle_of_that_shape_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.modules.parsers.code_parser.routing import repository_skip
+
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024 * 1024)
+    # sphinx/search/ro.py up to 3.x: a JS stemmer as one 21 KB line in a string.
+    content = b"import snowballstemmer\n\njs_stemmer = \"\"\"\n" + b"var a=function(){};" * 1100 + b"\n\"\"\"\n"
+    plan = plan_repository("ro.py", "sphinx/search/ro.py", "py", content)
+    assert plan.route is CodeFileRoute.CODE and plan.parser == "python"
+    assert repository_skip("ro.py", "sphinx/search/ro.py", content) is None
+    assert plan_repository("ro.js", "sphinx/search/ro.js", None, content).skip_cause is SkipCause.GENERATED
+    assert repository_skip("ro.txt", "sphinx/search/ro.txt", content).skip_cause is SkipCause.GENERATED
+
+
+@pytest.mark.parametrize(("name", "path", "ext"), [("", "sympy/polys/consts.py", None), ("manage", "bin/manage", "py")])
+def test_long_line_python_known_by_its_path_or_declared_extension_is_parsed(monkeypatch: pytest.MonkeyPatch, name: str, path: str, ext: str | None) -> None:
+    monkeypatch.setattr(engine, "MAX_FILE_SIZE_BYTES", 1024 * 1024)
+    assert plan_repository(name, path, ext, b"x = " + b"1 + " * 3000 + b"1\n").route is CodeFileRoute.CODE

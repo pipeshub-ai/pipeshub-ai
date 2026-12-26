@@ -74,12 +74,20 @@ async def world() -> World:
     return w
 
 
-async def test_ad4_a_content_edit_and_a_delete_after_admission_do_not_reach_the_run(world: World) -> None:
+async def test_ad4_a_content_edit_after_admission_does_not_reach_the_run(world: World) -> None:
     pin = await world.admit()
     admitted = (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]
     _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
-    assert await world.skills.delete_skill("deploy")
     assert await world.skill_md_seen_by_the_run(pin) == admitted
+
+
+async def test_ad4_a_delete_after_admission_refuses_the_pin(world: World) -> None:
+    """A delete takes the skill's history with it: the pin is refused with a typed error, not served or crashed."""
+    pin = await world.admit()
+    _ = await world.skills.update_skill("deploy", SKILL_MD.format(marker="edited"))
+    assert await world.skills.delete_skill("deploy")
+    with pytest.raises(SkillBundleUnavailable):
+        _ = await world.skill_md_seen_by_the_run(pin)
 
 
 async def test_ad4_once_materialized_the_session_holds_the_bundle(world: World) -> None:
@@ -89,12 +97,12 @@ async def test_ad4_once_materialized_the_session_holds_the_bundle(world: World) 
     assert await world.skill_md_seen_by_the_run(pin) == admitted
 
 
-async def test_ad4_a_resource_edit_before_the_first_materialization_is_refused_not_served(world: World) -> None:
-    # Resource edits keep the version and leave no snapshot (open item): the pin cannot be found, never replaced.
+async def test_ad4_a_resource_edit_before_the_first_materialization_serves_the_admitted_content(world: World) -> None:
+    # A file edit is a new version: the admitted content stays in the history, so the pin still finds it.
     pin = await world.admit()
+    admitted = (await world.source.files(ORG, SkillRef("deploy")) or {})["SKILL.md"]
     _ = await world.skills.write_resource("deploy", "scripts/run.py", "v2")
-    with pytest.raises(SkillBundleUnavailable):
-        _ = await world.bundles.resolve(world.scope, pin)
+    assert await world.skill_md_seen_by_the_run(pin) == admitted
 
 
 async def test_ad4_a_legacy_pin_still_resolves_to_the_version_it_named(world: World) -> None:

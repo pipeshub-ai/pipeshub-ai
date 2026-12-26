@@ -31,11 +31,19 @@ import json
 import time
 from typing import TYPE_CHECKING, Any
 
-from app.connectors.core.registry.filters import FilterOption, FilterOptionsResponse, SyncFilterKey
+from app.connectors.core.registry.filters import (
+    FilterOption,
+    FilterOptionsResponse,
+    SyncFilterKey,
+)
 
 from .constants import (
     _FILTER_OPTIONS_MAX_PER_PAGE as _MAX_PER_PAGE,
+)
+from .constants import (
     _FILTER_OPTIONS_MAX_SCAN_PAGES as _MAX_SCAN_PAGES,
+)
+from .constants import (
     _ORG_SCOPE_CACHE_TTL_SECONDS,
     _SEARCH_PUBLIC_PAGES_PER_REQUEST,
     SEARCH_RESULTS_HARD_CAP,
@@ -100,21 +108,13 @@ class FiltersHelper:
                 success=False, options=[], page=page, limit=limit,
                 has_more=False, message="GitHub connector not initialized",
             )
-        try:
-            if filter_key == SyncFilterKey.ORG_IDS.value:
-                return await self._org_filter_options(page, limit, search)
-            if filter_key == SyncFilterKey.REPO_IDS.value:
-                return await self._repo_filter_options(page, limit, search, cursor)
-            if filter_key == SyncFilterKey.BRANCH.value:
-                return await self._branch_filter_options(page, limit, search, cursor)
-            raise ValueError(f"Unsupported filter key: {filter_key}")
-        except ValueError:
-            raise
-        except Exception as e:
-            self.logger.error("get_filter_options failed for %s: %s", filter_key, e, exc_info=True)
-            return FilterOptionsResponse(
-                success=False, options=[], page=page, limit=limit, has_more=False, message=str(e),
-            )
+        if filter_key == SyncFilterKey.ORG_IDS.value:
+            return await self._org_filter_options(page, limit, search)
+        if filter_key == SyncFilterKey.REPO_IDS.value:
+            return await self._repo_filter_options(page, limit, search, cursor)
+        if filter_key == SyncFilterKey.BRANCH.value:
+            return await self._branch_filter_options(page, limit, search, cursor)
+        raise ValueError(f"Unsupported filter key: {filter_key}")
 
     # ------------------------------------------------------------------
     # Org picker

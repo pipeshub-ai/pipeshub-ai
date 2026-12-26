@@ -61,6 +61,34 @@ async def test_a_deleted_record_returns_false_and_releases_the_run_copy() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_trashed_record_refuses_the_move_and_releases_the_run_copy() -> None:
+    g = FakeGraph({"A": rec("X", pendingVirtualRecordId="Y", isDeleted=True)})
+    swap, _ = committer(g)
+    assert not await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "X" and g.records["A"]["indexingStatus"] == "IN_PROGRESS"
+    swap._release_unheld.assert_awaited_once_with("o", "Y")
+
+
+class _TrashAfterMove(FakeGraph):
+    """The record is trashed right after the move lands, before the COMPLETED write."""
+
+    async def update_node_fields_if(self, key, collection, updates, conditions, transaction=None, *, unset=()) -> bool:
+        applied = await super().update_node_fields_if(key, collection, updates, conditions, transaction, unset=unset)
+        if applied and updates.get("virtualRecordId") == "Y":
+            self.records[key]["isDeleted"] = True
+        return applied
+
+
+@pytest.mark.asyncio
+async def test_a_trash_between_the_move_and_the_completed_write_leaves_the_record_unfinished() -> None:
+    g = _TrashAfterMove({"A": rec("X", pendingVirtualRecordId="Y")})
+    swap, _ = committer(g)
+    assert not await swap.commit(ctx_for("A", "Y"), run(), {"indexingStatus": "COMPLETED"})
+    assert g.records["A"]["virtualRecordId"] == "Y"  # the sink publishes the cleanup of the copy it names
+    assert g.records["A"]["indexingStatus"] == "IN_PROGRESS"
+
+
+@pytest.mark.asyncio
 async def test_a_copy_whose_points_are_gone_is_not_committed() -> None:
     g = FakeGraph({"A": rec("X", pendingVirtualRecordId="Y")})
     swap, _ = committer(g, points=0)
@@ -645,6 +673,31 @@ async def test_the_release_waits_for_the_latest_retirement_mark_of_the_copy(monk
     monkeypatch.setattr("app.modules.transformers.swap_commit.asyncio.sleep", fake_sleep)
     await swap._release_after_grace(run(), ctx_for("A", "Y").record)
     assert released_at and released_at[0] >= mark / 1000 + 100.0  # not before the latest mark's grace is over
+
+
+@pytest.mark.asyncio
+async def test_the_detached_release_reads_the_mapping_as_the_org_of_the_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release runs detached, so it starts without an org; a store that asks for one must still answer its first read."""
+    from unittest.mock import AsyncMock
+
+    from app.core.org_context import current_org_id, spawn_detached
+
+    monkeypatch.setattr(keep_old_copy, "grace_seconds", lambda: 0.0)
+    g = FakeGraph({"A": rec("Y", "COMPLETED")})
+    swap, _ = committer(g)
+    swap.release_old_copy = AsyncMock()  # type: ignore[method-assign]
+    orgs: list[str] = []
+    read = g.get_document
+
+    async def org_bound(*a: object, **k: object) -> dict | None:
+        orgs.append(current_org_id())  # raises without an org, as the PostgreSQL store does
+        return await read(*a, **k)
+
+    g.get_document = org_bound  # type: ignore[method-assign]
+    the_run = run()
+    await spawn_detached(swap._release_after_grace(the_run, ctx_for("A", "Y").record))
+    swap.release_old_copy.assert_awaited_once()
+    assert set(orgs) == {the_run.org_id}
 
 
 @pytest.mark.asyncio

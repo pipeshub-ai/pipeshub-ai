@@ -129,6 +129,10 @@ export const AGENT_HARNESS_RUN_FEEDBACK = 'AgentHarnessRunFeedback';
 export const AGENT_HARNESS_RATED_ANSWER_SINK = 'AgentHarnessRatedAnswerSink';
 export const AGENT_HARNESS_SCHEDULES = 'AgentHarnessSchedules';
 export const AGENT_HARNESS_SCHEDULE_FIRER = 'AgentHarnessScheduleFirer';
+/** Classic chat turns started in this process for a schedule's firing (ADR-SCH-02 D3); bound by the chat module. */
+export const AGENT_HARNESS_CLASSIC_TURNS = 'AgentHarnessClassicTurns';
+/** ADR-SCH-01: schedules a harness chat asked for, made on its person's approval (the worker's route). */
+export const AGENT_HARNESS_CHAT_SCHEDULES = 'AgentHarnessChatSchedules';
 /** Who may see and act on schedules other people own (`ScheduleReach`); unbound: only their owners. */
 export const AGENT_HARNESS_SCHEDULE_REACH = 'AgentHarnessScheduleReach';
 /** P2.13: knowledge publications at the gateway (the Labs flag, then the query service). */
@@ -136,6 +140,10 @@ export const AGENT_HARNESS_PUBLICATIONS = 'AgentHarnessPublications';
 /** P7.3: governed memory (the service and the store it keeps memories in). */
 export const AGENT_HARNESS_MEMORIES = 'AgentHarnessMemories';
 export const AGENT_HARNESS_MEMORY_STORE = 'AgentHarnessMemoryStore';
+/** Memory v2: the one gate every memory serve passes (`MemoryServeGate`); unbound without the person's choices. */
+export const AGENT_HARNESS_MEMORY_SERVE_GATE = 'AgentHarnessMemoryServeGate';
+/** Memory v2 B1: the pre-run packet's gate; bound only while `HARNESS_MEMORY_PACKET` is on (`memory_packet`). */
+export const AGENT_HARNESS_MEMORY_PACKET = 'AgentHarnessMemoryPacket';
 /** CPD-1: the control-plane write transaction every audited config write goes through. */
 export const CONTROL_PLANE_TRANSACTION = 'ControlPlaneTransaction';
 /** The deployment revision an AI-model save moves (the head model pins are cached under); unbound: the store's. */
@@ -143,6 +151,8 @@ export const CONTROL_PLANE_DEPLOYMENT_REVISION =
   'ControlPlaneDeploymentRevision';
 /** WP-8: the one execution store every run reader shares. */
 export const AGENT_HARNESS_EXECUTION_STORE = 'AgentHarnessExecutionStore';
+/** The admission store as composed (the admitted-history check around it); the sweeper releases held runs through it. */
+export const AGENT_HARNESS_ADMISSION_STORE = 'AgentHarnessAdmissionStore';
 /** QA-15F: how a run's idempotency key is stored; admission, child runs, erasure and cancel share it. */
 export const AGENT_HARNESS_RUN_KEYS = 'AgentHarnessRunKeys';
 /** CPD-7: the agent authority as admission asks it, with the control plane's shadow (and, `on`, its visibility rule). */
@@ -168,6 +178,8 @@ export const CONTROL_PLANE_POLICY_EDITION_DIMENSIONS =
 export const CONTROL_PLANE_DIRECTORY_EVENTS = 'ControlPlaneDirectoryEvents';
 /** The features an edition's bound services let this Node name to workers (`ClaimFeatureSource`); unbound: none. */
 export const AGENT_HARNESS_CLAIM_FEATURES = 'AgentHarnessClaimFeatures';
+/** Where workers post live frames on an install without a Redis server (`LiveFrameIngest`); unbound: they publish to Redis. */
+export const AGENT_HARNESS_LIVE_FRAMES = 'AgentHarnessLiveFrames';
 /** C9.04: where the control-plane metrics route scrapes (`MetricsTargets`); unbound, the deployment's environment. */
 export const AGENT_HARNESS_METRICS_TARGETS = 'AgentHarnessMetricsTargets';
 /** C9.04: Node's own part of that route (`LocalMetrics`: its harness families, the run store's state); unbound, none. */
@@ -192,3 +204,9 @@ export const AGENT_HARNESS_RUN_WATCHERS = 'AgentHarnessRunWatchers';
 export const AGENT_HARNESS_ORG_ADMIN_CHECK = 'AgentHarnessOrgAdminCheck';
 /** The query service's org-wide erase, where the user module composes it for an org's delete. */
 export const ORG_QUERY_SERVICE_ERASER = 'OrgQueryServiceEraser';
+/** The conversation module's check of a newly admitted run's history against record deletes (`AdmittedHistoryCheck`). */
+export const AGENT_HARNESS_ADMITTED_HISTORY_CHECK =
+  'AgentHarnessAdmittedHistoryCheck';
+
+/** The parts layer's change consumer and reconciler (MEM-V2 V1.1). */
+export const AGENT_HARNESS_MEMORY_PARTS = 'AgentHarnessMemoryParts';

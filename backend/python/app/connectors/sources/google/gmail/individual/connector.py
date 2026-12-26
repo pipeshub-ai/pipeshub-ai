@@ -31,6 +31,7 @@ from app.connectors.core.base.connector.connector_service import (
 )
 from app.connectors.core.base.error.stream_errors import (
     connector_not_ready,
+    is_source_outage,
     map_source_status,
     not_downloadable,
     not_found_at_source,
@@ -77,18 +78,24 @@ from app.connectors.sources.google.common.datasource_refresh import (
     refresh_google_datasource_credentials,
 )
 from app.connectors.sources.google.common.gmail_call_policy import GmailCallPolicy
+from app.connectors.sources.google.common.gmail_drive_links import keep_placeholder
 from app.connectors.sources.google.common.gmail_endpoint import gmail_api_base_url
 from app.connectors.sources.google.common.gmail_errors import classify
 from app.connectors.sources.google.common.gmail_mailbox_sync import (
     GmailMailboxApi,
     GmailMailboxSync,
     MailboxWindow,
+    RecordsIncomplete,
 )
 from app.connectors.sources.google.common.gmail_message_parts import decode_body_data, find_message_part
 from app.connectors.sources.google.common.gmail_notices import GmailNotices
 from app.connectors.sources.google.common.gmail_sync_health import GmailSyncHealth
 from app.connectors.sources.google.common.gmail_received_date_query import (
     build_gmail_received_date_threads_query,
+)
+from app.connectors.sources.google.drive.utils.folder_filter_utils import (
+    http_error_summary,
+    sharing_refused,
 )
 from app.connectors.sources.google.gmail.talon_utils import quotations
 from app.connectors.sources.microsoft.common.msgraph_client import RecordUpdate
@@ -106,6 +113,7 @@ from app.models.permission import Permission
 from app.sources.client.google.google import GOOGLE_HTTP_NUM_RETRIES, GoogleClient
 from app.sources.external.google.drive.drive import GoogleDriveDataSource
 from app.sources.external.google.gmail.gmail import GoogleGmailDataSource
+from app.utils.error_class import log_skipped_part
 from app.utils.filename_utils import temp_path_for
 from app.utils.pdf_stream_conversion import libreoffice_to_pdf
 from app.utils.streaming import create_stream_record_response
@@ -398,7 +406,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.connector_id, external_record_id
             )
         except Exception as e:
-            self.logger.error(f"Error getting existing record {external_record_id}: {e}")
+            log_skipped_part(self.logger, e, f"Error getting existing record {external_record_id}: {e}")
             return None
 
     @staticmethod
@@ -481,7 +489,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
         user_email: str,
         message: Dict,
         thread_id: str,
-        previous_message_id: Optional[str],
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail message and create a MailRecord.
@@ -490,7 +497,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
             user_email: Email of the user who owns the message
             message: Message data from Gmail API
             thread_id: Thread ID this message belongs to
-            previous_message_id: ID of previous message in thread (for sibling relation)
 
         Returns:
             RecordUpdate object or None
@@ -550,7 +556,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 if existing_external_group_id and current_external_group_id != existing_external_group_id:
                     metadata_changed = True
                     is_updated = True
-                    self.logger.info(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
+                    self.logger.debug(f"Gmail message {message_id} external_record_group_id changed: {existing_external_group_id} -> {current_external_group_id}")
 
             record_id = existing_record.id if existing_record else str(uuid.uuid4())
 
@@ -607,9 +613,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
 
         except Exception as e:
-            self.logger.error(
-                f"Error processing Gmail message {message.get('id', 'unknown')}: {e}",
-                exc_info=True
+            log_skipped_part(
+                self.logger, e, f"Error processing Gmail message {message.get('id', 'unknown')}: {e}"
             )
             return None
 
@@ -634,7 +639,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     user_email,
                     message,
                     thread_id,
-                    None  # previous_message_id is handled in caller for sibling relations
                 )
 
                 if message_update:
@@ -647,7 +651,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 await asyncio.sleep(0)
 
             except Exception as e:
-                self.logger.error(f"Error processing message in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing message in generator: {e}")
                 continue
 
     def _extract_attachment_infos(self, message: Dict) -> List[Dict]:
@@ -800,6 +804,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_info: Dict,
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> Optional[RecordUpdate]:
         """
         Process a single Gmail attachment and create a FileRecord.
@@ -810,6 +815,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             attachment_info: Attachment metadata dict with attachmentId, driveFileId, filename, mimeType, size
             parent_mail_permissions: Permissions from parent mail (attachments inherit these)
             external_record_group_id: Mailbox group key from parent message labelIds (matches MailRecord)
+            read_again: Gets the Drive file id when Google did not answer for a linked file just now
+                (`keep_placeholder`): the message is to be read again on a later sync
 
         Returns:
             RecordUpdate object or None
@@ -832,6 +839,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 return None
 
             # For Drive files, always fetch metadata from Drive API
+            drive_lookup_error: Exception | None = None
             if is_drive_file and drive_file_id:
                 try:
                     # Create Drive client for the user (individual connector)
@@ -852,41 +860,57 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # call, so run it off the event loop to avoid blocking other work.
                     metadata_request = drive_service.files().get(
                         fileId=drive_file_id,
-                        fields="id,name,mimeType,size"
+                        fields="id,name,mimeType,size",
+                        supportsAllDrives=True,
                     )
                     drive_data_source = GoogleDriveDataSource(
                         drive_service,
                         executor=self._gmail_executor,
                     )
                     file_metadata = await drive_data_source.execute(
-                        metadata_request.execute
+                        functools.partial(metadata_request.execute, num_retries=GOOGLE_HTTP_NUM_RETRIES)
                     )
 
                     if file_metadata:
                         filename = file_metadata.get("name", "unnamed_attachment")
                         mime_type = file_metadata.get("mimeType", "application/octet-stream")
                         size = int(file_metadata.get("size", 0))
-                        self.logger.info(
+                        self.logger.debug(
                             f"✅ Fetched Drive file metadata for {drive_file_id}: {filename} ({size} bytes, {mime_type})"
                         )
                 except Exception as e:
                     if is_missing_scope_error(e):
                         # A record here could never be downloaded, so it would only
                         # sit in the index as a failed file.
-                        self.logger.info(
+                        self.logger.log(
+                            self._sync_health.drive_skip_level(),
                             f"Skipping the Google Drive file {drive_file_id} linked from message "
                             f"{message_id}: this Gmail connection is allowed to read mail but "
                             "not Google Drive, so the file can't be opened. The email itself "
-                            "is still indexed."
+                            f"is still indexed. ({http_error_summary(e)})"
                         )
                         return None
-                    self.logger.warning(
-                        f"⚠️ Failed to fetch Drive file metadata for {drive_file_id}: {str(e)}"
-                    )
-                    # Continue with existing values from attachment_info
+                    if sharing_refused(e):
+                        # A 404, or a 403 whose every reason is a permission refusal of this file: the
+                        # mailbox owner cannot open it, so it could never be downloaded or indexed. Any
+                        # other refusal (a quota, domainPolicy, no reason) keeps the record below.
+                        self.logger.debug(
+                            f"Skipping the Google Drive file {drive_file_id} linked from message "
+                            f"{message_id}: the mailbox owner cannot open it. The email itself is "
+                            f"still indexed. ({http_error_summary(e)})"
+                        )
+                        return None
+                    drive_lookup_error = e
 
             # Check for existing record
             existing_record = await self._get_existing_record(stable_attachment_id)
+            if drive_lookup_error is not None and not keep_placeholder(
+                self.logger, drive_file_id, message_id, drive_lookup_error, existing_record, read_again
+            ):
+                if existing_record is not None:
+                    # Not written, so a full sync in progress would unlink it afterwards.
+                    self.data_entities_processor.note_kept_records(self.connector_id, [existing_record.id])
+                return None
             is_new = existing_record is None
             is_updated = False
             metadata_changed = False
@@ -956,7 +980,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
         except Exception as e:
             attachment_identifier = attachment_info.get('driveFileId') or attachment_info.get('attachmentId', 'unknown')
-            self.logger.error(f"Error processing Gmail attachment {attachment_identifier}: {e}")
+            log_skipped_part(self.logger, e, f"Error processing Gmail attachment {attachment_identifier}: {e}")
             return None
 
     async def _process_gmail_attachment_generator(
@@ -966,6 +990,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         attachment_infos: List[Dict],
         parent_mail_permissions: List[Permission],
         external_record_group_id: str,
+        read_again: list[str] | None = None,
     ) -> AsyncGenerator[Optional[RecordUpdate], None]:
         """
         Process Gmail attachments and yield RecordUpdate objects.
@@ -986,6 +1011,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     attach_info,
                     parent_mail_permissions,
                     external_record_group_id,
+                    read_again,
                 )
 
                 if attach_update:
@@ -998,7 +1024,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 await asyncio.sleep(0)
 
             except Exception as e:
-                self.logger.error(f"Error processing attachment in generator: {e}", exc_info=True)
+                log_skipped_part(self.logger, e, f"Error processing attachment in generator: {e}")
                 continue
 
     async def _sync_user_mailbox(self, user_email: str) -> None:
@@ -1020,7 +1046,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         async def build_records(message: Dict, thread_id: str) -> list[tuple[Record, list[Permission]]]:
             return await self._records_for_message(user_email, message, thread_id)
 
-        self.logger.info(f"Starting sync for user {user_email}")
+        self.logger.debug(f"Starting sync for user {user_email}")
         mailbox = GmailMailboxSync(
             mailbox=user_email,
             api=GmailMailboxApi(datasource, "me", self._call_policy),
@@ -1035,13 +1061,14 @@ class GoogleGmailIndividualConnector(BaseConnector):
             batch_size=self.batch_size,
         )
         await mailbox.run()
-        self.logger.info(f"Finished sync for user {user_email}: {mailbox.stats}")
+        self.logger.info(f"Finished sync for the mailbox: {mailbox.stats}")
 
     async def _records_for_message(
         self, user_email: str, message: Dict, thread_id: str
     ) -> list[tuple[Record, list[Permission]]]:
         """A message's record followed by its attachments' records, with the indexing filters applied."""
         out: list[tuple[Record, list[Permission]]] = []
+        read_again: list[str] = []
         async for mail_update in self._process_gmail_message_generator([message], user_email, thread_id):
             if not mail_update or not mail_update.record:
                 continue
@@ -1055,9 +1082,12 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     self._extract_attachment_infos(message),
                     mail_update.new_permissions or [],
                     mail_record.external_record_group_id,
+                    read_again,
                 )
                 if attach_update and attach_update.record
             ])
+        if read_again:
+            raise RecordsIncomplete(out)
         return out
 
     async def test_connection_and_access(self) -> bool:
@@ -1073,6 +1103,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await policy.run(lambda: self.gmail_data_source.users_get_profile(userId="me"), "mailbox check")
             return True
         except Exception as e:
+            if is_source_outage(e):
+                raise
             self.logger.error(f"❌ Gmail connection test failed ({classify(e).value}): {e}")
             return False
 
@@ -1149,10 +1181,9 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     api_base_url=gmail_api_base_url(),
                 )
                 drive_service = user_drive_client.get_client()
-                self.logger.info("Using user OAuth credentials for Drive access")
+                self.logger.debug("Using user OAuth credentials for Drive access")
             # A personal connection has no service account to fall back on.
             except GoogleAuthError as e:
-                self.logger.error(f"Failed to create Drive client: {e}")
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
                     detail="Couldn't connect to Google Drive to download this file. Reconnect the Gmail connector, then try again."
@@ -1176,7 +1207,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     # Download from Drive to temp file
                     with open(temp_file_path, "wb") as f:
                         request = drive_service.files().get_media(
-                            fileId=drive_file_id
+                            fileId=drive_file_id, supportsAllDrives=True
                         )
                         downloader = MediaIoBaseDownload(f, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
 
@@ -1188,7 +1219,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                             status, done = await drive_data_source.execute(
                                 downloader.next_chunk
                             )
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {int(status.progress() * 100)}%."
                             )
 
@@ -1210,12 +1241,12 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 total_bytes = 0
                 try:
                     request = drive_service.files().get_media(
-                        fileId=drive_file_id
+                        fileId=drive_file_id, supportsAllDrives=True
                     )
                     downloader = MediaIoBaseDownload(buffer, request, chunksize=_GMAIL_DOWNLOAD_CHUNK_SIZE)
                     done = False
 
-                    self.logger.info(f"Starting Drive file stream for {drive_file_id}")
+                    self.logger.debug(f"Starting Drive file stream for {drive_file_id}")
 
                     while not done:
                         try:
@@ -1226,7 +1257,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 downloader.next_chunk
                             )
                             progress = int(status.progress() * 100)
-                            self.logger.info(
+                            self.logger.debug(
                                 f"Download {progress}%."
                             )
 
@@ -1259,7 +1290,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                                 chunk_error, connector=self.display_name
                             ) from chunk_error
 
-                    self.logger.info(
+                    self.logger.debug(
                         f"Drive file stream completed: {chunk_count} chunks, {total_bytes} total bytes"
                     )
 
@@ -1381,7 +1412,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
         if is_drive_file:
             # This is a Drive file, use Drive API directly
-            self.logger.info(f"Detected Drive file ID: {file_id}, using Drive API")
+            self.logger.debug(f"Detected Drive file ID: {file_id}, using Drive API")
             return await self._stream_from_drive(file_id, record, file_name, mime_type, convertTo)
 
         # Get parent message record using parent_external_record_id
@@ -1392,10 +1423,9 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             if parent_record:
                 message_id = parent_record.external_record_id
-                self.logger.info(f"Found parent message ID: {message_id} from parent_external_record_id")
+                self.logger.debug(f"Found parent message ID: {message_id} from parent_external_record_id")
 
         if not message_id:
-            self.logger.error(f"Parent message ID not found for attachment record {record.id}")
             raise HTTPException(
                 status_code=HttpStatusCode.NOT_FOUND.value,
                 detail="Parent message not found for attachment"
@@ -1446,7 +1476,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     "This attachment has no downloadable content in Gmail.",
                     connector=self.display_name,
                 )
-            self.logger.info(f"Found attachment ID: {actual_attachment_id}")
+            self.logger.debug(f"Found attachment ID: {actual_attachment_id}")
 
         # Try to get the attachment from Gmail
         try:
@@ -1527,7 +1557,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     detail="File ID not found in record"
                 )
 
-            self.logger.info(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
+            self.logger.debug(f"Streaming Gmail record: {file_id}, type: {record_type}, convertTo: {convertTo}")
 
             # Check if gmail_data_source is initialized
             if not self.gmail_data_source:
@@ -1559,7 +1589,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
         try:
             email_address = user_profile.get("emailAddress")
             if not email_address:
-                self.logger.error("Email address not found in Gmail profile")
+                self.logger.debug("Email address not found in Gmail profile")
                 raise ValueError("Email address not found in Gmail profile")
 
             user = AppUser(
@@ -1571,17 +1601,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
             )
             await self.data_entities_processor.on_new_app_users([user])
         except Exception as e:
-            self.logger.error(f"❌ Error creating app user: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating app user: {e}", exc_info=True)
             raise
 
     async def _create_personal_record_group(self, user_email: str) -> None:
         """Create personal record groups (INBOX, SENT, OTHERS) for the user."""
         try:
             if not user_email:
-                self.logger.error("User email is required to create record groups")
+                self.logger.debug("User email is required to create record groups")
                 raise ValueError("User email is required to create record groups")
 
-            self.logger.info(f"Creating record groups (INBOX, SENT, OTHERS) for user: {user_email}")
+            self.logger.debug("Creating record groups (INBOX, SENT, OTHERS) for the mailbox")
             total_record_groups_processed = 0
 
             # Create record groups for INBOX, SENT, and OTHERS
@@ -1617,93 +1647,17 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     )
 
                 except Exception as e:
-                    self.logger.error(
-                        f"Error creating record group '{label_name}' "
-                        f"for user {user_email}: {e}",
-                        exc_info=True
+                    log_skipped_part(
+                        self.logger, e, f"Error creating record group '{label_name}' "
+                        f"for user {user_email}: {e}"
                     )
                     continue
 
-            self.logger.info(
-                f"✅ Successfully created {total_record_groups_processed} record groups "
-                f"for user {user_email}"
-            )
+            self.logger.debug(f"✅ Successfully created {total_record_groups_processed} record groups for the mailbox")
 
         except Exception as e:
-            self.logger.error(f"❌ Error creating personal record groups: {e}", exc_info=True)
+            self.logger.debug(f"❌ Error creating personal record groups: {e}", exc_info=True)
             raise
-
-    async def _find_previous_message_in_thread(
-        self,
-        thread_id: str,
-        current_message_id: str,
-        current_internal_date: Optional[str],
-        batch_records: Optional[List[Tuple[Record, List[Permission]]]] = None
-    ) -> Optional[str]:
-        """
-        Find the previous message in a thread to create sibling relation.
-
-        Args:
-            thread_id: Thread ID
-            current_message_id: Current message ID
-            current_internal_date: Current message internal date (epoch milliseconds)
-            batch_records: Optional list of records already processed in current batch
-
-        Returns:
-            Previous message's record ID if found, None otherwise
-        """
-        try:
-            # Get full thread to see all messages
-            await self._get_fresh_datasource()
-            thread = await self.gmail_data_source.users_threads_get(
-                userId="me",
-                id=thread_id,
-                format="full"
-            )
-
-            messages = thread.get('messages', [])
-            min_messages = 2
-            if not messages or len(messages) < min_messages:
-                # No previous message if thread has less than 2 messages
-                return None
-
-            # Sort messages by internalDate to find chronological order
-            current_date = int(current_internal_date) if current_internal_date else 0
-
-            # Find messages that come before the current one
-            previous_messages = []
-            for msg in messages:
-                msg_id = msg.get('id')
-                if msg_id == current_message_id:
-                    continue
-
-                msg_date = int(msg.get('internalDate', 0))
-                if msg_date < current_date:
-                    previous_messages.append((msg_id, msg_date))
-
-            if not previous_messages:
-                return None
-
-            # Get the most recent previous message (closest to current date)
-            previous_messages.sort(key=lambda x: x[1], reverse=True)
-            previous_message_id = previous_messages[0][0]
-
-            # First check batch_records for messages processed in current batch
-            if batch_records:
-                for record, _ in batch_records:
-                    if hasattr(record, 'external_record_id') and record.external_record_id == previous_message_id:
-                        return record.id
-
-            # Then check the database for existing records
-            previous_record = await self._get_existing_record(previous_message_id)
-            if previous_record:
-                return previous_record.id
-
-            return None
-
-        except Exception as e:
-            self.logger.warning(f"Error finding previous message in thread {thread_id}: {e}")
-            return None
 
     async def run_sync(self) -> None:
         """Run sync for Google Gmail. A run that could not read part of the mailbox raises at the end, so it is
@@ -1732,7 +1686,6 @@ class GoogleGmailIndividualConnector(BaseConnector):
             await self._sync_user_mailbox(user_email)
         except Exception as e:
             self._sync_health.record(user_email, e, "mailbox")
-            self.logger.error(f"❌ Error during sync: {e}", exc_info=True)
             await self._report_sync_problems()
             raise
         await self._report_sync_problems()
@@ -1743,6 +1696,8 @@ class GoogleGmailIndividualConnector(BaseConnector):
         if self._sync_health.problems:
             self.last_sync_summary = self._sync_health.summary()
         await GmailNotices(self.notify, self._notification_title, workspace=False).report(self._sync_health)
+
+    full_sync_deletes_unseen = True
 
     def full_sync_coverage(self) -> FullSyncCoverage:
         return self._sync_health.coverage()
@@ -1782,10 +1737,10 @@ class GoogleGmailIndividualConnector(BaseConnector):
         """Reindex records for Google Gmail."""
         try:
             if not record_results:
-                self.logger.info("No records to reindex")
+                self.logger.debug("No records to reindex")
                 return
 
-            self.logger.info(f"Starting reindex for {len(record_results)} Google Gmail records")
+            self.logger.debug(f"Starting reindex for {len(record_results)} Google Gmail records")
 
             if not self.gmail_data_source:
                 self.logger.error("Gmail data source not initialized. Call init() first.")
@@ -1804,18 +1759,18 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     else:
                         non_updated_records.append(record)
                 except Exception as e:
-                    self.logger.error(f"Error checking record {record.id} at source: {e}")
+                    log_skipped_part(self.logger, e, f"Error checking record {record.id} at source: {e}")
                     continue
 
             # Update DB only for records that changed at source
             if updated_records:
                 await self.data_entities_processor.on_new_records(updated_records, replace_permissions=True)
-                self.logger.info(f"Updated {len(updated_records)} records in DB that changed at source")
+                self.logger.debug(f"Updated {len(updated_records)} records in DB that changed at source")
 
             # Publish reindex events for non updated records
             if non_updated_records:
                 await self.data_entities_processor.reindex_existing_records(non_updated_records)
-                self.logger.info(f"Published reindex events for {len(non_updated_records)} non updated records")
+                self.logger.debug(f"Published reindex events for {len(non_updated_records)} non updated records")
         except Exception as e:
             self.logger.error(f"Error during Google Gmail reindex: {e}", exc_info=True)
             raise
@@ -1841,7 +1796,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 user_profile = await self.gmail_data_source.users_get_profile(userId="me")
                 user_email = user_profile.get("emailAddress")
             except Exception as e:
-                self.logger.error(f"Error getting user profile: {e}")
+                log_skipped_part(self.logger, e, f"Error getting user profile: {e}")
                 return None
 
             if not user_email:
@@ -1864,7 +1819,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_mail_record(
@@ -1904,20 +1859,11 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.warning(f"Message {message_id} has no threadId")
                 return None
 
-            # Find previous message in thread (optional)
-            # Note: individual connector's _find_previous_message_in_thread has different signature
-            previous_message_id = await self._find_previous_message_in_thread(
-                thread_id,
-                message_id,
-                message.get('internalDate')
-            )
-
             # Process message using existing function
             record_update = await self._process_gmail_message(
                 user_email,
                 message,
                 thread_id,
-                previous_message_id
             )
 
             if not record_update or record_update.is_deleted:
@@ -1925,7 +1871,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {message_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {message_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
@@ -1933,7 +1879,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail mail record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail mail record {record.id} at source: {e}")
             return None
 
     async def _check_and_fetch_updated_file_record(
@@ -1998,17 +1944,10 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     self.logger.warning(f"Parent message {parent_message_id} has no threadId")
                     return None
 
-                previous_message_id = await self._find_previous_message_in_thread(
-                    thread_id,
-                    parent_message_id,
-                    parent_message.get('internalDate')
-                )
-
                 parent_mail_update = await self._process_gmail_message(
                     user_email,
                     parent_message,
                     thread_id,
-                    previous_message_id
                 )
 
                 parent_mail_permissions = []
@@ -2034,7 +1973,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
                     return None
 
                 if record_update.is_updated:
-                    self.logger.info(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
+                    self.logger.debug(f"Drive file record {stable_attachment_id} has changed at source. Updating.")
                     record_update.record.id = record.id
                     return (record_update.record, record_update.new_permissions)
 
@@ -2091,20 +2030,11 @@ class GoogleGmailIndividualConnector(BaseConnector):
                 self.logger.warning(f"Parent message {parent_message_id} has no threadId")
                 return None
 
-            # Find previous message in thread (optional)
-            # Note: individual connector's _find_previous_message_in_thread has different signature
-            previous_message_id = await self._find_previous_message_in_thread(
-                thread_id,
-                parent_message_id,
-                parent_message.get('internalDate')
-            )
-
             # Process parent message to get permissions
             parent_mail_update = await self._process_gmail_message(
                 user_email,
                 parent_message,
                 thread_id,
-                previous_message_id
             )
 
             # Get permissions from parent mail update, or use empty list
@@ -2132,7 +2062,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
 
             # Only return data if there's an actual update (metadata, content, or permissions)
             if record_update.is_updated:
-                self.logger.info(f"Record {stable_attachment_id} has changed at source. Updating.")
+                self.logger.debug(f"Record {stable_attachment_id} has changed at source. Updating.")
                 # Ensure we keep the internal DB ID
                 record_update.record.id = record.id
                 return (record_update.record, record_update.new_permissions)
@@ -2140,7 +2070,7 @@ class GoogleGmailIndividualConnector(BaseConnector):
             return None
 
         except Exception as e:
-            self.logger.error(f"Error checking Google Gmail file record {record.id} at source: {e}")
+            log_skipped_part(self.logger, e, f"Error checking Google Gmail file record {record.id} at source: {e}")
             return None
 
     async def get_filter_options(

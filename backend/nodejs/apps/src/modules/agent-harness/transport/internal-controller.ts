@@ -10,11 +10,7 @@ import {
 } from '../../../libs/errors/http.errors';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { ERROR_CODES } from '../contracts/generated/ext/pipeshub/errors';
-import {
-  STORE_UNAVAILABLE_MESSAGE,
-  storeTransient,
-} from '../../../libs/repositories/agent-harness/journal-startup/mongo';
-import { dependencyHealth } from '../ops/dependency-health';
+import { transportError as publicTransportError } from './errors';
 import { ExecutionService } from '../application/execution-service';
 import { HarnessAuthority } from '../application/harness-authority';
 import { AttemptClaims } from '../domain/authority';
@@ -52,7 +48,10 @@ import { ClaimedRun } from '../domain/execution';
 import { workerRun } from '../domain/steering';
 import { RunInputSeal } from '../application/run-input-seal';
 import { claimingWorker } from '../domain/worker-compat';
-import { advertisedNodeCapabilities } from '../domain/node-capabilities';
+import {
+  advertisedNodeCapabilities,
+  claimCapabilities,
+} from '../domain/node-capabilities';
 import type { NodeCapabilities } from '../contracts/generated/core/node-capabilities';
 import { priorityClassOf, type PriorityClass } from '../domain/priority-class';
 
@@ -127,11 +126,9 @@ export function transportError(error: unknown): unknown {
       HTTP_STATUS.CONFLICT,
     );
   }
-  if (storeTransient(error)) {
-    dependencyHealth.report('mongo');
-    return new ServiceUnavailableError(STORE_UNAVAILABLE_MESSAGE);
-  }
-  return error;
+  // A refusal the worker routes share with the public ones (a child's model access, groups, engine profile),
+  // and a transient store error.
+  return publicTransportError(error);
 }
 
 export class AgentHarnessInternalController {
@@ -303,7 +300,10 @@ export class AgentHarnessInternalController {
         ...claimed,
         run: workerRun(claimed.run),
         attemptToken,
-        nodeCapabilities: this.nodeCapabilities,
+        nodeCapabilities: claimCapabilities(
+          this.nodeCapabilities,
+          await this.executions.resolvedNotesSafe(),
+        ),
         priorityClass: priorityClassOf(claimed.run),
         // WP-64: items skipped anywhere in the run's tree; a worker reads only its own stream.
         skippedConnects: await this.executions.treeSkippedConnects(claimed.run),

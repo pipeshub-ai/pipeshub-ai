@@ -1,17 +1,20 @@
 'use client';
 
+import { ListTableSkeleton } from '@/app/components/data-display/page-skeletons';
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Flex, Heading, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
-import { useUserStore, selectIsProfileInitialized } from '@/lib/store/user-store';
-import { LottieLoader } from '@/app/components/ui/lottie-loader';
+import { useRouter } from 'next/navigation';
+import { useUserStore, selectIsAdmin, selectIsProfileInitialized } from '@/lib/store/user-store';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { EntityEmptyState, ConfirmationDialog, EntityRowActionMenu } from '../components';
 import { isOwnerHandoverRefusal } from '../components/owner-handover';
 import { useToastStore } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { pagePaddingX } from '@/app/components/ui/responsive';
-import { MOBILE_PAGE_PADDING_TOP, PAGE_PADDING_TOP } from '../components/settings-page-container';
+import { PAGE_PADDING_TOP, usePagePaddingTop } from '../components/settings-page-container';
 import { DelegationsApi, ServiceAccountsApi } from './api';
 import type { ServiceAccount } from './types';
 import { CreateServiceAccountPanel } from './components/create-service-account-panel';
@@ -20,9 +23,12 @@ import { ServiceAccountDelegationsPanel } from './components/service-account-del
 
 function ServiceAccountsPageContent() {
   const { t } = useTranslation();
+  const router = useRouter();
   const isProfileInitialized = useUserStore(selectIsProfileInitialized);
+  const isAdmin = useUserStore(selectIsAdmin) === true;
   const addToast = useToastStore((s) => s.addToast);
   const isMobile = useIsMobile();
+  const pagePaddingTop = usePagePaddingTop(PAGE_PADDING_TOP);
 
   const [accounts, setAccounts] = useState<ServiceAccount[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -56,23 +62,21 @@ function ServiceAccountsPageContent() {
       const data = await ServiceAccountsApi.list();
       setAccounts(data.serviceAccounts ?? []);
     } catch (err: unknown) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : t('workspace.serviceAccounts.errorGeneric')
-      );
+      setError(loadFailureText(t('workspace.serviceAccounts.errorGeneric'), err));
     } finally {
       setIsLoading(false);
     }
   }, [t]);
 
+  // Only an admin may see and change these; anybody else goes to General (as Bots does).
   useEffect(() => {
     if (!isProfileInitialized) return;
-    void fetchAccounts();
-  }, [isProfileInitialized, fetchAccounts]);
+    if (isAdmin) void fetchAccounts();
+    else router.replace('/workspace/general');
+  }, [isProfileInitialized, isAdmin, router, fetchAccounts]);
 
   useEffect(() => {
-    if (!isProfileInitialized) return;
+    if (!isProfileInitialized || !isAdmin) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -89,7 +93,7 @@ function ServiceAccountsPageContent() {
     return () => {
       cancelled = true;
     };
-  }, [isProfileInitialized]);
+  }, [isProfileInitialized, isAdmin]);
 
   const toggleDisabled = useCallback(
     async (account: ServiceAccount) => {
@@ -111,12 +115,7 @@ function ServiceAccountsPageContent() {
         setDisableTarget(null);
         void fetchAccounts();
       } catch (err: unknown) {
-        addToast({
-          variant: 'error',
-          title: t('workspace.serviceAccounts.updateErrorTitle'),
-          description: err instanceof Error ? err.message : undefined,
-          duration: 4000,
-        });
+        toastApiFailure(err, t('workspace.serviceAccounts.updateErrorTitle'));
       } finally {
         setIsDisabling(false);
       }
@@ -137,22 +136,22 @@ function ServiceAccountsPageContent() {
       setDeleteTarget(null);
       void fetchAccounts();
     } catch (err: unknown) {
-      addToast({
-        variant: 'error',
-        title: t('workspace.serviceAccounts.deleteErrorTitle'),
-        description: isOwnerHandoverRefusal(err)
-          ? t('workspace.serviceAccounts.deleteNoAdminForHandover')
-          : err instanceof Error
-            ? err.message
-            : undefined,
-        duration: isOwnerHandoverRefusal(err) ? 8000 : 4000,
-      });
+      if (isOwnerHandoverRefusal(err)) {
+        addToast({
+          variant: 'error',
+          title: t('workspace.serviceAccounts.deleteErrorTitle'),
+          description: t('workspace.serviceAccounts.deleteNoAdminForHandover'),
+          duration: 8000,
+        });
+      } else {
+        toastApiFailure(err, t('workspace.serviceAccounts.deleteErrorTitle'));
+      }
     } finally {
       setIsDeleting(false);
     }
   }, [deleteTarget, addToast, t, fetchAccounts]);
 
-  if (!isProfileInitialized) return null;
+  if (!isProfileInitialized || !isAdmin) return null;
 
   const isEmpty = !isLoading && !error && accounts.length === 0;
 
@@ -172,7 +171,7 @@ function ServiceAccountsPageContent() {
         align="start"
         wrap="wrap"
         gap="3"
-        style={{ paddingTop: isMobile ? MOBILE_PAGE_PADDING_TOP : PAGE_PADDING_TOP, paddingBottom: 'var(--space-5)' }}
+        style={{ paddingTop: pagePaddingTop, paddingBottom: 'var(--space-5)' }}
       >
         <Flex direction="column" gap="2" style={{ flex: '1 1 240px', minWidth: 0 }}>
           <Heading size="5" weight="medium" style={{ color: 'var(--slate-12)' }}>
@@ -195,8 +194,8 @@ function ServiceAccountsPageContent() {
 
       <Flex direction="column" style={{ flex: 1, minHeight: 0, width: '100%' }}>
         {isLoading && (
-          <Flex align="center" justify="center" style={{ flex: 1, padding: 'var(--space-6)' }}>
-            <LottieLoader variant="loader" size={48} showLabel />
+          <Flex direction="column" style={{ paddingTop: 'var(--space-2)', paddingBottom: 'var(--space-4)' }}>
+            <ListTableSkeleton flex={[2, 3, 1]} rows={8} />
           </Flex>
         )}
 
@@ -211,7 +210,7 @@ function ServiceAccountsPageContent() {
             <Text size="2" style={{ color: 'var(--red-11)', textAlign: 'center' }}>
               {error}
             </Text>
-            <Button size="2" variant="soft" onClick={() => void fetchAccounts()}>
+            <Button size="2" variant="soft" color="gray" onClick={() => void fetchAccounts()}>
               {t('workspace.serviceAccounts.retry')}
             </Button>
           </Flex>
@@ -246,6 +245,8 @@ function ServiceAccountsPageContent() {
               style={{
                 border: '1px solid var(--olive-3)',
                 borderRadius: 'var(--radius-3)',
+                // Keeps its full height, so the box around it scrolls instead of this one cutting rows off.
+                flexShrink: 0,
                 overflow: 'hidden',
               }}
             >

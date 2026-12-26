@@ -99,6 +99,17 @@ class TestSwitchAndKnobs:
 
 
 class TestCapPassagesPerRecord:
+    def test_a_record_summary_ranked_first_takes_no_passages_share(self) -> None:
+        """A workbook's whole-file summary is about the record, not a place in it: its rows keep every slot."""
+        summary = {"virtual_record_id": "wb", "block_index": None, "block_type": BlockType.RECORD_SUMMARY.value,
+                   "content": "This workbook lists bins and parts by sheet.", "score": 0.67}
+        rows = [_leaf("wb", i, 0.2 - i / 100) for i in range(4)]
+
+        capped = cap_passages_per_record([summary, *rows], 3)
+
+        assert [u["block_index"] for u in capped.units] == [None, 0, 1, 2]
+        assert capped.omitted == {"wb": 1}
+
     def test_a_record_keeps_its_best_passages_and_the_rest_are_counted(self) -> None:
         ranked = [_leaf("a", i, 0.9 - i / 100) for i in range(6)] + [_leaf("b", 0, 0.5)]
 

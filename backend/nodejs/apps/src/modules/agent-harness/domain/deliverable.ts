@@ -8,14 +8,19 @@
 export type PinnedDeliverable =
   { kind: 'file'; name?: string } | { kind: 'answer' };
 
-/** A file name the request spells out: a word with a known document extension, not part of a path or URL. */
+/** What the person pasted is not what they ask for: fenced code, an <issue>-style tagged section, quoted lines, a traceback. */
+const PASTED =
+  /```[\s\S]*?(?:```|(?![\s\S]))|<([A-Za-z][\w-]*)\b[^>\n]*>[\s\S]*?<\/\1\s*>|^[ \t]*>.*$|^Traceback \(most recent call last\):[\s\S]*?(?:\n[ \t]*\n|(?![\s\S]))/gm;
+/** A file name the request asks for: the object of an asking verb ("write plan.md"), not a mention, a path or URL, or a dotted module path (`django.utils.html`). */
 const FILE_NAME =
-  /(?<![\w/.-])([A-Za-z0-9][\w.-]{0,100}\.(?:md|markdown|txt|csv|json|docx|xlsx|pdf|pptx|html))\b/;
-/** "make a file", "save it as a markdown document", "write a report file": the request wants a file. */
+  /\b(?:make|create|write|save|produce|generate|export|draft|put|output|prepare)\b(?:[^.\n]|\.(?=\w)){0,80}?(?<![\w/.-])(?!(?:[a-z_][a-z0-9_]*\.){2,}(?:html|json|csv)\b)([A-Za-z0-9][\w.-]{0,100}\.(?:md|markdown|txt|csv|json|docx|xlsx|pdf|pptx|html))\b(?![/.]\w)/i;
+/** "make a file", "save it as a markdown document", "write a report file": the request wants a file, as the verb's object. */
 const ASKS_FOR_FILE =
-  /\b(?:make|create|write|save|produce|generate|give|prepare|build|export|draft|put)\b[^.\n]{0,80}?\b(?:file|document|doc|markdown|\.md|spreadsheet|csv|download(?:able)?)\b/i;
+  /\b(?:make|create|write|save|produce|generate|give|prepare|build|export|draft|put|output)\b[^.\n]{0,80}?(?:\b(?:a|an|one|as|into|to)\s+(?:[\w-]+\s+){0,3}?(?:\.md\b|(?:file|document|doc|markdown|spreadsheet|csv)\b)|\bdownload(?:able)?\b)/i;
 
-export function resolveDeliverable(request: string): PinnedDeliverable {
+/** Resolved from the person's own words: what they pasted is set aside first. */
+export function resolveDeliverable(query: string): PinnedDeliverable {
+  const request = query.replace(PASTED, ' ');
   const named = FILE_NAME.exec(request);
   if (named !== null) return { kind: 'file', name: named[1] };
   return ASKS_FOR_FILE.test(request) ? { kind: 'file' } : { kind: 'answer' };

@@ -8,6 +8,7 @@ from .cache import ViewerScopeCache
 from .mode import AclFilterMode
 
 if TYPE_CHECKING:
+    import asyncio
     import logging
 
     from app.config.configuration_service import ConfigurationService
@@ -37,16 +38,58 @@ async def register_viewer_scope_version(
     return cache
 
 
-async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger) -> None:
-    """Move the scope generation when the scope fields were switched on after being off (see `generation`). With the fields off and
-    never enabled this reads one config key and writes nothing."""
-    from .generation import init_scope_generation
+async def register_permission_epochs(config_service: ConfigurationService, logger: logging.Logger) -> None:
+    """Register the permission epochs with the invalidation hooks, so that permission writes made by this process move
+    them. Whatever the filter mode: the chat API keys saved answer checks on them. Never raises: without a store the
+    writes move nothing, and a saved check lasts at most until it expires."""
+    from app.services.cache.invalidation_hooks import init_permission_epochs
+
+    from .epochs import create_epoch_counters
+
+    try:
+        init_permission_epochs(await create_epoch_counters(config_service))
+    except Exception as exc:
+        logger.warning("permission epochs not registered: %s", type(exc).__name__)
+
+
+_generation_follower: dict[str, asyncio.Task | None] = {"task": None}  # held so the task is not collected while it sleeps
+
+
+async def register_scope_generation(config_service: ConfigurationService, logger: logging.Logger, *, serving_switch: bool = True) -> None:
+    """Move the scope generation when the scope fields were switched on after being off (see `generation`), and, for a service with the
+    fields on and the generation read, follow later moves for as long as the process runs (`generation.follow_scope_generation`). With the
+    fields off and never enabled this reads one config key and writes nothing. A maintenance command passes ``serving_switch=False``
+    (`generation.init_scope_generation`) and starts no follower: it never calls `stop_scope_generation_follower`, and a pass keeps the
+    generation it began with anyway."""
+    from app.core.org_context import spawn_detached
+
+    from .generation import follow_scope_generation, init_scope_generation
     from .mode import scope_fields_enabled
     from .pending import require_filter_terms
 
     if scope_fields_enabled():
         require_filter_terms()  # raises: a service must not start registering roots that no filter can hide
-    await init_scope_generation(config_service, logger)
+    generation = await init_scope_generation(config_service, logger, serving_switch=serving_switch)
+    if not serving_switch or generation is None or generation < 0:
+        return
+    previous = _generation_follower["task"]
+    if previous is not None and not previous.done():
+        previous.cancel()
+    _generation_follower["task"] = spawn_detached(follow_scope_generation(config_service, logger), name="scope-generation")
+
+
+async def stop_scope_generation_follower() -> None:
+    """Cancel the follower started by `register_scope_generation`, before the service closes its configuration service: left running, it
+    reads a closed store every `GENERATION_REFRESH_SECONDS` and logs each failed read until the event loop ends."""
+    import asyncio
+    import contextlib
+
+    task, _generation_follower["task"] = _generation_follower["task"], None
+    if task is None or task.done():
+        return
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
 
 
 class _ScopesAtUse:

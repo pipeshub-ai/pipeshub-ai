@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useId, useState } from 'react';
 import { Badge, Box, Button, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
+import { failureReason, withReason } from '../../utils/failure-reason';
 import type { WorkspaceVersions } from '../../types';
 
 export function versionReason(t: (key: string) => string, reason: string): string {
@@ -48,7 +49,8 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
   const { t } = useTranslation();
   const headingId = useId();
   const [list, setList] = useState<WorkspaceVersions | null>(null);
-  const [failed, setFailed] = useState(false);
+  // Why the list could not be read: false while it could, else the server's reason (if it gave one).
+  const [failed, setFailed] = useState<false | { reason?: string }>(false);
   const [confirming, setConfirming] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
@@ -58,8 +60,8 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
     try {
       setList(await ChatApi.listWorkspaceVersions({ ...(agentId ? { agentId } : {}), sessionId }));
       setFailed(false);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      setFailed({ reason: failureReason(error) });
     }
   }, [agentId, sessionId]);
 
@@ -88,7 +90,7 @@ export function WorkspaceVersionsPanel({ session }: WorkspaceVersionsPanelProps)
       </Text>
       {failed ? (
         <Text size="1" color="red">
-          {t('durableRun.versions.loadFailed')}
+          {withReason(t('durableRun.versions.loadFailed'), failed.reason)}
         </Text>
       ) : list !== null && list.versions.length === 0 ? (
         <Text size="1" color="gray">

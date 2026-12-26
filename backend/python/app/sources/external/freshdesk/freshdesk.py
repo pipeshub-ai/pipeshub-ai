@@ -14,6 +14,7 @@ from app.sources.client.freshdesk.freshdesk import (
 )
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.http.http_response import HTTPResponse
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_ticket" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_ticket: {e}")
+            logger.debug(f"Error in create_ticket: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -200,7 +201,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_outbound_email" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_outbound_email: {e}")
+            logger.debug(f"Error in create_outbound_email: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -256,7 +257,7 @@ class FreshdeskDataSource:
                 message="Successfully executed get_ticket" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in get_ticket: {e}")
+            logger.debug(f"Error in get_ticket: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -326,7 +327,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_tickets" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_tickets: {e}")
+            logger.debug(f"Error in list_tickets: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -384,7 +385,7 @@ class FreshdeskDataSource:
                 message="Successfully executed filter_tickets" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in filter_tickets: {e}")
+            logger.debug(f"Error in filter_tickets: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -456,7 +457,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_ticket" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_ticket: {e}")
+            logger.debug(f"Error in update_ticket: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -504,7 +505,7 @@ class FreshdeskDataSource:
                 message="Successfully executed delete_ticket" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in delete_ticket: {e}")
+            logger.debug(f"Error in delete_ticket: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -558,7 +559,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_ticket_fields" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_ticket_fields: {e}")
+            logger.debug(f"Error in list_ticket_fields: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -618,7 +619,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_ticket_conversations" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_ticket_conversations: {e}")
+            logger.debug(f"Error in list_ticket_conversations: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -678,7 +679,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_note" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_note: {e}")
+            logger.debug(f"Error in create_note: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -738,7 +739,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_reply" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_reply: {e}")
+            logger.debug(f"Error in create_reply: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -796,7 +797,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_deleted_tickets" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_deleted_tickets: {e}")
+            logger.debug(f"Error in list_deleted_tickets: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -844,7 +845,7 @@ class FreshdeskDataSource:
                 message="Successfully executed restore_ticket" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in restore_ticket: {e}")
+            logger.debug(f"Error in restore_ticket: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -954,7 +955,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_problem" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_problem: {e}")
+            logger.debug(f"Error in create_problem: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1002,7 +1003,7 @@ class FreshdeskDataSource:
                 message="Successfully executed get_problem" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in get_problem: {e}")
+            logger.debug(f"Error in get_problem: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1068,7 +1069,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_problems" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_problems: {e}")
+            logger.debug(f"Error in list_problems: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1152,7 +1153,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_problem" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_problem: {e}")
+            logger.debug(f"Error in update_problem: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1200,7 +1201,7 @@ class FreshdeskDataSource:
                 message="Successfully executed delete_problem" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in delete_problem: {e}")
+            logger.debug(f"Error in delete_problem: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1248,7 +1249,7 @@ class FreshdeskDataSource:
                 message="Successfully executed restore_problem" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in restore_problem: {e}")
+            logger.debug(f"Error in restore_problem: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1306,7 +1307,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_deleted_problems" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_deleted_problems: {e}")
+            logger.debug(f"Error in list_deleted_problems: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1362,7 +1363,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_problem_note" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_problem_note: {e}")
+            logger.debug(f"Error in create_problem_note: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1422,7 +1423,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_problem_tasks" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_problem_tasks: {e}")
+            logger.debug(f"Error in list_problem_tasks: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1498,7 +1499,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_problem_task" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_problem_task: {e}")
+            logger.debug(f"Error in create_problem_task: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1564,7 +1565,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_problem_task" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_problem_task: {e}")
+            logger.debug(f"Error in update_problem_task: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1614,7 +1615,7 @@ class FreshdeskDataSource:
                 message="Successfully executed delete_problem_task" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in delete_problem_task: {e}")
+            logger.debug(f"Error in delete_problem_task: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1662,7 +1663,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_problem_time_entries" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_problem_time_entries: {e}")
+            logger.debug(f"Error in list_problem_time_entries: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1792,7 +1793,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_agent: {e}")
+            logger.debug(f"Error in create_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1840,7 +1841,7 @@ class FreshdeskDataSource:
                 message="Successfully executed view_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in view_agent: {e}")
+            logger.debug(f"Error in view_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1918,7 +1919,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_agents" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_agents: {e}")
+            logger.debug(f"Error in list_agents: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -1978,7 +1979,7 @@ class FreshdeskDataSource:
                 message="Successfully executed filter_agents" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in filter_agents: {e}")
+            logger.debug(f"Error in filter_agents: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2106,7 +2107,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_agent: {e}")
+            logger.debug(f"Error in update_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2154,7 +2155,7 @@ class FreshdeskDataSource:
                 message="Successfully executed deactivate_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in deactivate_agent: {e}")
+            logger.debug(f"Error in deactivate_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2202,7 +2203,7 @@ class FreshdeskDataSource:
                 message="Successfully executed forget_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in forget_agent: {e}")
+            logger.debug(f"Error in forget_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2250,7 +2251,7 @@ class FreshdeskDataSource:
                 message="Successfully executed reactivate_agent" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in reactivate_agent: {e}")
+            logger.debug(f"Error in reactivate_agent: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2304,7 +2305,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_agent_fields" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_agent_fields: {e}")
+            logger.debug(f"Error in list_agent_fields: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2390,7 +2391,7 @@ class FreshdeskDataSource:
                 message="Successfully executed create_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in create_software: {e}")
+            logger.debug(f"Error in create_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2438,7 +2439,7 @@ class FreshdeskDataSource:
                 message="Successfully executed view_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in view_software: {e}")
+            logger.debug(f"Error in view_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2500,7 +2501,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_software: {e}")
+            logger.debug(f"Error in list_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2584,7 +2585,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_software: {e}")
+            logger.debug(f"Error in update_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2632,7 +2633,7 @@ class FreshdeskDataSource:
                 message="Successfully executed delete_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in delete_software: {e}")
+            logger.debug(f"Error in delete_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2680,7 +2681,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_software_licenses" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_software_licenses: {e}")
+            logger.debug(f"Error in list_software_licenses: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2732,7 +2733,7 @@ class FreshdeskDataSource:
                 message="Successfully executed add_software_users" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in add_software_users: {e}")
+            logger.debug(f"Error in add_software_users: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2782,7 +2783,7 @@ class FreshdeskDataSource:
                 message="Successfully executed view_software_user" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in view_software_user: {e}")
+            logger.debug(f"Error in view_software_user: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2842,7 +2843,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_software_users" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_software_users: {e}")
+            logger.debug(f"Error in list_software_users: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2894,7 +2895,7 @@ class FreshdeskDataSource:
                 message="Successfully executed update_software_users" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in update_software_users: {e}")
+            logger.debug(f"Error in update_software_users: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -2944,7 +2945,7 @@ class FreshdeskDataSource:
                 message="Successfully executed remove_software_users" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in remove_software_users: {e}")
+            logger.debug(f"Error in remove_software_users: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -3008,7 +3009,7 @@ class FreshdeskDataSource:
                 message="Successfully executed add_software_installation" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in add_software_installation: {e}")
+            logger.debug(f"Error in add_software_installation: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -3068,7 +3069,7 @@ class FreshdeskDataSource:
                 message="Successfully executed list_software_installations" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in list_software_installations: {e}")
+            logger.debug(f"Error in list_software_installations: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -3118,7 +3119,7 @@ class FreshdeskDataSource:
                 message="Successfully executed remove_software_installations" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in remove_software_installations: {e}")
+            logger.debug(f"Error in remove_software_installations: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),
@@ -3170,7 +3171,7 @@ class FreshdeskDataSource:
                 message="Successfully executed move_software" if response.status < HTTP_ERROR_THRESHOLD else f"Failed with status {response.status}"
             )
         except Exception as e:
-            logger.debug(f"Error in move_software: {e}")
+            logger.debug(f"Error in move_software: {error_text(e)}")
             return FreshDeskResponse(
                 success=False,
                 error=str(e),

@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 
 const h = vi.hoisted(() => ({
@@ -40,6 +40,7 @@ vi.mock('../../../store', () => {
 });
 
 import { MessageActions } from '../message-actions';
+import { toast } from '@/lib/store/toast-store';
 
 const renderActions = () =>
   render(
@@ -48,9 +49,14 @@ const renderActions = () =>
     </Theme>,
   );
 
-const hasFeedbackButtons = () =>
-  document.querySelector('[data-icon="thumb_up_off_alt"]') !== null &&
-  document.querySelector('[data-icon="thumb_down_off_alt"]') !== null;
+/** What ⋯ offers, by name: none when the row has no ⋯. */
+const moreItems = () => {
+  const more = screen.queryByTestId('answer-more');
+  if (!more) return [];
+  fireEvent.keyDown(more, { key: 'Enter' });
+  return screen.getAllByRole('menuitem').map((m) => m.textContent);
+};
+const offersRating = (items: Array<string | null>) => items.includes('chat.like') && items.includes('chat.dislike');
 
 afterEach(cleanup);
 
@@ -64,16 +70,18 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
   it('offers the owner rating and regenerate on their agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('offers neither rating nor regenerate to a recipient of an agent chat', () => {
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(false);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(false);
+    expect(items).not.toContain('chat.regenerate');
     expect(screen.queryByLabelText('chat.fork')).toBeNull();
   });
 
@@ -90,43 +98,88 @@ describe('message actions on a shared agent chat (read-only for recipients)', ()
     h.slot.threadAgentId = 'agent-7';
     h.slot.isOwner = null;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.getByLabelText('chat.regenerate')).toBeTruthy();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).toContain('chat.regenerate');
   });
 
   it('keeps rating for a recipient of a plain chat, which the server allows, but hides regenerate, which it refuses', () => {
     h.slot.isOwner = false;
     renderActions();
-    expect(hasFeedbackButtons()).toBe(true);
-    expect(screen.queryByLabelText('chat.regenerate')).toBeNull();
+    const items = moreItems();
+    expect(offersRating(items)).toBe(true);
+    expect(items).not.toContain('chat.regenerate');
   });
 });
 
-describe('message actions footer names the search the answer used', () => {
+describe('message actions copy answer', () => {
+  const copyAsText = async () => {
+    renderActions();
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.onlyTextWithoutCitations'));
+  };
+
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  it('says so when the clipboard is unavailable', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: undefined });
+    await copyAsText();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('chat.copyFailed'));
+    expect(screen.queryByText('chat.copiedAsText')).toBeNull();
+  });
+
+  it('confirms a copy that worked, with no error', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    await copyAsText();
+    expect((await screen.findAllByText('chat.copiedAsText')).length).toBeGreaterThan(0);
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("copies a source's link with this server's address in front, and a web link as it is", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'test', clipboard: { writeText } });
+    const citationMaps = {
+      citationsOrder: { 1: 'c1', 2: 'c2' },
+      citations: {
+        c1: { recordName: 'handbook.pdf', webUrl: '/record/r-1' },
+        c2: { recordName: 'news.html', webUrl: 'https://example.com/news' },
+      },
+    } as never;
+    render(<Theme><MessageActions content="Economy only. [1][2]" messageId="msg-1" citationMaps={citationMaps} /></Theme>);
+    fireEvent.click(document.querySelector('[data-icon="content_copy"]')!.closest('button')!);
+    fireEvent.click(await screen.findByText('chat.markdownWithCitations'));
+    expect(writeText).toHaveBeenCalledWith(
+      `Economy only. [handbook](${window.location.origin}/record/r-1)[news](https://example.com/news)`,
+    );
+  });
+});
+
+describe('message actions footer names only the model', () => {
   const renderWith = (parts?: { type: 'tool_call'; toolName: string }[]) =>
     render(
       <Theme>
         <MessageActions
           content="Answer"
           messageId="msg-3"
-          modelInfo={{ chatMode: 'agent' } as never}
+          modelInfo={{ chatMode: 'agent', modelName: 'gpt-test' } as never}
           parts={parts as never}
         />
       </Theme>,
     );
 
-  it('shows internal search when the answer searched the knowledge base', () => {
+  it('shows the model and no search or mode label', () => {
     renderWith([{ type: 'tool_call', toolName: 'retrieval.search_internal_knowledge' }]);
-    expect(screen.getByText('chat.answerMode.internalSearch')).toBeTruthy();
-  });
-
-  it('shows web search when the answer only searched the web', () => {
-    renderWith([{ type: 'tool_call', toolName: 'web_search' }]);
-    expect(screen.getByText('chat.answerMode.webSearch')).toBeTruthy();
-  });
-
-  it('keeps Agent when no search tool ran', () => {
-    renderWith([]);
-    expect(screen.getByText('Agent')).toBeTruthy();
+    expect(screen.getByText('gpt-test')).toBeTruthy();
+    expect(screen.queryByText('chat.answerMode.internalSearch')).toBeNull();
+    expect(screen.queryByText('Agent')).toBeNull();
   });
 });

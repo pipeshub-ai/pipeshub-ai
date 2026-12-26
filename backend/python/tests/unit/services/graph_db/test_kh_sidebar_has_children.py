@@ -81,7 +81,8 @@ def test_arango_decides_the_container_filter_on_real_children() -> None:
     assert "hasChildren: kh_side" in slim and 'RETURN [kh_h, node.nodeType, sortKey, false, kh_side AND node.nodeType == "record"]' in slim
     assert "hasChildren: false" not in slim
     rows = ArangoHTTPProvider._kh_v3_listing_aql()["sidebar_rows"]
-    assert "LET kh_has = (kh_sd.hideChildren != true AND (kh_filed OR LENGTH(FOR kh_ch" in rows and "RETURN [kh_h, kh_has, NOT kh_has AND" in rows
+    # the children subquery opens with the node's own below-a-seed test (`kh_pr`), read once and only for a node that has a child
+    assert "LET kh_has = (kh_sd.hideChildren != true AND (kh_filed OR LENGTH(LET kh_pr = " in rows and "FOR kh_ch" in rows and "RETURN [kh_h, kh_has, NOT kh_has AND" in rows
 
 
 def test_arango_main_list_does_not_read_children_before_the_page_is_cut() -> None:
@@ -108,7 +109,7 @@ async def test_arango_keeps_a_row_for_its_frontier_only_where_the_check_admits_a
     page = await provider._kh_v3_page_rows(
         _Visible(nodes=["records/a", "records/b", "records/c"]), "app1", "org1", limit=10, sort_field="name", sort_dir="asc", after=None,
         direction="next", filters={"only_containers": True}, lists_placeholders=True, exact_arrows=True,
-        row_ctx={"granted": {}, "kh_scope": {}, "kh_from_app": True, "kh_seeded": []}, transaction=None, access={"grantee_ids": []})
+        row_ctx={"granted": {}, "kh_scope": {}, "kh_seed_scope": {}, "kh_from_app": True, "kh_seeded": []}, transaction=None, access={"grantee_ids": []})
     assert set(provider.check_access.await_args.kwargs["node_ids"]) == {"c1", "c2"}
     assert page["total"] == 2 and provider._kh_v3_run.await_args.args[1]["kh_page"] == ["records/b", "records/c"]
 
@@ -131,8 +132,8 @@ async def test_arango_keeps_a_sidebar_record_where_its_arrow_read_apart_is_on() 
     page = await provider._kh_v3_page_rows(
         _Visible(nodes=["records/a", "records/b", "records/c", "records/d", "records/f"]), "app1", "org1", limit=10, sort_field="name",
         sort_dir="asc", after=None, direction="next", filters={"only_containers": True}, lists_placeholders=True, exact_arrows=True,
-        row_ctx={"granted": {}, "kh_scope": {}, "kh_from_app": True, "kh_seeded": []}, transaction=None, access={"grantee_ids": []})
-    sidebar = provider._kh_v3_run.await_args_list[0].args
+        row_ctx={"granted": {}, "kh_scope": {}, "kh_seed_scope": {}, "kh_from_app": True, "kh_seeded": []}, transaction=None, access={"grantee_ids": []})
+    sidebar = next(c.args for c in provider._kh_v3_run.await_args_list if c.args[0] == "sidebar_rows")
     assert sidebar[0] == "sidebar_rows" and sidebar[1]["kh_page"] == ["records/a", "records/b", "records/c", "records/d"]
     assert provider._kh_v3_frontiers.await_args.args[0] == ["records/b"]
     assert page["total"] == 3 and provider._kh_v3_run.await_args.args[1]["kh_page"] == ["records/a", "records/b", "records/f"]

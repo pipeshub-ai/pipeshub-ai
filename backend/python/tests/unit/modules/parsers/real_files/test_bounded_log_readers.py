@@ -81,7 +81,6 @@ async def _seen_bytes(ext: str, mime: str, content: bytes) -> tuple[str, bytes]:
         ("image/png", _png, "process_image"),
         ("application/json", _json, "process_structured_document"),
         ("application/yaml", _yaml, "process_structured_document"),
-        ("text/csv", _csv, "process_delimited_document"),
     ],
 )
 @pytest.mark.parametrize("ext", ["log", "cfg"])
@@ -98,7 +97,9 @@ async def test_a_binary_or_structured_log_reaches_its_parser_with_its_own_bytes(
 @pytest.mark.parametrize(
     ("mime", "handler"),
     [("text/plain", "process_txt_document"), ("text/markdown", "process_md_document"),
-     ("application/javascript", "process_code_document"), ("application/octet-stream", "process_plain_text_document")],
+     ("application/javascript", "process_code_document"), ("application/octet-stream", "process_plain_text_document"),
+     # A table label on a log: read as a table, each blank line opened a table with its own model calls.
+     ("text/csv", "process_plain_text_document"), ("text/tab-separated-values", "process_plain_text_document")],
 )
 async def test_a_log_read_as_text_is_capped(mime: str, handler: str) -> None:
     seen_handler, seen = await _seen_bytes("log", mime, _text())

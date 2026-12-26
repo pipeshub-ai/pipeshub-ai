@@ -41,6 +41,7 @@ from app.config.constants.neo4j import (
 )
 from app.schema.arango import documents as arango_documents
 from app.schema.node_schema_registry import adapt_schema, get_node_schema
+from tests.support import edition_defaults
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -53,7 +54,7 @@ ENTITIES = APP / "models" / "entities.py"
 
 # Keys the backend adds or strips itself; the validator never sees them.
 _ENDPOINT_KEYS = frozenset({"_from", "_to", "from_id", "to_id", "from_collection", "to_collection", "_key", "_id", "id"})
-_INTERNAL_KEYS = frozenset({"khSortName", "khScope"})
+_INTERNAL_KEYS = frozenset({"khSortName", "khScope", "khFrom", "khOrd", "khChild", "parkedWhileOff"})
 
 # provider method -> (kind, position of the collection argument, position of the payload argument)
 _WRITERS: dict[str, tuple[str, int | None, int]] = {
@@ -324,6 +325,30 @@ def test_the_scan_reads_a_meaningful_number_of_writers() -> None:
 # --------------------------------------------------------------------------- literal payloads
 
 
+# A record's address, trash state, placeholder state, dependent flag and type decide where it can be found as a link
+# target. Only the record upsert and the trash, restore and delete writers keep its link keys in step with them; a
+# generic update that names one would leave the keys stale.
+LINK_ELIGIBILITY_FIELDS = frozenset({"webUrl", "isDeleted", "isPlaceholder", "isDependentNode", "recordType"})
+# Writers whose records never live at a link key, with the reason.
+NOT_LINK_TARGETS = {
+    ("services/artifact_registry/registry.py", "discard"):
+        "an artifact's record is written by batch_upsert_nodes with no address, so it is at no link key",
+}
+
+
+def _record_update_sites() -> list[Site]:
+    return [s for s in _sites_of("update", "replace") if s.collection == CollectionNames.RECORDS.value]
+
+
+def test_no_generic_record_update_writes_a_field_that_decides_link_targets() -> None:
+    sites = _record_update_sites()
+    assert sites, "the scan reads no generic update of records"
+    found = [f"{s.file}:{s.line} {s.method}: {sorted(s.keys & LINK_ELIGIBILITY_FIELDS)}"
+             for s in sites if s.keys & LINK_ELIGIBILITY_FIELDS and (s.file, s.function) not in NOT_LINK_TARGETS]
+    assert found == []
+
+
+
 def _node_update_sites() -> list[Site]:
     return [s for s in _sites_of("update", "upsert", "create", "replace") if (_node_schema(s.collection) or {}).get("properties")]
 
@@ -368,7 +393,7 @@ def test_literal_edge_keys_values_and_required_match_the_edge_schema(site: Site)
 # --------------------------------------------------------------------------- record converters
 
 
-def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
+def _converter_literals() -> list[tuple[str, str, str, frozenset[str] | None]]:
     """(class, method, collection, keys) for each ``to_arango_*`` that returns one dict literal."""
     collection_of = {
         ("FileRecord", "to_arango_record"): "files",
@@ -402,10 +427,34 @@ def _converter_literals() -> list[tuple[str, str, str, frozenset[str]]]:
         for fn in cls.body:
             if isinstance(fn, ast.FunctionDef) and (cls.name, fn.name) in collection_of:
                 returns = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
-                if len(returns) == 1 and all(isinstance(k, ast.Constant) for k in returns[0].keys):
-                    keys = frozenset(k.value for k in returns[0].keys if isinstance(k, ast.Constant))
-                    out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], keys))
+                # Or the one dict a name is bound to and returned (a writer that then leaves a key out).
+                named = {n.value.id for n in ast.walk(fn) if isinstance(n, ast.Return) and isinstance(n.value, ast.Name)}
+                returns += [n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Dict)
+                            and [getattr(t, "id", None) for t in n.targets] in ([x] for x in named)]
+                if len(returns) == 1:
+                    out.append((cls.name, fn.name, collection_of[(cls.name, fn.name)], _literal_keys(returns[0])))
     return out
+
+
+def _literal_keys(node: ast.expr) -> frozenset[str] | None:
+    """The keys a dict literal writes, through ``**`` spreads of dict literals and conditionals; None when one cannot be read."""
+    if isinstance(node, ast.IfExp):
+        body, orelse = _literal_keys(node.body), _literal_keys(node.orelse)
+        return None if body is None or orelse is None else body | orelse
+    if not isinstance(node, ast.Dict):
+        return None
+    keys: set[str] = set()
+    for key, value in zip(node.keys, node.values):
+        if key is None:
+            spread = _literal_keys(value)
+            if spread is None:
+                return None
+            keys |= spread
+        elif isinstance(key, ast.Constant):
+            keys.add(key.value)
+        else:
+            return None
+    return frozenset(keys)
 
 
 _CONVERTERS = _converter_literals()
@@ -413,6 +462,24 @@ _CONVERTERS = _converter_literals()
 
 def test_the_converter_scan_reads_the_record_types() -> None:
     assert len(_CONVERTERS) >= 18
+    # A converter whose keys the scan cannot read fails here instead of passing the key audit unchecked.
+    assert [c[:2] for c in _CONVERTERS if c[3] is None] == []
+
+
+@pytest.mark.parametrize(
+    "source,keys",
+    [
+        ("{'a': 1, **({'b': 1} if c else {})}", {"a", "b"}),
+        ("{'a': 1, **({'b': 1} if c else {'d': 1} if e else {})}", {"a", "b", "d"}),
+        ("{'a': 1, **dict(b=1)}", None),
+        ("{'a': 1, **other}", None),
+        ("{'a': 1, **({'b': 1} if c else other)}", None),
+        ("{'a': 1, name: 2}", None),
+    ],
+)
+def test_the_converter_scan_reads_every_key_or_reports_it_cannot(source: str, keys: set[str] | None) -> None:
+    node = ast.parse(source, mode="eval").body
+    assert _literal_keys(node) == (None if keys is None else frozenset(keys))
 
 
 @pytest.mark.parametrize(
@@ -421,10 +488,11 @@ def test_the_converter_scan_reads_the_record_types() -> None:
     ids=[f"{c[0]}.{c[1]}" for c in _CONVERTERS if c[0] != "MeetingRecord"],
 )
 def test_a_converter_emits_only_keys_its_collection_schema_declares(
-    cls: str, method: str, collection: str, keys: frozenset[str]
+    cls: str, method: str, collection: str, keys: frozenset[str] | None
 ) -> None:
     schema = _node_schema(collection)
     assert schema is not None
+    assert keys is not None, "the scan cannot read every key this converter writes"
     assert _undeclared(schema, set(keys)) == []
 
 
@@ -677,27 +745,64 @@ def test_the_provider_validates_each_payload_before_converting_it() -> None:
 # Each was read for what it writes and checked against the schemas. A method that appears here for the
 # first time writes something nobody has checked against the strict rules: read it, then add it.
 _AUDITED_CYPHER_WRITERS = frozenset({
-    '_delete_unlinked_taxonomy_nodes', '_move_stub_edges_query', '_record_group_link_cypher',
+    # notes on existing permission edges (principal ids), set and cleared: no field the record validator owns
+    'restore_external_memberships', 'stash_external_memberships',
+    'remove_orphan_owed_markers', 'set_owed_due_time', 'settle_owed_copy', 'stage_state_followers_cas',
+    '_move_stub_edges_query', '_record_group_link_cypher',
     '_replace_edges_to_cypher', '_require_unique_id', '_stash_connector_delete_handles',
     '_upsert_record_with_type_cypher', 'add_taxonomy_aliases', 'backfill_app_org_ids',
-    'backfill_block_name_folded', 'backfill_hierarchy', 'backfill_indexed_copy_flags', 'stamp_external_org_parents', 'batch_create_edges',
+    # backfill_code_path_scope and _cypher_code_file_scope: copy a record's own connectorId and recordGroupId onto its code file, and set a
+    # group's repoKey (a string computed from its stored name); no caller payload. _stamp_repo_keys_of sets the same repoKey, on the groups a code record
+    # names, after a write of the record; cypher_scope_fill copies a record's own connectorId and recordGroupId onto its code file (no caller payload); _mark_skipped_orgs_due sets only the retryAt of a sync point (no record or group field)
+    'backfill_block_name_folded', 'backfill_code_path_scope', '_cypher_code_file_scope', 'cypher_scope_fill', '_stamp_repo_keys_of', '_mark_skipped_orgs_due', 'backfill_hierarchy', 'backfill_indexed_copy_flags', 'backfill_role_carriers', 'stamp_external_org_parents', 'batch_create_edges',
     'batch_create_entity_relations', 'replace_record_entity_relations', 'batch_update_connector_status', 'batch_update_nodes',
     'batch_update_team_member_roles', 'batch_upsert_node_relations', 'batch_upsert_nodes', 'batch_upsert_people',
     'claim_push_record', 'update_indexing_status_for_record_ids', 'update_record_fields_for_ids', '_promote_queued_copies', 'write_attempt_start', 'compare_and_set_indexing_status', 'compare_and_set_record_fields',
     'create_edges_if_absent', 'create_node_if_absent', 'create_organization_if_absent', 'create_taxonomy_node_if_absent',
     'delete_node_if_match', 'delete_records_recursive', 'drop_redundant_group_edges', 'ensure_app_membership', 'ensure_nodes',
+    # hard_delete_agent: only the matchLock flag, set and removed within one statement to lock the toolsets, MCP servers and tools it
+    # may delete; no caller payload, nothing kept (the statement otherwise deletes)
+    'hard_delete_agent',
+    # get_nodes_to_compare_and_set: only the matchLock flag, set and removed in the statement that reads, so the read waits out a commit
+    # in flight; no caller payload, nothing kept
+    'get_nodes_to_compare_and_set',
+    # write_resolved_values: the fixed rv_* properties (attr_rev.RESOLVED_VALUE_PROPERTIES), from rows ResolvedValuesRow checks for names and
+    # types, plus the matchLock flag set and removed; the record schema lists every one of them
+    'write_resolved_values',
+    # set_connector_declaration: sets one string on the connector's app node (connectorDeclaration, a string in the app schema), validated by
+    # the connector before the call; no record field
+    'set_connector_declaration',
+    # reap_stale_external_app_relations: sets each flagged user-app edge's isExternalUser to the value it already holds (true), only to take
+    # the edge's write lock before the grants are read, then deletes the stale edges and the people they stranded; no caller payload
+    'reap_stale_external_app_relations',
+    # lock_external_app_memberships: only the matchLock flag, set and removed in the same statement on the flagged user-app edges a grant keeps,
+    # to take their write lock before the grant is written; no caller payload, nothing kept
+    'lock_external_app_memberships', 'delete_nodes_if',
+    # compare_and_set_nodes: each row's payload is checked by validate_node_update before the statement, as update_nodes_if's
+    'compare_and_set_nodes',
+    # _cypher_attr_bump: sets a record's attrRev and changedAt from its stored value and the store's clock; no caller payload
+    '_cypher_attr_bump',
+    # _cypher_log_deletion: creates a deletion log node from the deleted node's own id, org and connector; no caller payload
+    '_cypher_log_deletion',
+    # log_scope_deletion: creates a deletion log node of a fixed scope, the given org and connector, and the store's clock
+    'log_scope_deletion',
+    # _copy_relationships_of_type_fenced: copies the edges of one type from a record to another (the type, createdAtTimestamp and the spellings of the
+    # source's own edges; no caller payload), and, in the fenced form, sets a record's id to the value it already holds to take its write lock
+    '_copy_relationships_of_type_fenced',
     'ensure_taxonomy_hierarchy_edge', 'ensure_team_app_edge', 'heal_taxonomy_alias_nodes', 'increment_node_field',
-    'link_record_to_group', 'migrate_legacy_kb_to_app', 'migrate_legacy_relation_edge', 'migrate_person_to_user',
+    # the park-flag backfill: sets the internal parkedWhileOff on rows parked before the flag, no caller payload
+    '_backfill_parked_flag',
+    'link_record_to_group', 'migrate_legacy_kb_to_app', '_move_legacy_relation_edges', 'migrate_person_to_user',
     'move_taxonomy_edges', 'normalize_folder_mime_types', 'purge_trash_kept_record_groups',
-    'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records',
-    'retag_push_record', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
+    'purge_trashed_records', 'record_purge_failure', 'reset_indexing_status_for_connector', 'restore_records', 'stamp_kh_children_order', '_kh_stamp_unstamped_children_order',
+    'retag_push_record', 'set_directory_link', 'soft_delete_records', 'split_link_edges', 'stage_state_compare_and_set',
     'stage_state_create', 'stage_states_delete_unheld_revisions', 'store_page_token',
-    'take_back_kept_record_group', 'transition_unsupported', 'update_agent_permission', 'update_drive_sync_state', 'update_edge',
+    'take_back_kept_record_group', 'transition_unsupported', 'mark_waiting_records', 'update_agent_permission', 'update_drive_sync_state', 'update_edge',
     'update_kb_permission', 'update_knowledge_base', 'update_node', 'update_node_fields_if',
-    'update_node_fields_if_match', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
+    'update_node_fields_if_match', 'update_nodes_if', 'update_node_if_match', 'update_nodes_fields_if_match', 'update_sync_point_if',
     'update_user_sync_state', 'upsert_authenticated_as', 'upsert_person_by_email', 'upsert_person_by_source_key', 'upsert_record_under_parent',
-    'upsert_sync_point'
-})
+    'upsert_sync_point', 'create_sync_point_if_absent'
+}) | edition_defaults.neo4j_audited_writers_extra()
 
 
 def _cypher_writers() -> set[str]:
@@ -722,7 +827,7 @@ def _cypher_writers() -> set[str]:
             if fn:
                 names.add(fn.name)
     # Schema bootstrap and the derived listing state are not data writes of a caller.
-    return {n for n in names if not n.startswith(("_generate_", "_cypher_kh_", "ensure_schema"))}
+    return {n for n in names if not n.startswith(("_generate_", "_cypher_kh_", "_cypher_waiting_", "ensure_schema"))}
 
 
 def test_every_cypher_writer_of_the_neo4j_provider_has_been_audited() -> None:
@@ -780,9 +885,10 @@ def test_known_violation_agent_hub_knowledge_migration_creates_knowledge_nodes_w
     assert _creates_missing_required("migrate_agent_hub_knowledge", CollectionNames.AGENT_KNOWLEDGE.value) == []
 
 
-def test_known_violation_app_user_upsert_creates_a_bare_app_node_missing_required_keys() -> None:
-    """batch_upsert_app_users creates `{id, name, isActive}` when the app is absent; apps requires more."""
-    assert _creates_missing_required("batch_upsert_app_users", CollectionNames.APPS.value) == []
+def test_app_user_upsert_never_creates_an_app() -> None:
+    """batch_upsert_app_users refuses a missing app: a sync that outlives its connector's delete would bring it back."""
+    with pytest.raises(AssertionError, match="no readable upsert of apps"):
+        _creates_missing_required("batch_upsert_app_users", CollectionNames.APPS.value)
 
 
 def test_known_violation_skill_status_enum_does_not_cover_every_skill_status() -> None:
@@ -800,7 +906,9 @@ def test_known_violation_salesforce_edges_can_carry_a_null_created_at_timestamp(
     None for a missing date; the edge schemas type `createdAtTimestamp` as a non-null number."""
     path = APP / "connectors" / "sources" / "salesforce" / "connector.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    parser = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_parse_salesforce_timestamp")
+    # The parser is defined in rows.py, which the connector imports it from.
+    rows = ast.parse((path.parent / "rows.py").read_text(encoding="utf-8"))
+    parser = next(n for n in rows.body if isinstance(n, ast.FunctionDef) and n.name == "_parse_salesforce_timestamp")
     assert any(isinstance(n, ast.Return) and isinstance(n.value, ast.Constant) and n.value.value is None for n in ast.walk(parser))
 
     def from_parser(fn: ast.AST, name: str) -> bool:

@@ -38,7 +38,7 @@ export function ConfigureTab({ readOnly = false }: { readOnly?: boolean }) {
   const selectedStrategy = formData.sync.selectedStrategy;
 
   return (
-    <Flex direction="column" gap="6" style={{ padding: 'var(--space-1) 0' }}>
+    <Flex direction="column" gap="5" style={{ padding: 'var(--space-1) 0' }}>
       {readOnly && (
         <Callout.Root color="blue" variant="surface" size="1">
           <Callout.Text size="1" style={{ color: 'var(--slate-11)' }}>

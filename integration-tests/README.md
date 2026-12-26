@@ -277,11 +277,11 @@ pytest -m "integration and not slow" -v             # exclude slow
 
 **How CI splits this suite.** The nightly run does not run the whole suite in one
 job: `.github/workflows/integration-tests.yml` divides the connector suites across
-five shards (`CONN_SHARD_1` … `CONN_SHARD_5`), and a sixth `core` shard runs
-everything those five do not name, plus the browser tests. A seventh `demo` shard
+six shards (`CONN_SHARD_1` … `CONN_SHARD_6`), and a seventh `core` shard runs
+everything those six do not name, plus the browser tests. An eighth `demo` shard
 runs only the Acme Corp demo questions (`-m demo`) on a stack nothing else has
 indexed into, because the demo's answers are prompted differently once a
-workspace has data of its own; `core` leaves the `demo` marker out. An eighth
+workspace has data of its own; `core` leaves the `demo` marker out. A ninth
 `ai_agents` shard runs `ai_agents/` (AI model settings, Agent Builder agents
 calling tools, MCP, and the agent harness's skills, coding tool and artifacts)
 against a real model. Every test there costs model calls, so that shard runs on
@@ -310,8 +310,16 @@ marker, when a shard list and the job matrix disagree, when the `demo` job and
 `core` would both run the demo (or neither would), or when one shard drifts
 well past the others. The measurements
 live in `scripts/shard_durations.json`; refresh them from a recent nightly's
-`reports-both-<shard>` artifacts (`*-results.xml`) when they look stale. The same
-check runs in CI through `python3 -m unittest discover -s scripts`.
+`reports-neo4j-<shard>` and `reports-arango-<shard>` artifacts (`*-results.xml`) when they look stale. The same
+check runs in CI through `python3 scripts/run_script_tests.py`.
+
+Some suites are in no shard and run only when you pick their marker in *Run workflow*
+(`HELD_OUT_CONNECTORS` in `scripts/shard_balance.py`, left out of `core` by name). Four of them, `servicenow`,
+`gitlab`, `zendesk` and `google_drive_individual`, test against a live vendor account, and one that lapses fails
+every test of the suite with no change of ours. The nightly covers the first three against simulators instead
+(`servicenow_sim`, `gitlab_sim`, `zendesk_sim`); run the live ones by hand when you change how we call the vendor.
+A connector whose only suite is held out counts as uncovered in `scripts/connector_coverage.py`, today Google
+Drive personal.
 
 **Which shards a pull request runs.** A pull request runs only the shards its
 changed files can affect. `scripts/pr_changes.py` decides, and the `changes`
@@ -392,7 +400,8 @@ MongoDB, blob storage and the graph agree on where that is:
 `helper/storage_layout.py` does the looking. `assert_stored_at` and
 `assert_nothing_under` check one record or folder; `assert_connector_consistent`
 checks a whole connector (every indexed record filed where the graph puts it, no
-orphan rows or files, no flat-layout leftovers, no segment over 255 bytes). The
+orphan rows or files, no flat-layout leftovers, no segment over 255 bytes).
+Content of a record in the trash is no orphan until the purge is overdue. The
 connector scenario matrix ends its add, edit, rename, move, delete, full-sync
 and filter scenarios with that check, so every connector with a matrix gets it; a
 connector opts out with `STORAGE_LAYOUT_EXEMPT = "<reason>"`.
@@ -413,6 +422,23 @@ The blob checks read local storage through `docker exec`; set
 
 ---
 
+## Items a sync removes
+
+An item a sync no longer finds goes to the trash: its record keeps its node, edges, vectors and
+stored content, hidden from everyone, until the purge removes it from every store.
+
+- The graph provider's record lookups and counts leave the trash out. Pass `include_trashed=True`
+  where nothing at all may be left, as after a connector or a collection is deleted.
+- `helper/source_removal.py` has the checks: `assert_in_trash` and `assert_hidden` right after the
+  sync (with `assert_reachable` before it), `group_removed` for a removed container, `wait_purged`
+  for the purge.
+- The purge takes minutes even on the integration stack, where the compose files shorten it to
+  240 s. Wait for it once per suite, last (as `test_matrix_purge` does), never in each test and never
+  before a test that restores the item. It needs `PIPESHUB_IT_TRASH_PURGE_TIMEOUT_SEC`, which CI
+  sets; without it such a test is skipped.
+
+---
+
 ## Local runs
 
 To run against your **local backend** (e.g. `localhost:3000`):
@@ -424,6 +450,24 @@ To run against your **local backend** (e.g. `localhost:3000`):
 5. **Auth:** Either set `CLIENT_ID` and `CLIENT_SECRET` in `.env.local`, or leave them empty and set `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`; the suite signs in as that user.
 
 Run: `pytest -m integration -v` (same command; `.env` with `PIPESHUB_TEST_ENV=local` selects local).
+
+### The licence
+
+The licence is always enforced: without one, a company-wide connector is limited to the person who created it. The
+integration stacks (`docker-compose.integration.neo4j.yml` and `.arango.yml`) trust the key behind
+[`helper/test_license.json`](helper/test_license.json), and the suite installs that licence at the start of a local run
+that has `PIPESHUB_TEST_USER_EMAIL` and `PIPESHUB_TEST_USER_PASSWORD`. A run with only `CLIENT_ID` and `CLIENT_SECRET` uses
+the licence its stack already has. The test licence turns on permission sync only, not SAML sign-in or live updates.
+
+To use it in a stack built from source (`docker-compose.build.neo4j.yml`, or the API run on its own), set the same public
+key in that stack's environment, start it again (with Compose, `docker compose ... up -d`; `restart` keeps the old
+environment), and paste the file's contents on **Workspace > License**:
+
+```bash
+PIPESHUB_LICENSE_PUBLIC_KEY=MCowBQYDK2VwAyEA0ZrEl5svKHzCtKDRh2JQBkOCI4kphPYVe0w+M+RYu5U=
+```
+
+Release images ignore this variable: they accept only keys from PipesHub.
 
 ---
 
@@ -452,6 +496,7 @@ Tests clone the [pipeshub-ai/integration-test](https://github.com/pipeshub-ai/in
 | `helper/pipeshub_client.py` | HTTP client for Pipeshub connector API (login session locally, client_credentials against a remote instance). |
 | `helper/graph_provider.py` | `GraphProviderProtocol` — common graph test helper interface. |
 | `helper/graph_provider_utils.py` | Shared polling helpers (`wait_until_graph_condition`, etc.). |
+| `helper/source_removal.py` | What an item removed by a sync looks like: in the trash, hidden, purged later. |
 | `helper/neo4j_integration/test_neo4j_provider.py` | `TestNeo4jProvider` — extends backend `Neo4jProvider` with graph validation helpers. |
 | `helper/arango/test_arango_provider.py` | `TestArangoHTTPProvider` — extends backend `ArangoHTTPProvider` with AQL helpers (uses `CollectionNames`). |
 | `helper/connector_lifecycle.py` | Shared connector constructor/destructor (upload, sync wait, teardown). |

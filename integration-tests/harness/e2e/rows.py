@@ -13,7 +13,7 @@ import pytest
 from checks import live_problems, problems
 from driver import Driver, collect
 from fixtures import Fixtures
-from lane import StackError
+from lane import StackError, engine_image, image_present
 from plan import plan
 
 if TYPE_CHECKING:
@@ -28,6 +28,7 @@ def run_row(row: Row, stacks: Stacks, live_run: LiveRun | None = None) -> None:
     p = plan(row)
     if p.blocked:
         pytest.skip("; ".join(f"blocked {b.finding}: {b.reason}" for b in p.blocked))
+    _engine_on_host(p.agent.engine)
     if live_run is not None and not live_run.takes(dict(row.factors)):
         pytest.skip("not a live row (the live variant runs the azure_openai loop rows)")
     if live_run is not None and live_run.spend.exhausted:
@@ -50,6 +51,18 @@ def run_row(row: Row, stacks: Stacks, live_run: LiveRun | None = None) -> None:
         found = problems(p, observation, canaries)
     assert not found, f"{row.id} on {row.stack}:\n  " + "\n  ".join(found) + (
         f"\n  notes: {observation.notes}" if observation.notes else "")
+
+
+def _engine_on_host(engine: str) -> None:
+    """A row on an engine whose image this host does not hold is blocked, never failed mid-row. Claude Code is built
+    only from the admin's own binary (D29, ``deployment/sandbox-images/claude-code/build.sh --binary``), which CI
+    never has; another engine's image missing is the host's set-up, said the same way."""
+    if engine == "none":
+        return
+    image = engine_image(engine)
+    if not image_present(image):
+        why = "the admin's own binary builds it (D29), which this host lacks" if engine == "claude_code" else "build it first"
+        pytest.skip(f"blocked D29: the {engine} engine image {image} is not on this host: {why}")
 
 
 def _keep(row: Row, stack: Stack, observation: Observation) -> None:

@@ -1,3 +1,4 @@
+import { casViaSet } from '../../../helpers/mock-kv-store';
 import 'reflect-metadata'
 import { expect } from 'chai'
 import sinon from 'sinon'
@@ -9,6 +10,7 @@ import { CONFIG_SECRET_PLACEHOLDER } from '../../../../src/modules/configuration
 import {
   getGoogleAuthConfig,
   getMicrosoftAuthConfig,
+  getSmtpConfig,
   setGoogleAuthConfig,
   setMicrosoftAuthConfig,
 } from '../../../../src/modules/configuration_manager/controller/cm_controller'
@@ -27,6 +29,7 @@ function store(stored: Record<string, unknown> | null): any {
   return {
     get: sinon.stub().resolves(stored ? `encrypted:${JSON.stringify(stored)}` : null),
     set: sinon.stub().resolves(),
+    compareAndSet: casViaSet(),
   }
 }
 
@@ -95,10 +98,29 @@ describe('sign-in provider secrets', () => {
     })
 
     it('shows the stored values when the flag is off', async () => {
-      delete process.env.HIDE_SECRET_CONFIG
+      process.env.HIDE_SECRET_CONFIG = 'false'
       const res = response()
       await getGoogleAuthConfig(store({ clientId: 'g-id' }))(request(), res, sinon.stub<unknown[]>())
       expect(res.json.firstCall.args[0].clientId).to.equal('g-id')
+    })
+
+    it('keeps the mail password from an access token even with the flag off, and shows it to the admin', async () => {
+      process.env.HIDE_SECRET_CONFIG = 'false'
+      const mail = { host: 'smtp.example.com', port: 587, username: 'u', password: 'p-1' }
+      const read = async (user: Record<string, unknown>) => {
+        const res = response()
+        await getSmtpConfig(store(mail))({ ...request(), user: { ...request().user, ...user } } as never, res, sinon.stub<unknown[]>())
+        return res.json.firstCall.args[0].password
+      }
+      expect(await read({ isOAuth: true })).to.equal(CONFIG_SECRET_PLACEHOLDER)
+      expect(await read({})).to.equal('p-1')
+    })
+
+    it('masks them when the server never set the flag', async () => {
+      delete process.env.HIDE_SECRET_CONFIG
+      const res = response()
+      await getGoogleAuthConfig(store({ clientId: 'g-id' }))(request(), res, sinon.stub<unknown[]>())
+      expect(res.json.firstCall.args[0].clientId).to.equal(CONFIG_SECRET_PLACEHOLDER)
     })
   })
 
@@ -144,13 +166,14 @@ describe('sign-in provider secrets', () => {
           values[path] ? `encrypted:${JSON.stringify(values[path])}` : null,
         ),
         set: sinon.stub().resolves(),
+        compareAndSet: casViaSet(),
       }
     }
 
     it('serves the Azure AD settings while Microsoft has none', async () => {
       const res = response()
       const kvs = storeByPath({ [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' } })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({ clientId: 'az-id', tenantId: 't' })
     })
 
@@ -160,7 +183,7 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { tenantId: 'common' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'az-id' })
     })
 
@@ -170,15 +193,25 @@ describe('sign-in provider secrets', () => {
         [configPaths.auth.microsoft]: { clientId: 'ms-id', tenantId: 't' },
         [configPaths.auth.azureAD]: { clientId: 'az-id', tenantId: 't' },
       })
-      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(kvs, false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.include({ clientId: 'ms-id' })
       expect(kvs.get.calledWith(configPaths.auth.azureAD)).to.equal(false)
     })
 
     it('answers an empty object when neither is set up', async () => {
       const res = response()
-      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub())
+      await getMicrosoftAuthConfig(storeByPath({}), false)(request(), res, sinon.stub() as any)
       expect(res.json.firstCall.args[0]).to.deep.equal({})
+    })
+
+    it('reads no stored record to restore typed values, and still writes nothing over one it cannot read', async () => {
+      const kvs = { get: sinon.stub().rejects(new Error('cannot decrypt')), set: sinon.stub().resolves(), compareAndSet: casViaSet() }
+      const next = sinon.stub()
+      await setMicrosoftAuthConfig(kvs as any)(request({}, { clientId: 'new-id', tenantId: 'new-tenant' }), response(), next)
+      // The write compares against what is stored: a record that cannot be read is replaced only by the explicit recovery.
+      expect(next.calledOnce).to.equal(true)
+      expect(kvs.get.alwaysCalledWith(configPaths.auth.microsoft)).to.equal(true)
+      expect(kvs.set.called).to.equal(false)
     })
   })
 })

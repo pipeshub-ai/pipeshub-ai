@@ -29,17 +29,21 @@ from harness_core.testing.contracts.command_activity import (
 VECTOR = Path(__file__).resolve().parents[5] / "contracts" / "harness" / "vectors" / "activity-frames.json"
 
 
+# Not the product's 0.25 s publish timeout, which a stalled worker would trip (tests/unit/harness/test_livebus.py covers it).
+UNHURRIED_S = 20.0
+
+
 class TestRedisActivityBusCommandActivity(CommandActivityContract):
     """``BoundedCommandActivity`` publishing to the activity bus's own Redis stream."""
 
     @pytest.fixture
     def bus(self) -> RedisLiveBus:
-        return RedisLiveBus(fakeredis.FakeAsyncRedis(decode_responses=True)).activity_bus()
+        return RedisLiveBus(fakeredis.FakeAsyncRedis(decode_responses=True), timeout_s=UNHURRIED_S).activity_bus()
 
 
 async def test_bp4_activity_frames_never_reach_the_chat_stream() -> None:
     client = fakeredis.FakeAsyncRedis(decode_responses=True)
-    chat = RedisLiveBus(client)
+    chat = RedisLiveBus(client, timeout_s=UNHURRIED_S)
     activity = BoundedCommandActivity(chat.activity_bus(), run_id=RUN, attempt_id="a", fence=1, clock=ManualClock())
     recorder = activity.begin(spec())
     recorder.write("stdout", "hello\n")
@@ -71,7 +75,7 @@ def test_ev2_frames_encode_and_decode_as_the_vector_says() -> None:
 
 async def test_ev2_the_publisher_writes_the_vector_key_and_notifies() -> None:
     client = fakeredis.FakeAsyncRedis(decode_responses=True)
-    bus = RedisLiveBus(client, key_namespace="tenant-a").activity_bus()
+    bus = RedisLiveBus(client, key_namespace="tenant-a", timeout_s=UNHURRIED_S).activity_bus()
     pubsub = client.pubsub()
     await pubsub.subscribe("tenant-a:harness:activity-notify:run_1")
     await bus.publish(LiveFrame("run_1", 3, 0, 1, "command_output", {"commandId": "c", "stream": "stdout", "text": "x"}))

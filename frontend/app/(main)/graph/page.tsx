@@ -3,10 +3,9 @@
 import { Suspense } from 'react';
 import { Box, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { selectFeatureFlagsLoaded, selectKnowledgeGraphEnabled, useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
+import { GRAPH_EXPLORER_ACTIVE } from './active';
 import { GraphExplorer } from './components/graph-explorer';
-
-// Off until it has passed its gates; a build turns it on with NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE=true.
-const ACTIVE = process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE === 'true';
 
 /**
  * `/graph?node=block:<id>`: the focus node is in the query (no dynamic segments, the
@@ -14,7 +13,11 @@ const ACTIVE = process.env.NEXT_PUBLIC_GRAPH_EXPLORER_ACTIVE === 'true';
  */
 export default function GraphPage() {
   const { t } = useTranslation();
-  if (!ACTIVE) {
+  // The explorer reads the address once, so it starts only when it knows whether the knowledge graph is on.
+  const flagsLoaded = useFeatureFlagsStore(selectFeatureFlagsLoaded);
+  const enabled = useFeatureFlagsStore(selectKnowledgeGraphEnabled);
+  if (GRAPH_EXPLORER_ACTIVE && !flagsLoaded) return null;
+  if (!GRAPH_EXPLORER_ACTIVE || !enabled) {
     return (
       <Box p="4">
         <Text color="gray">{t('graph.ui.disabled')}</Text>

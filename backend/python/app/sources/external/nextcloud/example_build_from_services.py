@@ -8,6 +8,7 @@ from app.sources.client.nextcloud.nextcloud import NextcloudClient
 from app.sources.external.nextcloud.nextcloud import NextcloudDataSource 
 from app.config.configuration_service import ConfigurationService
 from app.config.providers.etcd.etcd3_encrypted_store import Etcd3EncryptedKeyValueStore
+from app.utils.error_class import error_text
 
 async def main():
     # 1. Set up Logging
@@ -79,7 +80,7 @@ async def main():
         )
         print(f"✅ Nextcloud client built successfully: {nextcloud_client}")
     except Exception as e:
-        logger.error(f"Failed to build client: {e}")
+        logger.error(f"Failed to build client: {error_text(e)}")
         print(f"❌ Error: {e}")
         return
     

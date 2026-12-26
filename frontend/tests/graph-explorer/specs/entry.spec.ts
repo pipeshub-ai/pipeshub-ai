@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { cyNodeIds, openExplorer, urlParams, waitForNodes } from './helpers';
+import { cyNodeIds, fake, openExplorer, urlParams, waitForNodes } from './helpers';
 
 test.describe('entry', () => {
   test('a record link opens the graph and the address becomes the node id, nothing else', async ({ page }) => {
@@ -39,9 +39,11 @@ test.describe('entry', () => {
     expect(await page.getByText("This item isn't available.").innerText()).toBe(missing);
   });
 
-  test('an ambiguous repository name gets a generic sentence and no API wording', async ({ page }) => {
+  test('an ambiguous repository name says so and names the repositories that match', async ({ page }) => {
     await openExplorer(page, '/?repo=shop&file=src/mod_5/file_5.py');
-    await expect(page.getByText('More than one repository has that name.')).toBeVisible();
+    const notice = page.getByText(/More than one repository has that name\./);
+    await expect(notice).toBeVisible();
+    await expect(notice).toContainText('Matching repositories: GitHub:acme/shop, GitLab:acme/shop.');
     await expect(page.locator('body')).not.toContainText('Call again');
   });
 
@@ -97,5 +99,21 @@ test.describe('entry', () => {
     await box.fill('fn_1');
     await expect(page.getByRole('listbox', { name: 'Search results' })).toBeVisible();
     expect((await page.getByRole('toolbar').boundingBox())?.y).toBe(before?.y);
+  });
+
+  test('a search the server cut short says so where it can be seen, under the results, not behind them', async ({ page }) => {
+    await openExplorer(page, '/?repo=acme/shop&record=rec-0');
+    await waitForNodes(page, 2);
+    await fake(page, (f) => { f.searchReadCap = 1; });
+    await page.getByRole('combobox', { name: 'Search code' }).fill('fn_1');
+    await expect(page.getByRole('listbox', { name: 'Search results' }).getByRole('option')).toHaveCount(1);
+    const hint = page.getByText('Showing the first matches. Type more to narrow the search.');
+    await expect(hint).toBeVisible();
+    // Visible to the eye too: the hint, not the list, is what is drawn at its own centre.
+    const onTop = await hint.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+    expect(onTop).toBe(true);
   });
 });

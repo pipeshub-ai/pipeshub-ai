@@ -34,6 +34,9 @@ describe('agent-harness boot validation (CPD-0)', function () {
         TS_NODE_TRANSPILE_ONLY: 'true',
         TS_NODE_PROJECT: join(APP, 'tsconfig.json'),
         AGENT_HARNESS_OFFERING: 'bogus',
+        // Under c8 a child collects coverage too (node adds the variable back unless it is set), which makes
+        // loading the app several times slower, past the timeout below; this case checks the exit, not coverage.
+        NODE_V8_COVERAGE: '',
       },
       encoding: 'utf8',
       timeout: 100_000,

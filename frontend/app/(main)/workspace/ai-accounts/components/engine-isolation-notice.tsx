@@ -15,29 +15,19 @@ export const GVISOR_SYSCALL_FILTER_GUIDE = `${GVISOR_INSTALL_GUIDE}#syscall-filt
 export const ISOLATION_REASON = 'engine_isolation_unavailable';
 
 /**
- * What an admin must know about the engines' sandbox, above the
- * coding-engine settings: gVisor missing on a production install, with its
- * install guide; or, while the dev/test override is on, a warning that stays
- * until it is turned off; or gVisor without its own syscall filter
- * (R32-SECCOMP), with the guide's fix. Nothing otherwise.
+ * What an admin must know about the engines' sandbox, above the coding-engine settings: gVisor without its own
+ * syscall filter (R32-SECCOMP), with the guide's fix; or, from a server older than ENGINE-SETUP, gVisor missing on a
+ * production install, with its install guide. Where the server answers its setup checks, a missing gVisor is the
+ * checklist's isolation row, and the dev/test override's weaker-isolation warning is the workspace banner's
+ * (`EngineSetupBanner`). Nothing otherwise.
  */
 export function EngineIsolationNotice({
   view,
 }: {
-  view: Pick<CodingEngineView, 'engines' | 'withoutGvisor' | 'gvisorSyscallFilter'>;
+  view: Pick<CodingEngineView, 'engines' | 'gvisorSyscallFilter' | 'setup'>;
 }) {
   const { t } = useTranslation();
-  if (view.withoutGvisor) {
-    return (
-      <Callout.Root color="amber" size="1" role="status">
-        <Callout.Icon>
-          <MaterialIcon name="warning" size={16} />
-        </Callout.Icon>
-        <Callout.Text size="1">{t('aiAccounts.codingEngine.isolation.weaker')}</Callout.Text>
-      </Callout.Root>
-    );
-  }
-  if (!view.engines.some((engine) => engine.reason === ISOLATION_REASON)) {
+  if (view.setup != null || !view.engines.some((engine) => engine.reason === ISOLATION_REASON)) {
     if (view.gvisorSyscallFilter !== false) return null;
     return (
       <Callout.Root color="amber" size="1" role="status">

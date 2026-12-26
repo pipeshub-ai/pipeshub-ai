@@ -20,6 +20,7 @@ class MockRedisClient extends EventEmitter {
   get = sinon.stub();
   set = sinon.stub();
   del = sinon.stub();
+  getdel = sinon.stub();
   incr = sinon.stub();
   expire = sinon.stub();
   quit = sinon.stub();
@@ -153,11 +154,23 @@ describe('RedisService', () => {
       expect(service.isConnected()).to.be.true;
     });
 
-    it('should set connected=false and log error on error event', () => {
-      const testError = new Error('redis error');
-      mockClient.emit('error', testError);
-      expect(service.isConnected()).to.be.false;
-      expect(mockLogger.error.called).to.be.true;
+    it('a client error is a WARNING, and one ERROR once the client has been failing for 30 s', () => {
+      const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ['Date'] });
+      try {
+        mockClient.emit('error', new Error('redis error'));
+        expect(service.isConnected()).to.be.false;
+        expect(mockLogger.warn.calledWithMatch('Redis client error')).to.be
+          .true;
+        for (let s = 2; s <= 40; s += 2) {
+          clock.tick(2_000);
+          mockClient.emit('error', new Error('redis error'));
+        }
+        expect(
+          mockLogger.error.withArgs('Redis client error').callCount,
+        ).to.equal(1);
+      } finally {
+        clock.restore();
+      }
     });
 
     it('should log info on ready event', () => {
@@ -247,6 +260,34 @@ describe('RedisService', () => {
       mockClient.set.rejects(new Error('connection lost'));
       try {
         await service.set('mykey', 'value');
+        expect.fail('Should have thrown');
+      } catch (error) {
+        expect(error).to.be.instanceOf(RedisCacheError);
+      }
+    });
+  });
+
+  describe('take and setIfAbsent', () => {
+    it('takes a value with one GETDEL, so it reaches one caller only', async () => {
+      mockClient.getdel.onFirstCall().resolves('{"a":1}').onSecondCall().resolves(null);
+      expect(await service.take('code', { namespace: 'h' })).to.deep.equal({ a: 1 });
+      expect(await service.take('code', { namespace: 'h' })).to.equal(null);
+      expect(mockClient.getdel.alwaysCalledWithExactly('test:h:code')).to.be.true;
+      expect(mockClient.get.called).to.be.false;
+      expect(mockClient.del.called).to.be.false;
+    });
+
+    it('saves only when absent, with SET NX EX in one command', async () => {
+      mockClient.set.onFirstCall().resolves('OK').onSecondCall().resolves(null);
+      expect(await service.setIfAbsent('id', 'v', { ttl: 30 })).to.equal(true);
+      expect(await service.setIfAbsent('id', 'v', { ttl: 30 })).to.equal(false);
+      expect(mockClient.set.firstCall.args).to.deep.equal(['test:id', '"v"', 'EX', 30, 'NX']);
+    });
+
+    it('reports a failed take as a RedisCacheError', async () => {
+      mockClient.getdel.rejects(new Error('ERR unknown command'));
+      try {
+        await service.take('code');
         expect.fail('Should have thrown');
       } catch (error) {
         expect(error).to.be.instanceOf(RedisCacheError);

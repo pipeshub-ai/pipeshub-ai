@@ -252,6 +252,13 @@ def _release_engine_names() -> dict[str, str]:
     return {e["kind"]: e["name"] for e in engines if e.get("name")}
 
 
+def _release_admin_supplied() -> list[str]:
+    """The engine kinds the customer's admin supplies (``supply: admin``, D29): every listed version of one is a tested
+    one it accepts, so a new conversation starts on the first whose image the server has (CC-VERSIONS)."""
+    engines = json.loads(ALLOWLIST.read_text(encoding="utf-8"))["engines"]
+    return sorted({e["kind"] for e in engines if e.get("supply") == "admin"})
+
+
 def _release_engine_successors() -> dict[str, str]:
     """``kind@old`` -> ``kind@new`` for each version an allowlist entry declares it resumes (``resumes``, UP-02,
     ADR-OPS-01 D6): only for a version the release no longer lists, so a listed version always runs itself."""
@@ -316,6 +323,12 @@ def data_constants(group: Group) -> tuple[constants.DataConstant, ...]:
             constants.DataConstant(
                 "RELEASE_ENGINE_SUCCESSORS", "PinnedEngineProfile", "engine-profile", _release_engine_successors(),
                 python=False, ts_type="Readonly<Record<string, string>>",
+            )
+        )
+        out.append(
+            constants.DataConstant(
+                "RELEASE_ADMIN_SUPPLIED", "PinnedEngineProfile", "engine-profile", _release_admin_supplied(),
+                python=False, ts_type="ReadonlyArray<string>",
             )
         )
         out.append(
@@ -765,12 +778,51 @@ def generate_vectors(py_out: Path, *ts_outs: Path) -> None:
         (ts_out / "token-patterns.ts").write_text(_ts_token_vector(vector), encoding="utf-8")
 
 
+# The installer's copy of the gVisor release floor (``policy/release.json`` ``engineIsolation.gvisor``): a block of
+# shell assignments between these markers, rewritten in place. The installer runs from a bare download too (the root
+# install.sh fetches only it and the compose file), so it holds the values instead of reading the JSON.
+INSTALLER_OUT = "deployment/docker-compose/install.sh"
+INSTALLER_BEGIN = (
+    "# >>> generated from contracts/harness/core/policy/release.json (engineIsolation.gvisor) by"
+    " contracts/harness/generate.sh; do not edit"
+)
+INSTALLER_END = "# <<< generated"
+
+
+def _installer_gvisor_block() -> str:
+    gvisor = validated(CONTRACTS / "core" / "policy" / "release.json", CONTRACTS / "core" / "policy" / "release.schema.json")[
+        "engineIsolation"
+    ]["gvisor"]
+    ranges = " ".join(f"{r['first']}-{r['last']}" for r in gvisor["knownBad"])
+    return "\n".join(
+        (
+            INSTALLER_BEGIN,
+            f"GVISOR_MIN_RELEASE={gvisor['minRelease']}",
+            f"GVISOR_KNOWN_BAD=({ranges})",
+            f"GVISOR_RELEASE_ENV={gvisor['releaseEnv']}",
+            INSTALLER_END,
+        )
+    )
+
+
+def generate_installer(into: Path) -> None:
+    """The installer with its gVisor block rewritten from the policy data; the rest of the file is copied as it is."""
+    text = (REPO / INSTALLER_OUT).read_text(encoding="utf-8")
+    pattern = re.compile(rf"^{re.escape(INSTALLER_BEGIN)}\n.*?^{re.escape(INSTALLER_END)}$", re.MULTILINE | re.DOTALL)
+    if len(pattern.findall(text)) != 1:
+        raise SystemExit(f"{INSTALLER_OUT}: expected exactly one generated gVisor block")
+    out = into / INSTALLER_OUT
+    out.parent.mkdir(parents=True, exist_ok=True)
+    _ = out.write_text(pattern.sub(lambda _: _installer_gvisor_block(), text), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--into", type=Path, default=REPO, help="write every target under this directory (default: the repository)")
     parser.add_argument("--skip-python", action="store_true")
     parser.add_argument("--skip-ts", action="store_true")
     parser.add_argument("--skip-vectors", action="store_true")
+    parser.add_argument("--skip-installer", action="store_true")
     parser.add_argument(
         "--overlay", type=Path, default=OVERLAY, help="an edition's schema overlay (default: contracts/harness/ee, if present)"
     )
@@ -804,6 +856,8 @@ def _generate(args: argparse.Namespace) -> int:
             generate_ts(target, into, groups)
     if not args.skip_vectors:
         generate_vectors(into / VECTORS_PY_OUT, into / VECTORS_TS_OUT, into / VECTORS_NODE_OUT)
+    if not args.skip_installer:
+        generate_installer(into)
     return 0
 
 

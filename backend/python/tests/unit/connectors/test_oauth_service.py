@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from app.config.configuration_service import ConfigConflict
 from app.connectors.core.base.token_service import oauth_service
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthConfig,
@@ -23,6 +24,7 @@ from app.utils.error_class import classify_error, level_for
 from app.utils.logger import JsonFormatter, TextFormatter, log_record_fields
 from app.utils.oauth_config import extract_oauth_error_message, get_oauth_config
 from app.utils.oauth_errors import MAX_TOKEN_LIFETIME_S
+from tests.support.config_double import bridge_cas
 from tests.support.refusing_token_endpoint import (
     ENTRA_INTERACTION_REQUIRED,
     ENTRA_INVALID_CLIENT,
@@ -556,7 +558,7 @@ def mock_config_service():
     svc.get_config = AsyncMock(return_value={})
     svc.set_config = AsyncMock()
     svc.create_config_if_absent = AsyncMock(return_value=True)  # the callback's claim on its code
-    return svc
+    return bridge_cas(svc)
 
 
 @pytest.fixture
@@ -729,7 +731,7 @@ class TestGetAuthorizationUrl:
         params = parse_qs(urlparse(url).query)
         assert params["token_access_type"] == ["offline"]
 
-    def test_token_access_type_left_out_when_unset(self, oauth_provider) -> None:
+    def test_token_access_type_left_out_mode(self, oauth_provider) -> None:
         """Only Dropbox-style providers take token_access_type; the rest must not get "None"."""
         url = oauth_provider._get_authorization_url(state="s")
         params = parse_qs(urlparse(url).query)
@@ -1203,6 +1205,7 @@ class TestRefreshAccessToken:
 
     @pytest.mark.asyncio
     async def test_a_form_encoded_answer_saves_expires_in_as_a_number(self, mock_config_service) -> None:
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "old-refresh"}})  # the record holds the refresh token being refreshed
         provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
         response = AsyncMock(status=200, headers={"Content-Type": "application/x-www-form-urlencoded"})
         response.text = AsyncMock(return_value="access_token=new&expires_in=3600")
@@ -1217,9 +1220,24 @@ class TestRefreshAccessToken:
         assert mock_config_service.set_config.call_args[0][1]["credentials"]["expires_in"] == 3600
 
     @pytest.mark.asyncio
+    async def test_a_save_that_keeps_conflicting_still_returns_the_rotated_token(self, mock_config_service) -> None:
+        """A provider that rotates refresh tokens has already spent the old one: the new token is returned for the
+        caller's verified save, never dropped with the 409."""
+        mock_config_service.update_config = AsyncMock(side_effect=ConfigConflict("/path"))
+        provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(return_value={
+            "access_token": "new-access", "refresh_token": "rotated", "expires_in": 3600,
+        })
+
+        token = await provider.refresh_access_token("old-refresh")
+
+        assert (token.access_token, token.refresh_token) == ("new-access", "rotated")
+
+    @pytest.mark.asyncio
     async def test_basic_refresh(self, mock_config_service):
         """Basic refresh returns new token and updates config."""
         config = _make_oauth_config()
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "old-refresh"}})  # the record holds the refresh token being refreshed
         provider = OAuthProvider(config, mock_config_service, "/path")
 
         provider._make_token_request = AsyncMock(return_value={
@@ -1351,6 +1369,40 @@ class TestRefreshAccessToken:
         assert not isinstance(exc_info.value, RefreshTokenInvalidError)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status, permanent", [(401, True), (400, False), (500, False)])
+    async def test_refresh_zoom_invalid_request_is_permanent_only_as_a_401(self, mock_config_service, status, permanent) -> None:
+        """Zoom refuses a replaced, revoked or removed-app refresh token with 401 and invalid_request."""
+        config = _make_oauth_config(token_url="https://zoom.us/oauth/token")
+        provider = OAuthProvider(config, mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                f'OAuth token request failed with status {status}. Response: {{"reason":"Invalid Token!","error":"invalid_request"}}',
+                status=status,
+                error_code="invalid_request",
+            )
+        )
+
+        with pytest.raises(Exception) as exc_info:
+            await provider.refresh_access_token("replaced-refresh")
+        assert isinstance(exc_info.value, RefreshTokenInvalidError) is permanent
+
+    @pytest.mark.asyncio
+    async def test_refresh_invalid_request_on_another_provider_is_not_permanent(self, mock_config_service) -> None:
+        config = _make_oauth_config(token_url="https://login.example.com/oauth/token")
+        provider = OAuthProvider(config, mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(
+            side_effect=OAuthTokenRequestError(
+                'OAuth token request failed with status 401. Response: {"error":"invalid_request"}',
+                status=401,
+                error_code="invalid_request",
+            )
+        )
+
+        with pytest.raises(Exception) as exc_info:
+            await provider.refresh_access_token("refresh")
+        assert not isinstance(exc_info.value, RefreshTokenInvalidError)
+
+    @pytest.mark.asyncio
     async def test_refresh_non_403_error_reraises(self, mock_config_service):
         """Non-403 errors are re-raised without modification."""
         config = _make_oauth_config()
@@ -1367,7 +1419,7 @@ class TestRefreshAccessToken:
     async def test_refresh_updates_credentials_in_config(self, mock_config_service):
         """refresh_access_token stores new token in config service."""
         config = _make_oauth_config()
-        mock_config_service.get_config = AsyncMock(return_value={"existing": "data"})
+        mock_config_service.get_config = AsyncMock(return_value={"existing": "data", "credentials": {"refresh_token": "old-ref"}})
         provider = OAuthProvider(config, mock_config_service, "/path")
 
         provider._make_token_request = AsyncMock(return_value={
@@ -1383,8 +1435,8 @@ class TestRefreshAccessToken:
         assert stored_config["credentials"]["access_token"] == "refreshed"
 
     @pytest.mark.asyncio
-    async def test_refresh_config_not_dict_creates_new(self, mock_config_service):
-        """When get_config returns non-dict, a new dict is created."""
+    async def test_refresh_does_not_create_a_record_that_is_gone(self, mock_config_service) -> None:
+        """When the record is gone (not a dict), the refresh does not create one: a disconnect is not undone."""
         config = _make_oauth_config()
         mock_config_service.get_config = AsyncMock(return_value="not a dict")
         provider = OAuthProvider(config, mock_config_service, "/path")
@@ -1393,11 +1445,19 @@ class TestRefreshAccessToken:
             "access_token": "tok",
         })
 
+        await provider.refresh_access_token("ref-tok")
+
+        mock_config_service.set_config.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_refresh_does_not_create_missing_key(self, mock_config_service) -> None:
+        provider = OAuthProvider(_make_oauth_config(), mock_config_service, "/path")
+        provider._make_token_request = AsyncMock(return_value={"access_token": "tok"})
+
         token = await provider.refresh_access_token("ref-tok")
 
-        set_call = mock_config_service.set_config.call_args
-        stored_config = set_call[0][1]
-        assert "credentials" in stored_config
+        assert token.access_token == "tok"
+        mock_config_service.set_config.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_refresh_error_without_status_in_msg(self, mock_config_service):
@@ -1750,6 +1810,27 @@ class TestHandleCallback:
         assert token.access_token == "existing-tok"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("state", ["valid-state", "different-state"])
+    async def test_a_repeated_callback_reports_the_sign_in_fields_stored_with_its_tokens(self, mock_config_service, state) -> None:
+        """The repeat writes nothing, so the fields it was given describe no stored tokens: it reports the ones the
+        sign-in that spent the code stored, for the caller to finish that sign-in."""
+        mock_config_service.get_config = AsyncMock(return_value={
+            "oauth": {"state": "valid-state", "used_codes": ["auth-code"]},
+            "credentials": {"access_token": "existing-tok", "token_type": "Bearer"},
+            "setByAdmin": False, "credentialVersion": "v-first", "other": "kept-out",
+        })
+        provider = OAuthProvider(
+            _make_oauth_config(), mock_config_service, "/test/creds/path",
+            sign_in_fields={"setByAdmin": True, "credentialVersion": "v-retry"},
+        )
+
+        token = await provider.handle_callback(code="auth-code", state=state)
+
+        assert token.access_token == "existing-tok"
+        assert provider.replayed_sign_in == {"setByAdmin": False, "credentialVersion": "v-first"}
+        mock_config_service.set_config.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_callback_code_already_used_no_valid_creds(self, oauth_provider, mock_config_service):
         """State matches, code used, but no valid credentials raises error."""
         mock_config_service.get_config = AsyncMock(return_value={
@@ -1956,6 +2037,7 @@ class TestSlackTokenEndpoint:
     ) -> None:
         slack = FakeSlackOAuth("xoxe-1-live")
         monkeypatch.setattr(oauth_service, "ClientSession", slack.client_session)
+        mock_config_service.get_config = AsyncMock(return_value={"credentials": {"refresh_token": "xoxe-1-live"}})
 
         token = await self._provider(mock_config_service).refresh_access_token("xoxe-1-live")
 

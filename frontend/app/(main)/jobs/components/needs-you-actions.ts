@@ -5,6 +5,7 @@ import { SkillsApi } from '@/app/(main)/workspace/skills/personal/api';
 import { useSkillsStore } from '@/app/(main)/workspace/skills/personal/store';
 import type { InboxItem } from '@/lib/contracts/harness/generated/ext/pipeshub/api/inbox-item';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { dropItem } from '@/lib/harness-jobs/inbox-store';
 
 /**
@@ -23,8 +24,8 @@ export async function approveSkill(item: InboxItem, name: string, t: TFunction):
     await SkillsApi.approveCandidate(id);
     dropItem(item.id);
     toast.success(t('needsYou.skillApproved', { name }));
-  } catch {
-    toast.error(t('needsYou.skillFailed'));
+  } catch (error) {
+    toastApiFailure(error, t('needsYou.skillFailed'));
   }
 }
 
@@ -35,8 +36,8 @@ export async function rejectSkill(item: InboxItem, name: string, t: TFunction): 
     await SkillsApi.rejectCandidate(id);
     dropItem(item.id);
     toast.success(t('needsYou.skillRejected', { name }));
-  } catch {
-    toast.error(t('needsYou.skillFailed'));
+  } catch (error) {
+    toastApiFailure(error, t('needsYou.skillFailed'));
   }
 }
 

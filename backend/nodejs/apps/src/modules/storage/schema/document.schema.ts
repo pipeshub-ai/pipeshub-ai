@@ -54,6 +54,7 @@ const DocumentVersionSchema = new Schema<DocumentVersion>(
     createdAt: { type: Number },
     initiatedByUserId: { type: String },
     size: { type: Number },
+    prunedAt: { type: Number },
   },
   { _id: false },
 );
@@ -219,6 +220,8 @@ const DocumentSchema = new Schema(
 DocumentSchema.index({ orgId: 1, _id: 1 });
 // Finds a virtual record's record_/metadata_ documents wherever they are filed.
 DocumentSchema.index({ orgId: 1, documentName: 1 });
+// Pages a folder in path order (the upload sweeps) and one exact folder in id order (a KB's pushed files).
+DocumentSchema.index({ orgId: 1, documentPath: 1, _id: 1 });
 // Lets a retried create find what its first attempt made, and settles two
 // attempts racing each other. Keys are per principal (initiatorUserId, null for
 // service tokens). Partial, so documents without a key are exempt.

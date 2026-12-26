@@ -13,11 +13,12 @@
  *     and to let us assert the correct payload is sent.
  *
  * Component references (from message-actions.tsx):
- *   - Thumbs-up  : IconButton > MaterialIcon[thumb_up_off_alt]
- *   - Thumbs-down: IconButton > MaterialIcon[thumb_down_off_alt]
- *   - Copy       : Popover.Trigger > MaterialIcon[content_copy]
- *   - Regenerate : IconButton > MaterialIcon[refresh]
- *   - Read aloud : IconButton > MaterialIcon[volume_up / volume_off]
+ *   - Copy       : Popover.Trigger > MaterialIcon[content_copy], on the row
+ *   - ⋯          : IconButton[data-testid=answer-more], on the row
+ *   - Thumbs-up  : menu item in ⋯ > MaterialIcon[thumb_up_off_alt] (on the row once set)
+ *   - Thumbs-down: menu item in ⋯ > MaterialIcon[thumb_down_off_alt] (on the row once set)
+ *   - Regenerate : menu item in ⋯ > MaterialIcon[refresh]
+ *   - Read aloud : menu item in ⋯ > MaterialIcon[volume_up]
  *
  * Note: MessageActions renders null while isStreaming === true, so we wait
  * for the complete event (answer becomes stable) before looking for these buttons.
@@ -112,7 +113,7 @@ async function mockBaselineApis(page: import('@playwright/test').Page) {
 }
 
 async function mockStreamEndpoint(page: import('@playwright/test').Page) {
-  await page.route('**/api/v1/conversations/stream', (route) => {
+  await page.route('**/api/v1/conversations/stream**', (route) => {
     if (route.request().method() !== 'POST') return route.continue();
     return route.fulfill({
       status: 200,
@@ -132,9 +133,9 @@ async function setupChatWithAnswer(page: import('@playwright/test').Page) {
   await mockStreamEndpoint(page);
 
   await page.goto('/chat/');
-  await page.waitForSelector('textarea', { timeout: 15_000 });
+  await page.waitForSelector('[data-testid="chat-composer"]', { timeout: 15_000 });
 
-  const textarea = page.locator('textarea').last();
+  const textarea = page.getByTestId('chat-composer').last();
   await textarea.click();
   await textarea.fill(TEST_QUESTION);
   await textarea.press('Enter');
@@ -149,6 +150,18 @@ async function setupChatWithAnswer(page: import('@playwright/test').Page) {
   await page.waitForTimeout(500);
 }
 
+/**
+ * An action behind the answer's ⋯ (Read aloud, Regenerate, and Like or Dislike until one is set), by its icon.
+ * Opens ⋯ first.
+ */
+async function answerMenuItem(page: import('@playwright/test').Page, icon: string) {
+  await page.getByTestId('answer-more').last().click();
+  return page
+    .getByRole('menuitem')
+    .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: icon }) })
+    .first();
+}
+
 // ---------------------------------------------------------------------------
 // Like / Dislike (feedback) tests
 // ---------------------------------------------------------------------------
@@ -157,12 +170,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('thumbs-up button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn).toBeVisible({ timeout: 8_000 });
   });
@@ -170,12 +178,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('clicking thumbs-up opens the like feedback popover', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -205,12 +208,7 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }),
-      })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -233,12 +231,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('thumbs-down button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
   });
@@ -246,12 +239,7 @@ test.describe('Chat — message actions: like / dislike', () => {
   test('clicking thumbs-down opens the dislike feedback popover', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn, 'the thumbs-down button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -277,12 +265,7 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const dislikeBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }),
-      })
-      .first();
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
 
     await expect(dislikeBtn, 'the thumbs-down button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -312,24 +295,16 @@ test.describe('Chat — message actions: like / dislike', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
-
-    const dislikeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_down_off_alt' }) })
-      .first();
-
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
     await expect(likeBtn).toBeVisible({ timeout: 8_000 });
-    await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
 
     // Open like popover
     await likeBtn.click();
     await page.waitForTimeout(300);
 
-    // Switch to dislike — should close like popover without firing a feedback request
+    // Switch to dislike from ⋯ — should close like popover without firing a feedback request
+    const dislikeBtn = await answerMenuItem(page, 'thumb_down_off_alt');
+    await expect(dislikeBtn).toBeVisible({ timeout: 8_000 });
     await dislikeBtn.click();
     await page.waitForTimeout(300);
 
@@ -434,22 +409,18 @@ test.describe('Chat — message actions: regenerate', () => {
   test('regenerate button is visible after assistant response', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const regenBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }),
-      })
-      .first();
+    const regenBtn = await answerMenuItem(page, 'refresh');
 
     await expect(regenBtn).toBeVisible({ timeout: 8_000 });
   });
 
-  test('clicking regenerate populates the chat input with the original question', async ({
+  test('clicking regenerate re-runs the question at once, with no composer mode', async ({
     page,
   }) => {
-    // Mock the regenerate SSE endpoint
-    await page.route(`**/api/v1/conversations/${CONV_ID}/message/*/regenerate`, (route) => {
+    let regenerateRequests = 0;
+    await page.route(`**/api/v1/conversations/${CONV_ID}/message/*/regenerate**`, (route) => {
       if (route.request().method() !== 'POST') return route.continue();
+      regenerateRequests += 1;
       return route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'text/event-stream' },
@@ -459,35 +430,21 @@ test.describe('Chat — message actions: regenerate', () => {
 
     await setupChatWithAnswer(page);
 
-    const regenBtn = page
-      .locator('button')
-      .filter({
-        has: page.locator('span.material-icons-outlined').filter({ hasText: 'refresh' }),
-      })
-      .first();
+    const regenBtn = await answerMenuItem(page, 'refresh');
 
     await expect(regenBtn, 'the regenerate button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
     await regenBtn.click();
 
-    // After clicking regenerate, the app dispatches 'showRegenBar' via commandStore.
-    // The chat input should enter regenerate mode, showing the original question text
-    // and a "Regenerating for…" indicator bar above the input.
-    const regenIndicator = page.locator(
-      'text=/Regenerating|regenerate|Re-generating/i',
-    );
-    const inputWithQuestion = page.locator('textarea').last();
-
-    const indicatorVisible = await regenIndicator.first().isVisible({ timeout: 3_000 }).catch(() => false);
-    const inputValue = await inputWithQuestion.inputValue().catch(() => '');
-
-    // Either the indicator or the pre-filled question confirms regen mode
-    expect(indicatorVisible || inputValue.includes(TEST_QUESTION.slice(0, 20))).toBeTruthy();
+    // One click is the whole action: the request goes out and no "Regenerate response" chip is left waiting for Send.
+    await expect.poll(() => regenerateRequests, { timeout: 5_000 }).toBe(1);
+    await expect(page.getByText('Regenerate response')).toHaveCount(0);
   });
 });
 
 // ---------------------------------------------------------------------------
-// Response tabs: Answer / Sources / Citations
+// Response tabs: from 1024 px the column beside the chat (Sources / Citations /
+// Context / Outputs); below it, the answer's own Answer / Sources / Citations
 // ---------------------------------------------------------------------------
 
 test.describe('Chat — response tabs', () => {
@@ -502,17 +459,25 @@ test.describe('Chat — response tabs', () => {
     });
   });
 
-  test('"Sources" tab is rendered for a completed response', async ({ page }) => {
-    // The answer's tabs are a real tab list (QA-CLASSIC-FU-1).
-    await expect(page.getByRole('tab', { name: 'Sources' }).first()).toBeVisible({ timeout: 5_000 });
+  test('from 1024 px the answer has no tabs; "Context" opens the column on Sources', async ({ page }) => {
+    await expect(page.locator('.response-tabs-scroll')).toHaveCount(0);
+    // The mocked answer carries no citations, so its toolbar has no Sources button.
+    await expect(page.getByTestId('answer-sources')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Context', exact: true }).click();
+    const column = page.getByRole('complementary', { name: 'About this answer' });
+    for (const name of ['Sources', 'Citations', 'Context', 'Outputs']) {
+      await expect(column.getByRole('tab', { name })).toBeVisible();
+    }
+    await expect(column.getByRole('tab', { name: 'Sources' })).toHaveAttribute('aria-selected', 'true');
+    await expect(column.getByText('Nothing read yet')).toBeVisible();
   });
 
-  test('"Sources" tab does nothing for an answer with no sources', async ({ page }) => {
-    // The mocked answer carries no citations, so the tab is shown but disabled, and the answer stays selected.
-    const sources = page.getByRole('tab', { name: 'Sources' }).first();
-    await expect(sources).toHaveAttribute('aria-disabled', 'true', { timeout: 5_000 });
-    await sources.click({ force: true });
-    await expect(page.getByRole('tab', { name: 'Answer' }).first()).toHaveAttribute('aria-selected', 'true');
+  test('below 1024 px the answer keeps its tabs; Sources and Citations are disabled for an answer with none', async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 800 });
+    const tabs = page.locator('.response-tabs-scroll').last();
+    await expect(tabs.getByRole('tab', { name: 'Answer' })).toHaveAttribute('aria-selected', 'true');
+    await expect(tabs.getByRole('tab', { name: /^Sources/ })).toBeDisabled();
+    await expect(tabs.getByRole('tab', { name: /^Citations/ })).toBeDisabled();
     await expect(page.locator(`text=${TEST_ANSWER.slice(0, 40)}`).first()).toBeVisible({
       timeout: 5_000,
     });
@@ -541,10 +506,7 @@ test.describe('Chat — feedback "Other" comment flow', () => {
   test('selecting "Other" in like popover shows the comment textarea', async ({ page }) => {
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 
@@ -580,10 +542,7 @@ test.describe('Chat — feedback "Other" comment flow', () => {
 
     await setupChatWithAnswer(page);
 
-    const likeBtn = page
-      .locator('button')
-      .filter({ has: page.locator('span.material-icons-outlined').filter({ hasText: 'thumb_up_off_alt' }) })
-      .first();
+    const likeBtn = await answerMenuItem(page, 'thumb_up_off_alt');
 
     await expect(likeBtn, 'the thumbs-up button should be shown after an answer').toBeVisible({ timeout: 8_000 });
 

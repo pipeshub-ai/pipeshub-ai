@@ -28,14 +28,17 @@ from app.config.constants.service import (
     TokenScopes,
     config_node_constants,
 )
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.jwt import mint_service_token
 from app.utils.logger import create_logger
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import ssl
     from collections.abc import Awaitable, Callable, Mapping
 
     from fastapi import Request
+    from starlette.datastructures import Headers
 
     from app.config.configuration_service import ConfigurationService
 
@@ -52,6 +55,7 @@ SERVICE_AUTHORIZATION_HEADER = "x-service-authorization"
 _SERVICE_TOKEN_TTL = timedelta(minutes=5)
 
 Role = Literal["admin", "member"]
+Kind = Literal["person", "service"]
 
 
 def normalize_auth_role(role: object) -> Role:
@@ -76,10 +80,16 @@ class CallerRole:
     # is False when Node sent none (an OAuth app's token), and the claim then stands.
     knowledge_limit: dict[str, object] | None = None
     knowledge_limit_given: bool = False
+    # Whether the credentials belong to a person or a service account, as stored now.
+    kind: Kind = "person"
 
     @property
     def is_admin(self) -> bool:
         return self.status is CallerRoleStatus.VALID and self.role == "admin"
+
+    @property
+    def is_service_account(self) -> bool:
+        return self.status is CallerRoleStatus.VALID and self.kind == "service"
 
 
 _UNKNOWN = CallerRole(CallerRoleStatus.UNKNOWN)
@@ -95,6 +105,8 @@ async def nodejs_endpoint(config_service: ConfigurationService) -> str:
             "object",
             await config_service.get_config(config_node_constants.ENDPOINTS.value, use_cache=False),
         )
+    except SecretUnavailable:
+        raise
     except Exception as exc:
         logger.warning(
             "Could not read service endpoints (%s); using the default Node endpoint",
@@ -129,6 +141,9 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
             "object",
             await config_service.get_config(config_node_constants.SECRET_KEYS.value, use_cache=True),
         )
+    except SecretUnavailable:
+        # Stored but unreadable (a wrong SECRET_KEY) is not "no secret": the caller gets 503.
+        raise
     except Exception as exc:
         logger.warning("Could not read the service secret (%s)", type(exc).__name__)
         return {}
@@ -141,9 +156,18 @@ async def _service_credentials(config_service: ConfigurationService) -> dict[str
     return {SERVICE_AUTHORIZATION_HEADER: f"Bearer {token}"}
 
 
+def repeats_a_credential_header(headers: Headers) -> bool:
+    """Whether the request sends a header this module forwards more than once.
+
+    Two checks could read different copies, so the auth gate refuses such a request rather than pick one.
+    """
+    return any(len(headers.getlist(name)) > 1 for name in _FORWARDED_HEADERS)
+
+
 def _forwarded_headers(headers: Mapping[str, str]) -> dict[str, str]:
     present = {name.lower(): value for name, value in headers.items()}
-    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name)}
+    # A value outside ASCII cannot be sent on; Node judges the call without it.
+    return {name: present[name] for name in _FORWARDED_HEADERS if present.get(name) and present[name].isascii()}
 
 
 async def fetch_caller_role(
@@ -165,12 +189,13 @@ async def fetch_caller_role(
         return _UNKNOWN
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=ssl_context) as client:
-            response = await client.get(url, headers=headers)
+            response = await client.get(url, headers=inject_request_headers(headers))
     except httpx.HTTPError as exc:
         logger.warning("Caller role lookup failed: %s", type(exc).__name__)
         return _UNKNOWN
 
-    if response.status_code == HttpStatusCode.UNAUTHORIZED.value:
+    # 403 is a locked or blocked account: Node has refused the credential, which is a refusal, not an unknown.
+    if response.status_code in (HttpStatusCode.UNAUTHORIZED.value, HttpStatusCode.FORBIDDEN.value):
         return CallerRole(CallerRoleStatus.REJECTED)
     if response.status_code != HttpStatusCode.OK.value:
         logger.warning("Caller role lookup returned HTTP %s", response.status_code)
@@ -181,8 +206,9 @@ async def fetch_caller_role(
         logger.warning("Caller role lookup returned a non-JSON body")
         return _UNKNOWN
     role = normalize_auth_role(_str_field(body, "role"))
+    kind: Kind = "service" if _str_field(body, "kind") == "service" else "person"
     if not isinstance(body, dict) or KNOWLEDGE_LIMIT_FIELD not in body:
-        return CallerRole(CallerRoleStatus.VALID, role)
+        return CallerRole(CallerRoleStatus.VALID, role, kind=kind)
     limit = body[KNOWLEDGE_LIMIT_FIELD]
     if limit is not None and not isinstance(limit, dict):
         # Read as "no limit", a malformed answer would widen the token to everything.
@@ -191,6 +217,7 @@ async def fetch_caller_role(
     return CallerRole(
         CallerRoleStatus.VALID,
         role,
+        kind=kind,
         knowledge_limit=cast("dict[str, object] | None", limit),
         knowledge_limit_given=True,
     )
@@ -214,7 +241,7 @@ async def fetch_own_identity(
     )
     url = f"{await nodejs_endpoint(config_service)}{path}"
     async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, verify=_ssl_context()) as client:
-        response = await client.get(url, headers={"authorization": f"Bearer {token}"})
+        response = await client.get(url, headers=inject_request_headers({"authorization": f"Bearer {token}"}))
     if response.status_code == HttpStatusCode.NOT_FOUND.value:
         return None
     response.raise_for_status()
@@ -249,12 +276,30 @@ class CallerRoleCache:
         self._answers.clear()
         self._in_flight.clear()
 
-    async def get(self, token: str, lookup: Callable[[], Awaitable[CallerRole]]) -> CallerRole:
+    def drop_answers(self) -> None:
+        """Forgets every remembered answer. Lookups in flight are kept, so concurrent callers still share them."""
+        self._answers.clear()
+
+    def forget(self, token: str) -> None:
+        """Drops what is remembered about one token, so the next request asks Node again."""
+        self._answers.pop(hashlib.sha256(token.encode()).digest(), None)
+
+    async def get(
+        self,
+        token: str,
+        lookup: Callable[[], Awaitable[CallerRole]],
+        *,
+        use_cached: bool = True,
+    ) -> CallerRole:
+        """Node's answer for a token: the one remembered while it is fresh, else a lookup (shared by concurrent callers).
+
+        With ``use_cached=False`` a remembered answer is not used, but the answer the lookup brings is still remembered.
+        """
         key = hashlib.sha256(token.encode()).digest()
         cached = self._answers.get(key)
         if cached is not None:
             expires_at, answer = cached
-            if self._clock() < expires_at:
+            if use_cached and self._clock() < expires_at:
                 return answer
             del self._answers[key]
 

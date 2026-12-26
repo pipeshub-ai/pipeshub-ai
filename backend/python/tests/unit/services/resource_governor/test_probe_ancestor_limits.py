@@ -63,6 +63,18 @@ def test_v2_parent_cap_binds_an_unlimited_member(tmp_path: Path, monkeypatch: py
     assert (cgroup.cpu_quota(), cgroup.memory_limit()) == ((2.0, "v2"), (4 * GIB, "v2"))
 
 
+def test_v2_parent_cap_counts_the_siblings_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the parent's cap the swap is read at the parent too: a sibling's swapped-out pages share the cap."""
+    root = _point(monkeypatch, tmp_path, "0::/batch/service\n")
+    _v2_tree(root, member_cpu="max 100000", parent_cpu="200000 100000", member_mem="max", parent_mem=str(4 * GIB))
+    _write(root / "batch" / "service" / "memory.swap.current", "0")  # the member itself has nothing swapped out
+    _write(root / "batch" / "sibling" / "memory.swap.current", str(GIB))
+    _write(root / "batch" / "memory.swap.current", str(GIB))  # the parent's counter includes the sibling's swap
+    limit, working_set = probe._cgroup_v2_memory()
+    assert limit == 4 * GIB
+    assert working_set == 3 * GIB - GIB // 2 + GIB
+
+
 def test_v2_tightest_level_wins_whichever_holds_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _point(monkeypatch, tmp_path, "0::/batch/service\n")
     _v2_tree(root, member_cpu="100000 100000", parent_cpu="800000 100000", member_mem=str(2 * GIB), parent_mem=str(8 * GIB))

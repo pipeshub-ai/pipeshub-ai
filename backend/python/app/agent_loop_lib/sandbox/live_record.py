@@ -32,6 +32,7 @@ from app.services.resource_governor.shared_slots import (
     file_replaced,
     open_private_file,
 )
+from app.utils.error_class import error_text
 
 try:
     import fcntl
@@ -220,6 +221,7 @@ class LiveLedger:
         self._clock = clock
         self._thread_lock = threading.Lock()
         self._state_lock = threading.Lock()
+        self._read_lock = threading.Lock()
         self._last_good: LiveRecord | None = None
         self._last_corrupt = False
         self._memory: bytes = b""
@@ -263,7 +265,7 @@ class LiveLedger:
             try:
                 record_fd, lock_fd = self._open_files(directory)
             except OSError as exc:
-                logger.warning("sandbox live limit: reopening the replaced shared record failed: %s", exc)
+                logger.warning("sandbox live limit: reopening the replaced shared record failed: %s", error_text(exc))
                 return False
             old = (self._record_fd, self._lock_fd)
             self._record_fd, self._lock_fd = record_fd, lock_fd
@@ -353,6 +355,40 @@ class LiveLedger:
                 with contextlib.suppress(OSError):
                     fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
             self._thread_lock.release()
+
+    @contextlib.contextmanager
+    def reading(self) -> Iterator[bool]:
+        """Whether this worker holds the right to read the host for the next step: ``live.read``, taken without
+        waiting and held while it reads and steps. ``False`` when another worker holds it. The step lock's budget is
+        too short for a reading (an HTTP call to the sidecar), so the reading is fenced by this lock instead; a worker
+        that dies holding it lets it go with its descriptor."""
+        if not self.shared:
+            got = self._read_lock.acquire(blocking=False)
+            try:
+                yield got
+            finally:
+                if got:
+                    self._read_lock.release()
+            return
+        assert self._directory is not None
+        try:
+            fd = open_private_file(self._directory / "live.read")
+        except OSError as exc:
+            # without the file each worker reads for itself, as before there was one
+            logger.debug("sandbox live limit: the read lock cannot be opened: %s", error_text(exc))
+            yield True
+            return
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                    raise
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)  # closing the descriptor releases its lock
 
     def close(self) -> None:
         with self._thread_lock, self._state_lock:

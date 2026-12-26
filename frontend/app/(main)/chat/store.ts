@@ -9,6 +9,10 @@ import { getCurrentUserId } from './utils/current-user-id';
 import { orderPinnedFirst, withPinned } from './utils/pinned-conversations';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { onSessionEnd } from '@/lib/api/session-cache';
+import { currentOpenSeq } from './chat-open';
+import {
+  getConversationLastActivityMs,
+} from '@/lib/utils/conversation-activity';
 import {
   ChatKnowledgeFilters,
   CollectionMeta,
@@ -30,9 +34,16 @@ import {
 } from './types';
 import type { RecordDetailsResponse } from '@/knowledge-base/types';
 import type { PreviewCitation } from '@/app/components/file-preview/types';
+import type { RecordRangeSource } from '@/lib/record-content/pdf-range-transport';
 import type { AgentSidebarRowMenuAccess } from './sidebar/agent-sidebar-row-access';
-import type { ProjectSummary } from './project-types';
+import { isHiddenSource, type ProjectSummary } from './project-types';
+import { hasAnyFilter, openSources } from './utils/tree-selection';
+import type { ProjectConversationSection } from './project-api';
 import type { AgentGates } from '@/app/(main)/agents/agent-gates';
+import type { AgentChatUnusableMcpServer } from '@/app/(main)/agents/api';
+import { chatExtension } from '@/config';
+import { useCompareStore } from './compare/compare-store';
+import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 
 // ── localStorage helpers for agent capabilities ──────────────────────
 
@@ -49,6 +60,8 @@ function lsGetAgentCapabilities(agentId?: string): AgentCapabilities {
     return {
       internalSearch: typeof parsed.internalSearch === 'boolean' ? parsed.internalSearch : true,
       webSearch: typeof parsed.webSearch === 'boolean' ? parsed.webSearch : true,
+      // Saved before the Actions switch existed: absent, so on.
+      ...(typeof parsed.actions === 'boolean' ? { actions: parsed.actions } : {}),
     };
   } catch {
     return { ...DEFAULT_AGENT_CAPABILITIES };
@@ -131,6 +144,8 @@ export interface ScopedConnectorRow {
   nodeType?: string;
   /** For a node a source is limited to: the connector it belongs to. */
   source?: ScopedRowSource;
+  /** A project source the server says the person can't open; its label is empty. */
+  unavailable?: boolean;
 }
 
 /** The connector or collection a limited row belongs to; the panel lists such rows under it. */
@@ -148,6 +163,8 @@ export interface ScopedCollectionRow {
   sourceType?: string;
   nodeType?: string;
   source?: ScopedRowSource;
+  /** A project source the server says the person can't open; its name is empty. */
+  unavailable?: boolean;
 }
 
 /** Composer allow-list derived from a project's settings (see `useProjectScopeHydration`). */
@@ -211,6 +228,8 @@ export interface ChatPreviewFile {
   jumpSeq?: number;
   /** Hold on the cached content behind `url`/`blob`; released when the preview is replaced or closed. */
   lease?: { release(): void };
+  /** A large PDF read by byte ranges (`url` is empty); `lease` destroys it. */
+  rangeSource?: RecordRangeSource;
   /**
    * External URL for the record (e.g. Jira ticket, Confluence page).
    * Used by UnknownPreview to open the source in a new browser tab.
@@ -232,6 +251,8 @@ export interface ChatPreviewFile {
    * able to save the file locally.
    */
   showDownload?: boolean;
+  /** Downloads the stored file; without it the header button saves the previewed bytes, which may be a conversion. */
+  onDownload?: () => void;
   /**
    * Artifact registry version currently loaded into `url`/`blob`. Undefined
    * for previews that aren't version-tracked artifacts (citations, plain KB
@@ -347,6 +368,42 @@ export function isConversationStreamingInScope(
 
 // ── Helper: create a default empty slot ─────────────────────────────
 
+/** A chat started here is in the project it was started in (an agent's chat is started in none), until a move. */
+function startedInProject(slot: ChatSlot): string | null {
+  if (slot.conversationProjectId !== undefined) return slot.conversationProjectId;
+  return slot.projectId ?? null;
+}
+
+/** The slots of `conversationId`, known to be in `projectId` (null for none) during open `open`. */
+let whereTicks = 0;
+/** Chats moved in this tab, and when (a `whereAsked` tick): an answer about where a chat is asked before a move is out of date. */
+const movedHere = new Map<string, number>();
+
+/** Marks a read of where a chat is (its history, a check) as asked now; `movedSince` says if it is out of date. */
+export function whereAsked(): number {
+  whereTicks += 1;
+  return whereTicks;
+}
+
+/** The chat was moved here after a read of where it is was asked (`asked`): that read's answer does not hold. */
+export function movedSince(conversationId: string, asked: number): boolean {
+  return (movedHere.get(conversationId) ?? 0) > asked;
+}
+
+function withChatProject(
+  slots: Record<string, ChatSlot>,
+  conversationId: string,
+  projectId: string | null,
+  open: number,
+): Record<string, ChatSlot> {
+  let next = slots;
+  for (const [id, slot] of Object.entries(slots)) {
+    if (slot.convId !== conversationId) continue;
+    next = { ...next, [id]: { ...slot, conversationProjectId: projectId, conversationProjectOpen: open } };
+  }
+  return next;
+}
+
 function createDefaultSlot(convId: string | null): ChatSlot {
   const isNew = convId === null;
   return {
@@ -355,10 +412,13 @@ function createDefaultSlot(convId: string | null): ChatSlot {
     agentStreamTools: null,
     projectId: null,
     isTemp: isNew,
+    isTemporaryChat: false,
     isInitialized: isNew,      // new chats have nothing to load
     refreshGeneration: 0,
     hasLoaded: false,
     remoteRunInProgress: false,
+    remoteRunId: null,
+    remoteStopRequested: false,
     messages: [],
     isStreaming: false,
     streamingContent: '',
@@ -384,11 +444,19 @@ function createDefaultSlot(convId: string | null): ChatSlot {
     messagePagination: null,
     rawMessages: null,
     forkedFrom: null,
+    scheduleOrigin: null,
     forks: [],
     lastAccessedAt: Date.now(),
     isOwner: isNew ? true : null,
     sharedWith: isNew ? [] : null,
+    ...chatExtension.slot.defaults(isNew),
   };
+}
+
+/** The slots once the open chat is left: its failed regenerate was read there, so it is not said again on the way back. */
+function leftSlots({ slots, activeSlotId }: Pick<ChatState, 'slots' | 'activeSlotId'>): ChatState['slots'] {
+  const left = activeSlotId ? slots[activeSlotId] : undefined;
+  return activeSlotId && left?.regenerateFailure ? { ...slots, [activeSlotId]: { ...left, regenerateFailure: null } } : slots;
 }
 
 /** Whose saved unread chats are in memory; null until the first hydrate. */
@@ -396,7 +464,8 @@ let unreadOwnerId: string | null = null;
 
 /** Main-chat slots list in Your chats; an agent's or a project's chat lists in its own sidebar. */
 function listsInYourChats(slot: ChatSlot): boolean {
-  return !slot.threadAgentId && !slot.projectId;
+  // A temporary chat is never in history, not even as a row for the run that is still going.
+  return !slot.threadAgentId && !slot.projectId && !slot.isTemporaryChat;
 }
 
 /** This tab is still answering in the chat, or has not settled its first turn: the server may not list it yet. */
@@ -462,6 +531,11 @@ interface ChatState {
   sharedConversations: Conversation[];
   isConversationsLoading: boolean;
   conversationsError: string | null;
+  /**
+   * When the rail's lists last arrived; null until the first load of this session. Only a rail with nothing
+   * loaded yet shows a skeleton: later loads swap the rows in place.
+   */
+  conversationsLoadedAt: number | null;
   pagination: ConversationsListResponse['pagination'] | null;
   sharedPagination: ConversationsListResponse['pagination'] | null;
   /** Which Recents filter the lists above were fetched with; null until the first load. */
@@ -475,11 +549,16 @@ interface ChatState {
    */
   unreadConversationIds: Set<string>;
   isMoreChatsPanelOpen: boolean;
-  moreChatsSectionType: 'shared' | 'your' | null;
-  /** Agents browser panel (same shell as More Chats) */
-  isAgentsSidebarOpen: boolean;
-  /** Pagination state for the More Chats infinite scroll panel */
-  moreChatsPagination: { page: number; hasNextPage: boolean; isLoadingMore: boolean } | null;
+  moreChatsSectionType: MoreChatsSection | null;
+  /** The project whose rail the open More chats panel lists a section of; null for the main rail's. */
+  moreChatsProjectId: string | null;
+  /**
+   * The rows of the open More chats panel. Kept here, not in the panel, so a delete, archive, rename or
+   * pin made from any row (the rail's or the panel's) changes the panel too.
+   */
+  moreChats: MoreChatsList;
+  /** What the More chats panel's search box holds, so the panel shown again (the drawer reopened) keeps it. */
+  moreChatsSearch: string;
   /** Bumped after a mutation (rename/delete/archive) to trigger sidebar refetch */
   conversationsVersion: number;
 
@@ -489,12 +568,33 @@ interface ChatState {
   projectsError: string | null;
   /** Bumped after create/update/delete/archive to trigger a sidebar refetch. */
   projectsVersion: number;
+  /** When the Projects page's rail last loaded the list; null until then, and again after a sign-out. */
+  projectsLoadedAt: number | null;
   /** `projectId` currently open in the workspace (`/chat?projectId=…`), or null. */
   activeProjectId: string | null;
+  /** The last project rail shown: kept after it leaves, so coming back to that project lists its chats at once. */
+  projectRail: ProjectRail | null;
+  /**
+   * The project whose next new chat only its author can see, whatever the project's setting: the + on Your chats asked
+   * for it. Gone once another chat, or another project, is on screen.
+   */
+  onlyMeChatIn: string | null;
+  /**
+   * A row of the chat the address names was clicked while another view was open (New chat pressed before Next drew
+   * its address): Next draws nothing for that click, so the chat page syncs with the address again, for that chat.
+   */
+  addressAsk: { convId: string; n: number } | null;
 
   /** When set, agent sidebar lists + streaming prepends apply to this agent */
   agentSidebarAgentId: string | null;
   agentConversations: Conversation[];
+  /** The agent's chats other people shared with the user, its rail's Shared chats. */
+  agentSharedConversations: Conversation[];
+  /**
+   * Whose chats `agentConversations` and `agentSharedConversations` are. They outlive the agent's rail, so coming
+   * back to the same agent shows them at once; another agent starts empty.
+   */
+  agentConversationsAgentId: string | null;
   agentConversationsPagination: ConversationsListResponse['pagination'] | null;
   isAgentConversationsLoading: boolean;
   agentConversationsError: string | null;
@@ -532,6 +632,8 @@ interface ChatState {
     instanceId?: string;
     iconPath?: string;
   }>;
+  /** The agent's MCP servers this chat leaves out, for the MCP tab to explain. */
+  agentChatUnusableMcpServers: AgentChatUnusableMcpServer[];
   /** Default knowledge scope derived from the agent graph (used to reset UI). */
   agentKnowledgeDefaults: ChatKnowledgeFilters;
   /**
@@ -556,8 +658,8 @@ interface ChatState {
    */
   pendingCodingEngine: PendingCodingEngine | null;
   setPendingCodingEngine: (choice: PendingCodingEngine | null) => void;
-  /** MongoDB user ID of the agent creator from GET agent `createdBy` */
-  agentContextCreatedBy: string | null;
+  /** The current scoped agent runs with its own credentials: the person has nothing of theirs to connect for it. */
+  agentIsServiceAccount: boolean;
   /** Access flags (canEdit / showViewAgent / …) for the agent in context — drives the chat header menu */
   agentContextAccess: AgentSidebarRowMenuAccess | null;
   /** Tool display names marked deprecated on the last GET /agents/:id for the URL agent context. */
@@ -572,8 +674,13 @@ interface ChatState {
   projectScope: ProjectChatScope | null;
   /** Per-turn narrowing of `projectScope.knowledgeDefaults`; `null` = whole project scope. */
   projectKnowledgeScope: ChatKnowledgeFilters | null;
-  /** Project whose reopened conversation set `projectKnowledgeScope` before that project's scope loaded. */
+  /**
+   * Project whose reopened conversation, or whose own page, set `projectKnowledgeScope` before that project's scope
+   * loaded.
+   */
   projectKnowledgeScopeRestoredFor: string | null;
+  /** Whether that scope is known to be narrowed, also when it is all of the project's sources the person can open. */
+  projectKnowledgeScopeRestoredNarrowed: boolean;
   /** Per-turn narrowing of `projectScope.toolCatalogFullNames`; `null` = all project tools. */
   projectStreamTools: string[] | null;
 
@@ -606,8 +713,7 @@ interface ChatState {
   universalAgentToolsLoading: boolean;
   universalAgentToolsError: string | null;
   /** Every tool fullName from my-mcp-servers (authenticated only) — kept separate from the
-   * toolset catalog because the two load independently (paginated vs. one-shot); combine via
-   * `getUniversalCombinedCatalog()` when computing "select all" semantics. */
+   * toolset catalog because the two load independently (paginated vs. one-shot). */
   universalAgentMcpCatalogFullNames: string[];
   /** MCP server groups for universal agent MCP tab (from GET /api/v1/mcp-servers/my-mcp-servers). */
   universalAgentMcpGroups: Array<{
@@ -627,7 +733,8 @@ interface ChatState {
 
   // ── File preview (global — only one preview open at a time) ──
   previewFile: ChatPreviewFile | null;
-  previewMode: 'sidebar' | 'fullscreen';
+  /** `sidebar`: split pane beside the chat (citations); `panel`: slide-over panel (attachments, file chips). */
+  previewMode: 'sidebar' | 'panel' | 'fullscreen';
 
   // ── Expansion panel (global — applies to the active chat input) ──
   expansionViewMode: 'inline' | 'overlay';
@@ -650,6 +757,8 @@ interface ChatState {
   createSlot: (convId: string | null) => string;
   /** Patch fields in a single slot. Only that slot's reference changes. */
   updateSlot: (slotId: string, patch: Partial<ChatSlot>) => void;
+  /** Toggle temporary mode on an empty new chat. After the first send it is locked. */
+  setTemporaryChat: (slotId: string, value: boolean) => void;
   /** Replace interactive questionnaire state for a slot (alias for `updateSlot`). */
   setPendingAskUserQuestion: (slotId: string, value: PendingAskUserQuestion | null) => void;
   /** Switch the active slot. Updates lastAccessedAt on the target. */
@@ -677,6 +786,8 @@ interface ChatState {
    * slots) keeps running — use this for New Chat / parallel conversations.
    */
   clearActiveSlot: () => void;
+  /** See `addressAsk`. */
+  askAddressAgain: (convId: string) => void;
   /**
    * Make every cached slot of this conversation load its history again the next time it
    * is shown, now if it is open. A slot that is still streaming keeps its live state.
@@ -696,14 +807,35 @@ interface ChatState {
   connectNewConversation: (slotId: string, convId: string, title: string | null) => void;
   setIsConversationsLoading: (loading: boolean) => void;
   setConversationsError: (error: string | null) => void;
-  toggleMoreChatsPanel: (sectionType: 'shared' | 'your') => void;
+  setConversations: (conversations: Conversation[]) => void;
+  setSharedConversations: (conversations: Conversation[]) => void;
+  setPagination: (pagination: ConversationsListResponse['pagination'] | null) => void;
+  setSharedPagination: (pagination: ConversationsListResponse['pagination'] | null) => void;
+  /** Opens the More chats panel on a section of the main rail, or of `projectId`'s rail; open on it already, closes it. */
+  toggleMoreChatsPanel: (sectionType: MoreChatsSection, projectId?: string | null) => void;
   closeMoreChatsPanel: () => void;
-  toggleAgentsSidebar: () => void;
-  closeAgentsSidebar: () => void;
-  setMoreChatsPagination: (p: { page: number; hasNextPage: boolean; isLoadingMore: boolean } | null) => void;
+  setMoreChatsSearch: (search: string) => void;
+  /** Start the More chats list over (new open, section or search); returns the new list's key. */
+  startMoreChatsList: () => number;
+  /** A page of the More chats list arrived: page 1 replaces the rows, a later page appends new ids. */
+  setMoreChatsPage: (key: number, rows: Conversation[], page: number, hasNextPage: boolean) => void;
+  setMoreChatsLoadingMore: (key: number, loading: boolean) => void;
+  /** A More chats load failed: the rows stay as they are. */
+  endMoreChatsLoad: (key: number) => void;
+  /** Where a row sits in the More chats list, taken before it is archived so Undo can put it back. */
+  snapshotMoreChatsRow: (conversationId: string) => MoreChatsRowSnapshot | null;
+  /** Put a row back at its former place in the More chats list, once, if that list is still showing. */
+  restoreMoreChatsRow: (snapshot: MoreChatsRowSnapshot) => void;
   appendConversations: (convs: Conversation[]) => void;
   appendSharedConversations: (convs: Conversation[]) => void;
-  moveConversationToTop: (conversationId: string) => void;
+  /**
+   * Puts the chat first in every rail list it is in. For a new message in it, pass `activity`: the chat then also takes
+   * the message's time, in those lists and in an open More list, so a pinned chat (pins go by time) goes first too. That
+   * time is `activity.lastActivityAt`, the server's; when the server sent none, now or 1 ms past every other row's,
+   * whichever is later. Without `activity` (opening a chat) the row only moves, and an open More list only takes a newer
+   * time the rail already has.
+   */
+  moveConversationToTop: (conversationId: string, activity?: { lastActivityAt?: number }) => void;
   /**
    * After a follow-up stream completes, merge the latest `modelInfo` into
    * sidebar list rows. `moveConversationToTop` only reorders and would leave
@@ -713,7 +845,14 @@ interface ChatState {
     conversationId: string,
     modelInfo: ModelInfo | undefined
   ) => void;
-  removeConversation: (conversationId: string) => void;
+  /** Takes the row out of every list; `keepUnread` for a chat that still exists elsewhere (moved into a project). */
+  removeConversation: (conversationId: string, options?: { keepUnread?: boolean }) => void;
+  /** Where a row sits in each rail list, taken before it goes (an archive) so Undo can put it back without a reload. */
+  snapshotRailRows: (conversationId: string) => RailRowsSnapshot;
+  /** Puts a row back at its former place in each list it was in, once; the agent's lists only for the same agent. */
+  restoreRailRows: (snapshot: RailRowsSnapshot) => void;
+  /** Lists a row the rail does not have yet (a fork, a chat back from a project) where the server would: pinned first, then newest activity first. */
+  insertConversationRow: (conversation: Conversation, list: 'conversations' | 'agentConversations') => void;
   markConversationUnread: (conversationId: string) => void;
   markConversationRead: (conversationId: string) => void;
   /** Bring back this user's unread chats from before a reload. */
@@ -721,6 +860,8 @@ interface ChatState {
   renameConversation: (conversationId: string, newTitle: string) => void;
   /** Bump the version counter to trigger a sidebar refetch */
   bumpConversationsVersion: () => void;
+  /** Forget every list the rails show (sign-out, another person signing in), so nobody sees someone else's chats. */
+  clearSidebarLists: () => void;
 
   // ── Project actions ──
   setProjects: (projects: ProjectSummary[]) => void;
@@ -730,7 +871,12 @@ interface ChatState {
   upsertProjectInList: (project: ProjectSummary) => void;
   removeProjectFromList: (projectId: string) => void;
   bumpProjectsVersion: () => void;
+  setProjectRail: (rail: ProjectRail | null) => void;
   setActiveProjectId: (projectId: string | null) => void;
+  /** Open `open` could not learn which project the chat is in: its history or check failed. */
+  chatProjectNotLearnt: (conversationId: string, open: number) => void;
+  /** Open `open` has learnt the project the chat is in (a check asked in it): null for none. */
+  confirmChatProject: (conversationId: string, projectId: string | null, open: number) => void;
   /**
    * Optimistically reflects a project link/unlink in the sidebar conversation
    * lists (`conversations` / `agentConversations`) after
@@ -739,14 +885,17 @@ interface ChatState {
    */
   moveConversationToProject: (conversationId: string, projectId: string | null) => void;
   /**
-   * Reflects a pin/unpin in the owner's own list straight away, pinned chats
-   * first. Only `conversations`: a pin is the owner's, so it never shows on
-   * shared or agent rows.
+   * Reflects the viewer's own pin/unpin straight away, pinned chats first, in
+   * Your chats, Shared chats and an open More list; never on agent rows. An
+   * unpinned chat goes back where its last activity puts it.
+   * Returns the undo for a pin the server refused: the rows go back where they
+   * were, not only unpinned.
    */
-  setConversationPinned: (conversationId: string, pinned: boolean) => void;
+  setConversationPinned: (conversationId: string, pinned: boolean) => () => void;
 
   setAgentSidebarAgentId: (id: string | null) => void;
   setAgentConversations: (conversations: Conversation[]) => void;
+  setAgentSharedConversations: (conversations: Conversation[]) => void;
   setAgentConversationsPagination: (pagination: ConversationsListResponse['pagination'] | null) => void;
   setIsAgentConversationsLoading: (loading: boolean) => void;
   setAgentConversationsError: (error: string | null) => void;
@@ -776,6 +925,8 @@ interface ChatState {
       instanceId?: string;
       iconPath?: string;
     }>;
+    /** The attached MCP servers the chat leaves out, with why. */
+    unusableMcpServers?: AgentChatUnusableMcpServer[];
     connectors: ScopedConnectorRow[];
     kbIds: string[];
     knowledgeCollectionRows: ScopedCollectionRow[];
@@ -789,19 +940,29 @@ interface ChatState {
     engines?: string[];
     /** Its own run gates (plan approval, checks). */
     gates?: AgentGates | null;
+    /** The agent runs with its own credentials. */
+    isServiceAccount?: boolean;
   } | null) => void;
   setAgentKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
   /**
    * Replace the project allow-list (or clear with null). Resets per-turn narrowing and seeds
-   * the collection name/meta caches so pills and `appliedFilters` resolve labels.
+   * the collection name/meta caches so pills and `appliedFilters` resolve labels. `checkedSince`: when the
+   * server read the scope was built from started (`checkedSince` of `project-api`); absent for a copy made here.
    */
-  setProjectScope: (scope: ProjectChatScope | null) => void;
+  setProjectScope: (scope: ProjectChatScope | null, options?: { checkedSince?: number }) => void;
   setProjectKnowledgeScope: (scope: ChatKnowledgeFilters | null) => void;
-  /** A reopened project conversation's last scope; survives that project's first `setProjectScope`. */
-  restoreProjectKnowledgeScope: (projectId: string, scope: ChatKnowledgeFilters) => void;
+  /**
+   * A reopened project conversation's last scope, or what the project page's composer had narrowed (`tools` too);
+   * survives that project's first `setProjectScope`. `narrowed`: it is known to be a narrowing of the project's sources.
+   */
+  restoreProjectKnowledgeScope: (
+    projectId: string,
+    scope: ChatKnowledgeFilters | null,
+    tools?: string[] | null,
+    narrowed?: boolean
+  ) => void;
   setProjectStreamTools: (tools: string[] | null) => void;
   setAgentContextDisplayName: (name: string | null) => void;
-  setAgentContextCreatedBy: (mongoUserId: string | null) => void;
   setAgentContextAccess: (access: AgentSidebarRowMenuAccess | null) => void;
 
   setRegenTargetMessageId: (messageId: string | null) => void;
@@ -855,7 +1016,7 @@ interface ChatState {
 
   // ── Preview actions ──
   setPreviewFile: (file: ChatPreviewFile | null) => void;
-  setPreviewMode: (mode: 'sidebar' | 'fullscreen') => void;
+  setPreviewMode: (mode: 'sidebar' | 'panel' | 'fullscreen') => void;
   clearPreview: () => void;
 
   // ── Settings actions ──
@@ -886,6 +1047,8 @@ interface ChatState {
    */
   scopedAgentCapabilities: Record<string, import('./types').AgentCapabilities>;
   setScopedAgentCapabilities: (agentId: string, caps: Partial<import('./types').AgentCapabilities>) => void;
+  /** Loads an agent's or project's saved "+" menu choices into the store, once per page load. */
+  restoreScopedAgentCapabilities: (agentId: string) => void;
 
   // ── Search actions ──
   setSearchResults: (
@@ -908,6 +1071,148 @@ interface ChatState {
 
 // ── Initial state ───────────────────────────────────────────────────
 
+/** The rail section a More chats panel lists the rest of: Shared chats or Your chats. */
+export type MoreChatsSection = 'shared' | 'your';
+
+/** The rows of the More chats panel and where its paging stands. */
+export interface MoreChatsList {
+  /**
+   * Changes whenever the list starts over (another open, section or search), so a page or an Undo
+   * meant for an earlier list is dropped.
+   */
+  key: number;
+  rows: Conversation[];
+  /** The last page loaded; 0 before the first. */
+  page: number;
+  hasNextPage: boolean;
+  /** The first page is loading. */
+  isLoading: boolean;
+  /** A later page is loading. */
+  isLoadingMore: boolean;
+  /** When page 1 last arrived; 0 before it has. */
+  loadedAt: number;
+}
+
+/** The rail lists a row can be in. */
+type RailList = 'conversations' | 'sharedConversations' | 'agentConversations' | 'agentSharedConversations';
+const RAIL_LISTS: RailList[] = ['conversations', 'sharedConversations', 'agentConversations', 'agentSharedConversations'];
+
+/** One section of a project's rail, as many pages of it as were loaded. */
+export interface ProjectRailSection {
+  rows: Conversation[];
+  page: number;
+  totalPages: number;
+}
+
+export type ProjectRailLists = Record<ProjectConversationSection, ProjectRailSection>;
+
+/** The last project rail shown: one project's chats, one person's. */
+export interface ProjectRail {
+  projectId: string;
+  userId: string | null;
+  lists: ProjectRailLists;
+  loadedAt: number;
+  /** `conversationsVersion` and `projectsVersion` at the load: a bump since means the rows are behind. */
+  versions: string;
+}
+
+const NO_RAIL_ROWS: Conversation[] = [];
+
+/** Every chat the project rail holds, whichever section it is in. */
+export function projectRailRows(rail: ProjectRail | null | undefined): Conversation[] {
+  return rail ? Object.values(rail.lists).flatMap((list) => list.rows) : NO_RAIL_ROWS;
+}
+
+/** Apply `change` to each section of the project rail; the same object back when nothing changed. */
+function patchProjectRail(rail: ProjectRail | null, change: (rows: Conversation[]) => Conversation[]): ProjectRail | null {
+  if (!rail) return rail;
+  let changed = false;
+  const patched = (list: ProjectRailSection): ProjectRailSection => {
+    const rows = change(list.rows);
+    if (rows.length === list.rows.length && rows.every((row, i) => row === list.rows[i])) return list;
+    changed = true;
+    return { ...list, rows };
+  };
+  const lists = { shared: patched(rail.lists.shared), own: patched(rail.lists.own) };
+  return changed ? { ...rail, lists } : rail;
+}
+
+/** Slot fields of a new chat in `projectId`; `onlyMeChatIn` as the store had it before the slot was made active. */
+export function newProjectChatFields(projectId: string, onlyMeChatIn: string | null): Partial<ChatSlot> {
+  return { projectId, ...(onlyMeChatIn === projectId ? { projectVisibility: 'private' as const } : {}) };
+}
+
+/** A row and its place in each rail list, so Undo after an archive puts it back without a reload. */
+export interface RailRowsSnapshot {
+  conversationId: string;
+  places: Array<{ list: RailList; index: number; row: Conversation }>;
+  /** Its place in a project's rail. */
+  projectPlace?: { projectId: string; section: ProjectConversationSection; index: number; row: Conversation };
+  /** Whose the agent's lists were when the row left them. */
+  agentId: string | null;
+}
+
+/** A More chats row and its place, so Undo after an archive can put it back where it was. */
+export interface MoreChatsRowSnapshot {
+  key: number;
+  row: Conversation;
+  index: number;
+}
+
+const EMPTY_MORE_CHATS: MoreChatsList = {
+  key: 0,
+  rows: [],
+  page: 0,
+  hasNextPage: false,
+  isLoading: false,
+  isLoadingMore: false,
+  loadedAt: 0,
+};
+
+/** The list once its panel closes: no rows, and a new key so nothing late lands in it. */
+function closedMoreChats(current: MoreChatsList): MoreChatsList {
+  return { ...EMPTY_MORE_CHATS, key: current.key + 1 };
+}
+
+/** Apply `change` to the More chats rows; the same object back when nothing changed. */
+function patchMoreChatsRows(
+  current: MoreChatsList,
+  change: (rows: Conversation[]) => Conversation[],
+): MoreChatsList {
+  if (current.rows.length === 0) return current;
+  const rows = change(current.rows);
+  if (rows.length === current.rows.length && rows.every((row, i) => row === current.rows[i])) return current;
+  return { ...current, rows };
+}
+
+/**
+ * The order the server lists your chats in: pinned first, then newest activity first. The More chats list takes it
+ * after a pin or an unpin, so an unpinned chat goes back to its place, as the rail's list does once it reloads.
+ * The sort is stable, so rows the server tied keep the order it sent them in.
+ */
+/**
+ * A row of the open More list that neither rail list holds (past the rail's first page), and the rail list it belongs
+ * to: Your chats for the viewer's own chats, Shared chats for the others.
+ */
+function moreRowMissingFromRail(
+  state: Pick<ChatState, 'conversations' | 'sharedConversations' | 'moreChats' | 'moreChatsSectionType' | 'moreChatsProjectId'>,
+  conversationId: string,
+): { list: 'conversations' | 'sharedConversations'; row: Conversation } | null {
+  // A project's More lists that project's chats, which the main rail's lists leave to the project.
+  if (state.moreChatsProjectId !== null) return null;
+  const listed = (rows: Conversation[]) => rows.some((c) => c.id === conversationId);
+  if (listed(state.conversations) || listed(state.sharedConversations)) return null;
+  const row = state.moreChats.rows.find((c) => c.id === conversationId);
+  if (!row) return null;
+  const shared = state.moreChatsSectionType === 'shared' || (state.moreChatsSectionType !== 'your' && row.isOwner === false);
+  return { list: shared ? 'sharedConversations' : 'conversations', row };
+}
+
+function inServerOrder(rows: Conversation[]): Conversation[] {
+  const rank = (c: Conversation) => (c.isPinned === true ? 0 : 1);
+  return [...rows].sort((a, b) => rank(a) - rank(b) || getConversationLastActivityMs(b) - getConversationLastActivityMs(a));
+}
+
 const initialState = {
   slots: {} as Record<string, ChatSlot>,
   activeSlotId: null as string | null,
@@ -917,6 +1222,8 @@ const initialState = {
   sharedConversations: [] as Conversation[],
   isConversationsLoading: false,
   conversationsError: null as string | null,
+  conversationsLoadedAt: null as number | null,
+  moreChatsSearch: '',
   pagination: null as ConversationsListResponse['pagination'] | null,
   sharedPagination: null as ConversationsListResponse['pagination'] | null,
   sidebarListsExcludeProjectChats: null as boolean | null,
@@ -924,19 +1231,25 @@ const initialState = {
   newlyResolvedIds: new Set<string>(),
   unreadConversationIds: new Set<string>(),
   isMoreChatsPanelOpen: false,
-  moreChatsSectionType: null as 'shared' | 'your' | null,
-  isAgentsSidebarOpen: false,
-  moreChatsPagination: null as { page: number; hasNextPage: boolean; isLoadingMore: boolean } | null,
+  moreChatsSectionType: null as MoreChatsSection | null,
+  moreChatsProjectId: null as string | null,
+  moreChats: EMPTY_MORE_CHATS,
   conversationsVersion: 0,
 
   projects: [] as ProjectSummary[],
   isProjectsLoading: false,
   projectsError: null as string | null,
   projectsVersion: 0,
+  projectsLoadedAt: null as number | null,
   activeProjectId: null as string | null,
+  projectRail: null as ProjectRail | null,
+  onlyMeChatIn: null as string | null,
+  addressAsk: null as { convId: string; n: number } | null,
 
   agentSidebarAgentId: null as string | null,
   agentConversations: [] as Conversation[],
+  agentSharedConversations: [] as Conversation[],
+  agentConversationsAgentId: null as string | null,
   agentConversationsPagination: null as ConversationsListResponse['pagination'] | null,
   isAgentConversationsLoading: false,
   agentConversationsError: null as string | null,
@@ -963,6 +1276,7 @@ const initialState = {
     instanceId?: string;
     iconPath?: string;
   }>,
+  agentChatUnusableMcpServers: [] as AgentChatUnusableMcpServer[],
   agentKnowledgeDefaults: { apps: [], kb: [] } as ChatKnowledgeFilters,
   agentKnowledgeScope: null as ChatKnowledgeFilters | null,
   agentContextDisplayName: null as string | null,
@@ -971,13 +1285,14 @@ const initialState = {
   agentEngines: [],
   agentGates: null,
   pendingCodingEngine: null as PendingCodingEngine | null,
-  agentContextCreatedBy: null as string | null,
+  agentIsServiceAccount: false,
   agentContextAccess: null as AgentSidebarRowMenuAccess | null,
   agentDeprecatedToolNames: [] as string[],
 
   projectScope: null as ProjectChatScope | null,
   projectKnowledgeScope: null as ChatKnowledgeFilters | null,
   projectKnowledgeScopeRestoredFor: null as string | null,
+  projectKnowledgeScopeRestoredNarrowed: false,
   projectStreamTools: null as string[] | null,
 
   regenTargetMessageId: null as string | null,
@@ -1030,7 +1345,7 @@ const initialState = {
   scopedAgentCapabilities: {} as Record<string, AgentCapabilities>,
 
   previewFile: null as ChatPreviewFile | null,
-  previewMode: 'sidebar' as 'sidebar' | 'fullscreen',
+  previewMode: 'sidebar' as 'sidebar' | 'panel' | 'fullscreen',
   expansionViewMode: 'inline' as 'inline' | 'overlay',
   collectionNamesCache: {} as Record<string, string>,
   collectionMetaCache: {} as Record<string, CollectionMeta>,
@@ -1060,7 +1375,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const evictOne = (): boolean => {
         const ids = Object.keys(newSlots);
         if (ids.length <= MAX_SLOTS) return false;
-        const pool = ids.filter((id) => id !== slotId && id !== state.activeSlotId);
+        // Evicting either half of an unchosen compare turn would discard an answer the user has not seen the last of.
+        // shortcut: these can push the count past MAX_SLOTS, cap unchosen turns if that ever grows large.
+        const compared = new Set(
+          Object.entries(useCompareStore.getState().turns).flatMap(([primary, turn]) => [primary, turn.branchSlotId]),
+        );
+        const pool = ids.filter(
+          (id) =>
+            id !== slotId &&
+            id !== state.activeSlotId &&
+            !compared.has(id) &&
+            // Its question waits on the setup card.
+            id !== useSetupRequiredStore.getState().held?.slotId &&
+            !chatExtension.slot.isOnScreen(newSlots[id], state.activeSlotId),
+        );
         if (pool.length === 0) return false;
         const idleFirst = pool.filter((id) => !newSlots[id].isStreaming);
         const candidates = idleFirst.length > 0 ? idleFirst : pool;
@@ -1090,6 +1418,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return slotId;
   },
 
+  setTemporaryChat: (slotId, value) => {
+    const slot = get().slots[slotId];
+    if (!slot || slot.messages.length > 0 || slot.isStreaming || slot.sendPending) return;
+    get().updateSlot(slotId, { isTemporaryChat: value });
+  },
+
   updateSlot: (slotId, patch) => {
     set((state) => {
       const existing = state.slots[slotId];
@@ -1101,7 +1435,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           ...state.slots,
           [slotId]: {
             ...existing,
-            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, queuedSteers: [] } : {}),
+            ...(runChanged ? { pendingApprovals: [], interactionWaiting: null, interactionWaits: {}, queuedSteers: [] } : {}),
             ...patch,
           },
         },
@@ -1121,8 +1455,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (!existing) return state;
       return {
         activeSlotId: slotId,
+        onlyMeChatIn: null,
         slots: {
-          ...state.slots,
+          ...(state.activeSlotId === slotId ? state.slots : leftSlots(state)),
           [slotId]: { ...existing, lastAccessedAt: Date.now() },
         },
         // Opening a chat is what reads it, whichever sidebar row the user used.
@@ -1164,6 +1499,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
             ...existing,
             convId: realConvId,
             isTemp: keepTemp ? true : false,
+            ...(existing.convId
+              ? {}
+              : { conversationProjectId: startedInProject(existing), conversationProjectOpen: currentOpenSeq() }),
           },
         },
       };
@@ -1190,6 +1528,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const { slots } = get();
     for (const [slotId, slot] of Object.entries(slots)) {
       if (slot.convId !== convId) continue;
+      if (chatExtension.slot.isRetired(slot)) continue;
+      // It stays only until a waiting Stop is sent; opened again, the chat is asked for anew.
+      if (slot.temporaryChatDeleted) continue;
       if (opts === undefined) {
         return { slotId, slot };
       }
@@ -1206,7 +1547,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   setPendingCodingEngine: (choice) => set({ pendingCodingEngine: choice }),
 
   // Leaving for another new chat lets a held `/engine` choice go with the chat it was made in.
-  clearActiveSlot: () => set({ activeSlotId: null, pendingCodingEngine: null }),
+  clearActiveSlot: () =>
+    set((state) => ({ slots: leftSlots(state), activeSlotId: null, pendingCodingEngine: null, onlyMeChatIn: null })),
+
+  askAddressAgain: (convId) => set((state) => ({ addressAsk: { convId, n: (state.addressAsk?.n ?? 0) + 1 } })),
 
   // ── Sidebar actions ──────────────────────────────────────────────
 
@@ -1223,7 +1567,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((state) => {
       const slot = state.slots[slotId];
       if (!slot) return state;
-      const slots = { ...state.slots, [slotId]: { ...slot, convId, isTemp: true } };
+      const slots = {
+        ...state.slots,
+        [slotId]: {
+          ...slot,
+          convId,
+          isTemp: true,
+          // The header's name for a chat in no list it reads (a project's), once its pending row is gone.
+          ...(title ? { conversationTitle: title } : {}),
+          conversationProjectId: startedInProject(slot),
+          conversationProjectOpen: currentOpenSeq(),
+        },
+      };
       const pending = state.pendingConversations[slotId];
       const pendingConversations =
         pending && title ? { ...state.pendingConversations, [slotId]: { ...pending, title } } : state.pendingConversations;
@@ -1247,61 +1602,77 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setConversationsError: (error) => set({ conversationsError: error }),
 
-  toggleMoreChatsPanel: (sectionType) =>
+  setConversations: (conversations) => set({ conversations }),
+
+  setSharedConversations: (conversations) => set({ sharedConversations: conversations }),
+
+  setPagination: (pagination) => set({ pagination }),
+
+  setSharedPagination: (sharedPagination) => set({ sharedPagination }),
+
+  toggleMoreChatsPanel: (sectionType, projectId = null) =>
     set((state) => {
-      if (state.isMoreChatsPanelOpen && state.moreChatsSectionType === sectionType) {
-        return { isMoreChatsPanelOpen: false, moreChatsSectionType: null };
+      if (state.isMoreChatsPanelOpen && state.moreChatsSectionType === sectionType && state.moreChatsProjectId === projectId) {
+        return {
+          isMoreChatsPanelOpen: false,
+          moreChatsSectionType: null,
+          moreChatsProjectId: null,
+          moreChats: closedMoreChats(state.moreChats),
+          moreChatsSearch: '',
+        };
       }
-      // Reset pagination each time the panel opens so it starts fresh
+      // The list starts fresh each time the panel opens, loading until its first page arrives, with an empty search
       return {
         isMoreChatsPanelOpen: true,
         moreChatsSectionType: sectionType,
-        moreChatsPagination: null,
-        isAgentsSidebarOpen: false,
+        moreChatsProjectId: projectId,
+        moreChats: { ...EMPTY_MORE_CHATS, key: state.moreChats.key + 1, isLoading: true },
+        moreChatsSearch: '',
         isAgentMoreChatsPanelOpen: false,
         agentMoreChatsPagination: null,
       };
     }),
 
   closeMoreChatsPanel: () =>
-    set({ isMoreChatsPanelOpen: false, moreChatsSectionType: null }),
+    set((state) => ({
+      isMoreChatsPanelOpen: false,
+      moreChatsSectionType: null,
+      moreChatsProjectId: null,
+      moreChats: closedMoreChats(state.moreChats),
+      moreChatsSearch: '',
+    })),
 
-  toggleAgentsSidebar: () =>
-    set((state) => {
-      if (state.isAgentsSidebarOpen) {
-        return { isAgentsSidebarOpen: false };
-      }
-      return {
-        isAgentsSidebarOpen: true,
-        isMoreChatsPanelOpen: false,
-        moreChatsSectionType: null,
-        moreChatsPagination: null,
-        isAgentMoreChatsPanelOpen: false,
-        agentMoreChatsPagination: null,
-      };
-    }),
-
-  closeAgentsSidebar: () => set({ isAgentsSidebarOpen: false }),
+  setMoreChatsSearch: (search) => set({ moreChatsSearch: search }),
 
   // Resets only the sidebar's own state. The agent's tools, knowledge, name and access belong to
   // the chat page, which sets and clears them from the agent detail as the URL's agent changes.
   setAgentSidebarAgentId: (id) =>
     set((state) => {
       if (id !== null && state.agentSidebarAgentId === id) {
-        return state.isAgentsSidebarOpen ? { isAgentsSidebarOpen: false } : state;
+        return state;
       }
+      // The lists stay while they are this agent's (`agentConversationsAgentId` says whose they are).
+      const lists =
+        id === null || state.agentConversationsAgentId === id
+          ? {}
+          : {
+              agentConversations: [],
+              agentSharedConversations: [],
+              agentConversationsAgentId: null,
+              agentConversationsPagination: null,
+            };
       return {
         agentSidebarAgentId: id,
-        agentConversations: [],
-        agentConversationsPagination: null,
         agentConversationsError: null,
+        ...lists,
         isAgentMoreChatsPanelOpen: false,
         agentMoreChatsPagination: null,
-        isAgentsSidebarOpen: false,
       };
     }),
 
   setAgentConversations: (conversations) => set({ agentConversations: conversations }),
+
+  setAgentSharedConversations: (conversations) => set({ agentSharedConversations: conversations }),
 
   setAgentConversationsPagination: (pagination) => set({ agentConversationsPagination: pagination }),
 
@@ -1319,8 +1690,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         agentMoreChatsPagination: null,
         isMoreChatsPanelOpen: false,
         moreChatsSectionType: null,
-        moreChatsPagination: null,
-        isAgentsSidebarOpen: false,
+        moreChatsProjectId: null,
+        moreChats: closedMoreChats(state.moreChats),
       };
     }),
 
@@ -1329,7 +1700,60 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setAgentMoreChatsPagination: (p) => set({ agentMoreChatsPagination: p }),
 
-  setMoreChatsPagination: (p) => set({ moreChatsPagination: p }),
+  startMoreChatsList: () => {
+    const key = get().moreChats.key + 1;
+    set({ moreChats: { ...EMPTY_MORE_CHATS, key, isLoading: true } });
+    return key;
+  },
+
+  setMoreChatsPage: (key, rows, page, hasNextPage) =>
+    set((state) => {
+      const current = state.moreChats;
+      if (current.key !== key) return state;
+      let nextRows = rows;
+      if (page > 1) {
+        const seen = new Set(current.rows.map((c) => c.id));
+        nextRows = [...current.rows, ...rows.filter((c) => !seen.has(c.id))];
+      }
+      return {
+        moreChats: {
+          ...current,
+          rows: nextRows,
+          page,
+          hasNextPage,
+          isLoading: false,
+          isLoadingMore: false,
+          loadedAt: page === 1 ? Date.now() : current.loadedAt,
+        },
+      };
+    }),
+
+  setMoreChatsLoadingMore: (key, loading) =>
+    set((state) =>
+      state.moreChats.key !== key || state.moreChats.isLoadingMore === loading
+        ? state
+        : { moreChats: { ...state.moreChats, isLoadingMore: loading } },
+    ),
+
+  endMoreChatsLoad: (key) =>
+    set((state) =>
+      state.moreChats.key !== key ? state : { moreChats: { ...state.moreChats, isLoading: false, isLoadingMore: false } },
+    ),
+
+  snapshotMoreChatsRow: (conversationId) => {
+    const { moreChats } = get();
+    const index = moreChats.rows.findIndex((c) => c.id === conversationId);
+    return index < 0 ? null : { key: moreChats.key, row: moreChats.rows[index], index };
+  },
+
+  restoreMoreChatsRow: ({ key, row, index }) =>
+    set((state) => {
+      const current = state.moreChats;
+      if (current.key !== key || current.rows.some((c) => c.id === row.id)) return state;
+      const rows = [...current.rows];
+      rows.splice(Math.min(index, rows.length), 0, row);
+      return { moreChats: { ...current, rows } };
+    }),
 
   appendConversations: (convs) =>
     set((state) => {
@@ -1361,6 +1785,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentToolCatalogFullNames: payload.toolCatalogFullNames,
             agentChatToolGroups: payload.toolGroups,
             agentChatMcpGroups: payload.mcpGroups,
+            agentChatUnusableMcpServers: payload.unusableMcpServers ?? [],
             agentChatConnectors: payload.connectors,
             agentChatKbIds: payload.kbIds,
             agentKnowledgeCollectionRows: payload.knowledgeCollectionRows,
@@ -1370,6 +1795,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentNeedsHarness: payload.needsHarness ?? false,
             agentEngines: payload.engines ?? [],
             agentGates: payload.gates ?? null,
+            agentIsServiceAccount: payload.isServiceAccount ?? false,
             agentKnowledgeScope: null,
             agentStreamTools: null,
             collectionNamesCache: (() => {
@@ -1394,6 +1820,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentToolCatalogFullNames: [],
             agentChatToolGroups: [],
             agentChatMcpGroups: [],
+            agentChatUnusableMcpServers: [],
             agentChatConnectors: [],
             agentChatKbIds: [],
             agentKnowledgeCollectionRows: [],
@@ -1403,6 +1830,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
             agentNeedsHarness: false,
             agentEngines: [],
             agentGates: null,
+            agentIsServiceAccount: false,
             agentKnowledgeScope: null,
             agentStreamTools: null,
           }
@@ -1410,7 +1838,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setAgentKnowledgeScope: (scope) => set({ agentKnowledgeScope: scope }),
 
-  setProjectScope: (scope) =>
+  setProjectScope: (scope, options) =>
     set((state) => {
       if (!scope) {
         return {
@@ -1422,14 +1850,40 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       const names: Record<string, string> = {};
       const meta: Record<string, CollectionMeta> = {};
-      for (const c of scope.connectors) {
-        names[c.id] = c.label;
-        meta[c.id] = { name: c.label, nodeType: c.nodeType ?? 'app', connector: c.connectorKind };
-      }
+      // Names no project source may show any more: one the server says can't be opened, or sent without a name.
+      const unnamed = new Set<string>();
+      // Hydrated again (the tool catalog arrived, the project was refetched): what a lookup learnt about a source, its
+      // place, its name or that it can't be opened, is kept. The server sends a name only for a source the person can
+      // open: one it says they can't open is marked so at once, whatever name was known before. One sent without a
+      // name keeps only a name its own lookup placed; any other name known for it (another page, an older answer) is
+      // not access that was checked, so it shows as loading until the lookup answers.
+      const seed = (id: string, name: string, nodeType: string, connector: string, unavailable?: boolean) => {
+        const known = state.collectionMetaCache[id];
+        if (unavailable) {
+          unnamed.add(id);
+          // The refusal dates from its read's start, not from a replay; a newer refusal known keeps its time.
+          const at = options?.checkedSince ?? Date.now();
+          const refusedAt = !known?.unavailable ? at : known.refusedAt === undefined ? undefined : Math.max(known.refusedAt, at);
+          meta[id] = { ...known, name: '', nodeType, connector, unavailable: true, refusedAt };
+          return;
+        }
+        if (name) {
+          names[id] = name;
+          // A server read started after the refusal names it: it can be opened now. A refusal with no time is kept.
+          const lifted = options?.checkedSince !== undefined && options.checkedSince > (known?.refusedAt ?? Infinity);
+          meta[id] = { ...known, name, nodeType, connector, ...(lifted && { unavailable: undefined, refusedAt: undefined }) };
+          return;
+        }
+        const placed = known?.ancestorIds && !known.unavailable ? known.name : '';
+        if (!placed) unnamed.add(id);
+        meta[id] = { ...known, name: placed, nodeType, connector };
+      };
+      for (const c of scope.connectors) seed(c.id, c.label, c.nodeType ?? 'app', c.connectorKind, c.unavailable);
       for (const r of scope.knowledgeCollectionRows) {
-        names[r.id] = r.name;
-        meta[r.id] = { name: r.name, nodeType: r.nodeType ?? 'recordGroup', connector: r.sourceType ?? 'KB' };
+        seed(r.id, r.name, r.nodeType ?? 'recordGroup', r.sourceType ?? 'KB', r.unavailable);
       }
+      const collectionNamesCache = { ...state.collectionNamesCache, ...names };
+      for (const id of unnamed) delete collectionNamesCache[id];
       // Same project re-hydrated (settings saved, catalog arrived, a new chat resolved): keep the
       // user's per-turn narrowing, minus anything no longer in the allow-list. A different project
       // starts clean, unless one of its conversations was just reopened.
@@ -1437,55 +1891,82 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const restored = state.projectKnowledgeScopeRestoredFor === scope.projectId;
       let projectKnowledgeScope: ChatKnowledgeFilters | null = null;
       let projectStreamTools: string[] | null = null;
-      const narrowedBelowApps =
-        Boolean(state.projectKnowledgeScope?.recordGroups?.length) ||
-        Boolean(state.projectKnowledgeScope?.records?.length);
-      const knowledgeUnchanged =
-        sameProject && sameKnowledgeFilters(state.projectScope!.knowledgeDefaults, scope.knowledgeDefaults);
-      if (restored && state.projectKnowledgeScope) {
-        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing.
-        projectKnowledgeScope = sameKnowledgeFilters(state.projectKnowledgeScope, scope.knowledgeDefaults)
-          ? null
-          : state.projectKnowledgeScope;
-      } else if (sameProject && state.projectKnowledgeScope && narrowedBelowApps) {
-        // Folders and records may sit under a source the project dropped; the server
-        // bounds them otherwise, so only a changed project scope starts again.
-        projectKnowledgeScope = knowledgeUnchanged ? state.projectKnowledgeScope : null;
-      } else if (sameProject && state.projectKnowledgeScope) {
-        const apps = new Set(scope.knowledgeDefaults.apps);
-        const kb = new Set(scope.knowledgeDefaults.kb);
-        projectKnowledgeScope = {
-          apps: state.projectKnowledgeScope.apps.filter((id) => apps.has(id)),
-          kb: state.projectKnowledgeScope.kb.filter((id) => kb.has(id)),
-        };
+      const defaults = scope.knowledgeDefaults;
+      const pick = state.projectKnowledgeScope;
+      const openPick = pick && openSources(pick);
+      const narrowedBelowApps = Boolean(openPick?.recordGroups?.length) || Boolean(openPick?.records?.length);
+      // The stand-ins of the sources the person can't open: a selection keeps only those the project still sends.
+      const standInsOf = (filters: ChatKnowledgeFilters) => (filters.records ?? []).filter(isHiddenSource);
+      const standIns = new Set(standInsOf(defaults));
+      if (restored && pick && openPick) {
+        // The server bounds the nodes to the project; a scope equal to the project's own is no narrowing. A question
+        // is stored without stand-ins, so they say nothing; every source off stays off, also when all are closed. One
+        // known to be narrowed stays so: a source taken off that the person can't open is not in the project's own here.
+        const whole =
+          !state.projectKnowledgeScopeRestoredNarrowed &&
+          sameKnowledgeFilters(openPick, openSources(defaults)) && (hasAnyFilter(openPick) || !hasAnyFilter(defaults));
+        projectKnowledgeScope = whole ? null : pick;
+      } else if (sameProject && pick) {
+        const before = state.projectScope!.knowledgeDefaults;
+        const standInsBefore = standInsOf(before);
+        const standInsChanged =
+          standInsBefore.length !== standIns.size || standInsBefore.some((id) => !standIns.has(id));
+        const keptStandIns = standInsOf(pick).filter((id) => standIns.has(id));
+        if (standInsChanged) {
+          // Which sources can be opened changed (or could not be checked), not the project: what was taken off stays off.
+          projectKnowledgeScope = { ...pick, records: [...(openPick?.records ?? []), ...keptStandIns] };
+        } else if (narrowedBelowApps) {
+          // Folders and records may sit under a source the project dropped; the server
+          // bounds them otherwise, so only a changed project scope starts again.
+          projectKnowledgeScope = sameKnowledgeFilters(before, defaults) ? pick : null;
+        } else {
+          const apps = new Set(defaults.apps);
+          const kb = new Set(defaults.kb);
+          projectKnowledgeScope = {
+            apps: pick.apps.filter((id) => apps.has(id)),
+            kb: pick.kb.filter((id) => kb.has(id)),
+            ...(keptStandIns.length ? { records: keptStandIns } : {}),
+          };
+        }
       }
-      if (sameProject && state.projectStreamTools) {
+      if ((sameProject || restored) && state.projectStreamTools) {
         const catalog = new Set(scope.toolCatalogFullNames);
-        projectStreamTools = state.projectStreamTools.filter((fn) => catalog.has(fn));
+        // An empty catalog has not arrived yet: nothing to check the picked tools against.
+        projectStreamTools =
+          catalog.size > 0 ? state.projectStreamTools.filter((fn) => catalog.has(fn)) : state.projectStreamTools;
       }
       return {
         projectScope: scope,
         projectKnowledgeScope,
         projectKnowledgeScopeRestoredFor: null,
         projectStreamTools,
-        collectionNamesCache: { ...state.collectionNamesCache, ...names },
+        collectionNamesCache,
         collectionMetaCache: { ...state.collectionMetaCache, ...meta },
       };
     }),
 
   setProjectKnowledgeScope: (scope) => set({ projectKnowledgeScope: scope }),
 
-  restoreProjectKnowledgeScope: (projectId, scope) =>
-    set((state) => ({
-      projectKnowledgeScope: scope,
-      projectKnowledgeScopeRestoredFor: state.projectScope?.projectId === projectId ? null : projectId,
-    })),
+  restoreProjectKnowledgeScope: (projectId, scope, tools, narrowed = false) =>
+    set((state) => {
+      const loaded = state.projectScope?.projectId === projectId;
+      return {
+        projectKnowledgeScope: scope,
+        projectKnowledgeScopeRestoredFor: loaded ? null : projectId,
+        projectKnowledgeScopeRestoredNarrowed: narrowed,
+        // Unsaid, this project's stay, loaded or handed over ahead of it; another project's never carry over.
+        projectStreamTools:
+          tools !== undefined
+            ? tools
+            : loaded || state.projectKnowledgeScopeRestoredFor === projectId
+              ? state.projectStreamTools
+              : null,
+      };
+    }),
 
   setProjectStreamTools: (tools) => set({ projectStreamTools: tools }),
 
   setAgentContextDisplayName: (name) => set({ agentContextDisplayName: name }),
-
-  setAgentContextCreatedBy: (mongoUserId) => set({ agentContextCreatedBy: mongoUserId }),
 
   setAgentContextAccess: (access) => set({ agentContextAccess: access }),
 
@@ -1537,22 +2018,54 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setUniversalAgentMcpError: (error) => set({ universalAgentMcpError: error }),
 
-  moveConversationToTop: (conversationId) =>
+  moveConversationToTop: (conversationId, activity) =>
     set((state) => {
-      let next = state.conversations;
-      const idx = state.conversations.findIndex((c) => c.id === conversationId);
-      if (idx > 0) {
-        const conv = state.conversations[idx];
-        next = [conv, ...state.conversations.slice(0, idx), ...state.conversations.slice(idx + 1)];
+      const time = getConversationLastActivityMs;
+      const listed = [
+        ...state.conversations,
+        ...state.sharedConversations,
+        ...state.agentConversations,
+        ...projectRailRows(state.projectRail),
+      ];
+      const [own] = listed.filter((c) => c.id === conversationId).sort((a, b) => time(b) - time(a));
+      if (!own) return state;
+      let at = own.lastActivityAt;
+      if (activity) {
+        // The server's time keeps the pins in the server's order whatever this tab's clock says. Copied raw: a
+        // `lastActivityAt` under 1e12 is read as seconds.
+        const sent = activity.lastActivityAt;
+        const others = [...listed, ...state.moreChats.rows].filter((c) => c.id !== conversationId);
+        at = typeof sent === 'number' && sent > 0 ? sent : Math.max(Date.now(), Math.max(0, ...others.map(time)) + 1);
       }
-      let nextAgent = state.agentConversations;
-      const aidx = state.agentConversations.findIndex((c) => c.id === conversationId);
-      if (aidx > 0) {
-        const conv = state.agentConversations[aidx];
-        nextAgent = [conv, ...state.agentConversations.slice(0, aidx), ...state.agentConversations.slice(aidx + 1)];
+      // Rail rows change time only for a new message. An open More list's rows also take a newer time the rail has (a
+      // new message seen live sets the rail's first).
+      const touch = (c: Conversation) =>
+        c.id !== conversationId || c.lastActivityAt === at || (!activity && time(c) >= time(own))
+          ? c
+          : { ...c, lastActivityAt: at };
+      const toTop = (list: Conversation[]) => {
+        const idx = list.findIndex((c) => c.id === conversationId);
+        if (idx < 0) return list;
+        const row = activity ? touch(list[idx]) : list[idx];
+        return idx === 0 && row === list[0] ? list : [row, ...list.slice(0, idx), ...list.slice(idx + 1)];
+      };
+      const next = {
+        conversations: toTop(state.conversations),
+        sharedConversations: toTop(state.sharedConversations),
+        agentConversations: toTop(state.agentConversations),
+        projectRail: patchProjectRail(state.projectRail, toTop),
+        moreChats: patchMoreChatsRows(state.moreChats, (rows) => rows.map(touch)),
+      };
+      if (
+        next.conversations === state.conversations &&
+        next.sharedConversations === state.sharedConversations &&
+        next.agentConversations === state.agentConversations &&
+        next.projectRail === state.projectRail &&
+        next.moreChats === state.moreChats
+      ) {
+        return state;
       }
-      if (next === state.conversations && nextAgent === state.agentConversations) return state;
-      return { conversations: next, agentConversations: nextAgent };
+      return next;
     }),
 
   updateConversationModelInfoInLists: (conversationId, modelInfo) => {
@@ -1582,16 +2095,74 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
   },
 
-  removeConversation: (conversationId) => {
-    const wasUnread = get().unreadConversationIds.has(conversationId);
+  removeConversation: (conversationId, options) => {
+    const forgetUnread = !options?.keepUnread && get().unreadConversationIds.has(conversationId);
     set((state) => ({
       conversations: state.conversations.filter((c) => c.id !== conversationId),
       sharedConversations: state.sharedConversations.filter((c) => c.id !== conversationId),
       agentConversations: state.agentConversations.filter((c) => c.id !== conversationId),
-      unreadConversationIds: withoutId(state.unreadConversationIds, conversationId),
+      agentSharedConversations: state.agentSharedConversations.filter((c) => c.id !== conversationId),
+      projectRail: patchProjectRail(state.projectRail, (rows) => rows.filter((c) => c.id !== conversationId)),
+      moreChats: patchMoreChatsRows(state.moreChats, (rows) => rows.filter((c) => c.id !== conversationId)),
+      ...(forgetUnread ? { unreadConversationIds: withoutId(state.unreadConversationIds, conversationId) } : {}),
     }));
-    if (wasUnread) forgetUnreadConversation(getCurrentUserId(), conversationId);
+    if (forgetUnread) forgetUnreadConversation(getCurrentUserId(), conversationId);
+    chatExtension.conversationRemoved(conversationId);
   },
+
+  snapshotRailRows: (conversationId) => {
+    const state = get();
+    const places = RAIL_LISTS.flatMap((list) => {
+      const index = state[list].findIndex((c) => c.id === conversationId);
+      return index < 0 ? [] : [{ list, index, row: state[list][index] }];
+    });
+    const { projectRail: rail } = state;
+    const section = rail
+      ? (Object.keys(rail.lists) as ProjectConversationSection[]).find((s) => rail.lists[s].rows.some((c) => c.id === conversationId))
+      : undefined;
+    const rows = rail && section ? rail.lists[section].rows : NO_RAIL_ROWS;
+    const index = rows.findIndex((c) => c.id === conversationId);
+    return {
+      conversationId,
+      places,
+      ...(rail && section ? { projectPlace: { projectId: rail.projectId, section, index, row: rows[index] } } : {}),
+      agentId: state.agentConversationsAgentId,
+    };
+  },
+
+  restoreRailRows: ({ conversationId, places, projectPlace, agentId }) =>
+    set((state) => {
+      const patch: Partial<Record<RailList, Conversation[]> & Pick<ChatState, 'projectRail'>> = {};
+      const { projectRail: rail } = state;
+      if (projectPlace && rail?.projectId === projectPlace.projectId && !projectRailRows(rail).some((c) => c.id === conversationId)) {
+        const list = rail.lists[projectPlace.section];
+        const rows = [...list.rows];
+        rows.splice(Math.min(projectPlace.index, rows.length), 0, projectPlace.row);
+        patch.projectRail = { ...rail, lists: { ...rail.lists, [projectPlace.section]: { ...list, rows } } };
+      }
+      for (const { list, index, row } of places) {
+        const agentList = list === 'agentConversations' || list === 'agentSharedConversations';
+        if ((agentList && state.agentConversationsAgentId !== agentId) || state[list].some((c) => c.id === conversationId)) {
+          continue;
+        }
+        const rows = [...state[list]];
+        rows.splice(Math.min(index, rows.length), 0, row);
+        patch[list] = rows;
+      }
+      return patch;
+    }),
+
+  insertConversationRow: (conversation, list) =>
+    set((state) => {
+      const rows = state[list].filter((c) => c.id !== conversation.id);
+      const rank = (c: Conversation) => (c.isPinned === true ? 0 : 1);
+      const activity = getConversationLastActivityMs(conversation);
+      const at = rows.findIndex(
+        (c) => rank(c) > rank(conversation) || (rank(c) === rank(conversation) && getConversationLastActivityMs(c) <= activity),
+      );
+      rows.splice(at < 0 ? rows.length : at, 0, conversation);
+      return { [list]: rows };
+    }),
 
   markConversationUnread: (conversationId) => {
     if (!get().unreadConversationIds.has(conversationId)) {
@@ -1637,12 +2208,57 @@ export const useChatStore = create<ChatState>((set, get) => ({
       agentConversations: state.agentConversations.map((c) =>
         c.id === conversationId ? { ...c, title: newTitle } : c
       ),
+      agentSharedConversations: state.agentSharedConversations.map((c) =>
+        c.id === conversationId ? { ...c, title: newTitle } : c
+      ),
+      projectRail: patchProjectRail(state.projectRail, (rows) =>
+        rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
+      ),
+      moreChats: patchMoreChatsRows(state.moreChats, (rows) =>
+        rows.map((c) => (c.id === conversationId ? { ...c, title: newTitle } : c))
+      ),
+      // The open chat's header reads this when no loaded list holds the chat.
+      slots: Object.fromEntries(
+        Object.entries(state.slots).map(([id, slot]) => [
+          id,
+          slot.convId === conversationId ? { ...slot, conversationTitle: newTitle } : slot,
+        ])
+      ),
     })),
 
   bumpConversationsVersion: () => {
     set((state) => ({ conversationsVersion: state.conversationsVersion + 1 }));
     revalidateSwrNamespace(SWR_NS.conversationLists);
   },
+
+  clearSidebarLists: () =>
+    set((state) => ({
+      conversations: [],
+      sharedConversations: [],
+      pagination: null,
+      sharedPagination: null,
+      isConversationsLoading: false,
+      conversationsError: null,
+      conversationsLoadedAt: null,
+      isMoreChatsPanelOpen: false,
+      moreChatsSectionType: null,
+      moreChatsProjectId: null,
+      moreChats: closedMoreChats(state.moreChats),
+      moreChatsSearch: '',
+      agentConversations: [],
+      agentSharedConversations: [],
+      agentConversationsAgentId: null,
+      agentConversationsPagination: null,
+      agentConversationsError: null,
+      isAgentConversationsLoading: false,
+      isAgentMoreChatsPanelOpen: false,
+      agentMoreChatsPagination: null,
+      projectRail: null,
+      projects: [],
+      projectsError: null,
+      isProjectsLoading: false,
+      projectsLoadedAt: null,
+    })),
 
   // ── Project actions ──────────────────────────────────────────────
 
@@ -1668,23 +2284,81 @@ export const useChatStore = create<ChatState>((set, get) => ({
   bumpProjectsVersion: () =>
     set((state) => ({ projectsVersion: state.projectsVersion + 1 })),
 
-  setActiveProjectId: (projectId) => set({ activeProjectId: projectId }),
+  setProjectRail: (rail) => set({ projectRail: rail }),
+
+  setActiveProjectId: (projectId) =>
+    set((state) => ({
+      activeProjectId: projectId,
+      // Not on null: the address names the new chat's project a moment before the page shows it.
+      ...(projectId !== null && projectId !== state.onlyMeChatIn ? { onlyMeChatIn: null } : {}),
+    })),
+
+  chatProjectNotLearnt: (conversationId, open) =>
+    set((state) => {
+      let slots = state.slots;
+      for (const [id, slot] of Object.entries(state.slots)) {
+        if (slot.convId === conversationId) slots = { ...slots, [id]: { ...slot, conversationProjectFailedOpen: open } };
+      }
+      return slots === state.slots ? state : { slots };
+    }),
+
+  confirmChatProject: (conversationId, projectId, open) =>
+    set((state) => ({ slots: withChatProject(state.slots, conversationId, projectId, open) })),
 
   moveConversationToProject: (conversationId, projectId) =>
     set((state) => {
+      movedHere.set(conversationId, whereAsked());
       const patch = (c: Conversation): Conversation =>
         c.id === conversationId ? { ...c, projectId: projectId ?? undefined } : c;
       return {
         conversations: state.conversations.map(patch),
         agentConversations: state.agentConversations.map(patch),
+        // An open copy of the chat follows the move, so the page does not put it back in the project it left.
+        slots: withChatProject(state.slots, conversationId, projectId, currentOpenSeq()),
       };
     }),
 
-  setConversationPinned: (conversationId, pinned) =>
+  setConversationPinned: (conversationId, pinned) => {
+    const before = get();
+    const unpinnedId = pinned ? undefined : conversationId;
     set((state) => {
-      const updated = withPinned(state.conversations, conversationId, pinned);
-      return updated === state.conversations ? state : { conversations: orderPinnedFirst(updated) };
-    }),
+      // A chat pinned from More that the rail's page does not list joins the rail's list it belongs to, so the rail
+      // shows it now, as the server's next read would.
+      const fromMore = pinned ? moreRowMissingFromRail(state, conversationId) : null;
+      const updated = withPinned(
+        fromMore?.list === 'conversations' ? [...state.conversations, fromMore.row] : state.conversations,
+        conversationId,
+        pinned,
+      );
+      const shared = withPinned(
+        fromMore?.list === 'sharedConversations' ? [...state.sharedConversations, fromMore.row] : state.sharedConversations,
+        conversationId,
+        pinned,
+      );
+      const moreChats = patchMoreChatsRows(state.moreChats, (rows) => {
+        const next = withPinned(rows, conversationId, pinned);
+        return next === rows ? rows : inServerOrder(next);
+      });
+      if (updated === state.conversations && shared === state.sharedConversations && moreChats === state.moreChats) {
+        return state;
+      }
+      return {
+        conversations: updated === state.conversations ? state.conversations : orderPinnedFirst(updated, unpinnedId),
+        sharedConversations: shared === state.sharedConversations ? state.sharedConversations : orderPinnedFirst(shared, unpinnedId),
+        moreChats,
+      };
+    });
+    const after = get();
+    return () => {
+      const now = get();
+      // Lists that changed meanwhile (a refetch, another row's pin) keep their order; only this row's pin is put back.
+      if (now.conversations !== after.conversations || now.sharedConversations !== after.sharedConversations || now.moreChats !== after.moreChats) {
+        now.setConversationPinned(conversationId, !pinned);
+        return;
+      }
+      set({ conversations: before.conversations, sharedConversations: before.sharedConversations, moreChats: before.moreChats });
+    };
+  },
 
   addPendingConversation: (slotId) =>
     set((state) => ({
@@ -1860,6 +2534,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return { settings: { ...state.settings, agentCapabilities: next } };
   }),
 
+  restoreScopedAgentCapabilities: (agentId) => set((state) =>
+    state.scopedAgentCapabilities[agentId]
+      ? state
+      : { scopedAgentCapabilities: { ...state.scopedAgentCapabilities, [agentId]: lsGetAgentCapabilities(agentId) } },
+  ),
+
   setScopedAgentCapabilities: (agentId, caps) => set((state) => {
     const current: AgentCapabilities = state.scopedAgentCapabilities[agentId]
       ?? lsGetAgentCapabilities(agentId);
@@ -1989,6 +2669,15 @@ export function isModelReasoningCapable(
   );
 }
 
+/** Whether `model` is a self-hosted (`locality: 'local'`) model in `ctxKey`'s list: it thinks only when an effort is chosen. */
+export function isModelLocal(ctxKey: string, model: import('./types').ModelOverride | null): boolean {
+  if (!model) return false;
+  const models = useChatStore.getState().settings.availableModels[ctxKey]?.models ?? [];
+  return (
+    models.find((m) => m.modelKey === model.modelKey && m.modelName === model.modelName)?.locality === 'local'
+  );
+}
+
 /**
  * The model's own default reasoning effort for `model` in `ctxKey`'s list, or
  * `null` when none is stored.
@@ -2035,18 +2724,6 @@ export function getRequestReasoningEffort(
   return picked ?? (isModelReasoningCapable(ctxKey, model) ? getAgentDefaultReasoningEffort(ctxKey) : null);
 }
 
-/**
- * Union of the universal agent mode's toolset + MCP catalogs. The two load independently
- * (toolsets are paginated via my-toolsets, MCP servers load in one shot via my-mcp-servers)
- * so they're kept as separate store fields — this is the single source of truth for "every
- * tool fullName currently selectable", used by `toggleTool`/`setGroupToolsEnabled` in
- * `universal-agent-resources-panel.tsx` to diff the explicit selection against "everything".
- */
-export function getUniversalCombinedCatalog(): string[] {
-  const state = useChatStore.getState();
-  return [...state.universalAgentToolCatalogFullNames, ...state.universalAgentMcpCatalogFullNames];
-}
-
 // ── Store-write diff subscriber (debug only) ────────────────────
 // Logs which top-level fields changed per set() call. This lets us
 // correlate store writes with component re-renders in the debug output.
@@ -2055,9 +2732,9 @@ if (typeof window !== 'undefined') {
   const trackedFields = [
     'slots', 'activeSlotId', 'conversations', 'sharedConversations',
     'isConversationsLoading', 'conversationsError', 'pagination',
-    'pendingConversations', 'isMoreChatsPanelOpen', 'moreChatsSectionType', 'isAgentsSidebarOpen', 'moreChatsPagination',
+    'pendingConversations', 'isMoreChatsPanelOpen', 'moreChatsSectionType', 'moreChatsProjectId', 'moreChats',
     'agentSidebarAgentId', 'agentConversations', 'agentConversationsPagination',
-    'isAgentConversationsLoading', 'agentConversationsError', 'isAgentMoreChatsPanelOpen', 'agentMoreChatsPagination',
+    'projectRail', 'isAgentConversationsLoading', 'agentConversationsError', 'isAgentMoreChatsPanelOpen', 'agentMoreChatsPagination',
     'agentStreamTools',
     'agentToolCatalogFullNames',
     'agentChatConnectors',
@@ -2068,7 +2745,6 @@ if (typeof window !== 'undefined') {
     'agentKnowledgeDefaults',
     'agentKnowledgeScope',
     'agentContextDisplayName',
-    'agentContextCreatedBy',
     'agentContextAccess',
     'projectScope',
     'projectKnowledgeScope',

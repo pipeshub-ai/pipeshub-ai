@@ -19,7 +19,7 @@ import os
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -31,11 +31,13 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.localKB.handlers.kb_service import KnowledgeBaseService
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.integration.kb_org import bound_to_org
 from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
 )
+from tests.support.in_memory_config import InMemoryConfigService
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -65,6 +67,7 @@ class _Org:
     org_id: str
     owner: _Member
     members: dict[str, _Member]  # team role -> member
+    team: str
     shared_kb: str  # shared through the service: the team edge carries no role
     granted_kb: str  # the team edge carries role READER
     shared_folder: str
@@ -141,13 +144,13 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
             CollectionNames.PERMISSION.value,
         )
 
-        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), MagicMock())
+        processor = DataSourceEntitiesProcessor(logger, GraphDataStore(logger, graph), InMemoryConfigService())
         processor.org_id = org_id
 
         async def processor_for_kb(_kb_id: str) -> DataSourceEntitiesProcessor:
             return processor
 
-        service = KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb)
+        service = bound_to_org(KnowledgeBaseService(logger, graph, MagicMock(), processor_for_kb=processor_for_kb), org_id)
 
         kbs: dict[str, str] = {}
         folders: dict[str, str] = {}
@@ -203,7 +206,7 @@ async def org(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
             except Exception:
                 odd_roles_stored = False
 
-        yield _Org(graph, service, org_id, owner, members, kbs["shared"], kbs["granted"],
+        yield _Org(graph, service, org_id, owner, members, team_key, kbs["shared"], kbs["granted"],
                    folders["shared"], folders["granted"], group_key, odd_member, odd_folder["id"],
                    odd_roles_stored)
 
@@ -213,14 +216,47 @@ ROLE_LESS_GRANT = {"OWNER": "WRITER", "WRITER": "WRITER", "READER": "READER"}
 READER_GRANT = {"OWNER": "READER", "WRITER": "READER", "READER": "READER"}
 
 
+async def check_hidden_kb_opened_through_a_team(
+    graph: IGraphDBProvider, service: KnowledgeBaseService, org_id: str, owner_id: str, member: _Member, team: str,
+) -> None:
+    """A member of the team (READER in it) opens a project's collection first. Also run on PostgreSQL."""
+    created = await service.create_knowledge_base(
+        user_id=member.user_id, org_id=org_id, name="project:x", is_hidden=True, owner_user_id=owner_id, team_ids=[team])
+    assert created["success"] is True, created
+    kb = created["id"]
+    try:
+        # Nothing of their own, but the team's grant lets them read it back at once.
+        assert (await graph.get_kb_permissions(kb, user_ids=[member.key]))["users"] == {}
+        assert (await service.get_knowledge_base(kb, member.user_id))["userRole"] == "READER"
+
+        # They may still remove the copy they made (the lost link race). What the delete itself does is not under test.
+        with patch.object(service, "delete_unchecked", AsyncMock(return_value={"success": True})) as deleted:
+            assert (await service.delete_knowledge_base(kb, member.user_id, org_id))["success"] is True
+            deleted.assert_awaited_once()
+
+        assert (await service.remove_kb_permission(kb, owner_id, [], [team]))["success"] is True
+        read = await service.get_knowledge_base(kb, member.user_id)
+        # No files: the check of the caller's role comes before any of them.
+        upload = await service.upload_records_to_kb(kb, member.user_id, org_id, [], {})
+        assert (read["success"], read["code"]) == (False, 404), read
+        assert upload["success"] is False and upload["code"] in (403, 404), upload
+    finally:
+        await _remove(graph, {CollectionNames.APPS.value: [kb]})
+
+
+async def test_opening_a_hidden_kb_through_a_team_leaves_no_own_grant(org: _Org) -> None:
+    await check_hidden_kb_opened_through_a_team(
+        org.graph, org.service, org.org_id, org.owner.user_id, org.members["READER"], org.team)
+
+
 async def test_a_role_less_team_grant_never_gives_owner(org: _Org) -> None:
-    roles = {r: await org.graph.get_user_kb_permission(org.shared_kb, m.key) for r, m in org.members.items()}
+    roles = {r: await org.graph.get_user_kb_permission(org.shared_kb, m.key, org_id=org.org_id) for r, m in org.members.items()}
 
     assert roles == ROLE_LESS_GRANT
 
 
 async def test_the_role_on_the_team_grant_decides(org: _Org) -> None:
-    roles = {r: await org.graph.get_user_kb_permission(org.granted_kb, m.key) for r, m in org.members.items()}
+    roles = {r: await org.graph.get_user_kb_permission(org.granted_kb, m.key, org_id=org.org_id) for r, m in org.members.items()}
 
     assert roles == READER_GRANT
 
@@ -254,7 +290,7 @@ async def test_a_team_owner_cannot_share_the_kb_on(org: _Org) -> None:
     )
 
     assert refused.get("success") is False and refused.get("code") == 403, refused
-    assert await org.graph.get_user_kb_permission(org.shared_kb, org.members["READER"].key) == "READER"
+    assert await org.graph.get_user_kb_permission(org.shared_kb, org.members["READER"].key, org_id=org.org_id) == "READER"
 
 
 async def test_a_team_owner_cannot_write_to_a_kb_granted_for_reading(org: _Org) -> None:
@@ -310,7 +346,7 @@ async def test_a_role_the_product_never_writes_gives_no_role(org: _Org) -> None:
     if not org.odd_roles_stored:
         assert isinstance(org.graph, ArangoHTTPProvider), "only ArangoDB's schema refuses an unknown role"
         return
-    assert await org.graph.get_user_kb_permission(org.shared_kb, org.odd_member.key) is None
+    assert await org.graph.get_user_kb_permission(org.shared_kb, org.odd_member.key, org_id=org.org_id) is None
     listed = await org.service.list_user_knowledge_bases(
         user_id=org.odd_member.user_id, org_id=org.org_id, page=1, limit=50, search=None,
     )

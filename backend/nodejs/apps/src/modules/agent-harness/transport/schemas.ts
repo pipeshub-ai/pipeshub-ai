@@ -3,8 +3,15 @@ import { engineProfileNarrowingSchema } from '../contracts/generated/core/engine
 import { contract } from '../contracts/zod-contract';
 import { z } from 'zod';
 import { PRIORITY_CLASSES } from '../domain/priority-class';
-import { requestFiltersSchema } from '../../../libs/validators/request-filters';
+import {
+  appliedFiltersSchema,
+  requestFiltersSchema,
+} from '../../../libs/validators/request-filters';
 import { keywordSearchBudgetSchema } from '../../../libs/validators/keyword-search-budget';
+import {
+  checkTurnDates,
+  turnDateFieldsSchema,
+} from '../../../libs/validators/turn-dates';
 import { RELEASE_DEFAULTS } from '../contracts/generated/core/policy-data';
 import { MAX_LEASE_DURATION_MS } from '../domain/authority';
 import { MAX_FOLLOWUPS_WAIT_MS } from '../domain/followups';
@@ -900,6 +907,10 @@ export const chatRunFollowupsSchema = z.object({
   query: followupsWaitQuery,
 });
 
+export const runMemoriesSchema = z.object({ params: publicRunParams });
+
+export const chatRunMemoriesSchema = z.object({ params: publicChatRunParams });
+
 const publicSessionParams = publicRunParams.omit({ runId: true });
 const publicChatSessionParams = publicSessionParams.omit({ agentKey: true });
 const pathRevision = z.coerce
@@ -1004,6 +1015,7 @@ const sandboxCommandBody = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1153,7 +1165,8 @@ export const runInputSchema = z
     recordIds: z.array(z.string().min(1).max(512)).max(500).default([]),
     // The keys a chat turn accepts (#4492): unknown, internal-only and mistyped filters are refused.
     filters: requestFiltersSchema.default({}),
-    appliedFilters: z.record(z.string(), z.unknown()).optional(),
+    // The chips the message was asked with, held to the chat routes' shape and limits.
+    appliedFilters: appliedFiltersSchema.optional(),
     attachments: z.array(attachment).max(20).default([]),
     /** E1b: conversation artifacts an engine run starts from, under `in/`. */
     inputArtifacts: z.array(inputArtifact).max(20).optional(),
@@ -1163,6 +1176,7 @@ export const runInputSchema = z
         internalSearch: z.boolean(),
         webSearch: z.boolean(),
         deepSearch: z.boolean().optional(),
+        actions: z.boolean().optional(),
       })
       .strict()
       .optional(),
@@ -1180,29 +1194,33 @@ export const runInputSchema = z
     includeRetrievalContext: z.boolean().optional(),
     /** How long each knowledge search waits for its keyword matches (the chat routes' field, one schema). */
     keywordSearchBudget: keywordSearchBudgetSchema.optional(),
+    /** The turn's date bounds, as the chat routes take them (`/search`'s names). */
+    ...turnDateFieldsSchema,
   })
   .strict();
 
-export const admissionBodySchema = runInputSchema.extend({
-  idempotencyKey: boundedId,
-  /** Add to the session's running task only; never start a run (T2). */
-  steer: z.boolean().optional(),
-  /** Regenerate (UX3): ask the question of the conversation's last answer again, replacing that answer. */
-  regenerate: z.object({ messageId: boundedId }).strict().optional(),
-  /**
-   * G-13: the run whose question this message answers (the inbox's Questions tab). The turn continues on that
-   * run's model, mode, model account and tools wherever the body names none.
-   */
-  answers: boundedId.optional(),
-  /** GIT-FLOW (WP-26): the new conversation's GitHub repository; an existing one's is set with `PUT …/repository`. */
-  repository: sessionRepositoryBody.optional(),
-  deadlineMs: z
-    .number()
-    .int()
-    .min(60_000)
-    .max(24 * 60 * 60 * 1000)
-    .default(RELEASE_DEFAULTS.runs.deadlineMs),
-});
+export const admissionBodySchema = runInputSchema
+  .extend({
+    idempotencyKey: boundedId,
+    /** Add to the session's running task only; never start a run (T2). */
+    steer: z.boolean().optional(),
+    /** Regenerate (UX3): ask the question of the conversation's last answer again, replacing that answer. */
+    regenerate: z.object({ messageId: boundedId }).strict().optional(),
+    /**
+     * G-13: the run whose question this message answers (the inbox's Questions tab). The turn continues on that
+     * run's model, mode, model account and tools wherever the body names none.
+     */
+    answers: boundedId.optional(),
+    /** GIT-FLOW (WP-26): the new conversation's GitHub repository; an existing one's is set with `PUT …/repository`. */
+    repository: sessionRepositoryBody.optional(),
+    deadlineMs: z
+      .number()
+      .int()
+      .min(60_000)
+      .max(24 * 60 * 60 * 1000)
+      .default(RELEASE_DEFAULTS.runs.deadlineMs),
+  })
+  .superRefine(checkTurnDates);
 
 export const createSessionRunSchema = z.object({
   params: z.object({ agentKey: boundedId }),
@@ -1339,4 +1357,59 @@ export const revokeSessionGrantSchema = z.object({
 });
 export const revokeChatSessionGrantSchema = z.object({
   params: publicChatSessionParams.extend({ grantId }),
+});
+
+/** MEM-V2 V1.3: the memory projector's reads (worker credential). A partition is `person:<id>` or `team:<id>`. */
+const memoryPartitionKey = z
+  .string()
+  .max(160)
+  .regex(/^(person|team):[A-Za-z0-9._-]{1,128}$/);
+const memoryOrgParams = z.object({ orgId: boundedId }).strict();
+const contentKey = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const memoryIndexOrgsSchema = z.object({
+  query: z.object({}).strict(),
+});
+
+export const memoryIndexPartitionsSchema = z.object({
+  params: memoryOrgParams,
+  query: z.object({}).strict(),
+});
+
+export const memoryIndexOwnersSchema = z.object({
+  params: memoryOrgParams,
+  body: z
+    .object({ partitionKeys: z.array(memoryPartitionKey).max(500) })
+    .strict(),
+});
+
+export const memoryIndexItemsSchema = z.object({
+  params: memoryOrgParams,
+  body: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      itemIds: z.array(contentKey).max(500),
+    })
+    .strict(),
+});
+
+export const memoryIndexChangesSchema = z.object({
+  params: memoryOrgParams,
+  query: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      after: z.coerce.number().int().nonnegative(),
+    })
+    .strict(),
+});
+
+export const memoryIndexListingSchema = z.object({
+  params: memoryOrgParams,
+  query: z
+    .object({
+      partitionKey: memoryPartitionKey,
+      cursor: contentKey.optional(),
+      limit: z.coerce.number().int().min(1).max(500).default(500),
+    })
+    .strict(),
 });

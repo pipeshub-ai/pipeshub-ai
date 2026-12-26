@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, screen } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
-import { installBrowserShims, renderInTheme } from './agent-builder-harness';
+import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import type { Connector } from '@/app/(main)/workspace/connectors/types';
 import type { NodeTemplate } from '../types';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
@@ -47,7 +47,7 @@ function renderSidebar(collectionsNeedBinding: boolean) {
   const templates: NodeTemplate[] = [
     { type: 'kb-group', label: 'Collections', description: '', icon: '', defaultConfig: {}, category: 'knowledge' },
   ];
-  return renderInTheme(
+  const view = renderInTheme(
     <AgentBuilderSidebar
       open
       width={320}
@@ -68,6 +68,8 @@ function renderSidebar(collectionsNeedBinding: boolean) {
       collectionsNeedBinding={collectionsNeedBinding}
     />,
   );
+  openPaletteSections();
+  return view;
 }
 
 beforeEach(() => {

@@ -16,12 +16,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from app.services.graph_db import attr_rev
 from app.services.graph_db.arango.arango_http_provider import (
     ARANGO_ID_PARTS_COUNT,
     MAX_REINDEX_DEPTH,
     ArangoHTTPProvider,
 )
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from tests.support.edition_defaults import refused_record_group_reindex_code
 
 
 def _grant_asked(user_key, org_id, *, node_ids=(), **_kwargs) -> "AccessCheck":
@@ -113,6 +115,20 @@ class TestEnsureSchemaExtended:
         assert result is False
         assert client.create_collection.await_count > 1      # every collection was still tried
         connected_provider.execute_query.assert_awaited()     # and the departments seed still ran
+
+    @pytest.mark.asyncio
+    async def test_ensure_schema_reports_a_memory_collection_it_could_not_create(self, connected_provider) -> None:
+        """Chat-node reconciliation and org erasure read memory's collection: a failed create is reported (and retried)."""
+        from app.services.graph_db.memory_collections import MEMORY_ITEMS
+
+        client = connected_provider.http_client
+        client.has_collection = AsyncMock(return_value=False)
+        client.create_collection = AsyncMock(side_effect=lambda name, **_: name != MEMORY_ITEMS)
+        client.has_graph = AsyncMock(return_value=True)
+        connected_provider.execute_query = AsyncMock(return_value=[])
+        connected_provider.batch_upsert_nodes = AsyncMock(return_value=True)
+
+        assert await connected_provider.ensure_schema() is False
 
     @pytest.mark.asyncio
     async def test_ensure_schema_graph_creation_no_valid_definitions(self, connected_provider):
@@ -404,6 +420,22 @@ class TestGetUserConnectorInstances:
 
 
 class TestGetFilteredConnectorInstances:
+    @pytest.fixture(autouse=True)
+    def _team_keys(self, connected_provider) -> None:
+        # A member's list with no scope reads the team keys to hide limited connectors; a test that cares sets its own.
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=[])
+
+    @pytest.mark.asyncio
+    async def test_no_scope_hides_a_limited_team_connector_the_limit_does_not_admit(self, connected_provider) -> None:
+        connected_provider._get_user_accessible_team_app_keys = AsyncMock(return_value=["mine"])
+        connected_provider.execute_query = AsyncMock(side_effect=[[1], [{"_key": "mine"}]])
+        await connected_provider.get_filtered_connector_instances(
+            collection="apps", edge_collection="orgAppRelation", org_id="org1", user_id="user1")
+        query, bind_vars = connected_provider.execute_query.await_args_list[0].args[0], \
+            connected_provider.execute_query.await_args_list[0].kwargs["bind_vars"]
+        assert "doc.scope != @team_scope OR doc.accessLimit == null OR doc._key IN @accessible_team_keys" in query
+        assert bind_vars["accessible_team_keys"] == ["mine"]
+
     @pytest.mark.asyncio
     async def test_basic_no_filters(self, connected_provider):
         connected_provider.execute_query = AsyncMock(side_effect=[
@@ -482,7 +514,7 @@ class TestGetFilteredConnectorInstances:
         assert total == 2
         assert len(docs) == 2
         connected_provider._get_user_accessible_team_app_keys.assert_awaited_once_with(
-            "user1", None
+            "user1", "org1", None
         )
 
     @pytest.mark.asyncio
@@ -722,7 +754,7 @@ class TestGetUserAccessibleTeamAppKeys:
     async def test_returns_keys_for_known_user(self, connected_provider):
         """Happy path: returns a list of _key strings for a user with team app edges."""
         connected_provider.execute_query = AsyncMock(return_value=["key1", "key2", "key3"])
-        result = await connected_provider._get_user_accessible_team_app_keys("user123")
+        result = await connected_provider._get_user_accessible_team_app_keys("user123", "org1")
         assert result == ["key1", "key2", "key3"]
         connected_provider.execute_query.assert_awaited_once()
 
@@ -731,14 +763,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """When no user doc is found, the AQL FILTER user_doc != null stops execution
         and execute_query returns an empty list (no results)."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user")
+        result = await connected_provider._get_user_accessible_team_app_keys("unknown_user", "org1")
         assert result == []
 
     @pytest.mark.asyncio
     async def test_returns_empty_list_when_no_team_edges(self, connected_provider):
         """User exists but has no team app edges — UNION_DISTINCT returns empty."""
         connected_provider.execute_query = AsyncMock(return_value=[])
-        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges")
+        result = await connected_provider._get_user_accessible_team_app_keys("user_no_edges", "org1")
         assert result == []
 
     @pytest.mark.asyncio
@@ -746,14 +778,14 @@ class TestGetUserAccessibleTeamAppKeys:
         """DB errors are NOT swallowed: they propagate to the caller."""
         connected_provider.execute_query = AsyncMock(side_effect=RuntimeError("ArangoDB down"))
         with pytest.raises(RuntimeError, match="ArangoDB down"):
-            await connected_provider._get_user_accessible_team_app_keys("user1")
+            await connected_provider._get_user_accessible_team_app_keys("user1", "org1")
 
     @pytest.mark.asyncio
     async def test_with_transaction(self, connected_provider):
         """transaction parameter is forwarded to execute_query."""
         connected_provider.execute_query = AsyncMock(return_value=["k1"])
         result = await connected_provider._get_user_accessible_team_app_keys(
-            "user1", transaction="txn-abc"
+            "user1", "org1", transaction="txn-abc"
         )
         assert result == ["k1"]
         _, kwargs = connected_provider.execute_query.call_args
@@ -827,6 +859,9 @@ class TestReindexRecordGroupRecords:
     @pytest.mark.asyncio
     async def test_no_connector_id(self, connected_provider):
         connected_provider.get_document = AsyncMock(return_value={"id": "rg1"})
+        # A caller who may reach the group, so the answer is about the group's own state whichever is checked first.
+        connected_provider.get_user_by_user_id = AsyncMock(return_value={"id": "u1", "_key": "u1"})
+        connected_provider.check_access = AsyncMock(side_effect=_grant_asked)
         result = await connected_provider.reindex_record_group_records(
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
@@ -860,7 +895,7 @@ class TestReindexRecordGroupRecords:
             "rg1", depth=5, user_id="user1", org_id="org1"
         )
         assert result["success"] is False
-        assert result["code"] == 403
+        assert result["code"] == refused_record_group_reindex_code()
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
@@ -1168,18 +1203,48 @@ class TestDeleteNodes:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(return_value=2)
-        result = await connected_provider.delete_nodes(["k1", "k2"], "records")
+        result = await connected_provider.delete_nodes(["k1", "k2"], "groups")
         assert result is True
 
     @pytest.mark.asyncio
     async def test_partial_delete(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(return_value=1)
-        result = await connected_provider.delete_nodes(["k1", "k2"], "records")
+        result = await connected_provider.delete_nodes(["k1", "k2"], "groups")
         assert result is False
 
     @pytest.mark.asyncio
     async def test_exception(self, connected_provider):
         connected_provider.http_client.batch_delete_documents = AsyncMock(side_effect=Exception("fail"))
+        with pytest.raises(Exception, match="fail"):
+            await connected_provider.delete_nodes(["k1"], "groups")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("collection", ["records", "recordGroups", "apps"])
+    async def test_a_logged_collection_removes_and_logs_in_one_statement(self, connected_provider, collection, monkeypatch) -> None:
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", True)
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.batch_delete_documents = AsyncMock()
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await connected_provider.delete_nodes(["k1", "k2"], collection, transaction="t1") is True
+        connected_provider.http_client.batch_delete_documents.assert_not_awaited()
+        query, binds = connected_provider.http_client.execute_aql.await_args.args[:2]
+        assert "REMOVE d IN @@collection" in query and "INTO deletionLog" in query
+        assert binds["@collection"] == collection
+        assert connected_provider.http_client.execute_aql.await_args.kwargs["txn_id"] == "t1"
+
+    @pytest.mark.asyncio
+    async def test_with_the_release_switch_off_a_logged_collection_removes_without_a_row(self, connected_provider, monkeypatch) -> None:
+        monkeypatch.setattr(attr_rev, "ATTR_REV_WRITE", False)
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.execute_aql = AsyncMock(return_value=[1])
+        assert await connected_provider.delete_nodes(["k1"], "records") is True
+        query = connected_provider.http_client.execute_aql.await_args.args[0]
+        assert "REMOVE d IN @@collection" in query and "deletionLog" not in query
+
+    @pytest.mark.asyncio
+    async def test_a_logged_delete_that_fails_raises(self, connected_provider) -> None:
+        connected_provider.__dict__["_deletion_log_ready"] = True
+        connected_provider.http_client.execute_aql = AsyncMock(side_effect=Exception("fail"))
         with pytest.raises(Exception, match="fail"):
             await connected_provider.delete_nodes(["k1"], "records")
 
@@ -1209,6 +1274,7 @@ class TestUpdateNode:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchCreateEdges:
     @pytest.mark.asyncio
     async def test_empty_edges(self, connected_provider):
@@ -1309,6 +1375,7 @@ class TestDeleteEdge:
         assert result is True
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestBatchDeleteEdges:
     @pytest.mark.asyncio
     async def test_empty_edges(self, connected_provider):
@@ -1347,6 +1414,7 @@ class TestDeleteEdgesFrom:
             await connected_provider.delete_edges_from("u1", "users", "permission")
 
 
+@pytest.mark.usefixtures("arango_grant_locks_off")
 class TestDeleteEdgesTo:
     @pytest.mark.asyncio
     async def test_success(self, connected_provider):

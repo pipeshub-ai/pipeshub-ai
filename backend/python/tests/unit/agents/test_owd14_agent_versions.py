@@ -18,6 +18,7 @@ from app.agents.versions import (
     version_key,
 )
 from app.migrations.agent_versions_migration import (
+    MIGRATION_FLAG_KEY,
     migrate_agent_versions,
     run_agent_versions_migration,
 )
@@ -51,6 +52,23 @@ class _YieldingGraph(InMemoryGraph):
     async def get_nodes_by_filters(self, *args: object, **kwargs: object) -> list[dict]:
         await asyncio.sleep(0)
         return await super().get_nodes_by_filters(*args, **kwargs)
+
+
+class _AgentReadDown(InMemoryGraph):
+    """``get_agent`` as the providers answer it when the store cannot be read: None, unless asked to raise."""
+
+    async def get_agent(self, agent_id: str, org_id: str | None = None, transaction: str | None = None,
+                        *, raise_on_error: bool = False) -> dict | None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+        return None
+
+
+class _AgentGone(InMemoryGraph):
+    """The agent was deleted between the listing and its read."""
+
+    async def get_agent(self, *_: object, **__: object) -> None:
+        return None
 
 
 @pytest.fixture
@@ -182,6 +200,28 @@ class TestGa01Migration:
 
         assert result["versioned"] == 1
         assert skipped == {"skipped": True}
+
+    async def test_ga01_an_agent_that_cannot_be_read_is_a_failure_and_the_flag_stays_unset(self) -> None:
+        # An outage must not read as "no agent": that skipped the agent and marked the migration done for good.
+        graph = _AgentReadDown()
+        graph.add_agent("old-1", "alice")
+        config = FakeConfigService()
+
+        counts = await run_agent_versions_migration(config, graph, _Logger())
+
+        assert (counts["versioned"], counts["failures"]) == (0, 1)
+        assert await config.get_config(MIGRATION_FLAG_KEY) is None
+        assert await AgentVersionStore(graph).numbers("org-1", "old-1") == []
+
+    async def test_ga01_an_agent_gone_by_its_read_is_skipped_and_the_pass_is_clean(self) -> None:
+        graph = _AgentGone()
+        graph.add_agent("old-1", "alice")
+        config = FakeConfigService()
+
+        counts = await run_agent_versions_migration(config, graph, _Logger())
+
+        assert (counts["versioned"], counts["failures"]) == (0, 0)
+        assert (await config.get_config(MIGRATION_FLAG_KEY))["done"] is True
 
     async def test_ga01_a_first_read_and_the_migration_agree_on_version_1(self) -> None:
         graph = InMemoryGraph()

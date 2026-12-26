@@ -1,3 +1,6 @@
+import { createPartRegistry } from '../../../libs/repositories/agent-harness/memory-parts';
+import { createMemoryIndexFeed } from '../../../libs/repositories/agent-harness/memory-index-feed';
+import { createMemoryIndexMarks } from './memory-parts';
 import { getSlackUserLinkRepository } from '../../../libs/repositories/slack-user-link';
 import { createInboxStore } from '../../../libs/repositories/agent-harness/inbox';
 import { createSandboxSnapshotIndex } from '../../../libs/repositories/agent-harness/sandbox-snapshots';
@@ -35,6 +38,7 @@ import {
 import type { ErasureJobStore } from '../ports/session-erasure';
 import { createSessionStoreEraser } from '../../../libs/repositories/agent-harness/session-store-eraser';
 import { ExecutionService } from '../application/execution-service';
+import type { WorkspaceService } from '../application/workspace-service';
 import { RetentionSweeper } from '../application/retention-sweeper';
 import {
   SessionErasureRunner,
@@ -73,6 +77,7 @@ import {
   AGENT_HARNESS_SESSION_RETENTION,
   AGENT_HARNESS_SNAPSHOT_TTL,
   AGENT_HARNESS_SESSION_PARTICIPANTS,
+  AGENT_HARNESS_WORKSPACES,
 } from './tokens';
 import {
   createOrgData,
@@ -88,6 +93,7 @@ import { ImmediateOrgErasureSteps } from '../application/org-erasure-steps';
 import { silentHarnessLogger } from '../application/harness-log';
 import { engineSignInEraser } from '../application/engine-signin-service';
 import { createEngineSignIns } from '../../../libs/repositories/agent-harness/engine-signin';
+import { conversationOwners } from '../../../libs/repositories/agent-harness/principal-erasure/conversation-owners';
 import type { EngineSignInRelay } from '../ports/engine-signins';
 import type { ModelAccountEraser } from '../ports/model-accounts';
 import {
@@ -177,6 +183,7 @@ export const bindSessionErasure: HarnessBinder = ({
             context.container,
             AGENT_HARNESS_MEMORY_STORE,
           ),
+          parts: createPartRegistry(createMemoryIndexMarks()),
           extension: boundOrNull<DataEraserExtension>(
             context.container,
             DATA_ERASER_EXTENSION,
@@ -185,6 +192,7 @@ export const bindSessionErasure: HarnessBinder = ({
             context.container,
             AGENT_HARNESS_SANDBOX_REAPER,
           ),
+          ...(logger !== undefined ? { logger } : {}),
           artifacts: erasure.artifacts,
           traces: erasure.traces ?? null,
           stores: createSessionStoreEraser(journal.cipher, runKeys),
@@ -239,6 +247,14 @@ export function orgPrincipalErasers(deps: {
       store: 'agentMemories',
       eraseOrg: (orgId) => createMemoryStore().eraseOrg(orgId),
     },
+    {
+      store: 'agentMemoryParts',
+      eraseOrg: (orgId) => createPartRegistry(null).eraseOrg(orgId),
+    },
+    {
+      store: 'agentMemoryIndexFeed',
+      eraseOrg: (orgId) => createMemoryIndexFeed().eraseOrg(orgId),
+    },
     { store: 'engineSignIns', eraseOrg: (orgId) => signIns.eraseOrg(orgId) },
     { store: 'inbox', eraseOrg: (orgId) => createInboxStore().eraseOrg(orgId) },
     {
@@ -291,6 +307,11 @@ function principalErasureRunner(
           }
         : null,
     controlPlane: controlPlaneUserEraser(container),
+    ownerWorkspaces: boundOrNull<WorkspaceService>(
+      container,
+      AGENT_HARNESS_WORKSPACES,
+    ),
+    conversationOwners,
     costs: costEraserOf(container),
     engineChoices,
     transaction: inDurableTransaction,
@@ -362,6 +383,7 @@ export const bindRetention: HarnessBinder = ({
   dependencies,
   journal,
   logger,
+  runKeys,
 }) => {
   const erasure = dependencies.erasure;
   if (
@@ -419,6 +441,10 @@ export const bindRetention: HarnessBinder = ({
                 }
               : null,
           costLedger: costEraserOf(context.container),
+          erasedRunText: {
+            erasures: createErasureJobStore(),
+            stores: createSessionStoreEraser(journal.cipher, runKeys),
+          },
           principalErasures: principalErasureRunner(
             container,
             erasure,

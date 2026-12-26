@@ -22,7 +22,9 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from app.config.constants.arangodb import Connectors
+from app.models.entities import learn_app_types
 from app.modules.demo_data.chat import excluded_app_ids
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -91,6 +93,7 @@ class ConnectorCatalog:
         graph_provider: "IGraphDBProvider",
         user_key: str,
         org_id: str,
+        raise_on_error: bool = False,
     ) -> "ConnectorCatalog":
         """Build (or return the cached) catalog for this request.
 
@@ -100,7 +103,9 @@ class ConnectorCatalog:
         3. Lazy ``get_knowledge_hub_filter_options`` fallback.
 
         Failures at step 3 are silently swallowed and return an empty catalog
-        so callers degrade gracefully rather than crash.
+        so callers degrade gracefully rather than crash, unless
+        ``raise_on_error``: then the failure is raised and nothing is cached
+        (a route answers 503 rather than "not found" for every identifier).
         """
         cached = state.get(_STATE_KEY)
         if cached is not None and isinstance(cached, cls):
@@ -133,15 +138,19 @@ class ConnectorCatalog:
         if not infos:
             try:
                 options = await graph_provider.get_knowledge_hub_filter_options(
-                    user_key=user_key, org_id=org_id,
+                    user_key=user_key, org_id=org_id, raise_on_error=raise_on_error,
                 )
                 for app in (options or {}).get("apps") or []:
                     if isinstance(app, dict):
                         _add(app.get("id", ""), app.get("name", ""), app.get("type", ""))
             except Exception as exc:
-                logger.warning("ConnectorCatalog: filter_options fallback failed: %s", exc)
+                if raise_on_error:
+                    raise
+                logger.warning("ConnectorCatalog: filter_options fallback failed: %s", error_text(exc))
 
         catalog = cls(infos)
+        # Each record's link is decided by its app's type as the store holds it (``keeps_source_link``).
+        await learn_app_types(graph_provider, [i.id for i in infos])
         state[_STATE_KEY] = catalog
         return catalog
 
@@ -164,7 +173,7 @@ class ConnectorCatalog:
         try:
             apps = await graph_provider.get_gated_apps(user_key, org_id)
         except Exception as exc:
-            logger.warning("ConnectorCatalog: knowledge bases unreadable: %s", exc)
+            logger.warning("ConnectorCatalog: knowledge bases unreadable: %s", error_text(exc))
             return cls([])
         infos: list[ConnectorInfo] = []
         for app in apps or []:

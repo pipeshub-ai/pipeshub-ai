@@ -36,11 +36,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from app import platform_events
 from app.config.constants.arangodb import CollectionNames
 from app.core.org_context import for_org
 from app.services.permissions.currency import app_is_current
 from app.services.permissions.errors import ViewerScopesUnavailable
-from app.services.permissions.metrics import SCOPE_STAMP_FAILED
 from app.services.permissions.mode import scope_fields_enabled
 from app.services.permissions.pending import PendingUnreadable, parse, without_done
 from app.services.permissions.rewrite_lease import LeaseLost, RewriteLease
@@ -59,6 +59,7 @@ from app.services.permissions.structure_generation import (
     structure_generation_of,
     whole_number,
 )
+from app.services.vector_db import membership_seq
 from app.services.vector_db.const.const import (
     CONNECTOR_IDS_FIELD,
     RECORD_GROUP_IDS_FIELD,
@@ -67,8 +68,9 @@ from app.services.vector_db.const.const import (
 from app.services.vector_db.errors import PartialResult
 from app.services.vector_db.membership import (
     STALE_SCOPE,
+    VirtualRecordState,
     resolve_virtual_record_state,
-    scope_fields_for_state,
+    scope_fields_for_states,
     vrid_write_locks,
 )
 from app.services.vector_db.models import ScrollWindowExceededError
@@ -78,10 +80,12 @@ from app.services.vector_db.scope_backfill import (
     ScopeFieldsOff,
     UnknownConnector,
 )
+from app.services.vector_db.scope_steps import NO_STEPS, ScopeSteps
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from app.modules.record_index.scope_target import RecordIndexScope, StampCount
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
     from app.services.vector_db.interface.vector_db import IVectorDBService
     from app.services.vector_db.membership import CollectionLocator
@@ -135,6 +139,7 @@ class RewriteResult:
     released: bool = False
     points_written: int = 0  # points whose stored fields differed
     points_touched: int = 0  # points that were right and were written again to carry this writer's fence
+    documents_written: int = 0  # record index documents whose scope part this run wrote and read back
 
 
 @dataclass(frozen=True)
@@ -191,14 +196,17 @@ async def remove_pending(graph: IGraphDBProvider, connector_id: str, done: Mappi
 
 class ScopeRewriteJob:
     def __init__(self, graph_provider: IGraphDBProvider, vector_db: IVectorDBService, locator: CollectionLocator, *,
-                 logger: logging.Logger | None = None, settle_seconds: float = SETTLE_SECONDS, clock: Callable[[], float] = time.time) -> None:
+                 logger: logging.Logger | None = None, settle_seconds: float = SETTLE_SECONDS, clock: Callable[[], float] = time.time,
+                 steps: ScopeSteps = NO_STEPS) -> None:
         self._graph, self._vdb, self._locator = graph_provider, vector_db, locator
+        self._steps = steps
         self._log = logger or logging.getLogger(__name__)
         self._settle = settle_seconds
         self._clock = clock      # the lease's (the fence's is the store's)
         self._lease: RewriteLease | None = None
+        self._index = record_index_scope(graph_provider, vector_db)
 
-    def attach(self, lease: RewriteLease) -> None:
+    def attach(self, lease: RewriteLease | None) -> None:
         """Run under a lease taken by the caller (the back-fill's membership step): the guard then also stops a write once it is lost."""
         self._lease = lease
 
@@ -206,7 +214,7 @@ class ScopeRewriteJob:
         """One rewriter per connector: while another holds its lease the result is "busy" and nothing is read or written. The lease is given back
         on a normal end or an error, and left to run out when the process is killed (a `BaseException`), as a dead process would leave it."""
         if not scope_fields_enabled():
-            raise ScopeFieldsOff("turn the scope fields on (ACL_SCOPE_FIELDS) before rewriting")
+            raise ScopeFieldsOff("the scope fields are off in this build; a rewrite needs them on")
         with for_org(org_id, job="scope-rewrite"):
             lease = self._lease = RewriteLease(self._graph, connector_id, clock=self._clock)
             if not await lease.acquire():
@@ -243,6 +251,7 @@ class ScopeRewriteJob:
         if generation is None:
             raise RewriteIncomplete(f"the structure generation of {connector_id} is not readable: {app.get(GENERATION_KEY)!r}")
         result.roots = roots = sorted(snapshot)
+        await self._steps.reached("rewrite.start", connector_id)
         batches = [roots[i:i + ROOTS_PER_BATCH] for i in range(0, len(roots), ROOTS_PER_BATCH)]
         recorded = whole_number(app.get(BACKFILL_KEYS["structure_generation"]))
         if recorded != generation:
@@ -253,7 +262,8 @@ class ScopeRewriteJob:
                 unnamed = False
                 for batch in batches:
                     vrids = sorted(await stamps.subtree_vrids(org_id, batch))
-                    unnamed = unnamed or (rule_for(connector_type) is Rule.UNION and await self._unnamed_change(org_id, vrids, set(roots)))
+                    unnamed = unnamed or (rule_for(connector_type) is Rule.UNION and (await self._unnamed_change(org_id, vrids, set(roots))
+                                                                                       or await self._unnamed_index_change(org_id, batch, set(roots))))
             except ViewerScopesUnavailable:
                 unnamed = True
             if unnamed or not releasable(app, generation):
@@ -264,6 +274,7 @@ class ScopeRewriteJob:
                 result.state = "changed"
                 return result
             result.released = True
+        await self._steps.reached("rewrite.released", connector_id)
         rewritten: list[str] = []
         failed: dict[str, Exception] = {}
         for batch in batches:
@@ -285,6 +296,7 @@ class ScopeRewriteJob:
                         raise
                     except Exception as one:
                         failed[root] = one
+        await self._steps.reached("rewrite.finish", connector_id)
         if rewritten:
             await remove_pending(self._graph, connector_id, dict.fromkeys(rewritten, generation))
         if failed:
@@ -297,9 +309,42 @@ class ScopeRewriteJob:
     async def _rewrite(self, org_id: str, connector_id: str, roots: list[str], result: RewriteResult) -> None:
         vrids = sorted(await self._graph.permission_stamp_graph().subtree_vrids(org_id, roots))
         for i in range(0, len(vrids), PAGE):
+            await self._steps.reached("rewrite.page", connector_id)
             if self._lease:
                 await self._lease.renew()      # outside the virtual-record locks: the app document is written only there
             await self._page(org_id, connector_id, vrids[i:i + PAGE], result)
+        if self._index is not None:
+            await self._steps.reached("rewrite.index", connector_id)
+            # every record of the subtree, also one never indexed into search: its document has no point to be found through
+            records = await self._graph.permission_stamp_graph().subtree_records(org_id, roots)
+            if self._lease:
+                await self._lease.renew()
+            count = await self.stamp_index(org_id, connector_id, records)
+            result.documents_written += count.written
+            if count.stale:      # left on the stale marker (admits nothing): the root stays pending and the next run tries them again
+                raise RewriteIncomplete(f"{count.stale} record index document(s) of {connector_id} left on the stale marker")
+
+    async def stamp_index(self, org_id: str, connector_id: str, record_ids: Sequence[str]) -> StampCount:
+        """The scope part of these records' record index documents, guarded (lease and generation) and fenced like a point's write."""
+        if self._index is None:
+            from app.modules.record_index.scope_target import (
+                StampCount as Empty,  # (it imports this package)
+            )
+
+            return Empty()
+
+        async def begin() -> Callable[[], Awaitable[None]]:
+            epoch = await self._epoch(connector_id)
+            return lambda: self._guard(connector_id, epoch)
+
+        return await self._index.stamp(org_id, connector_id, record_ids, begin, moved=GenerationMoved)
+
+    async def _unnamed_index_change(self, org_id: str, roots: Sequence[str], all_roots: set[str]) -> bool:
+        """`_unnamed_change` for the record index: a document below a root whose stamp would change and does not name a pending root."""
+        if self._index is None:
+            return False
+        records = await self._graph.permission_stamp_graph().subtree_records(org_id, roots)
+        return await self._index.unnamed_change(org_id, records, all_roots)
 
     # ---- one page -----------------------------------------------------------------------------------------
 
@@ -317,6 +362,18 @@ class ScopeRewriteJob:
         for i in range(0, len(ordered), PAGE):
             stale |= await self._page(org_id, connector_id, ordered[i:i + PAGE], RewriteResult(org_id, connector_id), keys=MEMBERSHIP_KEYS)
         return stale
+
+    async def write_gone(self, org_id: str, connector_id: str, vrids: Sequence[str]) -> None:
+        """For the full back-fill: virtual records of which it listed only deleted records. One left with no live record is written as a rewrite
+        writes it (`legacy`: its points await the delete path), so a stamp from before the delete does not outlive a pass that saw it; one a
+        live record still shares is left to that record's own write. Raises like a rewrite (`RewriteIncomplete`) when a point was not written."""
+        gone = []
+        for v in sorted(set(vrids)):
+            state = await resolve_virtual_record_state(self._graph, v, org_id=org_id)
+            if not (state.complete and state.records):      # (an incomplete read is the page's to refuse, failing closed)
+                gone.append(v)
+        for i in range(0, len(gone), PAGE):
+            await self._page(org_id, connector_id, gone[i:i + PAGE], RewriteResult(org_id, connector_id))
 
     async def _page(self, org_id: str, connector_id: str, vrids: list[str], result: RewriteResult, *, keys: Sequence[str] | None = None) -> set[str]:
         """Rewrite these virtual records. With `keys` (the back-fill's membership step) a virtual record that cannot be placed is left on the
@@ -347,7 +404,7 @@ class ScopeRewriteJob:
                     continue
                 rounds += 1
                 if todo and rounds >= MAX_ROUNDS:
-                    SCOPE_STAMP_FAILED.inc("rewrite")
+                    platform_events.emit("permission.scope_fields.failed", stage="rewrite")
                     if top == 0 and _fenced_by_time(self._vdb):
                         self._log.warning("%s refused or lost the write of %d virtual record(s) of %s: a group row computed after %s? (a host clock "
                                           "ahead of the database's); the root stays pending", type(self._vdb).__name__, len(todo), connector_id, at)
@@ -371,7 +428,7 @@ class ScopeRewriteJob:
         since this graph was read: the floor of the next round. -1 for a fence that is no plausible time (counted and logged, not followed)."""
         now = _micros(await self._now())
         if top >= MAX_FENCE - FOLLOW_JITTER_MICROS or top > max(now, fence) + MAX_FENCE_SKEW_MICROS:
-            SCOPE_STAMP_FAILED.inc("fence_out_of_range")
+            platform_events.emit("permission.scope_fields.failed", stage="fence_out_of_range")
             self._log.error("scope fence %d on a point of %s is not a plausible time (the store's clock: %d, at most %d s ahead is "
                             "followed): not followed; the rewrite stays incomplete until the point is repaired (index the record "
                             "again)", top, connector_id, now, MAX_FENCE_SKEW_MICROS // 10**6)
@@ -401,7 +458,8 @@ class ScopeRewriteJob:
         if now.generation != epoch.generation or not same_mark(now.unsafe, epoch.unsafe):
             raise GenerationMoved(f"{connector_id} changed after its graph was read")
 
-    async def _plan_one(self, org_id: str, vrid: str, keys: Sequence[str] | None = None) -> _Plan:
+    async def _membership_of(self, org_id: str, vrid: str, keys: Sequence[str] | None) -> _Plan | tuple[VirtualRecordState, dict[str, Any], list[str]]:
+        """The plan when the membership alone makes it, else what its scope fields are projected from (the page's projection is one batch)."""
         # one read of the graph gives the membership and the fields, so a point never holds the one of one read and the other of another
         state = await resolve_virtual_record_state(self._graph, vrid, org_id=org_id)
         if not state.complete:
@@ -415,7 +473,9 @@ class ScopeRewriteJob:
         collections = list(self._locator.collections_for_records(state.records))
         if keys:      # the membership alone: a virtual record whose scope fields cannot be told still gets the membership the graph gives it
             return _Plan(member, collections)
-        fields = await scope_fields_for_state(self._graph, state, org_id, self._log)
+        return state, member, collections
+
+    async def _with_fields(self, org_id: str, vrid: str, fields: ScopeFields, member: dict[str, Any], collections: list[str]) -> _Plan:
         if fields == STALE_SCOPE:
             # The projector gives the stale marker for a virtual record whose records it skips (a placeholder). With a point behind it that is a
             # failure (the point keeps what it held); with none there is nothing to write.
@@ -425,17 +485,33 @@ class ScopeRewriteJob:
         return _Plan(fields.to_payload() | member, collections)
 
     async def _plans(self, org_id: str, vrids: Sequence[str], keys: Sequence[str] | None = None) -> tuple[dict[str, _Plan], dict[str, str]]:
-        """The plan of each virtual record; with `keys` only those payload keys of it."""
+        """The plan of each virtual record; with `keys` only those payload keys of it. The scope fields of the page are projected in one batch."""
         plans: dict[str, _Plan] = {}
         unplaced: dict[str, str] = {}
+
+        def fail(v: str, exc: Exception) -> None:  # a virtual record that cannot be told keeps its points as they are; the run fails and its root stays
+            platform_events.emit("permission.scope_fields.failed", stage="rewrite")
+            unplaced[v] = f"{type(exc).__name__}: {exc}"
+            self._log.warning("scope rewrite: %s: %s", v, unplaced[v])
+
+        pending: dict[str, tuple[VirtualRecordState, dict[str, Any], list[str]]] = {}
         for v in vrids:
             try:
-                plans[v] = await self._plan_one(org_id, v, keys)
-            except Exception as exc:  # a virtual record that cannot be told keeps its points as they are; the run fails and its root stays
-                SCOPE_STAMP_FAILED.inc("rewrite")
-                unplaced[v] = f"{type(exc).__name__}: {exc}"
-                self._log.warning("scope rewrite: %s: %s", v, unplaced[v])
-        return plans, unplaced
+                got = await self._membership_of(org_id, v, keys)
+            except Exception as exc:
+                fail(v, exc)
+                continue
+            if isinstance(got, _Plan):
+                plans[v] = got
+            else:
+                pending[v] = got
+        fields = await scope_fields_for_states(self._graph, {v: st for v, (st, _, _) in pending.items()}, org_id, self._log) if pending else {}
+        for v, (_, member, collections) in pending.items():
+            try:
+                plans[v] = await self._with_fields(org_id, v, fields[v], member, collections)
+            except Exception as exc:
+                fail(v, exc)
+        return {v: plans[v] for v in vrids if v in plans}, unplaced
 
     async def _write(self, org_id: str, connector_id: str, plans: Mapping[str, _Plan], epoch: Epoch, fence: int, at: datetime, result: RewriteResult) -> dict[tuple[str, str], str]:
         """Write the points whose stored fields differ, and give the others this writer's fence. Returns (collection, point id) -> virtual record."""
@@ -458,8 +534,8 @@ class ScopeRewriteJob:
                     todo[pid] = plans[v].payload
                 elif self._needs_fence(held[pid], fence):
                     touch[pid] = plans[v].payload  # right already, written again so a stale writer's fields are refused over it
-            await self._put(org_id, connector_id, name, todo, epoch, fence, at)
-            await self._put(org_id, connector_id, name, touch, epoch, fence, at)
+            await self._put(org_id, connector_id, name, todo, epoch, fence, at, vrid_of={pid: written[(name, pid)] for pid in todo})
+            await self._put(org_id, connector_id, name, touch, epoch, fence, at, vrid_of={pid: written[(name, pid)] for pid in touch})
             result.points_written += len(todo)
             result.points_touched += len(touch)
         return written
@@ -470,8 +546,9 @@ class ScopeRewriteJob:
         return _fenced_by_time(self._vdb)  # pgvector's fence is a time on the group row, which a read of the point does not show
 
     async def _put(self, org_id: str, connector_id: str, name: str, updates: Mapping[str, dict[str, Any]], epoch: Epoch, fence: int | None,
-                   at: datetime) -> None:
-        """One guarded request per batch. `fence` None: no fence (the stores that have a conditional write then write unconditionally); pgvector
+                   at: datetime, *, vrid_of: Mapping[str, str]) -> None:
+        """One guarded request per batch, each preceded by one bump of the virtual records whose points that batch writes (`vrid_of`: point id
+        -> virtual record). `fence` None: no fence (the stores that have a conditional write then write unconditionally); pgvector
         always has `computed_at`, and a row computed later still refuses it."""
         if not updates:
             return
@@ -479,7 +556,9 @@ class ScopeRewriteJob:
         ids = list(updates)
         for i in range(0, len(ids), WRITE_BATCH):
             await self._guard(connector_id, epoch)
-            await self._vdb.update_payloads_by_ids(name, {p: updates[p] for p in ids[i:i + WRITE_BATCH]}, org_id=org_id, **extra)
+            batch = ids[i:i + WRITE_BATCH]
+            async with membership_seq.bump_before_write(sorted({vrid_of[p] for p in batch})):
+                await self._vdb.update_payloads_by_ids(name, {p: updates[p] for p in batch}, org_id=org_id, **extra)
 
     async def _differs(self, org_id: str, plans: Mapping[str, _Plan], written: Mapping[tuple[str, str], str],
                        keys: Sequence[str] | None = None) -> tuple[list[str], int]:
@@ -524,7 +603,7 @@ class ScopeRewriteJob:
         marker, at = STALE_SCOPE.to_payload(), await self._now()
         for name in set(await self._locator.all_collections(fresh=True, strict=True)):
             found = await self._scan(org_id, name, list(vrids))
-            await self._put(org_id, connector_id, name, dict.fromkeys(found, marker), epoch, None, at)
+            await self._put(org_id, connector_id, name, dict.fromkeys(found, marker), epoch, None, at, vrid_of={p: _vrid_of(x) for p, x in found.items()})
             left = [pid for pid, payload in (await self._stored(name, list(found))).items() if not _holds(payload, marker)]
             if left:
                 raise RewriteIncomplete(f"the stale marker did not land on {len(left)} point(s) of {name} (a fence or a computed_at above this "
@@ -553,7 +632,7 @@ class ScopeRewriteJob:
         for name in collections:
             found = ({p: x for p, x in scanned[name].items() if _vrid_of(x) == vrid} if scanned and name in scanned
                      else await self._scan(org_id, name, [vrid]))
-            await self._put(org_id, connector_id, name, dict.fromkeys(found, payload), epoch, fence, at)
+            await self._put(org_id, connector_id, name, dict.fromkeys(found, payload), epoch, fence, at, vrid_of=dict.fromkeys(found, vrid))
             held = await self._stored(name, list(found))
             bad = [p for p in held.values() if not _holds(p, payload)]
             refused |= bool(bad)
@@ -633,6 +712,19 @@ class ScopeRewriteJob:
 
 def _clock() -> datetime:
     return datetime.now(UTC)
+
+
+def record_index_scope(graph: IGraphDBProvider, vector_db: IVectorDBService) -> RecordIndexScope | None:
+    """The record index of this vector store as a target of every scope job, or None when the store has none. Built here, not passed in, so no
+    job can be made that rewrites a store's points and leaves its record index documents on their old stamps."""
+    index = vector_db.record_index() if callable(getattr(vector_db, "record_index", None)) else None
+    if index is None:
+        return None
+    from app.modules.record_index.scope_target import (
+        RecordIndexScope,  # (it imports this package)
+    )
+
+    return RecordIndexScope(graph, index)
 
 
 def _micros(at: datetime) -> int:

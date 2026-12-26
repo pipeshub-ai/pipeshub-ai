@@ -18,6 +18,7 @@ import pytest
 from app.config.constants.arangodb import CollectionNames
 from app.connectors.core.base.data_store.graph_data_store import (
     _CONNECTOR_WRITERS,
+    _CONNECTOR_WRITERS_WHEN_REMOVED,
     _HARMLESS_WRITERS,
     _STRUCTURAL_WRITERS,
     GraphDataStore,
@@ -36,7 +37,7 @@ R, G = CollectionNames.RECORDS.value, CollectionNames.RECORD_GROUPS.value
 @pytest.fixture(autouse=True)
 def _scope_fields_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """The bookkeeping exists only while the scope fields are on; the tests that show it off switch the setting back."""
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 HARMLESS = _HARMLESS_WRITERS
 
@@ -54,7 +55,7 @@ def _provider_writes(method) -> set[str]:
 def unclassified(cls: type) -> set[str]:
     out = set()
     for name, fn in inspect.getmembers(cls, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in _STRUCTURAL_WRITERS or name in _CONNECTOR_WRITERS or name in HARMLESS:
+        if name.startswith("_") or name in HARMLESS or name in {*_STRUCTURAL_WRITERS, *_CONNECTOR_WRITERS, *_CONNECTOR_WRITERS_WHEN_REMOVED}:
             continue
         if _provider_writes(fn):
             out.add(name)
@@ -183,7 +184,8 @@ async def test_a_grant_is_structural_only_when_it_flips_whether_the_node_has_one
         store, provider = _store()
         store.graph_provider = SimpleNamespace(get_nodes_by_field_in=_by_field_in, logger=provider.logger,
                                                get_structure_of_nodes=provider_answering(structures),
-                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock())
+                                               batch_create_edges=AsyncMock(), batch_delete_edges=AsyncMock(),
+                                               lock_external_app_memberships=AsyncMock())
         await getattr(store, writer)([edge], perm)
         return store.structural_connectors
 
@@ -276,6 +278,91 @@ async def test_a_failed_bump_rolls_back_and_a_conflict_is_transient(monkeypatch)
     provider.rollback_transaction.assert_awaited()
     provider.commit_transaction.assert_not_awaited()
     assert store.is_transient_error(err.value) is True  # so retry_on_deadlock runs the block again
+
+
+def _gone_connector_store() -> tuple[GraphDataStore, MagicMock]:
+    """A store whose connector c1 is gone (no document, nothing to bump) while a sync of it still writes."""
+    provider = _block_provider(explicit=True)
+    provider.get_nodes_by_field_in = _stored_as(accessRule="OPEN")
+    provider.increment_node_field = AsyncMock(return_value=None)
+    provider.get_document = AsyncMock(return_value=None)
+    provider.is_write_conflict = provider.is_transient_error = MagicMock(return_value=False)
+    for name in ("delete_records_recursive", "delete_single_record", "batch_upsert_nodes", "batch_update_nodes", "batch_upsert_records", "batch_upsert_record_permissions", "begin_transaction", "commit_transaction", "rollback_transaction"):
+        setattr(provider, name, AsyncMock())
+    return GraphDataStore(MagicMock(), provider), provider
+
+
+@pytest.mark.parametrize("delete", [lambda tx: tx.delete_records_recursive(["r1"], "c1"), lambda tx: tx.delete_single_record("r1")])
+async def test_what_was_written_late_for_a_connector_that_is_gone_can_be_removed(delete) -> None:
+    store, provider = _gone_connector_store()
+    async with store.transaction() as tx:
+        await delete(tx)
+    provider.commit_transaction.assert_awaited_once()
+
+
+async def _moves_a_record(tx) -> None:
+    await tx.batch_upsert_nodes([{"_key": "r2", "accessRule": "RESTRICTED"}], "records")
+
+
+async def _makes_a_record(tx) -> None:
+    tx.graph_provider.get_nodes_by_field_in = AsyncMock(return_value=[])
+    await tx.batch_upsert_nodes([{"_key": "r2", "connectorId": "c1"}], "records")
+
+
+async def _renames_a_record(tx) -> None:
+    await tx.batch_upsert_records([MagicMock(id="r2", connector_id="c1", access_rule="OPEN", permission_model=None, is_deleted=False,
+                                             is_placeholder=False, parent_external_record_id=None)])
+
+
+async def _renames_a_record_by_its_key(tx) -> None:
+    await tx.batch_update_nodes([{"_key": "r2", "recordName": "new"}], "records")
+
+
+async def _adds_a_second_grant(tx) -> None:
+    tx._structures_of = AsyncMock(return_value={("records", "r2"): "granted"})
+    await tx.batch_upsert_record_permissions("r2", [])
+
+
+async def _removes_and_keeps_the_children(tx) -> None:
+    await tx.delete_records_recursive(["r3"], "c1", cascade_children=False)
+
+
+async def test_a_write_that_moves_structure_under_a_connector_that_is_gone_still_fails() -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            await _moves_a_record(tx)
+    provider.commit_transaction.assert_not_awaited()
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "write", [_moves_a_record, _makes_a_record, _renames_a_record, _renames_a_record_by_its_key, _adds_a_second_grant, _removes_and_keeps_the_children])
+async def test_a_removal_with_any_other_write_under_a_connector_that_is_gone_still_fails(write, first: bool) -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            if first:
+                await write(tx)
+            await tx.delete_records_recursive(["r1"], "c1")
+            if not first:
+                await write(tx)
+    provider.commit_transaction.assert_not_awaited()
+
+
+async def test_a_removal_whose_connector_exists_after_all_fails_when_nothing_was_bumped() -> None:
+    from app.services.permissions.structure_generation import ScopeGenerationError
+
+    store, provider = _gone_connector_store()
+    provider.get_document = AsyncMock(return_value={"_key": "c1"})
+    with pytest.raises(ScopeGenerationError):
+        async with store.transaction() as tx:
+            await tx.delete_records_recursive(["r1"], "c1")
+    provider.commit_transaction.assert_not_awaited()
 
 
 async def test_without_explicit_transactions_a_failed_bump_marks_the_connector_unsafe(monkeypatch) -> None:
@@ -582,6 +669,8 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/api/router.py", "delete_record"): _MARKS,
     # a full sync removes hierarchy, group, inherit and grant edges of the nodes it did not see: the generation moves afterwards
     ("app/connectors/core/sync/sync_runner.py", "unlink_nodes_missed_by_full_sync"): _MARKS,
+    # before a windowed full sync lifts the licence access limit, drops the shares of out-of-window records the source no longer confirms
+    ("app/connectors/core/sync/shares_outside_window.py", "delete_edge"): _MARKS,
     # removes record groups kept for the trash on connectors it cannot name: every connector of the organisation moves afterwards
     ("app/connectors/services/trash_purge.py", "purge_trash_kept_record_groups"): "marks every connector of the organisation (note_org_structure_change)",
     # one-off start-up migrations that write hierarchy or group edges for every connector: all connectors move afterwards
@@ -594,8 +683,14 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/connectors/sources/localKB/handlers/kb_service.py", "delete_connector_instance"): "deletes the knowledge base (an app) itself, as above",
     ("app/connectors/services/storage_release.py", "delete_connector_instance"): "finishes the delete of the connector itself, as above",
     ("app/connectors/core/registry/connector_registry.py", "delete_connector_instance"): "takes back a connector instance its own create just wrote, with nothing in it yet",
+    # removes unlinked taxonomy, person, external-org and stub-user nodes with their own leftover edges: none is a record,
+    # record group, group or role, so no point's scope is made of them
+    ("app/services/janitor/tasks/orphan_graph_nodes.py", "delete_orphan_nodes"): "removes no record, group or role, and no edge another node's scope reads",
     # hard-deletes records that are already in the trash: the soft delete moved the generation and removed their points
     ("app/connectors/services/trash_purge.py", "purge_trashed_records"): "removes records already soft-deleted (that moved the generation)",
+    # the indexing status of the record a run just indexed, written only while the record is live: no scope field
+    ("app/modules/transformers/sink_orchestrator.py", "update_node_fields_if"): "the run's own status fields on a live record, no scope field",
+    ("app/modules/transformers/swap_commit.py", "update_node_fields_if"): "a record's switch to its finished replacement copy, no scope field",
     # a push that finds its knowledge base being deleted removes the record it created a moment earlier in the same request;
     # that record was never indexed, so no point or stamp exists for it
     ("app/connectors/sources/localKB/push/service.py", "delete_nodes_and_edges"): "removes a record created in this request, never indexed: no stamp",
@@ -610,11 +705,17 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # rolls back / deletes conversation attachments: records created by the chat upload, which have no connector and are never stamped
     ("app/api/routes/chatbot.py", "delete_nodes_and_edges"): "conversation attachments: records with no connector and no stamp",
     # teams: a user-to-team permission edge, and a team node
-    ("app/api/routes/entity.py", "batch_create_edges"): "user-to-team permission edges: a team is not a record or group",
-    ("app/api/routes/entity.py", "delete_nodes"): "a team node",
+    ("app/api/routes/entity.py", "delete_nodes_and_edges"): "a team node and its edges: a team is not a record or group",
     # agent templates, tools, toolsets, knowledge links: the collection is a variable holding agent resources, never records or groups
     ("app/api/routes/agent.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
-    ("app/api/routes/agent.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, templates, skills), never a record or group",
+    # the agent routes' bodies, moved into the agents service: the same agent resources
+    ("app/modules/agents/service/agent_service.py", "delete_nodes"): "agent resources, not records or record groups",
+    ("app/modules/agents/service/agent_service.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, tools), never a record or group",
+    ("app/modules/agents/service/agent_service.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
+    ("app/modules/agents/service/agent_service.py", "batch_delete_edges"): "an agent's own org permission edge, not a record or group",
+    ("app/modules/agents/service/builders.py", "delete_nodes"): "agent resources, not records or record groups (the collection is a variable)",
+    ("app/modules/agents/service/builders.py", "delete_all_edges_for_node"): "edges of agent resources (servers, toolsets, knowledge, skills), never a record or group",
+    ("app/modules/agents/service/builders.py", "batch_create_edges"): "agent, toolset, tool, server, knowledge and skill links",
     ("app/modules/code_graph/block_projection.py", "delete_edges_touching_nodes"): "edges of code blocks, not records",
     ("app/modules/code_graph/edge_builder.py", "delete_edges_by_source_keys"): "code-block relations, not the hierarchy",
     ("app/api/routes/agent.py", "batch_create_edges"): "agent, toolset, tool and knowledge-link edges, and an agent's own permission edges",
@@ -623,14 +724,36 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     # The harness's skill erasure (FOLLOWUPS1-1, SLASH1 D4, CLEANUP-G1): skills, their versions and candidates, and a
     # departed author's skill permission edges; skills are agent resources, never records or groups
     ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes"): "skill candidates and skill versions, not records",
-    ("app/agents/agent_loop/skills/graph_store.py", "delete_nodes_and_edges"): "a skill and its edges, not a record",
+    ("app/agents/agent_loop/skills/graph_store.py", "delete_node_if_match"): "a skill and its edges, bound to the erased creation; not a record",
     ("app/agents/agent_loop/skills/graph_store.py", "batch_delete_edges"): "user-to-skill permission edges",
+    # the janitor's purge of deleted agents and templates, and its sweep of skill versions and candidates: agent resources
+    ("app/agents/agent_purge.py", "delete_nodes_and_edges"): "an agent's own tools and children, not records or groups",
+    ("app/agents/agent_purge.py", "delete_node_if_match"): "a deleted agent or template, not a record or group",
+    ("app/agents/knowledge_cleanup.py", "delete_nodes_if"): "an agent knowledge source left with no limit",
+    ("app/services/janitor/tasks/dangling_graph_edges.py", "delete_dangling_edges"): (
+        "only edges with an end that no longer exists; the projector stamps from nodes, and a node that is gone has no points"
+    ),
+    ("app/services/janitor/tasks/skill_orphans.py", "delete_nodes"): "skill versions and candidates, not records",
     # The chat upload, moved out of chatbot.py into the attachment service: conversation attachments as above
     ("app/services/chat_attachments/uploads.py", "batch_create_edges"): (
         "permission and is-of-type edges of conversation attachments: no connector, never stamped"
     ),
+    ("app/services/chat_attachments/cancelled.py", "delete_nodes_and_edges"): (
+        "the janitor's erase of an unfinished chat upload: its own attachment records and mapping nodes, never stamped"
+    ),
     # the organisation-to-app edge of a new connector instance
-    ("app/connectors/core/registry/connector_registry.py", "update_node"): "the permissionModel of a connector instance (an app), not of a record group",
+    ("app/connectors/core/registry/connector_registry.py", "update_node_fields_if_match"): "the permissionModel of a connector instance (an app), written only while its access limit is still the one read; not of a record group",
+    # A deleted user's ownership passing to an heir: user-to-resource permission edges, never hierarchy, group or inherit edges
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_create_edges"): "the heir's OWNER permission edge",
+    ("app/services/principal_lifecycle/user_transfer.py", "batch_delete_edges"): "the deleted user's permission edge",
+    ("app/services/principal_lifecycle/user_handover.py", "batch_delete_edges"): "a former owner's user-to-app edge, not a record or group",
+    ("app/services/principal_lifecycle/project_access.py", "update_edge"): "a person's own permission and user-to-app edges on a collection, not a record or group",
+    ("app/services/principal_lifecycle/project_access.py", "create_edges_if_absent"): "a person's own permission and user-to-app edges on a collection, not a record or group",
+    # erases a deleted organisation's whole graph: no connector of it is left to be current
+    ("app/services/principal_lifecycle/org_purge.py", "delete_org_data_page"): "erases the deleted organisation's graph, connectors included",
+    ("app/agents/agent_loop/skills/graph_store.py", "batch_create_edges"): "the heir's owner edge on a skill, not a record",
+    ("app/services/principal_lifecycle/user_purge.py", "delete_nodes_and_edges"): "the purged user's own node, not a record or group",
+    ("app/services/principal_lifecycle/user_purge.py", "update_node"): "soft-deletes a removed user's private agent or template, not a record or group",
     ("app/connectors/core/registry/connector_registry.py", "batch_create_edges"): "the organisation-to-app edge of a new connector instance",
     # the text is a docstring that names batch_create_edges; the edges it describes are permission and type edges
     ("app/agents/agent_loop/artifact_store.py", "batch_create_edges"): "a docstring; the edges are permission and is-of-type edges",
@@ -641,9 +764,7 @@ _OUTSIDE_THE_STORE: dict[tuple[str, str], str] = {
     ("app/modules/code_graph/block_projection.py", "delete_nodes"): "stale code blocks",
     ("app/modules/code_graph/edge_builder.py", "batch_upsert_node_relations"): "code-block relations, never PARENT_CHILD or ATTACHMENT",
     # the mapping rows of virtual records to stored documents: not records or groups
-    ("app/modules/indexing/run.py", "delete_nodes"): "virtual-record mapping rows",
     ("app/modules/indexing/stored_content_cleanup.py", "delete_nodes"): "virtual-record mapping rows",
-    ("app/services/vector_db/membership.py", "delete_nodes"): "virtual-record mapping rows",
     # a user's belongsTo edge to the organisation (user to org), not a record or a record group
     ("app/services/messaging/kafka/handlers/entity.py", "batch_create_edges"): "a user's belongsTo edge to the organisation",
     # example scripts of a connector family, never run by the service
@@ -687,6 +808,9 @@ _SCAN_REVIEWED = {
     "get_app_users": "RETURN MERGE(user, {...}) is the AQL function",
     "get_knowledge_hub_root_nodes_v2": "RETURN MERGE(node, {...}) is the AQL function",
     "get_node_relations_batch": "RETURN MERGE(e, {...}) is the AQL function",
+    # Knowledge-hub listing state, as stamp_kh_listing_state is (HARMLESS by the classes' definition): no edge is added, removed or retyped
+    # and no access rule, model, place or trash state changes, so nothing a vector point's scope fields are made of moves.
+    "stamp_kh_children_order": "SETs only the children order stamps (khFrom, khOrd, khChild) on hierarchy edges",
 }
 
 
@@ -770,8 +894,21 @@ async def test_deleting_a_user_group_notes_the_connector_of_the_group() -> None:
 
 
 def test_the_connector_writers_are_structural_in_the_classes() -> None:
-    assert set(_CONNECTOR_WRITERS) <= classes.STRUCTURAL
+    assert set(_CONNECTOR_WRITERS) | set(_CONNECTOR_WRITERS_WHEN_REMOVED) <= classes.STRUCTURAL
     assert "remove_user_access_to_connector" in classes.STRUCTURAL and "remove_user_access_to_connector" not in classes.HARMLESS
+
+
+async def test_taking_the_grants_off_an_owners_records_moves_the_connector_only_when_some_went() -> None:
+    """Run on every sync for every owner the source hides: a call that found no grant changed nothing, and must not make the connector
+    wait for a full pass each time."""
+    store, provider = _store()
+    provider.remove_grants_on_records_owned_by = AsyncMock(return_value=0)
+    assert await store.remove_grants_on_records_owned_by("c9", ["u1"]) == 0
+    assert store.structural_connectors == set()
+
+    provider.remove_grants_on_records_owned_by = AsyncMock(return_value=2)
+    assert await store.remove_grants_on_records_owned_by("c9", ["u1"]) == 2
+    assert store.structural_connectors == {"c9"}
 
 
 def test_the_classes_hold_the_writers_that_were_missed() -> None:
@@ -903,7 +1040,7 @@ async def _a_sync_through_the_store(provider: MagicMock) -> None:
 
 
 async def test_with_the_setting_off_the_store_makes_exactly_the_calls_it_made_before(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     provider = _recording_provider()
     await _a_sync_through_the_store(provider)
     called = {c[0] for c in provider.mock_calls if "." not in c[0]}
@@ -923,9 +1060,9 @@ async def test_with_the_setting_on_the_same_sync_reads_and_bumps(monkeypatch: py
 
 
 async def test_the_setting_is_read_when_the_block_opens(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("ACL_SCOPE_FIELDS")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     off = GraphTransactionStore(MagicMock(), "t", explicit=True)
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     on = GraphTransactionStore(MagicMock(), "t", explicit=True)
     assert (off.tracked, on.tracked) == (False, True)
 

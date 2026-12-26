@@ -18,8 +18,8 @@ REPLSET_COMPOSE_FILES=(
   docker-compose.yml
   docker-compose.build.neo4j.yml
   docker-compose.prod-legacy.yml
-  docker-compose.integration.arango.yml
-  docker-compose.integration.neo4j.yml
+  integration/docker-compose.integration.arango.yml
+  integration/docker-compose.integration.neo4j.yml
 )
 
 render_compose() {
@@ -103,7 +103,7 @@ docker compose -f "$legacy" --env-file /dev/null config -q \
   || { printf 'FAIL: legacy compose did not render with every secret set\n' >&2; exit 1; }
 
 for compose_file in "${REPLSET_COMPOSE_FILES[@]}"; do
-  rendered="$tmp_dir/${compose_file}.default.json"
+  rendered="$tmp_dir/${compose_file//\//_}.default.json"
   render_compose "$compose_file" "$rendered"
   assert_mongo_config "$rendered" "$compose_file" "mongo:8.0.17" "1" "glibc.pthread.rseq=0"
 done

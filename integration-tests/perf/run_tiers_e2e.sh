@@ -6,7 +6,7 @@
 # Per tier: pick idle cores (10 s of /proc/stat), check the tier fits (or print SKIP with the reason),
 # refuse to start a tier while the host is at 85 % CPU or memory (checked before every tier; retry, then skip it
 # and exit 2), bring the stack up with
-# deployment/docker-compose/docker-compose.bench.yml, run bench_costclass.py, tear the stack down with -v.
+# deployment/docker-compose/integration/docker-compose.bench.yml, run bench_costclass.py, tear the stack down with -v.
 # --dry-run prints the plan and starts nothing.
 #
 # Env: BENCH_TIERS (default "T4:4:16"), BENCH_PROJECT (compose project, default bench-run),
@@ -20,7 +20,7 @@ set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-compose_dir="$repo/deployment/docker-compose"
+compose_dir="$repo/deployment/docker-compose/integration"
 scenario="" dry=0 extra=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,12 +53,15 @@ plan=$(plan_for "$tiers")  # a malformed or duplicated tier list stops here, bef
 echo "$plan"
 [ "$dry" = 1 ] && exit 0
 
+# The stack reads this when it starts; creating the org sends it back.
+export PIPESHUB_SETUP_TOKEN="${PIPESHUB_SETUP_TOKEN:-$(openssl rand -hex 16)}"
+
 # A fresh stack has no org: create one with a throwaway admin (the password is never printed or stored)
 # and skip onboarding, as the benchmark workflows do.
 bootstrap_org() {
   local base=$1 email="bench-$$@example.com" password hdrs session token
   password="Bench-$(openssl rand -hex 12)-1aA"
-  jq -n --arg e "$email" --arg p "$password" '{accountType:"business",adminFullName:"Bench Admin",contactEmail:$e,password:$p,confirmPassword:$p,registeredName:"Bench Org",shortName:"BENCH"}' \
+  jq -n --arg e "$email" --arg p "$password" '{accountType:"business",adminFullName:"Bench Admin",contactEmail:$e,password:$p,confirmPassword:$p,registeredName:"Bench Org",shortName:"BENCH",setupToken:env.PIPESHUB_SETUP_TOKEN}' \
     | curl -sf "$base/api/v1/org" -H "Content-Type: application/json" --data-binary @- >/dev/null || return 1
   hdrs=$(mktemp)
   jq -n --arg e "$email" '{email:$e}' | curl -sf "$base/api/v1/userAccount/initAuth" -H "Content-Type: application/json" --data-binary @- -D "$hdrs" -o /dev/null || return 1

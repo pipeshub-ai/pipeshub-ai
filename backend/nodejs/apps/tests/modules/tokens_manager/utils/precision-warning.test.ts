@@ -1,4 +1,6 @@
 import { expect } from 'chai';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
   PRECISION_VERDICT_KEY,
   precisionWaitWarningFromStore,
@@ -41,5 +43,17 @@ describe('precisionWaitWarningFromStore', () => {
   it('says nothing for a match, a missing key or an expired one', async () => {
     expect(await precisionWaitWarningFromStore(store(JSON.stringify({ mismatch: false })))).to.equal(null);
     expect(await precisionWaitWarningFromStore(store(null))).to.equal(null);
+  });
+});
+
+describe('PRECISION_VERDICT_KEY', () => {
+  it('is the key the indexing service writes the verdict under', () => {
+    const constants = readFileSync(
+      join(__dirname, '../../../../../../python/app/config/constants/service.py'),
+      'utf8',
+    );
+    const written = /^\s*PRECISION_VERDICT = "([^"]+)"/m.exec(constants);
+    expect(written, 'service.py no longer names PRECISION_VERDICT').to.not.equal(null);
+    expect(PRECISION_VERDICT_KEY).to.equal(written![1]);
   });
 });

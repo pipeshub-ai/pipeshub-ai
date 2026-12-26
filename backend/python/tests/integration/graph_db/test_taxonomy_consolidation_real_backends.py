@@ -5,7 +5,7 @@ move a relationship (by recreate and delete), that ArangoDB accepts an
 UPDATE of an edge's ``_to`` under the strict taxonomy edge schema, and
 that tier-0 lookup no longer returns a merged node.
 
-  docker compose -f deployment/docker-compose/docker-compose.integration.graph-db.yml \\
+  docker compose -f deployment/docker-compose/integration/docker-compose.integration.graph-db.yml \\
     up -d --wait neo4j-graph-it arango-graph-it
   cd backend/python && NEO4J_IT_URI=bolt://localhost:17687 ARANGO_IT_URL=http://localhost:18529 \\
     pytest tests/integration/graph_db/test_taxonomy_consolidation_real_backends.py -m integration

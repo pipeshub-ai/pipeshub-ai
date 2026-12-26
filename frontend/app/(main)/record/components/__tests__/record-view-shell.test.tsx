@@ -47,6 +47,7 @@ vi.mock('@/lib/record-content', async () => {
   };
 });
 
+import { useToastStore } from '@/lib/store/toast-store';
 import { RecordViewShell } from '../record-view-shell';
 
 beforeAll(() => {
@@ -122,6 +123,7 @@ describe('RecordViewShell on phones', () => {
     vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
       record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
       knowledgeBase: { id: 'kb-1', name: 'Docs', orgId: 'o' },
+      permissions: [{ relationship: 'WRITER' }],
     } as never);
     renderShell();
     fireEvent.click(await screen.findByRole('button', { name: /Delete/ }));
@@ -129,6 +131,37 @@ describe('RecordViewShell on phones', () => {
     const buttons = await screen.findAllByRole('button', { name: /Delete/ });
     fireEvent.click(buttons[buttons.length - 1]);
     await waitFor(() => expect(env.push).toHaveBeenCalledWith('/knowledge-base/?nodeType=app&nodeId=kb-1'));
+  });
+
+  it('a delete that fails says so and stays on the record', async () => {
+    env.mobile = false;
+    env.push.mockClear();
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
+      record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
+      permissions: [{ relationship: 'OWNER' }],
+    } as never);
+    vi.mocked(KnowledgeBaseApi.deleteRecord).mockRejectedValueOnce(new Error('boom'));
+    renderShell();
+    fireEvent.click(await screen.findByRole('button', { name: /Delete/ }));
+    fireEvent.change(await screen.findByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    const buttons = await screen.findAllByRole('button', { name: /Delete/ });
+    fireEvent.click(buttons[buttons.length - 1]);
+    await waitFor(() => expect(useToastStore.getState().toasts.map((x) => x.title)).toContain("Couldn't delete this record"));
+    expect(env.push).not.toHaveBeenCalled();
+    useToastStore.setState({ toasts: [] });
+  });
+
+  it('offers no delete to someone who can only view the record', async () => {
+    env.mobile = false;
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockResolvedValueOnce({
+      record: { id: 'r1', recordName: 'Plan.pdf', recordType: 'FILE', mimeType: 'application/pdf', origin: 'UPLOAD' },
+      permissions: [{ relationship: 'READER' }],
+    } as never);
+    renderShell();
+    await screen.findByTestId('metadata');
+    expect(screen.queryByRole('button', { name: /Delete/ })).toBeNull();
   });
 });
 
@@ -151,6 +184,26 @@ describe('RecordViewShell when the record cannot be read', () => {
 
     await waitFor(() => expect(screen.queryByText('loading')).toBeNull());
     expect(screen.queryByTestId('no-access-page')).toBeNull();
+  });
+
+  it("says why a load failed in the server's words, never our own code's error text", async () => {
+    const { KnowledgeBaseApi } = await import('@/app/(main)/knowledge-base/api');
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockRejectedValueOnce(new TypeError("Cannot read properties of undefined (reading 'record')"));
+    const first = renderShell();
+    expect(await screen.findAllByText('Could not load this record.')).not.toHaveLength(0);
+    expect(document.body.textContent).not.toContain('Cannot read properties');
+    first.unmount();
+
+    vi.mocked(KnowledgeBaseApi.getRecordDetails).mockRejectedValueOnce({
+      type: 'SERVER_ERROR',
+      statusCode: 502,
+      message: 'The connector for this record is paused',
+      requestId: 'req-7',
+    });
+    renderShell();
+    expect(
+      await screen.findAllByText('Could not load this record. The connector for this record is paused. Reference: req-7'),
+    ).not.toHaveLength(0);
   });
 
   it('keeps the preview handling when only the stream says 404: the record opens, it is not a no-access page', async () => {
@@ -212,5 +265,22 @@ describe('RecordViewShell when the record cannot be read', () => {
 
     expect(env.back).toHaveBeenCalledOnce();
     env.inAppBack = false;
+  });
+
+  it('tells the person when the browser refuses full screen', async () => {
+    const { useToastStore } = await import('@/lib/store/toast-store');
+    env.mobile = false;
+    useToastStore.setState({ toasts: [] });
+    const original = HTMLElement.prototype.requestFullscreen;
+    HTMLElement.prototype.requestFullscreen = vi.fn().mockRejectedValue(new Error('denied'));
+    renderShell();
+    await screen.findByTestId('metadata');
+
+    fireEvent.click(screen.getByText('open_in_full').closest('button')!);
+
+    await waitFor(() =>
+      expect(useToastStore.getState().toasts.map((x) => x.title)).toContain('Your browser did not allow full screen.'),
+    );
+    HTMLElement.prototype.requestFullscreen = original;
   });
 });

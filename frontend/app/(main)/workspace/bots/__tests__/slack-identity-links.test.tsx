@@ -13,9 +13,11 @@ vi.mock('../api', () => ({
     revokeSlackIdentityLink: (...a: unknown[]) => revokeSlackIdentityLink(...a),
   },
 }));
-vi.mock('@/lib/store/toast-store', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), update: vi.fn() }));
+vi.mock('@/lib/store/toast-store', () => ({ toast, isToastActive: () => false }));
 
 import { SlackIdentityLinks } from '../components/slack-identity-links';
+import { refusal } from '../../__tests__/refusal';
 
 const words = en.workspace.bots.identityLinks;
 const link = {
@@ -55,9 +57,24 @@ describe('SlackIdentityLinks (R38-IDENT SEC-C-03 admin view)', () => {
     expect(revokeSlackIdentityLink).toHaveBeenCalledWith('T0HOME', 'U0ALICE');
   });
 
-  it('says so when the list cannot load', async () => {
-    getSlackIdentityLinks.mockRejectedValue(new Error('boom'));
+  it('says so, and why, when the list cannot load', async () => {
+    getSlackIdentityLinks.mockRejectedValue(refusal(403, 'Only an admin can see the Slack links'));
     renderIt();
-    expect(await screen.findByText(words.loadFailed)).toBeTruthy();
+    expect(
+      await screen.findByText(`${words.loadFailed} Only an admin can see the Slack links. Reference: req-e9e`),
+    ).toBeTruthy();
+  });
+
+  it('says why an unlink was refused', async () => {
+    getSlackIdentityLinks.mockResolvedValue([link]);
+    revokeSlackIdentityLink.mockRejectedValue(refusal(404, 'Alice already unlinked her account'));
+    renderIt();
+    fireEvent.click(await screen.findByText(words.remove));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(words.removeFailed, {
+        description: 'Alice already unlinked her account. Reference: req-e9e',
+        showCloseButton: true,
+      }),
+    );
   });
 });

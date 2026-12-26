@@ -109,16 +109,77 @@ class TestInitialisation:
         assert record.reap_request_at > 0
 
     def test_two_initialisers_in_real_processes_keep_one_halving(self, lane_dir: Path) -> None:
-        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8}) for _ in range(3)]
+        # The ledger lock is tried for 20 ms by default and an incident that misses it is dropped by design. Three interpreters
+        # starting on a busy host can miss it, so the children wait for the lock as long as it takes: the test is about no
+        # incident being lost when the lock is had, not about how fast the host starts interpreters.
+        procs = [start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 60.0}) for _ in range(3)]
         try:
             for proc in procs:
-                assert proc.wait(timeout=20) == 0
+                assert proc.wait(timeout=120) == 0
         finally:
             reap(*procs)
         record = record_on_disk(lane_dir)
         assert record is not None
         # Three incidents in a row halve three times: 8 -> 4 -> 2 -> 1. None was lost.
         assert record.cap == 1
+
+    def test_an_incident_waits_for_a_lock_that_is_held_past_the_default_budget(self, lane_dir: Path) -> None:
+        """The ledger lock is tried for 20 ms by default and an incident that misses it is not written to the shared ledger. Here the
+        lock is held for far longer than that, so a child that did not wait for it (its ``lock_budget``) would leave the cap at 8."""
+        import fcntl
+
+        ledger_lock = lane_dir / "ledger.lock"
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(ledger_lock, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        release = threading.Timer(3.0, lambda: fcntl.flock(fd, fcntl.LOCK_UN))
+        release.start()
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 60.0})
+        try:
+            assert proc.wait(timeout=120) == 0
+        finally:
+            release.cancel()
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is not None
+        assert record.cap == 4  # halved once, in the shared ledger
+
+    def test_a_child_role_waits_for_a_held_ledger_lock_without_being_told_to(self, lane_dir: Path) -> None:
+        """The helper's default: a child started by ``start_role`` waits for the ledger lock (the library's own 20 ms budget would
+        drop its incident). The lock is held for 3 s from here; the child is not given a ``lock_budget``."""
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        release = threading.Timer(3.0, lambda: fcntl.flock(fd, fcntl.LOCK_UN))
+        release.start()
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8})
+        try:
+            assert proc.wait(timeout=120) == 0
+        finally:
+            release.cancel()
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is not None
+        assert record.cap == 4
+
+    def test_a_test_can_still_give_a_child_the_short_budget(self, lane_dir: Path) -> None:
+        import fcntl
+
+        lane_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(lane_dir / "ledger.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        proc = start_role("incident", {"dir": str(lane_dir), "lanes": 8, "lock_budget": 0.02})
+        try:
+            assert proc.wait(timeout=120) == 0  # the lock is still held: the incident was dropped, not waited for
+        finally:
+            reap(proc)
+            os.close(fd)
+        record = record_on_disk(lane_dir)
+        assert record is None or record.cap == 8
 
     def test_bad_record_is_reinitialised_only_under_the_lock(
         self, make_budget: Callable[..., LaneBudget], lane_dir: Path

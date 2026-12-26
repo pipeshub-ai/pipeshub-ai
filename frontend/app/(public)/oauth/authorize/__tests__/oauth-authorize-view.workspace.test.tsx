@@ -16,6 +16,7 @@ const { get, switchToSignedInWorkspace, t, searchParams } = vi.hoisted(() => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t }),
 }));
 vi.mock('next/navigation', () => ({

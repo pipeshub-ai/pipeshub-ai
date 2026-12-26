@@ -11,10 +11,12 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Box, Table, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { Fold } from '@/app/components/ui/fold';
 import { useCopyText } from '@/lib/hooks/use-copy-text';
 import type { MessagePart } from '../../types';
 import { looksLikeJson, safeHref, toolResultView, type ToolResultView } from '../../tool-result-view';
 import { redactedArgs, redactText } from '../../approval-preview';
+import { waitingWords } from '../../tool-approval';
 import { extractSqlQuery, isMcpTool, isSkillTool, isWebTool } from '../../utils/tool-display';
 import { CodeBlock } from './answer-content';
 
@@ -307,7 +309,9 @@ function RawResultToggle({ raw }: { raw: string }) {
         <MaterialIcon name={open ? 'expand_less' : 'expand_more'} size={14} color="var(--slate-11)" />
         {open ? t('chat.toolCard.hideRaw') : t('chat.toolCard.viewRaw')}
       </button>
-      {open && <RawToolPayload raw={raw} />}
+      <Fold open={open}>
+        <RawToolPayload raw={raw} />
+      </Fold>
     </Box>
   );
 }
@@ -453,6 +457,7 @@ export function ToolResult({ part, status, rawBehindSummary = false }: ToolResul
 /** A built-in or toolset tool: the server's summary, or the raw text when there is none. Web tools
  * also list what they found (every search result, the page read), each linked. */
 function BuiltinToolResult({ part, status, rawBehindSummary }: ToolResultProps) {
+  const { t } = useTranslation();
   const view = useMemo(
     () => (status === 'completed' && isWebTool(part.toolName) ? toolResultView(part.resultView) : null),
     [status, part.toolName, part.resultView],
@@ -463,7 +468,9 @@ function BuiltinToolResult({ part, status, rawBehindSummary }: ToolResultProps) 
   // A failed call is worded by the card's failure line (`toolFailureText`).
   const rawShown = Boolean(part.resultPreview) && !isSkillTool(part.toolName);
   if (status === 'failed' || !(part.resultSummary || rawShown)) return null;
-  const preview = redactText(part.resultPreview ?? '').text;
+  const shown = redactText(part.resultPreview ?? '').text;
+  // A built-in tool waiting on its card is named in words, as its card names it.
+  const preview = status === 'awaiting_approval' ? waitingWords(shown, t) : shown;
   return (
     <Box data-testid="tool-result">
       <ResultLabel status={status} />

@@ -23,11 +23,15 @@
 #   SMOKE_REQUIRE_USAGE=1  fail when docker-proxy does not serve
 #                   /_pipeshub/usage (an image older than the route skips it)
 
-#   APP_IMAGE       image to install (default pipeshubai/pipeshub-ai:slim)
+#   APP_IMAGE       image to install (default pipeshubai/pipeshub-ai:slim). One that exists in the local Docker
+#                   store (docker image inspect succeeds, e.g. built from this tree) is loaded into the cluster with
+#                   kind load and installed with pullPolicy IfNotPresent, so nothing is pulled
 #   SMOKE_HARDENED  1 installs the hardened profile (default 0: the chart's default profile)
 #   KIND_CLUSTER    cluster name (default pipeshub-helm-smoke-<pid>)
 #   SMOKE_PORT      local port for the port-forward (default 13001)
 #   HELM_TIMEOUT    how long helm waits for every pod to be Ready (default 30m)
+#   SMOKE_ROLLOUT   1 runs the rolling-update availability step on any variant; it runs by default on eks (the
+#                   variant with several nodes), where the app is scaled to two replicas and upgraded
 #   SMOKE_KEEP=1    leave the cluster running
 #   SMOKE_DIAG      directory to write pod state and logs to on failure
 # ==============================================================================
@@ -62,7 +66,8 @@ VALUES_FILE="$CHART/values-local.yaml"
 KIND_NODES=1
 case "$VARIANT" in
   neo4j-kafka)
-    VARIANT_ARGS=()
+    # The local preset's broker is Redis; this leg keeps Kafka under test.
+    VARIANT_ARGS=(--set messageBroker.type=kafka)
     ;;
   arangodb-redis)
     # Also the code sandbox on a small DinD sidecar (requests = limits).
@@ -91,14 +96,25 @@ case "$VARIANT" in
     ;;
 esac
 
+# The rollout step needs two schedulable nodes (the control-plane is tainted) and two app pods that fit them.
+ROLLOUT_SCALE_ARGS=(
+  --set replicaCount=2 --set persistence.enabled=false
+  --set resources.requests.cpu=200m --set sandbox.dind.resources.requests.cpu=100m
+  # The chart rolls surge first (pipeshub-ai.appRollout), so a third app pod runs during the rollout. The runner has 16 GB:
+  # each app container is held to 3Gi (values-local.yaml allows 6Gi), so three pods and their 1Gi DinD sidecars stay inside it.
+  --set resources.requests.memory=512Mi --set resources.limits.memory=3Gi
+)
+if [[ "${SMOKE_ROLLOUT:-}" == "1" && "$KIND_NODES" -lt 2 ]]; then KIND_NODES=2; fi
+
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/pipeshub-kind-smoke.XXXXXX")"
 PF_PID=""
+BG_PIDS=()   # the rollout step's sampler and monitor: stopped and reaped on any exit, before WORK (their stop file) is removed
 
 dump_failure() {
   echo "----- pods -----" >&2
   kubectl get pods -n "$NAMESPACE" -o wide >&2 || true
   echo "----- app logs (tail 120) -----" >&2
-  kubectl logs -n "$NAMESPACE" "deploy/${RELEASE}" --tail 120 >&2 || true
+  kubectl logs -n "$NAMESPACE" "svc/${RELEASE}" -c pipeshub-ai --tail 120 >&2 || true
   if [[ -n "$DIAG" ]]; then
     mkdir -p "$DIAG"
     kubectl get pods,svc,pvc,events -n "$NAMESPACE" -o wide >"$DIAG/state.txt" 2>&1 || true
@@ -114,6 +130,8 @@ dump_failure() {
 cleanup() {
   local ec=$?
   if [[ -n "$PF_PID" ]]; then kill "$PF_PID" >/dev/null 2>&1 || true; fi
+  local pid
+  for pid in ${BG_PIDS[@]+"${BG_PIDS[@]}"}; do kill "$pid" >/dev/null 2>&1 || true; wait "$pid" 2>/dev/null || true; done
   if [[ "$ec" -ne 0 ]]; then
     dump_failure || true
   fi
@@ -143,6 +161,15 @@ else
 fi
 kubectl config use-context "kind-${CLUSTER}" >/dev/null
 
+# An image built from this tree is in the local store and in no registry: the cluster cannot pull it, so it is loaded.
+# One that is only published is left to the node to pull.
+IMAGE_ARGS=()
+if docker image inspect "$APP_IMAGE" >/dev/null 2>&1; then
+  echo "${LOG_PREFIX}: loading the local image ${APP_IMAGE} into the cluster"
+  kind load docker-image "$APP_IMAGE" --name "$CLUSTER"
+  IMAGE_ARGS=(--set image.pullPolicy=IfNotPresent)
+fi
+
 helm dependency build "$CHART" >/dev/null
 
 # What the image can run (its ai.pipeshub.capabilities label), so the chart renders what that image supports: the
@@ -156,7 +183,7 @@ image_capabilities() {
     return 0
   fi
   if out="$(docker buildx imagetools inspect "$APP_IMAGE" --format '{{ json .Image }}' 2>/dev/null)" && [[ -n "$out" ]]; then
-    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | head -1 | sed -E 's/.*: *"([^"]*)"/\1/')"
+    out="$(printf '%s' "$out" | grep -oE '"ai\.pipeshub\.capabilities": *"[^"]*"' | sed -n 1p | sed -E 's/.*: *"([^"]*)"/\1/')"
     printf '%s' "${out:-none}"
   fi
 }
@@ -174,6 +201,7 @@ if ! helm install "$RELEASE" "$CHART" \
   --namespace "$NAMESPACE" --create-namespace \
   -f "$VALUES_FILE" \
   --set hardened="$HARDENED_VALUE" \
+  --set podDisruptionBudget.enabled=true \
   --set image.repository="${APP_IMAGE%:*}" \
   --set image.tag="${APP_IMAGE##*:}" \
   --set secretKey="$(openssl rand -hex 32)" \
@@ -187,8 +215,9 @@ if ! helm install "$RELEASE" "$CHART" \
   --set neo4j.resources.requests.cpu=250m \
   --set qdrant.resources.requests.cpu=250m \
   --set arango.resources.requests.cpu=250m \
-  "${VARIANT_ARGS[@]}" \
+  ${VARIANT_ARGS[@]+"${VARIANT_ARGS[@]}"} \
   ${CAPABILITY_ARGS[@]+"${CAPABILITY_ARGS[@]}"} \
+  ${IMAGE_ARGS[@]+"${IMAGE_ARGS[@]}"} \
   --wait --timeout "$HELM_TIMEOUT"; then
   die "helm install did not become Ready within ${HELM_TIMEOUT}"
 fi
@@ -198,7 +227,7 @@ kubectl get pods -n "$NAMESPACE"
 # A few restarts are normal while the databases come up; a pod that is still
 # restarting after helm reported Ready is not.
 RESTARTS_BEFORE="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/component=main \
-  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | head -1)"
+  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sed -n 1p)"
 
 kubectl port-forward -n "$NAMESPACE" "svc/${RELEASE}" "${PORT}:3001" >"$WORK/port-forward.log" 2>&1 &
 PF_PID=$!
@@ -232,7 +261,7 @@ UI_CODE="$(curl --connect-timeout 5 --max-time 30 -s -o /dev/null -w '%{http_cod
 [[ "$UI_CODE" == "200" ]] || die "UI returned HTTP ${UI_CODE} (expected 200)"
 
 RESTARTS_AFTER="$(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/component=main \
-  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | head -1)"
+  -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}' | sed -n 1p)"
 if [[ "${RESTARTS_AFTER:-0}" != "${RESTARTS_BEFORE:-0}" ]]; then
   die "app restarted after it was Ready (${RESTARTS_BEFORE} -> ${RESTARTS_AFTER} restarts)"
 fi
@@ -247,6 +276,25 @@ echo "${LOG_PREFIX}: services $(python3 -c 'import json,sys; print(json.load(ope
 APP_POD="$(kubectl get pods -n "$NAMESPACE" -l "app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main" \
   --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')"
 [[ -n "$APP_POD" ]] || die "no running app pod"
+
+# pdb_allows_eviction: the budget must let the app pod be moved. With one replica (values-local) or two (eks), a node
+# drain has to be able to evict it. The PDB status lags the pods' readiness, so poll disruptionsAllowed rather than
+# read it once, then ask the API server to evict the pod as a dry run (nothing is deleted): 201, not 429.
+pdb_allows_eviction() {
+  local allowed="" until=$((SECONDS + 180))
+  while (( SECONDS < until )); do
+    allowed="$(kubectl get pdb "$RELEASE" -n "$NAMESPACE" -o jsonpath='{.status.disruptionsAllowed}' 2>/dev/null || true)"
+    [[ "$allowed" =~ ^[1-9][0-9]*$ ]] && break
+    sleep 3
+  done
+  [[ "$allowed" =~ ^[1-9][0-9]*$ ]] || die "pdb_allows_eviction: the budget allows ${allowed:-no} disruptions (expected at least 1)"
+  local reply
+  reply="$(printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}' "$APP_POD" "$NAMESPACE" \
+    | kubectl create --raw "/api/v1/namespaces/${NAMESPACE}/pods/${APP_POD}/eviction?dryRun=All" -f - 2>&1)" \
+    || die "pdb_allows_eviction: the dry-run eviction of ${APP_POD} was refused: ${reply}"
+  echo "${LOG_PREFIX}: pdb_allows_eviction: disruptionsAllowed=${allowed}, dry-run eviction of ${APP_POD} accepted"
+}
+pdb_allows_eviction
 
 # Runs a script from stdin with the app container's Python; images differ in
 # whether they name it python3 or python.
@@ -286,9 +334,9 @@ print(params.get("replication_factor"))
 if params.get("replication_factor") != 2:
     raise SystemExit(1)
 ' || die "qdrant replication_factor is not 2"
-  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli INFO replication | grep -q 'connected_slaves:1' \
+  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli INFO replication | grep 'connected_slaves:1' >/dev/null \
     || die "redis replica is not connected"
-  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli CONFIG GET maxmemory-policy | grep -q noeviction \
+  kubectl exec -n "$NAMESPACE" "$REDIS_POD" -- redis-cli CONFIG GET maxmemory-policy | grep noeviction >/dev/null \
     || die "redis maxmemory-policy is not noeviction"
 fi
 
@@ -386,5 +434,133 @@ print("sidecar", json.dumps(body["sidecar"]))
 PY
   fi
 fi
+
+# A release rename is refused on upgrade: the chart reads the installed Deployment and StatefulSets with lookup, which
+# only the API server answers (a client dry run cannot), so the server dry run must fail and name the way out. The real
+# upgrade is never run, and allowRename=true must let the same rename through the dry run. Runs in the ci:e2e job.
+rename_refused() {
+  local out rc=0
+  out="$(helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values --dry-run=server \
+    --set fullnameOverride=renamed-smoke 2>&1)" || rc=$?
+  [[ "$rc" != 0 ]] || die "rename_refused: a dry-run upgrade that sets fullnameOverride was not refused"
+  for want in 'allowRename=true' 'renamed-smoke'; do
+    [[ "$out" == *"$want"* ]] || die "rename_refused: the refusal does not mention '${want}': ${out}"
+  done
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values --dry-run=server \
+    --set fullnameOverride=renamed-smoke --set allowRename=true >/dev/null 2>&1 \
+    || die "rename_refused: allowRename=true did not let the renamed dry-run upgrade through"
+  echo "${LOG_PREFIX}: rename_refused ok"
+}
+rename_refused
+
+# The parsing service passes its liveness probe on the shallow /health/live route (the parsing_liveness step). Only an
+# image that lists live-probes in its label has the route; any other logs why the step did not run.
+parsing_liveness() {
+  local caps="$CAPABILITIES" path restarts ready pod
+  case ",${caps// /}," in
+    *,live-probes,*) ;;
+    *) echo "${LOG_PREFIX}: parsing_liveness skipped: image capabilities (${caps:-unknown}) do not list live-probes"; return 0 ;;
+  esac
+  echo "${LOG_PREFIX}: parsing_liveness: enabling the parsing service"
+  # Trimmed so it schedules beside everything else on the one 4-CPU node; the service itself is unchanged.
+  # kindnet does not enforce NetworkPolicy, so the parsing pods reach the paid-result routes in log mode, not deny.
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    --set parsing.enabled=true \
+    --set config.internalRoutesPublicAccess=log \
+    --set parsing.resources.requests.cpu=250m \
+    --set parsing.resources.requests.memory=1Gi \
+    --set parsing.resources.limits.cpu=2 \
+    --set parsing.resources.limits.memory=4Gi \
+    --wait --timeout 15m || die "helm upgrade with parsing.enabled=true did not become Ready"
+  local selector="app.kubernetes.io/instance=${RELEASE},pipeshub.ai/workload=parsing"
+  path="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" \
+    -o jsonpath='{.items[0].spec.template.spec.containers[0].livenessProbe.httpGet.path}')"
+  [[ "$path" == "/health/live" ]] || die "the parsing liveness probe asks '${path}', expected /health/live"
+  pod="$(kubectl get pods -n "$NAMESPACE" -l "$selector" -o jsonpath='{.items[0].metadata.name}')"
+  local port period threshold probe="{.items[0].spec.template.spec.containers[0].livenessProbe"
+  # The probe names its port ("parsing"); the number is the container port of that name.
+  port="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" \
+    -o jsonpath='{.items[0].spec.template.spec.containers[0].ports[?(@.name=="parsing")].containerPort}')"
+  period="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" -o jsonpath="${probe}.periodSeconds}")"
+  threshold="$(kubectl get deploy -n "$NAMESPACE" -l "$selector" -o jsonpath="${probe}.failureThreshold}")"
+  [[ "$port" =~ ^[0-9]+$ && "$period" =~ ^[0-9]+$ && "$threshold" =~ ^[0-9]+$ ]] \
+    || die "the parsing liveness probe has no readable port/period/threshold (${port:-?}/${period:-?}/${threshold:-?})"
+  # The route itself, asked from inside the pod: a 404 or a hang fails here, not only after the kubelet's failure window.
+  kubectl exec -n "$NAMESPACE" "$pod" -- python3 -c \
+    "import sys,urllib.request as u; r=u.urlopen('http://127.0.0.1:${port}/health/live', timeout=5); sys.exit(0 if r.status==200 else 1)" \
+    || die "GET /health/live on the parsing pod did not answer 200"
+  # Then what the kubelet saw: the probe has to have failed ${threshold} times in a row (one period apart) to restart the
+  # pod, so watch one period longer than that window.
+  sleep $(( (threshold + 1) * period ))
+  ready="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+  restarts="$(kubectl get pod -n "$NAMESPACE" "$pod" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+  [[ "$ready" == "True" ]] || die "the parsing pod is not Ready"
+  [[ "$restarts" == "0" ]] || die "the parsing pod restarted ${restarts} time(s) under the /health/live probe"
+  echo "${LOG_PREFIX}: parsing_liveness ok (path ${path}, Ready, 0 restarts)"
+}
+if [[ "$VARIANT" == "neo4j-kafka" ]]; then parsing_liveness; fi
+
+# rollout_keeps_ready: a rolling update must never leave the app with no Ready pod, and must not restart one. A
+# starting app pod holds its node's CPU at the limit for about two minutes; placed beside a serving pod it used to starve
+# that pod's probes until it was restarted. Scales the app to two replicas (persistence off and requests sized for kind,
+# for this step only: two pods share a kind node's CPU and a ReadWriteOnce volume cannot serve two), upgrades it with a
+# changed pod template, and has rollout_gap.py poll the app pods every 2 s until the rollout is complete and no app pod
+# is Terminating. A poll that failed, a window with no Ready pod, or any restart of the app container of any pod seen
+# (the old ones included) fails the step. A SMOKE_ROLLOUT=1 cluster has two workers (see KIND_NODES), so the spread has
+# a second node to use.
+rollout_keeps_ready() {
+  local label="app.kubernetes.io/instance=${RELEASE},app.kubernetes.io/component=main"
+  local samples="$WORK/rollout.jsonl" stop="$WORK/rollout.stop" window="$WORK/rollout.window.json" tool
+  tool="${ROLLOUT_GAP_TOOL:-$(dirname "${BASH_SOURCE[0]}")/rollout_gap.py}"
+  local interval="${ROLLOUT_POLL_INTERVAL:-2}" min_polls="${ROLLOUT_MIN_POLLS:-10}" max_gap
+  # Two app observations may be the interval plus one slow namespace read (15 s) and selector read (30 s) apart
+  # (rollout_gap.py DEFAULT_MAX_GAP).
+  max_gap="$(python3 -c 'import sys; print(45 + float(sys.argv[1]))' "$interval")"
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    "${ROLLOUT_SCALE_ARGS[@]}" \
+    --wait --timeout "$HELM_TIMEOUT" >/dev/null || die "rollout_keeps_ready: scaling the app to 2 replicas failed"
+  kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null \
+    || die "rollout_keeps_ready: the 2-replica app did not settle"
+  rm -f "$samples" "$stop"
+  python3 "$tool" snapshot "$NAMESPACE" "$window" || die "rollout_keeps_ready: cannot snapshot the pods"
+  python3 "$tool" sample "$NAMESPACE" "$label" "$samples" "$stop" --interval "$interval" &
+  local sampler=$! rc=0
+  BG_PIDS+=("$sampler")
+  # The upgrade waits for a valid baseline poll: otherwise the first poll could already contain a restart that the
+  # upgrade caused, and the baseline would absorb it.
+  local waited=0
+  until grep -q '"ready"' "$samples" 2>/dev/null; do
+    kill -0 "$sampler" 2>/dev/null || die "rollout_keeps_ready: the sampler exited before its first poll"
+    (( waited += 1 )) && sleep 1
+    (( waited <= ${ROLLOUT_BASELINE_TIMEOUT:-60} )) || { kill "$sampler" 2>/dev/null || true; die "rollout_keeps_ready: no baseline poll within ${ROLLOUT_BASELINE_TIMEOUT:-60}s"; }
+  done
+  # Disk and memory at the rollout's peak: a runner that is short of either shows up here, not as a mystery timeout.
+  (
+    while [[ ! -e "$stop" ]]; do
+      echo "${LOG_PREFIX}: rollout peak $(date +%T): $(df -h / | awk 'NR==2 {print "disk used " $3 " of " $2 ", free " $4}'), $(free -m | awk '/^Mem:/ {print "mem used " $3 " MB, available " $7 " MB"}')"
+      for _ in $(seq 20); do [[ -e "$stop" ]] || sleep 1; done
+    done
+  ) &
+  local monitor=$!
+  BG_PIDS+=("$monitor")
+  helm upgrade "$RELEASE" "$CHART" --namespace "$NAMESPACE" --reuse-values \
+    --set-string "podAnnotations.rollout-check=$(date +%s)" \
+    --wait --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    kubectl rollout status "deploy/${RELEASE}" -n "$NAMESPACE" --timeout "$HELM_TIMEOUT" >/dev/null || rc=$?
+  fi
+  : >"$stop"
+  kill "$monitor" 2>/dev/null || true
+  wait "$monitor" 2>/dev/null || true
+  wait "$sampler" || die "rollout_keeps_ready: the sampler failed"
+  BG_PIDS=()
+  [[ "$rc" -eq 0 ]] || die "rollout_keeps_ready: the upgrade did not complete (${rc})"
+  python3 "$tool" check "$samples" --min-samples "$min_polls" --max-gap "$max_gap" || die "rollout_keeps_ready: the rollout was not available or not observed (exit $?)"
+  # Only this window counts: an install-time OOM that recovered, or an old eviction event, is history.
+  python3 "$tool" window-check "$NAMESPACE" "$window" "$samples" \
+    || die "rollout_keeps_ready: a pod was evicted or OOMKilled during the rollout (exit $?)"
+  echo "${LOG_PREFIX}: rollout_keeps_ready ok"
+}
+if [[ "$VARIANT" == "eks" || "${SMOKE_ROLLOUT:-}" == "1" ]]; then rollout_keeps_ready; fi
 
 echo "${LOG_PREFIX}: ok (variant=${VARIANT}, core services healthy, UI 200)"

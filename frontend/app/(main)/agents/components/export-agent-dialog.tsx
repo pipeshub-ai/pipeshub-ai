@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { Callout, Flex, RadioGroup, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { isProcessedError } from '@/lib/api/api-error';
+import { asSentence, describeFailure } from '@/lib/api/error-description';
 import { ConfirmationDialog } from '@/workspace/components/confirmation-dialog';
 import { AgentsApi } from '../api';
 import { AgentConfigApi, exportFileName, type ExportVersion } from '../config-transfer';
@@ -77,8 +80,11 @@ export function ExportAgentDialog({
       const name = typeof document?.agent === 'object' && document.agent !== null ? String((document.agent as { name?: unknown }).name ?? agentName) : agentName;
       saveJson(document, exportFileName(name));
       onOpenChange(false);
-    } catch {
-      setError(t('agentTransfer.export.failed'));
+    } catch (err) {
+      // Why, in the server's words (an agent you may not export, a version that is gone), else the generic line.
+      const failed = t('agentTransfer.export.failed');
+      const reason = isProcessedError(err) ? describeFailure(err) : '';
+      setError(reason ? `${asSentence(failed)} ${reason}` : failed);
     } finally {
       setBusy(false);
     }
@@ -101,9 +107,7 @@ export function ExportAgentDialog({
             {t('agentTransfer.export.what')}
           </Text>
           {versions === null ? (
-            <Text size="2" color="gray">
-              {t('agentTransfer.export.loading')}
-            </Text>
+            <ListSkeleton variant="text" count={2} statusLabel={t('agentTransfer.export.loading')} />
           ) : (
             <RadioGroup.Root value={choice} onValueChange={setChoice} aria-label={t('agentTransfer.export.what')}>
               {choice === 'live' ? (

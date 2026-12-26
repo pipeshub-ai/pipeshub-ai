@@ -45,7 +45,7 @@ export class PgJournalStore implements JournalStore<Tx> {
       stamps.set(batch.streamId, ts);
       const { rows } = await k.query<{ last_seq: string }>(
         `/* pipeshub:harness.stream_counter_allocate */ INSERT INTO harness.stream_counters AS c
-           (org_id, stream_id, last_seq, ts, region) VALUES ($1, $2, $3, $4, $5)
+           (org_id, stream_id, last_seq, ts, region, refs_indexed) VALUES ($1, $2, $3, $4, $5, true)
          ON CONFLICT (org_id, stream_id) DO UPDATE SET last_seq = c.last_seq + excluded.last_seq, ts = excluded.ts
          RETURNING last_seq::text`,
         [batch.orgId, batch.streamId, count, ts, rowRegion()],

@@ -33,7 +33,7 @@ vi.mock('@/lib/hooks/use-is-mobile', () => ({ useIsMobile: () => false }));
 const ADDRESS = 'https://jira.acme-demo.example/browse/INC-2031';
 const OPEN = /^Open/;
 
-function searchResult(hideWeburl: boolean): SearchResultItem {
+function searchResult(hideWeburl: boolean, webUrl = ADDRESS): SearchResultItem {
   return {
     score: 0.9,
     citationType: 'vectordb|document',
@@ -42,16 +42,16 @@ function searchResult(hideWeburl: boolean): SearchResultItem {
       orgId: 'org-1', recordId: 'rec-1', virtualRecordId: 'vr-1',
       recordName: 'INC-2031: Synchronised billing retries', recordType: 'TICKET',
       origin: 'CONNECTOR', connector: 'JIRA', connectorId: 'demo-1',
-      webUrl: ADDRESS, hideWeburl,
+      webUrl, hideWeburl,
     },
   } as unknown as SearchResultItem;
 }
 
-function citation(hideWeburl: boolean): CitationData {
+function citation(hideWeburl: boolean, webUrl = ADDRESS): CitationData {
   return {
     citationId: 'c1', content: 'Every worker retried Stripe on the same 5s tick.', chunkIndex: 1,
     recordId: 'rec-1', recordName: 'INC-2031: Synchronised billing retries',
-    connector: 'JIRA', connectorId: 'demo-1', recordType: 'TICKET', webUrl: ADDRESS,
+    connector: 'JIRA', connectorId: 'demo-1', recordType: 'TICKET', webUrl,
     mimeType: 'text/markdown', extension: 'md', previewRenderable: true, hideWeburl,
     citationType: 'vectordb|document', origin: 'CONNECTOR',
   } as CitationData;
@@ -69,6 +69,11 @@ describe('SearchResultCard source link', () => {
     render(<Theme><SearchResultCard result={searchResult(true)} onOpenSource={vi.fn()} onPreview={vi.fn()} /></Theme>);
     expect(screen.queryAllByText(OPEN)).toHaveLength(0);
   });
+
+  it('offers no "Open" when the address is not a web link', () => {
+    render(<Theme><SearchResultCard result={searchResult(false, 'javascript:alert(1)')} onOpenSource={vi.fn()} onPreview={vi.fn()} /></Theme>);
+    expect(screen.queryAllByText(OPEN)).toHaveLength(0);
+  });
 });
 
 describe('ReferenceCard source link', () => {
@@ -79,6 +84,11 @@ describe('ReferenceCard source link', () => {
 
   it('offers no "Open in" when the address is hidden', () => {
     render(<Theme><ReferenceCard citation={citation(true)} currentTab="citation" /></Theme>);
+    expect(screen.queryAllByText(OPEN)).toHaveLength(0);
+  });
+
+  it('offers no "Open in" when the address is not a web link', () => {
+    render(<Theme><ReferenceCard citation={citation(false, 'javascript:alert(1)')} currentTab="citation" /></Theme>);
     expect(screen.queryAllByText(OPEN)).toHaveLength(0);
   });
 });

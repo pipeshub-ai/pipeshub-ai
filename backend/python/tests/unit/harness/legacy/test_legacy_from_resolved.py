@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -127,7 +128,10 @@ def test_leg10a_without_bindings_every_credential_is_read_as_today(rig: Rig) -> 
     _served(rig.agent_stream(header=rig.header()))
     reads = rig.world.config.reads
     assert reads.count(toolset_path("inst-1", "u-bob")) == reads.count(toolset_path("inst-2", "u-bob")) == 1
-    assert reads.count(mcp_credentials_path("u-bob")) == 1
+    # Read, then once more by the compare-and-set that stamps a record saved before targets were recorded.
+    assert reads.count(mcp_credentials_path("u-bob")) == 2
+    _served(rig.agent_stream(header=rig.header()))
+    assert rig.world.config.reads.count(mcp_credentials_path("u-bob")) == 3, "a stamped record is read once"
 
 
 def test_leg10a_a_binding_of_another_owner_is_not_this_turn_s(rig: Rig) -> None:
@@ -175,16 +179,17 @@ def test_leg10a_the_switches_the_header_carries_are_not_read_from_the_settings(r
     """Actions, skills and user context answer from the header (also where the loop's factory reads them); the
     MCP switch reads the settings document until its reader goes through the same path (slice A)."""
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads <= 1
+    extra = edition_defaults.agent_turn_live_settings_reads_extra()
+    assert rig.world.settings_reads <= 1 + extra
     assert rig.loop.flags == rig.loop.task_flags == [
         {"ENABLE_ACTIONS": True, "ENABLE_SKILLS": True, "ENABLE_USER_CONTEXT": True}
     ]
-    assert rig.world.settings_reads <= 1, "the loop's own reads answered from the header too"
+    assert rig.world.settings_reads <= 1 + extra, "the loop's own reads answered from the header too"
 
 
 def test_leg10a_no_switch_is_read_from_the_settings_document(rig: Rig) -> None:
     _served(rig.agent_stream(header=rig.header()))
-    assert rig.world.settings_reads == 0
+    assert rig.world.settings_reads == edition_defaults.agent_turn_live_settings_reads_extra()
 
 
 def test_leg10a_the_process_builds_one_verifier_and_reads_the_keys_once(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -299,9 +304,11 @@ def test_the_identity_compared_is_the_request_s_own_never_the_body_s(rig: Rig) -
     assert _refusal(rig.agent_stream(header=foreign)) == "resolved_subject_mismatch"
 
 
-def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``: the identity
-    the routes act as. Node signs ``sub`` for that identity; the client id is nobody's turn."""
+def test_a_client_credentials_caller_runs_nothing_even_with_a_header_for_the_identity_it_acts_as(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``auth.py`` replaces a client-credentials token's ``userId`` (the client id) by ``createdBy``, but no person is
+    behind it, so a turn Node signed for that identity does not make it one."""
     monkeypatch.delenv(POLICY_STORE_ENV, raising=False)
     token_claims = {
         "userId": "client-7", "client_id": "client-7", "createdBy": "u-bob", "orgId": "org-1",
@@ -309,10 +316,10 @@ def test_a_client_credentials_caller_is_the_identity_it_acts_as(world: World, mo
     }
     rig = Rig(world, monkeypatch, extra_users={"app": _normalize_regular_payload(dict(token_claims), "bearer")})
     as_identity = sign(claims(NOW, org="org-1", sub="u-bob", agent="shared", cid=CONVERSATION, access={"run": True}))
-    as_client = sign(claims(NOW, org="org-1", sub="client-7", agent="shared", cid=CONVERSATION, access={"run": True}))
-    assert _refusal(rig.agent_stream(caller="app", header=as_client)) == "resolved_subject_mismatch"
-    _served(rig.agent_stream(caller="app", header=as_identity))
-    assert rig.loop.user_info["userId"] == "u-bob"
+    response = rig.agent_stream(caller="app", header=as_identity)
+    assert response.status_code == 403
+    assert "unidentified users" in response.text
+    assert not rig.loop.calls
 
 
 # -- CPD10-24 -----------------------------------------------------------------------------------------------------
@@ -480,19 +487,37 @@ def test_cpd10_27_an_older_node_s_request_under_store_on_is_refused_never_served
 
 # -- CPD10-83 -----------------------------------------------------------------------------------------------------
 
-BASE_COMMIT = "f8b0e34a5"
+# v1.3.0 is the last release before the header (#6259). A tag on the public repo, so CI can fetch it; the unit job does.
+BASE_REF = "v1.3.0"
+# By URL, not origin: a fork or a downstream copy of the repo may not carry the tag.
+PUBLIC_REPO = "https://github.com/pipeshub-ai/pipeshub-ai.git"
+FETCH_BASE_REF = f"git fetch --no-tags --depth=1 {PUBLIC_REPO} +refs/tags/{BASE_REF}:refs/tags/{BASE_REF}"
 REPO = Path(__file__).resolve().parents[6]
+# Modules the release imported that main has since removed (#6448 moved telemetry into a plug-in). They are stubbed
+# so the release's own handler loads; none of them takes part in reading the request.
+REMOVED_SINCE_BASE = (
+    "app.telemetry",
+    "app.telemetry.event_buffer",
+    "app.telemetry.identity",
+    "app.telemetry.modules",
+    "app.telemetry.modules.schema_metrics",
+)
 
 
-def _base_route_module() -> types.ModuleType:
+def _base_route_module(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
     """``app/api/routes/agent.py`` as the release before this slice had it, loaded beside today's."""
     try:
         source = subprocess.run(
-            ["git", "-C", str(REPO), "show", f"{BASE_COMMIT}:backend/python/app/api/routes/agent.py"],
+            ["git", "-C", str(REPO), "show", f"{BASE_REF}:backend/python/app/api/routes/agent.py"],
             capture_output=True, text=True, check=True, timeout=30,
         ).stdout
     except (OSError, subprocess.SubprocessError) as exc:
-        pytest.skip(f"the base tree {BASE_COMMIT} is not readable here: {type(exc).__name__}")
+        pytest.fail(f"the release {BASE_REF} is not readable here ({type(exc).__name__}): {FETCH_BASE_REF}")
+    assert RESOLVED_TURN_HEADER.lower() not in source.lower(), f"{BASE_REF} already reads the header"
+    for name in REMOVED_SINCE_BASE:
+        monkeypatch.setitem(sys.modules, name, MagicMock(name=name))
+    # A real value, not a MagicMock, in the old handler's user_info["domain"].
+    sys.modules["app.telemetry.identity"].domain_from_email = lambda _email: None
     module = types.ModuleType("app.api.routes._agent_before_cpd10")
     module.__file__ = str(REPO / "backend/python/app/api/routes/agent.py")
     sys.modules[module.__name__] = module
@@ -506,8 +531,7 @@ def _base_route_module() -> types.ModuleType:
 def test_cpd10_83_the_route_of_the_release_before_ignores_the_header(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Skew: a Node that sends the header with a query service that does not know it. The old handler never reads
     the header (FastAPI hands a handler only what it asks for), so the turn is served from its own reads."""
-    base = _base_route_module()
-    assert RESOLVED_TURN_HEADER not in (base.__loader__ or "") and "resolved" not in vars(base)
+    base = _base_route_module(monkeypatch)
     rig = Rig(world, monkeypatch)
     monkeypatch.setattr(base, "run_agent_loop_stream", rig.loop)
     monkeypatch.setattr(base, "get_llm_for_chat", vars(sys.modules["app.api.routes.agent"])["get_llm_for_chat"])
@@ -527,6 +551,13 @@ def test_cpd10_83_the_route_of_the_release_before_ignores_the_header(world: Worl
     assert len(world.graph.calls_to("check_agent_permission")) == 2, "its own permission check, as before"
     assert world.reads_of(KEYS_NODE) == 0
     assert all("resolvedFlowRules" not in call["query_info"] for call in rig.loop.calls)
+
+
+@pytest.mark.parametrize("workflow", ["unit-test.yml", "harness-properties-nightly.yml"])
+def test_cpd10_83_ci_fetches_the_release_it_loads(workflow: str) -> None:
+    """A shallow checkout has no tags: every job that runs this file fetches the release, or the test above fails."""
+    text = (REPO / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    assert FETCH_BASE_REF in text
 
 
 # -- LEG-10a: the flow guard ---------------------------------------------------------------------------------------

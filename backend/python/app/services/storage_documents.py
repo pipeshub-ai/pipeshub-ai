@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 from yarl import URL
 
-from app.config.constants.service import DefaultEndpoints, config_node_constants
+from app.config.constants.service import DefaultEndpoints, Routes, config_node_constants
 from app.core.org_context import spawn_in_request
 from app.modules.transformers.blob_storage import (
     CustomMetadataEntry,
@@ -26,7 +26,9 @@ from app.modules.transformers.blob_storage import (
     _upload_succeeded,
 )
 from app.services.featureflag.platform_settings import PLATFORM_SETTINGS_KEY
+from app.utils.http_client_events import aiohttp_tracing
 from app.utils.jwt import generate_jwt
+from app.utils.request_context import inject_request_headers
 
 if TYPE_CHECKING:
     import logging
@@ -43,12 +45,15 @@ _TIMEOUT = aiohttp.ClientTimeout(total=90)
 #: (``KB_UPLOAD_LIMITS.defaultMaxFileSizeBytes``, ``knowledge_base/constants/kb.constants.ts``).
 DEFAULT_UPLOAD_LIMIT_BYTES = 30 << 20
 
+#: Where the knowledge base upload files its documents (``knowledge_base/utils/utils.ts``, ``createPlaceholderDocument``).
+KB_UPLOADS_PREFIX = "PipesHub/KnowledgeBase/private/"
+
 
 class StorageUploadError(Exception):
     """The storage service did not store the document.
 
-    ``status`` is the service's HTTP status when it answered (413 is set by ``create`` for a 400 that is
-    an oversize file); ``limit_bytes`` is the upload limit read at that moment for a 413.
+    ``status`` is the service's HTTP status when it answered; ``limit_bytes`` is the upload limit read at that
+    moment for a 413 (a file over the platform limit).
     """
 
     def __init__(self, message: str, *, status: int | None = None, limit_bytes: int | None = None) -> None:
@@ -147,6 +152,10 @@ class StorageDocumentInfo:
     untrusted_reason: str | None = None
     #: The document's ``customMetadata`` as a mapping. Anyone who can upload can set these, so they prove nothing alone.
     tags: dict[str, str] = field(default_factory=dict)
+    #: The folder the document was filed under (``documentPath``); None when the answer has none.
+    document_path: str | None = None
+    #: A verified answer found no stored object where the row says one is (a file gone from the disk or bucket).
+    object_missing: bool = False
 
     @property
     def if_match_header(self) -> str | None:
@@ -249,7 +258,39 @@ def parse_document_info(body: object, *, verify: bool) -> StorageDocumentInfo | 
         settled=fp.get("settled") if fp and isinstance(fp.get("settled"), bool) else None,
         untrusted_reason=why,
         tags=_tags_of(document),
+        document_path=document.get("documentPath") if isinstance(document.get("documentPath"), str) else None,
+        object_missing=bool(fp and fp.get("objectMissing") is True),
     )
+
+
+@dataclass(frozen=True)
+class ConnectorDocument:
+    """One row of a connector's document listing. ``tags`` are the string ``customMetadata`` entries."""
+
+    document_id: str
+    document_name: str | None
+    document_path: str | None
+    created_at: int | None
+    tags: dict[str, str] = field(default_factory=dict)
+
+
+def parse_connector_documents(body: object) -> tuple[list[ConnectorDocument], str | None]:
+    """The documents and the next cursor of one ``GET /internal/connector/:id/documents`` page."""
+    rows = body.get("documents") if isinstance(body, dict) else None
+    docs: list[ConnectorDocument] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("documentId"), str) or not row["documentId"]:
+            continue
+        tags = row.get("tags")
+        docs.append(ConnectorDocument(
+            document_id=row["documentId"],
+            document_name=row.get("documentName") if isinstance(row.get("documentName"), str) else None,
+            document_path=row.get("documentPath") if isinstance(row.get("documentPath"), str) else None,
+            created_at=_as_int(row.get("createdAt")),
+            tags={k: v for k, v in tags.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(tags, dict) else {},
+        ))
+    nxt = body.get("next") if isinstance(body, dict) else None
+    return docs, nxt if isinstance(nxt, str) and nxt else None
 
 
 def document_id_from_upload(headers: Mapping[str, str], data: object) -> str | None:
@@ -293,7 +334,7 @@ class StorageDocuments:
         size = os.path.getsize(file_path)
         tag_list: list[CustomMetadataEntry] = [{"key": k, "value": v} for k, v in tags.items()]
         try:
-            async with aiohttp.ClientSession(timeout=_TIMEOUT) as session:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=_TIMEOUT) as session:
                 with open(file_path, "rb") as source:
                     form = aiohttp.FormData()
                     form.add_field("file", source, filename=f"{name}.{extension}", content_type=content_type)
@@ -304,7 +345,7 @@ class StorageDocuments:
                     async with session.post(
                         f"{base}/api/v1/document/internal/upload",
                         data=form,
-                        headers={"Authorization": f"Bearer {token}"},
+                        headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
                         allow_redirects=False,
                     ) as resp:
                         if resp.status in _REDIRECTS:
@@ -314,10 +355,13 @@ class StorageDocuments:
                             if doc_id:
                                 return doc_id
                             raise StorageUploadError("the storage service did not return a document id")
-                        if resp.status == 400:
-                            # The route answers 400 with free text for a file over the platform limit (multer's
-                            # LIMIT_FILE_SIZE, ``fp.service.ts:146-151,226-229``), never 413.
-                            await self._explain_400(size)
+                        if resp.status == 413:
+                            # A file over the platform limit (multer's LIMIT_FILE_SIZE): say which limit, read fresh.
+                            raise StorageUploadError(
+                                "the file is larger than the platform upload limit",
+                                status=413,
+                                limit_bytes=await self.upload_limit(use_cache=False),
+                            )
                         raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
         except StorageUploadError:
             raise
@@ -333,12 +377,6 @@ class StorageDocuments:
             raise StorageUploadError(f"the upload limit could not be read: {type(e).__name__}") from e
         return parse_upload_limit(settings)
 
-    async def _explain_400(self, size: int) -> None:
-        """Raise the 413 a 400 means when the file is larger than the limit now (read fresh); else return."""
-        limit = await self.upload_limit(use_cache=False)
-        if size > limit:  # multer's check is ``>``: a file of exactly the limit is stored
-            raise StorageUploadError("the file is larger than the platform upload limit", status=413, limit_bytes=limit)
-
     async def exists(self, org_id: str, document_id: str) -> bool:
         """Whether the storage service still has the document (absent or soft-deleted is False).
 
@@ -347,8 +385,8 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
-                f"{base}/api/v1/document/internal/{document_id}", headers={"Authorization": f"Bearer {token}"},
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=15)) as session, session.get(
+                f"{base}/api/v1/document/internal/{document_id}", headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return False
@@ -371,10 +409,10 @@ class StorageDocuments:
         base = await self._storage_url()
         params = {"verify": "1"} if verify else None
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
                 f"{base}/api/v1/document/internal/{document_id}",
                 params=params,
-                headers={"Authorization": f"Bearer {token}"},
+                headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
             ) as resp:
                 if resp.status in (404, 410):
                     return None
@@ -410,12 +448,12 @@ class StorageDocuments:
         token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
         base = await self._storage_url()
         route = f"{base}/api/v1/document/internal/{document_id}/download"
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
+        session = aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60))
         try:
             if info.storage_vendor == "local":
-                resp = await session.get(route, params={"ifMatch": etag}, headers={"Authorization": f"Bearer {token}", **range_header})
+                resp = await session.get(route, params={"ifMatch": etag}, headers=inject_request_headers({"Authorization": f"Bearer {token}", **range_header}))
             else:
-                hop = await session.get(route, headers={"Authorization": f"Bearer {token}"})
+                hop = await session.get(route, headers=inject_request_headers({"Authorization": f"Bearer {token}"}))
                 try:
                     if hop.status != 200:
                         raise StorageUploadError(f"the storage service answered {hop.status}")
@@ -461,7 +499,7 @@ class StorageDocuments:
         async def one(session: aiohttp.ClientSession, doc_id: str) -> StorageDocumentInfo | None:
             async with gate:
                 try:
-                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers={"Authorization": f"Bearer {token}"}) as resp:
+                    async with session.get(f"{base}/api/v1/document/internal/{doc_id}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"})) as resp:
                         if resp.status in (404, 410):
                             return None
                         if resp.status != 200:
@@ -475,7 +513,7 @@ class StorageDocuments:
             return parsed
 
         ids = list(dict.fromkeys(document_ids))
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session:
             tasks = [spawn_in_request(one(session, i)) for i in ids]
             try:
                 results = await asyncio.gather(*tasks)
@@ -486,6 +524,76 @@ class StorageDocuments:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 raise
         return dict(zip(ids, results, strict=True))
+
+    async def page_connector_documents(
+        self, org_id: str, connector_id: str, *, path: str | None, after: str | None, limit: int,
+    ) -> tuple[list[ConnectorDocument], str | None]:
+        """One page of the connector's live documents (only those uploaded to ``path`` when given) and the next cursor.
+
+        Raises ``StorageUploadError`` for any answer but 200 or a transport failure.
+        """
+        token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
+        base = await self._storage_url()
+        params: dict[str, str | int] = {"limit": limit}
+        if path:
+            params["path"] = path
+        if after:
+            params["after"] = after
+        try:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=30)) as session, session.get(
+                f"{base}{Routes.STORAGE_CONNECTOR_DOCUMENTS.value.format(connector_id=connector_id)}",
+                params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
+            ) as resp:
+                if resp.status != 200:
+                    raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
+                body = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
+            raise StorageUploadError(f"the storage service could not be reached: {type(e).__name__}") from e
+        return parse_connector_documents(body)
+
+    async def page_kb_uploads(
+        self,
+        org_id: str,
+        *,
+        created_after: int,
+        created_before: int,
+        after: dict[str, str] | None,
+        scan: int = 2000,
+        prefix: str = KB_UPLOADS_PREFIX,
+    ) -> tuple[list[dict[str, Any]], dict[str, str] | None]:
+        """One page of the org's documents filed under ``prefix`` and created in ``[created_after, created_before)``.
+
+        Returns ``(items, next)``: each item is ``{_id, createdAt, awaitingDirectUpload, tags}``, and ``next`` is the
+        cursor of the following page (``{afterPath, afterId}``), None once the prefix is exhausted. Raises
+        ``StorageUploadError`` for any answer but 200 or a transport failure.
+        """
+        token = await generate_jwt(self.config_service, {"orgId": org_id, "scopes": ["storage:token"]})
+        base = await self._storage_url()
+        params: dict[str, str] = {
+            "prefix": prefix,
+            "createdAfter": str(created_after),
+            "createdBefore": str(created_before),
+            "scan": str(scan),
+        }
+        if after:
+            params["afterPath"] = after["afterPath"]
+            params["afterId"] = after["afterId"]
+        try:
+            async with aiohttp.ClientSession(**aiohttp_tracing("storage"), timeout=aiohttp.ClientTimeout(total=60)) as session, session.get(
+                f"{base}{Routes.STORAGE_UPLOADS_PAGE.value}", params=params, headers=inject_request_headers({"Authorization": f"Bearer {token}"}),
+            ) as resp:
+                if resp.status != 200:
+                    raise StorageUploadError(f"the storage service answered {resp.status}", status=resp.status)
+                body = await resp.json()
+        except (aiohttp.ClientError, TimeoutError, OSError) as e:
+            raise StorageUploadError(f"the storage service could not be reached: {type(e).__name__}") from e
+        if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+            raise StorageUploadError("the storage service answered without a page")
+        items = [i for i in body["items"] if isinstance(i, dict) and isinstance(i.get("_id"), str)]
+        nxt = body.get("next")
+        if isinstance(nxt, dict) and isinstance(nxt.get("afterPath"), str) and isinstance(nxt.get("afterId"), str):
+            return items, {"afterPath": nxt["afterPath"], "afterId": nxt["afterId"]}
+        return items, None
 
     async def _put_presigned(
         self, session: aiohttp.ClientSession, resp: aiohttp.ClientResponse, file_path: str, size: int

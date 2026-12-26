@@ -27,6 +27,9 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import EntityType, Permission, PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -142,6 +145,7 @@ def connector():
         dep.on_new_records = AsyncMock()
         dep.on_new_app_users = AsyncMock()
         dep.on_new_record_groups = AsyncMock()
+        dep.skips_permission_writes = AsyncMock(return_value=False)
         dep.on_new_user_groups = AsyncMock()
         dep.on_record_deleted = AsyncMock()
         dep.on_record_metadata_update = AsyncMock()
@@ -166,6 +170,7 @@ def connector():
             scope="personal",
             created_by="test-user-id",
         )
+        stub_source_accounts(conn)
         conn.sync_filters = FilterCollection()
         conn.indexing_filters = FilterCollection()
         conn.admin_client = MagicMock()
@@ -2255,10 +2260,15 @@ class TestForeignSharedDrive:
         ]
         assert json.loads(state["foreign_limited_subtrees"]["reopened"]) == []
 
-    @pytest.mark.parametrize(("drive", "inherits"), [("0APG", False), ("own-drive", True)], ids=["foreign", "own"])
-    async def test_a_readable_item_with_a_hidden_unknown_folder_inherits_only_in_an_own_drive(
-        self, connector, drive, inherits
+    @pytest.mark.parametrize(
+        ("drive", "stored_in", "inherits"),
+        [("0APG", None, False), ("own-drive", None, False), ("own-drive", "0OLD", False), ("own-drive", "own-drive", True)],
+        ids=["foreign", "own-new", "own-moved-in", "own-stored-at-the-root"],
+    )
+    async def test_a_readable_item_with_a_hidden_unknown_folder_does_not_inherit(
+        self, connector, drive, stored_in, inherits
     ) -> None:
+        """Hung off the drive's group it could skip a limited folder above it; one stored at the root has none."""
         self._store(connector)
         batch = DrivePermissionBatch(
             [Permission(email="w@example.com", type=PermissionType.WRITE, entity_type=EntityType.USER)],
@@ -2266,7 +2276,12 @@ class TestForeignSharedDrive:
         )
         connector._fetch_permissions = AsyncMock(return_value=(batch, False, []))
         connector._drive_sharing_readers = AsyncMock(return_value=set())
-        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=None)
+        stored = stored_in and MagicMock(id="rec-1", external_record_group_id=stored_in, parent_external_record_id=None,
+                                         parent_record_type=None, record_name="test.txt")
+        connector.data_entities_processor.get_record_by_external_id = AsyncMock(return_value=stored)
+        connector.data_entities_processor.inheritance_when_unreadable = AsyncMock(
+            side_effect=lambda _c, record_id: record_id is not None
+        )
         metadata = _make_file_metadata(parents=["x"], owners=[])
         del metadata["parents"]
         metadata["driveId"], metadata["capabilities"] = drive, {"canShare": True}
@@ -2276,6 +2291,40 @@ class TestForeignSharedDrive:
         )
 
         assert result.record.inherit_permissions is inherits
+        assert connector._fetch_permissions.await_args.kwargs["keep_managers"] is not inherits
+
+    async def test_a_new_item_of_an_own_drive_with_a_hidden_folder_keeps_the_viewers_own_grant(self, connector) -> None:
+        metadata = self._own_drive_viewer(connector, None, inherits=False)
+
+        result = await connector._process_drive_item(
+            metadata=metadata, user_id="u1", user_email="viewer@example.com", drive_id="own-drive", is_shared_drive=True
+        )
+
+        assert result.record.inherit_permissions is False
+        assert [p.email for p in result.new_permissions] == ["viewer@example.com"]
+
+    async def test_a_managers_read_is_not_shared_between_readers_who_see_the_folder_and_who_do_not(self, connector) -> None:
+        connector._drive_member_email_list = AsyncMock(return_value=["a@example.com", "b@example.com"])
+        connector._read_as_drive_manager = AsyncMock(return_value=(DrivePermissionBatch([], saw_permission_details=True), False, []))
+
+        for email, hidden in (("a@example.com", True), ("b@example.com", False), ("b@example.com", True)):
+            await connector._permissions_as_drive_manager("file-1", "own-drive", email, {"keep_managers": hidden})
+
+        assert [c.args[3]["keep_managers"] for c in connector._read_as_drive_manager.await_args_list] == [True, False]
+
+    async def test_nothing_is_asked_or_written_while_the_source_access_is_not_copied(self, connector) -> None:
+        state = self._store(connector)
+        connector._copies_no_source_access = AsyncMock(return_value=True)
+
+        await connector._note_foreign_drives_reached(self._user("v@example.com"), [self.FOREIGN])
+        await connector._prune_foreign_drives()
+        await connector._read_reopened_drives_again()
+        await connector._check_foreign_limited_subtrees()
+
+        assert state == {}
+        connector._shared_drive_exists.assert_not_awaited()
+        connector.drive_delta_sync_point.read_sync_point.assert_not_awaited()
+        connector.data_entities_processor.on_new_record_groups.assert_not_awaited()
 
     async def test_a_failed_removal_does_not_stop_the_other_members_check(self, connector) -> None:
         state = self._store(connector)
@@ -2371,4 +2420,3 @@ class TestForeignSharedDrive:
 
         connector._leaver_still_opens.assert_not_awaited()
         dep.delete_permission_from_record.assert_not_awaited()
-

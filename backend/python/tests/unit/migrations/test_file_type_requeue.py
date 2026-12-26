@@ -11,6 +11,7 @@ import pytest
 
 from app.config import file_types
 from app.config.constants.arangodb import Connectors, OriginTypes, ProgressStatus
+from app.core import org_context
 from app.migrations.file_type_requeue import gate_v1
 from app.migrations.file_type_requeue.migration import (
     FLAG_KEY,
@@ -22,6 +23,7 @@ from app.migrations.file_type_requeue.migration import (
 )
 from app.models.entities import FileRecord, RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from tests.support.config_double import bridge_cas_class
 
 FTNS = ProgressStatus.FILE_TYPE_NOT_SUPPORTED.value
 OCTET = "application/octet-stream"
@@ -96,6 +98,7 @@ class FakeGraph:
         return self.records[key].indexing_status
 
 
+@bridge_cas_class
 class FakeConfig:
     def __init__(self, values: dict[str, Any] | None = None, *, fail: set[str] | None = None) -> None:
         self.values = dict(values or {})
@@ -234,12 +237,146 @@ async def test_a_run_whose_flag_was_not_saved_moves_and_sends_nothing_twice() ->
 
 
 async def test_a_flag_of_an_older_registry_runs_it_again() -> None:
-    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])
-    config = FakeConfig({FLAG_KEY: {"version": file_types.REGISTRY_VERSION - 1, "skipped_disabled": []}})
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "deck.pptm", ext="pptm")])
+    # Version 1: docm became indexable at 2, so its refused records are looked at again.
+    config = FakeConfig({FLAG_KEY: {"version": 1, "skipped_disabled": []}})
 
     _, config, kafka = await _run(graph, config=config)
 
-    assert kafka.ids() == ["r1"] and config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+    assert "r1" in kafka.ids() and config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+
+
+async def test_a_flag_after_a_type_was_added_looks_only_at_the_types_added_since() -> None:
+    """From version 3 only pptm (routed at 4) and the raster types changed: a refused docm (read since 2) stays as it is."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.bmp", ext="bmp")])
+    config = FakeConfig({FLAG_KEY: {"version": 3, "skipped_disabled": []}})
+
+    _, _, kafka = await _run(graph, config=config)
+
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+
+
+async def test_a_raster_image_refused_at_registry_version_7_is_requeued_once() -> None:
+    """Version 8 made gif, bmp and tiff indexable: a refused record the gate now reads as one of them is taken back, by
+    its extension or by its mime alone, on an install whose version-7 run already took back its Cython files. A refused
+    record of a type that was already read stays as it is."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "scan.tif", ext="tif"), _file("r2", "fax", ext=None, mime="image/tiff"),
+        _file("r3", "logo.gif", ext="gif"), _file("r4", "x.zzqx", ext="zzqx"),
+        _file("r5", "plan.docm", ext="docm"), _file("r6", "scan.zzqx", ext="zzqx", mime="image/tiff"),
+        _file("r7", "_tree.pyx", ext="pyx"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 7, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
+    assert graph.status("r4") == FTNS and graph.status("r5") == FTNS and graph.status("r7") == FTNS
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION == 8
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
+async def test_a_type_held_back_before_a_version_bump_is_still_taken_back_once_turned_on() -> None:
+    """A run the bump alone asked for looks only at the raster types: the docm records a version-7 run held back, with
+    docm still off, stay in the flag, so turning docm on later takes them back."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.tif", ext="tif")])
+    config = FakeConfig({
+        FLAG_KEY: {"version": 7, "skipped_disabled": ["docm"], "skipped_disabled_by_org": {"org-1": ["docm"]}},
+        file_types.FILE_TYPES_CONFIG_KEY: {"disabled": ["docm"]},
+    })
+
+    _, config, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert config.values[FLAG_KEY]["skipped_disabled_by_org"] == {"org-1": ["docm"]}
+
+    config.values[file_types.FILE_TYPES_CONFIG_KEY] = {"disabled": []}
+    _, _, again = await _run(graph, config=config)
+    assert again.ids() == ["r1"]
+
+
+async def test_a_type_turned_off_after_the_last_run_is_still_taken_back_once_turned_on() -> None:
+    """The version-7 run saw docm on; docm was turned off afterwards and a docm upload refused as turned off. The run the
+    version bump asks for looks only at the raster types, so it never reads that record: the flag records the types
+    turned off at each run, and turning docm back on still takes the record back."""
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm"), _file("r2", "scan.tif", ext="tif")])
+    config = FakeConfig({
+        FLAG_KEY: {"version": 7, "skipped_disabled": [], "skipped_disabled_by_org": {"org-1": []}},
+        file_types.FILE_TYPES_CONFIG_KEY: {"disabled": ["docm"]},
+    })
+    _, config, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert config.values[FLAG_KEY]["disabled_by_org"] == {"org-1": ["docm"]}
+
+    config.values[file_types.FILE_TYPES_CONFIG_KEY] = {"disabled": []}
+    _, config, again = await _run(graph, config=config)
+    assert again.ids() == ["r1"]
+    assert config.values[FLAG_KEY]["disabled_by_org"] == {"org-1": []}
+
+    _, _, nothing = await _run(graph, config=config)
+    assert nothing.events == []
+
+
+async def test_scope_from_a_version_3_flag_still_takes_back_every_type_added_since() -> None:
+    """A v3 flag: pptm (route since 4), markdown (5), p7m (6), Cython (7) and the raster types (8) are all taken back."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "deck.pptm", ext="pptm"), _file("r2", "notes.markdown", ext="markdown"),
+        _file("r3", "contract.pdf.p7m", ext="p7m"), _file("r4", "scan.tiff", ext="tiff"), _file("r5", "x.zzqx", ext="zzqx"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 3, "skipped_disabled": []}})
+    _, config, kafka = await _run(graph, config=config)
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r4"] and graph.status("r5") == FTNS
+
+
+async def test_a_signed_envelope_refused_at_registry_version_5_is_requeued_once() -> None:
+    """A .p7m is judged as the file it holds from version 6: the ones that hold a readable file are taken back."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "contract.pdf.p7m", ext="p7m"), _file("r2", "invoice.xml.p7m", ext="p7m"),
+        _file("r3", "contract.p7m", ext="p7m"), _file("r4", "plan.docm", ext="docm"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 5, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    # The bump only added the envelope: another refused type's records stay as they are.
+    assert kafka.ids() == ["r1"] and all(graph.status(r) == FTNS for r in ("r2", "r3", "r4"))
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
+async def test_a_markdown_file_refused_at_registry_version_4_is_requeued_once() -> None:
+    """`.markdown` became readable after version 4: an install already at 4 must still take its refused records back."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "notes.markdown", ext="markdown"), _file("r2", "x.zzqx", ext="zzqx"), _file("r3", "plan.docm", ext="docm"),
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+    # A bump that only added an extension takes back that extension's records, not every refused type's.
+    assert kafka.ids() == ["r1"] and graph.status("r2") == FTNS and graph.status("r3") == FTNS
+    assert config.values[FLAG_KEY]["version"] == file_types.REGISTRY_VERSION
+
+    _, _, again = await _run(graph, config=config)
+    assert again.events == []
+
+
+async def test_source_types_are_taken_back_at_version_4_by_the_extension_the_gate_judges() -> None:
+    """The scope reads the gate's judged extension: a name stands in for an extension the event calls "unknown", but not for an
+    empty one, which the handler refuses again (so it is not re-sent)."""
+    graph = FakeGraph([DRIVE], [
+        _file("r1", "BUILD.gn", ext=None, record_type=RecordType.CODE_FILE),
+        _file("r2", "notes.markdown", ext="unknown"),
+        _file("r3", "node.idl", ext="unknown", record_type=RecordType.CODE_FILE),
+        _file("r4", "plan.docm", ext="docm"),
+        _file("r5", "other.markdown", ext=None),
+        _file("r6", "readme.zzqx", ext="markdown"),  # the stored extension decides, not the name
+    ])
+    config = FakeConfig({FLAG_KEY: {"version": 4, "skipped_disabled": []}})
+
+    _, _, kafka = await _run(graph, config=config)
+
+    assert sorted(kafka.ids()) == ["r1", "r2", "r3", "r6"]
+    assert graph.status("r4") == FTNS and graph.status("r5") == FTNS
 
 
 async def test_the_switch_off_skips_it_without_a_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -730,3 +867,73 @@ def test_a_pdf_refused_for_its_page_count_is_never_selected() -> None:
 
     record = _file("long", "big.pdf", ext="pdf", mime="application/pdf", reason=pdf_over_page_limit(900))
     assert is_selected(record, {"mimeType": "application/pdf", "reason": pdf_over_page_limit(900)}, frozenset()) == (False, None)
+
+
+async def test_a_type_one_org_turned_off_is_held_back_for_that_org_only() -> None:
+    """The indexer reads the setting in the record's org, so this does too: another org's records are not held back."""
+    other = {**DRIVE, "_key": "c-other", "orgId": "org-2"}
+    graph = FakeGraph([DRIVE, other], [
+        _file("r1", "plan.docm", ext="docm"), _file("r2", "plan.docm", ext="docm", connector="c-other"),
+    ])
+    graph.records["r2"].org_id = "org-2"
+    off = {"org-1"}
+
+    class PerOrgConfig(FakeConfig):
+        async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+            if key == file_types.FILE_TYPES_CONFIG_KEY:
+                return {"disabled": ["docm"] if org_context.current_org_id() in off else []}
+            return await super().get_config(key, use_cache, raise_on_error=raise_on_error)
+
+    config = PerOrgConfig()
+    _, _, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert config.values[FLAG_KEY]["skipped_disabled_by_org"] == {"org-1": ["docm"]}
+
+    _, _, nothing = await _run(graph, config=config)
+    assert nothing.events == []  # org-2 allowing the type is no reason to walk again
+
+    off.clear()
+    _, _, again = await _run(graph, config=config)
+    assert again.ids() == ["r1"]
+
+
+async def test_a_flag_written_before_types_were_held_back_per_org_is_still_read() -> None:
+    graph = FakeGraph([DRIVE], [_file("r1", "plan.docm", ext="docm")])
+    flag = {"version": file_types.REGISTRY_VERSION, "skipped_disabled": ["docm"]}
+    config = FakeConfig({FLAG_KEY: dict(flag), file_types.FILE_TYPES_CONFIG_KEY: {"disabled": ["docm"]}})
+
+    _, _, held = await _run(graph, config=config)
+    assert held.events == [] and graph.pages == 0
+
+    config.values[file_types.FILE_TYPES_CONFIG_KEY] = {"disabled": []}
+    _, _, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r1"]
+
+
+async def test_an_org_whose_setting_cannot_be_read_waits_and_the_others_run() -> None:
+    other = {**DRIVE, "_key": "c-other", "orgId": "org-2"}
+    graph = FakeGraph([DRIVE, other], [
+        _file("r1", "plan.docm", ext="docm"), _file("r2", "plan.docm", ext="docm", connector="c-other"),
+    ])
+    graph.records["r2"].org_id = "org-2"
+
+    class OneUnreadable(FakeConfig):
+        async def get_config(self, key: str, use_cache: bool = True, *, raise_on_error: bool = False) -> Any:  # noqa: ANN401
+            if key == file_types.FILE_TYPES_CONFIG_KEY and org_context.current_org_id() == "org-1":
+                raise RuntimeError("cannot decrypt")
+            return await super().get_config(key, use_cache, raise_on_error=raise_on_error)
+
+    config = OneUnreadable()
+    _, _, kafka = await _run(graph, config=config)
+    assert kafka.ids() == ["r2"] and graph.status("r1") == FTNS
+    assert FLAG_KEY not in config.values  # org-1's records are still owed
+
+
+async def test_a_cython_file_refused_at_registry_version_6_is_requeued() -> None:
+    """.pyx and .pxd became readable at version 7 (the Python grammar): their refused records come back, others stay."""
+    graph = FakeGraph([DRIVE], [_file("r1", "_tree.pyx", ext="pyx"), _file("r2", "x.zzqx", ext="zzqx")])
+    config = FakeConfig({FLAG_KEY: {"version": 6, "skipped_disabled": []}})
+
+    _, config, kafka = await _run(graph, config=config)
+
+    assert kafka.ids() == ["r1"] and graph.status("r2") == FTNS

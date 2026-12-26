@@ -20,6 +20,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
+from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 
 _BIND = re.compile(r"@@?[A-Za-z_][A-Za-z0-9_]*")
@@ -83,22 +84,27 @@ class _Hub:
             "enrich": [{"i": 0, "row": row}],
             "enrich_exact": [{"i": 0, "row": {**row, "khStub": True, "khAsk": True}}],
             # the frontier of a row whose rules list nothing, read apart
-            "frontier": [{"h": "records/r1", "kids": ["k1"]}],
+            "frontier": [{"h": "records/r1", "kids": ["k1"], "stubs": True}],
+            # a stub child no walk from the App reaches, which the check is asked about (`_kh_v3_open_stubs`)
+            "open_stubs": ["records/s9"],
+            "open_stubs_decided": ["records/s9"],
             "enrich_exact_stubs": [{"i": 0, "hasChildren": False}],
             # one hop of a browse's rules and the children they leave undecided, in one statement
-            "step_app_undecided": [{"walked": ["records/r1"], "undecided": ["records/u1"]}],
-            "step_browse_undecided": [{"walked": ["records/r3"], "undecided": ["records/u1"]}],
+            "step_app_undecided": [{"walked": ["records/r1"], "undecided": ["records/u1"], "stubs": True}],
+            "step_browse_undecided": [{"walked": ["records/r3"], "undecided": ["records/u1"], "stubs": True}],
             "check:targets": [target],
             "check:seeds": [{"node": "p1", "seed": "s2"}],
             "slim": [["records/r1", "record", "a"]],
             "sidebar_rows": [["records/r1", True, False]],
             "connector": ["app1"],
             "name_matches": ["records/r1"],
+            "name_matches_app": ["records/r1"],
+            "count_below": [IGraphDBProvider._KH_NAME_FIRST_MIN_BELOW],
             "own_groups": ["recordGroups/g1"],
         }
         # A walk asks level by level until a level finds nothing new.
         self._levels = {"step_app": ["records/r1"], "step_open": ["records/r2"],
-                        "step_browse": ["records/r3"], "step_browse_open": ["records/r3"],
+                        "step_browse": ["records/r3"], "step_browse_within": ["records/r1"], "step_browse_open": ["records/r3"],
                         "step_up": ["records/s1"],
                         "step_app_within": ["records/r1"], "step_open_within": ["records/r2"],
                         "step_hier": ["records/r1"]}

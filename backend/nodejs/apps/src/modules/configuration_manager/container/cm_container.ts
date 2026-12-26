@@ -39,7 +39,9 @@ export class ConfigurationManagerContainer {
     // Initialize and bind services
     await this.initializeServices(container, appConfig);
 
-    this.instance = container;
+    // On this class, not on `this`: a subclass's initialize then fills the same
+    // slot, so getInstance() answers from this class or from the subclass.
+    ConfigurationManagerContainer.instance = container;
     return container;
   }
 
@@ -159,7 +161,7 @@ export class ConfigurationManagerContainer {
           },
         );
       } finally {
-        this.instance = null!;
+        ConfigurationManagerContainer.instance = null!;
       }
     }
   }

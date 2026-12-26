@@ -40,6 +40,9 @@ fields:
   review_name:
     required: false
     type: array
+  state_category:
+    required: false
+    type: string
   status:
     required: false
     type: string

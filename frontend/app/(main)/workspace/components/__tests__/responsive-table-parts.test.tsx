@@ -63,7 +63,7 @@ describe('EntityDataTable', () => {
     expect(screen.getByRole('checkbox', { name: 'Select all' })).toBeTruthy();
   });
 
-  it('announces a refresh on phones while rows stay on screen', () => {
+  it('keeps its rows while it reloads, with no spinner and no skeleton', () => {
     mobile.value = true;
     mobile.belowDesktop = true;
     render(
@@ -78,7 +78,8 @@ describe('EntityDataTable', () => {
         />
       </Theme>,
     );
-    expect(screen.getByLabelText('Refreshing...').getAttribute('aria-live')).toBe('polite');
+    expect(screen.queryByLabelText('Refreshing...')).toBeNull();
+    expect(document.querySelector('.skeleton-shimmer')).toBeNull();
     expect(screen.getByText('a')).toBeTruthy();
   });
 

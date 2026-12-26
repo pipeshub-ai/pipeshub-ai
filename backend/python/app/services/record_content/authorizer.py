@@ -1,6 +1,6 @@
 """`TieredRecordAuthorizer` — cheapest-first, no bypass.
 
-Three tiers, each a real check:
+Four tiers, each a real check:
 
 0. The record is live. A record in the trash keeps its permission edges so it
    can be restored, and tier 2 would otherwise grant access from the edge alone.
@@ -10,6 +10,11 @@ Three tiers, each a real check:
    connector and collection records by the permission model, and artifacts
    and chat attachments (records outside every App) by a grant on the record
    itself. Every id of a call is decided in one check (SYNC4 S8).
+3. Chat content (a chat attachment or artifact tier 2 did not grant): the
+   installed `ChatContentAccess` decides. When it says graph edges do not
+   grant chat content, tier 2 counts nothing on a chat attachment or
+   artifact, so this tier decides for its uploader too. Only `authorize`
+   asks it; `readable` and `decide` answer from tiers 0-2.
 
 A direct user-to-record edge is not accepted on its own: it would skip the
 STRICT/RESTRICTED rule and the connector gate, and these bytes leave the
@@ -22,11 +27,17 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Literal
 
+from app.config.constants.arangodb import RecordTypes
 from app.harness.contracts.generated.pipeshub.citation_source import (
     PipeshubLiveSource,
     PipeshubRecordSource,
 )
 from app.models.citation_source import indexed_copy_connectors
+from app.modules.authz.chat_content_access import (
+    ChatContentAccess,
+    get_chat_content_access,
+    is_chat_content,
+)
 from app.services.artifact_registry.access import ArtifactNotFoundError
 from app.services.graph_db.common.record_visibility import is_live_record
 
@@ -42,12 +53,18 @@ if TYPE_CHECKING:
 
     from app.harness.knowledge.service import KnowledgePublications
     from app.services.artifact_registry.models import Actor
+    from app.services.graph_db.interface.graph_db_provider import AccessCheck
 
 SourceStatus = Literal["readable", "denied", "unresolved"]
 
 logger = logging.getLogger(__name__)
 
 __all__ = ["SourceStatus", "TieredRecordAuthorizer"]
+
+
+def _is_artifact(record: object) -> bool:
+    record_type = record.get("recordType") if isinstance(record, dict) else getattr(record, "record_type", None)
+    return getattr(record_type, "value", record_type) == RecordTypes.ARTIFACT.value
 
 
 class TieredRecordAuthorizer:
@@ -57,12 +74,18 @@ class TieredRecordAuthorizer:
     beyond the injected graph_provider.
     """
 
-    def __init__(self, graph_provider: Any) -> None:
+    def __init__(self, graph_provider: Any, chat_access: ChatContentAccess | None = None) -> None:
         self._graph = graph_provider
+        self._chat_access = chat_access
 
-    async def authorize(self, actor: Any, record: Any) -> None:
-        """Authorize `actor` to read `record`. Raises `RecordAccessDeniedError`
-        on denial; returns `None` on success.
+    async def authorize(
+        self, actor: Any, record: Any, *, conversation_id: str | None = None, version: int | None = None,
+    ) -> int | None:
+        """Authorize `actor` to read `record`, of an artifact `version`. Raises
+        `RecordAccessDeniedError` on denial. Returns the version to read: `version`
+        as asked (None: the current one), or, of an artifact whose current version
+        the chat-content tier refuses, the newest the actor may open when none was
+        asked.
 
         Raises `RecordNotFoundError` for a record in the trash, and
         `RecordContentUnavailableError` when the graph could not answer the
@@ -70,15 +93,35 @@ class TieredRecordAuthorizer:
         """
         if not is_live_record(record):
             raise RecordNotFoundError(f"Record {_record_id(record)} was deleted")
+        access = self._chat_access or get_chat_content_access()
         try:
             permitted = await self.permits(actor, record)
         except GRAPH_CALLER_BUGS:
             raise
         except Exception as exc:
             raise graph_did_not_answer(f"Could not check access to record {_record_id(record)}") from exc
-        if permitted:
-            return
+        # Tier 2 counts on chat content only where graph edges grant it (`ChatContentAccess`).
+        if permitted and (access.graph_grants_chat_content or not is_chat_content(record)):
+            return version
         record_id = _record_id(record)
+
+        # Tier 3 — chat content the permission model did not grant; never another org's.
+        if _same_org(actor, record):
+            lookup = {
+                "user_id": actor.user_id,
+                "org_id": actor.org_id,
+                "record": record,
+                "conversation_id": conversation_id,
+                "acl_version": getattr(actor, "acl_version", None),
+            }
+            if await access.can_read_chat_content(self._graph, **lookup, version=version):
+                return version
+            if version is None and _is_artifact(record):
+                # The current version is not theirs: the newest one that is.
+                readable = await access.readable_chat_versions(self._graph, **lookup)
+                if readable:
+                    return readable[-1]
+
         logger.warning(
             "access_denied actor=%s record=%s",
             actor.user_id,
@@ -97,7 +140,10 @@ class TieredRecordAuthorizer:
         if not _same_org(actor, record):
             return False
         record_id = _record_id(record)
-        return record_id is not None and record_id in await self._granted(actor, [record_id])
+        if record_id is None:
+            return False
+        check = await self._access_check(actor, [record_id])
+        return check is not None and check.opens(record_id)
 
     async def readable(self, actor: Actor, record_ids: list[str]) -> set[str]:
         """The ids among `record_ids` that `actor` may read now: one batched
@@ -186,17 +232,29 @@ class TieredRecordAuthorizer:
         records = await self._graph.get_typed_records_batch(wanted)
         in_org = {rid for rid in wanted if rid in records and _same_org(actor, records[rid])}
         live = [rid for rid in wanted if rid in in_org and is_live_record(records[rid])]
-        return await self._granted(actor, live), in_org, dict(records)
+        granted = await self._granted(actor, live)
+        access = self._chat_access or get_chat_content_access()
+        if not access.graph_grants_chat_content:
+            # As `authorize`: on chat content an edge alone grants nothing; tier 3 decides each one.
+            chat = [rid for rid in live if is_chat_content(records[rid])]
+            granted -= set(chat)
+            for rid in chat:
+                if await access.can_read_chat_content(
+                    self._graph, user_id=actor.user_id, org_id=actor.org_id, record=records[rid],
+                    acl_version=getattr(actor, "acl_version", None),
+                ):
+                    granted.add(rid)
+        return granted, in_org, dict(records)
 
     async def _granted(self, actor: Actor, record_ids: list[str]) -> set[str]:
         """Tier 2 — the ids the permission model admits, all in one ``check_access``."""
-        if not record_ids:
-            return set()
-        user_key = await self._user_key(actor)
-        if not user_key:
-            return set()
-        check = await self._graph.check_access(user_key, actor.org_id, node_ids=record_ids)
-        return set(check.node_ids) & set(record_ids)
+        check = await self._access_check(actor, record_ids)
+        return set(check.node_ids) & set(record_ids) if check is not None else set()
+
+    async def _access_check(self, actor: Actor, record_ids: list[str]) -> AccessCheck | None:
+        """The permission model's answer; None when there is nothing or no one to ask about."""
+        user_key = await self._user_key(actor) if record_ids else None
+        return await self._graph.check_access(user_key, actor.org_id, node_ids=record_ids) if user_key else None
 
     async def _user_key(self, actor: Actor) -> str | None:
         """The actor's graph key; `None` when it has no user node (a service account), which reads nothing."""

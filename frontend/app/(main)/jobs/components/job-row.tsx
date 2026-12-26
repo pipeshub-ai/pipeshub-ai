@@ -8,6 +8,7 @@ import { touchTarget } from '@/app/components/ui/responsive';
 import { Link } from '@/lib/navigation';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { JobsApi } from '@/lib/harness-jobs/jobs-api';
 import { isLive, type JobStatus } from '@/lib/harness-jobs/job-status';
 import { rowMeta, type JobRow } from '@/lib/harness-jobs/jobs-list';
@@ -46,8 +47,8 @@ export function JobRowItem({ row, now }: { row: JobRow; now: number }) {
     try {
       const stopped = await JobsApi.stop({ sessionId: row.sessionId, ...(row.agentKey ? { agentId: row.agentKey } : {}) }, row.runId);
       if (!stopped) toast.info(t('jobsPage.stopGone'));
-    } catch {
-      toast.error(t('jobsPage.stopFailed'));
+    } catch (error) {
+      toastApiFailure(error, t('jobsPage.stopFailed'));
     } finally {
       setStopping(false);
       refreshJobLists();

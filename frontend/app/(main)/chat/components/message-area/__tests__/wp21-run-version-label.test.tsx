@@ -45,7 +45,8 @@ describe('WP-21 OWD-14: which version answered', () => {
     await waitFor(() => expect(first.result.current).toBe(4));
     await waitFor(() => expect(second.result.current).toBe(4));
     expect(getAgentRun).toHaveBeenCalledTimes(1);
-    expect(getAgentRun).toHaveBeenCalledWith('agent-1', 'conv-1', 'run-1');
+    // A background read: a run that cannot be read shows no label, never a toast.
+    expect(getAgentRun).toHaveBeenCalledWith('agent-1', 'conv-1', 'run-1', { quiet: true });
   });
 
   it('OWD-14 CV-4: nothing is read while the run streams, for the assistant, or for a run from before versions', async () => {

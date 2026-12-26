@@ -195,18 +195,19 @@ class TestPullRequestCallBudget:
             "get_pull_file_changes": 1,
         })
 
-    async def test_a_file_without_a_diff_costs_one_request_and_keeps_its_text(self) -> None:
-        # With no diff to show, the file's text at the PR head is fetched and
-        # indexed instead, one request per such file.
+    async def test_a_file_without_a_diff_costs_nothing_more_and_is_not_inlined(self) -> None:
+        # With no diff to show, the file is named and said to have no diff;
+        # its text at the PR head is not fetched.
         gh = CountingGitHub(files=5, files_without_diff=2)
         c = _connector(gh)
 
         payload = (await c.pull_requests.build_pull_request_blocks(_pr_record(1))).decode()
 
-        assert gh.calls["get_file_contents"] == 2
-        assert sum(gh.calls.values()) == 7 + 2
-        assert payload.count("Full File Content:") == 2
-        assert "print('hi')" in payload
+        assert gh.calls["get_file_contents"] == 0
+        assert sum(gh.calls.values()) == 7
+        assert "Full File Content" not in payload
+        assert "print('hi')" not in payload
+        assert payload.count("no textual diff available") == 2
 
     async def test_pull_requests_in_one_repository_look_it_up_once(self) -> None:
         gh = CountingGitHub(files=5)

@@ -25,6 +25,9 @@ function engineProfilePayload(edited: unknown, stored: unknown): Pick<AgentFormP
   return edited === null ? { engineProfile: null } : { engineProfile: stored };
 }
 
+/** The toolset `name` an agent payload carries (`Jira Data Center` -> `jiradatacenter`); the API validates it against a fixed list. */
+export const toolsetPayloadName = (toolsetName: string): string => toolsetName.toLowerCase().replace(/[^a-z0-9]/g, '');
+
 interface ToolsetDataInternal {
   name: string;
   displayName: string;
@@ -38,6 +41,18 @@ interface KnowledgeDataInternal {
   connectorId: string;
   filters: { recordGroups?: string[]; records?: string[]; [key: string]: unknown };
   category: 'knowledge' | 'action';
+}
+
+/**
+ * The fields of `now` that differ from `before`, both `extractAgentConfigFromFlow`'s. A save sends only these, so a tab
+ * opened before somebody else's save does not put the old value of every other field back.
+ */
+export function changedFields(before: AgentFormPayload, now: AgentFormPayload): Partial<AgentFormPayload> {
+  return Object.fromEntries(
+    Object.entries(now).filter(
+      ([key, value]) => JSON.stringify(value) !== JSON.stringify(before[key as keyof AgentFormPayload])
+    )
+  );
 }
 
 export function extractAgentConfigFromFlow(
@@ -73,7 +88,7 @@ export function extractAgentConfigFromFlow(
     instanceName?: string
   ) => {
     if (!toolsetName || toolsToAdd.length === 0) return;
-    const normalizedName = toolsetName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const normalizedName = toolsetPayloadName(toolsetName);
     const existingIndex = instanceId
       ? toolsetsInternal.findIndex((ts) => ts.instanceId === instanceId)
       : toolsetsInternal.findIndex((ts) => ts.name === normalizedName);

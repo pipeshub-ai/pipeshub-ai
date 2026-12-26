@@ -8,6 +8,7 @@ import { Users } from '../../../../src/modules/user_management/schema/users.sche
 import { UserGroups } from '../../../../src/modules/user_management/schema/userGroup.schema';
 import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { setGroupRepository } from '../../../../src/libs/repositories/group';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
 
 /** The account as main's user and group repositories hold it: removal marks it deleted there. */
 const storesHold = (account: { isDeleted: boolean }): void => {
@@ -44,6 +45,7 @@ describe('ServiceAccountsService', () => {
     sinon.restore();
     setUserRepository();
     setGroupRepository();
+    setProjectRepository();
   });
 
   describe('create', () => {
@@ -508,9 +510,30 @@ describe('ServiceAccountsService', () => {
       await service.remove(orgId, id);
 
       const [filter, update] = remove.firstCall.args as any[];
-      expect(filter).to.deep.equal({ orgId, _id: id });
-      expect(update).to.deep.equal({ $set: { isDeleted: true } });
+      expect(filter).to.deep.equal({ orgId, _id: id, isDeleted: { $ne: true } });
+      expect(update.$set.isDeleted).to.equal(true);
+      expect(update.$set.deletedAt).to.be.instanceOf(Date);
       expect(revoker.revokeAllForServiceAccount.calledOnce).to.equal(true);
+    });
+
+    it('of two deletes at once, the one that finds the account already removed answers not found and announces nothing', async () => {
+      const { service, events, revoker } = makeService();
+      const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      const markDeleted = sinon.stub().resolves(null);
+      setUserRepository({ getServiceAccount: async () => account, markDeleted } as never);
+      setGroupRepository({ removeFromAll: async () => undefined } as never);
+
+      let failed: unknown;
+      try {
+        await service.remove(orgId, id);
+      } catch (error) {
+        failed = error;
+      }
+
+      expect(String(failed)).to.include('Service account not found');
+      expect(markDeleted.firstCall.args[2]).to.deep.equal({ onlyLive: true });
+      expect(events.publishEvent.called).to.equal(false);
+      expect(revoker.revokeAllForServiceAccount.called).to.equal(false);
     });
 
     it('QA15-10: every principal store listed for a service account removal is erased before it is marked deleted', async () => {
@@ -583,11 +606,31 @@ describe('ServiceAccountsService', () => {
       const events = { start: sinon.stub().resolves(), stop: sinon.stub().resolves(), publishEvent: sinon.stub().resolves() };
       const service = new ServiceAccountsService(events as any, null, null, { handOverUser } as any);
       storesHold(account);
+      setProjectRepository({ transferOwner: async () => [] } as never);
 
       await service.remove(orgId, id, 'admin-1');
 
       expect(handOverUser.calledOnceWith(orgId, id, 'admin-1')).to.be.true;
       expect(account.isDeleted).to.equal(true);
+    });
+
+    it('hands what the account made to the admin who removes it, as for a removed person', async () => {
+      const { service, events } = makeService();
+      const account = { _id: id, orgId, email: `svc-x-${orgId}@service.pipeshub.internal`, isDeleted: false };
+      storesHold(account);
+      const transferOwner = sinon.stub().callsFake(async () => {
+        expect(account.isDeleted).to.equal(false);
+        return ['p1'];
+      });
+      setProjectRepository({ transferOwner } as never);
+
+      await service.remove(orgId, id, 'admin-1');
+
+      expect(transferOwner.firstCall.args.slice(0, 3)).to.deep.equal([orgId, id, 'admin-1']);
+      expect(events.publishEvent.firstCall.args[0]).to.deep.include({
+        eventType: 'userDeleted',
+        payload: { orgId, userId: id, email: account.email, reason: 'delete', heirUserId: 'admin-1' },
+      });
     });
 
     it("ER-3: erases the account's model keys before it is marked deleted", async () => {

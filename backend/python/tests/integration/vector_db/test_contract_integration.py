@@ -189,6 +189,63 @@ class _VectorDBContractTests:
         finally:
             await vector_service.delete_collection(col)
 
+    async def test_a_float32_row_is_stored_as_its_list_is(self, vector_service) -> None:
+        """The writer hands a store float32 rows, prepared by ``prepare_points`` first: what is stored equals what the
+        same values as a list store."""
+        import numpy as np
+
+        from app.services.vector_db.models import SparseVector
+
+        provider = vector_service.get_service_name()
+        col = make_collection(f"{provider}_row")
+        org = "org-row"
+        values = [[0.1 * (n + 1), -0.25, 0.5 + n, 1.0 / 3.0, 0.0, 2.5, -1.5, 0.75] for n in range(4)]
+        sparse = SparseVector(indices=[3, 9], values=[0.5, 0.25])
+
+        def build(as_row: bool) -> list[VectorPoint]:
+            return [
+                VectorPoint(
+                    id=point_id(f"{'row' if as_row else 'list'}-{n}"),
+                    dense_vector=np.asarray(v, dtype=np.float32) if as_row else np.asarray(v, dtype=np.float32).tolist(),
+                    sparse_vector=sparse if provider == "qdrant" else None,
+                    payload={"page_content": f"text {n} é 日本", "metadata": {"orgId": org, "virtualRecordId": "r-row", "blockId": f"b{n}"}},
+                )
+                for n, v in enumerate(values)
+            ]
+
+        try:
+            await vector_service.create_collection(col, make_collection_config())
+            for field in ("metadata.blockId", "metadata.virtualRecordId"):
+                await vector_service.create_index(col, field, {"type": "keyword"})
+            rows = build(True)
+            await vector_service.upsert_points(col, await vector_service.prepare_points(rows))
+            await vector_service.upsert_points(col, build(False))
+
+            async def count_is(n: int) -> bool:
+                return (await vector_service.get_collection_info(col)).points_count == n
+
+            await wait_for(lambda: count_is(8), timeout=VISIBILITY_TIMEOUT)
+            await vector_service.make_searchable(col)
+            flt = await vector_service.filter_collection(must={"orgId": org, "virtualRecordId": "r-row"})
+            seen: dict[str, VectorPoint] = {}
+            offset = None
+            while True:
+                page = await vector_service.scroll_with_vectors(col, flt, 3, offset)
+                seen.update({p.id: p for p in page.points})
+                if not page.next_offset:
+                    break
+                offset = page.next_offset
+            assert len(seen) == 8
+            for n in range(4):
+                row, listed = seen[point_id(f"row-{n}")], seen[point_id(f"list-{n}")]
+                assert row.payload == listed.payload
+                assert row.dense_vector == pytest.approx(listed.dense_vector, abs=1e-3)
+                assert _unit(row.dense_vector) == pytest.approx(_unit(values[n]), abs=1e-2)
+                if provider == "qdrant":
+                    assert row.sparse_vector.indices == listed.sparse_vector.indices == sparse.indices
+        finally:
+            await vector_service.delete_collection(col)
+
     async def test_a_write_for_one_org_leaves_the_other_orgs_points_alone(self, vector_service) -> None:
         """The same virtual record id under two orgs: ids, filters and deletes of org A never reach org B."""
         provider = vector_service.get_service_name()
@@ -282,6 +339,69 @@ class _VectorDBContractTests:
                 col, await vector_service.filter_collection(must={"orgId": org, "virtualRecordId": []})
             )
             assert await matched(must={"orgId": org}) == 3
+        finally:
+            await vector_service.delete_collection(col)
+
+    async def test_a_point_without_a_unit_kind_is_not_excluded_by_the_summary_scope_and_a_dotted_set_marks_the_symbols(self, vector_service) -> None:
+        """``codeVectorScope: summary`` excludes by ``metadata.unitKind``: a point that has none (another record's, or a code symbol written
+        before the field) is kept on every store. A payload update by the dotted key sets that one value and leaves the rest of ``metadata``
+        (the back-fill that marks old symbol points)."""
+        from app.services.vector_db.code_scope import summary_only_for_code
+        from app.services.vector_db.const.const import PAYLOAD_KEYWORD_INDEXES
+        from app.services.vector_db.models import FieldCondition, FilterExpression
+
+        col = make_collection(f"{vector_service.get_service_name()}_unitkind")
+        org = "org-unitkind"
+
+        def point(name: str, vrid: str, **meta: str) -> VectorPoint:
+            return VectorPoint(
+                id=point_id(name), dense_vector=make_dense([1.0]),
+                payload={"page_content": name, "metadata": {"orgId": org, "virtualRecordId": vrid, "blockId": name, **meta}},
+            )
+
+        try:
+            await vector_service.create_collection(col, make_collection_config())
+            # As production does after it creates a collection (CollectionRegistry): a Redis index holds only the fields it was given, and a
+            # search that names ``metadata.unitKind`` on an index without it is refused.
+            for field_name, schema in PAYLOAD_KEYWORD_INDEXES:
+                await vector_service.create_index(col, field_name, schema)
+            await vector_service.upsert_points(col, [
+                point("class-header", "code", unitKind="class"), point("residue", "code", unitKind="residue"),
+                point("summary", "code", blockType="record_summary"), point("old-symbol", "code"), point("old-text", "doc"),
+                point("text", "doc", blockType="text"),
+            ])
+            scope = summary_only_for_code(FilterExpression(must=[FieldCondition("metadata.orgId", org)]), "summary")
+
+            async def names(flt: FilterExpression) -> set[str]:
+                return {p.payload["page_content"] for p in (await vector_service.scroll(col, flt, limit=50)).points}
+
+            async def settled() -> bool:
+                return len(await names(FilterExpression(must=[FieldCondition("metadata.orgId", org)]))) == 6
+
+            await wait_for(settled, timeout=VISIBILITY_TIMEOUT)
+
+            async def scoped() -> bool:
+                # a Redis index that was just given a field fills it in the background and refuses a read that needs it until it has
+                # (IndexBackfilling, which wait_for retries): the test waits for the index, it does not assume it is idle
+                return await names(scope) == {"summary", "old-symbol", "old-text", "text"}      # the two points of a kind are out; a missing kind stays
+
+            await wait_for(scoped, timeout=VISIBILITY_TIMEOUT)
+
+            symbols = FilterExpression(
+                must=[FieldCondition("metadata.orgId", org), FieldCondition("metadata.virtualRecordId", "code")],
+                must_not=[FieldCondition("metadata.unitKind", values=["class", "residue"]), FieldCondition("metadata.blockType", "record_summary")],
+            )
+            await vector_service.set_payload(col, {"metadata.unitKind": "symbol"}, symbols, refresh=True)
+
+            async def marked() -> bool:
+                return await names(scope) == {"summary", "old-text", "text"}
+
+            await wait_for(marked, timeout=VISIBILITY_TIMEOUT)
+            kept = (await vector_service.scroll(col, FilterExpression(must=[FieldCondition("metadata.orgId", org)]), limit=50)).points
+            by_name = {p.payload["page_content"]: p.payload["metadata"] for p in kept}
+            assert by_name["old-symbol"]["unitKind"] == "symbol" and by_name["old-symbol"]["virtualRecordId"] == "code"
+            assert by_name["old-symbol"]["blockId"] == "old-symbol" and by_name["old-symbol"]["orgId"] == org      # the rest of metadata stays
+            assert by_name["class-header"]["unitKind"] == "class" and "unitKind" not in by_name["old-text"]
         finally:
             await vector_service.delete_collection(col)
 

@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { AccountsError } from '../types';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 export type Load<T> =
   | { status: 'loading' }
@@ -43,25 +44,28 @@ export function LoadState<T>({
 }) {
   const { t } = useTranslation();
   if (load.status === 'loading') {
-    return (
-      <Text size="2" role="status" style={{ color: 'var(--slate-11)' }}>
-        {t('aiAccounts.common.loading')}
-      </Text>
-    );
+    return <ListSkeleton variant="two-line" count={2} statusLabel={t('aiAccounts.common.loading')} />;
   }
   if (load.status === 'error') {
     const key =
       load.error.kind === 'unavailable' && unavailableKey ? unavailableKey : errorCopyKey(load.error);
+    // The server's own reason first (these calls are quiet, so nothing else shows it), else the section's copy.
+    const { message, requestId } = load.error;
     return (
       <Flex direction="column" gap="2" align="start" role="alert">
         <Flex align="center" gap="2">
           <MaterialIcon name="error_outline" size={16} color="var(--red-11)" />
           <Text size="2" style={{ color: 'var(--slate-12)' }}>
-            {t(key)}
+            {message || t(key)}
           </Text>
         </Flex>
+        {requestId && (
+          <Text size="1" data-testid="load-error-reference" style={{ color: 'var(--slate-11)' }}>
+            {t('aiAccounts.common.reference', { id: requestId })}
+          </Text>
+        )}
         {load.error.kind !== 'forbidden' && (
-          <Button type="button" size="1" variant="soft" onClick={onRetry}>
+          <Button type="button" size="1" variant="soft" color="gray" onClick={onRetry}>
             {t('aiAccounts.common.tryAgain')}
           </Button>
         )}

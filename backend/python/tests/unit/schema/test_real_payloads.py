@@ -224,7 +224,7 @@ _RECORD_CLASSES: dict[type, list[RecordType]] = {
     E.LinkRecord: [_RT.LINK],
     E.CommentRecord: [_RT.COMMENT, _RT.INLINE_COMMENT],
     E.TicketRecord: [_RT.TICKET, _RT.CASE, _RT.TASK],
-    E.ProjectRecord: [_RT.PROJECT],
+    E.ProjectRecord: [_RT.PROJECT, _RT.RELEASE, _RT.ITERATION],
     E.ProductRecord: [_RT.PRODUCT],
     E.DealRecord: [_RT.DEAL],
     E.MeetingRecord: [_RT.MEETING],
@@ -325,7 +325,8 @@ def _entity(cls, req, mode) -> object:
     kw = dict(req)
     if mode != "minimal":
         for name, field in cls.model_fields.items():
-            if name in req:
+            # A field the model never serialises (a parser's note of the stored value) is no part of a payload.
+            if name in req or field.exclude:
                 continue
             if mode == "nulls":
                 if _nullable(field.annotation):

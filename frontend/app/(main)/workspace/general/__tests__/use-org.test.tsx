@@ -4,16 +4,24 @@ import { act, cleanup, screen } from '@testing-library/react';
 import { installBrowserShims, renderInTheme } from '@/app/(main)/agents/agent-builder/__tests__/agent-builder-harness';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }));
-vi.mock('@/lib/api', () => ({ apiClient: api, streamSSERequest: vi.fn() }));
-vi.mock('@/config', () => ({ WorkspaceMenu: () => null }));
+vi.mock('@/lib/api', () => ({
+  apiClient: api,
+  sharedGet: (url: string) => api.get(url).then(({ data }: { data: unknown }) => data),
+  streamSSERequest: vi.fn(),
+}));
+vi.mock('@/config', () => ({ WorkspaceMenu: ({ trigger }: { trigger: React.ReactNode }) => <>{trigger}</> }));
 vi.mock('@/app/components/ui/MaterialIcon', () => ({ MaterialIcon: () => null }));
+// The footer's setup list reads the router and its own requests; this file tests the org and logo cache.
+vi.mock('@/app/(main)/components/getting-started/getting-started-card', () => ({ GettingStartedCard: () => null }));
+vi.mock('@/app/(main)/components/setup-list/setup-list', () => ({ SetupList: () => null }));
 // Radix only renders the <img> once it has loaded, which never happens in jsdom.
-vi.mock('@/app/components/ui/user-avatar', () => ({
+vi.mock('@/app/components/ui/user-avatar', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   UserAvatar: ({ src }: { src?: string | null }) => <span data-testid="org-logo" data-src={src ?? ''} />,
 }));
 
 import { ChatSidebarFooter } from '@/app/(main)/chat/sidebar/footer';
-import { MetricsApi, OrgApi } from '../api';
+import { OrgApi } from '../api';
 import { updateOrgProfile } from '@/app/(main)/onboarding/api';
 import { clearSessionCache } from '@/lib/api/session-cache';
 
@@ -25,7 +33,6 @@ function answerReads() {
   api.get.mockImplementation(async (url: string) => {
     if (url === '/api/v1/org') return { status: 200, data: org };
     if (url === '/api/v1/org/logo') return logo ? { status: 200, data: logo } : { status: 204, data: new Blob([]) };
-    if (url === '/api/v1/configurationManager/metricsCollection') return { status: 200, data: { enableMetricCollection: 'true' } };
     throw new Error(`unexpected GET ${url}`);
   });
 }
@@ -78,7 +85,7 @@ describe('org and logo cache (sidebar footer)', () => {
     (await renderFooter()).unmount();
     org = { ...org, shortName: 'Acme Labs' };
 
-    await OrgApi.updateOrg({ registeredName: 'Acme Inc', shortName: 'Acme Labs', contactEmail: '', permanentAddress: {}, dataCollectionConsent: false });
+    await OrgApi.updateOrg({ registeredName: 'Acme Inc', shortName: 'Acme Labs', contactEmail: '', permanentAddress: {} });
     await renderFooter();
 
     expect(screen.getByText('Acme Labs')).toBeTruthy();
@@ -91,7 +98,7 @@ describe('org and logo cache (sidebar footer)', () => {
     api.put.mockRejectedValueOnce(new Error('500'));
 
     await expect(
-      OrgApi.updateOrg({ registeredName: 'X', shortName: 'X', contactEmail: '', permanentAddress: {}, dataCollectionConsent: false }),
+      OrgApi.updateOrg({ registeredName: 'X', shortName: 'X', contactEmail: '', permanentAddress: {} }),
     ).rejects.toThrow('500');
     await renderFooter();
 
@@ -125,16 +132,6 @@ describe('org and logo cache (sidebar footer)', () => {
     await settle();
 
     expect(footerLogo()).toBeNull();
-    expect(calls('/api/v1/org/logo')).toBe(1);
-  });
-
-  it('saving the metrics switch rereads only the metrics setting', async () => {
-    (await renderFooter()).unmount();
-
-    await MetricsApi.toggleMetricsCollection(true);
-    await renderFooter();
-
-    expect(calls('/api/v1/org')).toBe(1);
     expect(calls('/api/v1/org/logo')).toBe(1);
   });
 

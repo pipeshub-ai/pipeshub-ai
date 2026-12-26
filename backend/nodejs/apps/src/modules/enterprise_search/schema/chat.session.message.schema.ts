@@ -1,4 +1,5 @@
 import mongoose, { Schema, Model } from 'mongoose';
+import { appliedFiltersSchema } from './applied-filters.schema';
 import { CUT_SHORT_REASONS } from '../../agent-harness/contracts/generated/core/enums';
 import { BUDGET_SCOPE_PATTERN } from '../../agent-harness/domain/cost-ledger';
 import {
@@ -7,7 +8,17 @@ import {
   IFollowUpQuestion,
   IMessageCitation,
 } from '../types/conversation.interfaces';
-import { CONFIDENCE_LEVELS, REASONING_EFFORT_VALUES } from '../constants/constants';
+import {
+  CONFIDENCE_LEVELS,
+  REASONING_EFFORT_VALUES,
+} from '../constants/constants';
+import { unavailableToolSchema } from './unavailable-tool.schema';
+import {
+  answerConsentEntrySchema,
+  answerConsentSchema,
+  shareRequestSchema,
+} from './answer-share.schema';
+import { schemaExtensions } from '../../../edition-schemas';
 
 const toolCallItemSchema = new Schema(
   {
@@ -129,6 +140,7 @@ const referenceDataItemSchema = new Schema(
     app: { type: String }, // Application name (jira, confluence, sharepoint, slack, etc.)
     webUrl: { type: String }, // Web URL to open the item in the browser
     metadata: { type: Map, of: String }, // App-specific fields (e.g. key for Jira, siteId for SharePoint)
+    redacted: { type: Boolean }, // In a copy: one its copier could not open, see IReferenceDataItem.redacted
   },
   { _id: false },
 );
@@ -174,12 +186,44 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       type: Schema.Types.ObjectId,
       required: true,
       ref: 'ChatSession',
-      index: true,
+      // No index of its own: `{sessionId, seq}` serves every lookup by session.
     },
     orgId: { type: Schema.Types.ObjectId, required: true, index: true },
     // Per-session monotonic sort key allocated from the parent session's
     // `nextSeq` counter. Gaps are legal; never treat this as a count or index.
     seq: { type: Number, required: true },
+    // The session `rev` this row was last written at (insert, in-place change or removal), one value
+    // per row, so a reader holding a `rev` can ask for exactly the rows changed after it. Absent on
+    // rows written before stamping existed.
+    changeRev: { type: Number },
+    // Moves on every write that changes the row's text (`content`, `parts`); absent on a row never rewritten (0).
+    // Read only by `currentPartVersions`, never returned in a response.
+    contentRev: { type: Number, select: false },
+    // Who put files on the question when that is not its writer: an edit's new files are the editor's, and a question
+    // asked again keeps whose files it carried. Decides who the files open for; never returned in a response.
+    filesPutBy: {
+      type: [
+        new Schema(
+          {
+            recordId: { type: String, required: true },
+            userId: { type: String, required: true },
+            assumed: { type: Boolean },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+      select: false,
+    },
+    // A removed row stays, emptied, as a marker that it changed; every read skips it (NOT_REMOVED).
+    removedAt: { type: Date },
+    removedBy: { type: Schema.Types.ObjectId },
+
+    // Authorship. Not required and no defaults: legacy rows lack them and read
+    // as authored by `session.userId`.
+    authorUserId: { type: Schema.Types.ObjectId }, // user_query
+    requestedBy: { type: Schema.Types.ObjectId }, // bot_response | error | tool_call
+    inReplyTo: { type: Schema.Types.ObjectId },
 
     messageType: {
       type: String,
@@ -208,10 +252,14 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     foreignTurn: { type: Boolean },
     // Copied from another conversation by a fork (FORKFIX): its runs stayed there, so it names none.
     copied: { type: Boolean },
-    // The durable run that wrote this answer (UX5): the activity panel finds the run after a reload.
+    // The run that wrote the row: the activity panel finds a durable run after a reload (UX5), the row's archived
+    // label keeps it, and a file the run wrote names it.
     runId: { type: String },
-    // An error answer's code (`messageType: 'error'`): the web app words it in the reader's language (ERR-UX).
+    // An error answer's code (`messageType: 'error'`): the web app words it in the reader's language (ERR-UX). A
+    // refusal only an admin can lift is one of them: trying again cannot help.
     errorCode: { type: String },
+    // With errorCode: the provider's own reason (a rejected key, a used-up budget), shown beside the code's words.
+    errorDetail: { type: String },
     // With errorCode `mcp_tool_withdrawn` (WP-84): the labels of the servers that withdrew a tool, which the words name.
     errorServers: { type: [String], default: undefined },
     // With errorCode `operator_stopped` (ADR-OPS-01 D5): the control's scope and reason, never its note.
@@ -231,17 +279,22 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     notFound: { type: Schema.Types.Mixed, default: undefined },
     // R32REPO-FU-1: what the run tried and could not do (a declined clone); worded the same way, its `line` left out.
     limits: { type: Schema.Types.Mixed, default: undefined },
+    // The answer used a deleted record and was removed whole (`rowWithoutRecords`), worded by the web app.
+    sourceRemoved: { type: Boolean, default: undefined },
     // A durable run's answer (P2.5a): the turn's confidentiality label. It names
     // records and live items, so it is never read unless asked for by name.
     label: { type: Schema.Types.Mixed, select: false },
     citations: [messageCitationSchema],
     confidence: { type: String, enum: CONFIDENCE_LEVELS },
+    answerMatchType: { type: String, enum: ['Capability Card'] },
     followUpQuestions: [followUpQuestionSchema],
     feedback: [feedbackSchema],
     metadata: {
       processingTimeMs: { type: Number },
       modelVersion: { type: String },
       aiTransactionId: { type: String },
+      // A turn of another member copied into a fork: who said it, for the memory parts registry only.
+      partAuthorId: { type: String },
     },
     modelInfo: {
       modelKey: { type: String },
@@ -252,68 +305,7 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
       reasoningEffort: { type: String, enum: REASONING_EFFORT_VALUES },
       modelNote: { type: String },
     },
-    appliedFilters: {
-      apps: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      kb: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      recordGroups: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      records: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-      recordsExact: [
-        {
-          id: String,
-          name: String,
-          nodeType: String,
-          connector: String,
-          extension: String,
-          mimeType: String,
-          mentioned: Boolean,
-          _id: false,
-        },
-      ],
-    },
+    appliedFilters: { type: appliedFiltersSchema, default: undefined },
     attachments: [attachmentRefSchema],
     // The /command a user_query was expanded from (SLASH1); `content` holds the expanded text, or only what was typed for `/review` (LC2FIX `storedQuestion`).
     command: {
@@ -344,6 +336,37 @@ const chatSessionMessageSchema = new Schema<IChatSessionMessageDocument>(
     // Mixed for the same reason as the legacy schema's identical field:
     // shape varies by `type`, and `sub_agent` nests the same shape recursively.
     parts: [Schema.Types.Mixed],
+    // Tools the requester could not use on this turn (additive).
+    unavailableTools: { type: [unavailableToolSchema], default: undefined },
+    // `bot_response` / `error`: the version of the stored content, new on every write of it.
+    labelVer: { type: String },
+    // Its run was given what earlier turns' tools returned: shown to its asker alone (`givesEarlierResults`).
+    earlierResults: { type: Boolean },
+    // The records its run's tools read, cited or not: another person reads the answer only when each is readable to them.
+    sourcesRead: { type: Schema.Types.Mixed, default: undefined },
+    // What the model calls behind the answer were given, stored whole. A read gets it only by asking for it, so a
+    // read that forgets it gets no label, and a row without a label is shown only to its asker.
+    provenance: { type: Schema.Types.Mixed, select: false },
+    // The labels of earlier versions of the row, whole, newest last.
+    labelHistory: {
+      type: [Schema.Types.Mixed],
+      select: false,
+      default: undefined,
+    },
+    // A `bot_response` shared in place: the asker's consent for one version. Who it covers and who asked stay on the server.
+    consent: { type: answerConsentSchema },
+    // A share with people only: whom it covers; never selected by default, never returned.
+    consentTo: {
+      type: [answerConsentEntrySchema],
+      default: undefined,
+      select: false,
+    },
+    // Members' asks to see one version of it; never selected by default, never returned.
+    shareRequests: {
+      type: [shareRequestSchema],
+      default: undefined,
+      select: false,
+    },
   },
   {
     timestamps: true, // parity with the old embedded messageSchema
@@ -364,6 +387,36 @@ chatSessionMessageSchema.index(
   { orgId: 1, 'attachments.recordId': 1 },
   { partialFilterExpression: { 'attachments.recordId': { $exists: true } } },
 );
+// A deleted record's text leaves the answers that read it (`redactRecordText`); only messages that say what they read are indexed.
+chatSessionMessageSchema.index(
+  { orgId: 1, 'sourcesRead.recordIds': 1 },
+  { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
+);
+// The deleted-record sweep walks those answers in id order (`listReadRecordIds`).
+chatSessionMessageSchema.index(
+  { orgId: 1, _id: 1 },
+  { partialFilterExpression: { 'sourcesRead.recordIds': { $exists: true } } },
+);
+// A citation goes once no message of the org names it (`citationIdsInUse`); only messages with citations are indexed.
+chatSessionMessageSchema.index(
+  { orgId: 1, 'citations.citationId': 1 },
+  { partialFilterExpression: { 'citations.citationId': { $exists: true } } },
+);
+
+// A chat's shared answers, current and archived: the reader check reads them to notice a share made since a closure.
+chatSessionMessageSchema.index(
+  { sessionId: 1, 'consent.ver': 1 },
+  { partialFilterExpression: { consent: { $type: 'object' } } },
+);
+chatSessionMessageSchema.index(
+  { sessionId: 1, 'labelHistory.ver': 1 },
+  { partialFilterExpression: { 'labelHistory.consent': { $type: 'object' } } },
+);
+
+schemaExtensions.chatSessionMessage(chatSessionMessageSchema);
+
+/** Query fragment every read of rows adds, so removed rows are never shown or counted. */
+export const NOT_REMOVED = { removedAt: { $exists: false } } as const;
 
 export const ChatSessionMessage: Model<IChatSessionMessageDocument> =
   mongoose.model<IChatSessionMessageDocument>(

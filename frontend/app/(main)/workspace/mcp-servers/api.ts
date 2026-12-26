@@ -55,7 +55,8 @@ export const McpServersApi = {
   },
 
   async createInstance(payload: McpServerInstancePayload): Promise<McpServerInstance> {
-    const { data } = await apiClient.post(`${BASE_URL}/instances`, payload);
+    // The form shows the reason itself (on a field, or in one toast), so the global toast stays off.
+    const { data } = await apiClient.post(`${BASE_URL}/instances`, payload, { suppressErrorToast: true });
     return data;
   },
 
@@ -68,7 +69,20 @@ export const McpServersApi = {
     instanceId: string,
     payload: McpServerInstancePayload,
   ): Promise<McpServerInstance & { credentialsReset?: boolean }> {
-    const { data } = await apiClient.put(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}`, payload);
+    const { data } = await apiClient.put(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}`, payload, {
+      suppressErrorToast: true,
+    });
+    return data;
+  },
+
+  /**
+   * Recovery after a lost SECRET_KEY: deletes the org's MCP server records that cannot be read (admin session only).
+   * Answers each deleted record with the agents (of the caller's org) that had it attached and have now lost it.
+   */
+  async deleteUnreadableInstances(): Promise<
+    McpSuccessResponse & { deleted: { instanceId: string; referencingAgents: { id: string; name: string }[] }[] }
+  > {
+    const { data } = await apiClient.post(`${BASE_URL}/instances/delete-unreadable`, { replaceUnreadable: true });
     return data;
   },
 
@@ -79,8 +93,9 @@ export const McpServersApi = {
 
   // ── Logos (custom servers only) ──
 
+  /** Read wherever a server is drawn, with MCP off too: a failure only shows the letter instead, so no toast. */
   async getLogos(): Promise<McpLogosResponse> {
-    const { data } = await apiClient.get(`${BASE_URL}/logos`);
+    const { data } = await apiClient.get(`${BASE_URL}/logos`, { suppressErrorToast: true });
     return data;
   },
 
@@ -169,8 +184,9 @@ export const McpServersApi = {
 
   // ── Discovery / consumption ──
 
-  async getMyMcpServers(includeTools = true): Promise<McpMyServersResponse> {
-    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools } });
+  /** `quiet`: the caller says what failed itself, so the API client raises no toast. */
+  async getMyMcpServers(includeTools = true, { quiet = false }: { quiet?: boolean } = {}): Promise<McpMyServersResponse> {
+    const { data } = await apiClient.get(`${BASE_URL}/my-mcp-servers`, { params: { includeTools }, suppressErrorToast: quiet });
     observeMcpDeployment(data);
     return data;
   },
@@ -179,8 +195,9 @@ export const McpServersApi = {
   async getInstanceTools(instanceId: string, { cached = false }: { cached?: boolean } = {}): Promise<McpToolsResponse> {
     const { data } = await apiClient.get(`${BASE_URL}/instances/${encodeURIComponent(instanceId)}/tools`, {
       params: cached ? { cached: true } : undefined,
-      // A 409 (the server asks for a sign-in) is explained where the tools would be; a toast would repeat it.
-      suppressErrorToast: (error) => error.statusCode === 409,
+      // A 409 (the server asks for a sign-in) and a 400 with a reasonCode (the server failed) are explained
+      // where the tools would be; a toast would repeat them.
+      suppressErrorToast: (error) => error.statusCode === 409 || (error.statusCode === 400 && Boolean(error.reasonCode)),
     });
     return data;
   },

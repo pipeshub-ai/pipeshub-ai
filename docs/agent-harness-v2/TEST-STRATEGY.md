@@ -21,7 +21,7 @@ new directory, fixture and workflow below is named so that implementation plans 
 | Liskov contract-suite pattern ("skips live in fixtures, never in bodies") | `tests/unit/agent_loop_lib/sandbox/contract/{conftest,test_backend_contract}.py` | Template for every port contract suite (§3.1) |
 | Fakes for Redis/Kafka | `tests/support/{fake_kafka,fake_redis_connection_provider,redis_provider_matrix}.py`; `fakeredis[lua]` dev dep | LiveBus/quota unit tests; the broker adapter is exercised for real in the contract lane |
 | v1 harness unit tests | `tests/unit/harness/test_{checkpoint_store,virtual_fs,state_client,worker_runner,skill_bundles,...}.py` | Carried forward; `test_agent_executor.py` is deleted with the synthetic-HTTP executor (P1.5) |
-| Backend matrix (one job per real backend, **any skip fails the job**, discovery by env var) | `.github/workflows/backend-matrix.yml`, `deployment/docker-compose/docker-compose.integration.{messaging,vector-db,graph-db,kv}.yml` | Harness contract suites join the matrix using the same discovery convention (§5) |
+| Backend matrix (one job per real backend, **any skip fails the job**, discovery by env var) | `.github/workflows/backend-matrix.yml`, `deployment/docker-compose/integration/docker-compose.integration.{messaging,vector-db,graph-db,kv}.yml` | Harness contract suites join the matrix using the same discovery convention (§5) |
 | Mongo replica-set + real admission fixture | `deployment/docker-compose/tests/agent_harness_replset_test.sh`, `docker-compose.agent-harness{,.test}.yml`, Node `tests/integration/agent-harness/mongo-admission.integration.test.ts` | Base of the harness integration stack |
 | Real Docker sandbox contract + leak assertion | `.github/workflows/agent-harness-infrastructure.yml` (`sandbox-contract` job) | Tier 1 provider contract; the leak check is generalized to all tiers |
 | Node mocha (parallel, 4 jobs, **global ioredis/kafkajs/MCP mocks**, c8 coverage gate 89/90/80/89) | `backend/nodejs/apps/.mocharc.yaml`, `tests/helpers/*` | Unit and in-memory contract tests. Real-infra Node tests must be `*.itest.ts` run with `mocha --no-config` (the pattern `storage-backends.yml` uses for `tests/stores/*.itest.ts`), because the global mocks would otherwise shadow real clients |
@@ -578,7 +578,7 @@ a no-op. See §6.1.
 
 ### 5.1 Stack
 
-A new compose file, `deployment/docker-compose/docker-compose.integration.harness.yml`, reuses the
+A new compose file, `deployment/docker-compose/integration/docker-compose.integration.harness.yml`, reuses the
 replica-set bootstrap of `docker-compose.agent-harness.yml`. Services:
 - `mongodb` (single-node RS, keyfile, init job)
 - `redis`

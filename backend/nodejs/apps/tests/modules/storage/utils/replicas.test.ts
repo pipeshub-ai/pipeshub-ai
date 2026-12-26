@@ -1,5 +1,12 @@
 import { expect } from 'chai'
-import { appReplicaCeiling, configuredLocalStorageReplicaProblem, localStorageReplicaProblem } from '../../../../src/modules/storage/utils/replicas'
+import sinon from 'sinon'
+import {
+  appReplicaCeiling,
+  configuredLocalStorageReplicaProblem,
+  localStorageReplicaProblem,
+  setStorageReplicaProblemReader,
+  storageReplicaProblem,
+} from '../../../../src/modules/storage/utils/replicas'
 
 describe('storage/utils/replicas', () => {
   it('reads the replica ceiling the Helm chart sets', () => {
@@ -29,4 +36,112 @@ describe('storage/utils/replicas', () => {
       expect(await configuredLocalStorageReplicaProblem(kv, { PIPESHUB_APP_MAX_REPLICAS: '2' })).to.equal(null)
     })
   }
+
+  describe('the default reader: the one /services/storage key', () => {
+    const SEVERAL = { PIPESHUB_APP_MAX_REPLICAS: '2' }
+    const store = (stored: unknown) => {
+      const get = sinon.stub().resolves(stored)
+      return { kv: { get } as never, get }
+    }
+
+    for (const [what, stored] of [
+      ['no saved setting', null],
+      ['an empty one', ''],
+      ['one that names no storage type', '{}'],
+      ['local storage', JSON.stringify({ storageType: 'local' })],
+    ] as const) {
+      it(`warns for ${what} (local storage)`, async () => {
+        const { kv, get } = store(stored)
+        expect(await configuredLocalStorageReplicaProblem(kv, SEVERAL)).to.equal(localStorageReplicaProblem(SEVERAL))
+        expect(get.calledOnceWithExactly('/services/storage')).to.equal(true)
+      })
+    }
+
+    for (const type of ['s3', 'azureBlob']) {
+      it(`does not warn for ${type}`, async () => {
+        expect(await configuredLocalStorageReplicaProblem(store(JSON.stringify({ storageType: type })).kv, SEVERAL)).to.equal(null)
+      })
+    }
+
+    it('reads nothing with a single replica', async () => {
+      const { kv, get } = store(null)
+      expect(await configuredLocalStorageReplicaProblem(kv, {})).to.equal(null)
+      expect(get.called).to.equal(false)
+    })
+
+    it('throws on a setting that is not JSON, rather than read it as local', async () => {
+      let error: unknown
+      try {
+        await configuredLocalStorageReplicaProblem(store('not json').kv, SEVERAL)
+      } catch (e) {
+        error = e
+      }
+      expect((error as Error).message).to.equal('The saved storage setting is not valid JSON')
+    })
+
+    it('never puts the stored text in the error: it can hold storage credentials', async () => {
+      const secret = 'AKIAFAKEKEY0000SECRET'
+      let error: unknown
+      try {
+        await configuredLocalStorageReplicaProblem(store(`{"s3":{"accessKey":"${secret}" oops`).kv, SEVERAL)
+      } catch (e) {
+        error = e
+      }
+      expect(`${(error as Error).message} ${(error as Error).stack}`).not.to.contain(secret)
+    })
+  })
+
+  describe('storageReplicaProblem: the check the /health warning and the start-up log use', () => {
+    afterEach(() => setStorageReplicaProblemReader())
+
+    it('reads through the default reader unless a boot hook replaces it', async () => {
+      const kv = { get: sinon.stub().resolves(null) } as never
+      expect(await storageReplicaProblem(kv, { PIPESHUB_APP_MAX_REPLICAS: '3' })).to.contain('up to 3 app replicas')
+    })
+
+    it('answers with the reader a boot hook sets, and the default again once it is restored', async () => {
+      const kv = { get: sinon.stub().resolves(null) } as never
+      const env = { PIPESHUB_APP_MAX_REPLICAS: '3' }
+      const reader = sinon.stub().resolves(null)
+      setStorageReplicaProblemReader(reader)
+      expect(await storageReplicaProblem(kv, env)).to.equal(null)
+      expect(reader.calledOnceWithExactly(kv, env, { scope: 'install' })).to.equal(true)
+      setStorageReplicaProblemReader()
+      expect(await storageReplicaProblem(kv, env)).to.contain('up to 3 app replicas')
+    })
+
+    it('rejects, rather than throws at the call, when a replacement reader throws before it returns a promise', async () => {
+      setStorageReplicaProblemReader(() => {
+        throw new Error('the reader failed')
+      })
+      let answer: Promise<string | null> | undefined
+      expect(() => { answer = storageReplicaProblem({} as never, {}) }).to.not.throw()
+      let error: unknown
+      try {
+        await answer
+      } catch (e) {
+        error = e
+      }
+      expect((error as Error).message).to.equal('the reader failed')
+    })
+
+    it('passes the caller\'s audience to the reader, the whole install when none is given', async () => {
+      const kv = {} as never
+      const env = { PIPESHUB_APP_MAX_REPLICAS: '3' }
+      const reader = sinon.stub().resolves(null)
+      setStorageReplicaProblemReader(reader)
+      await storageReplicaProblem(kv, env, { scope: 'org', orgId: 'o1' })
+      expect(reader.lastCall.args[2]).to.deep.equal({ scope: 'org', orgId: 'o1' })
+    })
+
+    for (const audience of [{ scope: 'install' }, { scope: 'org', orgId: 'o1' }, { scope: 'anonymous' }] as const) {
+      it(`the default reader answers the ${audience.scope} audience with the same text and no count: it has one setting`, async () => {
+        const kv = { get: sinon.stub().resolves(JSON.stringify({ storageType: 'local' })) } as never
+        const env = { PIPESHUB_APP_MAX_REPLICAS: '3' }
+        const answer = await storageReplicaProblem(kv, env, audience)
+        expect(answer).to.equal(localStorageReplicaProblem(env))
+        expect(answer).to.not.match(/\d+ of \d+ organi[sz]ations/)
+      })
+    }
+  })
 })

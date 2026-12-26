@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
+import { act, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 const api = vi.hoisted(() => ({
@@ -42,6 +42,7 @@ vi.mock('@/app/components/ui/lottie-loader', () => ({
 }));
 vi.mock('@/lib/hooks/use-user-directory-entry', () => ({ useUserDirectoryEntry: () => null }));
 
+import { clearSessionCache } from '@/lib/api/session-cache';
 import PersonalConnectorsPage from '../connectorsPersonalPage';
 import { useConnectorsStore } from '../../store';
 import { useUserStore } from '@/lib/store/user-store';
@@ -68,6 +69,7 @@ const toastTitles = () => toasts().map((t) => t.title);
 
 beforeEach(() => {
   installDomShims();
+  clearSessionCache();
   useConnectorsStore.getState().reset();
   clearToasts();
   signInAs('member');
@@ -89,7 +91,7 @@ describe('Personal connectors page', () => {
     expect(await screen.findByTestId('connector-card-Gmail')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Your connectors' })).toBeTruthy();
     expect(api.getRegistryConnectors).toHaveBeenCalledWith('personal');
-    expect(api.getActiveConnectors).toHaveBeenCalledWith('personal');
+    expect(api.getActiveConnectors).toHaveBeenCalledWith('personal', 1, 100, { suppressErrorToast: true });
     expect(nav.replace).not.toHaveBeenCalled();
   });
 
@@ -135,12 +137,36 @@ describe('Personal connectors page', () => {
     expect(screen.queryByRole('dialog', { name: 'Set up Local Folder' })).toBeNull();
   });
 
+  it.each(['', 'connectorType=Gmail'])('says it could not load, instead of offering setup again, when only the own list fails (%s)', async (query) => {
+    nav.params = new URLSearchParams(query);
+    api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
+    renderInTheme(<PersonalConnectorsPage />);
+
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByTestId('connector-card-Gmail')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Set up/ })).toBeNull();
+  });
+
   it('reports a failure when neither list loads', async () => {
     api.getRegistryConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
     api.getActiveConnectors.mockRejectedValue({ type: 'SERVER_ERROR', message: 'down' });
     renderInTheme(<PersonalConnectorsPage />);
 
     await waitFor(() => expect(toastTitles()).toContain('Failed to load connectors'));
+  });
+
+  it("puts the server's reason and reference under the failure's title", async () => {
+    const refused = { type: 'AUTHORIZATION_ERROR', message: 'Personal connectors are turned off for your role', statusCode: 403, requestId: 'req-p1' };
+    api.getRegistryConnectors.mockRejectedValue(refused);
+    api.getActiveConnectors.mockRejectedValue(refused);
+    renderInTheme(<PersonalConnectorsPage />);
+
+    await waitFor(() =>
+      expect(toasts().map((t) => [t.title, t.description])).toContainEqual([
+        'Failed to load connectors',
+        'Personal connectors are turned off for your role. Reference: req-p1',
+      ])
+    );
   });
 
   it('turns sync on for one of the member’s instances', async () => {
@@ -155,7 +181,34 @@ describe('Personal connectors page', () => {
     fireEvent.click(toggle);
 
     await waitFor(() => expect(api.toggleConnector).toHaveBeenCalledWith('conn-1', 'sync', true, undefined));
-    await waitFor(() => expect(toastTitles()).toContain('Connector sync enabled'));
+    await waitFor(() => expect(toastTitles()).toContain('Sync is on for Work mail'));
+  });
+
+  it('says why the lists did not refresh after sync is turned on, and keeps the list that did', async () => {
+    const instance = makeInstance({ type: 'Gmail', name: 'Work mail', isActive: false, scope: 'personal' });
+    nav.params = new URLSearchParams('connectorType=Gmail');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
+    api.getConnectorInstance.mockResolvedValue({ ...instance, isActive: true });
+    renderInTheme(<PersonalConnectorsPage />);
+    const toggle = await screen.findByRole('switch');
+    await waitFor(() => expect(toggle.hasAttribute('disabled')).toBe(false));
+    api.getActiveConnectors.mockRejectedValue({
+      type: 'AUTHORIZATION_ERROR',
+      message: 'Your access to connectors was removed',
+      statusCode: 403,
+      requestId: 'req-l1',
+    });
+    api.getRegistryConnectors.mockClear();
+
+    fireEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(toasts().map((t) => [t.title, t.description])).toContainEqual([
+        'Failed to refresh connector instances',
+        'Your access to connectors was removed. Reference: req-l1',
+      ])
+    );
+    expect(api.getRegistryConnectors).toHaveBeenCalledWith('personal');
   });
 
   it('re-reads the connector after a failed toggle so the switch shows the real state', async () => {
@@ -173,7 +226,7 @@ describe('Personal connectors page', () => {
 
     await waitFor(() => expect(api.getConnectorInstance).toHaveBeenCalledWith('conn-1'));
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
-    expect(toastTitles()).not.toContain('Connector sync enabled');
+    expect(toastTitles()).not.toContain('Sync is on for Work mail');
   });
 
   describe('a link to a connector that is not in the personal catalog', () => {
@@ -232,5 +285,80 @@ describe('Personal connectors page', () => {
 
       expect(nav.replace).not.toHaveBeenCalledWith('/workspace/connectors/personal/');
     });
+  });
+});
+
+describe('Personal connectors page: refreshing, as on the team page', () => {
+  const mail = makeInstance({ type: 'Gmail', name: 'Work mail', scope: 'personal', status: 'IDLE' });
+  const openTypePage = (status: string) => {
+    nav.params = new URLSearchParams('connectorType=Gmail');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [{ ...mail, status }] });
+    return renderInTheme(<PersonalConnectorsPage />);
+  };
+  afterEach(() => vi.useRealTimers());
+
+  it('polls a syncing instance less and less often, and keeps the cards on screen', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    api.getConnectorInstance.mockResolvedValue({ ...mail, status: 'SYNCING' });
+    openTypePage('SYNCING');
+    const toggle = await screen.findByRole('switch');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5_500));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(1);
+    // The same card, not one rebuilt after a shimmer.
+    expect(screen.getByRole('switch')).toBe(toggle);
+    await act(async () => vi.advanceTimersByTimeAsync(8_000));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(api.getConnectorInstance).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the list and configs once for a page reopened within a minute', async () => {
+    const first = openTypePage('IDLE');
+    await screen.findByRole('switch');
+    first.unmount();
+    openTypePage('IDLE');
+    await screen.findByRole('switch');
+
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(1);
+    expect(api.getConnectorConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the list again when the page was left during a sync the cached list does not know of', async () => {
+    const first = openTypePage('IDLE');
+    await screen.findByRole('switch');
+    act(() => useConnectorsStore.getState().upsertConnectorInstance({ ...mail, status: 'SYNCING' }));
+    first.unmount();
+    openTypePage('SYNCING');
+
+    await waitFor(() => expect(useConnectorsStore.getState().activeConnectors[0]?.status).toBe('SYNCING'));
+    expect(api.getActiveConnectors).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Personal connectors page: turning sync off on a Local FS connector the desktop refuses', () => {
+  it('says why instead of flipping the switch back without a word', async () => {
+    const { LOCAL_FS_DESKTOP_OFFLINE } = await import('../../constants');
+    const instance = makeInstance({ type: 'LOCAL_FS', name: 'Notes', isActive: true, scope: 'personal' });
+    nav.params = new URLSearchParams('connectorType=LOCAL_FS');
+    api.getActiveConnectors.mockResolvedValue({ connectors: [instance] });
+    api.getConnectorInstance.mockResolvedValue(instance);
+    // The API client shows no toast for this refusal; the page must.
+    api.toggleConnector.mockRejectedValue({
+      type: 'CONFLICT',
+      message: 'The desktop app is not connected.',
+      statusCode: 409,
+      details: { code: LOCAL_FS_DESKTOP_OFFLINE, ownerDeviceName: 'Studio Mac' },
+    });
+    renderInTheme(<PersonalConnectorsPage />);
+    const toggle = await screen.findByRole('switch');
+    await waitFor(() => expect(toggle.hasAttribute('aria-disabled')).toBe(false));
+
+    fireEvent.click(toggle);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disable sync' }));
+
+    await waitFor(() => expect(toasts().map((t) => t.variant)).toContain('info'));
+    expect(toasts().map((t) => t.variant)).not.toContain('error');
   });
 });

@@ -1,4 +1,7 @@
 import { apiClient } from '@/lib/api';
+import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { isUntoldFailure } from '@/lib/api/error-description';
+import { searchByName } from '@/lib/api/refused-search';
 import { revalidateSwrNamespace, SWR_NS } from '@/lib/api/swr-cache';
 import { toLookupUserIds } from '@/lib/utils/user-ids';
 import { USER_ROLES } from '../constants';
@@ -8,6 +11,33 @@ import type {
   UsersListResponse,
   WithGroupsUser,
 } from './types';
+
+/** One item of a bulk action that the server refused, and its reason. */
+export interface BulkFailure {
+  id: string;
+  /** The server's reason when it was written for a reader, else empty. */
+  message: string;
+}
+
+export interface BulkResult {
+  succeeded: number;
+  failed: BulkFailure[];
+}
+
+/**
+ * Runs `run` for every id in parallel and keeps each refusal's reason. A
+ * cancelled request or a sign-out is left out of `failed`: nobody is told
+ * about those (sign-in takes over).
+ */
+async function settleEach(ids: string[], run: (id: string) => Promise<unknown>): Promise<BulkResult> {
+  const results = await Promise.allSettled(ids.map(run));
+  const failed: BulkFailure[] = [];
+  results.forEach((r, i) => {
+    if (r.status === 'fulfilled' || isUntoldFailure(r.reason)) return;
+    failed.push({ id: ids[i], message: getUserFacingErrorMessage(r.reason, '') });
+  });
+  return { succeeded: results.filter((r) => r.status === 'fulfilled').length, failed };
+}
 
 function mongoIdToString(id: UserByIdsDoc['_id']): string {
   return typeof id === 'string' ? id : id.toString();
@@ -54,7 +84,19 @@ export interface InviteUsersResult {
   reinvited?: number;
   restored?: number;
   alreadyActive?: number;
+  /** Addresses not invited because the license has no free seat for them. */
+  refused?: string[];
 }
+
+/**
+ * What an address already is in the workspace: has signed in, has a pending invite, was removed (an invite brings the
+ * account back), or was removed and is being permanently deleted (an invite is refused).
+ */
+export type InviteAddressStatus = 'member' | 'invited' | 'removed' | 'erasing';
+
+const INVITE_ADDRESS_STATUSES: readonly unknown[] = ['member', 'invited', 'removed', 'erasing'] satisfies InviteAddressStatus[];
+
+const INVITE_CHECK_BATCH = 500;
 
 export const UsersApi = {
   /**
@@ -68,6 +110,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -78,14 +121,16 @@ export const UsersApi = {
     /** `'true'` also returns service accounts, which are left out by default. */
     includeServiceAccounts?: string;
   }, options?: { suppressErrorToast?: boolean }): Promise<{ users: User[]; totalCount: number }> {
-    const { data } = await apiClient.get<UsersListResponse>(
-      BASE_URL,
-      { params, ...options }
-    );
-    return {
-      users: data.users ?? [],
-      totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
-    };
+    return searchByName(params?.search, { users: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<UsersListResponse>(
+        BASE_URL,
+        { params, ...quiet, ...options }
+      );
+      return {
+        users: data.users ?? [],
+        totalCount: data.pagination?.totalCount ?? data.users?.length ?? 0,
+      };
+    });
   },
 
   /**
@@ -147,6 +192,7 @@ export const UsersApi = {
     search?: string;
     hasLoggedIn?: string;
     isBlocked?: string;
+    isDisabled?: string;
     groupIds?: string;
     /** Epoch-ms bounds on the join date: `From` inclusive, `To` exclusive. */
     joinedFrom?: string;
@@ -164,9 +210,24 @@ export const UsersApi = {
    * Get a single user by ID.
    * GET /api/v1/users/:id
    */
-  async getUser(id: string): Promise<User> {
-    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`);
+  async getUser(id: string, options?: { suppressErrorToast?: boolean }): Promise<User> {
+    const { data } = await apiClient.get<User>(`${BASE_URL}/${id}`, options);
     return data;
+  },
+
+  /**
+   * One person's row as the list shows it, wherever they fall in it (a "View profile" link can name anyone): found by
+   * their email, as a search would. Null when they are not listed here or a lookup fails.
+   */
+  async findListedUser(id: string): Promise<User | null> {
+    try {
+      const { email } = await UsersApi.getUser(id, { suppressErrorToast: true });
+      if (!email) return null;
+      const { users } = await UsersApi.listUsers({ search: email, limit: 25 }, { suppressErrorToast: true });
+      return users.find((u) => u.userId === id) ?? null;
+    } catch {
+      return null;
+    }
   },
 
   /**
@@ -221,7 +282,36 @@ export const UsersApi = {
       reinvited: count(data?.reinvited),
       restored: count(data?.restored),
       alreadyActive: count(data?.alreadyActive),
+      refused: Array.isArray(data?.refused) ? data.refused : undefined,
     };
+  },
+
+  /**
+   * Which of these addresses already have an account in the workspace, removed
+   * ones included, so the invite form can warn before anything is sent.
+   * Addresses that would get a new account are left out. Sends nothing.
+   * POST /api/v1/users/bulk/invite/check
+   */
+  async checkInviteStatus(emails: string[]): Promise<Record<string, InviteAddressStatus>> {
+    const found: Record<string, InviteAddressStatus> = {};
+    // The server takes at most 1000 per request.
+    for (let i = 0; i < emails.length; i += INVITE_CHECK_BATCH) {
+      const { data } = await apiClient.post<{
+        existing?: Array<{ email?: unknown; status?: unknown }>;
+      }>(
+        `${BASE_URL}/bulk/invite/check`,
+        { emails: emails.slice(i, i + INVITE_CHECK_BATCH) },
+        // A warning is a courtesy: when the check fails the form simply shows none.
+        { suppressErrorToast: true },
+      );
+      for (const item of data?.existing ?? []) {
+        if (typeof item.email !== 'string') continue;
+        if (INVITE_ADDRESS_STATUSES.includes(item.status)) {
+          found[item.email.toLowerCase()] = item.status as InviteAddressStatus;
+        }
+      }
+    }
+    return found;
   },
 
   /**
@@ -244,8 +334,8 @@ export const UsersApi = {
    * Delete (remove) a user from the workspace.
    * DELETE /api/v1/users/:userId
    */
-  async deleteUser(userId: string): Promise<void> {
-    await apiClient.delete(`${BASE_URL}/${userId}`);
+  async deleteUser(userId: string, opts: { deleteData?: boolean } = {}): Promise<void> {
+    await apiClient.delete(`${BASE_URL}/${userId}`, opts.deleteData ? { params: { deleteData: 'true' } } : undefined);
     revalidateSwrNamespace(SWR_NS.userDirectory);
   },
 
@@ -271,46 +361,33 @@ export const UsersApi = {
   },
 
   // ── Bulk operations ───────────────────────────────────────────
+  // Each item is its own quiet call: the page shows one toast for the whole
+  // batch, naming who failed and why, instead of one toast per failure (only
+  // one shows at a time, so each would replace the last).
 
-  /**
-   * Remove multiple users from the workspace in parallel.
-   * Uses Promise.allSettled so partial failures don't block others.
-   */
-  async bulkRemoveUsers(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.delete(`${BASE_URL}/${id}`))
+  /** Remove several users from the workspace; one refusal does not stop the others. */
+  async bulkRemoveUsers(userIds: string[]): Promise<BulkResult> {
+    const result = await settleEach(userIds, (id) =>
+      apiClient.delete(`${BASE_URL}/${id}`, { suppressErrorToast: true })
     );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    if (succeeded > 0) revalidateSwrNamespace(SWR_NS.userDirectory);
-    return { succeeded, failed: results.length - succeeded };
+    if (result.succeeded > 0) revalidateSwrNamespace(SWR_NS.userDirectory);
+    return result;
+  },
+
+  /** Resend invites to several pending users. */
+  async bulkResendInvites(userIds: string[]): Promise<BulkResult> {
+    return settleEach(userIds, (id) =>
+      apiClient.post(`${BASE_URL}/${id}/resend-invite`, undefined, { suppressErrorToast: true })
+    );
   },
 
   /**
-   * Resend invites to multiple pending users in parallel.
-   */
-  async bulkResendInvites(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.post(`${BASE_URL}/${id}/resend-invite`))
-    );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    return { succeeded, failed: results.length - succeeded };
-  },
-
-  /**
-   * Cancel invites for multiple pending users in parallel.
+   * Cancel invites for several pending users.
    * Cancelling an invite is effectively deleting the pending user.
    */
-  async bulkCancelInvites(
-    userIds: string[]
-  ): Promise<{ succeeded: number; failed: number }> {
-    const results = await Promise.allSettled(
-      userIds.map((id) => apiClient.delete(`${BASE_URL}/${id}`))
+  async bulkCancelInvites(userIds: string[]): Promise<BulkResult> {
+    return settleEach(userIds, (id) =>
+      apiClient.delete(`${BASE_URL}/${id}`, { suppressErrorToast: true })
     );
-    const succeeded = results.filter((r) => r.status === 'fulfilled').length;
-    return { succeeded, failed: results.length - succeeded };
   },
 };

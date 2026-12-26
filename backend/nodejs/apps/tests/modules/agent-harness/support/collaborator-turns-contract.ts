@@ -33,13 +33,29 @@ import { SessionRoleLookup } from '../../../../src/modules/agent-harness/ports/s
 import { principalRefFor } from '../../../../src/modules/agent-harness/domain/run-spec';
 import { SESSION_ROLES_FEATURE } from '../../../../src/modules/agent-harness/domain/session-audience';
 import {
+  joinLabels,
   TURN_LABELS_FEATURE,
   TurnLabel,
 } from '../../../../src/modules/agent-harness/domain/turn-labels';
+import { MemoryHolderFixture } from './memory-holders';
 import { InMemoryRecordReadAccess } from '../../../../src/modules/agent-harness/adapters/in-memory-record-access';
 import { SharedCitationService } from '../../../../src/modules/agent-harness/application/shared-citations';
+import { canonicalJsonBytes } from '../../../../src/modules/agent-harness/contracts/canonical-json';
+import { inlineContentRef } from '../../../../src/modules/agent-harness/domain/run-content';
+import type { AskedAgainFor } from '../../../../src/modules/agent-harness/ports/asked-again';
+import {
+  askedAgainFor,
+  questionAskedAgain,
+} from '../../../../src/modules/enterprise_search/utils/question-asked-again';
+import {
+  configureVisibility,
+  resetVisibility,
+} from '../../../../src/modules/enterprise_search/services/conversation/privacy/visibility';
+import { getConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { asRequestUser } from '../../../helpers/request-org-context';
 import { workerEvent } from './journal-fixtures';
 import {
+  admittedHistory,
   contractClock,
   ContractBackend,
   ContractHarness,
@@ -49,6 +65,7 @@ import { fixedRollout, HARNESS_ENABLED, KILL_SWITCH } from './rollout';
 import { grantingAccess, agentDefinition } from './agent-definition';
 import { testModelAccess } from './model-access';
 import { readmissionBy } from './next-runs';
+import { sourcesAsStored } from './source-views';
 
 export interface CollaboratorBackend extends ContractBackend {
   admissionStore: RunAdmissionStore & NextRunQueue & NextRunEraser;
@@ -61,6 +78,8 @@ export interface CollaboratorBackend extends ContractBackend {
     accessLevel: 'read' | 'write',
   ): Promise<void>;
   unshare(orgId: string, sessionId: string, userId: string): Promise<void>;
+  /** Opens the conversation to a project of its own, shared with nobody; absent where no conversation is kept. */
+  openToProject?(orgId: string, sessionId: string): Promise<void>;
   /** The conversation's messages with their sender; absent where no conversation is kept. */
   messages?(sessionId: string): Promise<Array<{ messageType: string; senderId?: string }>>;
 }
@@ -85,9 +104,10 @@ export function describeCollaboratorTurnsContract(
     let orgId: string;
 
     let records: InMemoryRecordReadAccess;
-    let labelCheck: Pick<SharedCitationService, 'passingTurns'>;
+    let labelCheck: Pick<SharedCitationService, 'passingAnswers'>;
+    let holders: MemoryHolderFixture;
 
-    const admission = (): RunAdmissionService =>
+    const admission = (askedAgain?: AskedAgainFor): RunAdmissionService =>
       new RunAdmissionService({
         store: backend.admissionStore,
         rollout: fixedRollout(() => V2),
@@ -97,13 +117,15 @@ export function describeCollaboratorTurnsContract(
         roles: backend.roles,
         collaboratorTurns: { enabled: async () => enabled },
         turnLabels: labelCheck,
+        ...(askedAgain !== undefined ? { askedAgain } : {}),
       });
 
     const send = async (
       actorId: string,
       overrides: Partial<SubmitDurableRun> = {},
+      askedAgain?: AskedAgainFor,
     ): Promise<RunAdmissionResult> => {
-      const outcome = await admission().submit({
+      const outcome = await admission(askedAgain).submit({
         orgId,
         actorId,
         // Each user's own credential: the record authority answers per bearer.
@@ -171,7 +193,184 @@ export function describeCollaboratorTurnsContract(
       bob = userId();
       carol = userId();
       records = new InMemoryRecordReadAccess();
-      labelCheck = new SharedCitationService(records);
+      holders = new MemoryHolderFixture();
+      labelCheck = new SharedCitationService(records, undefined, holders.access);
+    });
+
+    describe("the last question of a chat's earlier owner, asked again by its next owner", () => {
+      const WORDS = 'And for contractors?';
+      const QUOTED = `Quoted excerpt:\n"""\nThe figure is HERON-7.\n"""\n\n${WORDS}`;
+      const pick = (id: string) => ({ id, name: `Name of ${id}`, nodeType: 'recordGroup', connector: 'KB' });
+      const repo = () => getConversationRepository();
+      const as = <T>(actorId: string, work: () => Promise<T>): Promise<T> =>
+        asRequestUser({ orgId, userId: actorId }, work);
+      const rowsOf = (sessionId: string) =>
+        as(bob, async () => (await repo().listMessages(sessionId, { orgId })).map((row) => row.dto));
+      const askedAgain: AskedAgainFor = (asker, answer, filters) =>
+        as(asker.userId, () => askedAgainFor(asker, answer, filters));
+      const expectNothingClosed = (value: unknown, where: string): void => {
+        for (const kept of ['HERON-7', 'kb-closed']) expect(JSON.stringify(value), where).to.not.contain(kept);
+      };
+
+      /** The run searches with what it was given, says so in its step, and answers. */
+      const answerFrom = async (run: HarnessRun): Promise<void> => {
+        const claimed = await h.claim(run, 'worker-a');
+        const { query, filters, appliedFilters } = run.input!;
+        const args = { query, filters };
+        await h.service.commit({
+          commandId: `answer-${run.runId}`,
+          orgId,
+          runId: run.runId,
+          workerId: 'worker-a',
+          attemptId: 'attempt-worker-a',
+          fence: claimed.fence,
+          events: [
+            workerEvent('turn.started', { turn: 1 }),
+            workerEvent('model.response', {
+              messageRef: inlineContentRef(canonicalJsonBytes({ text: '', toolCalls: [{ id: 'c1', name: 'search', args }] })),
+              toolCalls: [{ callId: 'c1', modelName: 'search', argsDigest: `sha256:${'c'.repeat(64)}` }],
+              usage: { inputTokens: 0, outputTokens: 0 },
+              provider: 'p',
+              transport: 't',
+            }),
+            workerEvent('x.pipeshub.tool.call_presented', {
+              callId: 'c1',
+              toolName: 'search',
+              argsJson: JSON.stringify(args),
+              argsSummary: `Search “${query}” in ${JSON.stringify(appliedFilters)}`,
+              displayName: 'Search',
+            }),
+            workerEvent(
+              'x.pipeshub.answer.finalized',
+              { outcome: 'answered', answer: `On “${query}”.`, partTexts: ['', `On “${query}”.`], citations: [], confidence: null },
+              { critical: false },
+            ),
+          ],
+          legacyEvents: [],
+          transition: { status: 'completed', outcome: 'answer' },
+          outbox: [],
+        });
+      };
+
+      /** Alice's answered question about `kb`, in a chat that is Bob's now; no row of it names her. */
+      const takenOver = async (kb: string[]): Promise<{ sessionId: string; answerId: string }> => {
+        const { run, sessionId } = await send(alice, {
+          input: {
+            query: QUOTED,
+            recordIds: [],
+            filters: { apps: [], kb },
+            appliedFilters: { apps: [], kb: kb.map(pick) },
+            attachments: [],
+            model: { chatMode: 'auto' },
+          },
+        });
+        await answerFrom(run);
+        expect(await as(alice, () => repo().transferOwners(orgId, [sessionId], alice, bob))).to.deep.equal([sessionId]);
+        const answer = (await rowsOf(sessionId)).find((row) => row.messageType === 'bot_response');
+        return { sessionId, answerId: String(answer?._id) };
+      };
+
+      const again = (sessionId: string, messageId: string, ready?: AskedAgainFor) =>
+        send(
+          bob,
+          {
+            sessionId,
+            regenerate: { messageId },
+            input: {
+              query: '',
+              recordIds: [],
+              filters: { apps: [], kb: ['kb-other'] },
+              appliedFilters: { apps: [], kb: [pick('kb-other')] },
+              attachments: [],
+              model: { chatMode: 'auto' },
+            },
+          },
+          ready,
+        );
+
+      let restoreViews: (() => void) | undefined;
+      beforeEach(function () {
+        if (backend.messages === undefined) this.skip();
+        restoreViews = sourcesAsStored();
+        configureVisibility({
+          labelRule: async () => true,
+          readable: async (_who, ids) => ({
+            readable: new Set(ids.filter((id) => id !== 'kb-closed')),
+            asked: new Set(ids),
+            deleted: new Set<string>(),
+            failed: false,
+            validUntil: Date.now() + 30_000,
+          }),
+        });
+      });
+      afterEach(() => {
+        restoreViews?.();
+        restoreViews = undefined;
+        resetVisibility();
+      });
+
+      it('her turn is given to no run of its next owner, who asks something else', async () => {
+        const { sessionId } = await takenOver(['kb-open']);
+        const { run } = await send(bob, { sessionId });
+        const history = (await admittedHistory(backend, run)) as unknown[];
+        expect(history.length, 'her turn keeps its place').to.be.greaterThan(0);
+        expect(JSON.stringify(history)).to.not.contain(WORDS).and.not.contain('HERON-7');
+      });
+
+      it('its own words and open sources are what the run, its stream and the new rows hold', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const { run } = await again(sessionId, answerId, askedAgain);
+        expect(run.input?.query).to.equal(WORDS);
+        expect((run.input?.filters as { kb?: unknown }).kb).to.deep.equal(['kb-open']);
+        await answerFrom(run);
+
+        const [question, answer, ...more] = (await rowsOf(sessionId)) as unknown as Array<Record<string, unknown>>;
+        expect(more).to.deep.equal([]);
+        expect(question?.['content']).to.equal(WORDS);
+        const { kb } = question?.['appliedFilters'] as { kb: Array<Record<string, unknown>> };
+        // A closed pick is left out, not kept without its id: the answer would count it as a source Bob can't open.
+        expect(kb.map((source) => source['id'] ?? null)).to.deep.equal(['kb-open']);
+        const step = (answer?.['parts'] as Array<Record<string, unknown>>).find((part) => part['type'] === 'tool_call');
+        expect(JSON.stringify(step?.['args'])).to.contain(WORDS).and.contain('kb-open');
+        expect(step?.['argsSummary']).to.contain(WORDS).and.contain('kb-open');
+        expectNothingClosed([question, answer], 'the rows');
+        expectNothingClosed(run, 'the run');
+        const stream = (await backend.journal.readStream(orgId, sessionId, 0, 500)).filter((event) => event.runId === run.runId);
+        expect(stream.map((event) => event.type)).to.include.members(['run.admitted', 'x.pipeshub.tool.call_presented']);
+        expectNothingClosed(stream, 'the stream');
+      });
+
+      it('with none of its sources open it is refused, whatever the request picks, and the turn stays', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed']);
+        const before = await rowsOf(sessionId);
+        const refused = (await refusalOf(again(sessionId, answerId, askedAgain))) as Error;
+        expect(refused.message).to.contain('Nothing in your selection is available to search.');
+        expect(await rowsOf(sessionId)).to.deep.equal(before);
+        expect(await h.service.getActive(orgId, sessionId)).to.equal(null);
+      });
+
+      it('not made ready for its next owner it is refused, and the turn stays', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const before = await rowsOf(sessionId);
+        for (const ready of [undefined, async () => undefined]) {
+          const refused = await refusalOf(again(sessionId, answerId, ready));
+          expect((refused as HarnessConflictError).code).to.equal('REGENERATE_NOT_LAST');
+        }
+        expect(await rowsOf(sessionId)).to.deep.equal(before);
+      });
+
+      it('a read of its row without senders makes the same question ready', async () => {
+        const { sessionId, answerId } = await takenOver(['kb-closed', 'kb-open']);
+        const asker = { userId: bob, orgId };
+        const sent = { apps: [], kb: ['kb-other'] };
+        const [question] = await rowsOf(sessionId);
+        const session = await as(bob, () => repo().findLive({ kind: 'chat' }, sessionId, orgId));
+        const ready = await as(bob, () => questionAskedAgain(asker, session!, question!, sent));
+        expect(ready?.query).to.equal(WORDS);
+        expect(ready?.filters['kb']).to.deep.equal(['kb-open']);
+        expectNothingClosed(ready, 'the question');
+        expect(ready).to.deep.equal(await askedAgain(asker, { sessionId, answerId }, sent));
+      });
     });
 
     describe('admission as the sender (CA)', () => {
@@ -510,7 +709,11 @@ export function describeCollaboratorTurnsContract(
       const labelOf = (...ids: string[]): TurnLabel => ({ complete: true, sources: ids.map(indexed) });
 
       /** The run answers, its worker pinning `label` as its own work (none: an older worker). */
-      const answer = async (admitted: RunAdmissionResult, label: TurnLabel | null): Promise<void> => {
+      const answer = async (
+        admitted: RunAdmissionResult,
+        label: TurnLabel | null,
+        recalled: string[] = [],
+      ): Promise<void> => {
         const run = await h.claim(admitted.run, 'worker-a');
         await h.service.commit({
           commandId: `answer-${run.runId}`,
@@ -520,6 +723,24 @@ export function describeCollaboratorTurnsContract(
           attemptId: 'attempt-worker-a',
           fence: run.fence,
           events: [
+            ...(recalled.length > 0
+              ? [
+                  workerEvent(
+                    'x.pipeshub.memory.recalled',
+                    {
+                      entries: recalled.map((memoryId) => ({
+                        memoryId,
+                        scope: 'session',
+                        kind: 'fact',
+                        label: { complete: true, sources: [] },
+                      })),
+                      chars: 10,
+                      truncated: false,
+                    },
+                    { critical: false },
+                  ),
+                ]
+              : []),
             workerEvent(
               'x.pipeshub.answer.finalized',
               {
@@ -572,6 +793,18 @@ export function describeCollaboratorTurnsContract(
         expect(await storedLabels(first.sessionId, bob)).to.deep.equal([]);
       });
 
+      it('ST-7: a run after a pinned one never takes its stored label for everything that run saw', async () => {
+        // The pinned run's own label leaves out the turns its host pinned, which a later run's model can still read
+        // through its answer: the later run joins it as unknown.
+        const first = await send(alice, { pinnedHistory: [{ role: 'user', content: 'a private earlier turn' }] } as never);
+        expect(first.run.requires?.features).to.include('pinned_history');
+        await answer(first, labelOf('r1'));
+        const second = await send(alice, { sessionId: first.sessionId });
+        expect(second.run.requires?.features ?? []).to.not.include('pinned_history');
+        const joined = joinLabels(await backend.executionStore.historyLabels(second.run));
+        expect(joined.complete).to.equal(false);
+      });
+
       it('ST-6: a label that cannot be joined is unknown, and the run still ends', async () => {
         const first = await send(alice);
         const store = backend.executionStore;
@@ -600,6 +833,22 @@ export function describeCollaboratorTurnsContract(
         expect(audience).to.deep.include({ visibleRuns: [first.run.runId] });
       });
 
+      it('S2-1b: a turn whose host pinned its earlier turns is never passed whole to another person\'s later run', async () => {
+        // Its stored label counts its own work only, never the turns its host pinned: a check of that label cannot
+        // say Bob may read what its answer built on.
+        records.grant(`Bearer ${bob}`, 'r1');
+        const first = await sharedSession();
+        await answer(first, labelOf('r1'));
+        const pinned = await send(alice, {
+          sessionId: first.sessionId,
+          pinnedHistory: [{ role: 'user_query', content: 'a private earlier turn' }],
+        } as never);
+        expect(pinned.run.requires?.features).to.include('pinned_history');
+        await answer(pinned, labelOf('r1'));
+        const mine = await send(bob, { sessionId: first.sessionId });
+        expect(await visibleOf(mine)).to.deep.equal([first.run.runId]);
+      });
+
       it('S2-2 (two users, not readable): a turn from a record Bob cannot read, an unlabelled one and an incomplete one stay stubs', async () => {
         records.grant(`Bearer ${bob}`, 'r1');
         const first = await sharedSession();
@@ -626,6 +875,49 @@ export function describeCollaboratorTurnsContract(
         records.revoke(`Bearer ${bob}`, 'r1');
         const next = await send(bob, { sessionId: first.sessionId });
         expect(await visibleOf(next)).to.equal(undefined);
+      });
+
+      describe('answers built on memory (ADR-MEM-06 E4, the reader check)', () => {
+        it('M-1: a turn stores the memories its model was given; another participant\'s run sees it only while they pass', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-private', alice, userId());
+          await answer(first, labelOf(), ['mem-private']);
+          expect(await storedLabels(first.sessionId, bob)).to.deep.equal([
+            { id: first.run.runId, label: { ...labelOf(), memories: ['mem-private'] } },
+          ]);
+          const mine = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(mine)).to.equal(undefined);
+        });
+
+        it('M-2: a memory learned in the conversation the reader takes part in passes; erased, it never does', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-here', alice, first.sessionId);
+          await answer(first, labelOf(), ['mem-here']);
+          const seen = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(seen)).to.deep.equal([first.run.runId]);
+          await answer(seen, labelOf());
+          await holders.erase(orgId, 'mem-here');
+          const next = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(next)).to.equal(undefined);
+        });
+
+        it('M-3: a restatement two turns later carries the memory with it, and stays a stub', async () => {
+          const first = await sharedSession();
+          await holders.keep(orgId, 'mem-private', alice, userId());
+          await answer(first, labelOf(), ['mem-private']);
+          const second = await send(alice, { sessionId: first.sessionId });
+          await answer(second, labelOf());
+          const third = await send(alice, { sessionId: first.sessionId });
+          await answer(third, labelOf());
+          const stored = await storedLabels(first.sessionId, bob);
+          expect(stored.map((turn) => turn.label?.memories)).to.deep.equal([
+            ['mem-private'],
+            ['mem-private'],
+            ['mem-private'],
+          ]);
+          const mine = await send(bob, { sessionId: first.sessionId });
+          expect(await visibleOf(mine)).to.equal(undefined);
+        });
       });
 
       it('ST-4: in a shared context a turn joins its own latest run and its visible runs, never an unseen one', async () => {

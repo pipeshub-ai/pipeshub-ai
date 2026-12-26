@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+import app.modules.retrieval.retrieval_service as retrieval_service
 from app.agents.actions.knowledge_graph.catalog import ConnectorCatalog
 from app.agents.actions.knowledge_graph.models import LookupMatch
 from app.agents.actions.knowledge_graph.navigator import GraphNavigator
@@ -40,7 +41,7 @@ def _retrieval(container_flag: bool) -> RetrievalService:
     service.graph_provider.get_accessible_virtual_record_ids = AsyncMock(return_value={"v1": "r1"})
     service.graph_provider.get_accessible_containers = AsyncMock()
     service._get_user_cached = AsyncMock(return_value={"userId": "u1"})
-    service._container_filter_enabled = AsyncMock(return_value=container_flag)
+    assert retrieval_service.SEARCH_CONTAINER_FILTER is container_flag, "the container path needs the container_filter_on fixture"
     return service
 
 
@@ -54,6 +55,7 @@ async def test_search_leaves_the_demo_out_for_someone_who_switched_it_off() -> N
     assert kwargs["exclude_app_ids"] == OFF
 
 
+@pytest.mark.usefixtures("container_filter_on")
 @pytest.mark.asyncio
 async def test_an_exclusion_keeps_the_record_id_path_even_with_container_filtering_on() -> None:
     # A container scope has no way to leave one app out.
@@ -245,14 +247,23 @@ async def test_the_record_page_hides_a_switched_off_demo_record(excluded, expect
         else:
             result = await connector_router.get_record_by_id(record_id="rec-1", request=_http_request(), graph_provider=graph)
             # Shown, with the stage track the record page reads (empty: no revision yet).
-            assert result == {**details, "stageStates": []}
+            assert result == {
+                **details,
+                # The parent fields are always answered (null: this fake graph reads no trail), and a record that names
+                # no source keeps no source link.
+                "record": {**dict.fromkeys(connector_router.RECORD_FIELDS_ANSWERED_AS_NULL), **details["record"],
+                           **dict.fromkeys(("parentNodeId", "externalParentId", "recordGroupId", "externalGroupId",
+                                            "rootRecordGroupId")), "hideWeburl": True},
+                "stageStates": [],
+            }
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("excluded", "expect_404"), [(OFF, True), (frozenset(), False)])
 async def test_the_file_stream_hides_a_switched_off_demo_record(excluded, expect_404) -> None:
     graph = MagicMock()
-    record = MagicMock(org_id="org", connector_id="demo-1")
+    # The record the route reads by id, as a stored Record carries it: the access check reads it off the record.
+    record = MagicMock(id="rec-1", org_id="org", connector_id="demo-1")
     graph.get_document = AsyncMock(return_value={"_key": "org"})
     graph.get_record_by_id = AsyncMock(return_value=record)
     _demo_record_owned().serve(graph)

@@ -43,6 +43,7 @@ from app.connectors.api.router import (
 )
 from app.connectors.core.registry.connector_builder import ConnectorScope
 from app.models.entities import RecordType
+from app.utils.user_messages import action_failed
 from tests.support.record_access import InMemoryRecordAccess
 
 # ---------------------------------------------------------------------------
@@ -161,7 +162,7 @@ class TestGetRecordStream:
         with (
             patch("asyncio.create_subprocess_exec", new_callable=AsyncMock, return_value=mock_process),
             patch("os.path.exists", return_value=True),
-            patch("tempfile.mkdtemp", return_value=tempfile.gettempdir()),
+            patch(f"{_ROUTER}.owned_mkdtemp", return_value=tempfile.gettempdir()),
             patch("builtins.open", create=True) as mock_open,
             patch(f"{_ROUTER}.create_stream_record_response") as mock_stream,
         ):
@@ -437,7 +438,8 @@ class TestConvertBufferToPdfStream:
             )
 
         input_path = mock_convert.await_args.args[0]
-        assert input_path.endswith("Quarterly review.pptx")
+        assert input_path.endswith(".pptx")
+        assert "Quarterly" not in input_path
 
     @pytest.mark.asyncio
     async def test_streaming_response_buffer(self):
@@ -582,7 +584,7 @@ class TestConvertBufferToPdfStream:
             with pytest.raises(HTTPException) as exc:
                 await convert_buffer_to_pdf_stream(buffer, "file.pptx", "pptx")
             assert exc.value.status_code == HttpStatusCode.INTERNAL_SERVER_ERROR.value
-            assert "Unsupported buffer type" in exc.value.detail
+            assert exc.value.detail == action_failed("open this file")
 
     @pytest.mark.asyncio
     async def test_pdf_path_not_found_fallback_to_listdir(self):
@@ -711,7 +713,7 @@ class TestHandleOauthConfigCreation:
             base_url="http://localhost",
             logger=logging.getLogger("test"),
         )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_no_credentials_with_existing_id_returns_id(self):
@@ -730,7 +732,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "existing-id"
+        assert result.app_id == "existing-id"
 
     @pytest.mark.asyncio
     async def test_no_credentials_no_id_returns_none(self):
@@ -749,7 +751,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result is None
+        assert result.app_id is None
 
     @pytest.mark.asyncio
     async def test_new_config_creation(self):
@@ -775,7 +777,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         mock_create.assert_awaited_once()
 
@@ -806,7 +808,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Name didn't change, so no conflict check on update
         mock_conflict.assert_not_called()
 
@@ -837,7 +839,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         mock_conflict.assert_called_once()
         # Verify exclude_index was passed
         _, kwargs = mock_conflict.call_args
@@ -869,7 +871,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
         mock_conflict.assert_called_once()
         # oauth_app_id should have been reset to None for the create call
         call_kwargs = mock_create.call_args[1]
@@ -902,7 +904,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "oauth-1"
+        assert result.app_id == "oauth-1"
         # Verify create was called with existing name
         call_kwargs = mock_create.call_args[1]
         assert call_kwargs["instance_name"] == "Existing Name" or mock_create.call_args[0][2] == "Existing Name"
@@ -931,7 +933,7 @@ class TestHandleOauthConfigCreation:
                 base_url="http://localhost",
                 logger=logging.getLogger("test"),
             )
-        assert result == "new-id"
+        assert result.app_id == "new-id"
 
 
 # ============================================================================
@@ -1018,24 +1020,25 @@ class TestStreamRecordInternalEdgeCases:
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="storage-token") as mock_generate_jwt,
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": b"file-bytes"}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"file-bytes")) as relay,
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
             )
-        assert isinstance(result, Response)
+        assert isinstance(result, Response) and result.body == b"file-bytes"
         mock_generate_jwt.assert_awaited_once_with(
             config_service, {"orgId": "org-1", "scopes": ["storage:token"]}
         )
+        assert relay.await_args.args[1] == "storage-token"
 
     @pytest.mark.asyncio
     async def test_knowledge_base_stream_dict_response(self):
-        """KB stream with dict data -> extracts buffer."""
+        """The KB stream relays what the storage helper answers, status and body untouched."""
         req, config_service, graph_provider = self._kb_setup()
 
         with (
             patch(f"{_ROUTER}.generate_jwt", new_callable=AsyncMock, return_value="token"),
-            patch(f"{_ROUTER}.make_api_call", new_callable=AsyncMock, return_value={"data": {"data": [0x50, 0x44, 0x46]}}),
+            patch(f"{_ROUTER}.relay_stored_file", new_callable=AsyncMock, return_value=Response(content=b"PDF")),
         ):
             result = await stream_record_internal(
                 req, "rec-1", graph_provider, config_service, claims=self._CLAIMS
@@ -1472,15 +1475,15 @@ class TestStreamRecordDeepPaths:
         assert access.asked_about == []
 
     @pytest.mark.asyncio
-    async def test_access_denied_raises_403(self):
-        """User has no access to record -> 403."""
+    async def test_access_denied_raises_404(self) -> None:
+        """User has no access to record -> 404."""
         req, record, gp, cs, conn_obj = self._setup()
         InMemoryRecordAccess().user("u1", "org-1").record("rec-1", "org-1").serve(gp)
 
         from app.connectors.api.router import stream_record
         with pytest.raises(HTTPException) as exc:
             await stream_record(req, "rec-1", convertTo=None, version=None, graph_provider=gp, config_service=cs)
-        assert exc.value.status_code == HttpStatusCode.FORBIDDEN.value
+        assert exc.value.status_code == HttpStatusCode.NOT_FOUND.value
 
     @pytest.mark.asyncio
     async def test_connector_disabled_raises_unhealthy(self):

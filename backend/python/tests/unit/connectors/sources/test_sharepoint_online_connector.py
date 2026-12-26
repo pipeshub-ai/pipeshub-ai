@@ -43,6 +43,9 @@ from app.connectors.sources.microsoft.sharepoint_online.connector import (
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
 )
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # =============================================================================
 # Helpers
@@ -54,6 +57,7 @@ MODULE = "app.connectors.sources.microsoft.sharepoint_online.connector"
 def _make_mock_deps():
     logger = logging.getLogger("test.sharepoint.online.coverage")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-cov"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -79,7 +83,7 @@ def _make_mock_deps():
 
 def _make_connector():
     logger, dep, dsp, cs = _make_mock_deps()
-    c = SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id")
+    c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-cov", "team", "test-user-id"))
     return c
 
 
@@ -1475,6 +1479,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "System Page"
         page.name = "system"
         page.created_by = MagicMock()
@@ -1506,6 +1511,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Page"
         page.name = "page"
         page.created_by = None
@@ -1537,6 +1543,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Updated Page"
         page.name = "updated"
         page.e_tag = "new-etag"
@@ -1611,6 +1618,7 @@ class TestProcessSitePages:
 
         page = MagicMock()
         page.id = "page-1"
+        page.web_url = "https://contoso.sharepoint.com/sites/test/SitePages/page-1.aspx"
         page.title = "Page"
         page.name = "page"
         page.e_tag = "etag"
@@ -2553,6 +2561,7 @@ class TestRunSync:
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
         c._get_all_sites = AsyncMock(return_value=[])
 
@@ -2567,6 +2576,7 @@ class TestRunSync:
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
         c._pass_site_ids_filters = MagicMock(return_value=True)
         c._get_site_permissions = AsyncMock(return_value=[])
@@ -2602,6 +2612,7 @@ class TestRunSync:
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_azure_ad_groups = AsyncMock(side_effect=Exception("group fail"))
         c._get_all_sites = AsyncMock(return_value=[])
 
@@ -2615,15 +2626,17 @@ class TestRunSync:
 
     @pytest.mark.asyncio
     async def test_site_filter_excludes(self):
-        """SITE_IDS sync filter runs inside _get_all_sites; excluded scope yields no record groups."""
+        """SITE_IDS sync filter runs inside _get_all_sites; excluded scope yields no record groups. (Under In, an entry
+        that names no discovered site holds the filter instead: test_sharepoint_filter_changes_behaviour.)"""
         c = _make_connector()
         c._reinitialize_credential_if_needed = AsyncMock()
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
 
-        # Real _get_all_sites path: discover one root site, then drop it via SITE_IDS IN (other ids only)
+        # Real _get_all_sites path: discover one root site, then drop it via SITE_IDS NOT_IN
         c.client = MagicMock()
         c.rate_limiter = AsyncMock()
         c.rate_limiter.__aenter__ = AsyncMock()
@@ -2631,7 +2644,6 @@ class TestRunSync:
         c.enable_subsite_discovery = False
 
         discovered_site_id = "host.com," + "a" * 36 + "," + "b" * 36
-        inclusion_list_other_only = "host.com," + "c" * 36 + "," + "d" * 36
         root_site = _make_site(site_id=discovered_site_id, display_name="Root")
         search_empty = MagicMock()
         search_empty.value = []
@@ -2643,8 +2655,8 @@ class TestRunSync:
                 Filter(
                     key=SyncFilterKey.SITE_IDS.value,
                     type=FilterType.MULTISELECT,
-                    operator=MultiselectOperator.IN,
-                    value=[inclusion_list_other_only],
+                    operator=MultiselectOperator.NOT_IN,
+                    value=[discovered_site_id],
                 )
             ]
         )
@@ -2666,6 +2678,7 @@ class TestRunSync:
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
         c._pass_site_ids_filters = MagicMock(return_value=True)
 
@@ -2696,6 +2709,7 @@ class TestRunSync:
         _mock_run_sync_state(c)
         c.msgraph_client = MagicMock()
         c._sync_users = AsyncMock()  # the users are not what this run test is about
+        c._prepare_created_by = AsyncMock()  # its KV mark is not what this test is about
         c._sync_user_groups = AsyncMock()
         c._pass_site_ids_filters = MagicMock(return_value=True)
         c._get_site_permissions = AsyncMock(return_value=[])

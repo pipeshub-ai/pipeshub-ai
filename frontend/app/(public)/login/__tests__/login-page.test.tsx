@@ -43,6 +43,7 @@ vi.mock('../../forms', () => ({
 }));
 
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
     t: (key: string) => {
       let cur: unknown = en;
@@ -55,6 +56,7 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+import { toast } from '@/lib/store/toast-store';
 import LoginPage from '../loginPage';
 
 function renderPage() {
@@ -87,5 +89,23 @@ describe('LoginPage', () => {
 
     await waitFor(() => expect(screen.getByText('single:google')).toBeTruthy());
     expect(invalidateOrgExistsCache).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['email_verify_code=link_expired', en.auth.login.emailVerifyLinkExpired],
+    ['email_verify_code=email_in_use', en.auth.login.emailVerifyEmailInUse],
+    ['email_verify_code=missing_token', en.auth.login.emailVerifyMissingToken],
+    ['email_verify_code=toString', en.auth.login.emailVerifyFailedDescription],
+    ['email_verify_msg=Call+555-0100', en.auth.login.emailVerifyFailedDescription],
+  ])('says why an email change failed in its own words, never the address\'s: %s', async (query, description) => {
+    vi.mocked(toast.error).mockClear();
+    getOrgExists.mockResolvedValue({ exists: true });
+    initAuth.mockResolvedValue({ allowedMethods: ['password'], authProviders: {} });
+    window.history.replaceState(null, '', `/login?email_verify=error&${query}`);
+    renderPage();
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(en.auth.login.emailVerifyFailedTitle, { description }),
+    );
+    window.history.replaceState(null, '', '/login');
   });
 });

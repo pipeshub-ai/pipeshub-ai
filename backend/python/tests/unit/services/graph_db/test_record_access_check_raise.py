@@ -22,6 +22,7 @@ from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
 from app.services.graph_db.postgres.provider import PostgresGraphProvider
+from tests.support.log_capture import LOG_METHODS, assert_not_logged_mock
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -115,6 +116,8 @@ def _postgres(g: _Graph) -> PostgresGraphProvider:
             if "graph.user_by_user_id" in sql:
                 g.read("user")
                 return {"node_id": USER_KEY, "doc": {"id": USER_KEY, "userId": USER, "email": "u@x"}} if g.user else None
+            if "graph.record_folder" in sql:
+                return None
             coll, key = args[1], args[2]
             if coll == "apps":
                 g.read("kb_app")
@@ -257,3 +260,25 @@ class TestPostgres:
         got = await _check(_provider(_postgres, _Graph(set(), kb=True)))
         assert got is not None
         assert got["knowledgeBase"] is None     # the fake user holds no role on it: read, and answered
+
+
+def _log_calls(p: Any) -> list:  # noqa: ANN401
+    return [c for c in p.logger.mock_calls if c[0].rsplit(".", 1)[-1] in LOG_METHODS]
+
+
+@pytest.mark.parametrize("make", STORES.values(), ids=STORES.keys())
+class TestARecordIdFromAPathIsLoggedOnlyWhenItIsAnId:
+    @pytest.mark.parametrize("sent", ["ada.lovelace@example.com", "some free text"])
+    async def test_a_value_that_is_not_an_id_is_not_logged(self, make: Callable, sent: str) -> None:
+        p = _provider(make, _Graph(set(), record=False))
+        assert await p.check_record_access_with_details(USER, ORG, sent) is None
+        if make is _postgres:  # it does not log a missing record
+            assert _log_calls(p) == []
+        else:
+            assert_not_logged_mock(p.logger, sent)
+
+    async def test_an_id_is_still_logged(self, make: Callable) -> None:
+        p = _provider(make, _Graph(set(), record=False))
+        assert await _check(p) is None
+        if make is not _postgres:
+            p.logger.warning.assert_any_call("Record not found: %s", REC)

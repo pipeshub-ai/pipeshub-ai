@@ -6,6 +6,7 @@ import asyncio
 
 import pytest
 
+from harness_core.contracts.generated.common import ContentRef
 from harness_core.effects import args_digest
 from harness_core.engines.durable.fold import fold_engine_run
 from harness_core.journal.types import CommitRequest, NewEvent
@@ -172,3 +173,53 @@ async def test_fixp2_b3_a_failed_turn_with_no_call_waiting_still_fails() -> None
     world.adapter.fail_with.append(f"{AFTER_TOOLS}other")  # type: ignore[attr-defined]
     world.admit(RUN, 'tool create {"name": "a"}\nsay done')
     assert (await world.attempt(RUN)).status == "failed"
+
+
+@pytest.mark.parametrize(("decision", "turns", "answer"), [("expired", 1, "waiting"), ("denied", 2, "done")])
+async def test_approval_deadline_an_expired_approval_completes_with_the_turn_s_own_answer(
+    decision: str, turns: int, answer: str
+) -> None:
+    """APPROVAL-DEADLINE: nobody decided within the approval wait; Node expires the approval and resumes the run, which
+    completes with the answer its last turn already wrote, without another turn. A person's denial still tells the
+    engine in a next turn (ADR-RUN-06 D2)."""
+    world = EngineWorld(approvals={"create": "ask"})
+    world.admit(RUN, 'tool create {"name": "a"}\nsay waiting')
+    disposition = await world.attempt(RUN)
+    assert disposition.status == "suspended" and disposition.reason is not None
+    if decision == "denied":
+        _ = world.journal.queue_input(RUN, "say done")
+    world.journal.resolve_interaction(RUN, disposition.reason, decision)
+    assert (await world.attempt(RUN)).status == "completed"
+    assert world.types(RUN).count("turn.started") == turns
+    assert sum(world.effects.values()) == 0
+    final = [e for e in world.events(RUN) if e.type == "message.completed" and e.data.get("isFinal")]
+    assert (await world.content.get(ContentRef.model_validate(final[-1].data["textRef"]))).decode() == answer
+
+
+
+async def test_approval_deadline_qa_expired_approval_with_no_text_of_its_own_still_ends_the_run() -> None:
+    """QA (APPROVAL-DEADLINE): the turn only asked for the call; once the approval expires the run completes on that
+    turn (no hang, no second turn, no effect)."""
+    world = EngineWorld(approvals={"create": "ask"})
+    world.admit(RUN, 'tool create {"name": "a"}')
+    disposition = await world.attempt(RUN)
+    assert disposition.status == "suspended" and disposition.reason is not None
+    world.journal.resolve_interaction(RUN, disposition.reason, "expired")
+    assert (await world.attempt(RUN)).status == "completed"
+    assert sum(world.effects.values()) == 0
+    assert world.types(RUN).count("turn.started") == 1
+
+
+async def test_approval_deadline_qa_one_approved_one_expired_tells_the_engine() -> None:
+    """QA (APPROVAL-DEADLINE): a turn asked for two calls; a person approved one and the other expired. That is not
+    "nobody decided": the engine hears the decisions in a next turn instead of the run finishing on the old answer."""
+    world = EngineWorld(approvals={"create": "ask"})
+    world.admit(RUN, 'tool create {"name": "a"}\ntool create {"name": "b"}\nsay waiting')
+    first = await world.attempt(RUN)
+    assert first.status == "suspended" and first.reason is not None
+    asked = state(world).undecided(state(world).deferred.get(1, ()))
+    assert len(asked) == 2
+    world.journal.resolve_interaction(RUN, asked[0], "approved")
+    world.journal.resolve_interaction(RUN, asked[1], "expired")
+    assert (await world.attempt(RUN)).status == "completed"
+    assert world.types(RUN).count("turn.started") == 2

@@ -3,6 +3,7 @@
 import React from 'react';
 import { Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { Fold } from '@/app/components/ui/fold';
 
 /** Server limits (`modules/projects/constants/constants.ts`); the inputs stop at them so a save never fails on length. */
 export const PROJECT_NAME_MAX = 100;
@@ -28,7 +29,7 @@ export function CharCount({ id, length, max }: { id?: string; length: number; ma
 interface LabeledFieldProps {
   id: string;
   label: string;
-  /** Rendered under the input; space for it is always kept so the dialog doesn't jump when it appears. */
+  /** Folds open under the input, so the dialog grows smoothly instead of jumping or keeping an empty row. */
   error?: string | null;
   errorId?: string;
   counter?: React.ReactNode;
@@ -45,16 +46,11 @@ export function LabeledField({ id, label, error, errorId, counter, children }: L
         {counter}
       </Flex>
       {children}
-      {errorId !== undefined && (
-        <Text
-          id={errorId}
-          size="1"
-          role={error ? 'alert' : undefined}
-          style={{ color: 'var(--red-11)', minHeight: 'var(--line-height-1)', visibility: error ? 'visible' : 'hidden' }}
-        >
-          {error || ' '}
+      <Fold open={Boolean(error)}>
+        <Text as="p" id={errorId} size="1" role="alert" style={{ color: 'var(--red-11)' }}>
+          {error}
         </Text>
-      )}
+      </Fold>
     </Flex>
   );
 }

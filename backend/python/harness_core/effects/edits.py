@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, cast, runtime_checkable
 
 from harness_core.contracts import canonical_json
-from harness_core.effects.flow import is_edition_reason
+from harness_core.effects.flow import NOT_APPROVABLE_FIELD, is_edition_reason
 from harness_core.journal.inline import content_digest, inline_bytes
 
 if TYPE_CHECKING:
@@ -79,8 +79,9 @@ class EditsApproved(Protocol):
 def offers_edit(call: ToolCall, effect: ToolEffect, reason: Mapping[str, JsonValue]) -> bool:
     """Whether the person may edit the call before approving it: a write whose arguments are a non-empty object a
     person can read. Never a classification ask, which a level's admin decides, and never code to execute."""
-    # An edition's rule decides the call as asked; the person never edits it first.
-    if effect.effect != "write" or not call.arguments or is_edition_reason(reason):
+    # An edition's rule decides the call as asked; the person never edits it first. Nor is a call approving can't
+    # make run here edited: an edited call is refused as surely (``notApprovable``).
+    if effect.effect != "write" or not call.arguments or is_edition_reason(reason) or NOT_APPROVABLE_FIELD in reason:
         return False
     return len(canonical_json(call.arguments)) <= MAX_EDITABLE_ARGS_BYTES
 

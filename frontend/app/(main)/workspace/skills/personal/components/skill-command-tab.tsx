@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useTranslation } from 'react-i18next';
-import { Box, Button, Callout, Flex, IconButton, RadioGroup, Switch, Text, TextField } from '@radix-ui/themes';
+import { Box, Button, Callout, Flex, IconButton, Switch, Text, TextField } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SettingsRow } from '../../../components';
 import {
@@ -14,7 +14,7 @@ import {
 } from '@/lib/commands/render';
 import { useCommandCatalog, useComposerPrefill } from '@/chat/commands';
 import { commandProblemText } from '@/chat/components/chat-panel/slash-command-menu';
-import type { CommandShare, CommandShareTargets, Skill } from '../types';
+import type { Skill } from '../types';
 
 /**
  * What keeps a command from being saved, or null (SLASH1): the server refuses the same. A saved command
@@ -42,36 +42,41 @@ function ArgumentRow({
   readOnly,
   onChange,
   onRemove,
+  onNameBlur,
 }: {
   arg: CommandArgument;
   readOnly: boolean;
   onChange: (next: CommandArgument) => void;
   onRemove: () => void;
+  onNameBlur: () => void;
 }) {
   const { t } = useTranslation();
   return (
-    <Flex gap="2" align="center" wrap="wrap" data-testid="command-argument-row">
+    <Box
+      data-testid="command-argument-row"
+      style={{ display: 'grid', gridTemplateColumns: '140px 1fr', gap: 'var(--space-2)', padding: 'var(--space-2)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-2)' }}
+    >
       <TextField.Root
         size="1"
-        style={{ width: 120 }}
         aria-label={t('workspace.skills.command.argName')}
         placeholder={t('workspace.skills.command.argName')}
         value={arg.name}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, name: e.target.value.trim() })}
+        onBlur={onNameBlur}
       />
       <TextField.Root
         size="1"
-        style={{ flex: 1, minWidth: 140 }}
         aria-label={t('workspace.skills.command.argDescription')}
         placeholder={t('workspace.skills.command.argDescription')}
         value={arg.description ?? ''}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, description: e.target.value || undefined })}
       />
+      <Flex gap="2" align="center" style={{ gridColumn: '1 / -1' }}>
       <TextField.Root
         size="1"
-        style={{ width: 130 }}
+        style={{ flex: 1, minWidth: 0 }}
         aria-label={t('workspace.skills.command.argValues')}
         placeholder={t('workspace.skills.command.argValues')}
         value={(arg.enum ?? []).join(', ')}
@@ -80,14 +85,14 @@ function ArgumentRow({
       />
       <TextField.Root
         size="1"
-        style={{ width: 100 }}
+        style={{ width: 140 }}
         aria-label={t('workspace.skills.command.argDefault')}
         placeholder={t('workspace.skills.command.argDefault')}
         value={arg.default ?? ''}
         disabled={readOnly}
         onChange={(e) => onChange({ ...arg, default: e.target.value || undefined })}
       />
-      <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <Text as="label" size="1" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
         <Switch
           size="1"
           checked={arg.required === true}
@@ -101,65 +106,8 @@ function ArgumentRow({
           <MaterialIcon name="close" size={14} />
         </IconButton>
       ) : null}
-    </Flex>
-  );
-}
-
-const shareValue = (share: CommandShare): string =>
-  share.scope === 'team' ? `team:${share.teamId ?? ''}` : share.scope;
-
-const shareFromValue = (value: string): CommandShare =>
-  value.startsWith('team:') ? { scope: 'team', teamId: value.slice(5) } : { scope: value as 'personal' | 'org', teamId: null };
-
-/**
- * "Who can use it" (SLASH1 S4): only the author, one of the teams the caller owns, or the org for its admin.
- * Shown only when there is somewhere to share to, or the command is already shared.
- */
-export function CommandShareChoice({
-  share,
-  onChange,
-  targets,
-  currentTeam,
-  disabled,
-}: {
-  share: CommandShare;
-  onChange: (next: CommandShare) => void;
-  targets: CommandShareTargets | null;
-  /** The name of the team it is shared with now, which the caller may not own (an org admin's edit). */
-  currentTeam: string | null;
-  disabled: boolean;
-}) {
-  const { t } = useTranslation();
-  const teams = [...(targets?.teams ?? [])];
-  if (share.scope === 'team' && share.teamId && !teams.some((team) => team.id === share.teamId)) {
-    teams.push({ id: share.teamId, name: currentTeam ?? share.teamId });
-  }
-  const orgOption = targets?.org === true || share.scope === 'org';
-  if (teams.length === 0 && !orgOption) return null;
-  const option = (value: string, label: string) => (
-    <Text as="label" size="2" key={value}>
-      <Flex align="center" gap="2" style={{ cursor: disabled ? 'default' : 'pointer' }}>
-        <RadioGroup.Item value={value} />
-        {label}
       </Flex>
-    </Text>
-  );
-  return (
-    <SettingsRow label={t('workspace.skills.command.share')} description={t('workspace.skills.command.shareDescription')}>
-      <RadioGroup.Root
-        value={shareValue(share)}
-        onValueChange={(value) => onChange(shareFromValue(value))}
-        disabled={disabled}
-        aria-label={t('workspace.skills.command.share')}
-        data-testid="skill-command-share"
-      >
-        <Flex direction="column" gap="2">
-          {option('personal', t('workspace.skills.command.sharePersonal'))}
-          {teams.map((team) => option(`team:${team.id}`, t('workspace.skills.command.shareTeam', { team: team.name })))}
-          {orgOption ? option('org', t('workspace.skills.command.shareOrg')) : null}
-        </Flex>
-      </RadioGroup.Root>
-    </SettingsRow>
+    </Box>
   );
 }
 
@@ -176,9 +124,6 @@ export function SkillCommandTab({
   isCreate,
   saved,
   onTry,
-  share,
-  onShareChange,
-  shareTargets = null,
 }: {
   skill: Skill;
   name: string;
@@ -188,17 +133,19 @@ export function SkillCommandTab({
   /** The command exists on the server as shown: "Try it" sends what was saved. */
   saved: boolean;
   onTry: () => void;
-  /** Who it is shared with, as the editor will save it; absent where sharing is not offered. */
-  share?: CommandShare;
-  onShareChange?: (next: CommandShare) => void;
-  shareTargets?: CommandShareTargets | null;
 }) {
   const { t } = useTranslation();
   const router = useRouter();
   const [sample, setSample] = useState('');
   const enabled = skill.invocation.user;
   const preview = useMemo(() => renderCommand(skill.body, skill.arguments, sample), [skill.body, skill.arguments, sample]);
-  const problem = commandProblem(skill, name, !isCreate);
+  const rawProblem = commandProblem(skill, name, !isCreate);
+  // A just-added argument has no name yet: that is said once its name field is left, not on "Add argument".
+  const [argNameLeft, setArgNameLeft] = useState(false);
+  const problem =
+    rawProblem === 'argumentName' && !argNameLeft && skill.arguments.every((a) => a.name === '' || ARGUMENT_NAME_PATTERN.test(a.name))
+      ? null
+      : rawProblem;
   const previewProblem = commandProblemText(t, preview);
 
   const setArgs = (next: CommandArgument[]) => setSkill((s) => ({ ...s, arguments: next }));
@@ -216,18 +163,20 @@ export function SkillCommandTab({
         label={t('workspace.skills.command.toggle')}
         description={t('workspace.skills.command.toggleDescription')}
       >
-        <Switch
-          checked={enabled}
-          disabled={readOnly}
-          aria-label={t('workspace.skills.command.toggle')}
-          onCheckedChange={(user) =>
-            setSkill((s) => ({
-              ...s,
-              // A new command stays out of the agent's own catalog unless the author says otherwise (D1).
-              invocation: { user, model: user && isCreate ? false : s.invocation.model },
-            }))
-          }
-        />
+        <Flex justify="end">
+          <Switch
+            checked={enabled}
+            disabled={readOnly}
+            aria-label={t('workspace.skills.command.toggle')}
+            onCheckedChange={(user) =>
+              setSkill((s) => ({
+                ...s,
+                // A new command stays out of the agent's own catalog unless the author says otherwise (D1).
+                invocation: { user, model: user && isCreate ? false : s.invocation.model },
+              }))
+            }
+          />
+        </Flex>
       </SettingsRow>
 
       {enabled ? (
@@ -236,23 +185,15 @@ export function SkillCommandTab({
             label={t('workspace.skills.command.modelToggle')}
             description={t('workspace.skills.command.modelToggleDescription')}
           >
-            <Switch
-              checked={skill.invocation.model}
-              disabled={readOnly}
-              aria-label={t('workspace.skills.command.modelToggle')}
-              onCheckedChange={(model) => setSkill((s) => ({ ...s, invocation: { ...s.invocation, model } }))}
-            />
+            <Flex justify="end">
+              <Switch
+                checked={skill.invocation.model}
+                disabled={readOnly}
+                aria-label={t('workspace.skills.command.modelToggle')}
+                onCheckedChange={(model) => setSkill((s) => ({ ...s, invocation: { ...s.invocation, model } }))}
+              />
+            </Flex>
           </SettingsRow>
-
-          {share && onShareChange ? (
-            <CommandShareChoice
-              share={share}
-              onChange={onShareChange}
-              targets={shareTargets}
-              currentTeam={skill.team ?? null}
-              disabled={readOnly}
-            />
-          ) : null}
 
           <Flex direction="column" gap="2">
             <Text size="2" weight="medium">{t('workspace.skills.command.arguments')}</Text>
@@ -264,6 +205,7 @@ export function SkillCommandTab({
                 readOnly={readOnly}
                 onChange={(next) => setArgs(skill.arguments.map((a, i) => (i === index ? next : a)))}
                 onRemove={() => setArgs(skill.arguments.filter((_, i) => i !== index))}
+                onNameBlur={() => setArgNameLeft(true)}
               />
             ))}
             {!readOnly ? (
@@ -272,7 +214,10 @@ export function SkillCommandTab({
                   size="1"
                   variant="soft"
                   color="gray"
-                  onClick={() => setArgs([...skill.arguments, { name: '' }])}
+                  onClick={() => {
+                    setArgNameLeft(false);
+                    setArgs([...skill.arguments, { name: '' }]);
+                  }}
                   disabled={skill.arguments.length >= 20}
                 >
                   <MaterialIcon name="add" size={14} />

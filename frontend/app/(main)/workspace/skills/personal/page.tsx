@@ -1,8 +1,10 @@
 'use client';
 
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api';
+import { describeFailure } from '@/lib/api/error-description';
 import { ServiceGate } from '@/app/components/ui/service-gate';
 import { useFeatureFlagGuard } from '@/lib/hooks/use-feature-flag-guard';
 import { selectSkillsEnabled } from '@/lib/store/feature-flags-store';
@@ -14,6 +16,7 @@ import {
   SkillEditorPanel,
   SkillImportDialog,
   SkillCandidatesPanel,
+  SkillShareSidebar,
 } from './components';
 import { useSkillsPageAction } from '@/config';
 import { ShadowedCommandsNotice } from './components/skill-command-tab';
@@ -52,7 +55,9 @@ export default function PersonalSkillsPage() {
       if (skillsResult.status === 'fulfilled') {
         setSkills(skillsResult.value);
       } else {
-        setError(t('workspace.skills.errors.loadSkills'));
+        // The page says why the list did not load (a refusal, the service being down), under its own title.
+        const reason = describeFailure(skillsResult.reason);
+        setError(reason ? `${t('workspace.skills.errors.loadSkills')}. ${reason}` : t('workspace.skills.errors.loadSkills'));
       }
       if (candidatesResult.status === 'fulfilled') {
         setCandidates(candidatesResult.value);
@@ -70,6 +75,8 @@ export default function PersonalSkillsPage() {
     if (!ready) return;
     fetchData();
   }, [ready, fetchData]);
+
+  const [sharing, setSharing] = useState<SkillMetadata | null>(null);
 
   const extraAction = useSkillsPageAction({ onClosed: () => void fetchData() });
 
@@ -93,9 +100,9 @@ export default function PersonalSkillsPage() {
             ? t('workspace.skills.toasts.enabled', { name: skill.name })
             : t('workspace.skills.toasts.disabled', { name: skill.name })
         );
-      } catch {
+      } catch (error) {
         updateSkillMetadata(skill.name, { status: previousStatus });
-        toast.error(t('workspace.skills.toasts.toggleError'));
+        toastApiFailure(error, t('workspace.skills.toasts.toggleError'));
       }
     },
     [updateSkillMetadata, t]
@@ -116,7 +123,9 @@ export default function PersonalSkillsPage() {
         onRefresh={handleRefresh}
         onManage={openEditEditor}
         onToggleAvailability={handleToggleAvailability}
+        onShare={setSharing}
       />
+      <SkillShareSidebar skill={sharing} onClose={() => setSharing(null)} onChanged={() => void fetchData()} />
       <SkillEditorPanel />
       <SkillImportDialog />
       <SkillCandidatesPanel />

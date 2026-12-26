@@ -12,9 +12,11 @@ import {
   currentOrgContextOrSystem,
   runWithOrgContext,
   forOrg,
+  inAccountOrg,
   system,
   spawnDetached,
   detachedInterval,
+  systemTick,
   MissingOrgContext,
   OrgMismatch,
   SystemContextNotAllowed,
@@ -23,11 +25,37 @@ import {
   SYSTEM_ORG_ID,
   orgContextViolations,
 } from '../../../src/libs/context/orgContext'
+import { getRootId, runWithRequestContext } from '../../../src/libs/context/request-context'
 
 const user = (orgId: string) => makeOrgContext({ orgId, userId: 'u1', kind: 'user', source: 'jwt' })
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 describe('orgContext', () => {
+  it('each timer tick gets its own sys- root, never the starter\'s request id', async () => {
+    const seen: (string | undefined)[] = []
+    await runWithRequestContext({ rootId: 'web-starter' }, async () => {
+      const tick = systemTick(() => seen.push(getRootId()))
+      tick()
+      tick()
+      const timer = detachedInterval(() => seen.push(getRootId()), 5)
+      await sleep(30)
+      clearInterval(timer)
+    })
+    expect(seen.length).to.be.greaterThan(2)
+    expect(seen).to.satisfy((ids: string[]) => ids.every((id) => id.startsWith('sys-')))
+    expect(new Set(seen).size).to.equal(seen.length)
+  })
+
+  it('a named timer says its name in each tick\'s id', async () => {
+    const seen: (string | undefined)[] = []
+    systemTick(() => seen.push(getRootId()), 'janitor')()
+    const timer = detachedInterval(() => seen.push(getRootId()), 5, { name: 'ttl-sweeper' })
+    await sleep(20)
+    clearInterval(timer)
+    expect(seen[0]).to.match(/^sys-janitor-[0-9a-f]{32}$/)
+    expect(seen[1]).to.match(/^sys-ttl-sweeper-[0-9a-f]{32}$/)
+  })
+
   it('fails closed when nothing is bound', () => {
     expect(() => currentOrgContext()).to.throw(MissingOrgContext)
     expect(() => currentOrgContextOrSystem()).to.throw(MissingOrgContext)
@@ -47,6 +75,16 @@ describe('orgContext', () => {
   it('only the system kind may lack an org', () => {
     expect(() => makeOrgContext({ orgId: null, userId: null, kind: 'user', source: 'jwt' })).to.throw()
     expect(() => makeOrgContext({ orgId: 'o', userId: null, kind: 'system', source: 'boot' })).to.throw()
+  })
+
+  it('inAccountOrg runs as the account when nothing is bound, keeps a bound request, and refuses an account with no org', () => {
+    expect(inAccountOrg('org_a', 'u2', 'sign-in', () => currentOrgContext())).to.include({ orgId: 'org_a', userId: 'u2' })
+    runWithOrgContext(user('org_a'), () => {
+      expect(inAccountOrg('org_a', 'u2', 'sign-in', () => currentOrgContext().userId)).to.equal('u1')
+    })
+    for (const orgId of ['', undefined as unknown as string]) {
+      expect(() => inAccountOrg(orgId, 'u2', 'sign-in', () => undefined)).to.throw(MissingOrgContext)
+    }
   })
 
   it('refuses a system context in currentOrgContext', () => {
@@ -137,8 +175,8 @@ describe('orgContext', () => {
       else process.env.ORG_CONTEXT_MODE = prev
     })
 
-    it('shadow (default) counts missing and mismatched access and lets it through', () => {
-      delete process.env.ORG_CONTEXT_MODE
+    it('shadow counts missing and mismatched access and lets it through', () => {
+      process.env.ORG_CONTEXT_MODE = 'shadow'
       const n = (k: string) => orgContextViolations.get(k) ?? 0
       const m0 = n('missing:site-a'), x0 = n('mismatch:site-b')
       expect(ambientOrg('org_x', 'site-a')).to.equal('org_x')
@@ -149,6 +187,15 @@ describe('orgContext', () => {
       })
       expect(n('missing:site-a')).to.equal(m0 + 1)
       expect(n('mismatch:site-b')).to.equal(x0 + 1)
+    })
+
+    it('enforce is the default, also for an empty value', () => {
+      for (const unset of [undefined, '', ' ']) {
+        if (unset === undefined) delete process.env.ORG_CONTEXT_MODE
+        else process.env.ORG_CONTEXT_MODE = unset
+        expect(validateMode()).to.equal(true)
+        expect(() => ambientOrg('org_x', 's-default')).to.throw(MissingOrgContext)
+      }
     })
 
     it('rejects an unknown ORG_CONTEXT_MODE instead of falling back to shadow', () => {

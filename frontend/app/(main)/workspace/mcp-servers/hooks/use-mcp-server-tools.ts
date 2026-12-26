@@ -37,9 +37,11 @@ export function useMcpServerTools(instance: McpMyServerEntry | null, { isAdmin }
       } catch (error) {
         if (request !== toolsRequest.current) return;
         const status = isProcessedError(error) ? error.statusCode : undefined;
+        // Only a failure of the MCP server carries a reasonCode; one without is PipesHub's own.
+        const serverFailed = status === 400 && isProcessedError(error) && Boolean(error.reasonCode);
         setToolsLoad({
           status: 'error',
-          code: status === 409 ? 'reauth' : status === 502 ? 'unreachable' : 'error',
+          code: status === 409 ? 'reauth' : serverFailed ? 'unreachable' : 'error',
           message: isProcessedError(error) ? error.message : t('workspace.mcpServers.toasts.discoveryError'),
         });
       }

@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { searchByName } from '@/lib/api/refused-search';
 import type {
   Team,
   TeamMember,
@@ -38,15 +39,17 @@ export const TeamsApi = {
     created_after?: number;
     created_before?: number;
   }): Promise<{ teams: Team[]; totalCount: number }> {
-    const { data } = await apiClient.get<TeamsListResponse>(
-      `${BASE_URL}/user/teams`,
-      { params }
-    );
-    const teams = data.teams ?? [];
-    return {
-      teams,
-      totalCount: data.pagination?.total ?? teams.length,
-    };
+    return searchByName(params?.search, { teams: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<TeamsListResponse>(
+        `${BASE_URL}/user/teams`,
+        { params, ...quiet }
+      );
+      const teams = data.teams ?? [];
+      return {
+        teams,
+        totalCount: data.pagination?.total ?? teams.length,
+      };
+    });
   },
 
   /**
@@ -98,18 +101,20 @@ export const TeamsApi = {
     teamId: string,
     params?: { page?: number; limit?: number; search?: string }
   ): Promise<{ members: TeamMember[]; totalCount: number }> {
-    const { data } = await apiClient.get<{
-      team?: { members?: TeamMember[]; memberCount?: number };
-      pagination?: { totalCount?: number };
-    }>(
-      `${BASE_URL}/${teamId}/users`,
-      { params }
-    );
-    const members = (data?.team?.members ?? []).filter(
-      (m) => typeof m.userId === 'string' && m.userId.trim().length > 0
-    );
-    const totalCount = data?.pagination?.totalCount ?? data?.team?.memberCount ?? members.length;
-    return { members, totalCount };
+    return searchByName(params?.search, { members: [], totalCount: 0 }, async (quiet) => {
+      const { data } = await apiClient.get<{
+        team?: { members?: TeamMember[]; memberCount?: number };
+        pagination?: { totalCount?: number };
+      }>(
+        `${BASE_URL}/${teamId}/users`,
+        { params, ...quiet }
+      );
+      const members = (data?.team?.members ?? []).filter(
+        (m) => typeof m.userId === 'string' && m.userId.trim().length > 0
+      );
+      const totalCount = data?.pagination?.totalCount ?? data?.team?.memberCount ?? members.length;
+      return { members, totalCount };
+    });
   },
 
   /**

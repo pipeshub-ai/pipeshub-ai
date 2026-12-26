@@ -12,6 +12,7 @@ import { ChatApi } from './api';
 import { activityRun } from './activity';
 import { BUILTIN_BUS, type BuiltinCommand } from './builtin-commands';
 import {
+  failedResult,
   STATUS_EFFORT_DEFAULT,
   useBuiltinResults,
   useWorkspaceHeads,
@@ -171,8 +172,8 @@ export async function startUndo(
     result = diff.files.length === 0
       ? { kind: 'note', text: t('slashCommands.result.undo.nothing') }
       : { kind: 'undoConfirm', diff, session };
-  } catch {
-    result = { kind: 'failed' };
+  } catch (error) {
+    result = failedResult(error);
   }
   useBuiltinResults.getState().update(row.rowKey, id, result);
 }
@@ -238,8 +239,8 @@ export async function runBuiltin(command: BuiltinCommand, args: string, deps: Bu
     let result: BuiltinResult;
     try {
       result = await work();
-    } catch {
-      result = { kind: 'failed' };
+    } catch (error) {
+      result = failedResult(error);
     }
     useBuiltinResults.getState().update(rowKey, id, result);
   };
@@ -265,8 +266,8 @@ export async function runBuiltin(command: BuiltinCommand, args: string, deps: Bu
         await ChatApi.renameConversation(convId, title);
         useChatStore.getState().renameConversation(convId, title);
         row({ kind: 'note', text: t('slashCommands.result.renamed', { title }) });
-      } catch {
-        row({ kind: 'failed' });
+      } catch (error) {
+        row(failedResult(error));
       }
       return;
     }

@@ -53,6 +53,7 @@ def _model_record_keys() -> set[str]:
         root_record_group_id="rg-root",
         first_queued_at=1,
         indexing_attempts=1,
+        strand_republish=True,
     ))
     return set(record.to_arango_base_record())
 

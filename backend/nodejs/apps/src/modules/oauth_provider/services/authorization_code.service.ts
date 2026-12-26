@@ -5,6 +5,7 @@ import { getOAuthTokenRepository } from '../../../libs/repositories/oauth-token'
 import { InvalidGrantError } from '../../../libs/errors/oauth.errors';
 import { AuthCodeExchangeResult, KnowledgeLimit } from '../types/oauth.types';
 import { toKnowledgeLimit } from '../types/knowledge_limit';
+import { inAccountOrg } from '../../../libs/context/orgContext';
 
 const CODE_LENGTH = 32;
 const CODE_EXPIRY_SECONDS = 600; // 10 minutes
@@ -82,7 +83,10 @@ export class AuthorizationCodeService {
 
     if (authCode.expiresAt < new Date()) {
       // Clean up expired code
-      await repo.deleteCode(authCode._id);
+      // the token endpoint has no session: the code is deleted as the org it names (bound already on PostgreSQL)
+      await inAccountOrg(authCode.orgId, authCode.userId, 'oauth.token', () =>
+        repo.deleteCode(authCode._id),
+      );
       throw new InvalidGrantError('Authorization code has expired');
     }
 

@@ -20,6 +20,7 @@ vi.mock('@/lib/store/user-store', () => ({
   useUserStore: (selector: (s: { isAdmin: boolean; isInitialized: boolean }) => unknown) =>
     selector({ isAdmin: true, isInitialized: true }),
   selectIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
+  selectRefreshedIsAdmin: (s: { isAdmin: boolean }) => s.isAdmin,
   selectIsProfileInitialized: (s: { isInitialized: boolean }) => s.isInitialized,
 }));
 vi.mock('@/lib/store/feature-flags-store', () => ({
@@ -31,6 +32,7 @@ const FLAGS: AvailableFlag[] = [
   { key: 'ENABLE_MCP', label: 'Enable MCP Servers', description: '', defaultEnabled: false },
   { key: 'ENABLE_SKILLS', label: 'Enable Skills', description: '', defaultEnabled: true },
   { key: 'ENABLE_AGENT_HARNESS', label: 'Enable Durable Agent Harness', description: '', defaultEnabled: true, requiresAgentHarness: true },
+  { key: 'ENABLE_SCHEDULED_RUNS', label: 'Scheduled runs', description: '', defaultEnabled: false, beta: true },
 ];
 
 const get = vi.mocked(apiClient.get);
@@ -89,13 +91,41 @@ describe('Labs saves only what changed (UX1 LB-13)', () => {
   });
 });
 
+describe('a flag this install cannot serve', () => {
+  it('is off and locked, with the reason, even when it was saved on', async () => {
+    const reason = 'Not available yet when PipesHub stores its data in PostgreSQL.';
+    const flag = { key: 'ENABLE_CHAT_COMPARE', label: 'Compare', description: '', defaultEnabled: false, unavailableReason: reason };
+    get.mockImplementation(async (url: string) => ({
+      data: url.endsWith('/feature-flags/available')
+        ? { flags: [flag] }
+        : {
+            fileUploadMaxSizeBytes: 30 * 1024 * 1024,
+            featureFlags: { ENABLE_CHAT_COMPARE: true },
+            featureFlagOverrides: { ENABLE_CHAT_COMPARE: true },
+          },
+    }));
+    page();
+    const toggle = (await screen.findByRole('switch', { name: 'Compare' })) as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.disabled).toBe(true);
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.queryByTestId('labs-changed-ENABLE_CHAT_COMPARE')).toBeNull();
+  });
+});
+
 describe('Labs marks the agent harness flags Beta (BETA)', () => {
-  it('shows the Beta badge on a harness flag and on no other flag', async () => {
+  it('shows the Beta badge on a harness flag and a beta flag, on no other', async () => {
     page();
     const harness = await screen.findByTestId('labs-flag-ENABLE_AGENT_HARNESS');
     expect(within(harness).getByText(i18n.t('common.beta.label'))).toBeTruthy();
     expect(within(screen.getByTestId('labs-flag-ENABLE_MCP')).queryByText(i18n.t('common.beta.label'))).toBeNull();
-    expect(screen.getAllByText(i18n.t('common.beta.label'))).toHaveLength(1);
+    expect(screen.getAllByText(i18n.t('common.beta.label'))).toHaveLength(2);
+  });
+
+  it('ADR-SCH-02: Scheduled runs is Beta by its own property, without needing the harness', async () => {
+    page();
+    const scheduled = await screen.findByTestId('labs-flag-ENABLE_SCHEDULED_RUNS');
+    expect(within(scheduled).getByText(i18n.t('common.beta.label'))).toBeTruthy();
   });
 });
 

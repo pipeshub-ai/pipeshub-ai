@@ -1,4 +1,5 @@
-"""A consumer process killed mid-message: the message comes back, and one that keeps killing its consumer is given up on."""
+"""A consumer process killed mid-message: the message comes back, and one that keeps killing its consumer is given up on. A consumer
+stopped mid-message (a planned restart) gives the attempt back, so restarts never give a message up."""
 
 import asyncio
 import json
@@ -21,6 +22,7 @@ from app.services.messaging.config import (
 from app.services.messaging.postgres.consumer import PgMessagingConsumer
 from app.services.messaging.postgres.producer import PgMessagingProducer
 from app.services.messaging.postgres.queue import PgQueue
+from tests.support.eventually import until
 
 HERE = Path(__file__).parent
 pytestmark = [pytest.mark.integration, pytest.mark.chaos]
@@ -97,3 +99,42 @@ async def test_a_message_that_kills_every_consumer_is_dead_lettered_and_the_next
         assert told == [0] and handled == [1]  # the message that killed three consumers was never handed to a handler
     finally:
         await consumer.stop()
+
+
+async def test_planned_stops_mid_message_do_not_dead_letter_it(runtime, uid, monkeypatch) -> None:
+    monkeypatch.setenv("MAX_DELIVERY_ATTEMPTS", "3")
+    queue, topic = PgQueue(runtime), f"stop-{uid}"
+    told: list[int] = []
+    handled: list[int] = []
+
+    class Sink:
+        async def on_message_abandoned(self, message, *, reason, attempts) -> None:
+            told.append(message.payload["i"] if message is not None else -1)
+
+    await queue.ensure_group(topic, "idx", from_start=True)
+    await PgMessagingProducer(getLogger("t"), queue=queue).send_event(topic, "e", {"i": 0})
+    cfg = RedisStreamsConfig(topics=[topic], group_id="idx", client_id="live", block_ms=1000, batch_size=5)
+    for _ in range(3):
+        started = asyncio.Event()
+
+        async def hangs(_m: StreamMessage, started: asyncio.Event = started) -> AsyncIterator[PipelineEvent]:
+            started.set()
+            await asyncio.sleep(3600)
+            yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE)
+
+        stopped = PgMessagingConsumer(getLogger("t"), cfg, indexing=True, disposition_sink=Sink(), queue=queue)
+        await stopped.start(hangs)
+        await asyncio.wait_for(started.wait(), 15)
+        await stopped.stop()   # no claim time to wait out: the attempt was given back and the row is visible at once
+
+    async def handler(m: StreamMessage) -> AsyncIterator[PipelineEvent]:
+        handled.append(m.payload["i"])
+        yield PipelineEvent(event=IndexingEvent.INDEXING_COMPLETE)
+
+    live = PgMessagingConsumer(getLogger("t"), cfg, indexing=True, disposition_sink=Sink(), queue=queue)
+    await live.start(handler)
+    try:
+        await until(lambda: bool(told or handled), timeout=15)
+        assert (told, handled) == ([], [0])
+    finally:
+        await live.stop()

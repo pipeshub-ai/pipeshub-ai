@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { Box, Flex, Text } from '@radix-ui/themes';
 import { useThemeAppearance } from '@/app/components/theme-provider';
+import { PreviewLoader } from '../preview-loader';
 import type { PreviewCitation } from '../types';
 import { sanitizePreviewHtml } from '../sandboxed-html';
 import { SandboxedHtmlFrame } from '../sandboxed-html-frame';
@@ -48,6 +49,7 @@ export function HtmlRenderer({ fileUrl, fileName, citations, activeCitationId, c
       } catch (err) {
         if (!cancelled) {
           console.error('Error loading HTML file:', err);
+          // eslint-disable-next-line api-errors/no-error-message-fallback -- native fetch of the file URL and local parsing; the caught value is an Error this code or the parser threw, not an API failure
           setError(err instanceof Error ? err.message : 'Failed to load file');
         }
       } finally {
@@ -61,9 +63,7 @@ export function HtmlRenderer({ fileUrl, fileName, citations, activeCitationId, c
 
   if (isLoading) {
     return (
-      <Flex align="center" justify="center" style={{ height: '100%', padding: 'var(--space-6)' }}>
-        <Text size="2" color="gray">Loading HTML...</Text>
-      </Flex>
+      <PreviewLoader label="Loading HTML…" />
     );
   }
 

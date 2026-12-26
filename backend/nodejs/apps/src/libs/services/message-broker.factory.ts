@@ -233,8 +233,26 @@ export function createMessageAdmin(
   return createMessageAdminByParts(brokerType, kafka, redis, logger);
 }
 
-const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
+/** The notification consumer's group on every broker; the consumer opens a message sent as text under it too. */
+export const NOTIFICATION_CONSUMER_GROUP = 'notification-consumer-group';
 const NOTIFICATION_CLIENT_ID = 'notification-consumer';
+// Above the longest one message can take: the consumer retries a failed
+// delivery for about 30 s, then tries once more and re-queues it.
+const NOTIFICATION_CONSUMER_LIVENESS_MS = 120_000;
+
+/** Settings a dedicated consumer adds to its broker's (none by default). */
+export interface DedicatedConsumerTuning {
+  kafka?: Partial<KafkaConfig>;
+  redis?: Partial<RedisBrokerConfig>;
+  /**
+   * PostgreSQL: run in the caller's own group. Without it a dedicated consumer keeps the group it has always used on
+   * this broker, the notifications' (an existing install's pending deliveries live there, and a new group would start
+   * at the tail without them).
+   */
+  postgresOwnGroup?: boolean;
+  /** PostgreSQL settings on top of the group (which `postgresOwnGroup` picks). */
+  pg?: Partial<Omit<PgQueueConsumerConfig, 'clientId' | 'groupId'>>;
+}
 
 /** A consumer in its own consumer group (Kafka) / stream group (Redis), so it sees every message. */
 export function createDedicatedMessageConsumer(
@@ -242,6 +260,7 @@ export function createDedicatedMessageConsumer(
   logger: Logger,
   clientId: string,
   groupId: string,
+  tuning: DedicatedConsumerTuning = {},
 ): IMessageConsumer {
   const resolved = resolveMessageBrokerConfig(appConfig);
   if (resolved.type === MessageBrokerType.POSTGRES) {
@@ -251,13 +270,23 @@ export function createDedicatedMessageConsumer(
       undefined,
       logger,
       {
-        clientId: NOTIFICATION_CLIENT_ID,
-        groupId: NOTIFICATION_CONSUMER_GROUP,
+        ...(tuning.postgresOwnGroup === true
+          ? { clientId, groupId }
+          : {
+              clientId: NOTIFICATION_CLIENT_ID,
+              groupId: NOTIFICATION_CONSUMER_GROUP,
+            }),
+        ...tuning.pg,
       },
     );
   }
   if (resolved.type === MessageBrokerType.KAFKA) {
-    const kafka: KafkaConfig = { ...resolved.kafka, clientId, groupId };
+    const kafka: KafkaConfig = {
+      ...resolved.kafka,
+      clientId,
+      groupId,
+      ...tuning.kafka,
+    };
     return createMessageConsumerByParts(
       MessageBrokerType.KAFKA,
       kafka,
@@ -265,7 +294,10 @@ export function createDedicatedMessageConsumer(
       logger,
     );
   }
-  const redis = buildRedisBrokerConfig(appConfig.redis, { clientId, groupId });
+  const redis: RedisBrokerConfig = {
+    ...buildRedisBrokerConfig(appConfig.redis, { clientId, groupId }),
+    ...tuning.redis,
+  };
   return createMessageConsumerByParts(
     MessageBrokerType.REDIS,
     undefined,
@@ -284,6 +316,54 @@ export function createNotificationMessageConsumer(
     logger,
     NOTIFICATION_CLIENT_ID,
     NOTIFICATION_CONSUMER_GROUP,
+    {
+      kafka: {
+        manualCommit: true,
+        sessionTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        rebalanceTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+      redis: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        // As for mail: a batch would idle later entries into a reclaim while one is retried.
+        readCount: 1,
+      },
+    },
+  );
+}
+
+export const CITATION_VERIFY_CONSUMER_GROUP = 'citation-verify';
+/** The citation consumer's liveness: the Kafka session and rebalance, the Redis claim idle. Its handler stays inside. */
+export const CITATION_VERIFY_LIVENESS_MS = NOTIFICATION_CONSUMER_LIVENESS_MS;
+
+/**
+ * The citation checks' `recordIndexed` consumer (MEM-V2-CIT-3b), a work queue in a group of its own on every broker.
+ * A failed handler must come back, never be committed as done: Kafka commits by hand, and the liveness is the
+ * notification consumer's, above the handler's bounded attempts.
+ */
+export function createCitationVerifyMessageConsumer(
+  appConfig: AppConfig,
+  logger: Logger,
+): IMessageConsumer {
+  return createDedicatedMessageConsumer(
+    appConfig,
+    logger,
+    CITATION_VERIFY_CONSUMER_GROUP,
+    CITATION_VERIFY_CONSUMER_GROUP,
+    {
+      kafka: {
+        manualCommit: true,
+        sessionTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        rebalanceTimeout: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+      redis: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+        readCount: 1,
+      },
+      postgresOwnGroup: true,
+      pg: {
+        claimMinIdleMs: NOTIFICATION_CONSUMER_LIVENESS_MS,
+      },
+    },
   );
 }
 

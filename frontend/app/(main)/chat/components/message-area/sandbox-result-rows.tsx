@@ -5,6 +5,7 @@ import NextLink from 'next/link';
 import { Box, Button, Flex, IconButton, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { formatBytes } from '../../activity';
 import { useBuiltinResults, type BuiltinResult, type BuiltinRow } from '../../builtin-results';
@@ -22,10 +23,13 @@ import {
   pickEngine,
 } from '../../sandbox-commands';
 import { useEngineReason } from '@/app/(main)/workspace/ai-accounts/components/coding-engine-select';
+import { EngineSetupNote } from '@/app/(main)/workspace/ai-accounts/components/engine-setup-note';
+import { selectIsAdmin, useUserStore } from '@/lib/store/user-store';
 import { engineName } from '@/app/(main)/workspace/ai-accounts/access-copy';
 import { startUndo } from '../../builtin-actions';
 import { useChatStore } from '../../store';
 import { executorLabel } from './builtin-result-rows';
+import { withReason } from '../../utils/failure-reason';
 
 /** Files `/files` shows in one folder; the rest collapse to "+N more" (SLASH3 §3.1). */
 export const FOLDER_MAX_SHOWN = 200;
@@ -192,7 +196,9 @@ export function FilesBody({ result, row, rowKey }: { result: FilesResult; row: B
             }}
           >
             <Text size="1" weight={line.folder ? 'bold' : 'regular'} style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-              {line.folder ? '▾ ' : ''}
+              {line.folder ? (
+                <MaterialIcon name="expand_more" size={14} color="var(--gray-11)" style={{ verticalAlign: 'text-bottom' }} />
+              ) : null}
               {line.path === undefined && !line.folder ? t('slashCommands.result.files.more', { label: line.label }) : line.label}
               {line.hidden ? (
                 <Text size="1" color="gray"> · {t('slashCommands.result.files.hidden')}</Text>
@@ -304,7 +310,7 @@ function Preview({ result, row, rowKey }: { result: OpenResult; row: BuiltinRow;
       <Box style={frame}>{bar(t('slashCommands.result.open.binary', { path, size }))}</Box>
     );
   }
-  if (text === null) return <Text size="1" color="gray">{t('slashCommands.result.loading')}</Text>;
+  if (text === null) return <ListSkeleton variant="text" count={4} statusLabel={t('slashCommands.result.loading')} />;
   if (/\.csv$/i.test(path)) {
     const { rows, more } = csvRows(text, OPEN_CSV_ROWS);
     return (
@@ -452,7 +458,7 @@ export function SandboxBody({ result, row, rowKey }: { result: SandboxResult; ro
         {result.kept === 'ended'
           ? t('slashCommands.result.sandbox.ended')
           : result.kept === 'failed'
-            ? t('slashCommands.result.failed')
+            ? withReason(t('slashCommands.result.failed'), result.keptReason)
             : kept
               ? t('slashCommands.result.sandbox.footKept')
               : t('slashCommands.result.sandbox.foot')}
@@ -546,7 +552,8 @@ type EngineResult = Extract<BuiltinResult, { kind: 'engine' }>;
 export function EngineBody({ result, row, rowKey }: { result: EngineResult; row: BuiltinRow; rowKey: string }) {
   const { t } = useTranslation();
   const isMobile = useIsMobile();
-  const reasonOf = useEngineReason();
+  const isAdmin = useUserStore(selectIsAdmin) === true;
+  const reasonOf = useEngineReason(result.setupPending === true && !isAdmin);
   const name = useId();
   const nameOf = (kind: string) => (kind === ENGINE_NONE ? t('slashCommands.result.engine.noEngine') : engineName(kind));
   const choices: Array<{ value: string | null; label: string; available: boolean; reason: string | null }> = [
@@ -595,11 +602,12 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
           </label>
         ))}
       </Flex>
+      {result.setupPending ? <EngineSetupNote admin={isAdmin} /> : null}
       <Text size="1" color={result.unknown ? undefined : 'gray'} aria-live="polite">
         {result.unknown
           ? t('slashCommands.result.engine.unknown', { name: result.unknown })
           : result.refused
-            ? t('slashCommands.result.engine.refused')
+            ? withReason(t('slashCommands.result.engine.refused'), result.refusedReason)
             : result.saved
               ? t(result.session ? 'slashCommands.result.engine.saved' : 'slashCommands.result.engine.firstMessage')
               : result.running
@@ -623,7 +631,9 @@ export function EngineBody({ result, row, rowKey }: { result: EngineResult; row:
       </Flex>
       {result.makeDefault === 'saved' || result.makeDefault === 'failed' ? (
         <Text size="1" color={result.makeDefault === 'failed' ? 'red' : 'gray'} aria-live="polite">
-          {t(result.makeDefault === 'saved' ? 'slashCommands.result.engine.defaultSaved' : 'slashCommands.result.engine.defaultFailed')}
+          {result.makeDefault === 'saved'
+            ? t('slashCommands.result.engine.defaultSaved')
+            : withReason(t('slashCommands.result.engine.defaultFailed'), result.defaultReason)}
         </Text>
       ) : null}
     </Flex>

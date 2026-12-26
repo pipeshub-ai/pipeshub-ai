@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { ToolsetsApi } from '@/app/(main)/toolsets/api';
 import {
   McpToolRulesList,
@@ -12,6 +13,7 @@ import {
 } from '@/app/(main)/workspace/mcp-servers/components/mcp-tool-rules-editor';
 import type { McpRuleTool } from '@/app/(main)/workspace/mcp-servers/tool-rules';
 import { ruleToolsFromSchema } from '../utils/tool-names-from-schema';
+import { loadFailureText } from '@/app/(main)/workspace/components/load-failure-text';
 
 /** A toolset instance's rules: an org action's are set by an admin, a personal one's by its owner. */
 const TOOLSET_RULES_API: ToolRulesApi = {
@@ -44,19 +46,21 @@ export function ToolsetToolRulesDialog({
 }: ToolsetToolRulesDialogProps) {
   const { t } = useTranslation();
   const [tools, setTools] = useState<McpRuleTool[] | null>(null);
-  const [toolsFailed, setToolsFailed] = useState(false);
+  // The caught error, worded at render: `t` in the load's deps would load again on a language switch.
+  // Boxed, as a caught value can itself be falsy.
+  const [toolsFailure, setToolsFailure] = useState<{ error: unknown } | null>(null);
 
   useEffect(() => {
     if (!open || !toolsetType) return;
     let cancelled = false;
     setTools(null);
-    setToolsFailed(false);
+    setToolsFailure(null);
     ToolsetsApi.getToolsetRegistrySchema(toolsetType)
       .then((raw) => {
         if (!cancelled) setTools(ruleToolsFromSchema(raw));
       })
-      .catch(() => {
-        if (!cancelled) setToolsFailed(true);
+      .catch((err: unknown) => {
+        if (!cancelled) setToolsFailure({ error: err });
       });
     return () => {
       cancelled = true;
@@ -99,14 +103,12 @@ export function ToolsetToolRulesDialog({
         )}
 
         <Flex direction="column" mt="4">
-          {toolsFailed ? (
+          {toolsFailure ? (
             <Text as="p" size="2" role="alert" style={{ color: 'var(--red-11)' }}>
-              {t('workspace.actions.toolRules.toolsError')}
+              {loadFailureText(t('workspace.actions.toolRules.toolsError'), toolsFailure.error)}
             </Text>
           ) : tools === null ? (
-            <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
-              {t('workspace.mcpServers.toolRules.loading')}
-            </Text>
+            <ListSkeleton variant="two-line" count={4} statusLabel={t('workspace.mcpServers.toolRules.loading')} />
           ) : tools.length === 0 ? (
             <Text as="p" size="2" style={{ color: 'var(--slate-11)' }}>
               {t('workspace.mcpServers.toolRules.noTools')}
@@ -120,7 +122,7 @@ export function ToolsetToolRulesDialog({
           {editable ? (
             <>
               <Dialog.Close>
-                <Button type="button" variant="soft" color="gray" size="2" disabled={editor.saving}>
+                <Button type="button" variant="outline" color="gray" size="2" disabled={editor.saving}>
                   {t('common.cancel')}
                 </Button>
               </Dialog.Close>

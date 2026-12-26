@@ -12,9 +12,9 @@ import {
   type Edge,
   type Node,
 } from '@xyflow/react';
-import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton } from '@radix-ui/themes';
+import { Box, Flex, Text, Button, Dialog, Callout, VisuallyHidden, IconButton, Tooltip } from '@radix-ui/themes';
 import { AgentPublishIncompleteError, AgentsApi } from '../api';
-import { extractAgentConfigFromFlow } from './extract-agent-config';
+import { changedFields, extractAgentConfigFromFlow } from './extract-agent-config';
 import { useAgentBuilderData } from './hooks/use-agent-builder-data';
 import { useAgentBuilderState } from './hooks/use-agent-builder-state';
 import { useAgentBuilderNodeTemplates } from './hooks/use-node-templates';
@@ -24,6 +24,7 @@ import { ExportAgentDialog } from '../components/export-agent-dialog';
 import { ImportNeedsChoice } from '../components/import-needs-choice';
 import { clearImportResult, readImportResult, type ImportResult } from '../config-transfer';
 import { AgentBuilderSidebar } from './components/agent-builder-sidebar';
+import { PaletteResizeHandle, usePaletteWidth } from './components/palette-resize-handle';
 import { serviceAgentKnowledgeOptions } from './sidebar-utils';
 import { AgentBuilderCanvas } from './components/agent-builder-canvas';
 import { SubAgentModelsProvider } from './components/sub-agent-models';
@@ -33,10 +34,11 @@ import { AgentToolsetCredentialsDialog } from './components/agent-toolset-creden
 import { AgentVersionsPanel } from './components/agent-versions-panel';
 import { useFeatureFlagsStore, selectAgentHarnessOn } from '@/lib/store/feature-flags-store';
 import { VersionNoteDialog } from './components/version-note-dialog';
+import { ConfirmationDialog } from '@/app/(main)/workspace/components/confirmation-dialog';
 import { hasUnpublishedChanges, nextVersionNumber } from './versions';
 import { useWorkspaceDrawerNestedModalHost } from '@/workspace/components/workspace-right-panel';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
-import type { AgentWebSearchAttachment, FlowNodeData } from './types';
+import type { AgentFormPayload, AgentWebSearchAttachment, FlowNodeData } from './types';
 import type { AgentDetail } from '../types';
 import type { WebSearchProviderType } from '../../workspace/web-search/types';
 import { normalizeDisplayName } from './display-utils';
@@ -47,9 +49,11 @@ import { invalidateModelsForContext } from '@/chat/utils/fetch-models-for-contex
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { canConvertToServiceAgent, getAgentBuilderPermissions, isOrgShareLocked } from './agent-builder-permissions';
 import { selectRefreshedIsAdmin, useUserStore } from '@/lib/store/user-store';
-import { useUserPermission } from '@/config';
+import { useUserPermission, agentBuilderExtension } from '@/config';
 import { toast } from '@/lib/store/toast-store';
-import { getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { AgentToolConfirmationBanner } from './components/agent-tool-confirmation-banner';
+import { fieldErrorsOf, getUserFacingErrorMessage } from '@/lib/api/api-error';
+import { AGENT_NAME_MAX_LENGTH } from '@/app/(main)/agents/agent-name-rules';
 import {
   collectActiveToolsetTypeKeysFromNodes,
   type ToolsetTypeKeyFlowNode,
@@ -64,12 +68,13 @@ import { touchTarget } from '@/app/components/ui/responsive';
 import { useIsBelowDesktop, useIsMobile } from '@/lib/hooks/use-is-mobile';
 
 /** Palette width: comfortable for labels; chrome matches `SecondaryPanel` / chat sidebars. */
-const AGENT_BUILDER_SIDEBAR_WIDTH = 332;
 
 const SVC_ACCT_TOOLSET_BLOCK_TOAST_MS = 9000;
 
 // ── Dirty-tracking helpers ───────────────────────────────────────────────────
 type CleanSnapshot = {
+  nodes: Node[];
+  edges: Edge[];
   nodesJson: string;
   edgesJson: string;
   agentName: string;
@@ -120,6 +125,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     mcpServersLoaded,
     loading,
     loadedAgent,
+    agentGone,
     retryLoad,
     error,
     setError,
@@ -131,8 +137,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const {
     deleteDialogOpen,
     setDeleteDialogOpen,
-    nodeToDelete,
-    setNodeToDelete,
+    nodesToDelete,
+    setNodesToDelete,
     edgeDeleteDialogOpen,
     setEdgeDeleteDialogOpen,
     edgeToDelete,
@@ -254,6 +260,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const isAdmin = useUserStore(selectRefreshedIsAdmin);
   const canDeleteAgentPermission = useUserPermission('deleteAgent');
   const canShareAgent = useUserPermission('shareAgent');
+  const nameField = agentBuilderExtension.useNameField({
+    loadedAgent,
+    agentName,
+    canEdit: canPersist && !isAgentStructureLocked,
+  });
 
   const paletteDragBlockedMessage = useMemo(() => {
     if (!isAgentStructureLocked) return '';
@@ -403,6 +414,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
   const initOnce = useRef(false);
   // Declared before first use (the reset effect below) so the ref is never read ahead of its declaration.
   const historyGuardActive = useRef(false);
+  /** Where the person was heading when asked about unsaved changes; null while nothing is asked. */
+  const [leavingTo, setLeavingTo] = useState<'back' | 'agents' | null>(null);
   useEffect(() => {
     initOnce.current = false;
     historyGuardActive.current = false;
@@ -429,6 +442,8 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       setNodes(n);
       setEdges(e);
       setCleanSnapshot({
+        nodes: n,
+        edges: e,
         nodesJson: serializeNodes(n),
         edgesJson: serializeEdges(e),
         agentName: agentSrc.name || '',
@@ -594,10 +609,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     [isAgentStructureLocked, nodes, setEdges, t]
   );
 
-  const onEdgeClick = useCallback(
-    (_: React.MouseEvent, edge: Edge) => {
+  const onEdgeDelete = useCallback(
+    (id: string) => {
       if (isAgentStructureLocked) return;
-      setEdgeToDelete(edge.id);
+      setEdgeToDelete(id);
       setEdgeDeleteDialogOpen(true);
     },
     [isAgentStructureLocked, setEdgeDeleteDialogOpen, setEdgeToDelete]
@@ -635,9 +650,10 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       serializeEdges(edges) !== cleanSnapshot.edgesJson ||
       agentName.trim() !== cleanSnapshot.agentName ||
       shareWithOrg !== cleanSnapshot.shareWithOrg ||
-      serviceAccountUserId !== cleanSnapshot.serviceAccountUserId
+      serviceAccountUserId !== cleanSnapshot.serviceAccountUserId ||
+      nameField.dirty
     );
-  }, [nodes, edges, agentName, shareWithOrg, serviceAccountUserId, cleanSnapshot]);
+  }, [nodes, edges, agentName, shareWithOrg, serviceAccountUserId, cleanSnapshot, nameField.dirty]);
 
   // beforeunload guard: browser tab close / refresh / address-bar navigation.
   useEffect(() => {
@@ -664,20 +680,27 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       // Guard against re-entry: the history.back() below queues another
       // popstate that would fire before Next.js unmounts the page.
       if (!historyGuardActive.current) return;
-      const confirmed = window.confirm(t('agentBuilder.unsavedChangesConfirm'));
-      if (confirmed) {
-        // User chose to leave: clear flag and go back past the guard entry.
-        historyGuardActive.current = false;
-        window.history.back();
-      } else {
-        // User chose to stay: re-push the guard so the next back press is caught too.
-        window.history.pushState(null, '');
-      }
+      // Put the guard back, so the next back press is caught too, and ask.
+      window.history.pushState(null, '');
+      setLeavingTo('back');
     };
 
     window.addEventListener('popstate', handler);
     return () => window.removeEventListener('popstate', handler);
-  }, [isDirty, t]);
+  }, [isDirty]);
+
+  const leaveUnsaved = () => {
+    const to = leavingTo;
+    setLeavingTo(null);
+    // Only this page and the guard entry are in the tab: there is no page to step back to.
+    if (to === 'agents' || window.history.length <= 2) {
+      router.push('/agents/');
+      return;
+    }
+    // Past the guard entry and this page's own. The flag comes off first: this fires popstate as well.
+    historyGuardActive.current = false;
+    window.history.go(-2);
+  };
 
   // Clear the back-stack sentinel when the page becomes clean
   // (e.g., after a successful save or full undo). Without this,
@@ -766,19 +789,27 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       setBanner(null);
       return true;
     }
+    if (agentName.trim().length > AGENT_NAME_MAX_LENGTH) {
+      setAgentNameError(t('agentBuilder.nameTooLong', { max: AGENT_NAME_MAX_LENGTH }));
+      focusAgentNameInput();
+      setBanner(null);
+      return true;
+    }
     return false;
   }, [
     agentLoadFailed,
     agentName,
     canPersist,
+    focusAgentNameInput,
     saveBlockedByDeprecatedTools,
     saveBlockedByEmptyMcpServers,
     showInlineAgentNameRequired,
+    t,
   ]);
 
   const flowPayload = useCallback(
-    () =>
-      extractAgentConfigFromFlow(
+    () => ({
+      ...extractAgentConfigFromFlow(
         agentName.trim(),
         nodes as Parameters<typeof extractAgentConfigFromFlow>[1],
         edges as Parameters<typeof extractAgentConfigFromFlow>[2],
@@ -787,11 +818,32 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         isServiceAccount,
         bindingToSend(loadedAgent)
       ),
-    [agentName, bindingToSend, edges, isServiceAccount, loadedAgent, nodes, shareWithOrg]
+      ...nameField.payloadFields(),
+    }),
+    [agentName, bindingToSend, edges, isServiceAccount, loadedAgent, nameField, nodes, shareWithOrg]
+  );
+
+  /** Of what a save would send for an existing agent, only what changed since it was loaded or last saved. */
+  const changedOnly = useCallback(
+    (config: AgentFormPayload): Partial<AgentFormPayload> => {
+      if (!loadedAgent || !cleanSnapshot) return config;
+      const before = extractAgentConfigFromFlow(
+        cleanSnapshot.agentName,
+        cleanSnapshot.nodes as Parameters<typeof extractAgentConfigFromFlow>[1],
+        cleanSnapshot.edges as Parameters<typeof extractAgentConfigFromFlow>[2],
+        loadedAgent,
+        cleanSnapshot.shareWithOrg,
+        Boolean(loadedAgent.isServiceAccount)
+      );
+      return { ...changedFields(before, config), ...nameField.payloadFields() };
+    },
+    [cleanSnapshot, loadedAgent, nameField]
   );
 
   const markClean = useCallback(() => {
     setCleanSnapshot({
+      nodes,
+      edges,
       nodesJson: serializeNodes(nodes),
       edgesJson: serializeEdges(edges),
       agentName: agentName.trim(),
@@ -808,18 +860,26 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setError(null);
     setBanner(null);
     try {
-      const created = await AgentsApi.createAgent(flowPayload());
+      const created = await AgentsApi.createAgent(flowPayload(), { ...nameField.requestOptions(), suppressErrorToast: true });
       invalidateModelsForContext(created._key);
       markClean();
       setSuccess(t('agentBuilder.agentCreated'));
       router.replace(`/agents/edit?agentKey=${encodeURIComponent(created._key)}`);
     } catch (e: unknown) {
-      setError(getUserFacingErrorMessage(e, t('agentBuilder.saveFailed')));
+      // The sentence for the name goes on the name; any other failure is the
+      // banner. Neither is also a toast: the requests above suppress it.
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+      } else if (!nameField.handleSaveError(e)) {
+        setError(getUserFacingErrorMessage(e, t('agentBuilder.saveFailed')));
+      }
     } finally {
       setSaving(false);
       saveRef.current = false;
     }
-  }, [blockedSave, flowPayload, loadedAgent, markClean, router, setError, setSaving, setSuccess, t]);
+  }, [blockedSave, flowPayload, focusAgentNameInput, loadedAgent, markClean, nameField, router, setError, setSaving, setSuccess, t]);
 
   /** OWD-14: saves the edits as the draft; chats keep running the live version. */
   const handleSaveDraft = useCallback(async () => {
@@ -829,7 +889,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setError(null);
     setBanner(null);
     try {
-      const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), { publish: false });
+      const updated = await AgentsApi.updateAgent(loadedAgent._key, changedOnly(flowPayload()), {
+        ...nameField.requestOptions(),
+        suppressErrorToast: true,
+        publish: false,
+      });
       await refreshAgent(loadedAgent._key, { knownAgent: updated });
       markClean();
       const live = updated?.versioning?.latestVersion ?? loadedAgent.versioning?.latestVersion;
@@ -842,12 +906,19 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       );
       setVersionsReloadKey((k) => k + 1);
     } catch (e: unknown) {
-      setError(getUserFacingErrorMessage(e, t('agentVersions.saveDraftFailed')));
+      // As on create: the name's sentence goes on the name, anything else is the banner (no toast).
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+      } else if (!nameField.handleSaveError(e)) {
+        setError(getUserFacingErrorMessage(e, t('agentVersions.saveDraftFailed')));
+      }
     } finally {
       setSaving(false);
       saveRef.current = false;
     }
-  }, [blockedSave, flowPayload, harnessOn, loadedAgent, markClean, refreshAgent, setError, setSaving, t]);
+  }, [blockedSave, changedOnly, flowPayload, focusAgentNameInput, harnessOn, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t]);
 
   const requestPublish = useCallback(() => {
     if (!loadedAgent || blockedSave()) return;
@@ -871,7 +942,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         let version: number | null = null;
         let created = true;
         if (isDirty) {
-          const updated = await AgentsApi.updateAgent(loadedAgent._key, flowPayload(), { versionNote: note });
+          const updated = await AgentsApi.updateAgent(loadedAgent._key, changedOnly(flowPayload()), {
+            ...nameField.requestOptions(),
+            suppressErrorToast: true,
+            versionNote: note,
+          });
           // Agent's model list may have changed — drop the chat-side cache so
           // the next chat view for this agent refetches fresh models.
           invalidateModelsForContext(loadedAgent._key);
@@ -907,7 +982,12 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           setPublishDialogOpen(false);
           setVersionsReloadKey((k) => k + 1);
           setError(t('agentVersions.publishIncomplete'));
-        } else {
+        } else if (fieldErrorsOf(e).name) {
+          // The name's sentence goes on the name, as on create.
+          setPublishDialogOpen(false);
+          setAgentNameError(fieldErrorsOf(e).name);
+          focusAgentNameInput();
+        } else if (!nameField.handleSaveError(e)) {
           setPublishError(getUserFacingErrorMessage(e, t('agentVersions.publishFailed')));
         }
       } finally {
@@ -915,7 +995,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         saveRef.current = false;
       }
     },
-    [flowPayload, isDirty, loadedAgent, markClean, refreshAgent, setError, setSaving, t, versionsOpen]
+    [changedOnly, flowPayload, focusAgentNameInput, isDirty, loadedAgent, markClean, nameField, refreshAgent, setError, setSaving, t, versionsOpen]
   );
 
   /** OWD-14: a rollback rewrote the draft; load it into the editor in place of the edits it discarded. */
@@ -960,14 +1040,17 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           true,
           bindingToSend(currentAgent)
         ),
+        ...nameField.payloadFields(),
       };
 
       if (currentAgent) {
-        const updated = await AgentsApi.updateAgent(currentAgent._key, agentConfig);
+        const updated = await AgentsApi.updateAgent(currentAgent._key, changedOnly(agentConfig), { ...nameField.requestOptions(), suppressErrorToast: true });
         invalidateModelsForContext(currentAgent._key);
         setServiceAccountConfirmOpen(false);
         await refreshAgent(currentAgent._key, { knownAgent: updated });
         setCleanSnapshot({
+          nodes,
+          edges,
           nodesJson: serializeNodes(nodes),
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
@@ -976,10 +1059,12 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         });
         setSuccess(t('agentBuilder.serviceAgentConverted'));
       } else {
-        const created = await AgentsApi.createAgent(agentConfig);
+        const created = await AgentsApi.createAgent(agentConfig, { ...nameField.requestOptions(), suppressErrorToast: true });
         invalidateModelsForContext(created._key);
         setServiceAccountConfirmOpen(false);
         setCleanSnapshot({
+          nodes,
+          edges,
           nodesJson: serializeNodes(nodes),
           edgesJson: serializeEdges(edges),
           agentName: agentName.trim(),
@@ -989,6 +1074,17 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         router.replace(`/agents/edit?agentKey=${encodeURIComponent(created._key)}&sa=1`);
       }
     } catch (e: unknown) {
+      const nameReason = fieldErrorsOf(e).name;
+      if (nameReason) {
+        setServiceAccountConfirmOpen(false);
+        setAgentNameError(nameReason);
+        focusAgentNameInput();
+        return;
+      }
+      if (nameField.handleSaveError(e)) {
+        setServiceAccountConfirmOpen(false);
+        return;
+      }
       setServiceAccountError(getUserFacingErrorMessage(e, t('agentBuilder.svcAcctEnableFailed')));
     } finally {
       setServiceAccountCreating(false);
@@ -997,6 +1093,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     agentName,
     bindingToSend,
     canPersist,
+    changedOnly,
     edges,
     serviceAccountUserId,
     hasToolsets,
@@ -1008,20 +1105,21 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     setCleanSnapshot,
     setSuccess,
     showInlineAgentNameRequired,
+    nameField,
     t,
   ]);
 
   const confirmDelete = useCallback(async () => {
-    if (!nodeToDelete || isAgentStructureLocked) return;
+    if (!nodesToDelete.length || isAgentStructureLocked) return;
     setDeleting(true);
-    setNodes((nds) => nds.filter((n) => n.id !== nodeToDelete));
-    setEdges((eds) => eds.filter((e) => e.source !== nodeToDelete && e.target !== nodeToDelete));
+    setNodes((nds) => nds.filter((n) => !nodesToDelete.includes(n.id)));
+    setEdges((eds) => eds.filter((e) => !nodesToDelete.includes(e.source) && !nodesToDelete.includes(e.target)));
     setDeleteDialogOpen(false);
-    setNodeToDelete(null);
+    setNodesToDelete([]);
     setDeleting(false);
   }, [
     isAgentStructureLocked,
-    nodeToDelete,
+    nodesToDelete,
     setDeleteDialogOpen,
     setEdges,
     setNodes,
@@ -1035,7 +1133,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     try {
       await AgentsApi.deleteAgent(loadedAgent._key);
       setAgentDeleteDialogOpen(false);
-      router.replace('/chat/');
+      router.replace('/agents/');
     } catch (e: unknown) {
       setError(getUserFacingErrorMessage(e, t('agentBuilder.deleteAgentFailed')));
     } finally {
@@ -1043,12 +1141,11 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
     }
   }, [loadedAgent, router, setError, t]);
 
-  // Look up the label of the node pending deletion for the confirmation dialog.
+  // Look up the labels of the nodes pending deletion for the confirmation dialog.
   const nodeToDeleteLabel = useMemo(() => {
-    if (!nodeToDelete) return null;
-    const node = nodes.find((n) => n.id === nodeToDelete);
-    return (node?.data?.label as string) || null;
-  }, [nodeToDelete, nodes]);
+    const labels = nodes.filter((n) => nodesToDelete.includes(n.id)).map((n) => n.data.label);
+    return labels.join(', ') || null;
+  }, [nodesToDelete, nodes]);
 
   const tapAddRef = useRef<((data: Record<string, string>) => void) | null>(null);
   const handleTapAdd = useCallback(
@@ -1062,18 +1159,22 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
 
   const handleGoBack = useCallback(() => {
     if (isDirty) {
-      const confirmed = window.confirm(t('agentBuilder.unsavedChangesConfirm'));
-      if (!confirmed) return;
+      setLeavingTo('agents');
+      return;
     }
-    router.push('/chat');
-  }, [isDirty, router, t]);
+    router.push('/agents/');
+  }, [isDirty, router]);
 
   const nextPublish = nextVersionNumber(loadedAgent?.versioning);
+  // Desktop palette width, dragged or keyed at its edge and kept between visits.
+  const [paletteWidth, setPaletteWidth] = usePaletteWidth();
+  const [paletteResizing, setPaletteResizing] = useState(false);
   const palette = (
     <AgentBuilderSidebar
-      open={isMobile || sidebarOpen}
+      open={isMobile || !isBelowDesktop || sidebarOpen}
       inSheet={isMobile}
-      width={isBelowDesktop ? '100%' : AGENT_BUILDER_SIDEBAR_WIDTH}
+      onHide={isMobile ? undefined : () => togglePalette(false)}
+      width={isBelowDesktop ? '100%' : paletteWidth}
       loading={loading}
       nodeTemplates={nodeTemplates}
       availableSkills={availableSkills}
@@ -1081,7 +1182,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       collectionsNeedBinding={collectionsNeedBinding}
       catalogs={catalogs}
       onSearchCatalogs={searchCatalogs}
-      toolsets={toolsets}
+      toolsets={sidebarToolsets}
       activeToolsetTypeKeys={activeToolsetTypeKeys}
       toolsetMergeCheckNodes={nodes as ToolsetTypeKeyFlowNode[]}
       refreshToolsets={refreshToolsets}
@@ -1110,13 +1211,29 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       }
     />
   );
+  // Hides or shows the palette and moves focus to the control that undoes it, as the chat sidebar does.
+  const togglePalette = (open: boolean) => {
+    setSidebarOpen(open);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-palette-toggle="${open ? 'hide' : 'show'}"]`)?.focus()
+    );
+  };
   // Phones: a bottom sheet. Tablets: floats over the canvas instead of squeezing it.
   const paletteSlot = isMobile ? (
     <MobileBottomSheet open={sidebarOpen} onOpenChange={setSidebarOpen} title={t('agentBuilder.palette')}>
       {palette}
     </MobileBottomSheet>
   ) : !isBelowDesktop ? (
-    palette
+    // Desktop: stays mounted and slides its width shut, so hiding and showing it is one motion, not a jump.
+    <Box
+      className="agent-builder-palette-slide"
+      data-resizing={paletteResizing || undefined}
+      inert={!sidebarOpen}
+      style={{ width: sidebarOpen ? paletteWidth : 0 }}
+    >
+      {palette}
+      <PaletteResizeHandle width={paletteWidth} onResize={setPaletteWidth} onDraggingChange={setPaletteResizing} />
+    </Box>
   ) : sidebarOpen ? (
     <Box
       style={{
@@ -1125,7 +1242,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
         bottom: 0,
         left: 0,
         zIndex: 10,
-        width: `min(${AGENT_BUILDER_SIDEBAR_WIDTH}px, 85vw)`,
+        width: `min(${paletteWidth}px, 85vw)`,
         display: 'flex',
         boxShadow: 'var(--shadow-4)',
       }}
@@ -1139,6 +1256,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
       <Flex direction="column" style={{ height: '100%', minHeight: 0, overflow: 'hidden' }}>
         <AgentBuilderHeader
           agentName={agentName}
+          onOpenInChat={loadedAgent ? () => router.push(buildChatHref({ agentId: loadedAgent._key })) : undefined}
           onAgentNameChange={setAgentName}
           agentNameError={agentNameError}
           agentNameInputRef={agentNameInputRef}
@@ -1168,15 +1286,24 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           onRequestDeleteAgent={() => setAgentDeleteDialogOpen(true)}
           onExport={loadedAgent && harnessOn ? () => setExportOpen(true) : undefined}
           serviceAccountPermissionDenied={!canAccessServiceAgent}
+          // Only an administrator picks the account a service agent searches as,
+          // and the server refuses anyone else. An unknown admin state reads as
+          // no, the same way converting to a service agent does.
+          serviceAccountIdentityPermissionDenied={isAdmin !== true}
           deletePermissionDenied={!canDeleteAgentPermission}
           sharePermissionDenied={isOrgShareLocked(loadedAgent, canShareAgent)}
           createdBy={loadedAgent?.createdBy ?? null}
+          nameFieldExtra={nameField.nameFieldExtra}
         />
 
         {importResult ? (
           <Box px="4" py="3" style={{ flexShrink: 0, borderBottom: '1px solid var(--olive-3)', background: 'var(--olive-1)' }}>
             <ImportNeedsChoice result={importResult} configuredModels={availableModels} onChoose={() => setSidebarOpen(true)} onClose={closeImportResult} />
           </Box>
+        ) : null}
+
+        {editingKey && loadedAgent && isServiceAccount ? (
+          <AgentToolConfirmationBanner agentKey={editingKey} isAdmin={isAdmin} />
         ) : null}
 
         {((loadedAgent && !canPersist) || error || banner || success || showDeprecatedBanner || saveBlockedByEmptyMcpServers) && (
@@ -1310,20 +1437,20 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
             >
               <AgentBuilderCanvas
                 sidebarOpen={sidebarOpen}
-                sidebarWidth={AGENT_BUILDER_SIDEBAR_WIDTH}
+                sidebarWidth={paletteWidth}
                 nodes={nodes}
                 edges={edges}
                 onNodesChange={onNodesChange}
                 onEdgesChange={onEdgesChange}
                 onConnect={onConnect}
-                onEdgeClick={onEdgeClick}
+                onEdgeDelete={onEdgeDelete}
                 setNodes={setNodes}
                 setEdges={setEdges}
                 nodeTemplates={nodeTemplates}
                 configuredConnectors={configuredConnectors}
                 activeAgentConnectors={activeAgentConnectors}
-                onNodeDelete={(id) => {
-                  setNodeToDelete(id);
+                onNodesDelete={(ids) => {
+                  setNodesToDelete(ids);
                   setDeleteDialogOpen(true);
                 }}
                 onError={(m) => setBanner(m)}
@@ -1355,20 +1482,39 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
             >
               <MaterialIcon name="error_outline" size={32} color="var(--red-11)" />
               <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
-                {t('agentBuilder.agentLoadFailedTitle')}
+                {agentGone ? t('chat.agentNotFound.title') : t('agentBuilder.agentLoadFailedTitle')}
               </Text>
               <Text size="2" style={{ color: 'var(--olive-11)', maxWidth: 360 }}>
-                {t('agentBuilder.agentLoadFailedDescription')}
+                {agentGone ? t('chat.agentNotFound.description') : t('agentBuilder.agentLoadFailedDescription')}
               </Text>
               <Flex gap="2" wrap="wrap" justify="center">
                 <Button variant="soft" color="gray" onClick={() => router.push('/chat')} style={touchTarget(isMobile)}>
                   {t('chat.backToChat')}
                 </Button>
-                <Button onClick={retryLoad} style={touchTarget(isMobile)}>
+                {agentGone ? null : (
+                  <Button onClick={retryLoad} style={touchTarget(isMobile)}>
                   {t('agentBuilder.agentLoadRetry')}
                 </Button>
+                )}
               </Flex>
             </Flex>
+          ) : null}
+          {/* The palette hides from its own header; this brings it back, where it was. */}
+          {!isMobile && !sidebarOpen ? (
+            <Tooltip content={t('agentBuilder.showPalette')} side="right">
+              <IconButton
+                type="button"
+                variant="surface"
+                color="gray"
+                size="2"
+                aria-label={t('agentBuilder.showPalette')}
+                data-palette-toggle="show"
+                onClick={() => togglePalette(true)}
+                style={{ position: 'absolute', top: 12, left: 12, zIndex: 10, boxShadow: 'var(--shadow-2)' }}
+              >
+                <MaterialIcon name="left_panel_open" size={18} />
+              </IconButton>
+            </Tooltip>
           ) : null}
           {isMobile && !sidebarOpen ? (
             <IconButton
@@ -1392,43 +1538,6 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           ) : null}
         </Flex>
 
-        {!isMobile || loadedAgent ? (
-          <Flex
-            align="center"
-            justify="between"
-            px="4"
-            py="3"
-            gap="3"
-            wrap="wrap"
-            style={{
-              borderTop: '1px solid var(--olive-3)',
-              flexShrink: 0,
-              background: 'var(--olive-1)',
-              fontFamily: 'Manrope, sans-serif',
-            }}
-          >
-            {isMobile ? null : (
-              <Button variant="soft" color="gray" onClick={() => setSidebarOpen((s) => !s)}>
-                <Flex align="center" gap="2">
-                  <MaterialIcon
-                    name={sidebarOpen ? 'arrow_back' : 'arrow_forward'}
-                    size={18}
-                    color="var(--slate-11)"
-                  />
-                  {sidebarOpen ? t('agentBuilder.hidePalette') : t('agentBuilder.showPalette')}
-                </Flex>
-              </Button>
-            )}
-            {loadedAgent ? (
-              <Button variant="soft" color="green" onClick={() => router.push(buildChatHref({ agentId: loadedAgent._key }))}>
-                <Flex align="center" gap="2">
-                  <MaterialIcon name="chat" size={18} />
-                  {t('agentBuilder.openInChat')}
-                </Flex>
-              </Button>
-            ) : null}
-          </Flex>
-        ) : null}
       </Flex>
 
       {/* ── Delete node dialog ── */}
@@ -1442,7 +1551,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray">
+              <Button variant="outline" color="gray">
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>
@@ -1468,7 +1577,7 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Text>
           <Flex gap="2" justify="end">
             <Dialog.Close>
-              <Button variant="soft" color="gray">
+              <Button variant="outline" color="gray">
                 {t('action.cancel')}
               </Button>
             </Dialog.Close>
@@ -1635,6 +1744,17 @@ export function AgentBuilder({ agentKey }: { agentKey: string | null }) {
           </Flex>
         </Dialog.Content>
       </Dialog.Root>
+      <ConfirmationDialog
+        open={leavingTo !== null}
+        onOpenChange={(open) => !open && setLeavingTo(null)}
+        size="compact"
+        returnFocus
+        title={t('workspace.general.discardDialog.title')}
+        message={t('agentBuilder.unsavedChangesConfirm')}
+        confirmLabel={t('workspace.general.discardDialog.confirm')}
+        cancelLabel={t('workspace.general.discardDialog.cancel')}
+        onConfirm={leaveUnsaved}
+      />
     </ReactFlowProvider>
   );
 }

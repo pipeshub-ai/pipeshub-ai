@@ -148,18 +148,102 @@ describe('MCP code-graph tools', () => {
     }
     const read = z.object(tools.get('pipeshub_code_read')!.config.inputSchema)
     expect(read.safeParse({ record_id: 'r1' }).success).to.equal(true)
-    expect(read.safeParse({ record_id: 'r1', lines: 'abc' }).success).to.equal(false)
+    for (const lines of ['abc', '40-', '-80', '40-80-90', '40..80', 'a:b', '40 80', '']) {
+      expect(read.safeParse({ record_id: 'r1', lines }).success, lines).to.equal(false)
+    }
   })
 
-  it('takes a line range written as a list and sends it as "a-b"', async () => {
+  it('takes a line range written as a list, a:b or one line and sends it as "a-b"', async () => {
     const read = register().get('pipeshub_code_read')!
     const schema = z.object(read.config.inputSchema)
-    for (const lines of ['40-80', '[40, 80]', '40,80']) {
+    fetchStub.callsFake(async () => jsonResponse(200, {}))
+    for (const [lines, sent] of [
+      ['40-80', '40-80'], ['[40, 80]', '40-80'], ['40,80', '40-80'],
+      ['40:80', '40-80'], ['195', '195-195'], ['[195]', '195-195'],
+    ]) {
       expect(schema.safeParse({ record_id: 'r1', lines }).success, lines).to.equal(true)
+      await read.handler({ repo: 'x/y', file_path: 'a.py', lines })
+      expect(JSON.parse(fetchStub.lastCall.args[1].body).lines, lines).to.equal(sent)
     }
-    fetchStub.resolves(jsonResponse(200, {}))
-    await read.handler({ repo: 'x/y', file_path: 'a.py', lines: '[40, 80]' })
-    expect(JSON.parse(fetchStub.firstCall.args[1].body).lines).to.equal('40-80')
+  })
+
+  it('returns read code as plain numbered lines, then the metadata', async () => {
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.py', lines: '9-11', truncated: true,
+      next: "Stopped at line 11 (max_lines=3). Continue with lines='12-20', or raise max_lines.",
+      blocks: [{ qualified_name: 'function:f', kind: 'function', start_line: 9, end_line: 11,
+        code: 'def f():\n    s = "a\\tb"\n    return s' }],
+    }))
+    const result = await register().get('pipeshub_code_read')!.handler({ repo: 'x/y', file_path: 'a.py' })
+    const text: string = result.content[0].text
+    expect(result.isError).to.equal(undefined)
+    expect(text).to.include([
+      'function:f lines 9-11:',
+      ' 9\tdef f():',
+      '10\t    s = "a\\tb"',
+      '11\t    return s',
+    ].join('\n'))
+    const meta = JSON.parse(text.slice(text.lastIndexOf('\n') + 1))
+    expect(meta.blocks).to.deep.equal([
+      { qualified_name: 'function:f', kind: 'function', start_line: 9, end_line: 11 },
+    ])
+    expect(meta.truncated).to.equal(true)
+    expect(meta.next).to.include("lines='12-20'")
+  })
+
+  it('keeps a blank last row of a requested range', async () => {
+    // def f():\n    x = 1\n\n    return x\n read at lines 2-3: the range reader joins rows with no terminator.
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.py', lines: '2-3', truncated: false,
+      blocks: [{ qualified_name: 'function:f', kind: 'function', start_line: 2, end_line: 3, code: '    x = 1\n' }],
+    }))
+    const text: string = (await register().get('pipeshub_code_read')!.handler(
+      { repo: 'x/y', file_path: 'a.py', lines: '2-3' })).content[0].text
+    expect(text).to.include('function:f lines 2-3:\n2\t    x = 1\n3\t\n\n{')
+  })
+
+  it('keeps a blank last row of a whole-file indexed-text read', async () => {
+    // alpha\n\nomega read with max_lines=2: the text reader joins rows too, and lines is null.
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.txt', lines: null, source: 'indexed_text', truncated: true,
+      blocks: [{ qualified_name: null, kind: 'text', start_line: 1, end_line: 2, code: 'alpha\n' }],
+    }))
+    const text: string = (await register().get('pipeshub_code_read')!.handler(
+      { repo: 'x/y', file_path: 'a.txt', max_lines: 2 })).content[0].text
+    expect(text).to.include('lines 1-2:\n1\talpha\n2\t\n\n{')
+  })
+
+  it('numbers a symbol read and each whole-file block from its own start line', async () => {
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.py', qualified_name: 'method:C.m', start_line: 98, end_line: 100,
+      code: 'def m(self):\n    pass\n',
+    }))
+    const tool = register().get('pipeshub_code_read')!
+    let text: string = (await tool.handler({ repo: 'x/y', file_path: 'a.py', qualified_name: 'method:C.m' })).content[0].text
+    expect(text).to.include('method:C.m lines 98-99:\n98\tdef m(self):\n99\t    pass\n\n{')
+    expect(text).to.not.include('"code"')
+    expect(JSON.parse(text.slice(text.lastIndexOf('\n') + 1)).start_line).to.equal(98)
+
+    fetchStub.resolves(jsonResponse(200, {
+      file_path: 'a.py', lines: null, truncated: false,
+      blocks: [
+        { qualified_name: 'import:x', start_line: 1, end_line: 1, code: 'import x' },
+        { qualified_name: 'function:g', start_line: 3, end_line: 4, code: 'def g():\n    return 1' },
+      ],
+    }))
+    text = (await tool.handler({ repo: 'x/y', file_path: 'a.py' })).content[0].text
+    expect(text).to.include('import:x lines 1-1:\n1\timport x\n\nfunction:g lines 3-4:\n3\tdef g():\n4\t    return 1')
+  })
+
+  it('keeps JSON for a read with no code and for an error', async () => {
+    const tool = register().get('pipeshub_code_read')!
+    const empty = { file_path: 'a.py', lines: '900-910', blocks: [], note: 'No source at lines 900-910.' }
+    fetchStub.resolves(jsonResponse(200, empty))
+    let result = await tool.handler({ repo: 'x/y', file_path: 'a.py', lines: '900-910' })
+    expect(JSON.parse(result.content[0].text)).to.deep.equal(empty)
+    fetchStub.resolves(jsonResponse(200, { error: 'No stored content', code: 'x' }))
+    result = await tool.handler({ repo: 'x/y', file_path: 'a.py' })
+    expect(JSON.parse(result.content[0].text).error).to.equal('No stored content')
   })
 
   it('names the MCP tools in guidance, never in returned code', async () => {

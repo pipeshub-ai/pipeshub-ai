@@ -144,18 +144,21 @@ export function useInitializeUserProfile() {
           return;
         }
 
-        const email = user?.email ?? null;
+        // A failed request says nothing about the person, so the details already known stay.
+        const previous = useUserStore.getState().profile;
+        const details = user ?? (previous?.userId === userId ? previous : null);
+        const email = details?.email ?? null;
         // Keep fullName strictly reflective of the backend — no email-prefix
         // fallback, so the FullNameDialog gate in the layout can correctly detect
         // users who haven't set a name yet.
         const fullName =
-          user?.fullName ??
-          ([user?.firstName, user?.lastName].filter(Boolean).join(' ') || null);
+          details?.fullName ??
+          ([details?.firstName, details?.lastName].filter(Boolean).join(' ') || (user ? null : undefined));
 
         const resolvedProfile = {
           userId,
-          firstName: user?.firstName ?? null,
-          lastName: user?.lastName ?? null,
+          firstName: details?.firstName ?? null,
+          lastName: details?.lastName ?? null,
           fullName,
           email,
           isAdmin,

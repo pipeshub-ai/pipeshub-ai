@@ -8,9 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import zipfile
 from xml.dom import minidom
+from xml.parsers import expat
+
+# The most a package may unpack to, all parts together: a small zip can claim gigabytes (a zip bomb).
+MAX_TOTAL_UNPACKED_BYTES = 256 * 1024 * 1024
 
 
 def unpack(input_path: str, output_dir: str) -> None:
@@ -21,6 +26,15 @@ def unpack(input_path: str, output_dir: str) -> None:
     manifest = {"entry_order": []}
 
     with zipfile.ZipFile(input_path, "r") as zf:
+        # Every part name is checked before anything is written.
+        dest_paths = {info.filename: _dest_path(output_dir, info) for info in zf.infolist() if not info.is_dir()}
+        # Each part's declared size bounds what reading it yields (zipfile stops there), so the sum is a true limit.
+        total = sum(info.file_size for info in zf.infolist())
+        if total > MAX_TOTAL_UNPACKED_BYTES:
+            raise SystemExit(
+                f"error: {input_path!r} unpacks to over {MAX_TOTAL_UNPACKED_BYTES // (1024 * 1024)} MB "
+                f"({total // (1024 * 1024)} MB); nothing unpacked"
+            )
         for info in zf.infolist():
             # Some writers (pptxgenjs) store folder entries such as "_rels/"; they hold no part, and pack.py
             # recreates folders from the files in them.
@@ -30,8 +44,9 @@ def unpack(input_path: str, output_dir: str) -> None:
                 "name": info.filename,
                 "compress_type": info.compress_type,
             })
-            data = zf.read(info.filename)
-            dest_path = os.path.join(output_dir, info.filename)
+            # By its own entry: a name read resolves to the last entry of that name, so duplicates would read it again each.
+            data = zf.read(info)
+            dest_path = dest_paths[info.filename]
             os.makedirs(os.path.dirname(dest_path), exist_ok=True)
 
             if info.filename.endswith(".xml") or info.filename.endswith(".rels"):
@@ -47,9 +62,45 @@ def unpack(input_path: str, output_dir: str) -> None:
     print(f"Unpacked {len(manifest['entry_order'])} parts to {output_dir}")
 
 
+def _dest_path(output_dir: str, info: zipfile.ZipInfo) -> str:
+    """Where a part is written: a relative path inside ``output_dir``, or the unpack stops."""
+    name = info.filename
+    parts = name.split("/")
+    if (
+        not name
+        or name.startswith("/")
+        or "\\" in name
+        or ":" in parts[0]
+        or ".." in parts
+        or stat.S_ISLNK(info.external_attr >> 16)
+    ):
+        raise SystemExit(f"error: part name {name!r} is not a relative path inside the package; nothing unpacked")
+    root = os.path.realpath(output_dir)
+    dest = os.path.realpath(os.path.join(root, *parts))
+    if dest == root or os.path.commonpath([root, dest]) != root:
+        raise SystemExit(f"error: part name {name!r} resolves outside {output_dir!r}; nothing unpacked")
+    return dest
+
+
+def parse_xml(data: bytes) -> minidom.Document:
+    """``minidom.parseString`` for an Open XML part. A DOCTYPE (never part of Open XML) is refused, so no entity
+    declared in one is expanded."""
+    checker = expat.ParserCreate()
+
+    def _refuse(*_args: object) -> None:
+        raise ValueError("DOCTYPE and entity declarations are not allowed in an Open XML part")
+
+    checker.StartDoctypeDeclHandler = _refuse
+    checker.EntityDeclHandler = _refuse
+    checker.Parse(data, True)
+    return minidom.parseString(data)
+
+
 def _pretty_print(data: bytes, filename: str) -> bytes:
+    # shortcut: minidom holds a whole part as a DOM (several times its size); stream the pretty-print if parts
+    # near the 256 MB unpack limit must fit in the sandbox's memory.
     try:
-        dom = minidom.parseString(data)
+        dom = parse_xml(data)
     except Exception as e:
         print(f"warning: {filename} did not parse as XML ({e}); left untouched", file=sys.stderr)
         return data

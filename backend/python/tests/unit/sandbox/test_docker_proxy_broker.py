@@ -235,6 +235,7 @@ BROKER_CALLS: dict[str, tuple[str, str]] = {
     "create_volume": ("POST", "/volumes/create"),
     "volumes": ("GET", "/volumes"),
     "remove_volume": ("DELETE", "/volumes/x"),
+    "inspect_volume": ("GET", "/volumes/x"),
     "networks": ("GET", "/networks"),
     "inspect_network": ("GET", "/networks/x"),
     "create_network": ("POST", "/networks/create"),
@@ -645,6 +646,16 @@ async def test_only_the_installs_volumes_are_removed_and_never_the_data_volume(p
     for name in ("pipeshub-sbx-theirs-1", "pipeshub_sandbox_data", "pxh-test_mongodb_data"):
         assert _status(await _call(port, "DELETE", f"/volumes/{name}")) == 403, name
     assert _status(await _call(port, "DELETE", "/volumes/pipeshub-sbx-gone")) == 404
+
+
+async def test_the_data_volume_may_be_inspected_not_removed_or_any_other_foreign_volume(proxied) -> None:
+    """Erasure asks whether the data volume exists: 200 when present. Absent is 404 (the daemon's own), never 403."""
+    daemon, port = proxied
+    assert _status(await _call(port, "GET", "/volumes/pipeshub_sandbox_data")) == 200
+    assert _status(await _call(port, "DELETE", "/volumes/pipeshub_sandbox_data")) == 403
+    assert _status(await _call(port, "GET", "/volumes/pxh-test_mongodb_data")) == 403
+    del daemon.volumes["pipeshub_sandbox_data"]
+    assert _status(await _call(port, "GET", "/volumes/pipeshub_sandbox_data")) == 404
 
 
 # -- networks -------------------------------------------------------------------------------------------------------

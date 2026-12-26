@@ -799,7 +799,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_archive_agent_conversation_already_archived_returns_400(
+    def test_post_archive_agent_conversation_already_archived_returns_409(
         self,
         created_conversations: list[tuple[str, str]],
     ) -> None:
@@ -821,7 +821,7 @@ class TestAgentConversationArchive(AgentConversationsTestBase):
             conversation_id,
             timeout=self.timeout,
         )
-        assert second_resp.status_code == 400, (
+        assert second_resp.status_code == 409, (
             f"{second_resp.status_code}: {second_resp.text}"
         )
 
@@ -986,7 +986,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
         )
         assert resp.status_code == 404, f"{resp.status_code}: {resp.text}"
 
-    def test_post_unarchive_agent_conversation_not_archived_returns_400(
+    def test_post_unarchive_agent_conversation_not_archived_returns_409(
         self,
         readonly_agent_conversation: dict[str, str],
     ) -> None:
@@ -996,7 +996,7 @@ class TestAgentConversationUnarchive(AgentConversationsTestBase):
             readonly_agent_conversation["conversation_id"],
             timeout=self.timeout,
         )
-        assert resp.status_code == 400, f"{resp.status_code}: {resp.text}"
+        assert resp.status_code == 409, f"{resp.status_code}: {resp.text}"
 
     def test_post_unarchive_agent_conversation_without_auth_returns_401(self) -> None:
         resp = self.conversations.unarchive_conversation(
@@ -1307,10 +1307,9 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
         [
             ("missing chatMode", {}),
             ("empty chatMode", {"chatMode": ""}),
-            ("auto chatMode", {"chatMode": "auto"}),
-            ("deep chatMode", {"chatMode": "deep"}),
-            ("planExecute chatMode", {"chatMode": "planExecute"}),
-            ("verification chatMode", {"chatMode": "verification"}),
+            # Every agent mode is valid here; the assistant's own modes are not.
+            ("agent chatMode", {"chatMode": "agent"}),
+            ("internal_search chatMode", {"chatMode": "internal_search"}),
             ("empty modelKey", {"chatMode": "quick", "modelKey": ""}),
             ("empty modelName", {"chatMode": "quick", "modelName": ""}),
             (
@@ -1391,7 +1390,7 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
             self.agent_key,
             readonly_agent_conversation["conversation_id"],
             readonly_agent_conversation["bot_message_id"],
-            json={"chatMode": "auto"},
+            json={"chatMode": "agent"},
             stream=False,
             timeout=self.timeout,
         )
@@ -1461,13 +1460,14 @@ class TestAgentConversationRegenerate(AgentConversationsTestBase):
 class TestAgentConversationRegenerateOpenApiRequestContract:
     """Offline OpenAPI request-body checks not covered by live gateway negatives."""
 
-    def test_requires_quick_chat_mode(self) -> None:
-        assert_request_body_matches_openapi_operation(
-            {"chatMode": "quick"},
-            "regenerateAgentConversationMessage",
-        )
+    def test_requires_an_agent_chat_mode(self) -> None:
+        for mode in ("quick", "auto", "react", "deep", "planExecute", "verification"):
+            assert_request_body_matches_openapi_operation(
+                {"chatMode": mode},
+                "regenerateAgentConversationMessage",
+            )
 
-        for payload in ({}, {"chatMode": "auto"}):
+        for payload in ({}, {"chatMode": "agent"}, {"chatMode": "internal_search"}):
             with pytest.raises(AssertionError):
                 assert_request_body_matches_openapi_operation(
                     payload,

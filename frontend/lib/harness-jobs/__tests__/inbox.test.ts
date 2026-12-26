@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { inZone } from './in-zone';
 import { inboxFeedSchema, type InboxFeed } from '@/lib/contracts/harness/generated/ext/pipeshub/api/inbox-feed';
 import { inboxItemSchema, type InboxItem } from '@/lib/contracts/harness/generated/ext/pipeshub/api/inbox-item';
 import feedSchemaFile from '../../../../contracts/harness/ext/pipeshub/api/inbox-feed.schema.json';
@@ -192,6 +193,14 @@ describe('a feed item as the design row', () => {
     expect(inboxWords(item({ ...ran, kind: 'schedule_failed', subject: { workflow: 'Escalation digest', outcome: 'failed' } }), words).description).toBe("Couldn't finish.");
   });
 
+  it('ADR-SCH-02: a classic run’s notice (no run id) still opens its conversation, and offers View run', () => {
+    const ran = item({ id: 'n:w3', kind: 'schedule_ran', title: 'A workflow ran', description: 'Done.', pointer: { type: 'schedule', scheduleId: 's1', conversationId: 'c9' }, link: '/chat/?conversationId=c9', subject: { workflow: 'Joke', outcome: 'ran' } });
+    const row = inboxRow(ran, NOW, words);
+    expect(row.href).toBe('/chat/?conversationId=c9');
+    expect(row).not.toHaveProperty('runId');
+    expect(row.actions?.map((a) => a.id)).toContain('viewRun');
+  });
+
   it('a firing that never started and one waiting on an approval are worded from the subject', () => {
     const refused = item({ id: 'n:w2', kind: 'schedule_failed', severity: 'warning', title: 'A scheduled run could not start', description: '"Nightly sync" did not run.', pointer: { type: 'schedule', scheduleId: 's2' }, link: '/workspace/schedules/', subject: { workflow: 'Nightly sync', outcome: 'refused', reason: 'workflow_changed' } });
     // UIADOPT2-FU-2: each reason of the closed set is worded; a notice with none keeps the general line.
@@ -202,7 +211,12 @@ describe('a feed item as the design row', () => {
     const waiting = item({ id: 'n:w3', kind: 'schedule_waiting', severity: 'warning', title: 'A scheduled run is waiting for your approval', description: 'x', pointer: { type: 'schedule', scheduleId: 's3', runId: 'r3', conversationId: 'c3' }, link: '/chat/?conversationId=c3', subject: { workflow: 'Weekly invoices', outcome: 'waiting', deadlineAt: deadline } });
     const words3 = inboxWords(waiting, words, 'en-US');
     expect(words3.title).toBe('Weekly invoices');
-    expect(words3.description).toMatch(/^Paused before a write\. Approve or deny it by Mon,? \d{1,2}:00\s?(AM|PM), or it stops then\.$/);
+    // 18:00 UTC: the time shown is the reader's local one, on the half hour in some zones.
+    const byZone = [['UTC', '6:00 PM'], ['Asia/Kolkata', '11:30 PM'], ['America/St_Johns', '2:30 PM']] as const;
+    for (const [zone, clock] of byZone) {
+      const said = inZone(zone, () => inboxWords(waiting, words, 'en-US').description).replace(/\s/g, ' ');
+      expect(said).toMatch(new RegExp(`^Paused before a write\\. Approve or deny it by Mon,? ${clock}, or it stops then\\.$`));
+    }
     expect(inboxWords(item({ ...waiting, subject: { workflow: 'Weekly invoices', outcome: 'waiting' } }), words).description).toBe('Paused before a write. Approve or deny it, or it stops.');
     expect(inboxMark(waiting).tone).toBe('warning');
   });

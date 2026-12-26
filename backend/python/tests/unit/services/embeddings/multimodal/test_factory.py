@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 from app.services.embeddings.multimodal.bedrock_provider import BedrockMultimodalProvider
 from app.services.embeddings.multimodal.cohere_provider import CohereMultimodalProvider
 from app.services.embeddings.multimodal.config import MultimodalProviderConfig
-from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory
+from app.services.embeddings.multimodal.factory import MultimodalEmbeddingFactory, configured_base_url
 from app.services.embeddings.multimodal.gemini_provider import GeminiMultimodalProvider
 from app.services.embeddings.multimodal.jina_provider import JinaMultimodalProvider
 from app.services.embeddings.multimodal.ollama_provider import OllamaMultimodalProvider
@@ -88,3 +88,26 @@ class TestMultimodalEmbeddingFactory:
         )
         provider = MultimodalEmbeddingFactory.create(config)
         assert provider.logger is logger
+
+
+class TestConfiguredBaseUrl:
+    _VPCE = "https://vpce-0a1.bedrock-runtime.eu-west-1.vpce.amazonaws.com"
+
+    def test_bedrock_reads_its_private_runtime_endpoint(self) -> None:
+        config = {"endpoint_url": self._VPCE, "endpoint": "https://ignored.example"}
+        assert configured_base_url(EmbeddingProvider.AWS_BEDROCK.value, config) == self._VPCE
+        assert configured_base_url(EmbeddingProvider.AWS_BEDROCK.value, {"region": "eu-west-1"}) is None
+
+    def test_other_providers_read_endpoint_then_base_url(self) -> None:
+        assert configured_base_url("ollama", {"endpoint": "http://a:1", "baseUrl": "http://b:2"}) == "http://a:1"
+        assert configured_base_url("ollama", {"baseUrl": "http://b:2"}) == "http://b:2"
+        assert configured_base_url("ollama", {"endpoint_url": self._VPCE}) is None
+        assert configured_base_url("ollama", None) is None
+
+    def test_bedrock_provider_gets_the_endpoint(self) -> None:
+        config = MultimodalProviderConfig(
+            provider=EmbeddingProvider.AWS_BEDROCK.value, model_name="amazon.titan-embed-image-v1", base_url=self._VPCE
+        )
+        provider = MultimodalEmbeddingFactory.create(config)
+        assert isinstance(provider, BedrockMultimodalProvider)
+        assert provider.endpoint_url == self._VPCE

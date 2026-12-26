@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from app.web.config import image_settings, resolve_web_search
+from app.web.config import image_settings, resolve_web_search, web_search_switched_off
 
 # What a run gets when an admin has not turned "Send images to LLM" on.
 NO_IMAGES = {"includeImages": False, "maxImages": 3}
@@ -41,6 +41,32 @@ class TestDefaultProvider:
     async def test_a_default_without_a_provider_name_is_not_a_setup(self) -> None:
         stored = {"providers": [{"provider": " ", "isDefault": True}]}
         assert await resolve_web_search(_store(stored), MagicMock()) is None
+
+    async def test_switched_off_web_search_resolves_nothing_but_keeps_the_providers_stored(self) -> None:
+        stored = {
+            "enabled": False,
+            "providers": [{"provider": "tavily", "isDefault": True, "configuration": {"apiKey": "t"}}],
+        }
+        assert await resolve_web_search(_store(stored), MagicMock()) is None
+        assert await resolve_web_search(_store(stored), MagicMock(), provider="tavily") is None
+        stored["enabled"] = True
+        assert (await resolve_web_search(_store(stored), MagicMock()))["provider"] == "tavily"
+
+    @pytest.mark.parametrize(
+        ("stored", "expected"),
+        [
+            ({"enabled": False, "providers": []}, True),
+            ({"enabled": True, "providers": []}, False),
+            ({"providers": [{"provider": "tavily", "isDefault": True}]}, False),
+            ({}, False),
+            (None, False),
+        ],
+    )
+    async def test_it_tells_a_switched_off_web_search_from_one_never_set_up(self, stored, expected) -> None:
+        assert await web_search_switched_off(_store(stored)) is expected
+
+    async def test_an_unreadable_store_is_not_a_switched_off_web_search(self) -> None:
+        assert await web_search_switched_off(_store(error=RuntimeError("down"))) is False
 
     async def test_a_stored_duckduckgo_default_is_used(self) -> None:
         stored = {"providers": [{"provider": "duckduckgo", "isDefault": True, "configuration": {}}]}

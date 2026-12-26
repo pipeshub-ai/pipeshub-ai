@@ -407,6 +407,19 @@ def _record() -> MagicMock:
 
 
 @pytest.mark.asyncio
+async def test_a_refused_key_alerts_once_and_its_repeats_warn(caplog) -> None:
+    caplog.set_level(logging.DEBUG)
+    extraction = _logged_extraction()
+    for _ in range(2):
+        refused = with_cause(ExtractionLLMError(f"call failed: {MARK}"), openai_error(401))
+        with patch.object(extraction, "process_document", AsyncMock(side_effect=refused)):
+            await extraction.apply(MagicMock(record=_record()))
+
+    lines = [r for r in caplog.records if r.getMessage() == "document_extraction.failed"]
+    assert [r.levelno for r in lines] == [logging.ERROR, logging.WARNING]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "error_class", "level"),
     [

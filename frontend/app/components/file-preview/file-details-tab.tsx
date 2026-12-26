@@ -2,18 +2,17 @@
 
 import { useTranslation } from 'react-i18next';
 
-import { Flex, Text, Box } from '@radix-ui/themes';
+import { Flex, Link, Text } from '@radix-ui/themes';
+import { DetailList, DetailRow } from '@/app/components/data-display/detail-list';
+import { indexingStatusLabel, permissionLabel } from '@/app/(main)/record/utils/record-labels';
 import { formatDate } from '@/lib/utils/formatters';
+import { safeRecordUrl } from '@/lib/utils/safe-record-url';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
+import { OpenInGraphLink } from './open-in-graph-link';
 import type { RecordDetailsResponse } from '@/app/(main)/knowledge-base/types';
 
 interface FileDetailsTabProps {
   recordDetails: RecordDetailsResponse | null;
-}
-
-interface DetailRowProps {
-  label: string;
-  value: string | string[] | null | undefined;
 }
 
 interface LinkRowProps {
@@ -21,89 +20,19 @@ interface LinkRowProps {
   href: string | null | undefined;
 }
 
-function DetailRow({ label, value }: DetailRowProps) {
-  if (!value || (Array.isArray(value) && value.length === 0)) {
-    return null;
-  }
-
-  const displayValue = Array.isArray(value) ? value.join(', ') : value;
-
-  return (
-    <Box
-      style={{
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-2)',
-        padding: 'var(--space-4)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 'var(--space-1)',
-      }}
-    >
-      <Text size="1" weight="medium" style={{ color: 'var(--olive-11)' }}>
-        {label}
-      </Text>
-      <Text size="3" style={{ color: 'var(--olive-12)', wordBreak: 'break-all' }}>
-        {displayValue}
-      </Text>
-    </Box>
-  );
-}
-
-function LinkRow({ label, href }: LinkRowProps) {
-  const { t } = useTranslation();
+function LinkRow({ label, href: raw }: LinkRowProps) {
+  const href = safeRecordUrl(raw);
   if (!href) return null;
 
   return (
-    <Box
-      style={{
-        backgroundColor: 'var(--olive-2)',
-        border: '1px solid var(--olive-3)',
-        borderRadius: 'var(--radius-2)',
-        padding: 'var(--space-4)',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 'var(--space-1)',
-      }}
-    >
-      <Text size="1" weight="medium" style={{ color: 'var(--olive-11)' }}>
-        {label}
-      </Text>
-      <Flex align="center" gap="1">
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            color: 'var(--accent-11)',
-            textDecoration: 'none',
-            fontSize: 'var(--font-size-3)',
-            wordBreak: 'break-all',
-            flex: 1,
-          }}
-          onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = 'underline'; }}
-          onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.textDecoration = 'none'; }}
-        >
-          {href}
-        </a>
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t('filePreview.openWebUrl')}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            color: 'var(--accent-11)',
-            lineHeight: 0,
-          }}
-        >
-          <MaterialIcon name="open_in_new" size={14} color="var(--accent-11)" />
-        </a>
-      </Flex>
-    </Box>
+    <DetailRow
+      label={label}
+      value={
+        <Link href={href} target="_blank" rel="noopener noreferrer">
+          {href} <MaterialIcon name="open_in_new" size={14} color="currentColor" style={{ verticalAlign: 'text-bottom' }} />
+        </Link>
+      }
+    />
   );
 }
 
@@ -153,7 +82,7 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
         height: '100%',
         overflowY: 'auto',
       }}
-      className="file-preview-scroll-area"
+      className="file-preview-scroll-area keep-scrollbar"
     >
       {/* Metadata Section */}
       <Flex direction="column" gap="2">
@@ -161,41 +90,30 @@ export function FileDetailsTab({ recordDetails }: FileDetailsTabProps) {
           {t('filePreview.metadata')}
         </Text>
         
-        <Flex direction="column" gap="2">
+        <DetailList>
           {record.origin !== 'UPLOAD' && !record.hideWeburl && (
             <LinkRow label={t('filePreview.webUrl')} href={record.webUrl || record.fileRecord?.webUrl} />
           )}
           <DetailRow label={t('recordView.labels.name')} value={record.recordName} />
           <DetailRow label={t('recordView.labels.recordId')} value={record.id} />
           <DetailRow label={t('recordView.labels.recordType')} value={t(`recordView.labels.recordTypes.${record.recordType}`, { defaultValue: record.recordType })} />
-          <DetailRow label={t('recordView.labels.origin')} value={record.origin} />
-          <DetailRow label={t('recordView.labels.indexingStatus')} value={record.indexingStatus} />
+          <DetailRow label={t('recordView.labels.origin')} value={
+              record.origin === 'CONNECTOR'
+                ? t('recordView.labels.originConnector')
+                : record.origin === 'UPLOAD'
+                  ? t('recordView.labels.originUpload')
+                  : record.origin
+            } />
+          <DetailRow label={t('recordView.labels.indexingStatus')} value={record.indexingStatus && indexingStatusLabel(record.indexingStatus, t)} />
           <DetailRow label={t('recordView.labels.version')} value={record.version?.toString()} />
           <DetailRow label={t('recordView.labels.createdAt')} value={createdDate} />
           <DetailRow label={t('recordView.labels.updatedAt')} value={updatedDate} />
           <DetailRow label={t('recordView.labels.collection')} value={knowledgeBase?.name} />
-          <DetailRow label={t('recordView.labels.permissions')} value={permissions?.[0]?.relationship || t('recordView.permissionOwner')} />
-        </Flex>
-      </Flex>
+          <DetailRow label={t('recordView.labels.permissions')} value={permissionLabel(permissions?.[0]?.relationship, t)} />
+        </DetailList>
 
-      {/* Record Information Section */}
-      {/* <Flex direction="column" gap="2">
-        <Text size="3" weight="medium" style={{ color: 'var(--olive-12)' }}>
-          Record Information
-        </Text>
-        
-        <Flex direction="column" gap="2">
-          <DetailRow label="Name" value={record.recordName} />
-          <DetailRow label="Record Type" value={record.recordType} />
-          <DetailRow label="Origin" value={record.origin} />
-          <DetailRow label="Indexing Status" value={record.indexingStatus} />
-          <DetailRow label="Version" value={record.version?.toString()} />
-          <DetailRow label="Created At" value={createdDate} />
-          <DetailRow label="Updated At" value={updatedDate} />
-          <DetailRow label="Knowledge Base" value={knowledgeBase?.name} />
-          <DetailRow label="Permissions" value={permissions?.[0]?.relationship || 'Owner'} />
-        </Flex>
-      </Flex> */}
+        <OpenInGraphLink recordId={record.id} />
+      </Flex>
     </Flex>
   );
 }

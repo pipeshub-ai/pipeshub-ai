@@ -36,6 +36,11 @@ export type WebhookAuth = 'signature' | 'token';
 
 export type ScheduleTrigger =
   | { kind: 'cron'; cron: string; timeZone: string; catchUp: CatchUpPolicy }
+  /**
+   * A one-time schedule (ADR-SCH-01 D1): `at` the instant, in UTC; `timeZone`
+   * the zone its person thinks in, for wording and the run's own clock.
+   */
+  | { kind: 'once'; at: string; timeZone: string }
   | { kind: 'webhook'; coalesceS: number; auth?: WebhookAuth }
   | { kind: 'connector'; connectorId: string; coalesceS: number };
 
@@ -47,7 +52,13 @@ export const NOTIFY_CHANNELS: readonly NotifyChannel[] = [
   'slack',
 ];
 
-export type EventTriggerKind = Exclude<ScheduleTrigger['kind'], 'cron'>;
+export type EventTriggerKind = Exclude<
+  ScheduleTrigger['kind'],
+  TimeTriggerKind
+>;
+
+/** The triggers a time fires: the firer's tick claims their slot by moving `nextFireAt`. */
+export type TimeTriggerKind = 'cron' | 'once';
 
 export type ScheduleStatus = 'active' | 'paused' | 'disabled';
 
@@ -70,7 +81,7 @@ export interface TriggerEvent {
  * run through the run's own tools, labelled and access-checked there.
  */
 export interface RunTriggerContext {
-  kind: 'cron' | 'manual' | EventTriggerKind;
+  kind: TimeTriggerKind | 'manual' | EventTriggerKind;
   scheduleId: string;
   firingId: string;
   slotAt: string;
@@ -118,9 +129,9 @@ export interface AgentSchedule {
   /** A firing's run deadline: an unanswered approval expires with it. */
   deadlineS: number;
   status: ScheduleStatus;
-  /** Why it is paused or disabled: a reason code, or `by_actor` / `by_admin`. */
+  /** Why it is paused or disabled: a reason code, `by_actor` / `by_admin`, or `ran_once`. */
   statusReason: string | null;
-  /** The next cron slot not yet fired; null for event triggers and while disabled. */
+  /** The next cron or one-time slot not yet fired; null for event triggers and while disabled. */
   nextFireAt: number | null;
   /** SHA-256 of a webhook trigger's secret; the secret itself is shown once. */
   webhookTokenHash: string | null;
@@ -133,11 +144,81 @@ export interface AgentSchedule {
   overlap?: OverlapPolicy;
   /** Absent: `DEFAULT_NOTIFY`. */
   notify?: NotifyChannel[];
+  /**
+   * The chat it was made in (ADR-SCH-01 D3 on the harness; ADR-SCH-03 D3 on classic chat, the conversation only);
+   * absent: made on the Schedules page or the API.
+   */
+  origin?: ScheduleOrigin;
+  /** Bumped by every change a person makes (ADR-SCH-03 D5); absent: 0, a schedule never changed since it was made. */
+  revision?: number;
+  /** The chat a person last changed it from (ADR-SCH-03 D3); absent: never changed from a chat. */
+  lastChangedFrom?: ScheduleChangedFrom;
+  /** The one slot its owner asked to skip (ADR-SCH-03 D4): the firer records it skipped instead of running it. */
+  skipNextAt?: number;
+  /**
+   * The coding engine its runs hand code tasks to: the one chosen in the chat it was made in (an engine kind or
+   * `none`). Each run opens a new chat, which would otherwise take its owner's default; checked at every firing as
+   * a new chat's choice is, so an engine since turned off falls back to the default. Absent: the owner's default.
+   */
+  codingEngine?: string;
   createdAt: number;
   updatedAt: number;
 }
 
-export type FiringKind = 'cron' | 'manual' | 'event';
+/** Where a person changed a schedule from (ADR-SCH-03 D3). */
+export interface ScheduleChangedFrom {
+  conversationId: string;
+  agentKey: string | null;
+  at: number;
+  /**
+   * The approved call that changed it, when a harness run did: a repeat of that call changes nothing again. An
+   * interaction id is unique only within its run (the loop's first approval is `ix.approve.t1.0` in every run), so
+   * a repeat is the same run and the same interaction.
+   */
+  interactionId?: string;
+  runId?: string;
+}
+
+/** A firing its owner asked to skip (ADR-SCH-03 D4). */
+export const SKIPPED_BY_OWNER = 'skipped_by_owner';
+
+export const scheduleRevision = (
+  schedule: Pick<AgentSchedule, 'revision'>,
+): number => schedule.revision ?? 0;
+
+/** The schedule changed since the caller read it (ADR-SCH-03 D5): read it again before changing it. */
+export const scheduleChanged = (): HarnessScheduleRefusedError =>
+  new HarnessScheduleRefusedError(
+    'SCHEDULE_CHANGED',
+    'The schedule changed since it was read. Read it again and ask about the change again',
+  );
+
+/**
+ * What a deleted chat-made schedule leaves in its store, under its own id (ADR-SCH-01 D3): the approval that made it
+ * is spent, so a repeat of it can never insert that id again. Ids and times only, never its name, ask or trigger;
+ * no read of schedules ever answers it; erasing its person or org removes it.
+ */
+export const SCHEDULE_TOMBSTONE_STATUS = 'deleted';
+
+export const scheduleApprovalUsed = (): HarnessScheduleRefusedError =>
+  new HarnessScheduleRefusedError(
+    'SCHEDULE_APPROVAL_USED',
+    'The schedule this approval set up was deleted; it is not made again',
+  );
+
+/**
+ * The chat a schedule was made from. On the harness also the run and the approved call (ADR-SCH-01 D3), whose id the
+ * schedule's own derives from and which a tombstone keeps; on classic chat the conversation alone (ADR-SCH-03 D3).
+ */
+export interface ScheduleOrigin {
+  conversationId: string;
+  runId?: string;
+  interactionId?: string;
+  /** The agent of the chat it was made in; absent: the assistant, or a schedule from before it was kept. */
+  agentKey?: string;
+}
+
+export type FiringKind = 'cron' | 'once' | 'manual' | 'event';
 export type FiringStatus = 'pending' | 'admitted' | 'refused' | 'skipped';
 
 export interface ScheduleFiring {
@@ -170,6 +251,38 @@ export interface ScheduleFiring {
   queuedBehind?: string;
   /** When the watch saw its run end and told its actor (TR-07): once per run. */
   watchEndedAt?: number;
+  /**
+   * Which runner started its run (ADR-SCH-02 D2) and that runner's reference to it; absent on a firing from before
+   * runners, which is the harness's and whose reference is `runId`.
+   */
+  runner?: ScheduleRunnerKind;
+  runRef?: string;
+  /** The schedule's cost cap was not applied: its run is a classic turn, which has no budget ledger (D6). */
+  costCapIgnored?: true;
+}
+
+/** The runner fields a settle writes: those of an admitted firing's run, none otherwise. */
+export function settledRun(
+  outcome: FiringOutcome,
+): Pick<ScheduleFiring, 'runner' | 'runRef' | 'costCapIgnored'> {
+  if (outcome.status !== 'admitted') return {};
+  return {
+    runner: outcome.runner,
+    runRef: outcome.runRef,
+    ...(outcome.costCapIgnored === true ? { costCapIgnored: true } : {}),
+  };
+}
+
+/** Who runs a firing (ADR-SCH-02 D2): a durable run of the agent harness, or the classic chat turn. */
+export type ScheduleRunnerKind = 'harness' | 'classic';
+
+/** The runner and reference of a firing's run; null until it was started. */
+export function firingRun(
+  firing: Pick<ScheduleFiring, 'runner' | 'runRef' | 'runId'>,
+): { runner: ScheduleRunnerKind; runRef: string } | null {
+  const runRef = firing.runRef ?? firing.runId;
+  if (runRef === null) return null;
+  return { runner: firing.runner ?? 'harness', runRef };
 }
 
 /** What a firing keeps of its event: references and sizes, never content. */
@@ -181,7 +294,16 @@ export interface FiringEvent {
 }
 
 export type FiringOutcome =
-  | { status: 'admitted'; runId: string; sessionId: string; watchUntil: number }
+  | {
+      status: 'admitted';
+      runner: ScheduleRunnerKind;
+      runRef: string;
+      /** The durable run's id; null for a classic turn, which is a conversation, not a run. */
+      runId: string | null;
+      sessionId: string;
+      watchUntil: number;
+      costCapIgnored?: true;
+    }
   | { status: 'refused'; reason: string }
   | { status: 'skipped'; reason: string };
 
@@ -205,6 +327,15 @@ export const DEFAULT_COALESCE_S = 300;
 export const MIN_COALESCE_S = 60;
 export const MAX_COALESCE_S = 24 * 60 * 60;
 export const MAX_SCHEDULE_QUERY_CHARS = 10_000;
+/** A one-time schedule is made at least this far ahead of its time, and at most `MAX_ONCE_LEAD_MS`. */
+export const MIN_ONCE_LEAD_MS = 60_000;
+export const MAX_ONCE_LEAD_MS = 366 * 24 * 60 * 60 * 1000;
+/** A one-time slot missed while PipesHub was down still fires this late (a joke 20 minutes late is still the joke). */
+export const MAX_ONCE_LATENESS_MS = 24 * 60 * 60 * 1000;
+/** A one-time schedule's status reason once its slot is claimed: it never fires again. */
+export const RAN_ONCE = 'ran_once';
+/** A one-time slot later than `MAX_ONCE_LATENESS_MS`: skipped, and its person told. */
+export const ONCE_TOO_LATE = 'once_too_late';
 /** The actor credential minted at a firing only asks the agent authority, once. */
 export const ACTOR_CREDENTIAL_TTL = '5m';
 export const MAX_DUE_PER_TICK = 50;
@@ -306,6 +437,66 @@ export function assertCron(cron: string, timeZone: string, now: number): void {
       throw invalid('cron', 'A schedule may fire at most every five minutes');
     }
   }
+}
+
+// ISO 8601 with an explicit offset: an instant, never a wall time whose zone is guessed.
+const INSTANT =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/** The instant `at` names, or NaN; a date that is not on the calendar is NaN, not the date `Date.parse` rolls it to. */
+function parseInstant(at: string): number {
+  const parts = INSTANT.exec(at);
+  if (parts === null) return Number.NaN;
+  const n = (group: number): number => Number(parts[group] ?? 0);
+  const [year, month, day] = [n(1), n(2), n(3)];
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day ||
+    n(4) > 23 ||
+    n(5) > 59 ||
+    n(6) > 59 ||
+    n(7) > 14 ||
+    n(8) > 59
+  ) {
+    return Number.NaN;
+  }
+  return Date.parse(at);
+}
+
+/**
+ * A one-time schedule's instant (ADR-SCH-01 D1), as epoch ms: an ISO 8601
+ * time with an offset, at least `MIN_ONCE_LEAD_MS` and at most
+ * `MAX_ONCE_LEAD_MS` after `now`, in a known zone. `approvedLate`: one a
+ * person approved in chat, whose time may have come while the card waited;
+ * up to `MAX_ONCE_LATENESS_MS` past it is still the run they asked for.
+ */
+export function assertOnce(
+  at: string,
+  timeZone: string,
+  now: number,
+  approvedLate = false,
+): number {
+  assertTimeZone(timeZone);
+  const instant = parseInstant(at);
+  if (!Number.isFinite(instant)) {
+    throw invalid(
+      'at',
+      'A one-time schedule needs an ISO 8601 time with its offset',
+    );
+  }
+  if (
+    approvedLate
+      ? instant < now - MAX_ONCE_LATENESS_MS
+      : instant < now + MIN_ONCE_LEAD_MS
+  ) {
+    throw invalid('at', 'A one-time schedule must be at least a minute ahead');
+  }
+  if (instant > now + MAX_ONCE_LEAD_MS) {
+    throw invalid('at', 'A one-time schedule can be at most a year ahead');
+  }
+  return instant;
 }
 
 export type CronDecision =
@@ -424,6 +615,31 @@ export function decideCron(
   };
 }
 
+/**
+ * What a tick does with a one-time schedule whose slot is `nextFireAt`: fire
+ * it when due and at most `MAX_ONCE_LATENESS_MS` late, else skip it. Either
+ * way the cursor goes to null: its one slot is claimed.
+ */
+export function decideOnce(nextFireAt: number, now: number): CronDecision {
+  if (now < nextFireAt) return { kind: 'wait' };
+  const late = now - nextFireAt > MISFIRE_GRACE_MS;
+  return {
+    kind: now - nextFireAt > MAX_ONCE_LATENESS_MS ? 'skip' : 'fire',
+    slotAt: nextFireAt,
+    nextFireAt: null,
+    missed: 0,
+    late,
+  };
+}
+
+/** Whether a schedule is a one-time one whose slot was claimed: resume and run now refuse it. */
+export const ranOnce = (
+  schedule: Pick<AgentSchedule, 'trigger' | 'status' | 'statusReason'>,
+): boolean =>
+  schedule.trigger.kind === 'once' &&
+  schedule.status === 'disabled' &&
+  schedule.statusReason === RAN_ONCE;
+
 /** The window an event falls in: every event of one window is one firing. */
 export function coalescedSlot(at: number, coalesceS: number): number {
   const windowMs = coalesceS * 1000;
@@ -432,6 +648,8 @@ export function coalescedSlot(at: number, coalesceS: number): number {
 
 export const cronSlotKey = (slotAt: number): string =>
   `c:${new Date(slotAt).toISOString()}`;
+export const onceSlotKey = (slotAt: number): string =>
+  `o:${new Date(slotAt).toISOString()}`;
 export const eventSlotKey = (slotAt: number): string =>
   `e:${new Date(slotAt).toISOString()}`;
 export const manualSlotKey = (key: string): string => `manual:${key}`;
@@ -469,7 +687,7 @@ export function firingInput(
 ): RunInputSnapshot | null {
   if (schedule.input === null) return null;
   const timeZone =
-    schedule.trigger.kind === 'cron'
+    schedule.trigger.kind === 'cron' || schedule.trigger.kind === 'once'
       ? schedule.trigger.timeZone
       : schedule.input.timezone;
   return {
@@ -498,8 +716,9 @@ export function triggerContext(
     slotAt: iso(firing.slotAt),
   };
   const trigger = schedule.trigger;
-  if (firing.kind !== 'event' || trigger.kind === 'cron') {
-    return { kind: firing.kind === 'manual' ? 'manual' : 'cron', ...base };
+  if (firing.kind !== 'event') return { kind: firing.kind, ...base };
+  if (trigger.kind === 'cron' || trigger.kind === 'once') {
+    return { kind: 'cron', ...base };
   }
   const window = {
     start: iso(firing.slotAt),
@@ -690,8 +909,11 @@ const FIRING_DISPOSITIONS: Readonly<Record<string, FiringDisposition>> = {
   agent_forbidden: 'pause',
   forbidden: 'pause',
   narrowing: 'pause',
+  // Classic chat runs only an agent's latest published version: a schedule pinned to another waits for its owner.
+  agent_version_not_latest: 'pause',
   scheduled_runs_disabled: 'refuse',
   rollout_legacy: 'refuse',
+  runner_unavailable: 'refuse',
   template_missing: 'disable',
 };
 
@@ -712,4 +934,19 @@ export interface RunTrigger {
   firingId: string;
   slotKey: string;
   maxCostUsd?: number;
+  /** The schedule's name when it fired: the title of the conversation its run opens, and its schedule header. */
+  scheduleName?: string;
 }
+
+/** The schedule a scheduled run's new conversation records as `metadata.origin` (ADR-SCH-02 D3), as a classic one. */
+export interface ScheduleSessionOrigin {
+  kind: 'schedule';
+  scheduleId: string;
+  firingId: string;
+  scheduleName: string;
+}
+
+/** A schedule whose deletion leaves a tombstone: one an approved harness call made (ADR-SCH-01 D3). */
+export const leavesTombstone = (
+  schedule: Pick<AgentSchedule, 'origin'>,
+): boolean => schedule.origin?.interactionId !== undefined;

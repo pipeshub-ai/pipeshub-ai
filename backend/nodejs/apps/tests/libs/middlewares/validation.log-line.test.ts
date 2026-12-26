@@ -13,7 +13,7 @@ import { accessLog } from '../../../src/libs/middlewares/access-log.middleware'
 import { smtpConfigSchema } from '../../../src/modules/configuration_manager/validator/validators'
 import { createPatTokenSchema } from '../../../src/modules/oauth_provider/validators/pat.validators'
 import { tokenSchema } from '../../../src/modules/oauth_provider/validators/oauth.validators'
-import { oauthTokenValidationErrorHandler } from '../../../src/modules/oauth_provider/middlewares/oauth.token-validation-error.middleware'
+import { oauthValidationErrorHandler } from '../../../src/modules/oauth_provider/middlewares/oauth.token-validation-error.middleware'
 import { LogRecord, captureLogRecords, newRequestId, recordsOf } from '../../helpers/log-capture'
 
 // N5k: a request the schema refuses is the caller's mistake. The error middleware already writes its one
@@ -44,7 +44,7 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
       res.json({})
     }
     // The oauth.provider.routes.ts order: the schema, the endpoint, then the handler that answers a refusal.
-    app.post('/api/v1/oauth2/token', ValidationMiddleware.validate(tokenSchema), done, oauthTokenValidationErrorHandler)
+    app.post('/api/v1/oauth2/token', ValidationMiddleware.validate(tokenSchema), done, oauthValidationErrorHandler('token'))
     app.get(
       '/api/v1/things/:thingId',
       ValidationMiddleware.validate(z.object({ params: z.object({ thingId: z.string().regex(/^[0-9a-f]{24}$/) }) })),
@@ -171,7 +171,7 @@ describe('ValidationMiddleware: a refused request is logged once, at WARNING, wi
   // Controls: what support needs is on the failure line, and the values sent are on no line. Both hold on main
   // and must keep holding after the fix.
   it('the failure line names the route, status, class, request id, field and rule', async () => {
-    const r = await post('/api/v1/configurationManager/smtpConfig', { host: 'h', port: 'x', fromEmail: 'f' })
+    const r = await post('/api/v1/configurationManager/smtpConfig', { host: 'h', port: 'x', fromEmail: FROM })
 
     const failure = r.lines.find((l) => l.message === 'http.request.error')
     expect(failure, 'http.request.error').to.not.equal(undefined)

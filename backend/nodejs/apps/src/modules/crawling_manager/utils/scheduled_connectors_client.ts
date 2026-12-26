@@ -11,8 +11,9 @@ export interface ScheduledConnectorRecord {
   ownerUserId?: string | null;
   isActive: boolean;
   sync: ConnectorSyncBlock;
-  /** Only when asked for by id: no such connector, or its settings could not be read. */
+  /** Only when asked for by id: no such connector, it is being deleted, or its settings could not be read. */
   missing?: boolean;
+  deleting?: boolean;
   unreadable?: boolean;
 }
 
@@ -21,6 +22,11 @@ export interface ScheduledConnectorsPage {
   hasMore: boolean;
   /** A config read failed, so `items` is not the full page. */
   partial: boolean;
+  /**
+   * How many orgs the connector service could not read at all. With `partial`, 0 means single
+   * connector configs were unreadable instead. A count only: the service's own log names the orgs.
+   */
+  failedOrgs?: number;
 }
 
 export interface ScheduledConnectorListing {
@@ -44,6 +50,7 @@ export const fetchScheduledConnectorsPage = async (
   appConfig: AppConfig,
   page: number,
   connectorIds?: string[],
+  timeoutMs?: number,
 ): Promise<ScheduledConnectorsPage> => {
   const { connectorBackend, scopedJwtSecret } = appConfig;
   if (!connectorBackend) {
@@ -62,14 +69,20 @@ export const fetchScheduledConnectorsPage = async (
       ? `&connectorIds=${encodeURIComponent(connectorIds.join(','))}`
       : '');
 
-  const resp = await executeConnectorCommand(url, HttpMethod.GET, {
-    Authorization: `Bearer ${token}`,
-  });
+  const resp = await executeConnectorCommand(
+    url,
+    HttpMethod.GET,
+    { Authorization: `Bearer ${token}` },
+    undefined,
+    { timeoutMs },
+  );
   const status = resp.statusCode;
 
   if (status < 200 || status >= 300) {
-    throw new Error(
-      `Connector service returned non-2xx status ${String(status)}`,
+    // `status` lets classifyError tell a refused or busy service from our own bug.
+    throw Object.assign(
+      new Error(`Connector service returned non-2xx status ${String(status)}`),
+      { status },
     );
   }
 
@@ -77,12 +90,16 @@ export const fetchScheduledConnectorsPage = async (
     items?: ScheduledConnectorRecord[];
     hasMore?: boolean;
     partial?: boolean;
+    failedOrgs?: unknown;
   } | null;
+
+  const failedOrgs: unknown = data?.failedOrgs;
 
   return {
     items: data?.items ?? [],
     hasMore: data?.hasMore ?? false,
     partial: data?.partial === true,
+    failedOrgs: Array.isArray(failedOrgs) ? failedOrgs.length : 0,
   };
 };
 

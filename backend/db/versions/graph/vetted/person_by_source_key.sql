@@ -7,7 +7,6 @@ CREATE FUNCTION graph.person_by_source_key(p_source_key text)
 RETURNS TABLE (node_id text, doc jsonb) LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, graph, pg_temp
 SET standard_conforming_strings = on
-SET plan_cache_mode = force_custom_plan
 AS $fn$
 DECLARE v_org text := NULLIF(current_setting('app.org_id', true), '');
 BEGIN

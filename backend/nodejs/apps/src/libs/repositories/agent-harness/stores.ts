@@ -47,10 +47,13 @@ export const HARNESS_STORES: Readonly<Record<string, HarnessStoreEntry>> = {
   'agent-harness/inbox': { postgres: true },
   'agent-harness/journal': { postgres: true },
   'agent-harness/journal-durability-probe': { postgres: true },
+  'agent-harness/journal-record-index': { postgres: true },
   'agent-harness/journal-startup': { postgres: 'not-needed' }, // the replica-set and majority-write probe and the Mongo index migrations; on PostgreSQL the schema is Alembic's (`backend/db/versions/harness`) and every commit is durable
   'agent-harness/journal-tail': { postgres: true },
   'agent-harness/leader-lease': { postgres: true },
   'agent-harness/memory': { postgres: true },
+  'agent-harness/memory-index-feed': { postgres: true },
+  'agent-harness/memory-parts': { postgres: true },
   'agent-harness/migrations': { postgres: 'not-needed' }, // Mongo index migrations; on PostgreSQL the harness branch of `backend/db` owns tables and indexes
   'agent-harness/org-deleted-announcer': { postgres: true },
   'agent-harness/org-deletion': { postgres: true },
@@ -61,6 +64,7 @@ export const HARNESS_STORES: Readonly<Record<string, HarnessStoreEntry>> = {
   'agent-harness/sandbox-snapshots': { postgres: true },
   'agent-harness/retention-store': { postgres: true },
   'agent-harness/run-admission-store': { postgres: true },
+  'agent-harness/run-history-redaction': { postgres: true },
   'agent-harness/run-state': { postgres: true },
   'agent-harness/run-status': { postgres: true },
   'agent-harness/schedule-notifier': { postgres: true },

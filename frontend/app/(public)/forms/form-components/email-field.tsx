@@ -25,7 +25,7 @@ export interface EmailFieldProps {
 /**
  * EmailField — reusable labeled email input.
  *
- * Used by: email-step, single-provider (SSO), multiple-providers.
+ * Used by: single-provider (SSO), multiple-providers.
  */
 const EmailField = React.forwardRef<HTMLInputElement, EmailFieldProps>(function EmailField({
   value,

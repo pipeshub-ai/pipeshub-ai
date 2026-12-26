@@ -42,6 +42,28 @@ class TestNotifyAbandoned:
         )
 
     @pytest.mark.asyncio
+    async def test_forwards_a_reason_written_for_people(self, logger) -> None:
+        sink = AsyncMock()
+        message = _message()
+
+        await notify_abandoned(sink, logger, message, reason="needs more memory", attempts=1, user_reason="Split the file.")
+
+        sink.on_message_abandoned.assert_awaited_once_with(
+            message, reason="needs more memory", attempts=1, user_reason="Split the file."
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_sink_without_user_reason_still_takes_a_call_that_has_none(self, logger) -> None:
+        seen = []
+
+        class Sink:
+            async def on_message_abandoned(self, message, *, reason, attempts) -> None:
+                seen.append(reason)
+
+        await notify_abandoned(Sink(), logger, _message(), reason="poison", attempts=4)
+        assert seen == ["poison"]
+
+    @pytest.mark.asyncio
     async def test_a_failing_sink_never_propagates(self, logger) -> None:
         """The caller is on its way to an ack it cannot skip.
 

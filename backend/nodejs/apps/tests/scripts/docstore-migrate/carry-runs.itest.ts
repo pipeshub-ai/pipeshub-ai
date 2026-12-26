@@ -440,6 +440,7 @@ const job = (): JobState =>
       follow: { resumeToken: { t: 0 }, appliedUntil: null, events: 0 },
     },
     checkpoint: async () => undefined,
+    guardWrite: async () => undefined,
   }) as unknown as JobState;
 const runFollow = (rt: MigrationRuntime): ReturnType<typeof follow> =>
   follow(rt, job(), { untilIdleMs: 300, log: () => undefined });
@@ -642,6 +643,7 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
         mongo.del('sessionEvents', dangling._id);
         await applyCarried(
           pg,
+          mongo,
           'sessionEvents',
           [],
           [String(dangling._id)],

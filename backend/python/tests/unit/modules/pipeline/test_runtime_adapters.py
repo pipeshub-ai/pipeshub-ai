@@ -1,7 +1,6 @@
 """The runtime's adapters: the deferred publisher, classify's graph-backed IO, and assembly."""
 
 import asyncio
-import threading
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -18,6 +17,7 @@ from app.modules.pipeline.runtime import PipelineRuntime, build_pipeline_runtime
 from app.modules.pipeline.stage import Deadline
 from app.modules.pipeline.stages.classify_io import GraphClassifyIO
 from app.services.resource_governor.models import ParseTier
+from tests.support.loop_topology import worker_loop
 
 
 def _job(**overrides: object) -> StageJob:
@@ -39,9 +39,6 @@ class TestDeferredPublisher:
 
     @pytest.mark.asyncio
     async def test_publishes_on_the_producers_loop(self) -> None:
-        producer_loop = asyncio.new_event_loop()
-        thread = threading.Thread(target=producer_loop.run_forever, daemon=True)
-        thread.start()
         seen: list[asyncio.AbstractEventLoop] = []
 
         async def send_event(topic: str, event_type: str, payload: dict[str, object], key: str | None = None) -> bool:
@@ -51,14 +48,10 @@ class TestDeferredPublisher:
         producer = MagicMock()
         producer.send_event = send_event
         publisher = DeferredPublisher()
-        publisher.bind(producer, producer_loop)
-        try:
+        with worker_loop() as producer_loop:
+            publisher.bind(producer, producer_loop)
             assert await publisher.send_event("pipeline.classify", "stageJob", {"a": 1}, key="c") is True
             assert seen == [producer_loop]
-        finally:
-            producer_loop.call_soon_threadsafe(producer_loop.stop)
-            thread.join(timeout=5)
-            producer_loop.close()
 
 
 def _record(document: dict[str, object]) -> Record:
@@ -155,6 +148,13 @@ def test_the_runtime_registers_classification_and_entities_after_the_indexer() -
     assert runtime.registry.topic_for("entities") == "pipeline.entities"
     assert runtime.stage_limits["classify"] >= 1 and runtime.stage_limits["entities"] >= 1
     assert not runtime.publisher.bound
+
+
+def test_the_legacy_settle_of_the_followers_holds_the_record_lease_of_the_runtime() -> None:
+    """The settle of a copy of an unrecorded revision serialises on the copy's record lease; on ArangoDB the fenced edge copy relies on that
+    (its removal of what it created is safe only while no other writer of the same copy is inside the window)."""
+    runtime = _runtime()
+    assert runtime.follower_enrichment._record_leases is runtime.record_leases
 
 
 def test_health_reports_each_stage_with_zeroed_outcomes() -> None:

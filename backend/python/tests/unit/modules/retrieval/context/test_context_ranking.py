@@ -11,7 +11,7 @@ from app.modules.retrieval.context.ordering import (
     order_for_reading,
     relevance_ordered_context,
 )
-from app.modules.retrieval.context.ranking import rank_units
+from app.modules.retrieval.context.ranking import code_first, rank_units
 from app.modules.retrieval.context.units import (
     NEIGHBOUR_OF_KEY,
     is_orphan_neighbour,
@@ -289,3 +289,33 @@ class TestNeighbourAnchors:
 
         assert without_orphan_neighbours(expanded) == expanded
         assert without_orphan_neighbours(expanded[1:]) == []
+
+
+class TestCodeFirst:
+    """A code repository's code files rank ahead of its docs; every other source keeps its order."""
+
+    RECORDS = {
+        "doc": {"connectorId": "repo", "recordType": "FILE"},
+        "code": {"connectorId": "repo", "recordType": "CODE_FILE"},
+        "code2": {"connectorId": "repo", "recordType": "CODE_FILE"},
+        "pr": {"connectorId": "repo", "recordType": "PULL_REQUEST"},
+        "wiki": {"connectorId": "drive", "recordType": "FILE"},
+        "page": {"connectorId": "drive", "recordType": "WEBPAGE"},
+    }
+
+    def _order(self, vrids: list[str]) -> list[str]:
+        units = [_text(v, i) for i, v in enumerate(vrids)]
+        return [u["virtual_record_id"] for u in code_first(units, self.RECORDS)]
+
+    def test_repo_code_outranks_repo_docs(self) -> None:
+        assert self._order(["doc", "doc", "code", "doc", "code2"]) == ["code", "code2", "doc", "doc", "doc"]
+
+    def test_other_sources_and_other_types_keep_their_slots(self) -> None:
+        assert self._order(["wiki", "doc", "pr", "code", "page"]) == ["wiki", "code", "pr", "doc", "page"]
+
+    def test_search_reaching_no_repository_is_unchanged(self) -> None:
+        # Plain files without a code file beside them are not a repository: docs stay first.
+        assert self._order(["wiki", "page", "doc"]) == ["wiki", "page", "doc"]
+
+    def test_unknown_record_keeps_its_place(self) -> None:
+        assert self._order(["doc", "gone", "code"]) == ["code", "gone", "doc"]

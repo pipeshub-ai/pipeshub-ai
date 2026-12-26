@@ -15,6 +15,7 @@ import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
 import { AppConfig } from '../../tokens_manager/config/config';
 import { inject, injectable } from 'inversify';
 import { getPictureRepository } from '../../../libs/repositories/picture';
+import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 import type {
   TeamCreatedByUser,
   TeamResponse,
@@ -24,6 +25,7 @@ import type {
 
 
 import { handleBackendError } from '../../../libs/errors/backend-error';
+import { BaseError } from '../../../libs/errors/base.error';
 import { audit } from '../../../libs/services/audit';
 import {
   auditTeamMembers,
@@ -31,6 +33,15 @@ import {
   userRefusal,
   UserAuditReason,
 } from '../utils/user-audit';
+import {
+  TEAM_MEMBER_ADDED,
+  TEAM_MEMBER_REMOVED,
+  TEAM_ROLE_CHANGED,
+  notifyAccess,
+  TEAM_DELETED,
+} from '../../notification/registry/access-events';
+import { resolveTeamUserIds } from '../../projects/utils/team-membership';
+import { getCurrentOrgId } from '../../../libs/context/orgContext';
 
 /** What the team service's refusal status means (the 400s are input errors and are not audited). */
 const TEAM_REFUSALS: Readonly<Partial<Record<number, UserAuditReason>>> = {
@@ -49,10 +60,15 @@ const teamRefusal = (
   protectedTeam = false,
 ): Error => {
   const error = handleBackendError(aiResponse, operation);
+  // A 409 that names its own reason (another edit of the team won the race) is not the taken name.
+  const ownReason =
+    error instanceof BaseError && error.metadata?.reasonCode !== undefined;
   const reason =
     protectedTeam && aiResponse.statusCode === HTTP_STATUS.FORBIDDEN
       ? 'protected_team'
-      : TEAM_REFUSALS[aiResponse.statusCode];
+      : aiResponse.statusCode === HTTP_STATUS.CONFLICT && ownReason
+        ? undefined
+        : TEAM_REFUSALS[aiResponse.statusCode];
   return reason === undefined ? error : userRefusal(error, reason);
 };
 
@@ -90,6 +106,9 @@ const handleAIServiceResponse = (
   }
   res.status(successStatus).json(responseData);
 };
+
+const isSuccess = (statusCode: number): boolean =>
+  statusCode >= 200 && statusCode < 300;
 
 // The team service wraps the team it returns: `{ data: team }` from create,
 // `{ team }` from get, update and the member list.
@@ -317,6 +336,7 @@ export class TeamsController {
       if (updated !== undefined) {
         await enrichTeamsProfilePictures(orgId, [updated], this.logger);
       }
+      this.notifyTeamUpdate(req, teamId, updated?.name);
       res.status(HTTP_STATUS.OK).json(teamData);
     } catch (error: any) {
       auditUserRefusal('team.update', error, {
@@ -351,8 +371,16 @@ export class TeamsController {
           'Content-Type': 'application/json',
         },
       };
+      // Read first: a deleted team has no members to read.
+      const members = await resolveTeamUserIds(req, this.config, [teamId]);
       const aiCommand = new AIServiceCommand(aiCommandOptions);
       const aiResponse = await aiCommand.execute();
+      if (isSuccess(aiResponse.statusCode)) {
+        await this.cleanupDeletedTeam(String(orgId), teamId);
+        notifyAccess(TEAM_DELETED, orgId, members, userId, {
+          subjectId: teamId,
+        });
+      }
       handleAIServiceResponse(
         aiResponse,
         res,
@@ -373,6 +401,22 @@ export class TeamsController {
       });
       const handledError = handleBackendError(error, 'delete team');
       next(handledError);
+    }
+  }
+
+  // The team is already gone upstream, so a failure here is logged rather than
+  // surfaced as a failed delete; stale rows render as `deleted_team`.
+  private async cleanupDeletedTeam(
+    orgId: string,
+    teamId: string,
+  ): Promise<void> {
+    try {
+      await conversationExtensions().lifecycle.teamDeleted(orgId, teamId);
+    } catch (error) {
+      this.logger.error('Failed to clean up deleted team references', {
+        teamId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -499,6 +543,25 @@ export class TeamsController {
    * The success lines of a team PUT, in the order the team service writes:
    * name and description, removals, role changes, additions.
    */
+  private notifyTeamUpdate(
+    req: AuthenticatedUserRequest,
+    teamId: string,
+    name: unknown,
+  ): void {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const team = {
+      subjectId: teamId,
+      name: typeof name === 'string' ? name : undefined,
+    };
+    for (const [type, userIds] of [
+      [TEAM_MEMBER_ADDED, userIdsOf(body.addUserRoles)],
+      [TEAM_MEMBER_REMOVED, asArray(body.removeUserIds)],
+      [TEAM_ROLE_CHANGED, userIdsOf(body.updateUserRoles)],
+    ] as const) {
+      notifyAccess(type, getCurrentOrgId(), userIds, req.user?.userId, team);
+    }
+  }
+
   private auditTeamUpdate(teamId: string, body: Record<string, unknown>): void {
     // An empty description is a change too.
     if (body.name !== undefined || body.description !== undefined) {

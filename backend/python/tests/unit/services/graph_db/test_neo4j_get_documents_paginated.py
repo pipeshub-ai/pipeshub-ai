@@ -137,10 +137,10 @@ class TestNeo4jGetDocumentsPaginatedSort:
     async def test_sort_field_added_to_query(self, provider):
         provider.client.execute_query = AsyncMock(return_value=[])
 
-        await provider.get_documents_paginated("Apps", sort_field="createdAt")
+        await provider.get_documents_paginated("Apps", sort_field="externalRecordId")
 
         query: str = provider.client.execute_query.call_args[0][0]
-        assert "ORDER BY n.createdAt ASC" in query
+        assert "ORDER BY n.externalRecordId ASC" in query
 
     @pytest.mark.asyncio
     async def test_arango_key_sort_uses_neo4j_id(self, provider):

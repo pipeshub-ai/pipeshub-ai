@@ -31,7 +31,7 @@ DEDICATED = frozenset({
     "reindex_single_record", "write_attempt_start",
 })
 GENERIC = frozenset({
-    "update_node", "batch_update_nodes", "update_node_fields_if_match", "batch_upsert_nodes", "update_record_fields",
+    "update_node", "batch_update_nodes", "update_node_fields_if_match", "update_node_fields_if", "batch_upsert_nodes", "update_record_fields",
     "_mark_record", "mark_record_status", "__update_document_status", "_update_document_status",
 })
 # any call that writes a document: a function that names ``indexingStatus`` and calls one of these writes a status

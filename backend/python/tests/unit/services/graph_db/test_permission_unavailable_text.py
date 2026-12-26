@@ -45,7 +45,7 @@ def _provider(cls, *, user_error=None, rows_error=None, hint_error=None) -> IGra
     provider = cls.__new__(cls)
     provider.logger = MagicMock()
 
-    async def get_user_by_user_id(user_id, *, raise_on_error=False) -> dict:
+    async def get_user_by_user_id(user_id, *, raise_on_error=False, org_id=None) -> dict:
         if user_error:
             raise user_error
         return {"_key": "ukey", "id": "ukey"}
@@ -218,7 +218,7 @@ async def test_cached_user_read_raises_a_fixed_message(monkeypatch) -> None:
     service.graph_provider = MagicMock()
     service.graph_provider.get_user_by_user_id = AsyncMock(side_effect=cause)
     with pytest.raises(PermissionVerificationUnavailableError) as err:
-        await service._get_user_cached("u1")
+        await service._get_user_cached("u1", "org-1")
     _assert_fixed(err.value, cause)
 
 
@@ -260,7 +260,7 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
     with caplog.at_level(logging.WARNING):
         assert await chat_helpers.accessible_node_ids_for_enrichment(graph, {"n1"}, "u1", "org-1") == set()
     lines = [r.getMessage() for r in caplog.records]
-    assert f"Enrichment access check unavailable; naming no neighbours: {FIXED}" in lines
+    assert "Enrichment access check unavailable; naming no neighbours: PermissionVerificationUnavailableError" in lines
     assert_not_logged(caplog.records, *SENTINELS)
 
 
@@ -269,4 +269,4 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
 async def test_permission_role_filter_warning_does_not_carry_the_driver_text(backend) -> None:
     provider = _provider(backend, rows_error=DriverError(SENTINEL))
     assert await provider.filter_nodes_with_permission_role([{"id": "n1"}], "ukey", "org-1") == set()
-    assert _rendered(provider.logger.warning.call_args) == f"filter_nodes_with_permission_role: access check failed: {FIXED}"
+    assert _rendered(provider.logger.warning.call_args) == "filter_nodes_with_permission_role: access check failed: PermissionVerificationUnavailableError"

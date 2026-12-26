@@ -748,9 +748,42 @@ async def test_hiding_records_of_no_connector_asks_for_the_whole_organisation_be
     assert await marks(p, org) == 0 and await jobs(pg_db, org) == []
 
 
-async def test_a_batch_slower_than_the_staleness_keeps_its_claim_by_heartbeat(pg_db, monkeypatch) -> None:
-    import asyncio
+async def _age_claim(db, org: str, job, by_ms: int) -> int:
+    """Move the claim's last heartbeat ``by_ms`` into the past, by the database's clock (the clock that judges staleness)."""
+    import os
 
+    import asyncpg
+    con = await asyncpg.connect(os.environ["PG_ADMIN_URL"])                  # the app's role may not write the queue's heartbeat directly
+    try:
+        return await con.fetchval("UPDATE kg.restamp_queue SET heartbeat_ms = floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint - $3 WHERE org_id = $1 AND id = $2 RETURNING heartbeat_ms", org, job.id, by_ms)
+    finally:
+        await con.close()
+
+
+async def test_a_touch_of_the_beat_keeps_a_claim_that_would_otherwise_be_taken(pg_db) -> None:
+    """No waiting on a clock: the claim is aged past the staleness by hand, so it is certain another worker would take it; one touch of the beat makes it fresh again."""
+    p, org = prov(pg_db), new_org()
+    await fat(p, org, 4)
+    await drain_org(pg_db, org)
+    await narrow(p, org)
+    await drain_org(pg_db, org)
+    job = await restamp.claim(pg_db, org, "w1", stale_ms=60_000)
+    assert job is not None
+    beat = restamp._Beat(pg_db, org, job, "w1", 3_600_000)                  # an hour: its own loop never fires; the test touches it
+    try:
+        beat.seen = await _age_claim(pg_db, org, job, 120_000)               # what the claim now holds is what the beat last wrote
+        assert await beat._touch() is True
+        taken = await restamp.claim(pg_db, org, "w2", stale_ms=60_000)
+        assert taken is None, "a touch of the beat must make the claim fresh"
+    finally:
+        await beat.stop()
+    # The control: the same aging with no touch is taken over, so the assertion above can fail.
+    await _age_claim(pg_db, org, job, 120_000)
+    assert (await restamp.claim(pg_db, org, "w2", stale_ms=60_000)) is not None
+
+
+async def test_a_batch_slower_than_the_staleness_touches_its_claim_while_it_runs(pg_db, monkeypatch) -> None:
+    """A batch holds until the test releases it, and the test waits (with a generous ceiling, not a margin) for the beat to have touched the claim at least twice."""
     from app.services.graph_db.postgres.kg import stamp as stamp_mod
     p, org = prov(pg_db), new_org()
     await fat(p, org, 4)
@@ -758,18 +791,30 @@ async def test_a_batch_slower_than_the_staleness_keeps_its_claim_by_heartbeat(pg
     await narrow(p, org)
     await drain_org(pg_db, org)
     real = stamp_mod.stamp_keys
+    touches, enough, release = [], asyncio.Event(), asyncio.Event()
+    real_touch = restamp._Beat._touch
 
-    async def slow(*a: object, **k: object) -> object:
-        await asyncio.sleep(1.5)                                  # five times the staleness below
+    async def counted(self) -> bool:
+        ok = await real_touch(self)
+        touches.append(ok)
+        if len(touches) >= 2:
+            enough.set()
+        return ok
+
+    async def held_open(*a: object, **k: object) -> object:
+        await asyncio.wait_for(release.wait(), 60)
         return await real(*a, **k)
-    monkeypatch.setattr(stamp_mod, "stamp_keys", slow)
+    monkeypatch.setattr(restamp._Beat, "_touch", counted)
+    monkeypatch.setattr(stamp_mod, "stamp_keys", held_open)
     job = await restamp.claim(pg_db, org, "w1", stale_ms=300)
     assert job is not None
     task = asyncio.get_running_loop().create_task(restamp.run_batch(pg_db, org, job, "w1", batch=50, stale_ms=300))
-    await asyncio.sleep(0.9)
-    assert await restamp.claim(pg_db, org, "w2", stale_ms=300) is None                     # w1's heartbeat has kept the claim fresh while its batch runs
-    done, _ = await asyncio.wait_for(task, 30)
-    assert done and await marks(p, org) == 0
+    await asyncio.wait_for(enough.wait(), 60)                              # liveness only: any number of seconds is fine
+    held = list(touches)                                                  # the touches while the batch was held open: each kept the claim
+    release.set()
+    done, _ = await asyncio.wait_for(task, 60)
+    # A touch that lands after the batch's last one runs against its uncommitted row and may answer None; it says nothing about the claim while the batch ran.
+    assert done and len(held) >= 2 and all(held) and await marks(p, org) == 0
 
 
 async def test_a_row_whose_node_is_gone_keeps_its_mark_until_the_change_that_removes_it_has_been_projected(pg_db) -> None:

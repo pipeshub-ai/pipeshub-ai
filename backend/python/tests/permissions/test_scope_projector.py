@@ -338,6 +338,24 @@ async def test_a_record_filed_under_a_group_its_hierarchy_never_passes_is_not_co
     assert got["ok"].fields.stamp is Stamp.CONTAINER
 
 
+async def test_a_deleted_record_is_skipped_and_a_point_of_deleted_records_only_gets_the_stale_marker() -> None:
+    """The graph reads that feed the projector leave deleted records out; this pins the projector's own refusal, should one reach it."""
+    from .model import Node, Parent, WorldBuilder
+
+    b = WorldBuilder()
+    b.principal("x")
+    b.node(Node("app", "app", app_type="SLACK"))
+    b.node(Node("g", "group", connector="app", rule="OPEN", parents=(Parent("app"),), inherits=("app",), belongs=("app",)))
+    b.node(Node("live", "record", connector="app", rule="OPEN", parents=(Parent("g"),), inherits=("g",), belongs=("g",)))
+    b.node(Node("gone", "record", connector="app", rule="OPEN", parents=(Parent("g"),), inherits=("g",), belongs=("g",), deleted=True))
+    world = b.build()
+    got = await project(world)
+    assert got["gone"].skipped and got["live"].fields.stamp is Stamp.CONTAINER
+    points = await ScopeProjector(stamp_graph(world)).project_virtual_records(ORG, {"only": {"gone": "app"}, "both": {"gone": "app", "live": "app"}})
+    assert points["only"][0] == ScopeFields.stale()
+    assert points["both"][0] == got["live"].fields
+
+
 async def test_a_record_of_an_open_app_is_container_only_with_the_edge_to_the_app() -> None:
     from .model import Node, WorldBuilder
 
@@ -400,7 +418,7 @@ async def test_a_non_open_node_between_a_record_and_its_seed_makes_union_and_ove
 async def test_a_parentless_granted_open_node_is_a_seed_and_what_hangs_below_it_is_not_stamped_union() -> None:
     """A STRICT record under a granted OPEN ancestor that reaches nothing: the grant makes that ancestor a seed, but the walk
     does not carry the STRICT record below it, so a path stamp through the seed would admit it to the seed's readers."""
-    world = retyped(gen.generate("proptest", 1414213, 200)[78], "DRIVE WORKSPACE")
+    world = retyped(gen.generate("proptest", 1414213, 200, access_limits=False)[78], "DRIVE WORKSPACE")
     layer, oracle = OracleScopeLayer(), OracleLayer()
     projected = await project(world)
     nodes = [n.id for n in world.nodes]
@@ -417,7 +435,7 @@ async def test_a_record_below_a_readable_seed_is_admitted_whatever_restricts_the
     """Generated world 116 of the adversarial generator at seed 20261024, typed as a Drive connector: `A-c1` is OPEN under the seed
     `A-c0` (granted, with the restricted `A-s0` above it). Its reader of the seed reads it (R10) although `A-s0` is excluded, so the Union
     stamp carries the seed in `aclScope`."""
-    world = retyped(gen.generate("adversarial", 20261024, 200)[116], "DRIVE WORKSPACE")
+    world = retyped(gen.generate("adversarial", 20261024, 200, access_limits=False)[116], "DRIVE WORKSPACE")
     projected = await project(world)
     fields = projected["A-c1"].fields
     assert fields.stamp is Stamp.UNION and {"A-c1", "A-c0"} <= set(fields.acl_scope)
@@ -435,7 +453,7 @@ async def test_a_record_moved_into_a_group_level_group_under_a_seed_the_walk_can
     from . import mutations
     from .model import Mutation
 
-    world = mutations.apply(retyped(gen.generate("adversarial", 2091, 1)[0], "SHAREPOINT"), Mutation("moved", "A-c9", "A-c6", "A-c6"))
+    world = mutations.apply(retyped(gen.generate("adversarial", 2091, 1, access_limits=False)[0], "SHAREPOINT"), Mutation("moved", "A-c9", "A-c6", "A-c6"))
     projected = await project(world)
     stamped = as_stamped(world, projected)
     layer, oracle = OracleScopeLayer(), OracleLayer()
@@ -467,7 +485,14 @@ async def test_a_stamp_graph_that_leaves_the_app_out_of_nodes_gets_the_record_re
     async def without_apps(org_id: str, ids: frozenset[str]) -> dict:
         return {i: n for i, n in (await real_nodes(org_id, ids)).items() if n.kind != "app"}
 
+    real_step = graph.closure_step
+
+    async def step_without_apps(org_id: str, ids: frozenset[str]) -> tuple[dict, dict]:
+        found, apps = await real_step(org_id, ids)
+        return {i: n for i, n in found.items() if n.kind != "app"}, apps
+
     graph.nodes = without_apps  # type: ignore[method-assign]
+    graph.closure_step = step_without_apps  # type: ignore[method-assign]
     cut = await ScopeProjector(graph).project(ORG, app, recs)
     refused = {r for r, p in cut.items() if p.refused}
     assert refused and refused == {r for r in recs if r.startswith("reply:")}  # the records that reach the app through a parent
@@ -491,3 +516,43 @@ async def test_an_issue_under_its_security_level_is_stamped_exactly() -> None:
         for rid, p in projected.items():
             if not p.skipped and not p.refused:
                 assert fields_filter(stamped, scopes, rid, p.fields) == truth[rid].admitted, (viewer, rid, p.fields)
+
+
+
+async def test_a_container_stamp_names_the_record_groups_it_was_decided_on() -> None:
+    checked = 0
+    for name, world in sorted(CASES.items()):
+        graph = stamp_graph(world)
+        for rid, p in (await project(world)).items():
+            if p.fields.stamp is Stamp.CONTAINER:
+                assert set(p.groups) == set(graph.node_map[rid].groups), (name, rid)
+                checked += bool(p.groups)
+    assert checked
+
+
+async def test_a_container_stamp_names_the_tops_of_the_group_chains_it_was_decided_on() -> None:
+    from .model import Node, Parent, WorldBuilder
+
+    b = WorldBuilder()
+    b.principal("x")
+    b.node(Node("app", "app", app_type="SLACK"))
+    b.node(Node("c", "group", connector="app", rule="OPEN", parents=(Parent("app"),), inherits=("app",), belongs=("app",)))
+    b.node(Node("t", "group", connector="app", rule="OPEN", parents=(Parent("c"),), inherits=("c",), belongs=("c",)))
+    b.node(Node("r", "record", connector="app", rule="OPEN", parents=(Parent("t"),), inherits=("t",), belongs=("t",)))
+    got = await project(b.build())
+    assert got["r"].fields.stamp is Stamp.CONTAINER and got["r"].groups == ("t",) and got["r"].roots == ("c",)
+    checked = 0
+    for name, world in sorted(CASES.items()):
+        graph = stamp_graph(world)
+        nodes = graph.node_map
+        for rid, p in (await project(world)).items():
+            if p.fields.stamp is Stamp.CONTAINER:
+                chain, stack = set(), [g for g in nodes[rid].groups if g in nodes]
+                while stack:
+                    g = stack.pop()
+                    if g not in chain:
+                        chain.add(g)
+                        stack += [u for u in nodes[g].groups if u in nodes]
+                assert set(p.roots) == {g for g in chain if not any(u in nodes for u in nodes[g].groups)}, (name, rid)
+                checked += bool(p.roots)
+    assert checked

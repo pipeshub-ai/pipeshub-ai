@@ -6,7 +6,12 @@ import * as controller from '../../../../src/modules/enterprise_search/controlle
 import * as conversationArtifacts from '../../../../src/modules/artifacts/services/conversation-artifacts.service'
 import { Users } from '../../../../src/modules/user_management/schema/users.schema'
 import { Notifications } from '../../../../src/modules/notification/schema/notification.schema'
+import { inRequestOrg } from '../../../helpers/request-org-context'
 import { FakeAIBackend, FakeSSEResponse, InMemoryChatStore, oid, settle } from './chat-test-harness'
+import { behindGuard, realGuards } from '../helpers/guarded-chat'
+import { agentListScope, withListScope } from '../helpers/list-scope'
+import { ConversationOperation } from '../../../../src/modules/enterprise_search/services/conversation/domain/types'
+import { getProjectRepository } from '../../../../src/libs/repositories/project'
 
 /**
  * Two things a person sharing a chat relies on, for plain chats and agent chats alike:
@@ -42,7 +47,7 @@ const request = (user: Types.ObjectId, params: Record<string, string>, body: Rec
 async function call(handler: Handler, req: never) {
   const res = new FakeSSEResponse()
   const next = sinon.stub()
-  await handler(req, res as never, next as never)
+  await inRequestOrg(handler)(req, res as never, next as never)
   await settle()
   return {
     status: res.statusCode,
@@ -97,10 +102,29 @@ function setup(): Setup {
   return { store, agentChatId: String(agentChat._id), plainChatId: String(plainChat._id) }
 }
 
-const sharePlain = () => controller.shareConversationById(appConfig) as Handler
-const shareAgent = () => controller.shareAgentConversation(appConfig) as Handler
-const getPlain = () => controller.getConversationById(appConfig) as Handler
-const getAgent = () => controller.getAgentConversationById(appConfig) as Handler
+/** The project a chat is in, as the guard reads it (by id, or by id in the org): owned by the chat's owner, no one else in it. */
+function projectOwnedByOwner(projectId: Types.ObjectId): void {
+  const project = {
+    _id: String(projectId),
+    orgId: String(ORG),
+    userId: String(OWNER),
+    visibility: 'private',
+    members: [],
+    aclVersion: 0,
+  }
+  const repo = getProjectRepository() as unknown as Record<string, unknown>
+  for (const read of ['getLive', 'findLiveInOrg']) {
+    if (typeof repo[read] === 'function') sinon.stub(repo, read).resolves(project)
+  }
+}
+
+// Each handler runs behind the guard its route mounts.
+const guarded = (op: ConversationOperation, handler: Handler, kind: 'chat' | 'agent'): Handler =>
+  behindGuard(realGuards(), op, handler, kind) as Handler
+const sharePlain = () => guarded('manageSharing', controller.shareConversationById(appConfig) as Handler, 'chat')
+const shareAgent = () => guarded('manageSharing', controller.shareAgentConversation(appConfig) as Handler, 'agent')
+const getPlain = () => guarded('read', controller.getConversationById(appConfig) as Handler, 'chat')
+const getAgent = () => guarded('read', controller.getAgentConversationById(appConfig) as Handler, 'agent')
 const agentParams = (s: Setup) => ({ conversationId: s.agentChatId, agentKey: AGENT_KEY })
 const plainParams = (s: Setup) => ({ conversationId: s.plainChatId })
 
@@ -126,7 +150,7 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       expect(saved.type).to.equal('chatShared')
       expect(saved.title).to.equal('Owner Person shared an agent chat with you')
       expect(saved.message).to.contain('Roadmap review')
-      expect(saved.redirectLink).to.equal(`/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}`)
+      expect(saved.redirectLink).to.equal(`/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}&orgId=${ORG}`)
       expect(saved.payload).to.deep.include({
         conversationId: s.agentChatId,
         agentKey: AGENT_KEY,
@@ -145,9 +169,40 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       const saved = createNotification.firstCall.args[0]
       expect(String(saved.assignedTo)).to.equal(String(RECIPIENT))
       expect(saved.title).to.equal('Owner Person shared a chat with you')
-      expect(saved.redirectLink).to.equal(`/chat/?conversationId=${s.plainChatId}`)
+      expect(saved.redirectLink).to.equal(`/chat/?conversationId=${s.plainChatId}&orgId=${ORG}`)
       expect(saved.payload).to.not.have.property('agentKey')
       expect(saved.payload).to.deep.include({ sharerName: 'Owner Person', chatTitle: 'Plain chat' })
+    })
+
+    it('a plain chat in a project: the link opens it inside its project', async () => {
+      const s = setup()
+      const projectId = oid()
+      const session = s.store.sessions.find((row) => String(row._id) === s.plainChatId)!
+      session.set('projectId', projectId)
+      projectOwnedByOwner(projectId)
+
+      const out = await call(sharePlain(), request(OWNER, plainParams(s), { userIds: [String(RECIPIENT)] }))
+
+      expect(out.status).to.equal(200)
+      expect(createNotification.callCount).to.equal(1)
+      expect(createNotification.firstCall.args[0].redirectLink).to.equal(
+        `/chat/?projectId=${projectId}&conversationId=${s.plainChatId}&orgId=${ORG}`,
+      )
+    })
+
+    it('an agent chat left in a project: the link opens it inside its agent and names no project', async () => {
+      const s = setup()
+      const session = s.store.sessions.find((row) => String(row._id) === s.agentChatId)!
+      const strayProject = oid()
+      session.set('projectId', strayProject)
+      projectOwnedByOwner(strayProject)
+
+      const out = await call(shareAgent(), request(OWNER, agentParams(s), { userIds: [String(RECIPIENT)] }))
+
+      expect(out.status).to.equal(200)
+      expect(createNotification.firstCall.args[0].redirectLink).to.equal(
+        `/chat/?agentId=${AGENT_KEY}&conversationId=${s.agentChatId}&orgId=${ORG}`,
+      )
     })
 
     it('every new recipient is told once', async () => {
@@ -211,9 +266,9 @@ describe('es_controller: telling people a chat was shared with them, and archivi
 
   describe('archived by the owner', () => {
     const archiveAgent = (s: Setup) =>
-      call(controller.archiveAgentConversation as unknown as Handler, request(OWNER, agentParams(s)))
+      call(guarded('archiveSelf', controller.archiveAgentConversation as unknown as Handler, 'agent'), request(OWNER, agentParams(s)))
     const archivePlain = (s: Setup) =>
-      call(controller.archiveConversation as unknown as Handler, request(OWNER, plainParams(s)))
+      call(guarded('archiveSelf', controller.archiveConversation as unknown as Handler, 'chat'), request(OWNER, plainParams(s)))
 
     it('an agent chat: once the owner archives it, the recipient gets "not found", as for any chat they cannot open', async () => {
       const s = setup()
@@ -261,7 +316,7 @@ describe('es_controller: telling people a chat was shared with them, and archivi
       await call(shareAgent(), request(OWNER, agentParams(s), { userIds: [String(RECIPIENT)] }))
       await archiveAgent(s)
 
-      const list = await call(controller.getAllAgentConversations as unknown as Handler, request(RECIPIENT, { agentKey: AGENT_KEY }))
+      const list = await call(withListScope(controller.getAllAgentConversations as unknown as Handler, 'agent', agentListScope), request(RECIPIENT, { agentKey: AGENT_KEY }))
 
       expect(list.body?.sharedWithMeConversations).to.deep.equal([])
     })

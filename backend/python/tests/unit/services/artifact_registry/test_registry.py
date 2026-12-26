@@ -288,6 +288,9 @@ class TestVersionRaces:
         ]
         assert len(loser_records) == 1
         assert loser_records[0]["isDeleted"] is True
+        assert loser_records[0]["reason"] == "ARTIFACT_CREATE_RACE_LOSER"
+        assert loser_records[0]["deleteSource"] == "SYSTEM"
+        assert loser_records[0]["deletedAtTimestamp"] > 0
 
     async def test_resolve_by_logical_name_skips_deleted_race_losers(self) -> None:
         """Direct unit test of the mitigation in `resolve_by_logical_name`:

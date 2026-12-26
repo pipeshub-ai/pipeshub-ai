@@ -69,7 +69,7 @@ describe('the policy webhook\'s card (WP-39, G-40)', () => {
   });
 
   it('WP39-UI-1: every locale words it', () => {
-    expect(LOCALES).toHaveLength(10);
+    expect(LOCALES).toHaveLength(11);
     for (const file of LOCALES) {
       const why = (catalogue(file).approvalCard.externalPolicy as { why?: string } | undefined)?.why;
       expect(why, file).toBeTruthy();

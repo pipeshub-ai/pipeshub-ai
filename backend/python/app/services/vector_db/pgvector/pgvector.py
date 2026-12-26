@@ -11,13 +11,14 @@ import asyncio
 import dataclasses
 import time
 import uuid
+import weakref
 from typing import TYPE_CHECKING
 
 import asyncpg
 
 from app.config.constants.service import config_node_constants
 from app.core import org_context
-from app.core.db import CapabilityError, DbError
+from app.core.db import CapabilityError, DbError, WritesRefused
 from app.core.db.shared import acquire_db, release_db
 from app.modules.retrieval import degraded_notice
 from app.services.permissions.scope_fields import (
@@ -30,6 +31,8 @@ from app.services.vector_db.filters import (
 )
 from app.services.vector_db.interface.vector_db import IVectorDBService
 from app.services.vector_db.models import (
+    BinaryEncoding,
+    BinaryQueryEncoding,
     CollectionConfig,
     FilterExpression,
     FilterMode,
@@ -37,6 +40,7 @@ from app.services.vector_db.models import (
     FusionMethod,
     HealthStatus,
     HybridSearchRequest,
+    QuantizationType,
     ScoreSemantics,
     ScrollResult,
     SearchFailureKind,
@@ -45,6 +49,7 @@ from app.services.vector_db.models import (
     VectorDBCapabilities,
     VectorDBHealth,
     VectorPoint,
+    WireCosts,
 )
 from app.services.vector_db.pgvector import (
     dense,
@@ -62,11 +67,13 @@ from app.services.vector_db.pgvector.errors import (
     OrgRequired,
     PgVectorError,
     PgVectorUnsupportedError,
+    SearchBusy,
     SpaceMismatch,
     classify_pg_search_error,
 )
 from app.services.vector_db.pgvector.placement import OwnLeafPolicy, PlacementPolicy
 from app.services.vector_db.pgvector.probe import PgCapabilities, evaluate
+from app.services.vector_db.pgvector.record_index import PgRecordIndexWriter
 from app.services.vector_db.pgvector.sampler import Sample, Sampler
 from app.services.vector_db.pgvector.scope import (
     ambient_or_required,
@@ -77,16 +84,21 @@ from app.services.vector_db.pgvector.scope import (
 )
 from app.services.vector_db.pgvector.sql_filters import compile_filter, single_org
 from app.services.vector_db.pgvector.visibility import Scope, scope_of
+from app.services.vector_db.storage_layout import refuse_unsupported
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
+from app.utils.logging_fields import log_once
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from datetime import datetime
 
     from app.config.configuration_service import ConfigurationService
     from app.core.db import KernelDB, Tx
 
 logger = create_logger("pgvector_service")
+# A claim refused for good on this connection: read-only transaction, insufficient privilege. Anything else is retried.
+_WRITE_REFUSED = frozenset({"25006", "42501"})
 
 _CAPABILITIES = VectorDBCapabilities(
     supports_sparse_vectors=True,
@@ -99,7 +111,22 @@ _CAPABILITIES = VectorDBCapabilities(
 )
 MAX_SEARCH_LIMIT = 1000   # results one request asks for at most; a leg is twice that many rows, as the prefetch of the other providers
 _MAX_LEG = 2 * MAX_SEARCH_LIMIT
+EXACT_SEARCH_MAX_POINTS = 100_000
 MAX_SCROLL_LIMIT = 10_000   # rows one scroll page returns at most: the ceiling the other backends have (OpenSearch caps a page at 10,000)
+# The legs of a search run together, a pooled connection each. Per database and event loop (each loop has its own pool, and providers built
+# per call share one database), at most pool_max // 2 searches run their legs at once: the others wait here, before their budgets start,
+# instead of running out of time waiting for a connection inside them (which answered busy or degraded under load).
+_LEG_GATES: weakref.WeakKeyDictionary[KernelDB, weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _leg_gate(db: KernelDB) -> asyncio.Semaphore:
+    loops = _LEG_GATES.setdefault(db, weakref.WeakKeyDictionary())
+    loop = asyncio.get_running_loop()
+    if (gate := loops.get(loop)) is None:
+        gate = loops[loop] = asyncio.Semaphore(max(1, db.cfg.pool_max // 2))
+    return gate
+
+
 UNKNOWN_MODEL = "unknown"      # the model name of a space adopted from points that do not name theirs
 
 
@@ -128,6 +155,14 @@ def _filter_org(expr: FilterExpression) -> str:
     return require_org(single_org(expr))
 
 
+def _pgvector_quantization_ok(config: CollectionConfig) -> bool:
+    return (
+        config.quantization == QuantizationType.BINARY
+        and config.binary_encoding in (None, BinaryEncoding.ONE_BIT)
+        and config.binary_query_encoding in (None, BinaryQueryEncoding.DEFAULT, BinaryQueryEncoding.BINARY)
+    )
+
+
 class PgVectorService(IVectorDBService):
     supports_scope_filter = True
 
@@ -142,6 +177,10 @@ class PgVectorService(IVectorDBService):
         self._sampler: Sampler | None = None
         self._bq: dict[tuple[str, int], bool] = {}        # (org, space): does bit HNSW + rerank pass its recall check? Absent: not checked yet
         self._bq_at: dict[tuple[str, int], float] = {}    # when this process last read (or started reading) the stored verdict
+        # (org, space): until when (monotonic) this process does not claim a check, because it could not write the claim or the verdict,
+        # the verdict it found but could not store (None: the stored one serves), and when that check began
+        self._held: dict[tuple[str, int], tuple[float, float | None, datetime | None]] = {}
+        self._verdict_gen: dict[tuple[str, int], int] = {}   # bumped by validate_space: a verdict read begun before it is dropped
         self._checks: set[asyncio.Task] = set()
         self._own_placement = False                        # connect() made the policy (it holds this connection's database), so disconnect() drops it
         self._lifecycle = asyncio.Lock()                   # one connect or disconnect at a time: two connects must not both acquire the runtime
@@ -229,6 +268,20 @@ class PgVectorService(IVectorDBService):
     def get_service_client(self) -> object:
         return self._assert_connected()[0]
 
+    def wire_costs(self) -> WireCosts:
+        # `.6g` <= 12 characters + ","; 20 B per term (bigint[] 4 + 8, real[] 4 + 4); per_point the fixed columns. Bounded for
+        # flushes of 2 or more points and memberships of at most 20 ids: a larger membership is sent once per record, not per point.
+        # per_flush: the statement's text, which the client re-sends in a Parse (two Parse messages) on every call when its
+        # statement cache is off, as behind a pooler, or on a cache miss; plus the fixed parameters and the Bind, Execute and
+        # Sync framing. A flush runs the insert and then, for points that already exist, the update: the larger one is bounded.
+        per_flush = 736 + 2 * max(len(writes._INSERT_NEW.encode()), len(writes._UPDATE_OLD.encode()))
+        return WireCosts(per_point=256, dense_per_dim=13, sparse_per_nnz=20, payload_factor=1.0, per_key=0, text_escaped=False, per_flush=per_flush)
+
+    def exact_search_max_points(self) -> int:
+        """The exact tiers' reach (``e0x`` scans up to 4 x ``n_e0`` candidates), read from this store's tuning so there is no second
+        constant to drift from it; bounded so one search's vrid list stays a size every store's filter takes."""
+        return min(4 * self._cfg.search.n_e0, EXACT_SEARCH_MAX_POINTS)
+
     def get_capabilities(self) -> VectorDBCapabilities:
         return _CAPABILITIES
 
@@ -254,6 +307,13 @@ class PgVectorService(IVectorDBService):
         with org_scope(org_id):
             return bool(await db.run(read, custom_plan=True))
 
+    def record_index_writer(self) -> PgRecordIndexWriter | None:
+        # None, as the interface answers for a store without a writer: the caller runs detached, where a raise is lost.
+        if self._db is None:
+            logger.warning("record_index.v2.unsupported", extra={"store": "pgvector", "reason": "not_connected"})
+            return None
+        return PgRecordIndexWriter(self._db)
+
     def transient_search_error(self, error: BaseException) -> SearchFailureKind | None:
         return classify_pg_search_error(error)
 
@@ -266,7 +326,7 @@ class PgVectorService(IVectorDBService):
         try:
             await self._catalog.collections()
         except Exception as e:
-            logger.warning("pgvector health check failed: %s", e)       # the detail (host, port, driver text) stays in the log
+            logger.warning("pgvector health check failed: %s", error_text(e))       # the detail (host, port, driver text) stays in the log
             return VectorDBHealth(status=HealthStatus.UNHEALTHY, message=f"catalog unreachable ({type(e).__name__})")
         return VectorDBHealth(
             latency_ms=round((time.monotonic() - start) * 1000, 2),
@@ -283,6 +343,7 @@ class PgVectorService(IVectorDBService):
         must_not: dict[str, FilterValue] | None = None,
         min_should_match: int | None = None,
         max_values: dict[str, int] | None = None,
+        ranges: Mapping[str, tuple[int | None, int | None]] | None = None,
         **filters: FilterValue,
     ) -> FilterExpression:
         return build_filter_expression(
@@ -291,7 +352,7 @@ class PgVectorService(IVectorDBService):
             should=should,
             must_not=must_not,
             min_should_match=min_should_match,
-            max_values=max_values,
+            max_values=max_values, ranges=ranges,
             extra_kwargs=filters or None,
             build_conditions=build_generic_conditions,
         )
@@ -305,6 +366,13 @@ class PgVectorService(IVectorDBService):
         an org adopts the space of its vectors."""
         _, catalog = self._assert_connected()
         cfg = config or CollectionConfig()
+        # Every space is stored one way: halfvec originals, a 1-bit copy searched by
+        # bit HNSW against a 1-bit query, then a halfvec rerank. PostgreSQL's buffer
+        # cache places everything, so no tier can be chosen.
+        refuse_unsupported(
+            "pgvector", collection_name, cfg,
+            quantization_ok=_pgvector_quantization_ok, allowed_tiers={},
+        )
         if await catalog.collection(collection_name) is not None:
             raise CollectionAlreadyExistsError(collection_name)
         await catalog.create_collection(
@@ -348,12 +416,19 @@ class PgVectorService(IVectorDBService):
             return True
         return identity is not None and identity == current_identity
 
-    async def org_holds_points(self) -> bool:
-        db, _ = self._assert_connected()
+    async def org_holds_points(self, except_collection: str | Sequence[str] | None = None) -> bool:
+        db, catalog = self._assert_connected()
         org = require_org(ambient_org())
+        names = [except_collection] if isinstance(except_collection, str) else list(except_collection or ())
+        skipped = [await catalog.collection(name) for name in names]
+        skip_ids = [c.collection_id for c in skipped if c] or [0]      # collection ids start at 1
 
         async def read(tx: Tx) -> bool:
-            return await tx.fetchval("/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1)", org)
+            return await tx.fetchval(
+                "/* pipeshub:pgvector.org_holds_points */ SELECT EXISTS (SELECT 1 FROM retrieval.points WHERE org_id = $1 "
+                "AND collection_id <> ALL($2::smallint[]))",
+                org, skip_ids,
+            )
 
         with org_scope(org):
             return bool(await db.run(read, custom_plan=True))
@@ -373,6 +448,10 @@ class PgVectorService(IVectorDBService):
     ) -> None:
         """Accepted and ignored: the indexes are fixed by the schema (promoted columns, the membership table)."""
         return
+
+    async def existing_payload_indexes(self, collection_name: str, fields: Mapping[str, dict]) -> frozenset[str] | None:
+        """All of them: the schema fixes the indexes, so there is never one left to create (``create_index`` ignores it)."""
+        return frozenset(fields)
 
     # Spaces --------------------------------------------------------------
 
@@ -577,7 +656,7 @@ class PgVectorService(IVectorDBService):
         searched; an empty accessible list in the filter finds nothing. The requests of a call run a few at a time. A leg that cannot run
         in its tier is answered by the bounded exact path, counted, logged and flagged on every result (``SearchResult.degraded``).
         A leg is ``min(2 * limit, 2000)`` rows (the lexical leg at most 1,000). A lexical leg that runs out of time or fails answers nothing and
-        flags the result. The legs run as separate statements, one unit of work each."""
+        flags the result. An answer that is empty because no leg could run raises :class:`SearchBusy`, never an empty list. The legs run as separate statements, one unit of work each."""
         coll = await self._assert_connected()[1].require_collection(collection_name)
         gate = asyncio.Semaphore(self._cfg.search.request_concurrency)
 
@@ -612,24 +691,25 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         with org_scope(org):
             if scope.apps is not None and cfg.eliminate_all_apps:
-                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id))
+                scope = scope.narrowed_to(await self._sizer.connectors(org, coll.collection_id, scope.apps))
             space = await catalog.active_space(org)
             if space is None:
                 return []
             if req.dense_query is not None and len(req.dense_query) != space.dim:
                 raise SpaceMismatch(f"the query has {len(req.dense_query)} dimensions; the organisation's embedding space has {space.dim}")
             leg = min(max(2 * req.limit, 1), _MAX_LEG)
-            legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
-            if sparse is not None:
-                legs.append(org_context.spawn_in_request(
-                    lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
-            try:
-                answers = list(await asyncio.gather(*legs))
-            except BaseException:
-                for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
-                    t.cancel()
-                await asyncio.gather(*legs, return_exceptions=True)
-                raise
+            async with _leg_gate(db):
+                legs = [org_context.spawn_in_request(self._dense(coll, req, org, space, scope, leg), name="pgvector-dense-leg")]
+                if sparse is not None:
+                    legs.append(org_context.spawn_in_request(
+                        lexical.search(db, org, coll.collection_id, sparse, scope, min(leg, lexical.MAX_LEG), cfg), name="pgvector-lexical-leg"))
+                try:
+                    answers = list(await asyncio.gather(*legs))
+                except BaseException:
+                    for t in legs:               # a leg failed (or the request was cancelled): the other stops instead of finishing in the background
+                        t.cancel()
+                    await asyncio.gather(*legs, return_exceptions=True)
+                    raise
             rows = [[pid for _, pid in leg_rows] for leg_rows, _ in answers]
             # the provider contract: an empty answer is flagged too. Every leg's reason is noted: an exact dense leg (quantization, complete) must not hide a
             # word search that ran out of time beside it. The hits carry the first one.
@@ -638,6 +718,10 @@ class PgVectorService(IVectorDBService):
                 degraded_notice.note(reason)
             degraded = reasons[0] if reasons else None
             ranked = fusion.rrf(rows, req.limit)
+            # The dense leg sees every candidate, so its empty answer is complete (the lexical leg's only when there is no dense query).
+            # Empty because that leg could not run is not "nothing matched": busy, which the search retry answers as a timeout.
+            if not ranked and (answers[0][1] == "overload" if req.dense_query is not None else answers[-1][1] in ("timeout", "error")):
+                raise SearchBusy("the search could not run within its budget; try again")
             if not req.with_payload:
                 return [SearchResult(id=pid, score=score, degraded=degraded) for pid, score in ranked]
             points = {p.id: p for p in await db.run(
@@ -651,7 +735,8 @@ class PgVectorService(IVectorDBService):
         cfg = self._cfg.search
         q = dense.Query(org, coll.collection_id, space.space_id, space.dim, space.metric, writes.halfvec_text(req.dense_query), scope, leg)
         bq_ok = self._bq.get((org, space.space_id), True) and self.pg_capabilities.bit_hnsw
-        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok)
+        exact = {"exact": True} if req.exact else {}
+        found, sizing = await dense.search(self._assert_connected()[0], self._sizer, q, cfg, bq_ok=bq_ok, **exact)
         self._after_dense(q, found, sizing, space.space_id)
         return found.rows, found.degraded
 
@@ -659,7 +744,8 @@ class PgVectorService(IVectorDBService):
         """Work after a dense leg: offer the recall sample and, the first time this process serves an org's space from the vector
         index, make sure the space has a current quantisation verdict (stored; a scan only when none is due)."""
         key = (q.org, space_id)
-        if (found.plan.tier in (dense.Tier.H, dense.Tier.H_DEEP) and self._cfg.search.validate_quantization
+        # a space served bounded by its verdict keeps reading it too: else a pass, a recheck or the end of a hold never reaches this process
+        if ((found.plan.tier in (dense.Tier.H, dense.Tier.H_DEEP) or not self._bq.get(key, True)) and self._cfg.search.validate_quantization
                 and time.monotonic() - self._bq_at.get(key, float("-inf")) > self._cfg.search.verdict_ttl_s):
             # The first time, and then every verdict_ttl_s: read the stored verdict (another process may have stored one, or the last one
             # may be due again) and check when none is current. The index serves until a verdict says otherwise.
@@ -675,29 +761,73 @@ class PgVectorService(IVectorDBService):
     async def _check_space(self, q: dense.Query, space_id: int, rows: int) -> None:
         t = self._cfg.search
         key = (q.org, space_id)
+        gen = self._verdict_gen.get(key, 0)
         try:
             with org_scope(q.org):
                 stored = await validate.load(self._db, t, q.org, space_id)
-                if stored.recall is not None:
-                    self._bq[key] = stored.recall >= t.validate_floor
-                if not stored.due:
+                if self._verdict_gen.get(key, 0) != gen:
+                    return                                                 # a check on demand set a newer verdict meanwhile
+                until, own, own_at = self._held.get(key, (float("-inf"), None, None))   # after the read: another check may have held one
+                held = time.monotonic() < until
+                # a verdict stored by a check that began after this process's own is newer: it serves, and the hold only keeps off claims
+                newer = stored.checked_at is not None and (own_at is None or stored.checked_at > own_at)
+                recall = own if held and own is not None and not newer else stored.recall
+                if recall is not None:
+                    self._bq[key] = recall >= t.validate_floor
+                else:
+                    self._bq.pop(key, None)                                # none stored, and no own verdict held: the default serves
+                if held or not stored.due:
+                    return
+                try:
+                    started = await validate.claim(self._db, t, q.org, space_id)
+                    if started is None:
+                        return                                             # another process runs it, or stored a verdict
+                except (WritesRefused, asyncpg.PostgresError) as e:
+                    if not isinstance(e, WritesRefused) and e.sqlstate not in _WRITE_REFUSED:
+                        raise                                              # a passing failure: the next verdict read claims again
+                    self._apply_if_current(key, gen, None, refused=e)      # a scan nobody can record would be repeated by every process
                     return
                 try:
                     samples = validate.samples_for(t, rows)
                     mean = await validate.bit_recall(self._db, t, q.org, q.collection_id, space_id, q.dim, q.metric, samples=samples)
                 except (dense.Rejected, DbError):
-                    await validate.failed(self._db, t, q.org, space_id)       # no slot or no time: not again before the back-off
-                    return
+                    return                                                 # no slot or no time: the claim holds the back-off
                 if mean is None:
-                    return
-                await validate.save(self._db, q.org, space_id, mean, samples)
+                    return                                                 # no points (an index leg implies some): the claim's back-off stands
+                if self._verdict_gen.get(key, 0) != gen:
+                    return                                                 # a check on demand finished during the scan: its verdict stands
+                try:
+                    if not await validate.save(self._db, q.org, space_id, mean, samples, started_at=started):
+                        return                                             # a check that began later stored its verdict: the next read applies it
+                except (DbError, asyncpg.PostgresError) as e:
+                    self._apply_if_current(key, gen, mean, refused=e, began=started)
+                else:
+                    self._apply_if_current(key, gen, mean)
+                if mean < t.validate_floor:
+                    logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
+                                   "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
         except Exception:
             logger.exception("bit-quantisation check failed; the stored verdict, or the vector index, keeps serving this space")
+
+    def _apply_if_current(self, key: tuple[str, int], gen: int, recall: float | None, *, refused: BaseException | None = None,
+                          began: datetime | None = None) -> None:
+        """Apply what a check found after an await (its claim, its save) unless a check on demand set a newer verdict meanwhile.
+        ``recall``: the verdict found (None: none); ``refused``: the write that failed, so this process holds ``recall``; ``began``: its claim's time."""
+        if self._verdict_gen.get(key, 0) != gen:
             return
-        self._bq[key] = mean >= t.validate_floor
-        if mean < t.validate_floor:
-            logger.warning("bit HNSW + rerank finds %.3f of the exact neighbours in this embedding space (floor %.2f): "
-                           "searches above the exact-scan size are served by a bounded path and flagged", mean, t.validate_floor)
+        if refused is not None:
+            self._hold(key, recall, refused, began)
+        if recall is not None:
+            self._bq[key] = recall >= self._cfg.search.validate_floor
+
+    def _hold(self, key: tuple[str, int], recall: float | None, error: BaseException, began: datetime | None = None) -> None:
+        """This process could not write the check's claim or verdict: it keeps ``recall`` (None: the stored verdict) until a check that
+        began after ``began`` stores one, and claims no check for ``check_backoff_s``, instead of scanning again at every verdict read."""
+        backoff = self._cfg.search.check_backoff_s
+        self._held[key] = (time.monotonic() + backoff, recall, began)
+        if log_once("pgvector.space_check.unrecorded", backoff):
+            logger.warning("pgvector: this process cannot record the quantisation check (%s); it runs no check for %.0f s and %s serves",
+                           type(error).__name__, backoff, "its own verdict" if recall is not None else "the stored verdict")
 
     async def _count_points(self, org: str, collection_id: int, space_id: int) -> int:
         """The org's live points of the collection and space (how many samples the check can afford)."""
@@ -705,7 +835,8 @@ class PgVectorService(IVectorDBService):
 
     async def validate_space(self, collection_name: str, org_id: str) -> float | None:
         """Runs the quantisation check for the org's active space now (None: no points), stores the verdict and applies it: below
-        the floor the space is served by the bounded path, above it by the index."""
+        the floor the space is served by the bounded path, above it by the index. Returns the verdict applied: the stored one when a
+        check that began later stored its verdict first."""
         db, catalog = self._assert_connected()
         coll = await catalog.require_collection(collection_name)
         t = self._cfg.search
@@ -716,8 +847,13 @@ class PgVectorService(IVectorDBService):
             samples = validate.samples_for(t, max(await self._count_points(org, coll.collection_id, space.space_id), 1))
             mean = await validate.bit_recall(db, t, org, coll.collection_id, space.space_id, space.dim, space.metric, samples=samples)
             if mean is not None:
-                await validate.save(db, org, space.space_id, mean, samples)
-                self._bq[(org, space.space_id)] = mean >= t.validate_floor
+                if not await validate.save(db, org, space.space_id, mean, samples):
+                    mean = (await validate.load(db, t, org, space.space_id)).recall   # a check that began later stored its verdict: it serves
+                key = (org, space.space_id)
+                self._verdict_gen[key] = self._verdict_gen.get(key, 0) + 1
+                if mean is not None:
+                    self._bq[key] = mean >= t.validate_floor
+                self._held.pop(key, None)                                  # a verdict this process held must not replace the stored one
         return mean
 
 

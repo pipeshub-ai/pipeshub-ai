@@ -29,6 +29,14 @@ export const priorityClassOf = (run: {
   priorityClass?: PriorityClass | null;
 }): PriorityClass => run.priorityClass ?? 'interactive';
 
+/**
+ * Whether a run recorded before classes existed (no rank) is strictly above `above`. It reads as interactive, so it
+ * is above every class but interactive: a claim above interactive, a full worker's announcement of what its claims
+ * now advertise, takes no run at all.
+ */
+export const unrankedIsAbove = (above: PriorityClass): boolean =>
+  priorityRank(priorityClassOf({})) < priorityRank(above);
+
 export const priorityClassForRunKind = (runKind: string): PriorityClass =>
   RUN_KIND_CLASSES[runKind] ?? 'interactive';
 

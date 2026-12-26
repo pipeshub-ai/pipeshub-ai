@@ -42,10 +42,15 @@ def test_trims_the_heap_after_each_job() -> None:
     with os.fdopen(request_w, "wb") as requests:
         parse_worker.write_frame(requests, (sum, ([1, 2],)))
         parse_worker.write_frame(requests, (sum, ([3, 4],)))
-    # main() ignores SIGINT for good; pytest's own handler must survive it.
+    # main() ignores SIGINT for good; pytest's own handler must survive it. Nor may it rank this process for the OOM
+    # killer (raised for good: later tests compare a worker's rank with this process's) or set up its logging.
     with patch.object(parse_worker, "release_freed_memory") as trim, \
             patch.object(parse_worker.threading, "Thread"), \
-            patch.object(parse_worker.signal, "signal"):
+            patch.object(parse_worker.signal, "signal"), \
+            patch.object(parse_worker, "_rank_for_the_oom_killer"), \
+            patch.object(parse_worker, "_log_like_the_service"), \
+            patch.object(parse_worker, "mark_process_non_dumpable", return_value=False), \
+            patch.object(parse_worker.resource, "setrlimit"):
         parse_worker.main(request_r, reply_w)
 
     with os.fdopen(reply_r, "rb") as replies:
@@ -121,3 +126,57 @@ def test_a_worker_mid_job_exits_when_its_parent_is_killed() -> None:
         if _alive(worker_pid):  # a regression must not leave it sleeping for ten minutes
             with contextlib.suppress(ProcessLookupError):  # it may exit between the check and the kill
                 os.kill(worker_pid, signal.SIGKILL)
+
+
+def test_a_frame_is_written_as_its_header_then_its_pickle_never_joined() -> None:
+    """Joining the 8-byte header to a large job's pickle (a PDF) copied it whole once more: they are written apart."""
+    import pickle
+
+    written: list[bytes] = []
+
+    class Stream:
+        def write(self, data: bytes) -> int:
+            written.append(data)
+            return len(data)
+
+        def flush(self) -> None:
+            return None
+
+    parse_worker.write_frame(Stream(), b"%PDF" * 1000)  # type: ignore[arg-type]
+
+    header, payload = written
+    assert parse_worker._LENGTH.unpack(header) == (len(payload),)
+    assert pickle.loads(payload) == b"%PDF" * 1000
+
+
+def test_a_worker_says_it_is_up_before_it_sets_up_its_logging() -> None:
+    """Setting up the service's logging takes a worker a tenth of a second or more: it is done after the worker has
+    said it is up, so a worker's start, which is held to a time limit, does not wait for it."""
+    request_r, request_w = os.pipe()
+    reply_r, reply_w = os.pipe()
+    os.close(request_w)  # no job: the worker ends once it is up
+    order: list[str] = []
+    real_write = parse_worker.write_frame
+
+    def write(stream: object, obj: object) -> None:
+        order.append("up")
+        real_write(stream, obj)  # type: ignore[arg-type]
+
+    with patch.object(parse_worker, "write_frame", write), \
+            patch.object(parse_worker, "_log_like_the_service", lambda: order.append("logging")), \
+            patch.object(parse_worker, "_rank_for_the_oom_killer"), \
+            patch.object(parse_worker, "mark_process_non_dumpable", return_value=False), \
+            patch.object(parse_worker.resource, "setrlimit"), \
+            patch.object(parse_worker.threading, "Thread"), \
+            patch.object(parse_worker.signal, "signal"):
+        parse_worker.main(request_r, reply_w)
+    os.close(reply_r)
+
+    assert order == ["up", "logging"]
+
+
+@pytest.mark.parametrize(("inherited", "rank"), [(0, 500), (500, 501), (998, 999), (999, 999), (1000, 999)])
+def test_a_worker_ranks_above_its_service_and_below_the_pdfium_process(inherited: int, rank: int) -> None:
+    """A CI runner starts its jobs at 500: a worker level with its service would leave the kernel to pick the
+    larger, the service."""
+    assert parse_worker._worker_rank(inherited) == rank

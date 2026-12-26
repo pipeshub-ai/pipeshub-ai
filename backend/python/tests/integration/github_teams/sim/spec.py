@@ -60,6 +60,8 @@ def _registry() -> Registry:
 def _compile(path: str) -> re.Pattern[str]:
     pattern = re.escape(path).replace(r"\{", "{").replace(r"\}", "}")
     pattern = pattern.replace("{path}", ".+")  # a file path spans segments
+    if path.endswith("/git/ref/{ref}"):
+        pattern = pattern.replace("{ref}", ".+")  # a ref name spans segments (`tags/release/1.0`)
     return re.compile("^" + re.sub(r"\{[^}]+\}", r"[^/]+", pattern) + "$")
 
 

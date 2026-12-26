@@ -108,6 +108,7 @@ describe('AP-05: a denial carries the person’s reason to the run (C3.72)', () 
       get: sinon.stub().resolves(run),
       controlReceipt: sinon.stub().resolves(null),
       control,
+      notApprovableAsks: sinon.stub().resolves(new Map()),
     };
     const service = new SessionInteractionService({
       executions: executions as never,

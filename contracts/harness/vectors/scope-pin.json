@@ -102,6 +102,38 @@
       },
       "requested": { "apps": ["app-a", "app-c"], "kb": ["kb-1"] },
       "feature": true
+    },
+    {
+      "id": "agent-collection-under-apps",
+      "definition": { "knowledge": [{ "connectorId": "app-a", "isKb": false }, { "connectorId": "kb-1", "isKb": true }, { "connectorId": "kb-2", "isKb": true }] },
+      "filters": { "apps": ["kb-1"], "kb": [] },
+      "pinned": { "apps": [], "kb": ["kb-1"], "strictScope": true },
+      "requested": { "apps": [], "kb": ["kb-1"] },
+      "feature": false
+    },
+    {
+      "id": "agent-collection-under-apps-without-kb",
+      "definition": { "knowledge": [{ "connectorId": "app-a", "isKb": false }, { "connectorId": "kb-1", "isKb": true }, { "connectorId": "kb-2", "isKb": true }] },
+      "filters": { "apps": ["kb-1"] },
+      "pinned": { "apps": [], "kb": ["kb-1"], "strictScope": true },
+      "requested": { "apps": [], "kb": ["kb-1"] },
+      "feature": false
+    },
+    {
+      "id": "agent-app-and-collection-under-apps",
+      "definition": { "knowledge": [{ "connectorId": "app-a", "isKb": false }, { "connectorId": "kb-1", "isKb": true }, { "connectorId": "kb-2", "isKb": true }] },
+      "filters": { "apps": ["kb-1", "app-a"], "kb": [] },
+      "pinned": { "apps": ["app-a"], "kb": ["kb-1"], "strictScope": true },
+      "requested": { "apps": ["app-a"], "kb": ["kb-1"] },
+      "feature": false
+    },
+    {
+      "id": "agent-app-only-keeps-every-collection",
+      "definition": { "knowledge": [{ "connectorId": "app-a", "isKb": false }, { "connectorId": "kb-1", "isKb": true }, { "connectorId": "kb-2", "isKb": true }] },
+      "filters": { "apps": ["app-a"] },
+      "pinned": { "apps": ["app-a"], "kb": ["kb-1", "kb-2"], "strictScope": true },
+      "requested": { "apps": ["app-a"], "kb": ["kb-1", "kb-2"] },
+      "feature": false
     }
   ],
   "children": [

@@ -12,7 +12,9 @@ import { Logger } from '../services/logger.service';
 import { TooManyRequestsError } from '../errors/http.errors';
 import { isMcpRelay } from './mcp-relay';
 import { pathForLog } from './access-log.middleware';
+import { isInternalRoutePath } from './internal-route-guard.middleware';
 import { AuthenticatedUserRequest, AuthenticatedServiceRequest } from './types';
+import { SharedRateLimitStore } from './shared-rate-limit-store';
 
 /**
  * Never read X-Forwarded-For / X-Real-IP directly: the client controls them.
@@ -65,10 +67,6 @@ function isVerifiedCallerRoleLookup(
   }
 }
 
-/** A path one of whose segments is exactly `internal`: where the service-to-service routes are mounted. */
-const hasInternalSegment = (path: string): boolean =>
-  path.split('/').includes('internal');
-
 /**
  * SEC-C-16: a service-to-service call to an internal route, proven by a scoped token that verifies here. The
  * route's own `scopedTokenValidator` runs after this limiter, so the token is verified now rather than trusted
@@ -79,7 +77,7 @@ function isVerifiedServiceCall(
   key: KeyObject | null,
   algorithms: jwt.Algorithm[],
 ): boolean {
-  if (!key || !hasInternalSegment(req.path)) return false;
+  if (!key || !isInternalRoutePath(req.path)) return false;
   const header = req.headers.authorization;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   try {
@@ -96,6 +94,67 @@ function isVerifiedServiceCall(
   } catch {
     return false;
   }
+}
+
+let callerKeys: { key: KeyObject; algorithms: jwt.Algorithm[] }[] = [];
+
+/** Set once at boot: the keys session tokens and access tokens are signed with (a shared secret or a public key). */
+export function useCallerKeys(keys: readonly (string | undefined)[]): void {
+  callerKeys = [...new Set(keys)]
+    .filter((raw): raw is string => !!raw)
+    .map((raw) => {
+      const key = toVerificationKey(raw);
+      return { key, algorithms: algorithmsFor(key) };
+    });
+}
+
+/**
+ * The account a genuine bearer token names, for counting before any route has signed the caller in. Only the
+ * signature and the expiry are checked (no store is read), and a token that does not verify names nobody: counted by
+ * what it claims, a caller could take a fresh allowance on every request.
+ */
+function verifiedCaller(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Bearer ')) {
+    return undefined;
+  }
+  const token = stripTokenDisplayPrefix(header.slice('Bearer '.length).trim());
+  for (const { key, algorithms } of callerKeys) {
+    try {
+      const claims = jwt.verify(token, key, { algorithms });
+      const userId: unknown =
+        typeof claims === 'object'
+          ? (claims as { userId?: unknown }).userId
+          : undefined;
+      return typeof userId === 'string' && userId !== '' ? userId : undefined;
+    } catch {
+      // Not signed with this key, or no longer valid.
+    }
+  }
+  return undefined;
+}
+
+// What Node answers outside /api: the OpenAI-style /v1, MCP and the discovery documents. Every other GET is a page of
+// the web app or one of its files.
+const SERVED_OUTSIDE_PAGES =
+  /^\/(?:api|v1|mcp|\.well-known|auth\.md)(?:\/|$)|^\/mcp-servers\/oauth\/client-metadata\.json$/i;
+
+/** A page of the web app or one of its files: refused by the limiter, a reload would show the refusal's JSON as the page. */
+export const isWebAppFile = (req: Request): boolean =>
+  (req.method === 'GET' || req.method === 'HEAD') &&
+  !SERVED_OUTSIDE_PAGES.test(req.path);
+
+function globalRateLimitKey(req: Request): string {
+  const authenticatedUserReq = req as AuthenticatedUserRequest;
+  const authenticatedServiceReq = req as AuthenticatedServiceRequest;
+  if (authenticatedUserReq.user?.userId) {
+    return `user:${authenticatedUserReq.user.userId}`;
+  }
+  if (authenticatedServiceReq.tokenPayload?.orgId) {
+    return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
+  }
+  const caller = verifiedCaller(req);
+  return caller === undefined ? `ip:${getClientIpKey(req)}` : `user:${caller}`;
 }
 
 // Single global rate limiter
@@ -120,20 +179,12 @@ export function createGlobalRateLimiter(
     standardHeaders: true,
     legacyHeaders: false,
 
-    keyGenerator: (req: Request): string => {
-      const authenticatedUserReq = req as AuthenticatedUserRequest;
-      const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-
-      if (authenticatedUserReq.user?.userId) {
-        return `user:${authenticatedUserReq.user.userId}`;
-      }
-      if (authenticatedServiceReq.tokenPayload?.orgId) {
-        return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-      }
-      return `ip:${getClientIpKey(req)}`;
-    },
+    keyGenerator: globalRateLimitKey,
 
     skip: (req: Request): boolean => {
+      if (isWebAppFile(req)) {
+        return true;
+      }
       if (isVerifiedCallerRoleLookup(req, serviceKey)) {
         return true;
       }
@@ -166,7 +217,7 @@ export function createGlobalRateLimiter(
 
     handler: (req: Request, res: Response): void => {
       const retryAfter = res.getHeader('Retry-After');
-      const rateLimitKey = getRateLimitKey(req);
+      const rateLimitKey = globalRateLimitKey(req);
 
       logger.warn('Rate limit exceeded', {
         key: rateLimitKey,
@@ -189,18 +240,6 @@ export function createGlobalRateLimiter(
     },
   };
 
-  function getRateLimitKey(req: Request): string {
-    const authenticatedUserReq = req as AuthenticatedUserRequest;
-    const authenticatedServiceReq = req as AuthenticatedServiceRequest;
-    if (authenticatedUserReq.user?.userId) {
-      return `user:${authenticatedUserReq.user.userId}`;
-    }
-    if (authenticatedServiceReq.tokenPayload?.orgId) {
-      return `org:${authenticatedServiceReq.tokenPayload.orgId}`;
-    }
-    return `ip:${getClientIpKey(req)}`;
-  }
-
   return rateLimit(config);
 }
 
@@ -218,17 +257,27 @@ export interface KeyedRateLimiterOptions {
   countOnlyFailures?: boolean;
   // With `countOnlyFailures`: which responses count (default: any status of 400 or more).
   isFailure?: (req: Request, res: Response) => boolean;
+  // For a limiter mounted before authentication: a token that verifies is counted for its owner, so bad tokens from an
+  // address never lock out the people who share it.
+  countVerifiedCaller?: boolean;
   // Narrows an anonymous caller's per-IP bucket, e.g. to the account it names.
   anonymousSubKey?: (req: Request) => string | undefined;
-  // Writes the 429 body, for surfaces whose clients expect another shape than the REST error.
-  respond?: (res: Response, message: string, retryAfter: number | null) => void;
+  // Writes the 429 body, for surfaces whose clients expect another shape than the REST error; returning `false` sends the REST body.
+  respond?: (
+    res: Response,
+    message: string,
+    retryAfter: number | null,
+  ) => unknown;
+  /** Error code sent on a 429, with `retryAfter` under `details`. Without it the historical body is kept. */
+  code?: string;
+  /** Count in the shared cache so the limit holds across replicas; falls back to in-process on error. */
+  shared?: boolean;
 }
 
 /**
- * Per-user (fallback: per-IP) limiter used by the OAuth-client and skills-import
- * surfaces. The store is in-process, matching `createOAuthClientRateLimiter`'s
- * historical behaviour — N replicas therefore admit N×max/min until a shared
- * store is wired.
+ * Per-user (fallback: per-IP) limiter. The store is in-process unless `shared`
+ * is set — N replicas then admit N×max/min. `prefix` is the bucket identity, so
+ * two limiters that must not share a count need different prefixes.
  */
 export function createKeyedRateLimiter(
   logger: Logger,
@@ -241,14 +290,21 @@ export function createKeyedRateLimiter(
     message,
     countOnlyFailures = false,
     isFailure,
+    countVerifiedCaller = false,
     anonymousSubKey,
     respond,
+    code,
+    shared,
   } = options;
 
   const keyFor = (req: Request): string => {
     const authenticatedUserReq = req as AuthenticatedUserRequest;
     if (authenticatedUserReq.user?.userId) {
       return `${prefix}:user:${authenticatedUserReq.user.userId}`;
+    }
+    const caller = countVerifiedCaller ? verifiedCaller(req) : undefined;
+    if (caller !== undefined) {
+      return `${prefix}:user:${caller}`;
     }
     const ipKey = `${prefix}:ip:${getClientIpKey(req)}`;
     const subKey = anonymousSubKey?.(req);
@@ -268,6 +324,7 @@ export function createKeyedRateLimiter(
         }
       : {}),
     keyGenerator: keyFor,
+    ...(shared ? { store: new SharedRateLimitStore(prefix, logger) } : {}),
     handler: (req: Request, res: Response): void => {
       const retryAfter = res.getHeader('Retry-After');
       logger.warn('Rate limit exceeded', {
@@ -279,17 +336,21 @@ export function createKeyedRateLimiter(
       });
       const retrySeconds =
         retryAfter === undefined ? null : parseInt(String(retryAfter), 10);
-      if (respond) {
-        respond(res, message, retrySeconds);
-        return;
-      }
+      if (respond && respond(res, message, retrySeconds) !== false) return;
       const error = new TooManyRequestsError(message);
       res.status(429).json({
-        error: {
-          code: error.code,
-          message: error.message,
-          retryAfter: retrySeconds,
-        },
+        error:
+          code === undefined
+            ? {
+                code: error.code,
+                message: error.message,
+                retryAfter: retrySeconds,
+              }
+            : {
+                code,
+                message: error.message,
+                details: { retryAfter: retrySeconds },
+              },
       });
     },
   };
@@ -305,11 +366,14 @@ export function createKeyedRateLimiter(
 export function createOAuthClientRateLimiter(
   logger: Logger,
   maxRequestsPerMinute: number,
+  respond?: KeyedRateLimiterOptions['respond'],
 ): RequestHandler {
   return createKeyedRateLimiter(logger, {
     prefix: 'oauth-client',
     maxRequestsPerMinute,
     message: 'Too many OAuth client requests. Please try again later.',
+    shared: true,
+    respond,
   });
 }
 
@@ -326,6 +390,38 @@ export function createSkillsImportRateLimiter(
     prefix: 'skills-import',
     maxRequestsPerMinute,
     message: 'Too many skill import requests. Please try again later.',
+    shared: true,
+  });
+}
+
+/**
+ * Files added to a skill one at a time. Its own bucket: adding the files of a
+ * skill is a burst of uploads, and must not use up the import allowance.
+ */
+export function createSkillFileUploadRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 60,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-file-upload',
+    maxRequestsPerMinute,
+    message: 'Too many skill file uploads. Please try again later.',
+  });
+}
+
+/**
+ * Skills created with their files in one request (`POST /skills/with-files`).
+ * Its own bucket: one create carries up to 500 files, so it must not use up
+ * the per-file upload allowance, nor the other way round.
+ */
+export function createSkillCreateWithFilesRateLimiter(
+  logger: Logger,
+  maxRequestsPerMinute = 10,
+): RequestHandler {
+  return createKeyedRateLimiter(logger, {
+    prefix: 'skills-create-files',
+    maxRequestsPerMinute,
+    message: 'Too many skills created with files. Please try again later.',
   });
 }
 
@@ -365,8 +461,9 @@ function signInAccountKey(req: Request): string | undefined {
  * Pair it with createAuthIpRateLimiter on anonymous routes: on its own it
  * would let one address try every account. Mount it after any middleware
  * that sets req.user or req.sessionInfo, or it falls back to the shared
- * per-IP key. The limit is per replica (in-process store), so N pods admit
- * up to N × maxRequestsPerMinute until a shared store is wired.
+ * per-IP key. Every replica counts in the shared cache (`SharedRateLimitStore`),
+ * so N pods admit maxRequestsPerMinute, not N times it; while the cache cannot
+ * answer, each counts in-process.
  */
 export function createAuthRateLimiter(
   logger: Logger,
@@ -377,6 +474,7 @@ export function createAuthRateLimiter(
     maxRequestsPerMinute,
     message: 'Too many authentication requests. Please try again later.',
     anonymousSubKey: signInAccountKey,
+    shared: true,
   });
 }
 
@@ -393,6 +491,7 @@ export function createAuthIpRateLimiter(
     prefix: 'auth-ip',
     maxRequestsPerMinute: maxAuthRequestsPerMinute * AUTH_PER_IP_MULTIPLIER,
     message: 'Too many authentication requests. Please try again later.',
+    shared: true,
   });
 }
 
@@ -410,6 +509,7 @@ export function createInitAuthRateLimiter(
     prefix: 'auth-init',
     maxRequestsPerMinute: maxAuthRequestsPerMinute * AUTH_PER_IP_MULTIPLIER,
     message: 'Too many sign-in requests. Please try again later.',
+    shared: true,
   });
 }
 
@@ -422,7 +522,8 @@ export function createInitAuthRateLimiter(
  * Only responses of 400 or above count. Every org's real deliveries arrive from
  * Slack's few egress addresses, so counting them would let one busy workspace
  * throttle all the others, and a 429 makes Slack redeliver and add more load.
- * Bad signatures (the bot's 401) still fill the bucket.
+ * Bad signatures (the bot's 401) still fill the bucket. It counts in-process: a
+ * shared fixed window cannot give back the hit of a delivery that succeeded.
  */
 export function createSlackEventsRateLimiter(
   logger: Logger,

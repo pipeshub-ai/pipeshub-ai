@@ -11,6 +11,7 @@ vi.mock('next/link', () => ({
 vi.mock('@/config', () => ({ BrandMark: () => <svg data-testid="brand-mark" /> }));
 
 import NotFound from '../(main)/not-found';
+import PublicNotFound from '../(public)/not-found';
 
 afterEach(() => cleanup());
 
@@ -18,6 +19,10 @@ describe('not-found page', () => {
   it('is used for unmatched URLs across both root layouts', () => {
     // Without a global not-found, Next serves its unbranded default 404.
     expect(nextConfig.experimental?.globalNotFound).toBe(true);
+  });
+
+  it('is the page of the signed-out addresses too', () => {
+    expect(PublicNotFound).toBe(NotFound);
   });
 
   it('shows the brand, the message and a way back into the app', () => {

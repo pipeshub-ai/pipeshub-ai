@@ -22,14 +22,18 @@ from datetime import timedelta
 from typing import Any
 
 from app.config.configuration_service import ConfigurationService
-from app.connectors.core.base.error.stream_errors import sanitize_retry_after
+from app.connectors.core.base.error.stream_errors import (
+    is_source_outage,
+    sanitize_retry_after,
+)
 from app.connectors.core.base.token_service.oauth_service import (
     OAuthToken,
     RefreshTokenInvalidError,
 )
-from app.sources.client.resilience import ResiliencePolicy
+from app.sources.client.resilience import ResiliencePolicy, report_source_throttled
 from app.sources.client.slack.slack import SlackClient
 from app.sources.external.slack.slack import SlackDataSource
+from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.oauth_errors import RATE_LIMITED_ERROR_CODES
 
@@ -95,6 +99,19 @@ def _retry_after_seconds(response: Any) -> float | None:  # noqa: ANN401 - any S
     return float(value) if value is not None else None
 
 
+def source_outage(response: Any) -> ApiCallError | None:  # noqa: ANN401 - any SlackResponse-like
+    """A failed response whose HTTP status says Slack is rate limiting us or down, as an ApiCallError; else None.
+
+    The data source answers a 429 or 5xx as a failed response, not an exception, so a connection
+    test that only reads ``success`` would call an outage a refused token.
+    """
+    status = getattr(response, "status_code", None)
+    if getattr(response, "success", True) is not False or not isinstance(status, int):
+        return None
+    error = ApiCallError(f"Slack answered HTTP {status}", status, _retry_after_seconds(response))
+    return error if is_source_outage(error) else None
+
+
 class RenewingSlackDataSource:
     """A ``SlackDataSource`` that renews the token and retries once when Slack refuses it.
 
@@ -143,6 +160,7 @@ class RenewingSlackDataSource:
                 if policy is None or not _rate_limited(response) or attempt >= policy.max_retries:
                     return response
                 delay = policy.backoff(attempt, _retry_after_seconds(response))
+                report_source_throttled(_HTTP_TOO_MANY_REQUESTS, delay)
                 if self._logger:
                     self._logger.warning(
                         "Slack rate-limited %s (Retry-After: %s); retrying in %.1fs (attempt %d of %d)",

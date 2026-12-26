@@ -35,7 +35,7 @@ class TestVoyageMultimodalProvider:
 
         assert len(results) == 1
         assert results[0].embedding is None
-        assert "Voyage API error" in results[0].error
+        assert "RuntimeError" in results[0].error
         logger.warning.assert_called()
 
     @pytest.mark.asyncio

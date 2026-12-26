@@ -59,8 +59,9 @@ class _Graph:
         self.deactivated.append(args)
         return True
 
-    async def get_document(self, *_: object, **__: object) -> None:
-        return None
+    async def get_document(self, key: object, *_: object, **__: object) -> dict[str, object]:
+        # A live connector: a refreshed token is stored only while its app exists and is not being deleted.
+        return {"_key": key, "status": "ACTIVE"}
 
 
 class StaleCacheConfigService(FakeConfigService):

@@ -152,16 +152,9 @@ type ChatStoreState = ReturnType<typeof useChatStore.getState>;
 
 function applyModeAndStrategy(
   store: ChatStoreState,
-  rawMode: string,
+  mode: string,
   isAgentContext: boolean
 ): void {
-  const mode = rawMode === 'web_search' ? 'web-search' : rawMode;
-
-  if (mode === 'web-search') {
-    store.setQueryMode('web-search');
-    return;
-  }
-
   const hasAgentPrefix = mode.startsWith('agent:');
   const agentSegment = hasAgentPrefix
     ? mode.slice(6)
@@ -195,7 +188,9 @@ function applyModeAndStrategy(
     return;
   }
 
-  store.setQueryMode('chat');
+  // An older chat (`internal_search`, `web_search`, `image`) opens in agent mode too. Nothing in the app chooses those
+  // modes now, and settings outlive the chat: leaving them here would carry over to the next new chat.
+  store.setQueryMode('agent');
   store.setMode('chat');
 }
 
@@ -255,6 +250,7 @@ export function applyConversationModelInfoToStore(
 
   // The conversation's recorded effort is not restored: it is never cleared
   // when a later turn sends none, so an old "high" would come back for good.
+  // The history load restores the last question's own effort instead.
 
   void refreshSelectedModelFromCatalog(modelInfo, ctxKey);
 }

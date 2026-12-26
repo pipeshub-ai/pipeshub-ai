@@ -28,7 +28,8 @@ vi.mock('@/app/(main)/workspace/connectors/components/user-access/connect-accoun
   },
 }));
 
-import { NotificationRow, chatConversationIdFromHref, isExternalNotificationHref } from '../notification-row';
+import { NotificationRow, chatConversationIdFromHref } from '../notification-row';
+import { isExternalNotificationHref } from '../notification-href';
 import type { NotificationListItem } from '../api';
 
 function renderRow(redirectLink: string, onOpenLink = vi.fn(), onMarkRead = vi.fn()) {
@@ -97,6 +98,27 @@ describe('NotificationRow link', () => {
   );
 });
 
+describe('a press on the row, off its title', () => {
+  const row = () => document.querySelector('[data-ph-notification-row]') as HTMLElement;
+
+  it('opens the notice as its one link does, and reads it', () => {
+    const { onOpenLink, onMarkRead } = renderRow('/chat/?conversationId=abc');
+    fireEvent.click(row());
+    expect(onOpenLink).toHaveBeenCalledTimes(2);
+    expect(onMarkRead).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+  });
+
+  it('leaves the row its own buttons, and a selection of its text', () => {
+    const { onOpenLink } = renderRow('/chat/?conversationId=abc');
+    fireEvent.click(screen.getByRole('button', { name: 'archive', hidden: true }));
+    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'Alice' } as Selection);
+    fireEvent.click(row());
+    expect(onOpenLink).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+});
+
 describe('isExternalNotificationHref', () => {
   it.each([
     ['https://example.com/x', true],
@@ -128,6 +150,46 @@ describe('chatConversationIdFromHref', () => {
     '/\\demo.example.com/chat/?conversationId=abc',
   ])('finds no conversation in %s', (href) => {
     expect(chatConversationIdFromHref(href)).toBeNull();
+  });
+});
+
+describe('NotificationRow long message', () => {
+  beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', NoopResizeObserver);
+    // jsdom has no layout: report a message taller than the two-line clamp.
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(200);
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('expands and collapses with real buttons named from i18n keys', () => {
+    render(
+      <Theme>
+        <NotificationRow
+          notification={{ _id: 'n2', type: 'x', title: 'Title', message: 'A long message', status: 'unread' }}
+          onMarkRead={vi.fn()}
+          onMarkUnread={vi.fn()}
+          onArchive={vi.fn()}
+          onUnarchive={vi.fn()}
+          onDismiss={vi.fn()}
+          markReadLabel="read"
+          markUnreadLabel="unread"
+          archiveLabel="archive"
+          unarchiveLabel="unarchive"
+          dismissLabel="dismiss"
+        />
+      </Theme>,
+    );
+    const more = screen.getByRole('button', { name: 'notifications.showMore' });
+    expect(more.tagName).toBe('BUTTON');
+    fireEvent.click(more);
+    const less = screen.getByRole('button', { name: 'notifications.showLess' });
+    expect(less.tagName).toBe('BUTTON');
+    fireEvent.click(less);
+    expect(screen.getByRole('button', { name: 'notifications.showMore' })).toBeTruthy();
   });
 });
 

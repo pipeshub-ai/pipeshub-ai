@@ -54,6 +54,7 @@ export const REASON_CODES = [
   'engine_unavailable',
   'engine_profile_untrusted',
   'engine_sandbox_missing',
+  'engine_runs_off',
   'engine_profile_widening',
   'unknown',
 ] as const;

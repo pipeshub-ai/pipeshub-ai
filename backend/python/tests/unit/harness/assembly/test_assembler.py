@@ -105,6 +105,30 @@ async def test_d9_pinned_skills_that_cannot_be_loaded_are_capability_lost() -> N
     assert lost.value.missing == ("skill:xlsx",)
 
 
+async def test_a_run_whose_pinned_skill_is_gone_fails_after_short_rechecks() -> None:
+    """A skill is read from PipesHub's own store, so one that is gone does not come back by waiting: the run is
+    re-checked for two minutes (time for a short storage outage), then fails, instead of waiting 30 s + 2 min + 8 min."""
+    from harness_core.kernel.durable.capability import SKILL_RECHECK_S
+
+    clock = ManualClock()
+    journal = w.pipeshub_journal(clock=clock, lease_ms=30_000)
+    spec = w.pinned_spec(tool_ids=[], skills=["xlsx"])
+    journal.admit("run-1", org_id=w.ORG, session_id="ses-1", spec=spec, input_text="make a sheet")
+    driver = RunDriver(
+        journal=journal,
+        assembler=w.ClaimAssembler(PipesHubRuntimeAssembler(w.Services(), model_factory=w.model_factory(_port()))),
+        clock=clock,
+    )
+
+    for delay in SKILL_RECHECK_S:
+        waited = await driver.run_claimed(await w.claim_next(journal))
+        assert (waited.status, waited.reason) == ("yielded", "capability_wait")
+        _ = clock.advance(delay + 1)
+    last = await driver.run_claimed(await w.claim_next(journal))
+    assert last.status == "failed"
+    assert journal.status("run-1") == "failed"
+
+
 @pytest.mark.parametrize(
     ("change", "error_type"),
     [
@@ -119,6 +143,22 @@ async def test_a_run_that_can_never_execute_is_refused(change: str, error_type: 
         services.agent = {}
     else:
         services.permitted = False
+    with pytest.raises(RunRefused) as refused:
+        _ = await _build(services, tool_ids=[JIRA_SEARCH])
+    assert refused.value.error_type == error_type
+
+
+@pytest.mark.parametrize(("read", "error_type"), [("get_agent", "agent_not_found"),
+                                                   ("check_agent_permission", "agent_access_revoked")])
+async def test_an_agent_read_that_fails_keeps_the_runs_refusal(read: str, error_type: str) -> None:
+    """The worker keeps its final refusal when the agent cannot be read (the routes answer 503, the run does not retry)."""
+    services = w.Services()
+
+    async def as_the_providers_answer(*_: object, raise_on_error: bool = False, **__: object) -> None:
+        if raise_on_error:
+            raise ConnectionError("graph down")
+
+    setattr(services.graph, read, as_the_providers_answer)
     with pytest.raises(RunRefused) as refused:
         _ = await _build(services, tool_ids=[JIRA_SEARCH])
     assert refused.value.error_type == error_type

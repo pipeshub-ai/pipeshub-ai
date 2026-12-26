@@ -79,7 +79,7 @@ async def test_two_records_of_one_virtual_record_do_not_sweep_and_write_at_the_s
     assert manager.owner == {}, "released"
 
 
-async def test_without_the_lease_the_same_two_records_overlap(db, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_without_a_lease_manager_the_same_two_records_still_do_not_overlap_in_one_process(db, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(VectorStore, "vrid_leases", None)
     running, overlap = {"n": 0}, {"max": 0}
     stores = [make_store(db), make_store(db)]
@@ -95,7 +95,9 @@ async def test_without_the_lease_the_same_two_records_overlap(db, monkeypatch: p
 
         store._sweep_stray_points = slow
     await asyncio.gather(stores[0].apply(_apply_args("rec-A")), stores[1].apply(_apply_args("rec-B")))
-    assert overlap["max"] == 2
+    # The guard's process-local lock stands in for the lease: one writer of a virtual record at a time in this process. (Other
+    # processes are not excluded without a lease manager.)
+    assert overlap["max"] == 1
 
 
 async def test_a_run_whose_lease_lapsed_stops_before_its_next_delete(db, manager) -> None:

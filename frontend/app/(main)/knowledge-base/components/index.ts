@@ -19,6 +19,7 @@ export {
   MoveFolderSidebar,
   CreateFolderDialog,
   UploadDataSidebar,
+  readDroppedItems,
   ReplaceFileDialog,
   DeleteConfirmationDialog,
   BulkDeleteConfirmationDialog,

@@ -56,6 +56,9 @@ from app.models.entities import (
     RecordType,
 )
 from app.models.permission import PermissionType
+from tests.unit.connectors.sources.microsoft.source_accounts_stub import (
+    stub_source_accounts,
+)
 
 # ===========================================================================
 # Helpers
@@ -64,6 +67,7 @@ from app.models.permission import PermissionType
 def _make_connector():
     logger = logging.getLogger("test.sharepoint.ext")
     dep = MagicMock()
+    dep.skips_permission_writes = AsyncMock(return_value=False)
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
@@ -91,7 +95,7 @@ def _make_connector():
     cs = MagicMock()
     cs.get_config = AsyncMock()
 
-    c = SharePointConnector(logger, dep, dsp, cs, "conn-sp-ext", "team", "test-user-id")
+    c = stub_source_accounts(SharePointConnector(logger, dep, dsp, cs, "conn-sp-ext", "team", "test-user-id"))
     c.sync_filters = FilterCollection()
     c.indexing_filters = FilterCollection()
     return c

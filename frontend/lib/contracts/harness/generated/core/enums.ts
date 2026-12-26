@@ -73,6 +73,10 @@ export type NextActionKind = (typeof NEXT_ACTION_KINDS)[number];
 export const NOTIFY_CHANNELS = Object.freeze(["in_app", "email", "slack"] as const);
 export type NotifyChannel = (typeof NOTIFY_CHANNELS)[number];
 
+/** Why approving can't make a held call run here (notApprovable). */
+export const NOT_APPROVABLE_REASONS = Object.freeze(["shared_sources", "shared_answer", "shared_skill"] as const);
+export type NotApprovableReason = (typeof NOT_APPROVABLE_REASONS)[number];
+
 /** Which offering an install is (A1, AGENT_HARNESS_OFFERING); vendor rules allow some routes only in some offerings. An edition may add its own offerings (x-extensible-enum). */
 export const OFFERINGS = Object.freeze(["oss", "managed"] as const);
 export type Offering = (typeof OFFERINGS)[number];

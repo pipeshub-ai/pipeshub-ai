@@ -294,16 +294,20 @@ for (const bin of PG_BINS.length ? PG_BINS : ['none']) {
           if (cause === 'the store fence refuses the write') {
             await sql('UPDATE platform.store_epoch SET epoch = epoch + 1');
           } else {
-            setNotificationRepository({
-              insertMany: async (docs: never[]) => {
-                if (fail) {
-                  const tx = activeUnit()!;
-                  await tx.query("/* pipeshub:test.inbox_slow */ SELECT set_config('statement_timeout', '50', true)");
-                  await tx.query('/* pipeshub:test.inbox_slow */ SELECT pg_sleep(1)');
-                }
-                return notifications.insertMany(docs);
-              },
-            } as never);
+            // The consumer stores a delivery's rows with insertNew, so the slow statement goes there.
+            // The real repository for everything else the consumer calls (it checks each row with `invalidPaths` first).
+            setNotificationRepository(
+              Object.assign(Object.create(notifications) as object, {
+                insertNew: async (docs: never[]) => {
+                  if (fail) {
+                    const tx = activeUnit()!;
+                    await tx.query("/* pipeshub:test.inbox_slow */ SELECT set_config('statement_timeout', '50', true)");
+                    await tx.query('/* pipeshub:test.inbox_slow */ SELECT pg_sleep(1)');
+                  }
+                  return notifications.insertNew(docs);
+                },
+              }) as never,
+            );
           }
           try {
             expect(await outcome(deliver(event))).to.equal('redelivered');

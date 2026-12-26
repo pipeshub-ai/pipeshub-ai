@@ -135,7 +135,7 @@ class TestPerformTtsHealthCheck:
         }
 
     @pytest.mark.asyncio
-    async def test_no_model_names_returns_500(self):
+    async def test_no_model_names_returns_400(self):
         logger = MagicMock()
         from app.api.routes.health import perform_tts_health_check
 
@@ -143,9 +143,8 @@ class TestPerformTtsHealthCheck:
             {"provider": "openAI", "configuration": {"model": "  ", "apiKey": "sk"}},
             logger,
         )
-        assert resp.status_code == 500
-        body = resp.body.decode()
-        assert "No valid model names" in body
+        assert resp.status_code == 400
+        assert json.loads(resp.body)["message"] == "Enter a model name, then try again."
 
     @pytest.mark.asyncio
     async def test_adapter_build_failure_returns_500(self):
@@ -360,7 +359,7 @@ class TestPerformSttHealthCheck:
         }
 
     @pytest.mark.asyncio
-    async def test_no_model_names_returns_500(self):
+    async def test_no_model_names_returns_400(self):
         logger = MagicMock()
         from app.api.routes.health import perform_stt_health_check
 
@@ -368,9 +367,8 @@ class TestPerformSttHealthCheck:
             {"provider": "openAI", "configuration": {"model": "  ", "apiKey": "sk"}},
             logger,
         )
-        assert resp.status_code == 500
-        body = resp.body.decode()
-        assert "No valid model names" in body
+        assert resp.status_code == 400
+        assert json.loads(resp.body)["message"] == "Enter a model name, then try again."
 
     @pytest.mark.asyncio
     async def test_adapter_build_failure_returns_500(self):
@@ -462,7 +460,7 @@ class TestPerformSttHealthCheck:
         assert "SENTINEL" not in resp.body.decode()
         log_call = logger.error.call_args
         assert log_call.kwargs["exc_info"] is True
-        assert error in log_call.args
+        assert "RuntimeError: SENTINEL /opt/venv/lib/python3.12/site-packages unreadable" in log_call.args
 
     @pytest.mark.asyncio
     async def test_gemini_success(self):

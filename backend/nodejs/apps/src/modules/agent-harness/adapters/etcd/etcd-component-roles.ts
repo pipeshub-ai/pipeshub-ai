@@ -115,8 +115,11 @@ export class EtcdComponentRoles implements ComponentStoreLogins {
 export class AllComponentLogins implements ComponentStoreLogins {
   constructor(private readonly logins: readonly ComponentStoreLogins[]) {}
 
-  async apply(component: SandboxPlaneComponent): Promise<void> {
-    for (const login of this.logins) await login.apply(component);
+  async apply(
+    component: SandboxPlaneComponent,
+    stillCurrent?: () => Promise<boolean>,
+  ): Promise<void> {
+    for (const login of this.logins) await login.apply(component, stillCurrent);
   }
 }
 

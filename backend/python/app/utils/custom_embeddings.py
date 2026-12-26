@@ -31,12 +31,15 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from tenacity import (
     RetryCallState,
     retry,
+    retry_if_not_exception_type,
     stop_after_attempt,
     wait_exponential,
 )
 from typing_extensions import Self
 
+from app.utils import http_client_events
 from app.utils.logger import create_logger
+from app.utils.model_call_events import note_usage
 from app.utils.threaded import to_thread_settled
 
 logger = create_logger("custom_embeddings")
@@ -57,12 +60,15 @@ def _log_voyage_retry(retry_state: RetryCallState) -> None:
 
 
 def _create_retry_decorator(embeddings: VoyageEmbeddings) -> Callable[[Any], Any]:
+    from app.ai_mode.guard import LocalityRefused
+
     min_seconds = 4
     max_seconds = 10
     # Wait 2^x * 1 second between each retry starting with
     # 4 seconds, then up to 10 seconds, then 10 seconds afterwards
     return retry(
         reraise=True,
+        retry=retry_if_not_exception_type(LocalityRefused),
         stop=stop_after_attempt(embeddings.max_retries),
         wait=wait_exponential(multiplier=1, min=min_seconds, max=max_seconds),
         before_sleep=_log_voyage_retry,
@@ -97,12 +103,17 @@ def embed_with_retry(embeddings: VoyageEmbeddings, **kwargs: dict[str, Any]) -> 
     def _embed_with_retry(**kwargs: dict[str, Any]) -> dict[str, Any]:
         # Imported here: the gateway's wire module is a layer above this one. A ``requests`` call has no hooks of its own, so
         # it is admitted against the stage job's send allowance and counted in the wire scope of the attempt by hand.
+        from app.ai_mode.guard import refuse_cloud_request
         from app.services.llm_gateway import wire
 
+        # No httpx hook sees a ``requests`` call: each batch reads the org's AI mode before it leaves.
+        refuse_cloud_request()
         wire.admit_request()
         wire.note_request_sent()
         try:
-            response = requests.post(**kwargs)
+            with http_client_events.request("voyage", "POST", library="requests") as call:
+                response = requests.post(**kwargs)
+                call.status = response.status_code
         except requests.exceptions.RequestException as exc:
             wire.note_error(type(exc).__name__)
             raise
@@ -111,7 +122,9 @@ def embed_with_retry(embeddings: VoyageEmbeddings, **kwargs: dict[str, Any]) -> 
             payload = response.json()
         except ValueError:  # an outage page is not JSON: the status still says what it was
             payload = {"error": (response.text or "")[:200]}
-        return _check_response(payload, response)
+        checked = _check_response(payload, response)
+        note_usage(checked)
+        return checked
 
     return _embed_with_retry(**kwargs)
 
@@ -324,6 +337,14 @@ class VoyageEmbeddings(BaseModel, Embeddings):
         )
 
 
+def _together_vectors(response: Any) -> list[list[float]]:  # noqa: ANN401 - a dict or the SDK's model
+    """The vectors of one reply. The response decoder answers with a dict, the SDK's own parse with a model."""
+    if not isinstance(response, dict):
+        response = response.model_dump()
+    note_usage(response)
+    return [item["embedding"] for item in response["data"]]
+
+
 class TogetherEmbeddings(BaseModel, Embeddings):
 
     client: Any = Field(default=None, exclude=True)  #: :meta private:
@@ -482,10 +503,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
 
         for text in texts:
             response = self.client.create(input=text, **params)
-
-            if not isinstance(response, dict):
-                response = response.model_dump()
-                embeddings.extend([i["embedding"] for i in response["data"]])
+            embeddings.extend(_together_vectors(response))
         return embeddings
 
     def embed_query(self, text: str) -> List[float]:
@@ -501,10 +519,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
         params["model"] = params["model"]
 
         response = self.client.create(input=text, **params)
-
-        if not isinstance(response, dict):
-            response = response.model_dump()
-        return response["data"][0]["embedding"]
+        return _together_vectors(response)[0]
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed a list of document texts using passage model asynchronously.
@@ -521,10 +536,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
 
         for text in texts:
             response = await self.async_client.create(input=text, **params)
-
-            if not isinstance(response, dict):
-                response = response.model_dump()
-                embeddings.extend([i["embedding"] for i in response["data"]])
+            embeddings.extend(_together_vectors(response))
         return embeddings
 
     async def aembed_query(self, text: str) -> list[float]:
@@ -540,10 +552,7 @@ class TogetherEmbeddings(BaseModel, Embeddings):
         params["model"] = params["model"]
 
         response = await self.async_client.create(input=text, **params)
-
-        if not isinstance(response, dict):
-            response = response.model_dump()
-        return response["data"][0]["embedding"]
+        return _together_vectors(response)[0]
 
 
 class JinaAPIError(VoyageAPIError):
@@ -574,11 +583,13 @@ def _build_jina_embeddings() -> type:
             wire.admit_request()
             wire.note_request_sent()
             try:
-                response = self.session.post(
-                JINA_API_URL,
-                json={"input": input, "model": self.model_name},
-                timeout=JINA_REQUEST_TIMEOUT_S,
-            )
+                with http_client_events.request("jina", "POST", library="requests") as call:
+                    response = self.session.post(
+                        JINA_API_URL,
+                        json={"input": input, "model": self.model_name},
+                        timeout=JINA_REQUEST_TIMEOUT_S,
+                    )
+                    call.status = response.status_code
             except requests.exceptions.RequestException as exc:
                 wire.note_error(type(exc).__name__)
                 raise
@@ -595,6 +606,7 @@ def _build_jina_embeddings() -> type:
                     status_code=response.status_code,
                     response=response,
                 )
+            note_usage(payload)
             return [item["embedding"] for item in sorted(payload["data"], key=lambda e: e["index"])]
 
         async def aembed_documents(self, texts: list[str]) -> list[list[float]]:

@@ -182,8 +182,9 @@ describe('UI-B1 routes (ADR-UI-01, ADR-GRANT-01 D8)', () => {
       service: { conversationStates: (...args: unknown[]) => Promise<unknown> } | null,
       status = 200,
       user: Record<string, unknown> = { orgId: ORG, userId: USER },
+      turnedOff = false,
     ) => {
-      const middleware = conversationRunStatesMiddleware(() => service as never, () => true);
+      const middleware = conversationRunStatesMiddleware(() => service as never, () => true, undefined, () => Promise.resolve(turnedOff));
       let sent: unknown;
       const res = { statusCode: status, json: (value: unknown) => { sent = value; return res; } } as unknown as express.Response;
       void middleware({ user } as unknown as express.Request, res, () => undefined);
@@ -204,6 +205,25 @@ describe('UI-B1 routes (ADR-UI-01, ADR-GRANT-01 D8)', () => {
       expect(conversationRunStateSchema.safeParse(conversations[0]!['harnessState']).success).to.equal(true);
       expect(conversations[1]).to.deep.equal({ _id: 's2', title: 'b' });
       expect(sent).to.have.property('pagination');
+    });
+
+    it('with the harness turned off for the org no conversation says it needs the caller; a working one still works', async () => {
+      const waits = { ...state, activeRun: { runId: 'run-1', status: 'waiting_approval' }, runState: 'needs_you', needsYou: true };
+      const works = { ...state, sessionId: 's2', activeRun: { runId: 'run-2', status: 'running' }, runState: 'working' };
+      const read = async (turnedOff: boolean) => {
+        const sent = await decorate(
+          { conversations: [{ _id: 's1' }, { _id: 's2' }] },
+          { conversationStates: async () => [waits, works] },
+          200,
+          undefined,
+          turnedOff,
+        );
+        return (sent as { conversations: Array<{ harnessState: Record<string, unknown> }> }).conversations.map((c) => c.harnessState);
+      };
+      expect((await read(false))[0]).to.include({ needsYou: true, runState: 'needs_you' });
+      const [first, second] = await read(true);
+      expect(first).to.include({ needsYou: false, runState: null, activeRun: null });
+      expect(second).to.include({ runState: 'working' });
     });
 
     it('UIB1-R6: a list whose states cannot be read, an error answer, or the harness off is answered as it was', async () => {

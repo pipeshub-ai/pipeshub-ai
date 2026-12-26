@@ -58,6 +58,28 @@ PROBE_MAX_RELATIVE_ERROR = 1e-2
 
 _VALID_REQUESTS = ("auto", "int8", "fp32")
 
+# ``openvino`` runs the model's transformer on OpenVINO with int8 weights (``int8-w``: int8 weights, float compute),
+# the CPU runtime that passes the parity gate for bge-m3. It is an install-time choice, like the precision: the
+# vectors it writes are pinned as int8-w, so switching it on or off for an index that holds fp32 points is refused.
+RUNTIME_ENV = "EMBEDDING_SERVER_RUNTIME"
+_VALID_RUNTIMES = ("torch", "openvino")
+
+
+def requested_runtime(raw: str | None = None) -> str:
+    """``torch`` (the default) or ``openvino``; an unknown value is an error, not a silent default."""
+    value = ((os.getenv(RUNTIME_ENV) if raw is None else raw) or "").strip().lower()
+    if not value:
+        return "torch"
+    if value not in _VALID_RUNTIMES:
+        raise ValueError(f"{RUNTIME_ENV} must be one of torch, openvino, got {value!r}")
+    if value == "openvino" and requested_precision() == "fp32":
+        raise ValueError(f"{RUNTIME_ENV}=openvino runs int8 weights; it cannot be combined with {PRECISION_ENV}=fp32")
+    return value
+
+
+def openvino_runtime_requested() -> bool:
+    return requested_runtime() == "openvino"
+
 
 def requested_precision(raw: str | None = None) -> str:
     """The requested mode from the environment; an unknown value is an error, not a silent default."""
@@ -253,7 +275,7 @@ class PrecisionSelector:
         request = self._request if self._request is not None else requested_precision()
         if request == "fp32" or device != "cpu":
             return FP32
-        if request == "int8":
+        if request == "int8" or openvino_runtime_requested():
             return INT8
         memtotal = self._memtotal if self._memtotal is not None else host_memory_total_bytes()
         return FP32 if memtotal is None or memtotal >= AUTO_INT8_BELOW_MEMTOTAL_BYTES else INT8
@@ -277,6 +299,9 @@ class PrecisionSelector:
             return PrecisionDecision(FP32, f"{PRECISION_ENV}=fp32", version)
         if device != "cpu":
             return PrecisionDecision(FP32, f"int8 weights are only used on cpu, device is {device}", version)
+        if openvino_runtime_requested():
+            # OpenVINO's int8 kernels need no torch probe; a model that cannot be built falls back for this boot.
+            return PrecisionDecision(INT8, f"{RUNTIME_ENV}=openvino", version, INT8)
         if request == "auto":
             if memtotal is None or memtotal >= AUTO_INT8_BELOW_MEMTOTAL_BYTES:
                 return PrecisionDecision(FP32, "auto: fp32 on this host", version)

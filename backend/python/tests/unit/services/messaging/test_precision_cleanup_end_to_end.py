@@ -72,7 +72,7 @@ async def test_the_cleanup_releases_the_pins_of_what_it_dropped_and_refreshes_th
 
     monkeypatch.setattr(record_module, "mark_cleanup_phase", mark)
 
-    async def rebuild(_size):  # noqa: ANN202
+    async def rebuild(_size, **_k):  # noqa: ANN202
         db.points.clear()
         await pins.release_collection("records")  # the drop of a collection releases its pin, as the registry's does
         return ["records"]
@@ -83,7 +83,7 @@ async def test_the_cleanup_releases_the_pins_of_what_it_dropped_and_refreshes_th
     async def release_orphan_pins():  # noqa: ANN202
         return await pins.release_orphans(exists)
 
-    vector_store = SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4)
+    vector_store = SimpleNamespace(get_embedding_model_instance=AsyncMock(), embedding_size=4, model_name="m")
     sweep_dead_epochs = AsyncMock()
     handler = object.__new__(RecordEventHandler)
     handler.config_service = config

@@ -15,6 +15,12 @@
  */
 import { isElectron } from '@/lib/electron';
 import { getApiBaseUrl } from '@/lib/utils/api-base-url';
+import {
+  isRetryableRefreshStatus,
+  parseRetryAfterMs,
+  REFRESH_ATTEMPT_TIMEOUT_MS,
+  REFRESH_BODY_TIMEOUT_MS,
+} from '@/lib/api/refresh-retry';
 
 export const SESSION_HINT_KEY = 'pipeshub_signed_in';
 /** Where builds before ADR-WEB-02 kept the tokens; read once to move them, then deleted. */
@@ -76,8 +82,13 @@ export function signedInMark(): string | null {
   return storage()?.getItem(SESSION_HINT_KEY) ?? null;
 }
 
+/** The signed-in mark a session with this access token writes. */
+export function markOf(accessToken: string): string {
+  return accountOfToken(accessToken) ?? 'signed-in';
+}
+
 export function markSignedIn(accessToken: string): void {
-  const value = accountOfToken(accessToken) ?? 'signed-in';
+  const value = markOf(accessToken);
   try {
     if (storage()?.getItem(SESSION_HINT_KEY) !== value) storage()?.setItem(SESSION_HINT_KEY, value);
   } catch {
@@ -85,8 +96,13 @@ export function markSignedIn(accessToken: string): void {
   }
 }
 
-export function clearSignedInMark(): void {
+/**
+ * Removes the signed-in mark. With `expected`, only while the mark still reads that: once another tab has signed in
+ * as someone else the mark is theirs, and removing it would end their restore and their refreshes.
+ */
+export function clearSignedInMark(expected?: string | null): void {
   try {
+    if (expected !== undefined && signedInMark() !== expected) return;
     storage()?.removeItem(SESSION_HINT_KEY);
   } catch {
     // ignore
@@ -117,30 +133,125 @@ export type AccessTokenAnswer =
   | { outcome: 'issued'; accessToken: string; refreshToken?: string }
   /** The server said no (signed out, expired, no session): sign in again. */
   | { outcome: 'refused' }
-  /** No answer (offline, server down): the session may still be good. */
-  | { outcome: 'unreachable' };
+  /**
+   * No answer, or one that is known to be temporary (offline, server down, a 408, rate limited, too slow): the session
+   * may still be good. `retryAfterMs` is the server's `Retry-After`, when it sent one. `sentAt` is when the attempt
+   * left, set when the server may have renewed the session before the answer was lost.
+   */
+  | { outcome: 'unreachable'; retryAfterMs?: number; sentAt?: number };
 
-async function postRefresh(init: RequestInit): Promise<AccessTokenAnswer> {
-  let response: Response;
+type RefreshBody = { accessToken?: unknown; refreshToken?: unknown } | null;
+
+/** Requests that carry the session of whoever is signed in now; a sign-out or a sign-in cuts them off. */
+const sessionRequests = new Set<AbortController>();
+let sessionChanges = 0;
+
+/**
+ * The session these requests were for is over (sign-out), or replaced (a new sign-in). Cut off, a late answer cannot
+ * put the earlier cookie back; counted, so it is not written to the desktop's vault either.
+ */
+export function abandonSessionRequests(): void {
+  sessionChanges += 1;
+  for (const request of sessionRequests) request.abort();
+}
+
+/**
+ * Whether this answer to a refresh ends the session: a 401, or the 400, 403 and 404 this server gives a locked,
+ * refused or unknown account. Those name the server's own error code; without one they come from something in front
+ * of it (a proxy, a deploy) and say nothing about the session.
+ */
+async function endsSession(response: Response): Promise<boolean> {
+  if (response.status === 401) return true;
+  if (![400, 403, 404].includes(response.status)) return false;
   try {
-    response = await fetch(`${getApiBaseUrl()}${REFRESH_TOKEN_ENDPOINT}`, {
-      method: 'POST',
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
+    const body = (await response.json()) as { error?: { code?: unknown } } | null;
+    const code = body?.error?.code;
+    return typeof code === 'string' && code.startsWith('HTTP_');
+  } catch {
+    return false;
+  }
+}
+
+/** Counts refresh attempts, so a replacement token that arrives late is kept only while no later attempt has started. */
+let refreshGeneration = 0;
+
+/**
+ * `keepLate` stores a replacement refresh token whose body arrived after REFRESH_BODY_TIMEOUT_MS, when the attempt has
+ * already settled as no answer. Only a bearer client needs it; the cookie path gets its replacement as a header.
+ */
+async function postRefresh(
+  init: RequestInit,
+  keepLate?: (refreshToken: string) => Promise<void>,
+): Promise<AccessTokenAnswer> {
+  const generation = ++refreshGeneration;
+  // One attempt may not hang the refresh: no answer within the limit counts as no answer.
+  const controller = new AbortController();
+  sessionRequests.add(controller);
+  const timer = setTimeout(() => controller.abort(), REFRESH_ATTEMPT_TIMEOUT_MS);
+  const sentAt = Date.now();
+  try {
+    let response: Response;
+    try {
+      response = await fetch(`${getApiBaseUrl()}${REFRESH_TOKEN_ENDPOINT}`, {
+        method: 'POST',
+        ...init,
+        headers: { 'Content-Type': 'application/json', ...(init.headers as Record<string, string> | undefined) },
+        signal: controller.signal,
+      });
+    } catch {
+      return { outcome: 'unreachable', sentAt };
+    }
+    // A 5xx, a 408 or the global limiter's 429 (it answers before authentication, keyed per IP) is no verdict on the session.
+    if (isRetryableRefreshStatus(response.status)) {
+      const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('Retry-After'));
+      return {
+        outcome: 'unreachable',
+        ...(retryAfterMs === null ? {} : { retryAfterMs }),
+        // The limiter answers before the session is touched; after a 5xx or a 408 it may have been renewed.
+        ...(response.status === 429 ? {} : { sentAt }),
+      };
+    }
+    if (!response.ok) return (await endsSession(response)) ? { outcome: 'refused' } : { outcome: 'unreachable', sentAt };
+    // The server said yes and has already replaced the refresh token; a bearer client gets the replacement only in
+    // this body, so cutting the read off would leave it holding the spent token, and its next refresh ends the session.
+    // A separate, longer bound keeps a stalled body from holding the refresh lock; past it the read goes on.
+    clearTimeout(timer);
+    // undefined: the server said yes and its body did not arrive (a navigation cut the read off mid-restore). The
+    // session it renewed is good. Read as refused, this removed the signed-in mark and the next page load signed out.
+    const body = response.json().then(
+      (data) => data as RefreshBody,
+      () => undefined,
+    );
+    let bodyTimer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      bodyTimer = setTimeout(() => resolve('late'), REFRESH_BODY_TIMEOUT_MS);
     });
-  } catch {
-    return { outcome: 'unreachable' };
+    const data = await Promise.race([body, late]);
+    clearTimeout(bodyTimer);
+    if (data === 'late') {
+      if (keepLate) {
+        void body
+          .then((lateData) => (lateData === undefined ? undefined : answerFrom(lateData)))
+          .then((answer) => {
+            const token = answer?.outcome === 'issued' ? answer.refreshToken : undefined;
+            if (!token) return;
+            // Under the lock, and only if no attempt started since: a later one may already have kept a newer token.
+            return oneRefreshAtATime(async () => {
+              if (refreshGeneration === generation) await keepLate(token);
+            });
+          })
+          .catch(() => undefined);
+      }
+      return { outcome: 'unreachable', sentAt };
+    }
+    return data === undefined ? { outcome: 'unreachable', sentAt } : answerFrom(data);
+  } finally {
+    sessionRequests.delete(controller);
+    clearTimeout(timer);
   }
-  if (response.status >= 500) return { outcome: 'unreachable' };
-  if (!response.ok) return { outcome: 'refused' };
-  let data: { accessToken?: unknown; refreshToken?: unknown } | null;
-  try {
-    data = (await response.json()) as { accessToken?: unknown; refreshToken?: unknown } | null;
-  } catch {
-    // The server said yes and its body did not arrive: a navigation cut the read off mid-restore, and the session it
-    // renewed is good. Read as refused, this removed the signed-in mark and the next page load signed the person out.
-    return { outcome: 'unreachable' };
-  }
+}
+
+function answerFrom(data: RefreshBody): AccessTokenAnswer {
   if (typeof data?.accessToken !== 'string' || !data.accessToken) return { outcome: 'refused' };
   return typeof data.refreshToken === 'string' && data.refreshToken
     ? { outcome: 'issued', accessToken: data.accessToken, refreshToken: data.refreshToken }
@@ -163,6 +274,7 @@ async function oneRefreshAtATime<T>(work: () => Promise<T>): Promise<T> {
 
 /** Sends a refresh with the desktop's sealed token and seals the replacement before another window may read it. */
 async function desktopRefresh(vault: DesktopSessionBridge): Promise<AccessTokenAnswer> {
+  const changes = sessionChanges;
   let refreshToken: string | null = null;
   try {
     refreshToken = await vault.readRefreshToken();
@@ -170,10 +282,16 @@ async function desktopRefresh(vault: DesktopSessionBridge): Promise<AccessTokenA
     return { outcome: 'unreachable' };
   }
   if (!refreshToken) return { outcome: 'refused' };
-  const answer = await postRefresh({ headers: { Authorization: `Bearer ${refreshToken}` } });
-  if (answer.outcome === 'issued' && answer.refreshToken) {
-    await vault.writeRefreshToken(answer.refreshToken).catch(() => false);
-  }
+  if (changes !== sessionChanges) return { outcome: 'unreachable' };
+  // The replacement takes the place of the token it was asked with, and of nothing else: after a sign-out the vault is
+  // empty, after another sign-in it holds theirs (another window's too, which only the vault itself can tell).
+  const keep = async (token: string) => {
+    const held = await vault.readRefreshToken().catch(() => refreshToken);
+    if (held !== refreshToken || changes !== sessionChanges) return;
+    await vault.writeRefreshToken(token).catch(() => false);
+  };
+  const answer = await postRefresh({ headers: { Authorization: `Bearer ${refreshToken}` } }, keep);
+  if (answer.outcome === 'issued' && answer.refreshToken) await keep(answer.refreshToken);
   return answer;
 }
 
@@ -217,19 +335,21 @@ async function editionRefresh(credential: EditionRefreshCredential): Promise<Acc
   if (!headers) return { outcome: 'refused' };
   // Credentials too: an edition whose headers ask for the cookie (naming the org, `x-pipeshub-session-org`) is
   // answered from it, and the from-source split is another origin.
-  const answer = await postRefresh({ credentials: 'include', headers });
-  if (answer.outcome === 'issued' && answer.refreshToken) {
-    if (editionRefreshKeeper) {
-      try {
-        await editionRefreshKeeper(answer.refreshToken);
-      } catch (error) {
-        console.error('The edition could not keep the renewed session token:', error);
-      }
-    } else {
-      console.error('The session token was renewed but the edition installed no keeper: the next refresh will end it');
-    }
-  }
+  const answer = await postRefresh({ credentials: 'include', headers }, keepEditionToken);
+  if (answer.outcome === 'issued' && answer.refreshToken) await keepEditionToken(answer.refreshToken);
   return answer;
+}
+
+async function keepEditionToken(refreshToken: string): Promise<void> {
+  if (!editionRefreshKeeper) {
+    console.error('The session token was renewed but the edition installed no keeper: the next refresh will end it');
+    return;
+  }
+  try {
+    await editionRefreshKeeper(refreshToken);
+  } catch (error) {
+    console.error('The edition could not keep the renewed session token:', error);
+  }
 }
 
 /** A new access token from the session's refresh token, wherever it is kept. */

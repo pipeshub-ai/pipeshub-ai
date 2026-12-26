@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { RequestHandler, Router } from 'express';
 import { Container } from 'inversify';
 import multer from 'multer';
 
@@ -73,7 +73,10 @@ export function createOpenAICompatRouter(container: Container): Router {
   );
   const deps: OpenAICompatDeps = {
     appConfig: container.get<AppConfig>('AppConfig'),
-    readModels: () => readStoredAiModelsConfig(keyValueStoreService),
+    // A build that reads the models config another way binds its own reader.
+    readModels: container.isBound('AiModelsReader')
+      ? container.get<() => Promise<unknown>>('AiModelsReader')
+      : () => readStoredAiModelsConfig(keyValueStoreService),
   };
   const authenticate = authMiddleware.authenticate.bind(authMiddleware);
   const guards = [
@@ -86,6 +89,17 @@ export function createOpenAICompatRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.KB_UPLOAD, OAuthScopeNames.KB_READ),
   ];
   const kbWrite = [authenticate, requireScopes(OAuthScopeNames.KB_WRITE)];
+  const whenFileIds =
+    (check: RequestHandler): RequestHandler =>
+    (req, res, next) => {
+      const fileIds = (req.body as { file_ids?: unknown } | undefined)
+        ?.file_ids;
+      if (Array.isArray(fileIds) && fileIds.length > 0) {
+        void check(req, res, next);
+      } else {
+        next();
+      }
+    };
   const kbDelete = [authenticate, requireScopes(OAuthScopeNames.KB_DELETE)];
   const upload = createMulter({
     storage: multer.memoryStorage(),
@@ -110,8 +124,10 @@ export function createOpenAICompatRouter(container: Container): Router {
   router.get('/files', ...kbRead, listFiles(deps));
   router.post(
     '/files',
-    // Creating the files collection on first upload needs kb:write too.
-    ...kbUpload,
+    // The handler finds the files collection (kb:read), may create it (kb:write), uploads (kb:upload) and reads it back.
+    authenticate,
+    requireScopes(OAuthScopeNames.KB_UPLOAD),
+    requireScopes(OAuthScopeNames.KB_READ),
     requireScopes(OAuthScopeNames.KB_WRITE),
     upload.single('file'),
     ValidationMiddleware.validate(createFileSchema),
@@ -127,6 +143,9 @@ export function createOpenAICompatRouter(container: Container): Router {
     ...kbUpload,
     requireScopes(OAuthScopeNames.KB_WRITE),
     ValidationMiddleware.validate(createVectorStoreSchema),
+    // Each file in file_ids is read, downloaded and uploaded into the new store.
+    whenFileIds(requireScopes(OAuthScopeNames.KB_READ)),
+    whenFileIds(requireScopes(OAuthScopeNames.KB_UPLOAD)),
     createVectorStore(deps),
   );
   router.get(

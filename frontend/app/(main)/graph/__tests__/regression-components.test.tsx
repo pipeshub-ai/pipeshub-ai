@@ -17,6 +17,7 @@ const fakeEngine = {
   }),
   setQuality: vi.fn(),
   select: vi.fn(),
+  selectEdge: vi.fn(),
   setFocus: vi.fn(),
   resize: vi.fn(),
   reveal: vi.fn(),
@@ -24,7 +25,7 @@ const fakeEngine = {
     engineCalls.push('destroy');
   }),
 };
-vi.mock('../engine/cytoscape-engine', () => ({ createCytoscapeEngine: () => fakeEngine }));
+vi.mock('../engine/sigma-engine', () => ({ createSigmaEngine: () => fakeEngine }));
 vi.mock('../engine/capabilities', () => ({
   probeCapabilities: () => ({ hasWebgl2: false, renderer: '', devicePixelRatio: 1, reducedMotion: false }),
 }));
@@ -53,7 +54,10 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock('react-i18next', () => ({
+  // The notices read the server's words through the API error helpers, which load the i18n config.
+  initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({
+    i18n: { language: 'en-US' },
     t: (key: string, vars?: Record<string, unknown>) => {
       let cur: unknown = en;
       for (const part of key.split('.')) {
@@ -71,15 +75,23 @@ globalThis.ResizeObserver ??= class {
 } as unknown as typeof ResizeObserver;
 
 import { GraphExplorer } from '../components/graph-explorer';
+import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { Notices } from '../components/notices';
 import { Toolbar } from '../components/toolbar';
 import { TableTwin } from '../components/table-twin';
 import { SearchBox } from '../components/search-box';
-import { emptyModel, mergeExpand } from '../model/graph-model';
+import { emptyModel, mergeExpand as mergeGroup, type GroupSpec } from '../model/graph-model';
 import { noticesFor } from '../status';
 import { useGraphStore } from '../store';
+import GraphPage from '../page';
+
+// The answers below list what an anchor calls: they are its outgoing calls group.
+const OUT_CALLS: GroupSpec = { side: 'out', family: 'calls' };
+type MergeArgs = Parameters<typeof mergeGroup>;
+const mergeExpand = (model: MergeArgs[0], request: MergeArgs[1], response: MergeArgs[2]) => mergeGroup(model, request, response, OUT_CALLS);
 
 beforeEach(() => {
+  useFeatureFlagsStore.setState({ flags: { ENABLE_KNOWLEDGE_GRAPH_VIEW: true } });
   engineCalls.length = 0;
   mountedInto = null;
   Object.values(fakeEngine).forEach((f) => 'mockClear' in f && f.mockClear());
@@ -108,7 +120,7 @@ describe('the canvas is there before the first node, so search-first entry draws
     expect(fakeEngine.mount).toHaveBeenCalledTimes(1);
     expect(mountedInto).toBeInstanceOf(HTMLElement);
     expect(mountedInto?.isConnected).toBe(true);
-    expect(screen.getByText(en.graph.ui.emptyPrompt)).toBeTruthy();
+    expect(screen.getByText(en.graph.code.searchTitle)).toBeTruthy();
     // A node opens (as a search hit does): the same engine is handed the model, nothing is remounted.
     await act(async () => {
       resolve.mockResolvedValue({ nodeId: 'block:a' });
@@ -152,8 +164,8 @@ describe('Retry is a control on the failure', () => {
 
 describe('the toolbar has nothing active before there is a graph', () => {
   const props = {
-    direction: 'any' as const, includeTests: false, canBack: false, canForward: false, tableView: false, tableOnly: false,
-    onDirection: vi.fn(), onIncludeTests: vi.fn(), onBack: vi.fn(), onForward: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn(),
+    direction: 'any' as const, includeTests: false, tableView: false, tableOnly: false,
+    onDirection: vi.fn(), onIncludeTests: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn(),
   };
   it('disables Fit and the view switch without a graph and enables them with one', () => {
     ui(<Toolbar {...props} hasGraph={false} />);
@@ -165,17 +177,16 @@ describe('the toolbar has nothing active before there is a graph', () => {
   });
 });
 
-describe('the table lists the centre first, marks it, and says its counts are the ones shown', () => {
+describe('the table lists the centre first, marks it, and says what each row is to it', () => {
   const model = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['block:z'] }, {
     nodes: [{ id: 'block:a', label: 'a' }, { id: 'block:z', label: 'z' }],
     edges: [{ id: 'e', from: 'block:z', to: 'block:a', type: 'CALLS' }],
     anchors: [], page: { truncated: false, incomplete: false }, graphStatus: 'ready',
   });
-  it('puts the focus first with a badge, and names the columns "shown"', () => {
+  it('puts the focus first with a badge, and has a relationship column instead of counts', () => {
     ui(<TableTwin model={model} selection={null} focus="block:z" onSelect={vi.fn()} onOpen={vi.fn()} onExpand={vi.fn()} onShowMore={vi.fn()} />);
     const headers = screen.getAllByRole('columnheader').map((h) => h.textContent);
-    expect(headers).toContain(en.graph.ui.table.callersShown);
-    expect(headers).toContain(en.graph.ui.table.calleesShown);
+    expect(headers).toContain(en.graph.ui.table.relationship);
     const firstRow = screen.getAllByRole('row')[1];
     expect(firstRow.textContent).toContain('z');
     expect(firstRow.textContent).toContain(en.graph.ui.table.focus);
@@ -220,7 +231,8 @@ describe('search says what is needed and ignores a repo it cannot offer', () => 
     const box = screen.getByRole('combobox', { name: en.graph.ui.search.label });
     await act(async () => { fireEvent.change(box, { target: { value: 'xy' } }); });
     await act(async () => { await new Promise((r) => setTimeout(r, 5)); });
-    expect(screen.getByRole('listbox').style.position).toBe('absolute');
+    // The list and its hint share one popover over the page.
+    expect(screen.getByRole('listbox').parentElement!.style.position).toBe('absolute');
   });
 });
 
@@ -353,20 +365,19 @@ describe('window focus checks access too, and leaving the page leaves nothing be
 
 describe('review finding and small a11y and honesty fixes', () => {
   it('names no icon word to a screen reader on the toolbar buttons', () => {
-    const p = { direction: 'any' as const, includeTests: false, canBack: true, canForward: true, hasGraph: true, tableView: false, tableOnly: false,
-      onDirection: vi.fn(), onIncludeTests: vi.fn(), onBack: vi.fn(), onForward: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn() };
+    const p = { direction: 'any' as const, includeTests: false, hasGraph: true, tableView: false, tableOnly: false,
+      onDirection: vi.fn(), onIncludeTests: vi.fn(), onFit: vi.fn(), onToggleView: vi.fn() };
     const { container } = ui(<Toolbar {...p} />);
-    expect(container.querySelectorAll('button [aria-hidden="true"]').length).toBeGreaterThanOrEqual(4);
+    expect(container.querySelectorAll('button [aria-hidden="true"]').length).toBeGreaterThanOrEqual(2);
   });
 
-  it('shows a dash, not zero, for the links of a node that has not been expanded', () => {
+  it('offers to read a node\'s links only until they have been read, and says what a row is to the centre', () => {
     const m = mergeExpand(emptyModel(), { source: 'code', nodeIds: ['block:a'] }, answerFor('block:a', ['block:b']));
-    ui(<TableTwin model={m} selection={null} onSelect={vi.fn()} onOpen={vi.fn()} onExpand={vi.fn()} onShowMore={vi.fn()} />);
-    const cells = (name: string) => screen.getByRole('rowheader', { name }).closest('tr')!.querySelectorAll('td');
-    expect(cells('block:a')[2].textContent).toBe('0');   // expanded: it has no callers among those shown
-    expect(cells('block:a')[3].textContent).toBe('1');
-    expect(cells('block:b')[2].textContent).toBe('–');   // never expanded: unknown, not none
-    expect(cells('block:b')[3].textContent).toBe('–');
+    ui(<TableTwin model={m} selection={null} focus="block:a" onSelect={vi.fn()} onOpen={vi.fn()} onExpand={vi.fn()} onShowMore={vi.fn()} />);
+    const row = (name: string) => screen.getByRole('rowheader', { name: new RegExp(`^${name}`) }).closest('tr')!;
+    expect(row('block:a').querySelector('button')).toBeNull(); // the centre, already read
+    expect(row('block:b').textContent).toContain('called by block:a');
+    expect([...row('block:b').querySelectorAll('button')].map((b) => b.textContent)).toContain(en.graph.ui.expand);
   });
 
   it('gives the search box its combobox attributes and no empty listbox', async () => {
@@ -409,6 +420,64 @@ describe('the explorer does not take focus when the page loads', () => {
 });
 
 
+describe('browser Back and Forward', () => {
+  it('moves the view and leaves the address on the entry it landed on, Back then Forward', async () => {
+    expand.mockImplementation(async (request: { nodeIds: string[] }) => answerFor(request.nodeIds[0]));
+    search = 'node=block%3Aa&at=0';
+    const view = ui(<GraphExplorer />);
+    const go = async (next: string) => {
+      search = next;
+      view.rerender(<Theme><GraphExplorer /></Theme>);
+      await act(async () => undefined);
+      await act(async () => undefined);
+    };
+    await act(async () => undefined);
+    await act(async () => undefined);
+    await go('node=block%3Ab&at=1'); // a new entry the page did not write: a new step
+    expect(useGraphStore.getState().node).toBe('block:b');
+    await go('node=block%3Aa&at=0'); // Back
+    expect([useGraphStore.getState().node, useGraphStore.getState().trailIndex]).toEqual(['block:a', 0]);
+    await go('node=block%3Ab&at=1'); // Forward
+    expect([useGraphStore.getState().node, useGraphStore.getState().trailIndex]).toEqual(['block:b', 1]);
+    expect(pushSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('the knowledge tab while Labs has it off', () => {
+  it('is not offered, and a link that asks for it opens the code graph', async () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    search = 'tab=knowledge&node=record%3Ar1';
+    ui(<GraphExplorer />);
+    await act(async () => undefined);
+    await act(async () => undefined);
+    expect(screen.queryByText('graph.knowledge.tab')).toBeNull();
+    expect(useGraphStore.getState().graphSource).toBe('code');
+    expect(replaceSpy).toHaveBeenCalledWith('/graph', { scroll: false });
+  });
+});
+
+describe('the graph page while Labs has it off', () => {
+  it('shows no explorer', () => {
+    useFeatureFlagsStore.setState({ flags: {} });
+    ui(<GraphPage />);
+    expect(screen.getByText(en.graph.ui.disabled)).toBeTruthy();
+    expect(mountedInto).toBeNull();
+  });
+});
+
+describe('an address with invalid parameters', () => {
+  it.each([
+    ['code', 'dir=bogus&types=%27%3B&at=999', '/graph'],
+    ['knowledge', 'tab=knowledge&node=block%3Aabc&at=999&dir=bogus', '/graph?tab=knowledge'],
+  ])('is cleaned on load (%s)', async (_name, query, expected) => {
+    search = query;
+    ui(<GraphExplorer />);
+    await act(async () => undefined);
+    await act(async () => undefined);
+    expect(replaceSpy).toHaveBeenCalledWith(expected, { scroll: false });
+  });
+});
+
 describe('the address filters survive the first pass and a replayed mount', () => {
   it('keeps the filters of an address that names no node, writing nothing over them', async () => {
     search = 'dir=inbound&tests=1';
@@ -439,18 +508,20 @@ describe('the address filters survive the first pass and a replayed mount', () =
   });
 });
 
-describe('the legend', () => {
-  it('uses the drawing\'s own colours, and a focus dot that follows the theme', async () => {
-    const { KIND_COLOUR } = await import('../engine/colours');
-    const { Legend } = await import('../components/legend');
-    const { container } = ui(<Legend />);
-    const dots = [...container.querySelectorAll('span[aria-hidden=true]')].map((d) => (d as HTMLElement).style.background);
-    // jsdom writes a colour back in its own notation, so the expected ones go through the same round trip.
-    const asWritten = (c: string) => {
-      const probe = document.createElement('span');
-      probe.style.background = c;
-      return probe.style.background;
-    };
-    expect(dots).toEqual([KIND_COLOUR.function, KIND_COLOUR.class, 'var(--gray-12)'].map(asWritten));
+describe('the legend is the filter', () => {
+  it('draws each kind of link in its own hue and greys out a hidden one', async () => {
+    const { FamilyChips } = await import('../components/family-chips');
+    const { container } = ui(<FamilyChips enabled={['calls', 'types', 'imports']} groups={[]} onToggle={vi.fn()} />);
+    const marks = [...container.querySelectorAll('span[aria-hidden=true]')].map((d) => (d as HTMLElement).style.cssText);
+    expect(marks[0]).toContain('var(--violet-10)');
+    expect(marks[1]).toContain('var(--orange-10)');
+    expect(marks[2]).toContain('var(--blue-10)');
+    expect(marks[3]).toContain('var(--gray-10)'); // members: hidden by default
+  });
+
+  it('colours the kinds of node apart, from the data explorer palette', async () => {
+    const { nodeColour } = await import('../engine/colours');
+    const kinds = ['function', 'method', 'class', 'interface', 'file', 'folder'];
+    expect(new Set(kinds.map(nodeColour)).size).toBe(kinds.length);
   });
 });

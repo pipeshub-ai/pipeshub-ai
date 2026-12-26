@@ -80,7 +80,8 @@ describe('CPD-1 Labs saves are audited (CW-9)', () => {
       actor: 'user:u-admin',
       changed: 'featureFlags.ENABLE_BETA_CONNECTORS,featureFlags.ENABLE_SCHEDULED_RUNS,fileUploadMaxSizeBytes',
     });
-    expect(JSON.stringify(entries)).to.not.include('2048');
+    // As a value of its own: the records hold the chain's hex hashes and times, whose digits can spell 2048.
+    expect(JSON.stringify(entries)).to.not.match(/(?<![0-9a-f])2048(?![0-9a-f])/i);
     expect(JSON.stringify(entries)).to.not.include('expected');
   });
 

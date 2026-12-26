@@ -17,10 +17,9 @@ import { captureLogRecords, newRequestId, recordsOf } from '../../../helpers/log
 type Row = Record<string, any>
 
 const CONNECTOR = 'conn-1'
-const GOOD_SNAPSHOT = {
-  statusCode: 200,
-  data: { config: { type: 'Jira', isActive: true, createdBy: 'u1', config: { sync: { selectedStrategy: 'SCHEDULED' } } } },
-}
+const GOOD_ITEM = { connectorId: CONNECTOR, type: 'Jira', orgId: 'org-1', ownerUserId: 'u1', isActive: true, sync: { selectedStrategy: 'SCHEDULED' } }
+const listing = (...items: Row[]) => ({ statusCode: 200, data: { success: true, items, hasMore: false } })
+const GOOD_SNAPSHOT = listing(GOOD_ITEM)
 
 const level = (r: Row): string => {
   const l = String(r.level).toLowerCase()
@@ -33,10 +32,14 @@ describe('Connector schedule reconcile: one line per reconcile, the cause in rea
   let requestId: string
   let clock: sinon.SinonFakeTimers
   let scheduler: { markReconcilePending: sinon.SinonStub; clearReconcilePending: sinon.SinonStub }
+  let readUris: string[]
+  let readAuth: string[]
 
   beforeEach(() => {
     records = captureLogRecords()
     requestId = newRequestId('reconcile-logging')
+    readUris = []
+    readAuth = []
     scheduler = { markReconcilePending: sinon.stub().resolves(), clearReconcilePending: sinon.stub().resolves() }
     // Only timers: the reconcile itself starts on a real setImmediate.
     clock = sinon.useFakeTimers({ toFake: ['setTimeout'] })
@@ -50,16 +53,18 @@ describe('Connector schedule reconcile: one line per reconcile, the cause in rea
   /** Saves sync settings (a 200 from the service), then lets the background reconcile run to its end. */
   const saveSync = async (read: (attempt: number) => Promise<unknown>): Promise<void> => {
     let reads = 0
-    sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake((async (_uri: string, method: HttpMethod) => {
+    sinon.stub(connectorUtils, 'executeConnectorCommand').callsFake((async (uri: string, method: HttpMethod, headers: Record<string, string>) => {
       if (method === HttpMethod.PUT) return { statusCode: 200, data: { success: true } }
+      readUris.push(uri)
+      readAuth.push(headers.Authorization)
       reads += 1
       return read(reads)
     }) as any)
-    const handler = updateConnectorInstanceFiltersSyncConfig({ connectorBackend: 'http://connector' } as any, scheduler as any)
+    const handler = updateConnectorInstanceFiltersSyncConfig({ connectorBackend: 'http://connector', scopedJwtSecret: 'scoped' } as any, scheduler as any)
     const req: any = {
       params: { connectorId: CONNECTOR },
       body: { sync: { selectedStrategy: 'SCHEDULED' } },
-      headers: {},
+      headers: { authorization: 'Bearer caller-token' },
       user: { userId: 'u1', orgId: 'org-1' },
     }
     const res: any = { status: sinon.stub().returnsThis(), json: sinon.stub().returnsThis() }
@@ -87,10 +92,44 @@ describe('Connector schedule reconcile: one line per reconcile, the cause in rea
     expect(scheduler.markReconcilePending.calledOnce).to.equal(true)
   })
 
-  it('a 2xx without the settings is ERROR (no call line reports it), then the next read is used', async () => {
+  it('reads the connector by id with a service token, not the caller\'s, and reconciles what it gets', async () => {
     const reconcile = sinon.stub(orchestrator, 'reconcileConnectorSchedule').resolves('scheduled')
 
-    await saveSync(async (attempt) => (attempt === 1 ? { statusCode: 200, data: {} } : GOOD_SNAPSHOT))
+    await saveSync(async () => GOOD_SNAPSHOT)
+
+    expect(readUris).to.deep.equal([`http://connector/api/v1/connectors/internal/all-scheduled?page=1&limit=50&connectorIds=${CONNECTOR}`])
+    expect(readAuth[0]).to.match(/^Bearer /).and.not.equal('Bearer caller-token')
+    expect(reconcile.firstCall.args[2]).to.deep.include({ connector: 'Jira', connectorId: CONNECTOR, orgId: 'org-1', userId: 'u1', isActive: true })
+    expect(reconcile.firstCall.args[2].sync).to.deep.equal({ selectedStrategy: 'SCHEDULED' })
+    expect(scheduler.clearReconcilePending.calledOnce).to.equal(true)
+  })
+
+  it('a connector of another org (the by-id read is cross-org) is ERROR other_org and never reconciled', async () => {
+    const reconcile = sinon.stub(orchestrator, 'reconcileConnectorSchedule').resolves('scheduled')
+
+    await saveSync(async () => listing({ ...GOOD_ITEM, orgId: 'org-2' }))
+
+    expect(reconcileLines().map((r) => [level(r), r.reason])).to.deep.equal([
+      ['error', 'other_org'], ['error', 'other_org'], ['error', 'other_org'], ['warn', 'snapshot_failed'],
+    ])
+    expect(reconcile.called).to.equal(false)
+    expect(scheduler.markReconcilePending.calledOnceWithExactly(CONNECTOR, 'org-1')).to.equal(true)
+  })
+
+  for (const flag of ['missing', 'deleting', 'unreadable']) {
+    it(`a connector the service answers ${flag} is DEBUG not_readable (the service logged it)`, async () => {
+      await saveSync(async () => listing({ connectorId: CONNECTOR, [flag]: true }))
+
+      expect(reconcileLines().map((r) => [level(r), r.reason])).to.deep.equal([
+        ['debug', 'not_readable'], ['debug', 'not_readable'], ['debug', 'not_readable'], ['warn', 'snapshot_failed'],
+      ])
+    })
+  }
+
+  it('a 2xx without the connector is ERROR (no call line reports it), then the next read is used', async () => {
+    const reconcile = sinon.stub(orchestrator, 'reconcileConnectorSchedule').resolves('scheduled')
+
+    await saveSync(async (attempt) => (attempt === 1 ? listing() : GOOD_SNAPSHOT))
 
     expect(reconcileLines().map((r) => [level(r), r.reason])).to.deep.equal([['error', 'no_envelope']])
     expect(reconcile.calledOnce).to.equal(true)
@@ -100,7 +139,7 @@ describe('Connector schedule reconcile: one line per reconcile, the cause in rea
   it('a 2xx without a connector type is ERROR no_type', async () => {
     sinon.stub(orchestrator, 'reconcileConnectorSchedule').resolves('scheduled')
 
-    await saveSync(async (attempt) => (attempt === 1 ? { statusCode: 200, data: { config: { isActive: true } } } : GOOD_SNAPSHOT))
+    await saveSync(async (attempt) => (attempt === 1 ? listing({ ...GOOD_ITEM, type: undefined }) : GOOD_SNAPSHOT))
 
     expect(reconcileLines().map((r) => [level(r), r.reason])).to.deep.equal([['error', 'no_type']])
   })

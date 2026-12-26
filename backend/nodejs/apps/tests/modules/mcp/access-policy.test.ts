@@ -11,6 +11,7 @@ import {
   toolTurnedOff,
 } from '../../../src/modules/mcp/access-policy'
 import { McpToolCatalog, toolArguments } from '../../../src/modules/mcp/tool-catalog'
+import * as entityTools from '../../../src/modules/mcp/entity.tools'
 import { z } from 'zod'
 import Ajv from 'ajv'
 import yaml from 'js-yaml'
@@ -35,6 +36,11 @@ function memoryStore(connected = true) {
     get: sinon.stub().callsFake(async (key: string) => data.get(key) ?? null),
     set: sinon.stub().callsFake(async (key: string, value: string) => {
       data.set(key, value)
+    }),
+    compareAndSet: sinon.stub().callsFake(async (key: string, expected: string | null, next: string) => {
+      if ((data.get(key) ?? null) !== expected) return false
+      data.set(key, next)
+      return true
     }),
   }
 }
@@ -208,6 +214,7 @@ describe('MCP access policy', () => {
       mcpServerExports.createMCPServer = sinon.stub().callsFake((opts: any) => {
         const tools: Record<string, unknown> = {
           pipeshub_search: { title: 'Semantic search', remove() {} },
+          pipeshub_agents: { title: 'Agents', remove() {} },
           ...(opts.scopes ? {} : { pipeshub_upload: { annotations: { title: 'Upload' }, remove() {} } }),
         }
         // Kept as the SDK keeps it: the catalog reads a tool's description, schema and hints from it.
@@ -232,6 +239,40 @@ describe('MCP access policy', () => {
       expect(mcpServerExports.createMCPServer.callCount, 'built once').to.equal(2)
     })
 
+    it('marks an in-repo tool as writing unless it declares readOnlyHint: true', async () => {
+      const real = entityTools.registerEntityTools
+      sinon.stub(entityTools, 'registerEntityTools').callsFake((server, deps, caps) => {
+        server.registerTool('pipeshub_entity_merge', { description: 'Merge entities.' }, async () => ({ content: [] }))
+        server.registerTool('pipeshub_entity_rename', { description: 'Rename.', annotations: { readOnlyHint: false } }, async () => ({ content: [] }))
+        server.registerTool('pipeshub_entity_peek', { description: 'Peek.', annotations: { readOnlyHint: true } }, async () => ({ content: [] }))
+        return real(server, deps, caps)
+      })
+      try {
+        const isWrite = await McpToolCatalog.isWriteTool()
+        expect(isWrite('pipeshub_entity_merge'), 'no hint').to.equal(true)
+        expect(isWrite('pipeshub_entity_rename'), 'readOnlyHint false').to.equal(true)
+        expect(isWrite('pipeshub_entity_peek')).to.equal(false)
+        expect(isWrite('pipeshub_entities'), 'the shipped entity tools only read').to.equal(false)
+        expect(isWrite('pipeshub_code_read'), 'the shipped code tools only read').to.equal(false)
+      } finally {
+        sinon.restore()
+      }
+    })
+
+    it('refuses a call to an in-repo write tool while write tools are off', async () => {
+      sinon.stub(entityTools, 'registerEntityTools').callsFake((server) => {
+        server.registerTool('pipeshub_entity_merge', { description: 'Merge entities.' }, async () => ({ content: [] }))
+        return []
+      })
+      try {
+        const body = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'pipeshub_entity_merge' } }
+        const noWrites = { enabled: true, allowWriteTools: false, disabledTools: [] }
+        expect(await toolTurnedOff(body, noWrites, () => McpToolCatalog.isWriteTool())).to.equal('pipeshub_entity_merge')
+      } finally {
+        sinon.restore()
+      }
+    })
+
     it('gives the code and entity tools the scopes the MCP endpoint checks for them, with their arguments', async () => {
       const tools = await McpToolCatalog.list()
       const code = tools.find((t) => t.name === 'pipeshub_code_read')!
@@ -242,6 +283,17 @@ describe('MCP access policy', () => {
       expect(entities.scopes).to.deep.equal(['semantic:read'])
       expect(entities.arguments.find((a) => a.name === 'action')).to.include({ type: 'enum', required: true })
       expect(entities.description).to.not.equal('')
+    })
+
+    it('lists agent:read and conversation:chat for pipeshub_agents, which the package mounts only with chat', async () => {
+      const original = oauthScopesExports.requiredOAuthScopes
+      oauthScopesExports.requiredOAuthScopes = (tool: string) => ({ pipeshub_agents: ['agent:read'] } as Record<string, string[]>)[tool]
+      try {
+        const tools = await McpToolCatalog.list()
+        expect(tools.find((t) => t.name === 'pipeshub_agents')!.scopes).to.deep.equal(['agent:read', 'conversation:chat'])
+      } finally {
+        oauthScopesExports.requiredOAuthScopes = original
+      }
     })
 
     it("takes a package tool's scopes from the package", async () => {

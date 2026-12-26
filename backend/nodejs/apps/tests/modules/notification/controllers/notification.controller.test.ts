@@ -6,9 +6,11 @@ import {
   archiveNotification,
   deleteNotification,
   getNotificationStats,
+  INotificationContextResolver,
   listNotifications,
   markAllRead,
   markRead,
+  markUnread,
   unarchiveNotification,
 } from '../../../../src/modules/notification/controllers/notification.controller';
 import {
@@ -47,6 +49,8 @@ describe('notification.controller on the repository seam', () => {
     repo = {
       insert: sinon.stub(),
       insertMany: sinon.stub(),
+      insertNew: sinon.stub(),
+      deleteByIds: sinon.stub(),
       exists: sinon.stub().resolves(false),
       list: sinon.stub().resolves([]),
       counts: sinon.stub().resolves({ unread: 2, read: 3, archived: 1 }),
@@ -64,32 +68,32 @@ describe('notification.controller on the repository seam', () => {
   afterEach(() => setNotificationRepository());
 
   it('answers 401 without a valid user, before touching the store', async () => {
-    await listNotifications({ user: {}, query: {} } as any, res, next);
+    await listNotifications()({ user: {}, query: {} } as any, res, next);
     expect(res.status.calledWith(401)).to.equal(true);
     expect(repo.list.called).to.equal(false);
   });
 
   it('lists with the caller\'s scope, the clamped page size and the status filter', async () => {
-    await listNotifications(req({ query: { limit: '500', status: 'read' } }), res, next);
+    await listNotifications()(req({ query: { limit: '500', status: 'read' } }), res, next);
     expect(repo.list.firstCall.args).to.deep.equal([{ userId, orgId }, { status: 'read', cursor: undefined, limit: 50 }]);
   });
 
   it('pages: more rows than the limit give hasMore and a cursor that resumes after the last row shown', async () => {
     const rows = [row(), row(), row()].map((r, i) => ({ ...r, createdAt: new Date(Date.UTC(2026, 4, 20, 10, 30 - i)) }));
     repo.list.resolves(rows);
-    await listNotifications(req({ query: { limit: '2' } }), res, next);
+    await listNotifications()(req({ query: { limit: '2' } }), res, next);
     const body = res.json.firstCall.args[0];
     expect(body.notifications).to.have.length(2);
     expect(body.hasMore).to.equal(true);
     expect(body.cursor).to.equal(encodeCursor({ createdAt: rows[1]!.createdAt, _id: rows[1]!._id }));
 
     repo.list.resetHistory();
-    await listNotifications(req({ query: { limit: '2', cursor: body.cursor } }), res, next);
+    await listNotifications()(req({ query: { limit: '2', cursor: body.cursor } }), res, next);
     expect(repo.list.firstCall.args[1].cursor).to.deep.equal({ createdAt: rows[1]!.createdAt, id: rows[1]!._id });
   });
 
   it('rejects a malformed cursor with 400 and does not query', async () => {
-    await listNotifications(req({ query: { cursor: 'not-a-cursor' } }), res, next);
+    await listNotifications()(req({ query: { cursor: 'not-a-cursor' } }), res, next);
     expect(res.status.calledWith(400)).to.equal(true);
     expect(repo.list.called).to.equal(false);
   });
@@ -107,11 +111,11 @@ describe('notification.controller on the repository seam', () => {
 
   it('mark read, archive, unarchive and delete use their repository calls and answer 404 when nothing matches', async () => {
     const target = id();
-    await markRead(req({ params: { id: target } }), res, next);
+    await markRead()(req({ params: { id: target } }), res, next);
     expect(repo.setStatus.calledWith({ userId, orgId }, target, 'read')).to.equal(true);
-    await archiveNotification(req({ params: { id: target } }), res, next);
+    await archiveNotification()(req({ params: { id: target } }), res, next);
     expect(repo.setStatus.calledWith({ userId, orgId }, target, 'archived')).to.equal(true);
-    await unarchiveNotification(req({ params: { id: target } }), res, next);
+    await unarchiveNotification()(req({ params: { id: target } }), res, next);
     expect(repo.unarchive.calledWith({ userId, orgId }, target)).to.equal(true);
     await deleteNotification(req({ params: { id: target } }), res, next);
     expect(repo.softDelete.calledWith({ userId, orgId }, target)).to.equal(true);
@@ -119,8 +123,30 @@ describe('notification.controller on the repository seam', () => {
 
     repo.setStatus.resolves(null);
     res.status.resetHistory();
-    await markRead(req({ params: { id: target } }), res, next);
+    await markRead()(req({ params: { id: target } }), res, next);
     expect(res.status.calledWith(404)).to.equal(true);
+  });
+
+  it('every route that answers with rows sends them as the context resolver shows them to their reader', async () => {
+    const stored = row({ payload: { shown: 'yes', hidden: 'words' } });
+    repo.list.resolves([stored]);
+    repo.setStatus.resolves(stored);
+    repo.unarchive.resolves(stored);
+    const context: INotificationContextResolver = {
+      resolve: async () => new Map([[0, { by: 'Ada' }]]),
+      shown: async (_req, rows) => rows.map((r) => ({ ...r, payload: { shown: r.payload?.shown } })),
+    };
+    const target = req({ params: { id: stored._id } });
+
+    await listNotifications(context)(target, res, next);
+    expect(res.json.lastCall.args[0].notifications).to.deep.equal([{ ...stored, payload: { shown: 'yes' }, context: { by: 'Ada' } }]);
+    for (const change of [markRead, markUnread, archiveNotification, unarchiveNotification]) {
+      await change(context)(target, res, next);
+      expect(res.json.lastCall.args[0]).to.deep.equal({ notification: { ...stored, payload: { shown: 'yes' } } });
+      await change()(target, res, next);
+      expect(res.json.lastCall.args[0], 'no resolver: as stored').to.deep.equal({ notification: stored });
+    }
+    expect(next.called).to.equal(false);
   });
 
   it('a store failure goes to next()', async () => {

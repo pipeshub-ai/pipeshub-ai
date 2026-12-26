@@ -276,6 +276,52 @@ class TestBounds:
         assert not bound.admits({"id": "outside", "connectorId": "app-1", "groupIds": []})
 
 
+class TestProjectMentions:
+    """A source named with @ in a project chat, as Node sends the turn (`applyProjectScope`): the user's own selection
+    plus the project's whole scope as `allowedFilters`, which the routes pass on as ``project_sources``."""
+
+    PROJECT = {"apps": ["app-1", "kb-1", "kb-linked"], "recordGroups": [], "records": []}
+
+    async def _scopes(self, provider: MagicMock, filters: dict) -> tuple:
+        turn = await prepare_turn_scope(provider, "u", "o", filters, project_sources=self.PROJECT)
+        return turn, *(await resolve_request_scopes(provider, "u", "o", turn))
+
+    @pytest.mark.asyncio
+    async def test_a_record_from_outside_the_project_is_cited_from_nowhere(self) -> None:
+        """A pasted or old chip: the user can read the record, but it lies outside the project."""
+        provider = _provider(
+            readable={"outside-record"},
+            records=[{"id": "r-out", "vrid": "v-out", "connectorId": "other-app"}],
+            apps=[{"id": "other-app", "vectorMembershipBackfilled": True}],
+        )
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        turn, selection, scopes = await self._scopes(
+            provider, {"apps": [], "kb": ["kb-linked"], "records": ["outside-record"]},
+        )
+        row = {"id": "r-out", "connectorId": "other-app", "groupIds": []}
+        # The user's own selection resolved to the record, and the project's bound came with the turn.
+        assert turn["projectApps"] == ["app-1", "kb-1", "kb-linked"]
+        assert selection is not None and selection.admits(row)
+        assert len(scopes) == 2
+        assert not all(scope.admits(row) for scope in scopes)
+        assert not scopes[1].admits(row)
+
+    @pytest.mark.asyncio
+    async def test_a_project_file_named_in_the_question_is_kept(self) -> None:
+        """A file of the project's own collection, which every project member can read."""
+        provider = _provider(
+            readable={"brief"},
+            records=[{"id": "r-brief", "vrid": "v-brief", "connectorId": "kb-linked"}],
+            apps=[{"id": "kb-linked", "vectorMembershipBackfilled": True}],
+        )
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        turn, selection, scopes = await self._scopes(provider, {"apps": [], "kb": ["kb-linked"], "records": ["brief"]})
+        row = {"id": "r-brief", "connectorId": "kb-linked", "groupIds": []}
+        assert turn["records"] == ["brief"]
+        assert selection is not None and len(scopes) == 2
+        assert all(scope.admits(row) for scope in scopes)
+
+
 class TestMembershipReadiness:
     @pytest.mark.asyncio
     async def test_a_selection_of_records_only_needs_no_membership(self) -> None:
@@ -425,6 +471,7 @@ def _select(graph, *, readable=(), groups=(), records=(), apps=None) -> None:
 
 
 class TestSearchInsideASelection:
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_the_permission_query_sees_only_the_apps_the_selection_touches(
         self, retrieval_service, mock_graph_provider, mock_vector_db_service,
@@ -518,6 +565,7 @@ class TestSearchInsideASelection:
 
         assert result["status"] == Status.SELECTION_NOT_READY.value
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_app_only_request_asks_nothing_about_a_selection(
         self, retrieval_service, mock_graph_provider,
@@ -616,6 +664,15 @@ class TestConnectionLimit:
         assert turn["strictScope"] is True
         assert (turn["connectionApps"], turn["connectionRecordGroups"]) == (["a"], ["g"])
 
+    def test_a_strict_request_that_picks_nothing_keeps_its_empty_pick(self) -> None:
+        """A project's search clamped to nothing is strict: the limit bounds it, it does not become its pick."""
+        turn = mod.within_connection(
+            {"apps": [], "kb": [], "strictScope": True}, {"apps": ["a"], "recordGroups": ["g"], "records": []},
+        )
+        assert (turn["apps"], turn["kb"]) == ([], [])
+        assert "recordGroups" not in turn and turn["strictScope"] is True
+        assert (turn["connectionApps"], turn["connectionRecordGroups"]) == (["a"], ["g"])
+
     def test_a_request_that_picks_something_keeps_its_pick_inside_the_bound(self) -> None:
         """The pick may be anything; the bound drops every hit outside the limit."""
         turn = mod.within_connection({"apps": ["other"]}, {"apps": ["a"]})
@@ -699,3 +756,89 @@ class TestConnectionLimit:
         provider = _provider()
         provider.get_user_by_user_id = AsyncMock(return_value=None)
         assert await mod.outside_connection(provider, "u", "o", ["r"], {"apps": ["a"]}) == {"r"}
+
+
+class TestSelectionAppsUnderAConnectionLimit:
+    """The apps a turn's scan runs on, when the turn is limited to a folder."""
+
+    @staticmethod
+    def _graph() -> MagicMock:
+        rows = {"g-in": "app-in", "g-out": "app-out"}
+        provider = _provider(readable=set(rows))
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        provider.get_selection_nodes = AsyncMock(side_effect=lambda org_id, *, group_ids=(), **_: {
+            "groups": [{"id": g, "connectorId": rows[g]} for g in group_ids if g in rows], "records": [],
+        })
+        provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": a, "vectorMembershipBackfilled": True} for a in rows.values()
+        ])
+        return provider
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_picks_nothing_runs_on_the_app_of_the_limit_folder(self) -> None:
+        turn = await prepare_turn_scope(
+            self._graph(), "u", "o", {}, connection_sources={"apps": [], "recordGroups": ["g-in"], "records": []},
+        )
+        assert turn["selectionApps"] == ["app-in"] and turn["strictScope"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_folder_of_another_app_named_by_the_request_is_never_scanned(self) -> None:
+        turn = await prepare_turn_scope(
+            self._graph(), "u", "o", {"recordGroups": ["g-out"]},
+            connection_sources={"apps": [], "recordGroups": ["g-in"], "records": []},
+        )
+        assert turn["selectionApps"] == []
+
+    @pytest.mark.asyncio
+    async def test_an_app_the_request_names_outside_the_limit_is_not_recorded(self) -> None:
+        turn = await prepare_turn_scope(
+            self._graph(), "u", "o", {"apps": ["app-in", "app-out"], "recordGroups": ["g-in"]},
+            connection_sources={"apps": [], "recordGroups": ["g-in"], "records": []},
+        )
+        assert turn["selectionApps"] == ["app-in"]
+
+    @pytest.mark.asyncio
+    async def test_a_request_naming_only_apps_records_those_the_folder_limit_reaches(self) -> None:
+        turn = await prepare_turn_scope(
+            self._graph(), "u", "o", {"apps": ["app-in", "app-out"]},
+            connection_sources={"apps": [], "recordGroups": ["g-in"], "records": []},
+        )
+        assert turn["selectionApps"] == ["app-in"] and turn["strictScope"] is True
+
+    @pytest.mark.asyncio
+    async def test_a_request_naming_only_apps_records_nothing_when_the_caller_is_unknown(self) -> None:
+        graph = self._graph()
+        graph.get_user_by_user_id = AsyncMock(return_value=None)
+        turn = await prepare_turn_scope(
+            graph, "u", "o", {"apps": ["app-in"]},
+            connection_sources={"apps": [], "recordGroups": ["g-in"], "records": []},
+        )
+        assert turn["selectionApps"] == []
+
+    @pytest.mark.asyncio
+    async def test_without_a_limit_the_selection_apps_are_as_before(self) -> None:
+        turn = await prepare_turn_scope(self._graph(), "u", "o", {"recordGroups": ["g-out"]})
+        assert turn["selectionApps"] == ["app-out"]
+
+
+class TestVectorReadinessIsOnlyForCallersThatSearchTheIndex:
+    @staticmethod
+    def _graph() -> MagicMock:
+        provider = _provider(readable={"g"}, groups=[{"id": "g", "connectorId": "app-1"}])
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        provider.get_nodes_by_field_in = AsyncMock(return_value=[
+            {"id": "app-1", "vectorMembershipBackfilled": False},
+        ])
+        return provider
+
+    @pytest.mark.asyncio
+    async def test_a_selection_in_an_app_not_backfilled_fails_the_turn_by_default(self) -> None:
+        with pytest.raises(SelectionNotReadyError):
+            await prepare_turn_scope(self._graph(), "u", "o", {"recordGroups": ["g"]})
+
+    @pytest.mark.asyncio
+    async def test_a_caller_that_reads_no_vector_index_is_not_held_to_it(self) -> None:
+        turn = await prepare_turn_scope(
+            self._graph(), "u", "o", {"recordGroups": ["g"]}, require_vector_ready=False,
+        )
+        assert turn["selectionApps"] == ["app-1"]

@@ -69,7 +69,7 @@ describe('DesktopProxySocketGateway session checks', () => {
 
   const makeGateway = (sessions: Record<string, sinon.SinonStub>) =>
     new DesktopProxySocketGateway(
-      { verifyToken: sinon.stub().resolves({ userId: USER, orgId: ORG, role: 'member', iat: 1_000, email: 'old@x.com' }) } as never,
+      { verifyToken: sinon.stub().resolves({ userId: USER, orgId: ORG, role: 'member', iat: 1_000, sst: 1_000_250, email: 'old@x.com' }) } as never,
       sessions as never,
     ) as any
 
@@ -97,7 +97,7 @@ describe('DesktopProxySocketGateway session checks', () => {
       expect(socket.data).to.deep.equal({
         userId: USER,
         orgId: ORG,
-        issuedAt: 1_000,
+        sessionStart: 1_000_250,
         email: 'old@x.com',
       })
       expect(findSessionRefusal.firstCall.args[0]).to.include({ userId: USER, orgId: ORG })
@@ -143,23 +143,23 @@ describe('DesktopProxySocketGateway session checks', () => {
 
     it('disconnects only the sockets whose session no longer holds', async () => {
       // The token's email, not the account's current one, is what gets re-checked.
-      const revoked = makeSocket({ userId: USER, orgId: ORG, issuedAt: 1_000, email: 'old@x.com' })
-      const live = makeSocket({ userId: OTHER, orgId: ORG, issuedAt: 1_000 })
+      const revoked = makeSocket({ userId: USER, orgId: ORG, sessionStart: 1_000_250, email: 'old@x.com' })
+      const live = makeSocket({ userId: OTHER, orgId: ORG, sessionStart: 1_000_300 })
       const findSessionRefusals = sinon.stub().resolves(['This account is disabled', null])
       const gateway = withSockets(makeGateway({ findSessionRefusals }), [revoked, live])
 
       await gateway.disconnectRevokedSessions()
 
       expect(findSessionRefusals.firstCall.args[0]).to.deep.equal([
-        { userId: USER, orgId: ORG, iat: 1_000, email: 'old@x.com' },
-        { userId: OTHER, orgId: ORG, iat: 1_000, email: undefined },
+        { userId: USER, orgId: ORG, sst: 1_000_250, email: 'old@x.com' },
+        { userId: OTHER, orgId: ORG, sst: 1_000_300, email: undefined },
       ])
       expect(revoked.disconnect.calledOnceWith(true)).to.equal(true)
       expect(live.disconnect.called).to.equal(false)
     })
 
     it('leaves every socket up when the re-check fails', async () => {
-      const socket = makeSocket({ userId: USER, orgId: ORG, issuedAt: 1_000 })
+      const socket = makeSocket({ userId: USER, orgId: ORG, sessionStart: 1_000_250 })
       const gateway = withSockets(
         makeGateway({ findSessionRefusals: sinon.stub().rejects(new Error('mongo down')) }),
         [socket],

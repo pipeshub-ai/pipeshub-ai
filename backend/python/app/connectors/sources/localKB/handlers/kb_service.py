@@ -1,8 +1,12 @@
 import asyncio
 import base64
 import json
+import re
 import uuid
 import weakref
+from collections.abc import Mapping
+from functools import partial
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Literal, Optional, Union
 
 from app.config.constants.arangodb import (
@@ -37,17 +41,28 @@ from app.connectors.services.storage_release import (
     record_pending_storage_release,
     release_connector_storage,
 )
-from app.connectors.services.trash_purge import load_purge_settings
+from app.connectors.services.paid_results_cleanup import (
+    connector_record_ids,
+    purge_paid_results,
+    purge_paid_results_of_gone,
+)
+from app.connectors.services.conversation_redaction_intents import (
+    record_redaction_intent,
+    settle_after_delete,
+)
 from app.connectors.services.vector_cleanup_events import (
+    STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
     build_connector_cleanup_events,
     build_gone_connector_cleanup_events,
     build_stored_document_cleanup_events,
     log_cleanup_publish_failure,
 )
-from app.connectors.core.base.data_processor.data_source_entities_processor import RestoreRefused
-from app.core.org_context import current_org_id
+from app.core.db.errors import CommitOutcomeUnknown
+from app.core.org_context import bound_org_id, current_org_id
 from app.connectors.sources.localKB.handlers.delete_lease import hold_delete_lease
 from app.connectors.sources.localKB.push.contract import is_pushed_revision
+from app.connectors.sources.localKB.upload_grant import GrantedDocument
+from app.agents.knowledge_cleanup import drop_from_agent_knowledge
 from app.harness.knowledge.service import KnowledgePublications, container_id
 from app.models.entities import FileRecord, RecordType, SourcePerson
 from app.models.source_dates import (
@@ -57,15 +72,14 @@ from app.models.source_dates import (
     parse_origin,
     upload_origin,
 )
-from app.modules.indexing.record_republish import reembeds_from_storage
-from app.modules.retrieval.selection_scope import CONNECTION_OUTSIDE_MESSAGE
 from app.services.cache.invalidation_hooks import notify_kb_records_changed, notify_principals_changed
-from app.services.featureflag.platform_settings import is_soft_delete_enabled
 from app.services.graph_db.common.cascade_retry import CASCADE_ATTEMPTS
 from app.services.graph_db.common.cascade_retry import backoff as cascade_backoff
 from app.services.graph_db.entity_index_queries import APP_STATUS_DELETING
 from app.services.graph_db.common.record_visibility import RecordVisibility, is_live_record
-from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH, RESTORED_AT_FIELD
+from app.services.graph_db.common.utils import KB_MAX_FOLDER_DEPTH
+from app.services.graph_db.common.utils import file_extension_key
+from app.services.storage_documents import KB_UPLOADS_PREFIX, StorageDocuments, StorageUploadError
 from app.services.messaging.lanes.lifecycle import (
     assign_lane_to_new_connector,
     free_lane_of_deleted_connector,
@@ -74,10 +88,12 @@ from app.services.graph_db.interface.graph_db_provider import (
     IGraphDBProvider,
     MoveDestinationMissing,
 )
+from app.utils import error_class
+from app.utils.encryption.encryption_service import SecretUnavailable
 from app.utils.retry import retry_async
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_caller_user
-from app.utils.user_messages import PEOPLE_GONE, action_failed, folder_in_trash, not_found
+from app.utils.user_messages import DATABASE_UNREACHABLE, PEOPLE_GONE, action_failed, folder_in_trash
 
 if TYPE_CHECKING:
     from app.connectors.core.base.data_processor.data_source_entities_processor import (
@@ -106,24 +122,17 @@ ConnectionCheck = Callable[[str, list[str], list[dict]], Awaitable[set[str]]]
 RESTORE_FILE_ROLES = ("OWNER", "WRITER")
 RESTORE_BATCH_ROLES = ("OWNER", "WRITER")
 MAX_RESTORE_RECORD_IDS = 100
+MAX_ABANDONED_UPLOAD_IDS = 500
 # "name (restored)", "name (restored 2)", ... before giving up on a free name.
-MAX_RESTORED_NAME_ATTEMPTS = 50
-RESTORE_TURNED_OFF_REASON = (
-    "Restoring deleted items is turned off in this workspace. Ask an admin to turn on "
-    "\"Move Deleted Records to the Trash\" in Labs, then try again."
-)
-TRASH_TURNED_OFF_REASON = (
-    "The trash is turned off in this workspace. Ask an admin to turn on "
-    "\"Move Deleted Records to the Trash\" in Labs, then try again."
-)
-TRASH_NEEDS_EDIT_ACCESS_REASON = (
-    "You need edit access to this collection to see and restore its deleted items. "
-    "Ask the collection's owner for edit access."
-)
+# A collection delete is permanent, so a collection has no trash to list or restore from. Items trashed before that
+# stay hidden until the purge removes them.
+RESTORE_TURNED_OFF_REASON = "Deleting from a collection is permanent, so deleted items can't be restored."
+TRASH_TURNED_OFF_REASON = "Deleting from a collection is permanent, so a collection has no deleted items to list."
 DEFAULT_TRASH_PAGE_SIZE = 25
-MAX_TRASH_PAGE_SIZE = 100
+# A listing's total counts this many items at most and says so (``totalCapped``), as the knowledge hub's does: past it, "10,000+".
+TOTAL_CAP = 10_000
 # The trash list counts this many delete batches at most, and page numbers reach no further; nextCursor goes on.
-TRASH_TOTAL_CAP = 10_000
+TRASH_TOTAL_CAP = TOTAL_CAP
 MAX_TRASH_CURSOR_LENGTH = 1024
 PAGE_BEYOND_LIMIT = "PAGE_BEYOND_LIMIT"
 TRASH_PAGE_BEYOND_LIMIT_REASON = (
@@ -142,14 +151,38 @@ FOLDER_DEPTH_LIMIT_REASON = (
     f"Folders can be nested at most {KB_MAX_FOLDER_DEPTH} levels deep. "
     "Move this content higher up, or flatten some of the folders."
 )
+UPLOAD_PATH_SEGMENT_REASON = (
+    'An upload path cannot have a folder named ".", ".." or only whitespace, or an empty '
+    "segment: each would create a folder with that literal name. Remove those segments "
+    "from the path and retry."
+)
+# Same wording as the gateway's FOLDER_NAME_DOT_MESSAGE, so both layers refuse alike.
+FOLDER_NAME_SEPARATOR_REASON = 'Folder names cannot contain "/" or "\\".'
+FOLDER_NAME_DOT_REASON = 'Folder names cannot be ".", ".." or only whitespace.'
 MOVE_INTO_ACTION = "move items into it"
 
 KB_BEING_DELETED_REASON = "This knowledge base is being deleted, so it can't be changed."
+# A request with no organization bound reads no user at all: the same answer the routes give for a missing orgId.
+NO_ORG_REASON = "userId and orgId are required"
+
+
+def _no_org() -> dict:
+    return {"success": False, "code": 400, "reason": NO_ORG_REASON}
+
+
 OWNER_USER_ID_HIDDEN_ONLY_REASON = (
     "ownerUserId is only valid when creating a hidden knowledge base"
 )
 HIDDEN_GRANTS_ONLY_REASON = (
     "Initial member grants are only valid when creating a hidden knowledge base"
+)
+KB_CREATED_SHARING_UNFINISHED_REASON = (
+    "The knowledge base was created, but sharing it with everyone could not be finished. "
+    "Share it again instead of creating it again."
+)
+KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON = (
+    "The new people were added, but the role change for people already in this knowledge base "
+    "could not be saved. Change their role again."
 )
 
 
@@ -199,8 +232,6 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "update_record": "write",
     "delete_records_in_kb": "write",
     "delete_records_in_folder": "write",
-    "restore_record": "write",
-    "restore_records": "write",
     "create_kb_permissions": "write",
     "update_kb_permission": "write",
     "remove_kb_permission": "write",
@@ -210,13 +241,17 @@ KB_METHOD_CLASS: dict[str, Literal["write", "read", "exempt"]] = {
     "move_record": "write",
     "get_knowledge_base": "read",
     "list_user_knowledge_bases": "read",
-    "list_trash": "read",
     "list_kb_permissions": "read",
     "get_kb_children": "read",
     "get_folder_children": "read",
     "create_knowledge_base": "exempt",
     "delete_knowledge_base": "exempt",
     "finish_delete": "exempt",
+    "delete_unchecked": "exempt",
+    "abandon_uploads": "exempt",
+    "restore_record": "exempt",
+    "restore_records": "exempt",
+    "list_trash": "exempt",
 }
 
 _KEEP_STATUS = object()
@@ -226,6 +261,37 @@ def folder_levels_in_path(file_path: str) -> int:
     """Folder levels a relative upload path adds: 'a/b/c.txt' -> 2."""
     parts = [part for part in (file_path or "").split("/") if part]
     return max(len(parts) - 1, 0)
+
+
+def is_dot_folder_name(name: str) -> bool:
+    """Whether a folder name is really a path component: "." or ".." once trimmed.
+
+    The gateway refuses these (and blank names) for folder create and rename; this
+    is the same rule for callers that reach the connector directly. Any other name
+    with dots (".env", "..keep", "...", "a.b") is a real name.
+    """
+    return name.strip() in (".", "..")
+
+
+def upload_path_has_invalid_segment(file_path: str) -> bool:
+    """Whether a relative upload path has a segment that would mint a bogus folder.
+
+    Each "/"-joined segment of an upload path becomes a folder (the last becomes
+    the file), and those folder names are stored as sent. So a folder segment
+    that is ".", ".." or blank once trimmed (the gateway refuses the same names
+    for folder create and rename), or an empty segment anywhere ("a//b.txt",
+    "/a.txt", "a/"), would create a real folder with that literal name. The
+    file segment is held to "."/".." and empty only: the file's own name comes
+    from the record, not the path. Names like "..txt", ".env" or "..." are left
+    alone. An empty path (a file uploaded to the root) has no folder segments
+    and is fine.
+    """
+    if not file_path:
+        return False
+    *folders, leaf = file_path.split("/")
+    if any(not folder.strip() or is_dot_folder_name(folder) for folder in folders):
+        return True
+    return leaf.strip() in ("", ".", "..")
 
 
 def restored_name(name: str, attempt: int, *, is_file: bool) -> str:
@@ -251,6 +317,28 @@ def _mutation_succeeded(result: object) -> bool:
     if isinstance(result, dict):
         return bool(result.get("success"))
     return bool(result)
+
+
+def _after_write(refusal: dict | None, landed_reason: str) -> dict | None:
+    """A refusal from a step after a write landed: a 503 says nothing was done and invites a retry, so it is a 500."""
+    if (refusal or {}).get("code") == 503:
+        return {"success": False, "code": 500, "reason": landed_reason}
+    return refusal
+
+
+def _store_unavailable() -> dict:
+    """The store could not answer just now: ``kb_router`` sends it as a 503 with ``Retry-After``."""
+    return {"success": False, "code": 503, "reason": DATABASE_UNREACHABLE}
+
+
+def _failed(error: Exception, reason: str) -> dict:
+    """A method's catch-all answer: the store's 503 for a failure it could not answer just now
+    (``error_class.retry_later``), else a 500 with ``reason``. A commit whose outcome is unknown stays 500, as in
+    ``request_log``: the write may have landed, and a retried create makes a second knowledge base. A dict, not a
+    raise: ``_after_write`` and ``restore_records`` read the answer of a method they call."""
+    if error_class.retry_later(error) and not error_class.chain_or_members_have(error, CommitOutcomeUnknown):
+        return _store_unavailable()
+    return {"success": False, "code": 500, "reason": reason}
 
 
 def _deleted() -> dict:
@@ -292,6 +380,13 @@ def _provider_refusal_code(result: object) -> Optional[int]:
     return code if _CLIENT_ERROR_MIN <= code < _SERVER_ERROR_MIN else None
 
 
+def _children_pagination(page: int, limit: int, total: int) -> dict:
+    """The pagination of a collection's or a folder's listing: the total and the pages stop at ``TOTAL_CAP`` (``totalCapped``); whether a next page exists is the exact answer."""
+    shown = min(total, TOTAL_CAP)
+    pages = (shown + limit - 1) // limit
+    return {"page": page, "limit": limit, "totalItems": shown, "totalPages": pages, "hasNext": page * limit < total, "hasPrev": page > 1, "totalCapped": total > TOTAL_CAP}
+
+
 def _browse_failure(result: object, missing: str, action: str) -> dict:
     """Turn a failed provider browse into something a person can act on."""
     if _provider_refusal_code(result) == 404:
@@ -299,11 +394,64 @@ def _browse_failure(result: object, missing: str, action: str) -> dict:
     return {"success": False, "code": 500, "reason": action_failed(action)}
 
 
+# What a user chooses about their own upload. Everything else on the record (keys, ids, org, connector,
+# storage document, paths, URLs, type, origin, revision, delete state, access rule, uploader) comes from the
+# signed grant (key, document, MIME type, extension) or is computed by the server; any other key in the body
+# is ignored. These fields only describe the user's own file, so they are normalised, never a reason to refuse
+# an upload: only a name that is empty once cleaned makes a file unusable.
+MAX_UPLOAD_NAME = 255  # the length the API allows for a KB or folder name (api/models.py)
+NAME_TOO_LONG_REASON = f"This name is too long. Use at most {MAX_UPLOAD_NAME} characters."
+_MAX_UPLOAD_SIZE = 1 << 42
+_MAX_UPLOAD_TIME = 1 << 53
+_UPLOAD_EXTENSION = re.compile(r"[A-Za-z0-9_+-]{1,32}")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+class UnusableUploadError(ValueError):
+    """The file has no usable name."""
+
+
+def _clean_upload_name(record_dict: dict, file_dict: dict) -> str:
+    name = file_dict.get("name") if file_dict.get("name") is not None else record_dict.get("recordName")
+    if not isinstance(name, str):
+        raise UnusableUploadError("file has no name")
+    name = _CONTROL_CHARS.sub("", name).strip()[:MAX_UPLOAD_NAME].strip()
+    if not name:
+        raise UnusableUploadError("file name is empty")
+    return name
+
+
+def _upload_extension(granted_extension: str) -> Optional[str]:
+    """The extension the gateway computed from the file name (it sends the name without it), cleaned: no leading
+    dot, lower-case, and none if outside the safe pattern. The body's own extension is never used."""
+    extension = granted_extension.lstrip(".").lower()
+    return extension if _UPLOAD_EXTENSION.fullmatch(extension) else None
+
+
+def _upload_time(value: Any, default: int) -> int:  # noqa: ANN401
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or not 0 <= value <= _MAX_UPLOAD_TIME:
+        return default
+    return int(value)
+
+
+def checked_upload_fields(record_dict: dict, file_dict: dict, now: int) -> dict[str, Any]:
+    """The only fields of an uploaded file taken from the body (name, size, times), normalised. Raises
+    UnusableUploadError for a file with no usable name; nothing else is a reason to refuse."""
+    name = _clean_upload_name(record_dict, file_dict)
+    size = record_dict.get("sizeInBytes", file_dict.get("sizeInBytes"))
+    return {
+        "name": name,
+        "size": size if type(size) is int and 0 <= size <= _MAX_UPLOAD_SIZE else None,
+        "source_created": _upload_time(record_dict.get("sourceCreatedAtTimestamp"), now),
+        "source_modified": _upload_time(record_dict.get("sourceLastModifiedTimestamp"), now),
+    }
+
+
 # The duplicate-name check reads the parent's names, then the write lands several
-# awaits later, so two uploads of one name at the same moment both pass the check.
-# Neither graph backend has a uniqueness constraint over (parent, name, type), so
-# uploads to one KB are serialised here. This covers one process only: replicas of
-# the connectors service can still race.
+# awaits later, so two uploads (or folder creates) of one name at the same moment
+# both pass the check. Neither graph backend has a uniqueness constraint over
+# (parent, name, type), so uploads and folder creates in one KB are serialised here.
+# This covers one process only: replicas of the connectors service can still race.
 _UPLOAD_LOCKS: "weakref.WeakValueDictionary[str, asyncio.Lock]" = weakref.WeakValueDictionary()
 
 
@@ -351,6 +499,14 @@ def _trash_cursor_position(cursor: str, kb_id: str, *, files_only: bool) -> tupl
     return deleted_at, batch_id
 
 
+class _MoveRefused(Exception):
+    """A move that a write since its first check made impossible; nothing was moved. ``answer`` is the caller's."""
+
+    def __init__(self, answer: dict) -> None:
+        super().__init__("the move was refused")
+        self.answer = answer
+
+
 class KnowledgeBaseService:
     """Data handler for knowledge base operations."""
 
@@ -372,6 +528,19 @@ class KnowledgeBaseService:
         # Needed to resolve the storage endpoint for upload signed-url routes.
         self.config_service = config_service
 
+    async def _read_or_refusal[T](self, read: Awaitable[T]) -> tuple[T | None, dict | None]:
+        """(``read``'s answer, None); (None, a 503 refusal) when the graph store could not answer it.
+
+        The refusal is what ``get_document_or_503`` answers, as a dict: ``kb_router`` sends a 503 with ``Retry-After``.
+        Pass a read made with ``raise_on_error=True``; without it a failed read is None, which reads as absent.
+        """
+        try:
+            return await read, None
+        except Exception as e:
+            # Logged here: the exception stops here, so no cause reaches the request log. A driver's text can quote what was sent.
+            error_class.log_failure(self.logger, "kb.store_read.failed", e, include_error_text=False)
+            return None, _store_unavailable()
+
     def _mutation_failure(self, result: object, action: str) -> dict:
         """Turn a failed graph-provider write into something a person can act on.
 
@@ -382,7 +551,8 @@ class KnowledgeBaseService:
         code = _provider_refusal_code(result)
         if code is not None and isinstance(result, dict) and result.get("reason"):
             return {"success": False, "code": code, "reason": result["reason"]}
-        self.logger.error("❌ Graph provider could not %s: %s", action, result)
+        # The provider's own text can carry driver detail: the log names the action and the code only.
+        self.logger.error("❌ Graph provider could not %s (code %s)", action, result.get("code") if isinstance(result, dict) else None)
         return {"success": False, "code": 500, "reason": action_failed(action)}
 
     async def _destination_folder_refusal(
@@ -408,12 +578,17 @@ class KnowledgeBaseService:
             "reason": folder_in_trash((folder or {}).get("recordName"), action),
         }
 
-    async def _exceeds_folder_depth(self, parent_folder_id: Optional[str], added_levels: int) -> bool:
+    async def _exceeds_folder_depth(
+        self, parent_folder_id: Optional[str], added_levels: int, transaction: str | None = None
+    ) -> bool:
         """Would adding *added_levels* folder levels under *parent_folder_id*
         (None = collection root) go past KB_MAX_FOLDER_DEPTH?"""
         if added_levels <= 0:
             return False
-        base = await self.graph_provider.get_folder_depth(parent_folder_id) if parent_folder_id else 0
+        base = (
+            await self.graph_provider.get_folder_depth(parent_folder_id, transaction=transaction)
+            if parent_folder_id else 0
+        )
         return base + added_levels > KB_MAX_FOLDER_DEPTH
 
     def _validation_failure(self, result: object, action: str) -> dict:
@@ -430,6 +605,7 @@ class KnowledgeBaseService:
         permission_denied_reason: Optional[str] = None,
         *,
         for_write: bool = False,
+        org_id: str | None = None,
     ) -> tuple[Optional[str], Optional[str], Optional[Dict]]:
         """
         Resolve user + KB access in one place, minimising DB round-trips.
@@ -452,8 +628,16 @@ class KnowledgeBaseService:
                 insufficient (overrides the generic message).
             for_write: refuse (409) a KB that is being deleted. Checked after the role, so
                 a caller with no access cannot learn that the KB is being deleted.
+            org_id: the request's org when the caller has it; else the bound one. With neither, no user is read.
         """
-        user = await get_caller_user(self.graph_provider, user_id)
+        org_id = org_id or bound_org_id()
+        if not org_id:
+            return None, None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+        )
+        if refusal:
+            return None, None, refusal
         if not user:
             self.logger.warning(f"⚠️ User not found: {user_id}")
             return None, None, {
@@ -471,11 +655,12 @@ class KnowledgeBaseService:
                 f"❌ User record for {user_id} has no 'id' or '_key' field — "
                 f"keys present: {list(user.keys())}"
             )
-            return None, None, {"success": False, "code": 500, "reason": "Internal error: user record is malformed"}
+            return None, None, {"success": False, "code": 500, "reason": action_failed("check your access")}
 
         # Check permission first — if the user has any role, the KB must exist
         # (see invariant assumption in the docstring above).
-        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key)
+        # The request's org (a job binds none and gets no role): never the org of a team or collection
+        user_role = await self.graph_provider.get_user_kb_permission(kb_id, user_key, org_id=org_id or _ambient_org())
 
         if not user_role:
             # No permission edge at all → 404 (do NOT reveal whether the KB exists;
@@ -517,7 +702,9 @@ class KnowledgeBaseService:
         """Resolve Mongo userIds to graph user _keys for KB permission graph ops."""
         if not user_ids:
             return [], None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return None, _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         try:
             mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -545,7 +732,9 @@ class KnowledgeBaseService:
         """Error dict unless every team exists in the requester's org."""
         if not team_ids:
             return None
-        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+        if not bound_org_id():
+            return _no_org()
+        requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
         org_id = requester.get("orgId") if requester else None
         teams = await self.graph_provider.get_nodes_by_field_in(
             CollectionNames.TEAMS.value, "id", team_ids, ["id", "orgId"]
@@ -571,6 +760,7 @@ class KnowledgeBaseService:
         parent_folder_id: Optional[str],
         folder_name: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for folder name conflicts with siblings in the same parent.
@@ -582,6 +772,7 @@ class KnowledgeBaseService:
             folder_name=folder_name,
             parent_folder_id=parent_folder_id,
             exclude_folder_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_folder:
@@ -609,6 +800,7 @@ class KnowledgeBaseService:
         file_name: str,
         mime_type: str,
         exclude_record_id: str,
+        transaction: str | None = None,
     ) -> Optional[Dict]:
         """
         Check for file name conflicts with siblings in the same parent.
@@ -621,6 +813,7 @@ class KnowledgeBaseService:
             mime_type=mime_type,
             parent_folder_id=parent_folder_id,
             exclude_record_id=exclude_record_id,
+            transaction=transaction,
         )
         
         if existing_file:
@@ -651,8 +844,10 @@ class KnowledgeBaseService:
 
         owner_user_id (hidden KBs only) is who becomes createdBy/OWNER — the
         project owner, not whoever triggered first use. The authenticated
-        caller, if different, is granted WRITER in the same write so they can
-        upload immediately without becoming an immovable creator.
+        caller, if different, is granted only the role they are listed with
+        (writer_user_ids / reader_user_ids), in the same write. A caller who is
+        in the project through a team gets no grant of their own: it would
+        outlive the team's access.
         """
         try:
             self.logger.info(f"🚀 Creating KB '{name}' for user {user_id} in org {org_id}")
@@ -673,7 +868,11 @@ class KnowledgeBaseService:
                 return {"success": False, "code": 400, "reason": reason}
 
             # Step 1: Look up user
-            user = await get_caller_user(self.graph_provider, user_id)
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found: {user_id}")
                 return {
@@ -689,7 +888,7 @@ class KnowledgeBaseService:
             created_by = user_id
             owner_key = requester_key
             if owner_user_id and owner_user_id != user_id:
-                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id)
+                owner = await self.graph_provider.get_user_by_user_id(user_id=owner_user_id, org_id=org_id)
                 if not owner:
                     self.logger.warning(f"⚠️ Owner not found in org {org_id}: {owner_user_id}")
                     return {
@@ -712,10 +911,13 @@ class KnowledgeBaseService:
                 created_by = owner_user_id
                 owner_key = owner.get("id") or owner.get("_key")
 
-            # The requester already has WRITER (or OWNER) from the create
-            # write. A direct-viewer who is an editor via a team still
-            # arrives in extra_readers from the project member row — sharing
-            # that would demote them and block the upload they just started.
+            # The create write grants the owner and a listed caller; share the rest.
+            requester_role = (
+                "OWNER" if requester_key == owner_key
+                else "WRITER" if user_id in extra_writers
+                else "READER" if user_id in extra_readers
+                else None
+            )
             already_granted = {user_id, created_by}
             extra_writers = [uid for uid in extra_writers if uid not in already_granted]
             extra_readers = [uid for uid in extra_readers if uid not in already_granted]
@@ -765,12 +967,12 @@ class KnowledgeBaseService:
                     timestamp=timestamp,
                 )
             ]
-            if requester_key != owner_key:
+            if requester_role and requester_key != owner_key:
                 permission_edges.append(
                     _user_kb_permission_edge(
                         from_id=requester_key,
                         kb_id=kb_key,
-                        role="WRITER",
+                        role=requester_role,
                         timestamp=timestamp,
                     )
                 )
@@ -846,9 +1048,9 @@ class KnowledgeBaseService:
                 extra_teams,
             )
             if share_error:
-                return share_error
+                # A retry would write a second knowledge base: each create makes a new kb_key.
+                return _after_write(share_error, KB_CREATED_SHARING_UNFINISHED_REASON)
 
-            caller_role = "OWNER" if requester_key == owner_key else "WRITER"
             self.logger.info(f"✅ KB '{name}' created successfully: {kb_key}")
             return {
                 "id": kb_data["id"],
@@ -856,16 +1058,13 @@ class KnowledgeBaseService:
                 "createdAtTimestamp": kb_data["createdAtTimestamp"],
                 "updatedAtTimestamp": kb_data["updatedAtTimestamp"],
                 "success": True,
-                "userRole": caller_role,
+                # Not listed: they read through a team's grant at least.
+                "userRole": requester_role or "READER",
             }
 
         except Exception as e:
             self.logger.error(f"❌ KB creation failed for '{name}': {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("create this knowledge base")
-            }
+            return _failed(e, action_failed("create this knowledge base"))
 
     async def _validate_hidden_member_grants(
         self,
@@ -933,7 +1132,6 @@ class KnowledgeBaseService:
             )
 
             if result:
-                self.logger.info(f"Knowledge base retrieved successfully: {result}")
                 return result
             else:
                 self.logger.warning("Knowledge base not found after permission check")
@@ -941,11 +1139,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to get knowledge base: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("open this knowledge base"),
-                "code": 500
-            }
+            return _failed(e, action_failed("open this knowledge base"))
 
     async def list_user_knowledge_bases(
         self,
@@ -963,8 +1157,11 @@ class KnowledgeBaseService:
             self.logger.info(f" Listing knowledge bases for user {user_id}")
 
             self.logger.info(f"Looking up user by user_id: {user_id}")
-            user = await get_caller_user(self.graph_provider, user_id)
-
+            user, refusal = await self._read_or_refusal(
+                get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=org_id)
+            )
+            if refusal:
+                return refusal
             if not user:
                 self.logger.warning(f"⚠️ User not found for user_id: {user_id}")
                 return {
@@ -978,7 +1175,7 @@ class KnowledgeBaseService:
             skip = (page - 1) * limit
 
             # Validate sort parameters
-            valid_sort_fields = ["name", "updatedAtTimestamp", "updatedAtTimestamp", "userRole"]
+            valid_sort_fields = ["name", "createdAtTimestamp", "updatedAtTimestamp", "userRole"]
             if sort_by not in valid_sort_fields:
                 sort_by = "name"
             if sort_order.lower() not in ["asc", "desc"]:
@@ -1034,11 +1231,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to list knowledge bases: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("load your knowledge bases")
-            }
+            return _failed(e, action_failed("load your knowledge bases"))
 
     async def update_knowledge_base(
         self,
@@ -1094,16 +1287,13 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to update knowledge base: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("update this knowledge base")
-            }
+            return _failed(e, action_failed("update this knowledge base"))
 
-    async def _writer_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
+    async def _initiator_may_delete_hidden_orphan(self, kb_id: str, user_id: str) -> bool:
         """The editor who created a project collection may remove their empty
-        unused copy after losing the link race. Any WRITER delete would let
-        another editor drop the project's live collection."""
+        unused copy after losing the link race, whatever their role on it: an
+        editor through a team has no grant of their own. Any WRITER delete would
+        let another editor drop the project's live collection."""
         kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
         if not _is_hidden_orphan_initiator(kb, user_id):
             return False
@@ -1129,61 +1319,30 @@ class KnowledgeBaseService:
         """
         try:
             self.logger.info(f"🚀 Deleting knowledge base {kb_id}")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(
+            _, user_role, err = await self._resolve_user_and_kb_access(
                 kb_id, user_id, required_roles=["OWNER", "WRITER"],
-                permission_denied_reason="Only KB owners can delete knowledge bases",
+                permission_denied_reason="Only KB owners can delete knowledge bases", org_id=org_id,
             )
-            if err:
-                # _resolve_user_and_kb_access already logged the denial at warning level;
-                # re-logging here at error would inflate error-rate metrics with auth events.
+            if err and err.get("code") not in (403, 404):
                 return err
-            if user_role != "OWNER" and not await self._writer_may_delete_hidden_orphan(
+            if user_role != "OWNER" and not await self._initiator_may_delete_hidden_orphan(
                 kb_id, user_id,
             ):
-                return {
+                # _resolve_user_and_kb_access already logged the denial at warning level;
+                # re-logging here at error would inflate error-rate metrics with auth events.
+                return err or {
                     "success": False,
                     "code": 403,
                     "reason": "Only KB owners can delete knowledge bases",
                 }
 
-            self.logger.info(f"🔐 User {user_key} has {user_role} permission - proceeding with deletion")
+            self.logger.info(f"User {user_id} has {user_role} permission - proceeding with deletion")
 
-            # Recorded before anything is removed: a lost deleteConnectorEntities
-            # is then still reconciled by the indexing service, and an unfinished
-            # storage release and what indexing writes after the delete by the
-            # connectors service.
-            try:
-                await record_pending_entity_cleanup(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                    connector_name=Connectors.KNOWLEDGE_BASE.value,
-                )
-                await record_pending_storage_release(
-                    self.config_service, org_id=org_id, connector_id=kb_id,
-                )
-                await record_pending_late_write_sweep(
-                    self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
-                )
-            except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError):
-                self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
-                return {
-                    "success": False,
-                    "reason": action_failed("delete this knowledge base"),
-                    "code": 500,
-                }
-            self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
-
-            # Committed before the cascade collects anything: a push that commits
-            # after this sees the marker and refuses; one that committed before it
-            # is collected. A failure before the cascade starts puts the status back.
-            previous = await self._mark_deleting(kb_id)
-            if previous is None:
-                return {"success": False, "code": 404, "reason": "Knowledge base not found"}
-            restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
-
-            result = await self._run_delete(kb_id, org_id, restore_status=restore)
+            audience = await self._delete_audience(kb_id)
+            result = await self.delete_unchecked(kb_id, org_id)
             if result.get("success"):
-                self._start_storage_cleanup(org_id, kb_id)
-                self.logger.info(f"✅ Knowledge base {kb_id} deleted successfully by user_key={user_key}")
+                self.logger.info(f"Knowledge base {kb_id} deleted successfully by user_id={user_id}")
+                result = {**result, **audience}
             return result
 
         except Exception as e:
@@ -1195,11 +1354,61 @@ class KnowledgeBaseService:
                 import traceback
                 self.logger.error(f"❌ Traceback: {traceback.format_exc()}")
 
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("delete this knowledge base")
-            }
+            return _failed(e, action_failed("delete this knowledge base"))
+
+    async def _delete_audience(self, kb_id: str) -> dict:
+        """Who could open the knowledge base and its name, read before it is deleted, so the caller can tell them.
+        A failed read tells no one rather than stopping the delete."""
+        try:
+            kb = await self.graph_provider.get_document(kb_id, CollectionNames.APPS.value)
+            permissions = await self.graph_provider.list_kb_permissions(kb_id)
+        except Exception as e:
+            error_class.log_failure(self.logger, "kb.delete_audience.failed", e, include_error_text=False, kb_id=kb_id)
+            return {}
+        if not isinstance(permissions, list):
+            return {}
+        return {
+            "notifyUsers": [p["userId"] for p in permissions if p.get("type") == "USER" and p.get("userId")],
+            "notifyTeams": [p["id"] for p in permissions if p.get("type") == "TEAM" and p.get("id")],
+            "name": kb.get("name") if isinstance(kb, dict) else None,
+        }
+
+    async def delete_unchecked(self, kb_id: str, org_id: str) -> dict:
+        """Delete a knowledge base with no check of who asks: the caller decided (the owner path above, or the purge
+        of a removed user deleting what only they could reach). Same result shape as ``delete_knowledge_base``; may
+        raise."""
+        # Recorded before anything is removed: a lost deleteConnectorEntities
+        # is then still reconciled by the indexing service, and an unfinished
+        # storage release and what indexing writes after the delete by the
+        # connectors service.
+        try:
+            await record_pending_entity_cleanup(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+                connector_name=Connectors.KNOWLEDGE_BASE.value,
+            )
+            await record_pending_storage_release(
+                self.config_service, org_id=org_id, connector_id=kb_id,
+            )
+            await record_pending_late_write_sweep(
+                self.config_service, self.graph_provider, org_id=org_id, connector_id=kb_id,
+            )
+        except (EntityCleanupIntentError, StorageReleaseIntentError, LateWriteSweepIntentError) as e:
+            self.logger.error("❌ Could not record the cleanup owed by KB %s; not deleting it", kb_id)
+            return _failed(e, action_failed("delete this knowledge base"))
+        self.logger.info("Storage release intent recorded | org=%s connector=%s", org_id, kb_id)
+
+        # Committed before the cascade collects anything: a push that commits
+        # after this sees the marker and refuses; one that committed before it
+        # is collected. A failure before the cascade starts puts the status back.
+        previous = await self._mark_deleting(kb_id)
+        if previous is None:
+            return {"success": False, "code": 404, "reason": "Knowledge base not found"}
+        restore = _KEEP_STATUS if previous[0] == APP_STATUS_DELETING else previous[0]
+
+        result = await self._run_delete(kb_id, org_id, restore_status=restore)
+        if result.get("success"):
+            self._start_storage_cleanup(org_id, kb_id)
+        return result
 
     async def finish_delete(self, org_id: str, kb_id: str) -> dict:
         """Run the rest of a delete the owner started: the cascade and its cleanup events.
@@ -1218,7 +1427,7 @@ class KnowledgeBaseService:
             return await self._run_delete(kb_id, org_id, restore_status=_KEEP_STATUS)
         except Exception as e:
             self.logger.error("❌ Could not finish the delete of knowledge base %s: %s", kb_id, e)
-            return {"success": False, "code": 500, "reason": action_failed("delete this knowledge base")}
+            return _failed(e, action_failed("delete this knowledge base"))
 
     async def _mark_deleting(self, kb_id: str) -> tuple[str | None] | None:
         """Commit ``apps.status = DELETING``. ``(previous status,)``, or None when the KB is gone.
@@ -1268,6 +1477,18 @@ class KnowledgeBaseService:
                 if restore_status is not _KEEP_STATUS:
                     await self._restore_status(kb_id, restore_status)
                 return refused
+            try:
+                paid_result_record_ids = await connector_record_ids(
+                    self.graph_provider, self.config_service, self.logger, org_id, kb_id, raise_on_error=True,
+                )
+                # Before the graph rows go: nothing can list the records after.
+                redaction_keys = await record_redaction_intent(
+                    self.config_service, org_id=org_id, connector_id=kb_id, record_ids=paid_result_record_ids,
+                )
+            except Exception:
+                if restore_status is not _KEEP_STATUS:
+                    await self._restore_status(kb_id, restore_status)
+                raise
 
             # From here the cascade may have removed part of the KB, so the status stays DELETING.
             try:
@@ -1275,8 +1496,12 @@ class KnowledgeBaseService:
                     connector_id=kb_id, org_id=org_id
                 )
             finally:
-                # Whether or not it finished, the cascade may have removed the members' access.
+                # Whether or not it finished, the cascade may have removed the members' access: the collections'
+                # epoch moves too, so no reader check stored before it is used after it.
                 await notify_principals_changed(org_id)
+                await notify_kb_records_changed(kb_id, org_id)
+            # Whatever the outcome: only the records the graph no longer holds are redacted.
+            await settle_after_delete(self.config_service, self.graph_provider, self.logger, redaction_keys)
 
             if result and result.get("success"):
                 # Vector cleanup for every record at once (one connector-scoped
@@ -1314,6 +1539,10 @@ class KnowledgeBaseService:
                     "⚠️ Failed to delete knowledge base %s: %s",
                     kb_id, (result or {}).get("error"),
                 )
+                # What this attempt did delete: the retry lists only what is left.
+                await purge_paid_results_of_gone(
+                    self.graph_provider, self.config_service, self.logger, org_id, paid_result_record_ids,
+                )
                 return {
                     "success": False,
                     "reason": action_failed("delete this knowledge base"),
@@ -1333,6 +1562,8 @@ class KnowledgeBaseService:
                 )
             await free_lane_of_deleted_connector(self.logger, kb_id)
             await self._erase_publications(org_id, kb_id)
+            await purge_paid_results(self.config_service, self.logger, org_id, paid_result_record_ids)
+            await self._drop_from_agent_knowledge(kb_id)
             return _deleted()
 
     def _start_storage_cleanup(self, org_id: str, kb_id: str) -> None:
@@ -1345,6 +1576,13 @@ class KnowledgeBaseService:
         )
         _BACKGROUND_TASKS.add(task)
         task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+    async def _drop_from_agent_knowledge(self, kb_id: str) -> None:
+        """Agents whose knowledge limit named the KB lose it. A failure leaves a stale id that matches nothing."""
+        try:
+            await drop_from_agent_knowledge(self.graph_provider, kb_id)
+        except Exception as e:
+            self.logger.warning("agent_knowledge.drop_failed errorType=%s choice=left_stale", type(e).__name__)
 
     async def _erase_publications(self, org_id: str, kb_id: str) -> None:
         """A deleted knowledge base takes its publications with it (P2.13, C-14 rule), flag on or off. A failure
@@ -1403,6 +1641,67 @@ class KnowledgeBaseService:
                     ),
                 }
         return None
+
+    async def abandon_uploads(
+        self, kb_id: str, user_id: str, org_id: str, document_ids: list[str]
+    ) -> dict:
+        """Schedule the removal of uploaded files whose record creation had an unknown outcome.
+
+        The consumer keeps any file a record of this knowledge base lists, so a
+        record that was committed before the failure keeps its file.
+        """
+        ids = sorted({d for d in document_ids if isinstance(d, str) and d})
+        if len(ids) > MAX_ABANDONED_UPLOAD_IDS:
+            return {
+                "success": False,
+                "code": 400,
+                "reason": f"At most {MAX_ABANDONED_UPLOAD_IDS} files can be abandoned at once.",
+            }
+        _user_key, _role, error = await self._resolve_user_and_kb_access(
+            kb_id, user_id, required_roles=["OWNER", "WRITER"]
+        )
+        if error:
+            return error
+        try:
+            infos = await StorageDocuments(self.config_service, self.logger).info_many(org_id, ids) if ids else {}
+        except StorageUploadError as e:
+            self.logger.warning("Could not read the uploads abandoned in KB %s; nothing removed: %s", kb_id, e)
+            return {
+                "success": False,
+                "code": 503,
+                "reason": "We couldn't check these files. Please try again.",
+            }
+        # Only this caller's own uploads to this knowledge base: the ids come from the request body. Storage files
+        # a document under "<org>/PipesHub/<path>" (getFullDocumentPath, storage/utils/utils.ts).
+        folder = f"{org_id}/PipesHub/{KB_UPLOADS_PREFIX}{user_id}"
+        owned = [
+            d for d in ids
+            if (info := infos.get(d)) is not None
+            and info.tags.get("connectorId") == kb_id
+            and info.document_path is not None
+            and (info.document_path == folder or info.document_path.startswith(f"{folder}/"))
+        ]
+        if len(owned) < len(ids):
+            self.logger.warning(
+                "Ignoring %d of %d abandoned upload id(s) for KB %s: gone, or not uploaded to it by the caller",
+                len(ids) - len(owned), len(ids), kb_id,
+            )
+        for event in build_stored_document_cleanup_events(
+            org_id=org_id,
+            document_ids=owned,
+            connector_id=kb_id,
+            reason=STORED_DOCUMENTS_REASON_UPLOAD_ABANDONED,
+        ):
+            try:
+                await self._publish_with_retry(event, kb_id)
+            except Exception as e:
+                log_cleanup_publish_failure(self.logger, event, f"KB {kb_id}", e)
+                return {
+                    "success": False,
+                    "code": 503,
+                    "reason": "We couldn't schedule the removal of these files. Please try again.",
+                }
+        return {"success": True, "code": 202, "count": len(owned)}
 
     async def _org_of_records(self, kb_id: str, record_ids: List[str]) -> str:
         # Reads raise: a failed read must stop the delete, not look like "no organisation".
@@ -1490,37 +1789,40 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
 
-            # Check for name conflicts in KB root
-            existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
-                kb_id=kb_id,
-                folder_name=name,
-                parent_folder_id=None,  # KB root
-            )
+            async with _upload_lock(kb_id):
+                # Check for name conflicts in KB root
+                existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
+                    kb_id=kb_id,
+                    folder_name=name,
+                    parent_folder_id=None,  # KB root
+                )
 
-            if existing_folder:
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": f"Folder '{name}' already exists in KB root"
-                }
+                if existing_folder:
+                    return {
+                        "success": False,
+                        "code": 409,
+                        "reason": f"Folder '{name}' already exists in KB root"
+                    }
 
-            # Create folder through the shared entities processor (same graph-write
-            # path connectors use): records+files+isOfType, belongsTo→apps/<kbId>,
-            # inheritPermissions. Folders are created COMPLETED and emit no event.
-            folder_id = str(uuid.uuid4())
-            folder_record = self._build_kb_folder_record(
-                kb_id, folder_id, name, org_id, parent_folder_id=None
-            )
-            processor = await self.processor_for_kb(kb_id)
-            await processor.on_new_records([(folder_record, [])])
+                # Create folder through the shared entities processor (same graph-write
+                # path connectors use): records+files+isOfType, belongsTo→apps/<kbId>,
+                # inheritPermissions. Folders are created COMPLETED and emit no event.
+                folder_id = str(uuid.uuid4())
+                folder_record = self._build_kb_folder_record(
+                    kb_id, folder_id, name, org_id, parent_folder_id=None
+                )
+                processor = await self.processor_for_kb(kb_id)
+                await processor.on_new_records([(folder_record, [])])
             # Folders are born COMPLETED, so they never pass through the indexing
             # hook. They carry no virtualRecordId today and so cannot appear in an
             # accessible-record map — this keeps the KB's entry honest if that changes.
@@ -1536,7 +1838,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ KB folder creation failed: {str(e)}")
-            return {"success": False, "code": 500, "reason": action_failed("create this folder")}
+            return _failed(e, action_failed("create this folder"))
 
     async def create_nested_folder(
         self,
@@ -1553,9 +1855,11 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
             # Validate user and permissions
-            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id)
+            validation_result = await self.graph_provider._validate_folder_creation(kb_id, user_id, org_id=org_id)
             if not validation_result["valid"]:
                 return self._validation_failure(validation_result, "create this folder")
             if (deleting := await self._refuse_if_deleting(kb_id)):
@@ -1572,29 +1876,30 @@ class KnowledgeBaseService:
             if await self._exceeds_folder_depth(parent_folder_id, 1):
                 return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
 
-            # Check for name conflicts in parent location
-            existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
-                kb_id=kb_id,
-                folder_name=name,
-                parent_folder_id=parent_folder_id,
-            )
+            async with _upload_lock(kb_id):
+                # Check for name conflicts in parent location
+                existing_folder = await self.graph_provider.find_folder_by_name_in_parent(
+                    kb_id=kb_id,
+                    folder_name=name,
+                    parent_folder_id=parent_folder_id,
+                )
 
-            if existing_folder:
-                location = "this folder" if parent_folder_id else "KB root"
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": f"Folder '{name}' already exists in {location}"
-                }
+                if existing_folder:
+                    location = "this folder" if parent_folder_id else "KB root"
+                    return {
+                        "success": False,
+                        "code": 409,
+                        "reason": f"Folder '{name}' already exists in {location}"
+                    }
 
-            # Create nested folder through the shared entities processor. The parent
-            # linkage is a PARENT_CHILD edge from the parent folder's _key.
-            folder_id = str(uuid.uuid4())
-            folder_record = self._build_kb_folder_record(
-                kb_id, folder_id, name, org_id, parent_folder_id=parent_folder_id
-            )
-            processor = await self.processor_for_kb(kb_id)
-            await processor.on_new_records([(folder_record, [])])
+                # Create nested folder through the shared entities processor. The parent
+                # linkage is a PARENT_CHILD edge from the parent folder's _key.
+                folder_id = str(uuid.uuid4())
+                folder_record = self._build_kb_folder_record(
+                    kb_id, folder_id, name, org_id, parent_folder_id=parent_folder_id
+                )
+                processor = await self.processor_for_kb(kb_id)
+                await processor.on_new_records([(folder_record, [])])
             # Folders are born COMPLETED, so they never pass through the indexing
             # hook. They carry no virtualRecordId today and so cannot appear in an
             # accessible-record map — this keeps the KB's entry honest if that changes.
@@ -1610,7 +1915,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Nested folder creation failed: {str(e)}")
-            return {"success": False, "code": 500, "reason": action_failed("create this folder")}
+            return _failed(e, action_failed("create this folder"))
 
     async def updateFolder(
         self,
@@ -1632,11 +1937,11 @@ class KnowledgeBaseService:
             if not name or not name.strip():
                 return {"success": False, "code": 400, "reason": "Folder name is required"}
             name = name.strip()
+            if is_dot_folder_name(name):
+                return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
 
-            # Validate that folder exists and belongs to the KB
-            folder_exists = await self.graph_provider.validate_folder_in_kb(
-                kb_id, folder_id, visibility=RecordVisibility.ALL
-            )
+            # Validate that folder exists and belongs to the KB; one in the trash answers like a missing one
+            folder_exists = await self.graph_provider.validate_folder_in_kb(kb_id, folder_id)
             if not folder_exists:
                 self.logger.warning(f"⚠️ Folder {folder_id} not found in KB {kb_id}")
                 return {
@@ -1708,11 +2013,7 @@ class KnowledgeBaseService:
             }
         except Exception as e:
             self.logger.error(f"Failed to update folder {folder_id} for knowledge base {kb_id}: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("rename this folder")
-            }
+            return _failed(e, action_failed("rename this folder"))
 
     async def delete_folder(
         self,
@@ -1747,15 +2048,13 @@ class KnowledgeBaseService:
             # edges + files docs) and publishes a deleteRecord event per contained file,
             # so the router does not need to publish eventData for this path.
             processor = await self.processor_for_kb(kb_id)
-            soft_delete = await is_soft_delete_enabled(processor.config_service)
-            if not soft_delete:
-                # The trash keeps uploaded files until the purge.
-                refused = await self._schedule_upload_removal(kb_id, record_ids=[folder_id])
-                if refused:
-                    return refused
+            # A collection delete is permanent: the trash only holds what a connector's source deleted.
+            refused = await self._schedule_upload_removal(kb_id, record_ids=[folder_id])
+            if refused:
+                return refused
             cascade_result = await processor.on_records_deleted_cascade(
                 [folder_id], kb_id, delete_source=DeleteSource.USER, deleted_by_user_id=user_key,
-                soft_delete=soft_delete,
+                soft_delete=False,
             )
             if not (cascade_result and cascade_result.get("success")):
                 # The recursive delete itself failed (not just the cleanup-event
@@ -1777,31 +2076,34 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete folder: {str(e)}")
-            return {
-                "success": False,
-                "code": 500,
-                "reason": action_failed("delete this folder")
-            }
+            return _failed(e, action_failed("delete this folder"))
 
     async def _record_edit_context(self, user_id: str, record_id: str) -> tuple[dict | None, dict | None]:
         """(the record's KB context, None) when the user may edit it, else (None, refusal)."""
+        # The user first: the KB context read answers None when it fails, so an outage would read as a missing record.
+        if not bound_org_id():
+            return None, _no_org()
+        user, refusal = await self._read_or_refusal(
+            get_caller_user(self.graph_provider, user_id, raise_on_error=True, org_id=bound_org_id())
+        )
+        if refusal:
+            return None, refusal
         kb_context = await self.graph_provider._get_kb_context_for_record(record_id)
         if not kb_context:
             return None, {
                 "success": False,
                 "code": 404,
-                "reason": "Knowledge base context not found for record",
+                "reason": "Record not found",
             }
-        user = await get_caller_user(self.graph_provider, user_id)
         if not user:
             return None, {
                 "success": False,
                 "code": 404,
-                "reason": f"User not found for user_id: {user_id}",
+                "reason": "Record not found",
             }
         user_key = user.get("id") or user.get("_key")
         user_role = await self.graph_provider.get_user_kb_permission(
-            kb_context.get("kb_id"), user_key
+            kb_context.get("kb_id"), user_key, org_id=_ambient_org()
         )
         if not user_role:
             # No role on the KB → hide existence (404), consistent with the read path.
@@ -1824,10 +2126,14 @@ class KnowledgeBaseService:
         record_id: str,
         updates: Dict,
         file_metadata: Optional[Dict[str, Any]] = None,
+        *,
+        check_only: bool = False,
     ) -> Optional[Dict]:
         """
         Update a record directly in KB root (not in any folder).
         Only OWNER and WRITER can update; READER and COMMENTER cannot.
+        ``check_only`` answers whether the name would be accepted and saves
+        nothing: a replacement file is stored before this update runs.
         """
         try:
             self.logger.info(f"🚀 Updating record {record_id}")
@@ -1837,6 +2143,10 @@ class KnowledgeBaseService:
                 return refusal
             if (deleting := await self._refuse_if_deleting(kb_context["kb_id"])):
                 return deleting
+            # A record in the trash answers like a missing one, before anything is written.
+            current_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
+            if not current_record or not is_live_record(current_record):
+                return {"success": False, "code": 404, "reason": "Record not found"}
 
             # Check for file rename duplicate conflicts
             if "recordName" in updates:
@@ -1844,45 +2154,62 @@ class KnowledgeBaseService:
                 if not new_name or not str(new_name).strip():
                     return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
                 new_name = str(new_name).strip()
-                updates["recordName"] = new_name
+                current_name = current_record.get("recordName", "")
 
-                # Get current record details
-                current_record = await self.graph_provider.get_document(record_id, "records")
-                if not current_record:
-                    return {
-                        "success": False,
-                        "code": 404,
-                        "reason": "Record not found",
-                    }
-                
                 # Get file metadata to check if this is a file (not a folder)
                 file_doc = await self.graph_provider.get_document(record_id, "files")
-                if file_doc and file_doc.get("isFile"):
-                    # This is a file - check for duplicate file names
-                    current_name = current_record.get("recordName", "")
-                    
-                    # Skip check if name unchanged
-                    if current_name.lower() != new_name.lower():
-                        # Resolve parent
-                        parent_info = await self.graph_provider.get_record_parent_info(record_id)
-                        parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
-                        
-                        mime_type = self._file_mime_type(current_record, file_doc)
-                        existing_file = await self.graph_provider.find_file_by_name_in_parent(
-                            kb_id=kb_context.get("kb_id"),
-                            file_name=new_name,
-                            mime_type=mime_type,
-                            parent_folder_id=parent_folder_id,
-                            exclude_record_id=record_id,
-                        )
-                        
-                        if existing_file:
-                            location = "this folder" if parent_folder_id else "this location"
-                            return {
-                                "success": False,
-                                "code": 409,
-                                "reason": f"A file named '{new_name}' already exists in {location}",
-                            }
+                is_folder = bool(file_doc) and file_doc.get("isFile") is False
+                if not is_folder:
+                    # As an upload names its file.
+                    new_name = _CONTROL_CHARS.sub("", new_name).strip()
+                    if not new_name:
+                        return {"success": False, "code": 400, "reason": "Record name cannot be empty"}
+                updates["recordName"] = new_name
+                if len(new_name) > MAX_UPLOAD_NAME and new_name != current_name:
+                    return {"success": False, "code": 400, "reason": NAME_TOO_LONG_REASON}
+
+                if is_folder and new_name != current_name:
+                    if "/" in new_name or "\\" in new_name:
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_SEPARATOR_REASON}
+                    if is_dot_folder_name(new_name):
+                        return {"success": False, "code": 400, "reason": FOLDER_NAME_DOT_REASON}
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    conflict = await self._assert_no_folder_sibling_conflict(
+                        kb_id=kb_context["kb_id"],
+                        parent_folder_id=(
+                            parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+                        ),
+                        folder_name=new_name,
+                        exclude_record_id=record_id,
+                    )
+                    if conflict:
+                        return conflict
+
+                # A file whose name changed: check for duplicate file names
+                if file_doc and file_doc.get("isFile") and current_name.lower() != new_name.lower():
+                    # Resolve parent
+                    parent_info = await self.graph_provider.get_record_parent_info(record_id)
+                    parent_folder_id = parent_info.get("id") if parent_info and parent_info.get("type") == "record" else None
+
+                    mime_type = self._file_mime_type(current_record, file_doc)
+                    existing_file = await self.graph_provider.find_file_by_name_in_parent(
+                        kb_id=kb_context.get("kb_id"),
+                        file_name=new_name,
+                        mime_type=mime_type,
+                        parent_folder_id=parent_folder_id,
+                        exclude_record_id=record_id,
+                    )
+
+                    if existing_file:
+                        location = "this folder" if parent_folder_id else "this location"
+                        return {
+                            "success": False,
+                            "code": 409,
+                            "reason": f"A file named '{new_name}' already exists in {location}",
+                        }
+
+            if check_only:
+                return {"success": True}
 
             # Load the existing record so all fields are preserved on re-upsert.
             record = await self.graph_provider.get_file_record_by_id(record_id)
@@ -1943,12 +2270,9 @@ class KnowledgeBaseService:
             }
 
         except Exception as e:
-            self.logger.error(f"❌ Failed to update KB record: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("update this file"),
-                "code": 500
-            }
+            # A driver's text can quote what was sent: logged without it.
+            error_class.log_failure(self.logger, "kb.record_update.failed", e, include_error_text=False)
+            return _failed(e, action_failed("update this file"))
 
     async def delete_records_in_kb(
         self,
@@ -1973,15 +2297,13 @@ class KnowledgeBaseService:
             # subtree, cascades all edges + type docs, publishes a deleteRecord per
             # indexed record (Qdrant cleanup). Returns the provider result for the response.
             processor = await self.processor_for_kb(kb_id)
-            soft_delete = await is_soft_delete_enabled(processor.config_service)
-            if not soft_delete:
-                # The trash keeps uploaded files until the purge.
-                refused = await self._schedule_upload_removal(kb_id, record_ids=record_ids)
-                if refused:
-                    return refused
+            # A collection delete is permanent: the trash only holds what a connector's source deleted.
+            refused = await self._schedule_upload_removal(kb_id, record_ids=record_ids)
+            if refused:
+                return refused
             result = await processor.on_records_deleted_cascade(
                 record_ids, kb_id, delete_source=DeleteSource.USER, deleted_by_user_id=user_key,
-                soft_delete=soft_delete,
+                soft_delete=False,
             )
             if result and result.get("success"):
                 result.pop("eventData", None)
@@ -2003,11 +2325,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete KB records: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("delete these files"),
-                "code": 500
-            }
+            return _failed(e, action_failed("delete these files"))
 
     async def delete_records_in_folder(
         self,
@@ -2043,16 +2361,14 @@ class KnowledgeBaseService:
             # reported as failed. Its files are safe in the removal scheduled here,
             # since the consumer skips any file a record still lists.
             processor = await self.processor_for_kb(kb_id)
-            soft_delete = await is_soft_delete_enabled(processor.config_service)
-            if not soft_delete:
-                # The trash keeps uploaded files until the purge.
-                refused = await self._schedule_upload_removal(kb_id, record_ids=record_ids)
-                if refused:
-                    return refused
+            # A collection delete is permanent: the trash only holds what a connector's source deleted.
+            refused = await self._schedule_upload_removal(kb_id, record_ids=record_ids)
+            if refused:
+                return refused
             result = await processor.on_records_deleted_cascade(
                 record_ids, kb_id, within_folder_id=folder_id,
                 delete_source=DeleteSource.USER, deleted_by_user_id=user_key,
-                soft_delete=soft_delete,
+                soft_delete=False,
             )
             if result and result.get("success"):
                 result.pop("eventData", None)
@@ -2073,11 +2389,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to delete folder records: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("delete these files"),
-                "code": 500
-            }
+            return _failed(e, action_failed("delete these files"))
 
     async def restore_record(
         self,
@@ -2086,362 +2398,8 @@ class KnowledgeBaseService:
         org_id: str,
         outside: ConnectionCheck | None = None,
     ) -> dict:
-        """Bring a deleted KB file or folder back from the trash, with everything
-        deleted along with it.
-
-        A delete action puts everything it reaches in one batch (a folder and
-        its contents, a file and its attachments, a multi-select), and restore
-        brings that batch back whole. It needs the role the delete needed. It
-        is refused while the folder the item was in is still in the trash, and
-        when another item has taken the item's source id since. An item whose
-        name is now used by another one beside it comes back as
-        "name (restored)". Restored files are indexed again: their vectors went
-        when they were deleted. ``outside`` names the ids a connected app may
-        not reach; a batch holding any of them is refused whole, and an item
-        that is not in the trash is refused the same way.
-        """
-        try:
-            if not await is_soft_delete_enabled(self.config_service):
-                return {"success": False, "code": 403, "reason": RESTORE_TURNED_OFF_REASON}
-            record = await self.graph_provider.get_document(record_id, CollectionNames.RECORDS.value)
-            # Another org's record answers exactly like a missing one, so ids can't be probed.
-            if not record or not org_id or record.get("orgId") != org_id:
-                return {"success": False, "code": 404, "reason": not_found("This item")}
-            if (
-                record.get("origin") != OriginTypes.UPLOAD.value
-                and record.get("connectorName") != Connectors.KNOWLEDGE_BASE.value
-            ):
-                return {
-                    "success": False,
-                    "code": 403,
-                    "reason": (
-                        "Only files and folders from a collection can be restored here. An item from a "
-                        "connected app comes back on its own once it is in that app again: restore it "
-                        "there, and it returns at the next sync."
-                    ),
-                }
-            kb_id = record.get("connectorId")
-            user_key, user_role, err = await self._resolve_user_and_kb_access(kb_id, user_id, for_write=True)
-            if err:
-                return err
-            if is_live_record(record):
-                if outside is not None and await outside(kb_id, [record_id], []):
-                    return {"success": False, "code": 403, "reason": CONNECTION_OUTSIDE_MESSAGE}
-                if self._owes_restore_reindex(record):
-                    return await self._requeue_restored_file(record_id, record, kb_id, user_role)
-                return {
-                    "success": True,
-                    "code": 200,
-                    "message": "This item isn't in the trash, so there was nothing to restore.",
-                    "batchId": None,
-                    "restoredRecords": [],
-                }
-
-            batch_id = record.get("deleteBatchId")
-            batch = await self.graph_provider.get_records_in_delete_batch(batch_id, org_id) if batch_id else []
-            members = [item for item in batch if item["record"].get("connectorId") == kb_id]
-            member_ids = {item["record"]["_key"] for item in members}
-            if record_id not in member_ids:
-                return {"success": False, "code": 409, "reason": RESTORE_CHANGED_REASON}
-            if outside is not None and await outside(kb_id, [], members):
-                return {"success": False, "code": 403, "reason": CONNECTION_OUTSIDE_MESSAGE}
-
-            single_file = len(members) == 1 and members[0].get("isFile") is True
-            required_roles = RESTORE_FILE_ROLES if single_file else RESTORE_BATCH_ROLES
-            if user_role not in required_roles:
-                return {
-                    "success": False,
-                    "code": 403,
-                    "reason": (
-                        "You need edit access to this collection to restore this item. Ask the "
-                        "collection's owner to restore it, or to give you edit access."
-                    ),
-                }
-
-            name = record.get("recordName") or "This item"
-            if parent_refusal := await self._trashed_parent_refusal(name, members, member_ids, kb_id, outside):
-                return parent_refusal
-
-            renames = await self._restore_renames(kb_id, members, member_ids)
-            if renames is None:
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": (
-                        f"There are already many items named like '{name}' where it would go back. "
-                        "Rename or move some of them, then try again."
-                    ),
-                }
-
-            reindex_ids = [
-                item["record"]["_key"]
-                for item in members
-                if item.get("isFile") is True
-                and item["record"].get("indexingStatus") != ProgressStatus.AUTO_INDEX_OFF.value
-            ]
-            to_reindex = set(reindex_ids)
-            # Read before the restore, while the record still shows how it was indexed.
-            reembed_ids = {
-                item["record"]["_key"]
-                for item in members
-                if item["record"]["_key"] in to_reindex and reembeds_from_storage(item["record"])
-            }
-            now = get_epoch_timestamp_in_ms()
-            # Written with the restore itself: the re-index is published after it
-            # commits, and if that publish is lost the marker is what lets a retry
-            # or the stranded sweep queue the file again.
-            owed = {
-                "indexingStatus": ProgressStatus.NOT_STARTED.value,
-                "queuedAtTimestamp": now,
-                RESTORED_AT_FIELD: now,
-            }
-            items = [
-                {
-                    "id": item["record"]["_key"],
-                    "name": item["record"].get("recordName"),
-                    "trashedExternalRecordId": item["record"].get("trashedExternalRecordId"),
-                    "set": dict(owed) if item["record"]["_key"] in to_reindex else {},
-                }
-                for item in members
-            ]
-            processor = await self.processor_for_kb(kb_id)
-            try:
-                # The write checks the folder again, as it can go to the trash after the check above.
-                await processor.restore_trashed_records(
-                    kb_id, batch_id, items, restore_source=DeleteSource.USER, require_live_parent=True
-                )
-            except RestoreRefused as refused:
-                return await self._restore_refused_response(refused, name, kb_id, batch_id, org_id, outside)
-
-            return await self._finish_restore(
-                processor, batch_id, members, renames, reindex_ids, reembed_ids=reembed_ids
-            )
-        except Exception as e:
-            self.logger.error("❌ Failed to restore record %s: %s", record_id, e, exc_info=True)
-            return {"success": False, "code": 500, "reason": action_failed("restore this item")}
-
-    @staticmethod
-    def _owes_restore_reindex(record: dict) -> bool:
-        return bool(record.get(RESTORED_AT_FIELD)) and (
-            record.get("indexingStatus") == ProgressStatus.NOT_STARTED.value
-        )
-
-    async def _requeue_restored_file(
-        self, record_id: str, record: dict, kb_id: str, user_role: str | None
-    ) -> dict:
-        """A retried restore of a file that is back but whose re-index never went out.
-
-        ``record_id`` is passed apart from ``record``: ``get_document`` returns the generic
-        ``id`` on Arango, with no ``_key``."""
-        if user_role not in RESTORE_FILE_ROLES:
-            return {
-                "success": False,
-                "code": 403,
-                "reason": (
-                    "You need edit access to this collection to restore this item. Ask the "
-                    "collection's owner to restore it, or to give you edit access."
-                ),
-            }
-        processor = await self.processor_for_kb(kb_id)
-        reembed_ids = {record_id} if reembeds_from_storage(record) else set()
-        response = await self._finish_restore(processor, None, [], {}, [record_id], reembed_ids=reembed_ids)
-        response["message"] = (
-            "This item was already restored but isn't searchable yet, and we couldn't queue it for "
-            "indexing. Try again in a few minutes."
-            if response.get("reindexPending")
-            else "This item was already restored but wasn't searchable yet. It's now queued for "
-            "indexing and will show up in search once that finishes."
-        )
-        return response
-
-    @staticmethod
-    async def _trashed_parent_refusal(
-        name: str, members: list[dict], member_ids: set[str], kb_id: str, outside: ConnectionCheck | None,
-    ) -> dict | None:
-        """The 409 for a batch whose folder is in the trash outside it, else None.
-
-        A connected app whose limit leaves that folder out is told what to do
-        without the folder's name or id: a file the limit names does not name
-        the folder above it."""
-        for item in members:
-            parent_id = item.get("parentId")
-            if item.get("parentIsDeleted") and parent_id not in member_ids:
-                hidden = outside is not None and bool(
-                    await outside(kb_id, [], [{"record": {"_key": parent_id}, "parentId": None}])
-                )
-                if hidden:
-                    return {
-                        "success": False,
-                        "code": 409,
-                        "reason": (
-                            f"'{name}' was in a folder that is also in the trash. Ask someone who can "
-                            f"open that folder to restore it, then restore '{name}'."
-                        ),
-                    }
-                parent = item.get("parentName") or "the folder it was in"
-                return {
-                    "success": False,
-                    "code": 409,
-                    "reason": (
-                        f"'{name}' was in '{parent}', which is also in the trash. Restore "
-                        f"'{parent}' first, then restore '{name}'."
-                    ),
-                    "parentId": parent_id,
-                }
-        return None
-
-    async def _restore_refused_response(
-        self, refused: RestoreRefused, name: str, kb_id: str, batch_id: str, org_id: str,
-        outside: ConnectionCheck | None = None,
-    ) -> dict:
-        """The answer for a restore the write refused, nothing written.
-
-        The write only says the batch no longer qualifies, so a folder that
-        went to the trash meanwhile is looked up again to give its own message.
-        """
-        try:
-            batch = await self.graph_provider.get_records_in_delete_batch(batch_id, org_id)
-            members = [item for item in batch if item["record"].get("connectorId") == kb_id]
-            parent_refusal = await self._trashed_parent_refusal(
-                name, members, {item["record"]["_key"] for item in members}, kb_id, outside,
-            )
-        except Exception as e:
-            self.logger.warning("Could not re-read delete batch %s after a refused restore: %s", batch_id, e)
-            parent_refusal = None
-        return parent_refusal or {
-            "success": False, "code": refused.code, "reason": refused.reason, **refused.details,
-        }
-
-    async def _restore_renames(
-        self, kb_id: str, members: list[dict], member_ids: set[str]
-    ) -> dict[str, str] | None:
-        """New names for the batch roots whose name a live sibling has taken.
-
-        Files clash with files and folders with folders, by name alone. Only
-        roots can clash: everything else comes back inside a restored folder.
-        None when no free name turned up. A failed lookup raises: read as "no
-        clash", it would bring the record back under a name already taken.
-        """
-        gp = self.graph_provider
-        live_file_names: dict[str | None, set[str]] = {}
-        renames: dict[str, str] = {}
-        claimed: set[tuple] = set()
-        for item in members:
-            parent_id = item.get("parentId")
-            if parent_id in member_ids or item.get("parentRelation") == "ATTACHMENT":
-                continue
-            record = item["record"]
-            record_id = record["_key"]
-            name = record.get("recordName") or ""
-            is_file = item.get("isFile") is True
-            if is_file and parent_id not in live_file_names:
-                existing = await gp._fetch_existing_file_names_in_parent(
-                    kb_id=kb_id, parent_folder_id=parent_id, raise_on_error=True,
-                )
-                live_file_names[parent_id] = {existing_name for existing_name, _mime in existing}
-            candidate = name
-            for attempt in range(MAX_RESTORED_NAME_ATTEMPTS + 1):
-                if attempt:
-                    candidate = restored_name(name, attempt, is_file=is_file)
-                key = (parent_id, is_file, candidate.lower())
-                if key in claimed:
-                    continue
-                if is_file:
-                    taken = any(
-                        variant in live_file_names[parent_id]
-                        for variant in gp._normalized_name_variants_lower(candidate)
-                    )
-                else:
-                    taken = await gp.find_folder_by_name_in_parent(
-                        kb_id=kb_id,
-                        folder_name=candidate,
-                        parent_folder_id=parent_id,
-                        exclude_folder_id=record_id,
-                        raise_on_error=True,
-                    )
-                if not taken:
-                    break
-            else:
-                return None
-            claimed.add(key)
-            if candidate != name:
-                renames[record_id] = candidate
-        return renames
-
-    async def _finish_restore(
-        self,
-        processor: "DataSourceEntitiesProcessor",
-        batch_id: str | None,
-        members: list[dict],
-        renames: dict[str, str],
-        reindex_ids: list[str],
-        *,
-        reembed_ids: set[str] | None = None,
-    ) -> dict:
-        """After the restore committed: rename what clashed, then index the files again.
-
-        Files in *reembed_ids* are re-embedded from their stored blocks; the rest
-        are indexed from their source. Neither step can undo the restore, so a
-        failure is reported, not raised.
-        """
-        rename_failed: list[str] = []
-        for record_id, new_name in renames.items():
-            try:
-                # The rename path moves the stored content to the new name too.
-                renamed = await self.graph_provider.get_file_record_by_id(record_id)
-                if renamed is None:
-                    raise LookupError(f"record {record_id} not found after restore")
-                renamed.record_name = new_name
-                renamed.updated_at = get_epoch_timestamp_in_ms()
-                await processor.on_record_metadata_update(await self._keep_creator(renamed))
-            except Exception as e:
-                self.logger.error("❌ Restored record %s but could not rename it: %s", record_id, e)
-                rename_failed.append(record_id)
-
-        published: list[str] = []
-        if reindex_ids:
-            try:
-                typed = await self.graph_provider.get_typed_records_batch(reindex_ids)
-                reembed = reembed_ids or set()
-                for vector_db_only in (True, False):
-                    batch = [typed[i] for i in reindex_ids if i in typed and (i in reembed) == vector_db_only]
-                    if batch:
-                        published += await processor.reindex_existing_records(
-                            batch, vector_db_only=vector_db_only
-                        )
-            except Exception as e:
-                self.logger.error("❌ Restored batch %s but could not queue it for indexing: %s", batch_id, e)
-
-        restored: list[dict] = []
-        for item in members:
-            record_id, original = item["record"]["_key"], item["record"].get("recordName")
-            entry = {"recordId": record_id, "name": original}
-            if record_id in renames and record_id not in rename_failed:
-                entry.update(name=renames[record_id], renamedFrom=original)
-            restored.append(entry)
-        response: dict = {
-            "success": True,
-            "code": 200,
-            "message": f"Restored {len(restored)} item(s).",
-            "batchId": batch_id,
-            "restoredRecords": restored,
-        }
-        reindex_pending = sorted(set(reindex_ids) - set(published or []))
-        if reindex_pending:
-            response["reindexPending"] = True
-            response["reindexPendingRecordIds"] = reindex_pending
-            response["reindexPendingReason"] = (
-                "Restored, but some files aren't searchable yet because we couldn't queue them for "
-                "indexing. PipesHub queues them again on its own within about an hour. To do it "
-                "sooner, open each file's menu and choose Start indexing."
-            )
-        if rename_failed:
-            response["renamePendingRecordIds"] = rename_failed
-            response["renamePendingReason"] = (
-                "Restored, but some items have the same name as another item next to them. Rename "
-                "them so you can tell them apart."
-            )
-        return response
+        """Refused: deleting from a collection is permanent, so there is nothing to restore."""
+        return {"success": False, "code": 403, "reason": RESTORE_TURNED_OFF_REASON}
 
     async def restore_records(
         self,
@@ -2491,116 +2449,8 @@ class KnowledgeBaseService:
         self, kb_id: str, user_id: str, org_id: str, page: int = 1, limit: int = DEFAULT_TRASH_PAGE_SIZE,
         cursor: str | None = None,
     ) -> dict:
-        """One page of the collection's "Recently deleted" list: what this user may restore.
-
-        Each item is what one delete action removed, as restore brings it back
-        whole: a folder with its contents, or every item of a multi-select. It
-        says where it was, who deleted it and from when the purge may remove it
-        for good. Owners and writers see every item; a
-        file organizer only single files, as those are all they may restore.
-
-        ``cursor`` (a page's ``nextCursor``) starts the page after the last item
-        of that page; ``page`` is then only echoed. Without it, page numbers
-        reach the first ``TRASH_TOTAL_CAP`` items, and the total stops there.
-        """
-        if (
-            isinstance(page, bool) or isinstance(limit, bool)
-            or not isinstance(page, int) or not isinstance(limit, int)
-            or page < 1 or not 1 <= limit <= MAX_TRASH_PAGE_SIZE
-            or (cursor is not None and (not isinstance(cursor, str) or not 1 <= len(cursor) <= MAX_TRASH_CURSOR_LENGTH))
-        ):
-            return {
-                "success": False,
-                "code": 400,
-                "reason": f"Ask for a page from 1 up, with 1 to {MAX_TRASH_PAGE_SIZE} items per page.",
-            }
-        if cursor is None and (page - 1) * limit >= TRASH_TOTAL_CAP:
-            return {"success": False, "code": 400, "errorCode": PAGE_BEYOND_LIMIT, "reason": TRASH_PAGE_BEYOND_LIMIT_REASON}
-        try:
-            if not await is_soft_delete_enabled(self.config_service):
-                return {"success": False, "code": 403, "reason": TRASH_TURNED_OFF_REASON}
-            if not org_id:
-                return {"success": False, "code": 404, "reason": "Knowledge base not found"}
-            _user_key, user_role, err = await self._resolve_user_and_kb_access(
-                kb_id, user_id, required_roles=list(RESTORE_FILE_ROLES),
-                permission_denied_reason=TRASH_NEEDS_EDIT_ACCESS_REASON,
-            )
-            if err:
-                return err
-            files_only = user_role not in RESTORE_BATCH_ROLES
-            after = None
-            if cursor is not None:
-                after = _trash_cursor_position(cursor, kb_id, files_only=files_only)
-                if after is None:
-                    return {"success": False, "code": 400, "reason": TRASH_CURSOR_REFUSED_REASON}
-            # One row more than the page says whether a next page exists, whatever the capped total says.
-            found = await self.graph_provider.list_trashed_records(
-                kb_id, org_id,
-                skip=0 if after else (page - 1) * limit, limit=limit + 1,
-                single_file_batches_only=files_only,
-                after=after, count_cap=TRASH_TOTAL_CAP,
-            )
-            min_age_ms = await self._trash_min_age_ms()
-            rows = found.get("items") or []
-            last = rows[limit - 1] if len(rows) > limit else None
-            total = found.get("total") or 0
-            capped = total > TRASH_TOTAL_CAP
-            total = min(total, TRASH_TOTAL_CAP)
-            return {
-                "success": True,
-                "code": 200,
-                "items": [self._trash_item(item, min_age_ms) for item in rows[:limit]],
-                "pagination": {
-                    "page": page,
-                    "limit": limit,
-                    "totalCount": total,
-                    "totalPages": -(-total // limit),
-                    "totalCapped": capped,
-                    "nextCursor": (
-                        _trash_cursor(kb_id, last["batchDeletedAt"], last["batchId"], files_only=files_only) if last else None
-                    ),
-                },
-                "retention": None if min_age_ms is None else {"minAgeMs": min_age_ms},
-            }
-        except Exception as e:
-            self.logger.error("❌ Failed to list the trash of KB %s: %s", kb_id, e, exc_info=True)
-            return {"success": False, "code": 500, "reason": action_failed("load the recently deleted items")}
-
-    async def _trash_min_age_ms(self) -> int | None:
-        """How long the purge keeps an item, or None when the settings can't be read."""
-        try:
-            return (await load_purge_settings(self.config_service)).min_age_ms
-        except Exception as e:
-            self.logger.warning("Could not read the trash retention settings: %s", e)
-            return None
-
-    @staticmethod
-    def _trash_item(item: dict, min_age_ms: int | None) -> dict:
-        record = item["record"]
-        deleted_at = record.get("deletedAtTimestamp")
-        is_folder = item.get("isFile") is False or record.get("mimeType") in FOLDER_MIME_TYPES
-        deleted_by = None
-        if item.get("deletedByName") or item.get("deletedByEmail"):
-            deleted_by = {"name": item.get("deletedByName"), "email": item.get("deletedByEmail")}
-        return {
-            "id": record["_key"],
-            "name": record.get("recordName"),
-            "recordType": record.get("recordType"),
-            "isFolder": is_folder,
-            "mimeType": None if is_folder else (item.get("fileMimeType") or record.get("mimeType")),
-            "sizeInBytes": None if is_folder else (item.get("sizeInBytes") or record.get("sizeInBytes")),
-            "parentId": item.get("parentId"),
-            "parentName": item.get("parentName"),
-            "parentInTrash": item.get("parentIsDeleted") is True,
-            "itemCount": max(item.get("batchSize") or 1, 1),
-            "rootCount": max(item.get("rootCount") or 1, 1),
-            "otherRootNames": [name for name in item.get("otherRootNames") or [] if isinstance(name, str)],
-            "deletedAtTimestamp": deleted_at,
-            "deletedBy": deleted_by,
-            "removableAfterTimestamp": (
-                deleted_at + min_age_ms if isinstance(deleted_at, int) and min_age_ms is not None else None
-            ),
-        }
+        """Refused: deleting from a collection is permanent, so a collection has no deleted items to list."""
+        return {"success": False, "code": 403, "reason": TRASH_TURNED_OFF_REASON}
 
     async def create_kb_permissions(
         self,
@@ -2655,8 +2505,11 @@ class KnowledgeBaseService:
             # nothing half-done, and it writes last: the requester may be
             # lowering their own role, after which they could not add anyone.
             # Project sync re-shares on every membership change and relies on it.
-            existing = await self.graph_provider.get_kb_permissions(kb_id=kb_id, user_ids=graph_user_ids)
+            existing = await self.graph_provider.get_kb_permissions(
+                kb_id=kb_id, user_ids=graph_user_ids, team_ids=unique_teams,
+            )
             existing_roles = (existing or {}).get("users", {})
+            existing_teams = (existing or {}).get("teams", {})
             new_user_ids = [g for g in graph_user_ids if g not in existing_roles]
             role_changes = [
                 external for external, g in zip(unique_users, graph_user_ids)
@@ -2684,9 +2537,14 @@ class KnowledgeBaseService:
                 if not (updated or {}).get("success"):
                     # The new members above are already written.
                     await notify_kb_records_changed(kb_id, scope_org=_ambient_org())
-                    return updated
+                    return _after_write(updated, KB_NEW_MEMBERS_ADDED_ROLES_UNSAVED_REASON)
             if result.get("success"):
                 result["updatedUsers"] = role_changes
+                # Who gains access by this call, so a repeat share tells no one again.
+                result["addedUsers"] = [
+                    external for external, g in zip(unique_users, graph_user_ids) if g not in existing_roles
+                ]
+                result["addedTeams"] = [t for t in unique_teams if t not in existing_teams]
                 self.logger.info(f"✅ Permissions created: {result['grantedCount']} granted")
                 # A revoked user keeps reading this KB until the entry
                 # expires otherwise: the cache is only invalidated on
@@ -2699,7 +2557,31 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to create KB permissions: {str(e)}")
-            return {"success": False, "reason": action_failed("share this knowledge base"), "code": 500}
+            return _failed(e, action_failed("share this knowledge base"))
+
+    async def _last_owner_refusal(
+        self, kb_id: str, owners: list[str], transaction: str | None = None,
+    ) -> dict | None:
+        """The refusal when no active owner is left once ``owners`` (graph keys) lose the role; else None."""
+        if await self.graph_provider.count_kb_owners(kb_id, transaction, besides=owners) > 0:
+            return None
+        return {
+            "success": False,
+            "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
+            "code": 400,
+        }
+
+    async def _write_if_an_owner_remains(
+        self, kb_id: str, owners: list[str], write: Callable[[str | None], Awaitable[object]],
+    ) -> object:
+        """What ``write`` answers, or a refusal. Changes of owners take the collection's write lock in turn and
+        count again under it: two owners who step down at once would else each see the other stay."""
+        async def change(tx_store: "TransactionStore") -> object:
+            if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}, write_back=True):
+                return {"success": False, "reason": "KB not found", "code": 404}
+            return await self._last_owner_refusal(kb_id, owners, tx_store.txn) or await write(tx_store.txn)
+
+        return await self.graph_data_store.execute_idempotent_in_transaction(change, explicit=True)
 
     async def update_kb_permission(
         self,
@@ -2764,9 +2646,6 @@ class KnowledgeBaseService:
                 team_ids=team_ids
             )
 
-            # Get owner count for the KB
-            total_owner_count = await self.graph_provider.count_kb_owners(kb_id=kb_id)
-
             # Filter out users/teams that don't have permissions (skip them instead of erroring)
             valid_user_ids = []
             skipped_users = []
@@ -2813,7 +2692,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -2889,27 +2770,31 @@ class KnowledgeBaseService:
             if len(owners_being_updated) == 1 and len(valid_user_ids) == 1:
                 owner_user_id = owners_being_updated[0]
                 if new_role != "OWNER":
-                    # Owner is being downgraded - check minimum requirement using already fetched count
-                    if total_owner_count <= 1:
-                        return {
-                            "success": False,
-                            "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
-                            "code": 400
-                        }
-                    self.logger.info(f"⚠️ Downgrading Owner {owner_user_id} to {new_role} on KB {kb_id} (remaining owners: {total_owner_count - 1})")
+                    # Owner is being downgraded - an active owner must remain
+                    refusal = await self._last_owner_refusal(kb_id, owners_being_updated)
+                    if refusal:
+                        return refusal
+                    self.logger.info(f"⚠️ Downgrading Owner {owner_user_id} to {new_role} on KB {kb_id}")
                 # If new_role == "OWNER", it's a no-op (no change), which is fine
 
             if validate_only:
                 return {"success": True}
 
             # Update permissions using batch update method for valid entities only
-            result = await self.graph_provider.update_kb_permission(
+            write = partial(
+                self.graph_provider.update_kb_permission,
                 kb_id=kb_id,
                 requester_id=requester_key,
                 user_ids=valid_user_ids,
                 team_ids=valid_team_ids,
-                new_role=new_role
+                new_role=new_role,
             )
+            if owners_being_updated and new_role != "OWNER":
+                result = await self._write_if_an_owner_remains(
+                    kb_id, owners_being_updated, lambda txn: write(transaction=txn),
+                )
+            else:
+                result = await write()
 
             if _mutation_succeeded(result):
                 success_msg = f"✅ Permission updated successfully for {len(valid_user_ids)} users and {len(valid_team_ids)} teams"
@@ -2928,16 +2813,17 @@ class KnowledgeBaseService:
                     "teamIds": valid_team_ids,
                     "newRole": new_role,
                     "kbId": kb_id,
+                    # Only these see a different role; the rest already had it.
+                    "changedUsers": [
+                        external for external, g in zip(user_ids, graph_user_ids)
+                        if g in valid_user_ids and current_permissions["users"].get(g) != new_role
+                    ],
                 }
             return self._mutation_failure(result, "update this person's access")
 
         except Exception as e:
             self.logger.error(f"❌ Failed to update KB permission: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("update this person's access"),
-                "code": 500
-            }
+            return _failed(e, action_failed("update this person's access"))
 
     async def remove_kb_permission(
         self,
@@ -3036,7 +2922,9 @@ class KnowledgeBaseService:
 
             # Resolve creator's MongoDB ID to graph key
             if creator_mongo_id:
-                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id)
+                if not bound_org_id():
+                    return _no_org()
+                requester = await self.graph_provider.get_user_by_user_id(user_id=requester_id, org_id=bound_org_id())
                 org_id = requester.get("orgId") if requester else None
                 if org_id:
                     creator_mapping = await self.graph_provider.get_graph_user_keys_by_mongo_user_ids(
@@ -3085,22 +2973,24 @@ class KnowledgeBaseService:
                             "owner_users": other_owners_to_remove
                         }
 
-                # Count total owners in the KB
-                owner_count = await self.graph_provider.count_kb_owners(kb_id)
-                if owner_count <= len(owner_users_to_remove):
-                    return {
-                        "success": False,
-                        "reason": "Cannot remove all owners from the knowledge base. At least one owner must remain.",
-                        "code": 400,
-                        "owner_users": owner_users_to_remove
-                    }
+                # An active owner must remain
+                refusal = await self._last_owner_refusal(kb_id, owner_users_to_remove)
+                if refusal:
+                    return {**refusal, "owner_users": owner_users_to_remove}
 
             # Remove permissions using batch remove method for valid entities only
-            result = await self.graph_provider.remove_kb_permission(
+            write = partial(
+                self.graph_provider.remove_kb_permission,
                 kb_id=kb_id,
                 user_ids=valid_user_ids,
-                team_ids=valid_team_ids
+                team_ids=valid_team_ids,
             )
+            if owner_users_to_remove:
+                result = await self._write_if_an_owner_remains(
+                    kb_id, owner_users_to_remove, lambda txn: write(transaction=txn),
+                )
+            else:
+                result = await write()
 
             if _mutation_succeeded(result):
                 success_msg = f"✅ Permission removed successfully for {len(valid_user_ids)} users and {len(valid_team_ids)} teams"
@@ -3119,16 +3009,16 @@ class KnowledgeBaseService:
                     "userIds": valid_user_ids,
                     "teamIds": valid_team_ids,
                     "kbId": kb_id,
+                    # The callers' ids of the users who had access; the rest were skipped.
+                    "removedUsers": [
+                        external for external, g in zip(user_ids or [], graph_user_ids or []) if g in valid_user_ids
+                    ],
                 }
             return self._mutation_failure(result, "remove this person's access")
 
         except Exception as e:
             self.logger.error(f"❌ Failed to remove KB permission: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("remove this person's access"),
-                "code": 500
-            }
+            return _failed(e, action_failed("remove this person's access"))
 
 
     async def list_kb_permissions(
@@ -3159,11 +3049,7 @@ class KnowledgeBaseService:
 
         except Exception as e:
             self.logger.error(f"❌ Failed to list KB permissions: {str(e)}")
-            return {
-                "success": False,
-                "reason": action_failed("load who this knowledge base is shared with"),
-                "code": 500
-            }
+            return _failed(e, action_failed("load who this knowledge base is shared with"))
 
     async def get_kb_children(
         self,
@@ -3226,9 +3112,6 @@ class KnowledgeBaseService:
                     )
                 return self._error_response(failure["code"], failure["reason"])
 
-            # Add pagination metadata
-            total_items = result.get("totalCount", 0)
-            total_pages = (total_items + limit - 1) // limit
 
             # Add user context
             result["userPermission"] = {
@@ -3240,14 +3123,7 @@ class KnowledgeBaseService:
                 "canManagePermissions": user_role in ["OWNER"]
             }
 
-            result["pagination"] = {
-                "page": page,
-                "limit": limit,
-                "totalItems": total_items,
-                "totalPages": total_pages,
-                "hasNext": page < total_pages,
-                "hasPrev": page > 1
-            }
+            result["pagination"] = _children_pagination(page, limit, result.get("totalCount", 0))
 
             result["filters"] = {
                 "applied": {
@@ -3271,7 +3147,7 @@ class KnowledgeBaseService:
             self.logger.error(
                 "❌ Failed to get KB children with pagination: %s", e, exc_info=True
             )
-            return self._error_response(500, action_failed("open this knowledge base"))
+            return _failed(e, action_failed("open this knowledge base"))
 
     async def get_folder_children(
         self,
@@ -3301,9 +3177,8 @@ class KnowledgeBaseService:
 
             # Scope the folder to THIS KB before reading (the folder_id is caller-supplied;
             # without this a member of any KB could read another KB's folder contents).
-            if not await self.graph_provider.validate_folder_in_kb(
-                kb_id, folder_id, visibility=RecordVisibility.ALL
-            ):
+            # A folder in the trash answers like a missing one.
+            if not await self.graph_provider.validate_folder_in_kb(kb_id, folder_id):
                 self.logger.warning(f"⚠️ Folder {folder_id} not found in KB {kb_id}")
                 return {"success": False, "code": 404, "reason": "Folder not found in knowledge base"}
 
@@ -3344,9 +3219,6 @@ class KnowledgeBaseService:
                     )
                 return self._error_response(failure["code"], failure["reason"])
 
-            # Add pagination metadata
-            total_items = result.get("totalCount", 0)
-            total_pages = (total_items + limit - 1) // limit
 
             # Add user context
             result["userPermission"] = {
@@ -3358,14 +3230,7 @@ class KnowledgeBaseService:
                 "canManagePermissions": user_role in ["OWNER"]
             }
 
-            result["pagination"] = {
-                "page": page,
-                "limit": limit,
-                "totalItems": total_items,
-                "totalPages": total_pages,
-                "hasNext": page < total_pages,
-                "hasPrev": page > 1
-            }
+            result["pagination"] = _children_pagination(page, limit, result.get("totalCount", 0))
 
             result["filters"] = {
                 "applied": {
@@ -3395,7 +3260,7 @@ class KnowledgeBaseService:
             self.logger.error(
                 "❌ Failed to get folder children with pagination: %s", e, exc_info=True
             )
-            return self._error_response(500, action_failed("open this folder"))
+            return _failed(e, action_failed("open this folder"))
 
     def _error_response(self, code: int, reason: str) -> Dict:
         """Create consistent error response"""
@@ -3406,19 +3271,42 @@ class KnowledgeBaseService:
         }
 
     # Convenience methods that call the unified upload method
-    async def upload_records_to_kb(self, kb_id: str, user_id: str, org_id: str, files: List[Dict]) -> Dict:
-        """Upload to KB root"""
-        return await self._upload_records(kb_id, user_id, org_id, files, parent_folder_id=None)
+    async def upload_records_to_kb(
+        self, kb_id: str, user_id: str, org_id: str, files: list[dict], granted_documents: Mapping[str, GrantedDocument]
+    ) -> Dict:
+        """Upload to KB root. ``granted_documents`` is the gateway's signed ``{record key: GrantedDocument}``."""
+        return await self._upload_records(
+            kb_id, user_id, org_id, files, parent_folder_id=None, granted_documents=granted_documents
+        )
 
-    async def upload_records_to_folder(self, kb_id: str, folder_id: str, user_id: str, org_id: str, files: List[Dict]) -> Dict:
+    async def upload_records_to_folder(
+        self, kb_id: str, folder_id: str, user_id: str, org_id: str, files: list[dict], granted_documents: Mapping[str, GrantedDocument]
+    ) -> Dict:
         """Upload to specific folder"""
-        return await self._upload_records(kb_id, user_id, org_id, files, parent_folder_id=folder_id)
+        return await self._upload_records(
+            kb_id, user_id, org_id, files, parent_folder_id=folder_id, granted_documents=granted_documents
+        )
+
+    @staticmethod
+    def _ungranted_files(files: list[dict], granted: Mapping[str, GrantedDocument]) -> list[str]:
+        """Files whose record key the grant does not name, or that reuse a key already used."""
+        bad: list[str] = []
+        used: set = set()
+        for file_data in files:
+            key = ((file_data or {}).get("record") or {}).get("_key")
+            if not isinstance(key, str) or key not in granted or key in used:
+                bad.append((file_data or {}).get("filePath") or "")
+            else:
+                used.add(key)
+        return bad
 
     async def _get_storage_url(self) -> str:
         """Resolve the storage endpoint used to build upload signed-url routes."""
         try:
             endpoints = await self.config_service.get_config(config_node_constants.ENDPOINTS.value)
             return (endpoints or {}).get("storage", {}).get("endpoint", DefaultEndpoints.STORAGE_ENDPOINT.value)
+        except SecretUnavailable:
+            raise
         except Exception as e:
             self.logger.warning(f"Failed to resolve storage endpoint, using default: {e}")
             return DefaultEndpoints.STORAGE_ENDPOINT.value
@@ -3431,13 +3319,41 @@ class KnowledgeBaseService:
         parent_folder_id: Optional[str],
         storage_url: str,
         uploaded_by: Optional[str] = None,
+        org_id: Optional[str] = None,
+        granted_documents: Mapping[str, GrantedDocument] = MappingProxyType({}),
     ) -> FileRecord:
-        """Build a KB file FileRecord from the (record, fileRecord) dicts the client
-        sends. `from_arango_record` already handles the KB-upload dict shape; we then
-        set the KB anchoring fields the client doesn't send and the signed-url route
-        the indexing consumer uses to fetch the blob."""
-        frec = FileRecord.from_arango_record(
-            arango_base_file_record=file_dict, arango_base_record=record_dict
+        """Build a KB file FileRecord from the upload grant and the few descriptive fields
+        taken from the (record, fileRecord) dicts in the body, then set the KB anchoring
+        fields and the signed-url route the indexing consumer uses to fetch the blob."""
+        key = record_dict.get("_key")
+        if not org_id:
+            raise ValueError("an upload record needs the caller's org")
+        granted = granted_documents.get(key) if isinstance(key, str) else None
+        if not granted or not granted.document_id:
+            # Never build a record the gateway did not create, or point one at a storage document it did not make.
+            raise ValueError("record is not named by the upload grant")
+        now = get_epoch_timestamp_in_ms()
+        chosen = checked_upload_fields(record_dict, file_dict, now)
+        # Allowlist: the record is built from the grant, the server and the few validated fields the user chose.
+        frec = FileRecord(
+            id=key,
+            org_id=org_id,
+            record_name=chosen["name"],
+            record_type=RecordType.FILE,
+            external_record_id=granted.document_id,
+            version=1,
+            origin=OriginTypes.UPLOAD,
+            connector_name=Connectors.KNOWLEDGE_BASE,
+            connector_id=kb_id,
+            mime_type=granted.mime_type,
+            weburl=f"/record/{key}",
+            created_at=now,
+            updated_at=now,
+            source_created_at=chosen["source_created"],
+            source_updated_at=chosen["source_modified"],
+            size_in_bytes=chosen["size"],
+            extension=_upload_extension(granted.extension),
+            is_file=True,
         )
         frec.connector_id = kb_id
         frec.external_record_group_id = kb_id
@@ -3453,7 +3369,10 @@ class KnowledgeBaseService:
         frec.is_placeholder = False
         frec.is_internal = False
         frec.is_file = True
-        frec.source_timestamp_origin = upload_origin(frec.source_created_at, frec.created_at).value
+        # Node's missing-lastModified fallback reads the clock it stamps createdAtTimestamp off,
+        # before the storage upload; ``now`` comes after that upload.
+        received_at = _upload_time(record_dict.get("createdAtTimestamp"), now)
+        frec.source_timestamp_origin = upload_origin(frec.source_created_at, received_at).value
         if storage_url and frec.external_record_id:
             frec.fetch_signed_url = (
                 f"{storage_url}/api/v1/document/internal/{frec.external_record_id}/download"
@@ -3500,6 +3419,8 @@ class KnowledgeBaseService:
         analysis: Dict,
         storage_url: str,
         user_id: Optional[str] = None,
+        org_id: Optional[str] = None,
+        granted_documents: Mapping[str, GrantedDocument] = MappingProxyType({}),
     ) -> tuple[List[FileRecord], List[Dict], List[str]]:
         """Build file FileRecords, deduplicating by name per destination folder (mirrors
         the provider's _create_files_batch skip logic). Returns (records, skipped, failed)."""
@@ -3523,21 +3444,29 @@ class KnowledgeBaseService:
             by_parent.setdefault(parent_id, []).append(file_data)
 
         for parent_id, group in by_parent.items():
-            existing_name_mime = await gp._fetch_existing_file_names_in_parent(
+            existing_files = await gp._fetch_existing_file_names_in_parent(
                 kb_id=kb_id, parent_folder_id=parent_id
             )
             seen: set = set()
             for file_data in group:
                 file_rec = file_data.get("fileRecord") or {}
                 record = file_data.get("record") or {}
-                file_name = gp._normalize_name(file_rec.get("name") or record.get("recordName")) or ""
-                mime_type = self._file_mime_type(record, file_rec)
-                key = (file_name.lower(), str(mime_type or ""))
+                file_name = gp._normalize_name(
+                    checked_upload_fields(record, file_rec, get_epoch_timestamp_in_ms())["name"]
+                ) or ""
+                granted = granted_documents.get(record.get("_key"))
+                mime_type = granted.mime_type if granted else self._file_mime_type(record, file_rec)
+                extension = file_extension_key(_upload_extension(granted.extension) if granted else None)
+                key = (file_name.lower(), str(mime_type or ""), extension)
                 variants = gp._normalized_name_variants_lower(file_name)
-                conflict = any((v, str(mime_type or "")) in existing_name_mime for v in variants) or key in seen
+                # A stored file with no extension (uploaded before extensions were stored) keeps the name and type match.
+                conflict = key in seen or any(
+                    (v, str(mime_type or ""), stored) in existing_files for v in variants for stored in {extension, ""}
+                )
                 if conflict:
                     skipped_files.append({
                         "filePath": file_data.get("filePath", ""),
+                        "recordKey": record.get("_key"),
                         "name": file_name,
                         "reason": "DUPLICATE_NAME",
                     })
@@ -3548,7 +3477,8 @@ class KnowledgeBaseService:
                     record["recordName"] = file_name
                 file_records.append(
                     self._build_kb_file_record(
-                        kb_id, record, file_rec, parent_id, storage_url, uploaded_by=user_id
+                        kb_id, record, file_rec, parent_id, storage_url, uploaded_by=user_id,
+                        org_id=org_id, granted_documents=granted_documents,
                     )
                 )
         return file_records, skipped_files, failed_files
@@ -3570,7 +3500,8 @@ class KnowledgeBaseService:
         return record
 
     async def _upload_records(
-        self, kb_id: str, user_id: str, org_id: str, files: List[Dict], parent_folder_id: Optional[str]
+        self, kb_id: str, user_id: str, org_id: str, files: list[dict], parent_folder_id: Optional[str],
+        granted_documents: Mapping[str, GrantedDocument],
     ) -> Dict:
         """Create uploaded files (and any inferred folders) through the shared processor.
 
@@ -3583,6 +3514,25 @@ class KnowledgeBaseService:
         gp = self.graph_provider
         upload_type = "folder" if parent_folder_id else "KB root"
         try:
+            if (ungranted := self._ungranted_files(files, granted_documents)):
+                self.logger.warning(
+                    f"Upload to KB {kb_id} refused: {len(ungranted)} file(s) are not named by the upload grant"
+                )
+                return {"success": False, "code": 403, "reason": "Upload is not authorised"}
+            requested_keys = [(f.get("record") or {}).get("_key") for f in files]
+            # A file with no usable name fails on its own; the rest of the batch goes ahead.
+            unusable: list[str] = []
+            usable: list[dict] = []
+            now = get_epoch_timestamp_in_ms()
+            for file_data in files:
+                try:
+                    checked_upload_fields(file_data.get("record") or {}, file_data.get("fileRecord") or {}, now)
+                    usable.append(file_data)
+                except UnusableUploadError:
+                    unusable.append(file_data.get("filePath") or "")
+            if files and not usable:
+                return {"success": False, "code": 400, "reason": "None of the files in this upload has a usable name"}
+            files = usable
             validation = await gp._validate_upload_context(
                 kb_id=kb_id, user_id=user_id, org_id=org_id, parent_folder_id=parent_folder_id
             )
@@ -3590,6 +3540,9 @@ class KnowledgeBaseService:
                 return self._validation_failure(validation, "upload these files")
             if (deleting := await self._refuse_if_deleting(kb_id)):
                 return deleting
+
+            if any(upload_path_has_invalid_segment(f.get("filePath", "")) for f in files):
+                return {"success": False, "code": 400, "reason": UPLOAD_PATH_SEGMENT_REASON}
 
             added_levels = max((folder_levels_in_path(f.get("filePath", "")) for f in files), default=0)
             if await self._exceeds_folder_depth(parent_folder_id, added_levels):
@@ -3605,7 +3558,8 @@ class KnowledgeBaseService:
                 gp._populate_file_destinations(analysis, folder_map)
 
                 file_records, skipped_files, failed_files = await self._build_upload_file_records(
-                    kb_id, files, analysis, storage_url, user_id=user_id
+                    kb_id, files, analysis, storage_url, user_id=user_id,
+                    org_id=org_id, granted_documents=granted_documents,
                 )
 
                 entities = [(fr, []) for fr in new_folder_records] + [(fr, []) for fr in file_records]
@@ -3616,10 +3570,13 @@ class KnowledgeBaseService:
                     processor = await self.processor_for_kb(kb_id)
                     await processor.on_new_records(entities)
 
+            # Two files in one upload can share a path, so the gateway matches outcomes by record key.
+            answered = {fr.id for fr in file_records} | {entry.get("recordKey") for entry in skipped_files}
+            failed_record_keys = [k for k in requested_keys if k not in answered]
             result = {
                 "total_created": len(file_records),
                 "folders_created": len(new_folder_records),
-                "failed_files": failed_files,
+                "failed_files": [*unusable, *failed_files],
                 "skipped_files": skipped_files,
             }
             return {
@@ -3628,14 +3585,15 @@ class KnowledgeBaseService:
                 "totalCreated": len(file_records),
                 "foldersCreated": len(new_folder_records),
                 "createdFolders": [{"id": fr.id} for fr in new_folder_records],
-                "failedFiles": failed_files,
+                "failedFiles": [*unusable, *failed_files],
+                "failedRecordKeys": failed_record_keys,
                 "skippedFiles": skipped_files,
                 "kbId": kb_id,
                 "parentFolderId": parent_folder_id,
             }
         except Exception as e:
             self.logger.error(f"❌ Upload records failed: {str(e)}", exc_info=True)
-            return {"success": False, "reason": action_failed("upload these files"), "code": 500}
+            return _failed(e, action_failed("upload these files"))
 
     async def validate_folder_for_upload(self, kb_id: str, folder_id: str, user_id: str, org_id: str) -> Dict:
         """Validate that a folder exists and belongs to the KB before upload."""
@@ -3650,6 +3608,47 @@ class KnowledgeBaseService:
         if (deleting := await self._refuse_if_deleting(kb_id)):
             return {**deleting, "valid": False}
         return result
+
+    async def _move_refusal(
+        self,
+        kb_id: str,
+        record_id: str,
+        new_parent_id: str | None,
+        name: str,
+        *,
+        is_folder: bool,
+        file_mime_type: str | None,
+        transaction: str | None = None,
+    ) -> dict | None:
+        """Why the record cannot go under *new_parent_id* (None: the collection root), or None when it can.
+
+        ``file_mime_type`` is None for a record that is no file: its name is not compared.
+        """
+        if is_folder:
+            if new_parent_id is not None:
+                if await self.graph_provider.is_record_descendant_of(
+                    record_id=new_parent_id, ancestor_id=record_id, transaction=transaction
+                ):
+                    return {
+                        "success": False,
+                        "code": 400,
+                        "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
+                    }
+                subtree_height = await self.graph_provider.get_folder_subtree_height(
+                    record_id, folder_mime_types=FOLDER_MIME_TYPES, transaction=transaction
+                )
+                if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height, transaction):
+                    return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
+            return await self._assert_no_folder_sibling_conflict(
+                kb_id=kb_id, parent_folder_id=new_parent_id, folder_name=name,
+                exclude_record_id=record_id, transaction=transaction,
+            )
+        if file_mime_type is None:
+            return None
+        return await self._assert_no_file_sibling_conflict(
+            kb_id=kb_id, parent_folder_id=new_parent_id, file_name=name, mime_type=file_mime_type,
+            exclude_record_id=record_id, transaction=transaction,
+        )
 
     async def move_record(
         self,
@@ -3722,6 +3721,15 @@ class KnowledgeBaseService:
                     f"Target folder {new_parent_id} not found in KB {kb_id}",
                 )
 
+            # A record in the trash answers like a missing one, also when it is already in place.
+            moving_record = await self.graph_provider.get_document(record_id, "records", raise_on_error=True)
+            if not moving_record or not is_live_record(moving_record):
+                return {
+                    "success": False,
+                    "code": 404,
+                    "reason": f"Record {record_id} not found",
+                }
+
             # ── 6. No-op check ───────────────────────────────────────────────
             if new_parent_id == current_parent_id:
                 self.logger.info(f"↩️  Record {record_id} already at {destination}, skipping")
@@ -3732,66 +3740,34 @@ class KnowledgeBaseService:
                     "newParentId": new_parent_id,
                 }
 
-            if new_parent_id is not None:
-                # Circular-reference guard (only relevant when moving a folder)
-                if new_parent_id == record_id:
-                    return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
+            if new_parent_id == record_id:
+                return {"success": False, "code": 400, "reason": "Cannot move a folder into itself"}
 
-                record_is_folder = await self.graph_provider.is_record_folder(record_id)
-                if record_is_folder:
-                    is_circular = await self.graph_provider.is_record_descendant_of(
-                        record_id=new_parent_id,
-                        ancestor_id=record_id,
-                    )
-                    if is_circular:
-                        return {
-                            "success": False,
-                            "code": 400,
-                            "reason": "Cannot move a folder into one of its own sub-folders (circular reference)",
-                        }
-                    subtree_height = await self.graph_provider.get_folder_subtree_height(
-                        record_id, folder_mime_types=FOLDER_MIME_TYPES
-                    )
-                    if await self._exceeds_folder_depth(new_parent_id, 1 + subtree_height):
-                        return {"success": False, "code": 400, "reason": FOLDER_DEPTH_LIMIT_REASON}
-
-            # ── 6.5. Check for destination sibling name conflicts ────────────
-            # Load the record's name and determine if it's a folder or file
-            moving_record = await self.graph_provider.get_document(record_id, "records")
-            if not moving_record:
-                return {
-                    "success": False,
-                    "code": 404,
-                    "reason": f"Record {record_id} not found",
-                }
-            
-            record_name = moving_record.get("recordName", "")
+            # ── 6.5. Circular reference, depth and sibling names at the destination ──
             is_folder = await self.graph_provider.is_record_folder(record_id)
-            
-            if is_folder:
-                # Check for folder name conflict in destination
-                conflict_err = await self._assert_no_folder_sibling_conflict(
-                    kb_id=kb_id,
-                    parent_folder_id=new_parent_id,
-                    folder_name=record_name,
-                    exclude_record_id=record_id,
-                )
-                if conflict_err:
-                    return conflict_err
-            else:
-                # Check for file name conflict in destination
-                file_doc = await self.graph_provider.get_document(record_id, "files")
-                if file_doc and file_doc.get("isFile"):
-                    mime_type = self._file_mime_type(moving_record, file_doc)
-                    conflict_err = await self._assert_no_file_sibling_conflict(
-                        kb_id=kb_id,
-                        parent_folder_id=new_parent_id,
-                        file_name=record_name,
-                        mime_type=mime_type,
-                        exclude_record_id=record_id,
-                    )
-                    if conflict_err:
-                        return conflict_err
+            file_doc = None if is_folder else await self.graph_provider.get_document(record_id, "files")
+            placing = {
+                "kb_id": kb_id,
+                "record_id": record_id,
+                "new_parent_id": new_parent_id,
+                "name": moving_record.get("recordName", ""),
+                "is_folder": is_folder,
+                "file_mime_type": (
+                    self._file_mime_type(moving_record, file_doc) if file_doc and file_doc.get("isFile") else None
+                ),
+            }
+            if (refusal := await self._move_refusal(**placing)):
+                return refusal
+
+            async def check(tx_store: "TransactionStore") -> None:
+                # Moves in one collection are written one after the other, and each is checked
+                # against what the one before it wrote: two at once could make a cycle.
+                if not await tx_store.lock_app_if_unchanged(kb_id, {"type": Connectors.KNOWLEDGE_BASE.value}):
+                    raise _MoveRefused({
+                        "success": False, "code": 404, "reason": "The record was not found in this knowledge base.",
+                    })
+                if (refusal := await self._move_refusal(**placing, transaction=tx_store.txn)):
+                    raise _MoveRefused(refusal)
 
             # ── 7. Move through the shared processor ─────────────────────────
             # Validation above stays here. The processor refreshes the apps anchor,
@@ -3808,7 +3784,7 @@ class KnowledgeBaseService:
             old_external_id = record.external_record_id
             record.parent_external_record_id = new_parent_id  # None => KB root (no edge)
             processor = await self.processor_for_kb(kb_id)
-            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])])
+            await processor.on_records_moved([(old_external_id, await self._keep_creator(record), [])], check=check)
 
             self.logger.info(f"✅ Record {record_id} moved → {destination}")
             return {
@@ -3819,6 +3795,8 @@ class KnowledgeBaseService:
                 "previousParentId": current_parent_id,
             }
 
+        except _MoveRefused as refused:
+            return refused.answer
         except MoveDestinationMissing:
             # The target folder was deleted or put in the trash after step 6 found it;
             # nothing was moved. The write cannot say which, so it is looked up again.
@@ -3829,10 +3807,10 @@ class KnowledgeBaseService:
                 f"Target folder {new_parent_id} not found in KB {kb_id}",
             )
         except Exception as e:
-            self.logger.error(
-                f"❌ move_record failed: record={record_id} target={new_parent_id!r} "
-                f"kb={kb_id} — {str(e)}",
-                exc_info=True,
+            # A driver's text can quote what was sent: logged without it.
+            error_class.log_failure(
+                self.logger, "kb.record_move.failed", e, include_error_text=False,
+                record_id=record_id, target=new_parent_id, kb_id=kb_id,
             )
             if txn_id is not None:
                 try:
@@ -3840,4 +3818,4 @@ class KnowledgeBaseService:
                     self.logger.info("🔄 Transaction rolled back")
                 except Exception as rb_err:
                     self.logger.warning(f"Rollback failed: {rb_err}")
-            return {"success": False, "code": 500, "reason": action_failed("move this file")}
+            return _failed(e, action_failed("move this file"))

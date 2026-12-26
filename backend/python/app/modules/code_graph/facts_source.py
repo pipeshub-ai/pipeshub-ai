@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "BlobCodeFactsSource",
+    "NodeCodeFactsSource",
     "CodeFactsSource",
     "RecordFacts",
     "facts_from_blob_record",
@@ -177,3 +178,43 @@ class BlobCodeFactsSource:
 
         results = await asyncio.gather(*(one(record_id) for record_id in ids))
         return {record_id: facts for record_id, facts in results if facts is not None}
+
+
+class NodeCodeFactsSource:
+    """``CodeFactsSource`` over what the block nodes themselves carry, for a build with no blob store.
+
+    Complete only for blocks projected before the residue change (later ones keep heritage and re-exports on the node);
+    that is what a build without stored facts has always had. Used so every build takes the bounded path.
+    """
+
+    def __init__(self, graph_provider: IGraphDBProvider, page: int = 2000) -> None:
+        self._graph_provider = graph_provider
+        self._page = page
+
+    async def load(self, org_id: str, record_ids: set[str]) -> dict[str, RecordFacts]:
+        from app.config.constants.arangodb import CollectionNames
+        from app.modules.code_graph.symbol_index import _ensure_dict, _ensure_list
+
+        out: dict[str, RecordFacts] = {}
+        for record_id in sorted(record_ids):
+            facts = RecordFacts()
+            after: str | None = None
+            seen = False
+            while True:
+                page = await self._graph_provider.get_documents_paginated(
+                    collection=CollectionNames.BLOCKS.value, limit=self._page, filters={"recordId": record_id},
+                    sort_field="_key", after_key=after, return_fields=["_key", "pendingEdges", "typeTable"],
+                    raise_on_error=True)
+                for doc in page:
+                    seen = True
+                    key = doc.get("_key") or doc.get("id")
+                    pending = [f for f in _ensure_list(doc.get("pendingEdges")) if isinstance(f, dict)]
+                    if key and pending:
+                        facts.pending_edges.setdefault(key, []).extend(pending)
+                    facts.type_table.update(_ensure_dict(doc.get("typeTable")))
+                if len(page) < self._page:
+                    break
+                after = page[-1].get("_key")
+            if seen:
+                out[record_id] = facts
+        return out

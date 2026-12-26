@@ -5,6 +5,7 @@ from app.utils.query_instruction import (
     instruct_query,
     is_bge_query_model,
 )
+from tests.support.edition_defaults import query_instruction_users_extra
 
 
 class _Emb:
@@ -54,6 +55,7 @@ def test_index_time_embedding_is_not_instructed() -> None:
         "modules/retrieval/retrieval_service.py",
         "modules/transformers/entity_vectorstore.py",
         "agents/agent_loop/skills/semantic_index.py",
+        *query_instruction_users_extra(),
     }
     src = (root / "modules/transformers/vectorstore.py").read_text()
     assert "instruct_query" not in src

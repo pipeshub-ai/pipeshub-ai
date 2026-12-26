@@ -89,3 +89,11 @@ async def test_an_app_that_cannot_be_read_still_starts_its_sync() -> None:
     svc = await _handle(None, _enabled(toggleSeq=1))
 
     assert _started(svc)
+
+
+@pytest.mark.asyncio
+async def test_an_enable_for_a_connector_being_deleted_starts_nothing() -> None:
+    svc = await _handle({"_key": "c1", "isActive": True, "toggleSeq": 7, "status": "DELETING"}, _enabled(toggleSeq=7))
+
+    assert not _started(svc)
+    svc._start_requeue_of_parked_records.assert_not_awaited()

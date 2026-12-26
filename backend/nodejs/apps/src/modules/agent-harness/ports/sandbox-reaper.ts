@@ -37,7 +37,7 @@ export interface PendingReaps {
  * an engine run keeps its session's workspace on the broker's data volume
  * between sandboxes, so erasing the session removes it. Resolves to how many
  * folders went; rejects when the broker could not be asked (the erasure step
- * is retried, never skipped).
+ * is retried a bounded number of times, then recorded as failed).
  */
 export interface SandboxFolderEraser {
   eraseSession(orgId: string, sessionId: string): Promise<number>;

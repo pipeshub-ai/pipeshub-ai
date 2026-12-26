@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { act, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@/lib/__tests__/test-i18n';
 
 // These tests are about other behaviour; group permissions grant everything.
@@ -25,6 +25,7 @@ vi.mock('@/app/(main)/workspace/components/workspace-right-panel', () => ({
 }));
 
 import { CollectionStatsPanel } from '../collection-stats-panel';
+import { setAdminRefusals } from '@/lib/api/admin-refusals';
 import { useKnowledgeBaseStore } from '../../store';
 import type { ConnectorStatsResponse, ExtractionStatusCounts } from '../../../workspace/connectors/types';
 import {
@@ -77,6 +78,33 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('CollectionStatsPanel: work in progress', () => {
+  const withIndexing = (counts: Record<string, number>) => {
+    const data = stats();
+    data.stats.indexingStatus = counts as unknown as typeof data.stats.indexingStatus;
+    return data;
+  };
+
+  it('keeps the numbers current while files are queued, and stops when none is', async () => {
+    vi.useFakeTimers();
+    try {
+      openWith(withIndexing({ QUEUED: 3, COMPLETED: 2 }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(getCollectionStats).toHaveBeenCalledTimes(1);
+
+      getCollectionStats.mockResolvedValue({ success: true, data: withIndexing({ QUEUED: 0, COMPLETED: 5 }) });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      expect(getCollectionStats).toHaveBeenCalledTimes(2);
+      expect(useKnowledgeBaseStore.getState().collectionStats['kb-1']?.stats.indexingStatus.COMPLETED).toBe(5);
+
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect(getCollectionStats).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('CollectionStatsPanel: entity extraction retry', () => {
   it('hides the retry when no record failed entity extraction', async () => {
     openWith(stats({ COMPLETED: 5 }, { COMPLETED: 5, FAILED: 0 }));
@@ -105,6 +133,19 @@ describe('CollectionStatsPanel: entity extraction retry', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Retry failed entity extraction \(3\)/ }));
 
     await waitFor(() => expect(toastTitles()).toContain('Failed to retry entity extraction'));
+  });
+
+  it('says a refusal only an admin can lift in the server words', async () => {
+    const said = 'Ask an admin to lift this, then reindex.';
+    setAdminRefusals({ isRunCode: () => false, isRefusedCall: ({ statusCode }) => statusCode === 402 });
+    reindexKnowledgeBase.mockRejectedValue({ statusCode: 402, message: said });
+    openWith(stats({ COMPLETED: 5 }, { FAILED: 3 }));
+    await openEnrichment();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Retry failed entity extraction \(3\)/ }));
+
+    await waitFor(() => expect(toastTitles()).toContain(said));
+    setAdminRefusals(undefined);
   });
 
   it('keeps the classification retry disabled while the entity retry runs', async () => {

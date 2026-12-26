@@ -42,6 +42,7 @@ from app.agent_loop_lib.core.messages import (
     as_sent,
 )
 from app.agent_loop_lib.core.responses import TokenUsage
+from app.utils.is_truncated import is_truncated
 from harness_core.models.transports.tool_results import (
     RELOCATED_IMAGES_PREFIX,
     relocated_images,
@@ -53,18 +54,6 @@ if TYPE_CHECKING:
 
     from app.agent_loop_lib.core.messages import Message, Part
     from app.agent_loop_lib.core.tool_schema import ToolSchema
-
-# response_metadata keys different LangChain chat model integrations use to
-# signal the completion was cut off at the output-token cap.
-_TRUNCATION_FINISH_REASONS = {"length", "max_tokens"}
-
-# OpenAI's Responses API (used for gpt-5.x reasoning models, see
-# `aimodels._reasoning_effort_kwargs`) never populates `finish_reason` — it
-# reports a cut-off answer as `status="incomplete"` with the cause under
-# `incomplete_details.reason`. Only the output-token cause counts as
-# truncation; `content_filter` is a different stop the recovery path in
-# `agent/__init__.py` must not treat as "continue where you left off".
-_TRUNCATION_INCOMPLETE_REASONS = {"max_output_tokens", "max_tokens"}
 
 # OpenAI/Azure enforce max 64 characters on `tool_calls[].id` and on the
 # matching `tool_call_id` in a ToolMessage. IDs originate from three
@@ -415,17 +404,6 @@ def _recover_invalid_tool_call(call: dict[str, Any]) -> ToolCall:
     )
 
 
-def _is_truncated(ai_message: AIMessage) -> bool:
-    metadata = ai_message.response_metadata or {}
-    finish_reason = metadata.get("finish_reason") or metadata.get("stop_reason")
-    if finish_reason in _TRUNCATION_FINISH_REASONS:
-        return True
-    incomplete_details = metadata.get("incomplete_details")
-    if not isinstance(incomplete_details, dict):
-        return False
-    return incomplete_details.get("reason") in _TRUNCATION_INCOMPLETE_REASONS
-
-
 def convert_assistant_message_from_langchain(ai_message: AIMessage) -> AssistantMessage:
     """Convert a LangChain `AIMessage` response into an agent-loop
     `AssistantMessage`, using LangChain's standardized `content_blocks`
@@ -457,7 +435,7 @@ def convert_assistant_message_from_langchain(ai_message: AIMessage) -> Assistant
     return AssistantMessage(
         content=parts,
         tool_calls=tool_calls or None,
-        truncated=_is_truncated(ai_message),
+        truncated=is_truncated(ai_message),
     )
 
 
@@ -484,7 +462,8 @@ def token_usage_from_ai_message(ai_message: AIMessage, *, input_excludes_cached:
 
     details = usage.get("input_token_details") or {}
     cache_read = _detail(details, "cache_read")
-    by_ttl = _int(details.get("ephemeral_5m_input_tokens")) + _int(details.get("ephemeral_1h_input_tokens"))
+    write_1h = _int(details.get("ephemeral_1h_input_tokens"))
+    by_ttl = _int(details.get("ephemeral_5m_input_tokens")) + write_1h
     cache_write = by_ttl or _detail(details, "cache_creation")
     input_tokens = _int(usage.get("input_tokens"))
     if input_excludes_cached:
@@ -494,7 +473,15 @@ def token_usage_from_ai_message(ai_message: AIMessage, *, input_excludes_cached:
         output_tokens=_int(usage.get("output_tokens")),
         cache_read_tokens=cache_read,
         cache_write_tokens=cache_write,
+        cache_write_1h_tokens=write_1h,
         reasoning_tokens=_int((usage.get("output_token_details") or {}).get("reasoning")),
+        # The integrations leave a key out when the provider sent no count (an OpenAI-compatible server without
+        # prompt_tokens_details), so a present key, 0 included, is a reported count.
+        cache_reported=any(
+            isinstance(details.get(f"{prefix}{name}"), int)
+            for prefix in _TIER_PREFIXES
+            for name in ("cache_read", "cache_creation", "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+        ),
     )
 
 
@@ -503,7 +490,7 @@ def _detail(details: Mapping[str, Any], name: str) -> int:
 
 
 def _int(value: Any) -> int:  # noqa: ANN401 - provider usage values
-    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 # ---------------------------------------------------------------------------

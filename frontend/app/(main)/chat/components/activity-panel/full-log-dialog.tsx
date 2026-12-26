@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Button, Dialog, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Button, Dialog, Flex, Text } from '@radix-ui/themes';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 import { useTranslation } from 'react-i18next';
 import { ChatApi } from '../../api';
 import { redactText } from '../../approval-preview';
@@ -59,10 +60,7 @@ export function FullLogDialog({
           $ {command.command}
         </Text>
         {state.status === 'loading' ? (
-          <Flex align="center" gap="2">
-            <Spinner size="1" />
-            <Text size="2">{t('activityPanel.log.loading')}</Text>
-          </Flex>
+          <ListSkeleton variant="text" count={8} statusLabel={t('activityPanel.log.loading')} />
         ) : null}
         {state.status === 'failed' ? (
           <Text size="2" color="red" role="alert">

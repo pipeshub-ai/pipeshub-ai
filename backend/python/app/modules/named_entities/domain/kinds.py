@@ -182,6 +182,13 @@ def spec_for(kind: EntityKind | str) -> EntityTypeSpec | None:
     return ENTITY_TYPE_REGISTRY.get(parsed)
 
 
+def gets_vector_point(kind: EntityKind | str, merged_into: object = None) -> bool:
+    """Whether a named-entity node gets a vector point: one of ``VECTOR_KINDS``
+    and not merged into another node (the survivor's point stands for it)."""
+    spec = spec_for(kind)
+    return spec is not None and spec.kind in VECTOR_KINDS and not merged_into
+
+
 # The extractor files one place under any of these, so a hint of one means all.
 INTERCHANGEABLE_KINDS: tuple[EntityKind, ...] = (
     EntityKind.LOCATION, EntityKind.CITY, EntityKind.STATE, EntityKind.COUNTRY_REGION,

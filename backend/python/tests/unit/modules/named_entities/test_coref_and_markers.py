@@ -98,7 +98,7 @@ def test_a_merged_mention_does_not_rename_its_targets_vector() -> None:
     entity = _entity(K.ORGANIZATION, "Northwind")
     merged = ResolvedEntity(entity=entity, graph_key="node-northwind-logistics", merged_into="node-northwind-logistics")
     own = ResolvedEntity(entity=_entity(K.ORGANIZATION, "Globex"), graph_key="node-globex")
-    assert [r.entity_id for r in _embeddable("org", [merged, own])] == ["node-globex"]
+    assert [r.entity_id for r in _embeddable("org", [merged, own], None, None)] == ["node-globex"]
 
 
 @pytest.mark.parametrize(
@@ -143,7 +143,7 @@ def test_folded_mentions_are_kept_in_document_order() -> None:
 
 def test_an_entity_that_is_not_merged_is_embedded() -> None:
     survivor = ResolvedEntity(entity=_entity(K.ORGANIZATION, "Northwind Logistics"), graph_key="node-nwl")
-    assert [(r.entity_id, r.name) for r in _embeddable("org", [survivor])] == [("node-nwl", "Northwind Logistics")]
+    assert [(r.entity_id, r.name) for r in _embeddable("org", [survivor], None, None)] == [("node-nwl", "Northwind Logistics")]
 
 
 @pytest.mark.parametrize(("full", "short"), [

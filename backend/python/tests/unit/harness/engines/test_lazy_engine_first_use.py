@@ -17,7 +17,11 @@ from app.agents.agent_loop.mcp_lazy import LazyMcpServers
 from app.agents.agent_loop.mcp_tool_adapter import MCPToolAdapter
 from app.agents.agent_loop.mcp_tool_loader import MCPToolProvider
 from app.agents.mcp.models import MCPToolInfo
-from app.harness.engines.durable import engine_disclosure, engine_lazy_port
+from app.harness.engines.durable import (
+    engine_disclosure,
+    engine_late_rule,
+    engine_lazy_port,
+)
 from harness_core.kernel.core.messages import ToolCall
 from harness_core.kernel.durable import ToolContext
 from harness_core.tools.durable_port import RegistryToolPort
@@ -122,6 +126,27 @@ async def test_ed4_a_tool_the_engines_profile_does_not_allow_is_not_granted_once
     refused = await port.execute(ToolCall(id="c1", name=name, arguments={}), CTX)
     assert refused.status == "error"
     assert port.describe(name) is None
+
+
+async def test_ed4b_the_engine_stamp_declares_every_tool_its_port_may_grant_mid_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever ``engine_lazy_port``'s ``late`` admits, the engine's stamp records by its kind, never as undeclared."""
+    from app.agents.agent_loop.hooks.citations import (  # pyright: ignore[reportPrivateUsage]
+        CitationCollector,
+        _FetchFullRecordTool,
+    )
+    from app.harness.assembly.loop import LATE_TOOLS
+    from harness_core.provenance.rules import MCP_RULE, RECORDS_RULE
+    from harness_core.provenance.stamp import ProvenanceStamp
+
+    registry, lazy, _ = await _servers(monkeypatch, whole=False)
+    (name,) = lazy.granted_names()
+    context = make_context()
+    registry.register_tool(_FetchFullRecordTool(CitationCollector(context), context))
+    stamp = ProvenanceStamp({}, journal=True, late_rule=engine_late_rule(registry, lazy))
+    assert set(LATE_TOOLS) <= set(registry.names())
+    assert all(stamp.declares(late) for late in LATE_TOOLS), LATE_TOOLS
+    assert engine_late_rule(registry, lazy)("knowledgegraph__fetch_record") is RECORDS_RULE
+    assert engine_late_rule(registry, lazy)(name) is MCP_RULE
 
 
 def _deferred(name: str) -> Any:  # noqa: ANN401 - the loop assembler's Catalog, as the engine reads it

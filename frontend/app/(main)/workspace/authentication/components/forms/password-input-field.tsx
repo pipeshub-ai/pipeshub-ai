@@ -1,8 +1,8 @@
 'use client';
 
+import { PasswordRevealButton } from '@/app/components/ui/password-reveal-button';
 import React, { useEffect, useState } from 'react';
 import { Flex, Text, TextField } from '@radix-ui/themes';
-import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { FieldLabel } from './field-label';
 import type { PasswordFieldDef } from '../../constants';
 import { SecretTextField } from '@/app/components/ui/secret-text-field';
@@ -31,16 +31,7 @@ export function PasswordInputField({ field, value, onChange, revealed = false }:
         onChange={(e) => onChange(e.target.value)}
       >
         <TextField.Slot side="right">
-          <span
-            onClick={() => setShowSecret((v) => !v)}
-            style={{ cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-          >
-            <MaterialIcon
-              name={showSecret ? 'visibility_off' : 'visibility'}
-              size={16}
-              color="var(--slate-11)"
-            />
-          </span>
+          <PasswordRevealButton shown={showSecret} onToggle={() => setShowSecret((v) => !v)} />
         </TextField.Slot>
       </SecretTextField>
       {field.helperText && (

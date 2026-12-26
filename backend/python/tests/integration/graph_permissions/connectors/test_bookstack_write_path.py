@@ -20,7 +20,7 @@ from app.sources.client.bookstack.bookstack import BookStackResponse
 from ..processor_harness import build_processor
 from ..write_path_support import ORG, _seed_app, _suffix
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("hard_delete_by_default")]
 
 
 def _group(external_id: str, connector_id: str, kind: RecordGroupType, parent: str | None = None) -> RecordGroup:

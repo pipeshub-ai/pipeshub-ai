@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer';
 import type SMTPTransport from 'nodemailer/lib/smtp-transport';
 import { SmtpConfig } from '../middlewares/types';
 import { SmtpProblem, smtpProblemOf } from '../types/mail-event.types';
+import { smtpHostForConnecting } from './smtp-host';
 
 const SMTP_DNS_TIMEOUT_MS = 30_000;
 const SMTP_CONNECTION_TIMEOUT_MS = 30_000;
@@ -16,7 +17,7 @@ export function smtpTransportOptions(
 ): SMTPTransport.Options {
   const port = smtpConfig.port || 587;
   return {
-    host: smtpConfig.host,
+    host: smtpHostForConnecting(smtpConfig.host, port),
     port,
     // 465 is TLS from the first byte; the others upgrade with STARTTLS when offered.
     secure: port === 465,

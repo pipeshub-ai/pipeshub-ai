@@ -7,6 +7,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { DestructiveTypedConfirmationDialog } from '../../components/destructive-typed-confirmation-dialog';
 import { logoutAndRedirect } from '@/config';
 import { toast } from '@/lib/store/toast-store';
+import { toastApiFailure } from '@/lib/api/error-toast';
 import { ORG_DELETE_NAME_MISMATCH, reasonCodeOf } from '@/lib/org-deletion';
 import { OrgApi } from '../api';
 
@@ -18,9 +19,9 @@ export interface DeleteOrgSectionProps {
 }
 
 /**
- * General › Delete organization: the typed-name delete. The organization and
- * its data are deleted at once and everyone is signed out; nothing can bring
- * it back, so the dialog says so before the name is typed.
+ * General › Delete organization: the typed-name delete. Everyone is signed out
+ * at once and nothing can bring it back; the stored data goes later, if the
+ * server erases at all. The dialog says so before the name is typed.
  */
 export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps) {
   const { t } = useTranslation();
@@ -34,10 +35,11 @@ export function DeleteOrgSection({ orgName, confirmName }: DeleteOrgSectionProps
       logoutAndRedirect();
     } catch (error) {
       setDeleting(false);
-      toast.error(t('orgDeletion.dialog.failed'), {
-        description:
-          reasonCodeOf(error) === ORG_DELETE_NAME_MISMATCH ? t('orgDeletion.dialog.nameMismatch') : undefined,
-      });
+      if (reasonCodeOf(error) === ORG_DELETE_NAME_MISMATCH) {
+        toast.error(t('orgDeletion.dialog.failed'), { description: t('orgDeletion.dialog.nameMismatch') });
+      } else {
+        toastApiFailure(error, t('orgDeletion.dialog.failed'));
+      }
     }
   }, [confirmName, t]);
 

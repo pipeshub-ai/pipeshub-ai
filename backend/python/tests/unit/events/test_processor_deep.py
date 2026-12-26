@@ -15,6 +15,7 @@ from app.exceptions.indexing_exceptions import (
     DocumentProcessingError,
     RecordDeletedError,
 )
+from app.modules.parsers.pdf.page_ocr import PdfPagesParsed
 from app.services.docling.client import DoclingParseError
 from app.services.messaging.config import (
     IndexingEvent,
@@ -148,7 +149,8 @@ class TestProcessHtmlDocument:
 
         with pytest.raises(DocumentProcessingError, match="parse failure"):
             await _collect_events(
-                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>", "vr1")
+                # NUL bytes: not text, so the parse error stands instead of the plain-text fallback.
+                proc.process_html_document("t.html", "r1", "1", "w", "o1", b"<p>Hi</p>\x00\x00\x00" * 8, "vr1")
             )
 
 
@@ -489,6 +491,35 @@ class TestProcessImage:
         assert any(e.event == "indexing_complete" for e in events)
 
     @pytest.mark.asyncio
+    async def test_a_vision_model_a_placement_rule_refuses_leaves_the_image_waiting_for_one(self) -> None:
+        from app.utils.llm import ModelNotAllowedError
+
+        text = {"modelKey": "t", "provider": "openAI", "isMultimodal": False, "isDefault": True}
+        vision = {"modelKey": "v", "provider": "openAI", "isMultimodal": True}
+        image_parser = MagicMock()
+        proc = _make_processor(parsers={"png": image_parser})
+        proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict(
+            recordName="photo.png", mimeType="image/png",
+        ))
+        proc.graph_provider.update_node = AsyncMock(return_value=True)
+        proc.graph_provider.write_attempt_start = attempt_start_via(proc.graph_provider)
+        refused = AsyncMock(side_effect=ModelNotAllowedError())
+
+        with patch("app.events.processor.get_llm_for_role", AsyncMock(return_value=(MagicMock(), text))), \
+             patch("app.events.processor.load_ai_models", AsyncMock(return_value={"llm": [text, vision]})), \
+             patch("app.events.processor.require_placement", refused, create=True), \
+             patch("app.events.processor.get_embedding_model_config", AsyncMock(return_value={"isMultimodal": False})):
+            try:
+                await _collect_events(proc.process_image("r1", b"imgdata", "vr1"))
+            finally:
+                # Checked even when the processing fails: an image sent on to the parser breaks the mocks after it.
+                image_parser.parse_image.assert_not_called()
+
+        assert refused.await_args.args[2] == vision
+        written = proc.graph_provider.update_node.await_args.args[2]
+        assert written["indexingStatus"] == "ENABLE_MULTIMODAL_MODELS"
+
+    @pytest.mark.asyncio
     async def test_no_content_raises(self):
         """No image data raises an exception."""
         proc = _make_processor()
@@ -616,7 +647,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_blocks = MagicMock()
         mock_blocks.blocks = []
         mock_processor.create_blocks = AsyncMock(return_value=mock_blocks)
@@ -641,7 +672,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
 
         proc.graph_provider.get_document = AsyncMock(return_value=None)
@@ -658,7 +689,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(side_effect=RuntimeError("bad pdf"))
+        mock_processor.parse_document_with_page_ocr = AsyncMock(side_effect=RuntimeError("bad pdf"))
 
         with patch("app.events.processor.PDFPlumberOpenCVProcessor", return_value=mock_processor):
             with pytest.raises(DocumentProcessingError, match="bad pdf"):
@@ -672,7 +703,7 @@ class TestProcessPdfWithPymupdf:
         proc = _make_processor()
 
         mock_processor = AsyncMock()
-        mock_processor.parse_document = AsyncMock(return_value=MagicMock())
+        mock_processor.parse_document_with_page_ocr = AsyncMock(return_value=PdfPagesParsed(pages=[]))
         mock_processor.create_blocks = AsyncMock(return_value=MagicMock())
         proc.graph_provider.get_document = AsyncMock(return_value=_mock_record_dict(recordName="report"))
 
@@ -686,7 +717,7 @@ class TestProcessPdfWithPymupdf:
             )
 
         # parse_document should receive the name with .pdf appended
-        call_args = mock_processor.parse_document.call_args
+        call_args = mock_processor.parse_document_with_page_ocr.call_args
         assert call_args[0][0] == "report.pdf"
 
 
