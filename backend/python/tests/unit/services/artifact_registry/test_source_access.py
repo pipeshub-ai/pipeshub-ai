@@ -1572,22 +1572,17 @@ async def test_a_later_version_written_after_the_check_is_not_what_the_read_give
     assert await authorizer.authorize(MAKER, record) == 2
 
 
-async def test_no_link_is_signed_once_a_version_was_written_after_the_check(world: World) -> None:
+async def test_a_link_to_a_chat_file_is_never_a_signed_storage_link(world: World) -> None:
+    """That one serves its object as it is when opened. The signed-in link checks its reader and the bytes then."""
     report = await world.make(["other"])
-    _ = await world.make(["other"], content=b"v2")
-    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    assert link.endswith("/download/doc-1?version=1")
-    with _written_after_the_check(world, ["other"]):
-        later = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    # Another version was written since: the signed-in link, which checks its reader when it is opened.
-    assert "/stream/record/" in later
-
-
-async def test_a_link_to_a_file_s_only_version_is_never_signed(world: World) -> None:
-    """Storage has no index for it, so a signed link would serve what is written there next."""
-    report = await world.make(["other"])
-    link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
-    assert "/stream/record/" in link
+    for version in (1, 2, 3):
+        link = await world.registry.get_download_url(actor=MAKER, artifact_id=report)
+        assert link.endswith(f"/stream/record/{report}"), version
+        page = await world.registry.get_download_url(actor=MAKER, artifact_id=report, page=True)
+        assert page == f"https://app.example/record/{report}"
+        _ = await world.make(["other"], content=f"v{version + 1}".encode())
+    older = await world.registry.get_download_url(actor=MAKER, artifact_id=report, version=1)
+    assert older.endswith(f"/stream/record/{report}?version=1")
 
 
 async def _overwritten(world: World, report: str, content: bytes) -> str:
@@ -1750,20 +1745,21 @@ async def test_a_first_version_storage_has_an_index_for_is_read_by_it(world: Wor
     assert [await world.content(report, version=v) for v in (1, 2)] == [b"v1", b"v2"]
 
 
-@pytest.mark.parametrize("way", ["stream", "preview", "record reader"])
-async def test_the_record_ways_give_a_file_s_only_version_or_nothing(world: World, way: str) -> None:
+RECORD_WAYS = ["stream", "preview", "record reader"]
+
+
+async def _read_as_record(world: World, report: str, way: str, version: int) -> bytes:
+    """`version` of a file by the stream route, its preview or the record reader, storage answering by index."""
     from app.connectors.api import router
     from app.modules.transformers.blob_storage import BlobStorage
-    from app.services.record_content.models import RecordContentUnavailableError
     from app.services.record_content.strategies import BlobBackedContentStrategy
 
-    report = await world.make(["other"])
-    stored = world.graph.nodes[RECORDS][report]
+    stored, details = world.graph.nodes[RECORDS][report], world.graph.nodes[ARTIFACTS][report]
     document = stored["externalRecordId"]
     record = SimpleNamespace(
         id=report, org_id=ORG, record_name="report.pptx", record_type=RecordType.ARTIFACT, origin=OriginTypes.UPLOAD,
-        mime_type="text/markdown", external_record_id=document, version=1, versions=[],
-        content_hash=world.graph.nodes[ARTIFACTS][report]["contentHash"],
+        mime_type="text/markdown", external_record_id=document, version=stored["version"],
+        versions=details.get("versions") or [], content_hash=details["contentHash"],
     )
 
     async def buffer(*, route: str, token: str) -> dict:
@@ -1776,36 +1772,83 @@ async def test_the_record_ways_give_a_file_s_only_version_or_nothing(world: Worl
     async def converted(data: bytes, *_: object) -> Response:
         return Response(content=data)
 
-    async def read() -> bytes:
-        config = AsyncMock()
-        config.get_config = AsyncMock(return_value={})
-        with (
-            patch.object(router, "make_api_call", buffer),
-            patch.object(router, "generate_jwt", AsyncMock(return_value="t")),
-            patch.object(router, "convert_buffer_to_pdf_stream", converted),
-            patch("app.services.record_content.strategies.fetch_blob_bytes", new=fetch),
-            patch.object(BlobStorage, "get_document_version_history", world.blob.get_document_version_history),
-        ):
-            if way != "record reader":
-                to = "application/pdf" if way == "preview" else None
-                return (await router._stream_artifact_from_storage(record, ORG, config, convert_to=to, version=1)).body
-            return await BlobBackedContentStrategy().fetch(
-                record, actor=MAKER, version=1, max_bytes=100, session=None, config_service=config,
-            )
+    config = AsyncMock()
+    config.get_config = AsyncMock(return_value={})
+    with (
+        patch.object(router, "make_api_call", buffer),
+        patch.object(router, "generate_jwt", AsyncMock(return_value="t")),
+        patch.object(router, "convert_buffer_to_pdf_stream", converted),
+        patch("app.services.record_content.strategies.fetch_blob_bytes", new=fetch),
+        patch.object(BlobStorage, "get_document_version_history", world.blob.get_document_version_history),
+    ):
+        if way != "record reader":
+            to = "application/pdf" if way == "preview" else None
+            return (await router._stream_artifact_from_storage(
+                record, ORG, config, convert_to=to, version=version, graph_provider=world.graph,
+            )).body
+        return await BlobBackedContentStrategy().fetch(
+            record, actor=MAKER, version=version, max_bytes=100, session=None, config_service=config,
+        )
 
-    assert await read() == b"v1"
-    _ = await _overwritten(world, report, b"v2")
-    assert await read() == b"v1"
+
+async def _refused_as_record(world: World, report: str, way: str, version: int) -> bool:
+    from app.services.record_content.models import RecordContentUnavailableError
+
+    try:
+        _ = await _read_as_record(world, report, way, version)
+    except HTTPException as refused:
+        return refused.status_code == 404
+    except RecordContentUnavailableError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize("way", RECORD_WAYS)
+async def test_the_record_ways_give_a_file_s_only_version_or_nothing(world: World, way: str) -> None:
+    report = await world.make(["other"])
+    assert await _read_as_record(world, report, way, 1) == b"v1"
+    document = await _overwritten(world, report, b"v2")
+    assert await _read_as_record(world, report, way, 1) == b"v1"
     world.blob.documents[document]["version_history"] = []
-    with pytest.raises((HTTPException, RecordContentUnavailableError)) as refused:
-        _ = await read()
-    assert getattr(refused.value, "status_code", 404) == 404
-    # With an index, the bytes that are held whole are compared as well.
-    record.versions = [{"registryVersion": 1, "storageVersion": 0, "contentHash": record.content_hash}]
-    world.blob.documents[document]["version_history"] = [b"the other bump's"]
-    if way != "stream":
-        with pytest.raises((HTTPException, RecordContentUnavailableError)):
-            _ = await read()
+    assert await _refused_as_record(world, report, way, 1)
+
+
+@pytest.mark.parametrize("way", RECORD_WAYS)
+async def test_of_two_uploads_at_once_a_reader_gets_the_version_or_nothing(world: World, way: str) -> None:
+    """Both read the same list of versions, so both write the same index, and the later write stays there."""
+    report = await world.make(["other"])
+    upload = world.blob.upload_artifact_version
+
+    async def written_over(**sent: Any) -> dict[str, Any]:  # noqa: ANN401
+        stored = await upload(**sent)
+        document = world.blob.documents[sent["document_id"]]
+        document["content"] = document["version_history"][stored["storageVersion"]] = b"the other upload's"
+        return stored
+
+    with patch.object(world.blob, "upload_artifact_version", written_over):
+        assert await world.make(["other"], content=b"v2") == report
+    assert await _refused_as_record(world, report, way, 2)
+    assert not await world.opens(report, version=2)
+    # A version of its own still opens, the one before it and the one after.
+    assert await world.make(["other"], content=b"v3") == report
+    for version in (1, 3):
+        assert await _read_as_record(world, report, way, version) == b"v%d" % version
+
+
+@pytest.mark.parametrize("way", ["stream", "preview", "registry"])
+async def test_a_version_found_again_is_not_compared_with_a_later_one(world: World, way: str) -> None:
+    """The bookkeeping is lost and its repair can't be written: the file's hash is the newest version's."""
+    report = await world.make(["other"])
+    for content in (b"v2", b"v3"):
+        assert await world.make(["other"], content=content) == report
+    world.graph.nodes[ARTIFACTS][report]["versions"] = None
+    with patch.object(world.graph, "update_node", AsyncMock(side_effect=ConnectionError("graph down"))):
+        for _again in range(2):
+            if way == "registry":
+                assert await world.content(report, version=1) == b"v1"
+            else:
+                assert await _read_as_record(world, report, way, 1) == b"v1"
+            assert await world.content(report, version=3) == b"v3"
 
 
 async def test_a_file_read_as_a_record_has_the_type_of_the_version_served(world: World) -> None:

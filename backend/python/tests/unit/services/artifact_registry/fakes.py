@@ -394,3 +394,6 @@ class FakeBlobStore:
     async def get_record_stream_url(self, record_id: str, version: int | None = None) -> str:
         suffix = f"?version={version}" if version is not None else ""
         return f"https://app.example/api/v1/knowledgeBase/stream/record/{record_id}{suffix}"
+
+    async def get_record_page_url(self, record_id: str) -> str:
+        return f"https://app.example/record/{record_id}"
