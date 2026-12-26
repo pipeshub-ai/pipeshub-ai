@@ -156,7 +156,7 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
     present = {r[0] for r in conn.execute("SELECT extname FROM pg_extension")}
     if set(extensions) <= present and conn.execute("SELECT to_regnamespace('ext') IS NOT NULL").fetchone()[0]:
         return
-    held = "SELECT grantor, grantor::regrole::text, inherit_option, set_option FROM pg_auth_members" \
+    held = "SELECT grantor, pg_get_userbyid(grantor), inherit_option, set_option FROM pg_auth_members" \
            " WHERE roleid = 'pipeshub_owner'::regrole AND member = (SELECT oid FROM pg_roles WHERE rolname = current_user)"
     with conn.transaction():
         may_set, may_use = conn.execute("SELECT pg_has_role('pipeshub_owner', 'SET'), pg_has_role('pipeshub_owner', 'USAGE')").fetchone()
@@ -177,21 +177,21 @@ def _install_extensions(conn: psycopg.Connection, extensions: list[str]) -> None
         owner, ours, own = conn.execute("SELECT nspowner::regrole::text, nspowner = 'pipeshub_owner'::regrole,"
                                         " pg_has_role(nspowner, 'USAGE') FROM pg_namespace WHERE nspname = 'ext'").fetchone()
         if not ours:
-            new_from = next((grantor for oid, grantor, *_ in lent if oid not in before), None)
+            new_from = next((sql.Identifier(grantor).as_string(conn) for oid, grantor, *_ in lent if oid not in before), None)
             raise ValueError(f"schema ext belongs to {owner}, and the migrations need it to belong to pipeshub_owner. Drop it if it is "
                              f"empty, or give it away, and start this again. {_give_ext_away(own=own, may_set=may_set, new_from=new_from)}")
         for ext in extensions:
             conn.execute(sql.SQL("CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA ext").format(sql.Identifier(ext)))
-        for oid, grantor, *options in lent:      # back to what it was, for the one membership that changed
+        for oid, grantor, inherit, set_ in lent:      # back to what it was, for the one membership that changed
+            by = sql.Identifier(grantor)
             if oid not in before:
-                revoke = ["REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY {}"]
-            else:
-                revoke = [f"REVOKE {name} OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY {{}}"
-                          for name, now, was in zip(("INHERIT", "SET"), options, before[oid], strict=True) if now and not was]
-            for statement in revoke:
-                # fixed statements; the grantor is the catalog's own text of a role, already quoted as an identifier
-                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
-                conn.execute(sql.SQL(statement).format(sql.SQL(grantor)))
+                conn.execute(sql.Composed([sql.SQL("REVOKE pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
+                continue
+            had_inherit, had_set = before[oid]
+            if inherit and not had_inherit:
+                conn.execute(sql.Composed([sql.SQL("REVOKE INHERIT OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
+            if set_ and not had_set:
+                conn.execute(sql.Composed([sql.SQL("REVOKE SET OPTION FOR pipeshub_owner FROM CURRENT_USER GRANTED BY "), by]))
 
 
 def main(argv: list[str]) -> int:
