@@ -56,9 +56,9 @@ overlay() { $DOCKER compose --env-file "$env_file" -p "$proj" -f docker-compose.
 exporters='^(postgres|pgbouncer)-exporter$'
 check "the metrics exporters do not render with no profile on" "$(COMPOSE_PROFILES= overlay config --services | grep -cE "$exporters" || true)" 0
 check "the metrics exporters render with postgres-metrics" "$(COMPOSE_PROFILES=postgres-metrics overlay config --services | grep -cE "$exporters" || true)" 2
-envs="$(dc config --format json | python3 -c 'import json,sys; e=json.load(sys.stdin)["services"]["pipeshub-ai"]["environment"]; print(" ".join(k+"="+str(e.get(k)) for k in ("DOC_STORE","DATA_STORE","VECTOR_DB_TYPE","KV_STORE_TYPE","MESSAGE_BROKER","REDIS_MODE","CRAWL_SCHEDULER")))')"
+envs="$(dc config --format json | python3 -c 'import json,sys; e=json.load(sys.stdin)["services"]["pipeshub-ai"]["environment"]; print(" ".join(k+"="+str(e.get(k)) for k in ("DOC_STORE","DATA_STORE","VECTOR_DB_TYPE","KV_STORE_TYPE","MESSAGE_BROKER","REDIS_MODE","CRAWL_SCHEDULER","SANDBOX_BROKER_BACKEND")))')"
 check "the app selects PostgreSQL for every store" "$envs" \
-  "DOC_STORE=postgres DATA_STORE=postgres VECTOR_DB_TYPE=pgvector KV_STORE_TYPE=postgres MESSAGE_BROKER=postgres REDIS_MODE=postgres CRAWL_SCHEDULER=postgres"
+  "DOC_STORE=postgres DATA_STORE=postgres VECTOR_DB_TYPE=pgvector KV_STORE_TYPE=postgres MESSAGE_BROKER=postgres REDIS_MODE=postgres CRAWL_SCHEDULER=postgres SANDBOX_BROKER_BACKEND="
 
 if ! dc up -d --no-build > "$work/up.log" 2>&1; then echo "FAIL $major: compose up failed:"; cat "$work/up.log"; exit 1; fi
 check "the migration job exits 0" "$($DOCKER inspect -f '{{.State.ExitCode}}' "$proj-pipeshub-migrate-1")" 0
