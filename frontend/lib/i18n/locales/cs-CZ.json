@@ -6698,11 +6698,18 @@
         "serper": "Rychlé API pro vyhledávání Google s velkorysým bezplatným tarifem",
         "tavily": "Vyhledávací API optimalizované pro AI",
         "exa": "Neuronové API pro vyhledávání na webu",
+        "context": "Webové vyhledávání s úryvky relevantními k dotazu",
         "brave": "Nezávislý webový index s vlastním API",
         "searxng": "Metavyhledávač na vlastním serveru, bez klíče API",
         "firecrawl": "Vyhledává a čte stránky, včetně webů s množstvím JavaScriptu",
         "keenable": "API pro vyhledávání na webu; funguje bez klíče, s klíčem se zvýší limity požadavků",
         "crawl4ai": "Čtečka stránek na vlastním serveru pro weby s množstvím JavaScriptu"
+      },
+      "context": {
+        "apiKeyLabel": "Klíč API",
+        "apiKeyPlaceholder": "Zadejte svůj klíč API Context.dev",
+        "apiKeyHelper": "Klíč API získáte na {{url}}",
+        "fallbackNotice": "Pokud je Context.dev prvním nakonfigurovaným poskytovatelem vyhledávání, stane se výchozím. Použije se pouze tehdy, když ho vybere agent nebo je výchozím poskytovatelem pracovního prostoru."
       }
     },
     "profile": {

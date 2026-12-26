@@ -7,6 +7,7 @@ export type WebSearchProviderType =
   | 'serper'
   | 'tavily'
   | 'exa'
+  | 'context'
   | 'brave'
   | 'searxng'
   | 'firecrawl'
@@ -145,6 +146,17 @@ export const WEB_SEARCH_PROVIDER_META: WebSearchProviderMeta[] = [
     docUrl: 'https://docs.exa.ai',
     searches: true,
     fields: [apiKeyField('Exa', 'https://dashboard.exa.ai/api-keys')],
+  },
+  {
+    type: 'context',
+    label: 'Context.dev',
+    descriptionKey: 'workspace.webSearch.providerDescriptions.context',
+    icon: 'travel_explore',
+    iconType: 'material',
+    configurable: true,
+    docUrl: 'https://docs.context.dev/api-reference/web-scraping/search',
+    searches: true,
+    fields: [apiKeyField('Context.dev', 'https://www.context.dev/dashboard/api-keys')],
   },
   {
     type: 'brave',

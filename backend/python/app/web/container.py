@@ -61,6 +61,8 @@ def search_providers(selection: dict[str, Any]) -> list[SearchProvider]:
     only when the admin or an agent chose one of them."""
     http = shared_http_client()
     type_id = selection.get("provider") or ""
+    if type_id == "context":
+        return [PROVIDERS[type_id].build(selection.get("configuration") or {}, http)]
     # A provider that only reads pages (an agent may name one) leaves the search to the others.
     page_only = type_id in FETCHERS and type_id not in PROVIDERS  # Crawl4AI; Firecrawl does both
     if type_id and not page_only and type_id not in PROVIDERS:
@@ -69,7 +71,7 @@ def search_providers(selection: dict[str, Any]) -> list[SearchProvider]:
     wanted += [
         (p["provider"], p.get("configuration") or {})
         for p in _others(selection)
-        if p.get("provider") in PROVIDERS and p.get("provider") != type_id
+        if p.get("provider") in PROVIDERS and p.get("provider") not in (type_id, "context")
     ]
     built: list[SearchProvider] = []
     free_seen: set[str] = set()

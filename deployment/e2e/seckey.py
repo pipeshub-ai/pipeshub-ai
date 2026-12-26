@@ -39,6 +39,7 @@ security finding: its line names the canary and the place, never the value.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -190,16 +192,22 @@ def config_secrets(stack: Any) -> dict[str, str]:
 
 
 def load_canaries(run_dir: Path, stack: Any) -> dict[str, str]:
-    """The planted canaries (made once per stack and kept, mode 600, so a rerun plants the same), the stack's own
+    """The planted canaries (made once per field and kept, mode 600, so a rerun plants the same), the stack's own
     credentials and the platform's, from its environments and its config store."""
     kept = run_dir / "seckey-canaries.json"
-    if kept.exists():
-        planted = json.loads(kept.read_text())
-    else:
-        planted = {c.name: c.value for c in inv.plan()}
-        fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as handle:
-            json.dump(planted, handle)
+    planted = json.loads(kept.read_text()) if kept.exists() else {}
+    missing = {c.name: c.value for c in inv.plan() if c.name not in planted}
+    if missing:
+        planted.update(missing)
+        fd, temporary = tempfile.mkstemp(dir=run_dir, prefix=".seckey-canaries-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                json.dump(planted, handle)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, kept)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
     live = {name: stack.env[env] for name, env in inv.STACK_LIVE.items() if stack.env.get(env)}
     named = {**planted, **live, "toolset.OAUTH.github": inv.GITHUB_TOKEN}
     platform = platform_secrets(stack, set(named.values()))
@@ -745,7 +753,6 @@ def release_kinds() -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global sh, StackError
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--engines", default="")
@@ -753,6 +760,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep", action="store_true", help="leave the planted canaries on the stack")
     args = parser.parse_args(argv)
     run_dir = args.run_dir.resolve()
+    with os.fdopen(os.open(run_dir / ".seckey.lock", os.O_CREAT | os.O_RDWR, 0o600), "r+") as owner:
+        try:
+            fcntl.flock(owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write("seckey: another run already owns this stack\n")
+            return 1
+        return _run(args, run_dir)
+
+
+def _run(args: argparse.Namespace, run_dir: Path) -> int:
+    global sh, StackError
     os.environ["E2E_STATE_DIR"] = str(run_dir.parent)
     import smoke_human
 

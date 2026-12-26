@@ -6489,11 +6489,18 @@
         "serper": "快速的 Google 搜索 API，免费额度充足",
         "tavily": "为 AI 优化的搜索 API",
         "exa": "基于神经网络的网页搜索 API",
+        "context": "提供查询相关摘录的网页搜索",
         "brave": "拥有自有 API 的独立网页索引",
         "searxng": "自托管元搜索，无需 API 密钥",
         "firecrawl": "搜索并读取网页，包括大量使用 JavaScript 的网站",
         "keenable": "网页搜索 API；无需密钥即可使用，提供密钥可提高速率限制",
         "crawl4ai": "适用于大量使用 JavaScript 网站的自托管网页阅读器"
+      },
+      "context": {
+        "apiKeyLabel": "API 密钥",
+        "apiKeyPlaceholder": "输入你的 Context.dev API 密钥",
+        "apiKeyHelper": "在 {{url}} 获取 API 密钥",
+        "fallbackNotice": "如果 Context.dev 是首个配置的搜索提供商，它将成为默认提供商。仅当代理选择它或将其设为工作区默认提供商时才会使用。"
       }
     },
     "profile": {

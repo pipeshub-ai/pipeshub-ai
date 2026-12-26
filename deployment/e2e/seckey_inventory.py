@@ -66,6 +66,7 @@ SEARCH_PROVIDERS: dict[str, tuple[str, tuple[str, ...]]] = {
     "serper": (STORED, ("apiKey",)),
     "tavily": (STORED, ("apiKey",)),
     "exa": (STORED, ("apiKey",)),
+    "context": (STORED, ("apiKey",)),
     "brave": (STORED, ("apiKey",)),
     "firecrawl": (STORED, ("apiKey",)),
     "keenable": (STORED, ("apiKey",)),

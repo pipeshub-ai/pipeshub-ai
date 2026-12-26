@@ -25,6 +25,7 @@ ANSWERS: dict[str, object] = {
     "serper": {"organic": [{"title": "One", "link": "https://a.example/1", "snippet": "first"}]},
     "tavily": {"results": [{"title": "One", "url": "https://a.example/1", "content": "first"}]},
     "exa": {"results": [{"title": "One", "url": "https://a.example/1", "highlights": ["first"]}]},
+    "context": {"results": [{"title": "One", "url": "https://a.example/1", "highlights": ["first"]}]},
     "brave": {"web": {"results": [{"title": "One", "url": "https://a.example/1", "description": "first"}]}},
     "searxng": {"results": [{"title": "One", "url": "https://a.example/1", "content": "first"}]},
     "keenable": {"results": [{"title": "One", "url": "https://a.example/1", "description": "first"}]},

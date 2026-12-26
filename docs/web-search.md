@@ -58,9 +58,25 @@ When every source fails, the reported `error_type` is the last one's, and `attem
 
 ## Search
 
-- Providers: `ddgs` and DuckDuckGo (free, no key, unofficial scraping); Serper, Tavily, Exa and Brave
+- Providers: `ddgs` and DuckDuckGo (free, no key, unofficial scraping); Serper, Tavily, Exa, Context.dev and Brave
   (API key); SearXNG (self-hosted); Firecrawl (cloud or self-hosted, searches and reads pages)
   (`app/web/search/`).
+- Context.dev requests query-relevant Highlights and uses the description when none are returned.
+  Context.dev is used only when selected by an agent or as the workspace default. It is not
+  a fallback for other search providers, and Context.dev searches do not fall back to them.
+  Like other stored search providers, Context.dev can become the workspace default when the
+  current default is deleted and Context.dev is the first remaining search provider. If that
+  is not intended, set a different default before deleting the current one.
+  Deploy support to all Python search runtimes and update Node and the frontend before saving it.
+  Before rollback, keep its stored configuration and all runtimes and management backends on
+  compatible versions. Reassign the workspace default and live agents, and have the work owners
+  move or disable schedules pinned to older agent versions and retire outstanding durable runs
+  that can still execute a Context.dev tool grant, including queued, resumable and retryable work.
+  Publishing a replacement agent definition does not move a schedule's pinned version or an
+  existing run's tool grant. The usage response lists current agents only: even an empty response
+  from a compatible backend does not prove those saved references are gone. Remove the stored
+  configuration and downgrade only after the owners have verified that no executable work still
+  needs it. If that cannot be established, retain the configuration and compatible runtimes.
 - **Web search is off until an admin chooses a provider.** There is no built-in default: with no stored
   provider marked default, `resolve_web_search` returns `None`, the chat gives the model no web tools,
   and the UI says so (see "Not set up" below). Nothing falls back to a free engine unasked.

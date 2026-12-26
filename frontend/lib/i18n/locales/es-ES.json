@@ -6218,11 +6218,18 @@
         "serper": "API rápida de búsqueda de Google con un plan gratuito generoso",
         "tavily": "API de búsqueda optimizada para IA",
         "exa": "API de búsqueda web neuronal",
+        "context": "Búsqueda web con fragmentos relevantes para la consulta",
         "brave": "Índice web independiente con su propia API",
         "searxng": "Metabuscador autoalojado, sin clave de API",
         "firecrawl": "Busca y lee páginas, incluidos sitios con mucho JavaScript",
         "keenable": "API de búsqueda web; funciona sin clave y con una clave aumentan los límites de uso",
         "crawl4ai": "Lector de páginas autoalojado para sitios con mucho JavaScript"
+      },
+      "context": {
+        "apiKeyLabel": "Clave API",
+        "apiKeyPlaceholder": "Introduce tu clave API de Context.dev",
+        "apiKeyHelper": "Obtén tu clave API en {{url}}",
+        "fallbackNotice": "Si Context.dev es el primer proveedor de búsqueda configurado, pasa a ser el predeterminado. Solo se usa cuando un agente lo selecciona o es el predeterminado del espacio de trabajo."
       }
     },
     "profile": {

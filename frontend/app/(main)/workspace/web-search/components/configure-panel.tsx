@@ -221,6 +221,12 @@ export function ConfigurePanel({
             {t(providerMeta.descriptionKey)}
           </Text>
 
+          {provider === 'context' && (
+            <Text size="2" style={{ color: 'var(--slate-11)' }}>
+              {t('workspace.webSearch.context.fallbackNotice')}
+            </Text>
+          )}
+
           <InheritedConfigNotice show={isEdit && inherited} />
 
           {isEdit && !inherited && (
@@ -241,7 +247,7 @@ export function ConfigurePanel({
               <Flex key={field.key} direction="column" gap="1">
                 <Flex align="center" justify="between" gap="3">
                   <Text size="1" weight="medium" style={{ color: 'var(--slate-12)' }}>
-                    {field.label}
+                    {provider === 'context' ? t('workspace.webSearch.context.apiKeyLabel') : field.label}
                   </Text>
                   {canReveal ? (
                     <ShowStoredValuesButton
@@ -253,7 +259,7 @@ export function ConfigurePanel({
                 </Flex>
                 <SecretTextField
                   masked={!showKey}
-                  placeholder={field.placeholder}
+                  placeholder={provider === 'context' ? t('workspace.webSearch.context.apiKeyPlaceholder') : field.placeholder}
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
                   disabled={isSaving || isDeleting}
@@ -267,7 +273,9 @@ export function ConfigurePanel({
                 </SecretTextField>
                 {field.helperText && (
                   <Text size="1" style={{ color: 'var(--slate-11)' }}>
-                    {field.helperText}
+                    {provider === 'context'
+                      ? t('workspace.webSearch.context.apiKeyHelper', { url: 'https://www.context.dev/dashboard/api-keys' })
+                      : field.helperText}
                   </Text>
                 )}
               </Flex>
