@@ -107,6 +107,9 @@ spec:
               value: {{ .Values.config.kvStoreType | quote }}
             {{- include "pipeshub-ai.etcdEnv" . | nindent 12 }}
             {{- include "pipeshub-ai.redisEnvComponent" . | nindent 12 }}
+            {{- with include "pipeshub-ai.brokerRedisLocation" . }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             - name: DOCKER_HOST
               # pipeshub-ai.validateSandbox refuses the install when this is empty.
               value: {{ include "pipeshub-ai.brokerDockerHost" . | quote }}

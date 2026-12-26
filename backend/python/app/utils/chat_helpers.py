@@ -780,13 +780,13 @@ class CitationRefMapper:
         """Re-adds ``(url, ref)`` mappings recorded by an earlier process, keeping
         their numbers, so refs a model already saw resolve the same way."""
         for url, ref in pairs:
+            number = ref.removeprefix("ref")
+            if number.isdigit():  # also of an address already here: the model was shown its number too
+                self._counter = max(self._counter, int(number))
             if url in self._url_to_ref:
                 continue
             self._url_to_ref[url] = ref
             self._ref_to_url[ref] = url
-            number = ref.removeprefix("ref")
-            if number.isdigit():
-                self._counter = max(self._counter, int(number))
 
     @property
     def url_to_ref(self) -> dict[str, str]:
