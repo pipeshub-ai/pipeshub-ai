@@ -172,7 +172,6 @@ import {
   validateNoXSS,
 } from '../../../utils/xss-sanitization';
 import { inInstallOrg } from '../../../libs/repositories/identity/install-org';
-import { ProjectService } from '../../projects/services/project.service';
 import { conversationExtensions } from '../../enterprise_search/services/conversation/conversation-extensions';
 import {
   giveBackProjects,
@@ -3186,15 +3185,15 @@ export class UserController {
     for (const { _id: userId } of existingUsers) {
       if (stayRemoved.has(userId)) continue;
       if (hasGroups) {
-        await groups.addMemberToGroups(orgId, groupIds, userId as string);
+        await groups.addMemberToGroups(orgId, groupIds, userId);
         auditMemberships(
           'group.member.add',
-          [userId as string],
+          [userId],
           groupIds,
           foundGroups,
         );
       }
-      await groups.addToEveryone(orgId, userId as string);
+      await groups.addToEveryone(orgId, userId);
     }
 
     for (const created of newUsers) {

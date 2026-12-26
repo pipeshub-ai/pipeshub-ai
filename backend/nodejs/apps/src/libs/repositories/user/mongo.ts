@@ -1184,7 +1184,7 @@ export class MongoUserRepository implements UserRepository {
         _id: id,
         orgId,
         isDeleted: true,
-        deletedAt: deletedAt as Date, // null matches a missing one too
+        deletedAt, // null matches a missing one too
         // null matches an account without a request.
         ...(opts?.whileRequestedAt === undefined
           ? {}
