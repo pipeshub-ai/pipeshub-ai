@@ -1,4 +1,4 @@
-"""In-memory Redis Cluster double for unit tests (R5, R17).
+"""In-memory Redis Cluster double for unit tests.
 
 Wraps a single `fakeredis.aioredis.FakeRedis` instance and enforces the one
 Redis Cluster rule that `fakeredis` does not: multi-key commands whose keys

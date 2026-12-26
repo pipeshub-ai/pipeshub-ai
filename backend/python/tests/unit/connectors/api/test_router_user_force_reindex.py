@@ -1,4 +1,4 @@
-"""D-180: the API tells a user's Force reindex from a plain one, and carries it into the events it publishes."""
+"""The API tells a user's Force reindex from a plain one, and carries it into the events it publishes."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
