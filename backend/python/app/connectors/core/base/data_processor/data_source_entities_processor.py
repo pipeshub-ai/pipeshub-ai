@@ -1047,6 +1047,7 @@ class DataSourceEntitiesProcessor:
             accounts = self._source_accounts[connector_id] = SourceAccounts(
                 self, connector_id, self.config_service, self.logger
             )
+            accounts.on_hand_over = functools.partial(self._hand_over_address, connector_id)
         if deleted_users is not None:
             accounts.deleted_users = deleted_users
         return accounts
@@ -1066,6 +1067,18 @@ class DataSourceEntitiesProcessor:
             enabled = isinstance(value, dict) and value.get("enabled") is True
             self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
         return self._account_graphs[connector_id]
+
+    @retry_on_deadlock()
+    async def _hand_over_address(self, connector_id: str, address: str, live: set[str], *, revive: bool) -> None:
+        """``SourceAccounts.on_hand_over``: where the connector keeps its accounts in the graph, a grant is read through the link
+        to the account it names, so an account that lost its address loses that link. The caller holds the accounts' lock."""
+        graph = await self._account_graph(connector_id)
+        if graph is None:
+            if connector_id not in self._account_graphs:
+                raise RuntimeError(f"The source-account mode of connector {connector_id} could not be read; the address stays as it was")
+            return
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            await graph.hand_over(tx_store, address, live, revive=revive)
 
     async def holds_source_account(self, connector_id: str, source_user_id: str) -> bool:
         """Whether the connector keeps its accounts in the graph and has stored this one: a grant naming it by id is then written on it,
@@ -7213,8 +7226,10 @@ class DataSourceEntitiesProcessor:
         source_account = graph.node_id(source_user_id) if graph else None
         if source_account and email and may_create:
             # Signing the connector in as the account shows the user holds it, whatever the address says: linked even
-            # where two accounts share the address and the directory links neither.
-            if not await graph.stored(tx_store, [source_account]):
+            # where two accounts share the address and the directory links neither. One withdrawn when its address passed on
+            # is back when it signs in under another one: no list may ever show it.
+            stored = await graph.stored(tx_store, [source_account])
+            if not stored or (stored[0].get("state") == "withdrawn" and stored[0].get("email") != email.strip().lower()):
                 await graph.upsert(tx_store, [AppUser(
                     app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
                     email=email, full_name=email, org_id=self.org_id,
