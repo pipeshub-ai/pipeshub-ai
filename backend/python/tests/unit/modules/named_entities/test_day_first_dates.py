@@ -55,6 +55,9 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     (["ciao bella pizzeria opens 07/03/2026"], False),
     # Three or four words and a date are too little to tell a mail from an English note with a foreign name in it.
     (["bonjour paris tour 07/03/2026"], False),
+    (["Ciao San Francisco office 07/03/2026"], False),
+    (["Come visit San Francisco office 07/03/2026"], False),
+    (["Non-profit San Francisco office opens 07/03/2026"], False),
     (["une femme premiere 07/03/2026"], False),
     (["Ciao, ci vediamo 07/03/2026 in ufficio. A presto."], False),
     (["standup 9 am 07/03/2026 san francisco"], False),  # "am" is German only when no hour is before it

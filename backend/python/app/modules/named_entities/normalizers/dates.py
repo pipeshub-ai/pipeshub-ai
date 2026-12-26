@@ -114,7 +114,7 @@ _LEAD_OVER_ENGLISH = 10  # how many times likelier than English
 _WORDS_OF_LANGUAGE = 0.75
 _WORDS_READ = 80
 _DAY_FIRST_WORDS = frozenset("""
-    una con non sono come anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
+    una sono anche più che gli questo questa alla alle allo agli dalla nella nelle sul sulla è entro presso dopo
     prima fino viene nostro nostra vostro vostra grazie scade scadenza decorre contratto pagamento fattura consegna ricevuta
     riunione verbale preventivo trasporto importo canone offerta durata mesi giorni ordine locazione fornitura emessa mittente
     destinatario firmato ciao buongiorno gentile cordiali saluti confermo confermare appuntamento
