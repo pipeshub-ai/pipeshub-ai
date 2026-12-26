@@ -117,7 +117,6 @@ UNTOUCHED = {
     "upsert_person_by_source_key": "Person nodes",
     "mark_people_merged": "Person nodes",
     "move_merged_person_relations": "entity relationships of Person nodes",
-    "delete_merged_person": "Person nodes",
     "upsert_sync_point": "SyncPoint nodes",
     **edition_defaults.neo4j_untouched_writers_extra(),
 }
@@ -280,6 +279,7 @@ NO_DOCUMENT_HANDED_OUT = {
     "hard_delete_agent": "agent nodes and edges: returns counts",
     "get_person_nodes": "returns rows of named fields of User and Person nodes",
     "move_merged_person_relations": "copies a moved relationship's own properties onto its replacement; returns a count",
+    "mark_people_merged": "returns ids and counts; its lookup subquery returns nodes only to the next clause",
 }
 
 
