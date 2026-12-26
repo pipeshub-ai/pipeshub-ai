@@ -231,9 +231,11 @@ def _keep_rows_that_fit(state: ChatState, view: NavigationView, shown_page: int)
     row kept: the middle of a cut answer is lost, and the page's own cursor would resume past it. False when not
     even one row fits with its next call."""
     max_chars = _listing_max_chars(state)
-    # Without cursors the rows left out could not be asked for: the whole page is the better answer.
-    if max_chars is None or view.pagination is None or not _has_cursors(view):
+    if max_chars is None or view.pagination is None:
         return True
+    if not _has_cursors(view):
+        # The rows left out could not be asked for: the whole page is the better answer, unless no room is left at all.
+        return running_result_cap(state.get(RESULT_CAP_STATE)) != 0
     count = rows_within(view, shown_page, max_chars)
     if count < len(view.rows):
         cursor = view.cursor_after(view.rows[count - 1].id)

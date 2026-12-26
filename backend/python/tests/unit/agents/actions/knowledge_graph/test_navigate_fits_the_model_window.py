@@ -936,9 +936,12 @@ async def test_the_shortest_page_without_cursors_is_not_told_to_take_a_smaller_l
     assert "smaller limit" not in cut and "navigate call again" not in cut
 
 
+@pytest.mark.parametrize("signed", [True, False], ids=["cursors", "no cursors"])
 @pytest.mark.parametrize("room", [100, 60, -500])
-async def test_no_room_left_is_not_taken_for_room_unknown(room: int) -> None:
+async def test_no_room_left_is_not_taken_for_room_unknown(room: int, signed: bool) -> None:
     tool, _ = _tool([_stored_row(i, 1) for i in range(_ROWS)])
+    if not signed:
+        tool.state["config_service"].get_config = AsyncMock(return_value={})
     with result_batch(1, 32_000, call_tokens=100):
         assert running_result_cap(None) == batch_result_cap(1, 32_000)
         note_result_room(room)
