@@ -2,13 +2,16 @@
 // ready/stop/status/health contract, a service dying, a failed step, a crashed launcher's leftovers, and no process left after a stop.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { relative } from "node:path";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { PY_SERVICES, layout, loadSecrets } from "../src/config.ts";
 import { alive as aliveFn, health, procIdentity, startDetached, startPostgres, stopPostgres } from "../src/launcher.ts";
+
+// The runner's own proxy and CA settings must not reach the launchers these tests start.
+for (const k of Object.keys(process.env)) if (/^(PIPESHUB_.*|(HTTPS?|ALL|NO)_PROXY)$/i.test(k) || /CA_(CERTS?|BUNDLE)|SSL_CERT|SSL_ROOTS/.test(k)) delete process.env[k];
 
 const root = mkdtempSync(join(tmpdir(), "psh-fake-"));
 const main = join(import.meta.dirname, "..", "src", "main.ts"), fakeApi = join(import.meta.dirname, "fake-api.mjs");
@@ -39,6 +42,14 @@ if [ "$a" = start ]; then grep -q "^listen_addresses = '127.0.0.1'" "$d/launcher
 name=$(echo "$*" | sed -n 's/.*-m \\([a-z_.]*\\).*/\\1/p'); name=\${name:-createdb}
 case "$*" in *app.*_main*) ${DRAIN};; esac
 env > "$HOME/env-$name"; echo "$name" >> "$HOME/order"
+# The proxy settings helper: fails as the real one does, or prints what the test left for it. With suspend-helper it stops
+# itself, as a suspended process would: SIGTERM does not reach it.
+if [ "$name" = app.utils.outbound_proxy ]; then
+  [ -f "${b}/suspend-helper" ] && { trap "" TERM; echo $$ > "${b}/helper-pid"; kill -STOP $$; }
+  [ -f "${b}/outbound-warning" ] && cat "${b}/outbound-warning" >&2
+  [ -f "${b}/outbound-error" ] && { cat "${b}/outbound-error" >&2; exit 1; }
+  cat "${b}/outbound-out"; exit 0
+fi
 [ "$name" = createdb ] && [ -f "${b}/slow-createdb" ] && sleep 30
 while [ "$name" = createdb ] && [ -f "${b}/hold-createdb" ]; do sleep 0.1; done
 case "$*" in
@@ -49,7 +60,7 @@ case "$*" in
   *db.bootstrap_roles*) [ -n "$PG_BACKUP_PASSWORD" ] || exit 2;;
 esac
 exit 0`);
-  sh(join(b, "node/bin/node"), `name=node; ${DRAIN}; "${process.execPath}" "${fakeApi}" & wait; exit 0`);
+  sh(join(b, "node/bin/node"), `name=node; ${DRAIN}; env > "$HOME/env-node"; "${process.execPath}" "${fakeApi}" & wait; exit 0`);
   for (const d of ["app/python", "app/backend"]) mkdirSync(join(b, d), { recursive: true });
   return b;
 }
@@ -755,5 +766,100 @@ describe("stop order", () => {
     assert.ok(seen.has("node exit"), "Node's stop was cut short: the late group has its own wait, not what is left of the drain's");
     assert.ok(total < 60, `stop took ${total} s`);
     for (const svc of ["indexing", "connectors"]) assert.equal(spawnSync("pgrep", ["-f", `${b}/py/bin/python3 -m app.${svc}_main`]).status, 1, `${svc} still running`);
+  });
+});
+
+/** `start` with *env* added to the launcher's environment (the child inherits it when it is spawned). */
+function launchWith(env: Record<string, string>, b: string, d: string) {
+  const saved = { ...process.env };
+  Object.assign(process.env, env);
+  try {
+    const l = launch(b, d, "start");
+    let err = "";
+    l.p.stderr!.on("data", (chunk) => (err += chunk));
+    return { ...l, stderr: () => err };
+  } finally {
+    for (const k of Object.keys(env)) if (k in saved) process.env[k] = saved[k]; else delete process.env[k];
+  }
+}
+
+describe("proxy and private CA", () => {
+  const PROCESSES = [...PY_SERVICES.map((s) => `app.${s}_main`), "db.maintain", "node"];
+  const settings = { PIPESHUB_HTTPS_PROXY: "http://u:hunter2@proxy.test:3128", PIPESHUB_NO_PROXY: ".corp.test", PIPESHUB_CA_CERT_FILE: "ca.pem" };
+
+  test("every process gets the settings and what the helper works out from them, and nothing else", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "outbound-out"), "NODE_USE_ENV_PROXY=1\nNO_PROXY=.corp.test,127.0.0.1\nSSL_CERT_FILE=/tmp/merged.pem\nLD_PRELOAD=/evil.so\n");
+    const l = launchWith({ ...settings, UNRELATED_SECRET: "x" }, b, d);
+    await l.until("ready");
+    for (const name of PROCESSES) {
+      await untilFile(join(d, "home", `env-${name}`));
+      const env = envOf(d, name);
+      assert.equal(env.PIPESHUB_HTTPS_PROXY, settings.PIPESHUB_HTTPS_PROXY, name);
+      assert.equal(env.PIPESHUB_NO_PROXY, ".corp.test", name);
+      assert.equal(env.NODE_USE_ENV_PROXY, "1", name);
+      assert.equal(env.NO_PROXY, ".corp.test,127.0.0.1", name);
+      assert.equal(env.SSL_CERT_FILE, "/tmp/merged.pem", name);
+      assert.equal(env.PIPESHUB_CA_CERT_FILE, join(realpathSync(root), "ca.pem"), `${name}: the processes run in other folders`);
+      assert.equal(env.UNRELATED_SECRET, undefined, name);
+      assert.equal(env.LD_PRELOAD, undefined, name);
+    }
+    for (const step of ["createdb", "db.migrate"]) assert.equal(envOf(d, step).PIPESHUB_HTTPS_PROXY, undefined, step);
+    l.p.kill("SIGTERM"); await l.exited;
+    assert.ok(!(JSON.stringify(l.events) + l.stderr()).includes("hunter2"));
+  });
+
+  test("an unusable value stops the start with the helper's message, before there is a database", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "outbound-error"), "Traceback (most recent call last):\n  File \"x\", line 1\nValueError: PIPESHUB_HTTPS_PROXY must be a proxy URL\n");
+    const l = launchWith(settings, b, d);
+    const error = await l.until("error");
+    assert.equal(error.code, "start_failed");
+    assert.match(error.message, /PIPESHUB_HTTPS_PROXY must be a proxy URL/);
+    assert.ok(!error.message.includes("Traceback") && !error.message.includes("hunter2"), error.message);
+    assert.equal(await l.exited, 1);
+    assert.ok(!existsSync(join(b, "initdb-calls")));
+  });
+
+  test("standard proxy variables alone are not passed on, and the start says so", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    const l = launchWith({ HTTPS_PROXY: "http://u:hunter2@proxy.test:3128" }, b, d);
+    await l.until("ready");
+    await untilFile(join(d, "home", "env-app.query_main"));
+    const env = envOf(d, "app.query_main");
+    assert.equal(env.HTTPS_PROXY, undefined);
+    assert.equal(env.NODE_USE_ENV_PROXY, undefined);
+    assert.ok(!existsSync(join(d, "home", "env-app.utils.outbound_proxy")));
+    l.p.kill("SIGTERM"); await l.exited;
+    assert.match(l.stderr(), /HTTPS_PROXY .*PIPESHUB_HTTPS_PROXY/);
+    assert.ok(!l.stderr().includes("hunter2"));
+  });
+});
+
+describe("proxy settings helper", () => {
+  const settings = { PIPESHUB_HTTPS_PROXY: "http://proxy.test:3128" };
+
+  test("a stop ends a helper that does not answer SIGTERM", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "suspend-helper"), "");
+    const l = launchWith(settings, b, d);
+    await untilFile(join(b, "helper-pid"));
+    const helper = Number(readFileSync(join(b, "helper-pid"), "utf8"));
+    const asked = Date.now();
+    assert.equal((await cli(b, d, "stop")).code, 0);
+    assert.equal(await l.exited, 0);
+    assert.ok(Date.now() - asked < 25_000, "the stop waited for the helper's own time limit, or longer");
+    assert.ok(!alive(helper), "the helper is still there");
+  });
+
+  test("its warnings reach the launcher's stderr", async () => {
+    const b = fakeBundle(), d = mkdtempSync(join(root, "data-"));
+    writeFileSync(join(b, "outbound-out"), "NODE_USE_ENV_PROXY=1\n");
+    writeFileSync(join(b, "outbound-warning"), "HTTP_PROXY is ignored: it is not a proxy URL every client can use.\n");
+    const l = launchWith(settings, b, d);
+    await l.until("ready");
+    l.p.kill("SIGTERM"); await l.exited;
+    assert.match(l.stderr(), /HTTP_PROXY is ignored/);
+    assert.ok(!readdirSync(join(d, "logs")).includes("outbound_proxy.log"), "its output holds the proxy password");
   });
 });

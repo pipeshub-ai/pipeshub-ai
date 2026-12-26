@@ -2780,6 +2780,7 @@ An extraEnv entry of the same name wins. */}}
 {{- end }}
 
 {{- define "pipeshub-ai.appEnv" }}
+{{- include "pipeshub-ai.outboundEnv" . }}
             # Core environment settings
             - name: PORT
               value: {{ .Values.config.backendPort | quote }}
@@ -3402,6 +3403,7 @@ An extraEnv entry of the same name wins. */}}
             {{- $extraNames = append $extraNames (tpl (toString (.name | default "")) $) }}
             {{- end }}
             {{- $reranker := .Values.config.reranker | default dict }}
+            {{- $tables := .Values.config.pdfTables | default dict }}
             {{- $composeEnv := dict
                   "HIDE_EMAIL" .Values.config.hideEmail
                   "JANITOR_ORG_PURGE_DRY_RUN" .Values.config.janitorOrgPurgeDryRun
@@ -3409,7 +3411,13 @@ An extraEnv entry of the same name wins. */}}
                   "SEARCH_CONTAINER_FILTER" .Values.config.searchContainerFilter
                   "RERANKER_URL" $reranker.url
                   "RERANKER_MODEL" $reranker.model
-                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat }}
+                  "RERANKER_WIRE_FORMAT" $reranker.wireFormat
+                  "PDF_TABLE_EXTRACTION" $tables.extraction
+                  "PDF_TABLE_HYBRID_SHADOW" $tables.hybridShadow
+                  "PDF_TABLE_MODEL_MAX_TABLES_PER_DOC" $tables.maxTablesPerDoc
+                  "PDF_TABLE_MODEL_TIMEOUT_S" $tables.timeoutS
+                  "PDF_TABLE_MODEL_DOC_SECONDS" $tables.docSeconds
+                  "PIPESHUB_TABLE_SPOOL_DIR" $tables.spoolDir }}
             {{- range $name, $value := $composeEnv }}
             {{- if and (not (kindIs "invalid" $value)) (ne (toString $value) "") (not (has $name $extraNames)) }}
             - name: {{ $name }}

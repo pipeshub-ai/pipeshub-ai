@@ -986,6 +986,7 @@ async def test_the_real_twin_repoint_keeps_an_owing_copys_markers_and_revision(w
     provider, run = world
     org = f"org-realrepoint-{run}"
     old, new = f"vr-old-{run}", f"vr-new-{run}"
+    await _put_apps(provider, f"conn-{org}", org, active=True)  # a write into the records of a connector needs its document
     # The committer already names the new copy; the owing copy and an unrelated twin still name the old one.
     await _put(provider, _record(f"committer-{run}", org, indexingStatus="COMPLETED", virtualRecordId=new, extractionStatus="COMPLETED"))
     await _owed_copy(provider, f"copy-{run}", org, virtualRecordId=old, lastIndexTimestamp=1000)

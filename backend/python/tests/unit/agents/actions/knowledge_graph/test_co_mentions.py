@@ -15,6 +15,7 @@ from app.modules.retrieval.entity_permissions import (
     EntityAccessError,
     EntityRecordPage,
 )
+from harness_core.deadline import call_deadline
 from tests.support.settle import settle
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
@@ -296,6 +297,42 @@ async def test_an_organisation_search_returned_is_listed_through_its_own_records
     probe.assert_not_awaited()  # the type was known: nothing to resolve
 
 
+async def test_a_remembered_topic_name_is_shown_only_as_a_readable_record_spells_it(listing: AsyncMock) -> None:
+    _typed_listing(listing, "topic", [_record("r1"), _record("r2")])
+    for spelled, heading in ((["Harbor Plan"], '"Harbor Plan"'), (["harbor"], '"harbor"'), ([], "that entity")):
+        state = _state(_ACCOUNT_ROWS)
+        _remember(state, "t-harbor", "topic", "Harbor Plan")
+        state["graph_provider"].get_record_taxonomy_links = AsyncMock(return_value=[{
+            "recordId": "r1", "entityId": "t-harbor", "collection": "topics", "name": "Harbor Plan",
+            "extractedName": spelled[0] if spelled else None, "extractedNames": spelled, "canonical": True,
+        }])
+
+        ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=["t-harbor"])
+
+        assert ok and body.startswith(f"Entities mentioned with {heading}, counted over all 2 readable records")
+
+
+@pytest.mark.parametrize(("lost", "entity_type", "name"), [
+    ("rg-harbor", "record_group", "Harbor collection"),
+    ("u-ada", "person", "Ada Lovelace"),
+])
+async def test_the_remembered_name_of_an_id_without_a_readable_record_is_left_out(
+    listing: AsyncMock, lost: str, entity_type: str, name: str,
+) -> None:
+    async def _list(*_: object, entity_id: str, **__: object) -> EntityRecordPage:
+        return EntityRecordPage(records=[_record("r1")] if entity_id == ACCOUNT else [], next_cursor=None)
+
+    listing.side_effect = _list
+    state = _state(_ACCOUNT_ROWS)
+    _remember(state, lost, entity_type, name)
+    _remember(state, ACCOUNT, "organization", "Vandelay Industries")
+
+    ok, body = await co_mentions.execute_find_co_mentioned_entities(state, entity_ids=[lost, ACCOUNT])
+
+    assert ok and body.startswith('Entities mentioned with "Vandelay Industries"')
+    assert name not in body
+
+
 async def test_an_id_no_search_in_the_request_returned_is_listed_as_the_type_its_readable_records_link(
     listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -494,6 +531,24 @@ async def test_one_failed_name_lookup_cancels_the_others(listing: AsyncMock) -> 
         state["graph_provider"], MagicMock(org_id="org"), [ACCOUNT, "org-globex"], readable,
     ))
     assert names == {} and cancelled.is_set()
+
+
+async def test_a_slow_name_lookup_does_not_use_up_the_time_the_call_has_left_for_its_listing(
+    listing: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def never(*_: object) -> list:
+        await asyncio.Event().wait()
+        return []
+
+    probe = AsyncMock(return_value={("organization", ACCOUNT): 0, ("organization", "org-globex"): 0})
+    monkeypatch.setattr(co_mentions, "first_readable_offsets", probe, raising=False)
+    state = _state(_TWO_ACCOUNTS_ROWS)
+    state["graph_provider"].get_record_organizations = AsyncMock(side_effect=never)
+    with call_deadline(1.0):
+        async with asyncio.timeout(1.0):
+            body = await _two_accounts(listing, state)
+    assert "- Initech (organization) | entity_id=ne-initech" in body and "Jane Doe" in body
+    assert state["graph_provider"].get_record_organizations.await_count == 2
 
 
 async def test_an_id_whose_type_is_not_found_leaves_the_count_a_sample(

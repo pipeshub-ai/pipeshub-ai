@@ -718,7 +718,7 @@ helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
 
 Two installs need more than the new tags:
 
-- **Pinned by digest:** a digest wins over the tag. If you set `image.digest`, pass the new release's digest too (`--set image.digest=sha256:...`), and give the sandbox image as `pipeshubai/pipeshub-sandbox:1.3.0@sha256:...`. Both are in the release notes.
+- **Pinned by digest:** a digest wins over the tag. If you set `image.digest`, pass the new release's digest too (`image.digest=sha256:...` in another `--set`), and give the sandbox image as `pipeshubai/pipeshub-sandbox:1.3.0@sha256:...`. Both are in the release notes.
 - **Your own registry or mirror:** copy the app and the sandbox image of the new release there first. To keep the sandbox image you run, pass its full reference in `config.sandboxDockerImage`; without one the chart asks for the sandbox image of its own release.
 
 Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}'`.
