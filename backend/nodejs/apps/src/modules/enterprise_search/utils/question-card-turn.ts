@@ -7,7 +7,7 @@ import { hasAskUserQuestionTool } from './utils';
 export const CARD_TURN_ROWS = 50;
 
 /** The question a turn was first asked, and what the turn saved after it, when it went through a question card. */
-interface CardTurnQuestion<Id = string> {
+export interface CardTurnQuestion<Id = string> {
   question: IMessage & { _id: Id };
   /** Rows between that question and the turn's last answer: the card, its answers, earlier replies. */
   intermediateIds: Id[];
@@ -120,7 +120,10 @@ function repeatsCardAnswers(
  * with: the rows before it (`older`, newest first) hold no card it answers. What the app itself writes stays an answer,
  * also where its card is not read: taken for a new question, the comparison of its turn would no longer count.
  */
-export const asksAnew = (row: MessageDto, older: MessageDto[]): boolean => {
+export const asksAnew = (
+  row: MessageDto & { answersCard?: string },
+  older: MessageDto[],
+): boolean => {
   if (row.answersCard != null || quotedCardQuestions(row.content).size > 0)
     return false;
   const turn = [row, ...older] as unknown as Array<IMessage & { _id: string }>;

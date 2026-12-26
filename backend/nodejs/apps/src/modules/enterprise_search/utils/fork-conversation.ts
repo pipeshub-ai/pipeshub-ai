@@ -1680,7 +1680,7 @@ export async function replaceTurnWithBranch(
               copyOf(
                 r,
                 isOwnersRow(r.dto, branch.userId) ? branch.userId : undefined,
-                saidByOf(r.dto as unknown as ReaderRow, branch.userId),
+                saidByOf(r.dto, branch.userId),
                 told,
               ) as unknown as IMessage,
               copies,

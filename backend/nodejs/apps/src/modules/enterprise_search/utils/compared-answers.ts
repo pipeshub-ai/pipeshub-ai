@@ -94,7 +94,8 @@ const questionsSince = async (
         },
         tx,
       );
-      if (!asksAnew(dto, older.map((row) => row.dto))) continue;
+      const before = older.map((row) => row.dto);
+      if (!asksAnew(dto, before)) continue;
     }
     questions.push(dto);
   }

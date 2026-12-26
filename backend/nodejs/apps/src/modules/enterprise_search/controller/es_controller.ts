@@ -292,6 +292,7 @@ import {
 import { comparedAnswers } from '../utils/compared-answers';
 import {
   CARD_TURN_ROWS,
+  type CardTurnQuestion,
   findQuestionBehindCard,
 } from '../utils/question-card-turn';
 import { ArtifactCopier, ArtifactCopyOutcome } from '../utils/fork-artifacts';
