@@ -3,7 +3,7 @@
 import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from fastapi import HTTPException
@@ -2449,6 +2449,7 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         dep = connector.data_entities_processor
         dep.get_app_user_links = AsyncMock(return_value=[])
         dep.remove_user_access_to_connector = AsyncMock(return_value=1)
+        dep.owe_full_sync = AsyncMock()
         accounts = SourceAccounts(dep, "zoom-conn-1", InMemoryConfigService(), logging.getLogger("t"))
         dep.source_accounts = MagicMock(return_value=accounts)
         listing = SourceUserListing(includes_inactive=False)
@@ -2471,6 +2472,10 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         perms = await meeting("zu-guest-2", "2026-06-01T10:00:00Z")
 
         dep.remove_user_access_to_connector.assert_awaited_once()
+        assert dep.owe_full_sync.await_args_list == [call("zoom-conn-1")] * 2     # before the save and after it
+        await meeting("zu-guest-2", "2026-06-01T10:00:00Z")
+        await meeting("zu-guest-1", "2026-03-01T10:00:00Z")
+        assert dep.owe_full_sync.await_count == 2     # the full sync reads both again and owes no other
         assert dep.remove_user_access_to_connector.await_args.args[:2] == ("zoom-conn-1", "guest@example.org")
         assert ("guest@example.org", "zu-guest-2") in {(p.email, p.external_id) for p in perms}
         await accounts.ensure_loaded()
@@ -2517,8 +2522,9 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         await accounts.ensure_loaded()
         assert accounts.holds("guest@example.org", "zu-guest-new")
         assert not accounts.holds("guest@example.org", "zu-guest-old")
-        # The holder's own grants went too when the later meeting was read first: a full sync writes them again.
-        assert dep.owe_full_sync.await_count == (order == "present_first")
+        # The holder's own grants went when the later meeting was read first, else the earlier account's, whose person may have
+        # another address by now: a full sync writes them again.
+        assert dep.owe_full_sync.await_args_list == [call("zoom-conn-1")] * 2     # before the save and after it
 
 
     @pytest.mark.asyncio
@@ -2759,12 +2765,12 @@ class TestOutsideParticipantsGoThroughTheAccountCheck:
         dep.owe_full_sync.reset_mock()
         with run("incremental", full=False):            # the company's account is back
             await connector.run_sync()
-        dep.owe_full_sync.assert_awaited_once_with("zoom-conn-1")
+        assert dep.owe_full_sync.await_args_list == [call("zoom-conn-1")] * 2     # before the save and after it
         with run("full", full=True):
             await connector.run_sync()
             await accounts.settle()
             assert await meeting("zu-ana-own", now + 120_000) == {"zu-ana"}
-        dep.owe_full_sync.assert_awaited_once()
+        assert dep.owe_full_sync.await_count == 2
 
         _reads(connector, users=_answer({"users": [host]}))
         await connector.run_sync()                      # and gone again

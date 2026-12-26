@@ -300,6 +300,8 @@ class AuthenticatorLinkResult:
     source_email: str | None = None
     # The graph key of the user a link was written for this call (new or kept), for the check after the commit.
     linked_key: str | None = field(default=None, compare=False, repr=False)
+    # Whether the account itself was written, which can change who reads through it while the user's link stays as it was.
+    account_written: bool = field(default=False, compare=False, repr=False)
 
 
 class ReindexSuperseded(RuntimeError):
@@ -1067,6 +1069,7 @@ class DataSourceEntitiesProcessor:
             accounts = self._source_accounts[connector_id] = SourceAccounts(
                 self, connector_id, self.config_service, self.logger
             )
+            accounts.on_hand_over = functools.partial(self._hand_over_address, connector_id)
         if deleted_users is not None:
             accounts.deleted_users = deleted_users
         return accounts
@@ -1086,6 +1089,18 @@ class DataSourceEntitiesProcessor:
             enabled = isinstance(value, dict) and value.get("enabled") is True
             self._account_graphs[connector_id] = SourceAccountGraph(connector_id, self.org_id, self.logger) if enabled else None
         return self._account_graphs[connector_id]
+
+    @retry_on_deadlock()
+    async def _hand_over_address(self, connector_id: str, address: str, live: set[str], *, revive: bool) -> None:
+        """``SourceAccounts.on_hand_over``: where the connector keeps its accounts in the graph, a grant is read through the link
+        to the account it names, so an account that lost its address loses that link. The caller holds the accounts' lock."""
+        graph = await self._account_graph(connector_id)
+        if graph is None:
+            if connector_id not in self._account_graphs:
+                raise RuntimeError(f"The source-account mode of connector {connector_id} could not be read; the address stays as it was")
+            return
+        async with self._drop_access_after({connector_id}), self.data_store_provider.transaction() as tx_store:
+            await graph.hand_over(tx_store, address, live, revive=revive)
 
     async def holds_source_account(self, connector_id: str, source_user_id: str) -> bool:
         """Whether the connector keeps its accounts in the graph and has stored this one: a grant naming it by id is then written on it,
@@ -7322,19 +7337,22 @@ class DataSourceEntitiesProcessor:
                 record_listed=record_listed, graph=graph,
             )
 
-        if result.linked_key and await self._listed_since(connector_id, result.linked_key):
-            async with self.data_store_provider.transaction() as tx_store:
-                removed = await tx_store.remove_authenticated_as(connector_id)
-            result = AuthenticatorLinkResult(
-                AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
-                else AuthenticatorLink.UNCHANGED
-            )
-
-        if result.outcome is not AuthenticatorLink.UNCHANGED:
-            # Same drop a finished sync does, for the same reason: this connector's cached
-            # per-user record maps were built under the old link, so until they go a search
-            # misses the source account's records — or keeps serving them once it is gone.
-            await notify_connector_sync_completed(connector_id, self.org_id)
+        changed = result.account_written or result.outcome is not AuthenticatorLink.UNCHANGED
+        try:
+            if result.linked_key and await self._listed_since(connector_id, result.linked_key):
+                changed = True      # also when the removal fails: what is above has committed, and the link may be gone
+                async with self.data_store_provider.transaction() as tx_store:
+                    removed = await tx_store.remove_authenticated_as(connector_id)
+                result = AuthenticatorLinkResult(
+                    AuthenticatorLink.UNLINKED if removed or result.outcome is AuthenticatorLink.LINKED
+                    else AuthenticatorLink.UNCHANGED
+                )
+        finally:
+            if changed:
+                # Same drop a finished sync does, for the same reason: this connector's cached
+                # per-user record maps were built under the old link, so until they go a search
+                # misses the source account's records — or keeps serving them once it is gone.
+                await notify_connector_sync_completed(connector_id, self.org_id)
         return result
 
     async def _listed_since(self, connector_id: str, authenticator_key: str) -> bool:
@@ -7407,8 +7425,11 @@ class DataSourceEntitiesProcessor:
         source_account = graph.node_id(source_user_id) if graph else None
         if source_account and email and may_create:
             # Signing the connector in as the account shows the user holds it, whatever the address says: linked even
-            # where two accounts share the address and the directory links neither.
-            if not await graph.stored(tx_store, [source_account]):
+            # where two accounts share the address and the directory links neither. One withdrawn when its address passed on
+            # is back when it signs in under another one: no list may ever show it.
+            stored = await graph.stored(tx_store, [source_account])
+            write_account = not stored or (stored[0].get("state") == "withdrawn" and stored[0].get("email") != email.strip().lower())
+            if write_account:
                 await graph.upsert(tx_store, [AppUser(
                     app_name=app_name, connector_id=connector_id, source_user_id=source_user_id,
                     email=email, full_name=email, org_id=self.org_id,
@@ -7421,9 +7442,10 @@ class DataSourceEntitiesProcessor:
                 authenticator_key, source_account, connector_id, self.org_id, target_collection=ACCOUNTS,
             )
             if already:
-                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key)
+                return AuthenticatorLinkResult(AuthenticatorLink.UNCHANGED, linked_key=authenticator_key, account_written=write_account)
             self.logger.info(f"Connector {connector_id}: user {authenticated_by} authenticated as source account {source_account}")
-            return AuthenticatorLinkResult(AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key)
+            return AuthenticatorLinkResult(
+                AuthenticatorLink.LINKED, authenticated_by, email, linked_key=authenticator_key, account_written=write_account)
 
         authenticator_email = (authenticator.get("email") or "").strip().lower()
         if email and authenticator_email == email.strip().lower():
@@ -9390,9 +9412,10 @@ class DataSourceEntitiesProcessor:
     @retry_on_deadlock()
     async def replace_record_grants(self, record: Record, permissions: list[Permission]) -> None:
         """Replace every grant a stored record has of its own, whoever holds it, by these, in one write. What it
-        inherits, and everything else about it, stays as stored; the full sync in progress is told nothing."""
+        inherits, and everything else about it, stays as stored; the full sync in progress is told nothing. Refused like
+        every other save when a re-index asks for it and a sync has run since it read the source."""
         await self.limit_if_licence_lapsed([record.connector_id])
-        async with grant_fence().shared(), self.data_store_provider.transaction() as tx_store:
+        async with grant_fence().shared(), self._delete_transaction() as tx_store:
             await self._handle_record_permissions(record, permissions, tx_store, replace=True)
         await self._access_changed([record.connector_id])
 
