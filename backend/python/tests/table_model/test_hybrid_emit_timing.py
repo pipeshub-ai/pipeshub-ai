@@ -31,7 +31,9 @@ def figures(weights) -> dict[int, dict]:
 def test_the_worker_thread_budget_reaches_the_model(figures: dict[int, dict]) -> None:
     # the worker's lane threads go with each table and the model runs it with them
     for n, f in figures.items():
-        assert f["model_threads_used"] == [min(n, f["host"]["cpus_allowed"] or n)], f
+        host = f["host"]
+        # the child's own fallback when the CPUs it may use cannot be read (``use_threads``)
+        assert f["model_threads_used"] == [min(n, host.get("cpus_allowed") or host["cpu_count"] or 1)], f
 
 
 def test_the_figures_are_measured_and_reported(figures: dict[int, dict]) -> None:

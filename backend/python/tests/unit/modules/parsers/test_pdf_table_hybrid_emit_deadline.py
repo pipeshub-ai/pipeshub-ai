@@ -208,7 +208,9 @@ def test_an_error_text_never_carries_the_service_url(caplog: pytest.LogCaptureFi
     boxes, words = page_boxes(1)
     run_page(em, words, boxes)
     em.finish()
-    assert "secret" not in caplog.text and "svc.internal" not in caplog.text
+    from tests.support.log_capture import assert_not_logged
+
+    assert_not_logged(caplog.records, "secret", "svc.internal")
 
 
 def test_the_sync_client_ends_a_trickled_answer_at_its_timeout() -> None:
@@ -246,9 +248,12 @@ def test_the_model_child_runs_a_table_with_the_threads_it_is_given(monkeypatch: 
 
     before = torch.get_num_threads()
     try:
+        # the CPUs the process may use are set here: the test must not depend on the machine it runs on (macOS has none)
+        monkeypatch.setattr(child.os, "sched_getaffinity", lambda _pid: {0, 1, 2}, raising=False)
         assert child.use_threads(2) == 2 and torch.get_num_threads() == 2
-        monkeypatch.setattr(child.os, "sched_getaffinity", lambda _pid: {0, 1, 2}, raising=False)  # macOS has none
         assert child.use_threads(16) == 3  # never more than the CPUs the process may use
+        monkeypatch.setattr(child.os, "sched_getaffinity", lambda _pid: {0}, raising=False)
+        assert child.use_threads(2) == 1 and torch.get_num_threads() == 1
     finally:
         torch.set_num_threads(before)
 
