@@ -22,6 +22,7 @@ from app.modules.pipeline.followers import (
     FollowerPublisher,
     FollowerSweep,
     RepresentativePicker,
+    may_run_for_followers,
 )
 from app.modules.pipeline.followers_io import GraphFollowerIO
 from app.modules.pipeline.ingress import EMBED, StageIngress
@@ -173,6 +174,7 @@ def build_pipeline_runtime(
         policy_for=ai_mode_gate.dispatch_policy if ai_mode_gate is not None else lambda _org: DEFAULT_POLICY,
         logger=logger,
         pause_store=pause_store, followers=follower_publisher,
+        may_run_for_followers=lambda: may_run_for_followers(graph, logger),
     )
 
     def io_for(job: StageJob, deadline: Deadline) -> StageIO:
