@@ -88,6 +88,8 @@ interface RunDocument extends HarnessRun {
    * keyed by dotted dimension paths, which a string keeps exact.
    */
   resolved?: string;
+  /** The `notBefore` a run had before it was first put off: how long it waits counts from it. Gone at its claim. */
+  putOffSince?: number;
 }
 
 type EventDocument = HarnessEvent;

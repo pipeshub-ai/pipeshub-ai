@@ -73,7 +73,7 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
         workerId: run.workerId as string,
         attemptId: run.attemptId as string,
         fence: run.fence,
-        events,
+        events: events as never,
         legacyEvents: [],
         ...(transition !== undefined ? { transition: transition as never } : {}),
         outbox: [],
