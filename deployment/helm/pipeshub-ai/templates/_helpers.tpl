@@ -1340,9 +1340,10 @@ synced Secret never gets.
 architecture is replicaset, and Helm would delete it on upgrade. lookup is
 empty under helm template, so this only fires against a live release. */ -}}
 {{- if and .Values.mongodb.enabled (eq (.Values.mongodb.architecture | default "standalone") "replicaset") -}}
-  {{- $standaloneClaim := include "pipeshub-ai.mongodbName" . -}}
-  {{- if include "pipeshub-ai.live.mongodbClaim" . | fromJson -}}
-    {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
+  {{- range $standaloneClaim := (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names -}}
+    {{- if include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $standaloneClaim) | fromJson -}}
+      {{- fail (printf "PVC %s holds data from a standalone MongoDB, and switching to a replica set would make Helm delete it. Keep standalone with --set mongodb.architecture=standalone, or move the data first: see \"Standalone MongoDB to a replica set\" in the chart README." $standaloneClaim) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- if and .Values.secretManagement.externalSecrets.enabled (not .Values.secretManagement.externalSecrets.remoteRefs.secretKey) -}}

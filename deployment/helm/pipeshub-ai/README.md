@@ -860,7 +860,7 @@ the chart a Secret you created; the chart renders no password for it.
 | Store | Set | Secret keys |
 | --- | --- | --- |
 | MongoDB | `mongodb.enabled=false`, `mongodb.builtin.enabled=false`, `mongodb.external.{enabled,existingSecret}` | `mongodb-uri` (the whole URI) |
-| Redis | `redis.enabled=false`, `redis.external.{enabled,host,existingSecret}`, `redis.auth.password=""` | `redis-password` |
+| Redis | `redis.enabled=false`, `redis.builtin.enabled=false`, `redis.external.{enabled,host,existingSecret}`, `redis.auth.password=""` | `redis-password` |
 | Neo4j | `neo4j.enabled=false`, `neo4j.external.{enabled,uri,existingSecret}`, TLS on (`neo4j.external.tls.enabled`) | `neo4j-password` |
 | Qdrant | `qdrant.external.{enabled,host,existingSecret}`, TLS on (`qdrant.external.tls.enabled`) | `qdrant-api-key` |
 | Kafka | `messageBroker.type=kafka`, `kafka.external.{enabled,brokers,existingSecret}` | `username`, `password` |
@@ -882,8 +882,9 @@ With External Secrets, an `existingSecret` that names the Secret this release cr
 `remoteRefs` or `extraRemoteRefs`.
 
 The sandbox broker gets `REDIS_DB` and `REDIS_KV_PREFIX` as the app does, from `extraEnv` or one `extraEnvFrom` source.
-With several `extraEnvFrom` sources and no cluster access (`helm template`, Argo CD), set the two in `extraEnv`.
-In broker mode an `extraEnv` value of either that refers to another variable with `$(...)` is refused.
+With several `extraEnvFrom` sources that could hold them (no prefix, or a prefix both names start with), set the two in
+`extraEnv` (defaults `0` and `pipeshub:kv:`): the render is refused otherwise. In broker mode an `extraEnv` value of
+either that refers to another variable with `$(...)` is refused too.
 
 With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clusterCidrs` needs a
 `networkPolicy.extraEgress` rule. The same is needed for any external store when
@@ -894,11 +895,14 @@ With `networkPolicy.enabled`, a store whose address is inside `networkPolicy.clu
 Nothing copies data. Point a new install at external stores; for an existing release, move the data yourself first,
 with nothing writing while you take the final copy:
 
-1. Scale the app's Deployments to 0 (`kubectl -n <namespace> scale "deployment/<release fullname>" --replicas=0`, and
-   the same for parsing and any other worker Deployments you run), and pause any autoscaler on them. Leave the stores
-   running.
-2. Copy each store you are moving.
-3. Run the upgrade, check that the replica counts are back, and check the data in the app.
+1. Note the replica count of each app and worker Deployment. Pause any autoscaler you run on them, then scale them to 0
+   (`kubectl -n <namespace> scale "deployment/<release fullname>" --replicas=0`, and the same for parsing and any other
+   worker Deployments). Leave the stores running.
+2. Wait until `kubectl -n <namespace> get pods` shows none of them: `scale` returns before the pods stop, and a pod that
+   is shutting down can still write.
+3. Copy each store you are moving.
+4. Run the upgrade. Then restore the replica counts you noted and resume the autoscaler: with `replicaRange` the upgrade
+   keeps the count the Deployment has, which is 0 here. Check the data in the app.
 
 What is written to the external store after the switch exists only there: `helm rollback` does not copy it back, so
 going back later means stopping the app again and copying it back first, or losing it.
@@ -933,8 +937,8 @@ The app keeps the Kafka broker list it first stored, so changing `kafka.external
 
 ### Redis databases and Redis Cluster
 
-PipesHub keeps everything it puts in Redis in one logical database, 0 unless `REDIS_DB` says otherwise; the chart
-does not set it. `REDIS_DB` is deprecated, works only with `redis.mode=standalone` (another mode refuses to start),
+PipesHub keeps everything it puts in Redis in one logical database. The chart sets `REDIS_DB` to 0, which every mode
+accepts. Another number is deprecated and works only with `redis.mode=standalone` (another mode refuses to start),
 and the Redis vector store accepts only database 0. Use `redis.keyNamespace` to separate releases, with the limit
 in the Redis table below.
 

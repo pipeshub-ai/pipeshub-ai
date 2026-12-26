@@ -27,7 +27,25 @@ a password or API key is never sent in the clear by omission. A neo4j+s:// URI b
 
 {{/* The release's live objects, as JSON ("{}" when there is none, always under `helm template`). Defines so a test can answer. */}}
 {{- define "pipeshub-ai.live.mongodbClaim" -}}
-{{- lookup "v1" "PersistentVolumeClaim" .Release.Namespace (include "pipeshub-ai.mongodbName" .) | toJson -}}
+{{- lookup "v1" "PersistentVolumeClaim" .root.Release.Namespace .name | toJson -}}
+{{- end -}}
+
+{{/*
+The claims that can hold a standalone MongoDB's data, as {"names": [...]}: what the release's running MongoDB
+Deployment mounts, and what the current values would name it. The first survives an override left out of an upgrade,
+the second a workload that is gone.
+*/}}
+{{- define "pipeshub-ai.standaloneMongoClaims" -}}
+{{- $names := list -}}
+{{- range (include "pipeshub-ai.live.workloads" . | fromJson).items -}}
+  {{- $labels := .metadata.labels | default dict -}}
+  {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") -}}
+    {{- range dig "template" "spec" "volumes" list .spec -}}
+      {{- if .persistentVolumeClaim -}}{{- $names = append $names .persistentVolumeClaim.claimName -}}{{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- dict "names" (uniq (append $names (include "pipeshub-ai.mongodbName" .))) | toJson -}}
 {{- end -}}
 
 {{/* The name the MongoDB subchart gives its objects, the standalone claim included (its common.names.fullname). */}}
@@ -46,15 +64,11 @@ a password or API key is never sent in the clear by omission. A neo4j+s:// URI b
 {{- end -}}
 {{- end -}}
 
-{{- define "pipeshub-ai.live.configMap" -}}
-{{- lookup "v1" "ConfigMap" .root.Release.Namespace .name | toJson -}}
-{{- end -}}
-
 {{/*
 Where the app keeps its configuration in Redis, for the sandbox broker: REDIS_DB and REDIS_KV_PREFIX as the app gets
 them from extraEnv or extraEnvFrom. Single keys only: the broker must not receive whatever else those sources hold.
-One source that can carry a name is referenced blind (optional: without the key the store-defaults value stays).
-With several, the last one the cluster shows to hold it wins; where the cluster cannot be read, set it in extraEnv.
+One source that can carry a name is referenced (optional: without the key the store-defaults value stays). With
+several, the render is refused until extraEnv says the value.
 */}}
 {{- define "pipeshub-ai.brokerRedisLocation" -}}
 {{- $root := . -}}
@@ -79,17 +93,12 @@ With several, the last one the cluster shows to hold it wins; where the cluster 
         {{- with .secretRef -}}{{- $sources = append $sources (dict "kind" "secret" "from" "secretKeyRef" "name" .name "key" $key) -}}{{- end -}}
       {{- end -}}
     {{- end -}}
-    {{- $chosen := dict -}}
-    {{- if eq (len $sources) 1 -}}
-      {{- $chosen = first $sources -}}
-    {{- else -}}
-      {{- range $sources -}}
-        {{- $live := ternary "pipeshub-ai.live.secret" "pipeshub-ai.live.configMap" (eq .kind "secret") -}}
-        {{- $data := (include $live (dict "root" $root "name" .name) | fromJson).data | default dict -}}
-        {{- if hasKey $data .key -}}{{- $chosen = . -}}{{- end -}}
-      {{- end -}}
+    {{- /* Which of several holds the key is only known to the cluster, and can change after the render. */ -}}
+    {{- if gt (len $sources) 1 -}}
+      {{- fail (printf "Several extraEnvFrom sources could give the app %s, and the sandbox broker must be told which value it is: set %s in extraEnv (the chart's default is %q)." $name $name (ternary "0" "pipeshub:kv:" (eq $name "REDIS_DB"))) -}}
     {{- end -}}
-    {{- if $chosen -}}
+    {{- with $sources -}}
+      {{- $chosen := first . -}}
       {{- $entry = dict "name" $name "valueFrom" (dict $chosen.from (dict "name" $chosen.name "key" $chosen.key "optional" true)) -}}
     {{- end -}}
   {{- end -}}
@@ -395,10 +404,11 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 {{- end -}}
 {{- /* The Bitnami standalone claim is part of the manifest, so turning the subchart off deletes it with the data. */ -}}
 {{- if and .Release.IsUpgrade (not .Values.mongodb.enabled) (include "pipeshub-ai.external.mongodb" .) -}}
-  {{- $claim := include "pipeshub-ai.live.mongodbClaim" . | fromJson -}}
-  {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) .Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
-    {{- $claimName := include "pipeshub-ai.mongodbName" . -}}
-    {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" $claimName .Release.Namespace $claimName) -}}
+  {{- range $claimName := (include "pipeshub-ai.standaloneMongoClaims" . | fromJson).names -}}
+    {{- $claim := include "pipeshub-ai.live.mongodbClaim" (dict "root" $ "name" $claimName) | fromJson -}}
+    {{- if and $claim (eq (dig "metadata" "annotations" "meta.helm.sh/release-name" "" $claim) $.Release.Name) (ne (dig "metadata" "annotations" "helm.sh/resource-policy" "" $claim) "keep") -}}
+      {{- fail (printf "Turning the bundled MongoDB off would delete PVC %s and its data. Keep it first: kubectl -n %s annotate pvc %s helm.sh/resource-policy=keep" $claimName $.Release.Namespace $claimName) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- if and .Release.IsUpgrade (include "pipeshub-ai.external.mongodb" .) (not ((.Values.mongodb).external).dataMoved) -}}
@@ -505,8 +515,10 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
 {{- define "pipeshub-ai.external.kafkaEnv" -}}
 {{- $k := .Values.kafka.external -}}
 # External Kafka. TLS verifies against the public CAs only.
+{{- $brokers := list }}
+{{- range splitList "," (toString $k.brokers) }}{{- $brokers = append $brokers (trim .) }}{{- end }}
 - name: KAFKA_BROKERS
-  value: {{ $k.brokers | quote }}
+  value: {{ join "," $brokers | quote }}
 - name: KAFKA_SSL
   value: {{ ternary "false" "true" (eq (toString $k.ssl) "false") | quote }}
 {{- $sasl := $k.saslMechanism | default "scram-sha-512" }}

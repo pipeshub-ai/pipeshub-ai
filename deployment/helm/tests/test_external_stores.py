@@ -213,10 +213,8 @@ LIVE = {
     "pipeshub-ai.live.rootCA": '{{- if .Values.probeCluster }}{"kind":"ConfigMap"}{{- else }}{}{{- end }}',
     "pipeshub-ai.live.appDeployment": '{{- .Values.probeApp | default dict | toJson -}}',
     "pipeshub-ai.live.secret": '{{- index (.root.Values.probeSecrets | default dict) .name | default dict | toJson -}}',
-    "pipeshub-ai.live.mongodbClaim": ('{{- if and .Values.probeClaim (eq (dig "metadata" "name" (include "pipeshub-ai.mongodbName" .) '
-                                      '.Values.probeClaim) (include "pipeshub-ai.mongodbName" .)) }}{{ .Values.probeClaim | toJson }}'
-                                      '{{- else }}{}{{- end }}'),
-    "pipeshub-ai.live.configMap": '{{- index (.root.Values.probeConfigMaps | default dict) .name | default dict | toJson -}}',
+    "pipeshub-ai.live.mongodbClaim": ('{{- if and .root.Values.probeClaim (eq (dig "metadata" "name" (include "pipeshub-ai.mongodbName" .root) '
+                                      '.root.Values.probeClaim) .name) }}{{ .root.Values.probeClaim | toJson }}{{- else }}{}{{- end }}'),
     "pipeshub-ai.live.kafkaStatefulSet": '{{- if .Values.probeKafka }}{"metadata":{"name":"k"}}{{- else }}{}{{- end }}',
 }
 
@@ -493,7 +491,29 @@ class RefusalConditionsTest(SwitchingBase):
                 refused = self.upgrade(*MONGO, *owned, "--set", setting, "--set", f"probeClaim.metadata.name={name}")
                 self.assertIn(f"annotate pvc {name} helm.sh/resource-policy=keep", refused.stderr)
         text = (CHART / "templates" / "_external.tpl").read_text(encoding="utf-8")
-        self.assertIn('lookup "v1" "PersistentVolumeClaim" .Release.Namespace (include "pipeshub-ai.mongodbName" .)', text)
+        self.assertIn('lookup "v1" "PersistentVolumeClaim" .root.Release.Namespace .name', text)
+
+    def test_a_claim_the_running_workload_mounts_is_kept_whatever_the_values_name(self) -> None:
+        # The override that named it may be gone from this upgrade's values.
+        running = [{"kind": "Deployment", "metadata": {"name": "olddb", "labels": {
+            "app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb", "app.kubernetes.io/name": "mongodb"}},
+            "spec": {"template": {"spec": {"volumes": [{"name": "datadir", "persistentVolumeClaim": {"claimName": "olddb"}}]}}}}]
+        claim = ["--set-json", "probeWorkloads=" + json.dumps(running), "--set", "probeClaim.metadata.name=olddb",
+                 "--set", "probeClaim.metadata.annotations.meta\\.helm\\.sh/release-name=ci"]
+        moved = self.upgrade(*MONGO, "--set", "mongodb.external.dataMoved=true", *claim)
+        self.assertNotEqual(moved.returncode, 0)
+        self.assertIn("annotate pvc olddb helm.sh/resource-policy=keep", moved.stderr)
+        switch = self.upgrade("--set", "mongodb.architecture=replicaset", *claim)
+        self.assertIn("PVC olddb holds data from a standalone MongoDB", switch.stderr)
+
+    def test_broker_addresses_are_rendered_without_spaces(self) -> None:
+        got = env(pods(render(*KAFKA, "--set", "kafka.external.brokers= k1:9096 \\, k2:9096 "))["ci-pipeshub-ai"])
+        self.assertEqual(got["KAFKA_BROKERS"]["value"], "k1:9096,k2:9096")
+
+    def test_the_readme_redis_row_works_on_a_preset_that_runs_its_own(self) -> None:
+        readme = (CHART / "README.md").read_text(encoding="utf-8")
+        row = next(line for line in readme.splitlines() if line.startswith("| Redis |"))
+        self.assertIn("redis.builtin.enabled=false", row)
 
     def test_the_kafka_settings_the_app_stored_are_not_left_behind(self) -> None:
         def running(broker: str) -> str:
@@ -548,12 +568,19 @@ class RefusalConditionsTest(SwitchingBase):
         self.assertEqual([list(e) for e in pod["containers"][0]["envFrom"]], [["configMapRef"]])
         prefixed = env(broker("--set-json", 'extraEnvFrom=[{"prefix":"REDIS_","configMapRef":{"name":"loc"}}]'))
         self.assertEqual(prefixed["REDIS_DB"]["valueFrom"], ref("configMapKeyRef", "loc", "DB"))
-        two = 'extraEnvFrom=[{"configMapRef":{"name":"a"}},{"secretRef":{"name":"b"}},{"secretRef":{"name":"c"}}]'
-        held = ["--set-json", 'probeConfigMaps={"a":{"data":{"REDIS_DB":"1"}}}',
-                "--set-json", 'probeSecrets={"b":{"data":{"REDIS_DB":"Mg=="}},"c":{"data":{"OTHER":"eA=="}}}']
-        got = env(broker("--set-json", two, *held))
-        self.assertEqual(got["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "b", "REDIS_DB"))
-        self.assertNotIn("REDIS_KV_PREFIX", got)
+        two = ["--set", "config.sandboxMode=broker", "--set", "sandbox.dind.enabled=true",
+               "--set-json", 'extraEnvFrom=[{"configMapRef":{"name":"a"}},{"secretRef":{"name":"b"}}]']
+        # Which of the two holds a key is only known to the cluster, and can change after the render: it must be said.
+        for extra in ([], ["--set", "probeCluster=true"]):
+            refused = helm(*two, *extra, chart=self.chart)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("set REDIS_DB in extraEnv", refused.stderr)
+        said = [{"name": "REDIS_DB", "value": "0"}, {"name": "REDIS_KV_PREFIX", "value": "pipeshub:kv:"}]
+        got = env(broker(*two[4:], "--set-json", "extraEnv=" + json.dumps(said)))
+        self.assertEqual((got["REDIS_DB"]["value"], got["REDIS_KV_PREFIX"]["value"]), ("0", "pipeshub:kv:"))
+        # A source whose prefix cannot carry the names does not count.
+        other = 'extraEnvFrom=[{"secretRef":{"name":"b"}},{"prefix":"LLM_","secretRef":{"name":"c"}}]'
+        self.assertEqual(env(broker("--set-json", other))["REDIS_DB"]["valueFrom"], ref("secretKeyRef", "b", "REDIS_DB"))
 
     def test_a_release_after_1_3_gets_external_store_tls_from_auto(self) -> None:
         stores = [*QDRANT[:-len(NEWER)], *NEO4J, "--set", "neo4j.external.uri=bolt://graph.example.com:7687"]
