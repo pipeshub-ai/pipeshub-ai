@@ -11,6 +11,7 @@
  * Methods are use cases, not filters. Who may do what (owner, shared member, project-visible) is decided inside the implementation.
  */
 import type {
+  FilePutBy,
   IAIModel,
   IAppliedFilters,
   IChatAttachmentRef,
@@ -28,6 +29,25 @@ import type { SettledApproval } from './record-redaction';
 /** Plain chats and agent chats share one collection; an agent scope may name the agent. */
 export type SessionScope =
   { kind: 'chat' } | { kind: 'agent'; agentKey?: string };
+
+/** The connector name of a file someone attached to a chat, as records and citations carry it. */
+export const CHAT_ATTACHMENT_CONNECTOR = 'ATTACHMENTS';
+
+/** A chat attachment or a file made in a chat, as `listOwnedChatsHolding` is asked about it. */
+export interface ChatFileRef {
+  recordId: string;
+  ownerId: string;
+  /** The chat a made file was made in. */
+  conversationId?: string;
+}
+
+/** A chat that holds some of the files asked about (`listOwnedChatsHolding`). */
+export interface ChatHoldingFiles {
+  sessionId: string;
+  /** Set for an agent's chat. */
+  agentKey?: string;
+  recordIds: string[];
+}
 
 export type AccessLevel = 'read' | 'write';
 
@@ -328,6 +348,7 @@ export interface SessionDetailDto {
   projectVisibility?: 'private' | 'project';
   metadata?: Map<string, unknown> | Record<string, unknown>;
   agentKey?: string;
+  isTemporary?: boolean;
   /** The session's change counter as read before the rows: a change that lands meanwhile moves it past this value. */
   rev: number;
 }
@@ -523,6 +544,22 @@ export interface NewMessage extends Omit<IMessage, 'citations'> {
     excerpt?: string;
     context?: string;
   }>;
+  /** Who put files on the question when that is not its writer; stored, never read back with the row. */
+  filesPutBy?: FilePutBy[];
+}
+
+/** The files an edit gives a question. */
+export interface QuestionFiles {
+  attachments: IChatAttachmentRef[];
+  /** Who puts them there; or, to put an earlier version back, who had put each (`whoPutQuestionFiles`). */
+  putBy: string | readonly FilePutBy[];
+}
+
+/** Whose words an edit gives a question, and what they ask it with; to put an earlier version back, its own. */
+export interface QuestionWriter {
+  userId: string;
+  appliedFilters?: NewMessage['appliedFilters'];
+  referenceData?: NewMessage['referenceData'];
 }
 
 export interface CitationDto {
@@ -534,6 +571,13 @@ export interface CitationDto {
   createdAt?: Date;
   updatedAt?: Date;
   __v?: number;
+}
+
+/** A citation's block references found by the backfill (MEM-V2-CIT-5). */
+export interface CitationBlockFill {
+  citationId: string;
+  blockId: string;
+  blockHash?: string;
 }
 
 export interface NewCitation {
@@ -676,6 +720,12 @@ export interface ContentMatches {
 }
 
 export interface AttachmentsAndCitedRecords {
+  messageType?: string;
+  senderId?: string;
+  authorUserId?: string;
+  requestedBy?: string;
+  /** Who put each file there, where it was not the message's author: for the server only, never in an answer. */
+  filesPutBy?: FilePutBy[];
   attachments?: Array<{ recordId?: string }>;
   citations?: Array<{
     citationId?:
@@ -809,6 +859,18 @@ export interface DeletedSessionCursor {
   id: string;
 }
 
+/** Keyset position of the temporary-chat sweep, which reads every org: `(expiresAt in ms, id)`. */
+export interface ExpiredTemporaryCursor {
+  expiresAt: number;
+  id: string;
+}
+
+/** An expired temporary chat of any org, with the org and owner its clean-up acts for. */
+export interface ExpiredTemporaryDto extends ExpiredTemporaryCursor {
+  orgId: string;
+  userId: string;
+}
+
 /** A deleted session of any org, as the chat lifecycle sweeps list it. */
 export interface DeletedSessionDto {
   orgId: string;
@@ -843,6 +905,22 @@ export class SessionExistsError extends Error {
   constructor(readonly id: string) {
     super('A conversation with this id already exists');
     this.name = 'SessionExistsError';
+  }
+}
+
+/**
+ * `currentPartVersions` on a store that reads the text and the conversation state apart (MongoDB): some rows kept
+ * changing across every try, so no version of theirs could be paired with a state. Not an outage: `settled` are the
+ * rows that held still, each paired with its state; `unsettledIds` the ones left out. A reader that must not serve a
+ * row it could not pin (the serve gate) lets it propagate; one that omits and counts such a row may use both.
+ */
+export class PartVersionsUnsettledError extends Error {
+  constructor(
+    readonly settled: PartVersionDto[],
+    readonly unsettledIds: string[],
+  ) {
+    super('Message revisions kept moving while their conversations were read');
+    this.name = 'PartVersionsUnsettledError';
   }
 }
 
@@ -924,6 +1002,19 @@ export interface AudienceDescriptor {
   openProject?: string;
 }
 
+/** A conversation's state now: whether it is live, its memory switch, where it sits and who can read it. */
+export interface ConversationStateDto {
+  /** Not deleted. */
+  live: boolean;
+  temporary: boolean;
+  /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
+  memoryOn: boolean;
+  ownerId: string;
+  agentKey: string | null;
+  projectId: string | null;
+  audience: AudienceDescriptor;
+}
+
 /** A message's current version and the state of its conversation, as one batched read gives them. */
 export interface PartVersionDto {
   messageId: string;
@@ -943,17 +1034,18 @@ export interface PartVersionDto {
   metadata?: Record<string, unknown>;
   /** Retired: the row stays only as an emptied marker. */
   removed: boolean;
-  session: {
-    /** Not deleted. */
-    live: boolean;
-    temporary: boolean;
-    /** The conversation's own memory switch (`setMemoryOn`); on unless the person turned it off. */
-    memoryOn: boolean;
-    ownerId: string;
-    agentKey: string | null;
-    projectId: string | null;
-    audience: AudienceDescriptor;
-  };
+  session: ConversationStateDto;
+}
+
+/** A conversation's state with the session fields a reader takes in the same read, so all of them are one snapshot. */
+export interface SessionStateDto extends ConversationStateDto {
+  sessionId: string;
+  /** Null when the conversation is in no project. */
+  projectVisibility: 'private' | 'project' | null;
+  /** The session's change counter. */
+  rev: number;
+  /** Null on an older row that records none. */
+  sessionType: 'chat' | 'agent' | null;
 }
 
 export interface ConversationRepository {
@@ -1320,19 +1412,24 @@ export interface ConversationRepository {
     opts?: { onlyDeleted?: boolean },
   ): Promise<{ sessions: number; messages: number }>;
   /**
-   * Hard-deletes a temporary chat the actor owns: session, messages and
-   * citations. Null when the row is missing, not theirs, or not temporary.
+   * Hard-deletes a temporary chat the actor owns: session, messages, and the
+   * citations no other chat names (with their verification rows); `citationIds`
+   * are all its messages named. Null when the row is missing, not theirs, or not temporary.
    */
   hardDeleteTemporary(
     id: string,
     actor: SessionActor,
     tx?: Tx,
   ): Promise<{ session: ChatSessionDto; citationIds: string[] } | null>;
-  /** Expired temporary rows the sweep can delete. */
+  /**
+   * Temporary chats of every org past their expiry, by (expiresAt, id) after `after`. A deleted one is left out: it
+   * belongs to the deleted-chat purge or the erasure it was handed to, and `hardDeleteTemporary` never removes it.
+   */
   listExpiredTemporary(
     now: Date,
+    after: ExpiredTemporaryCursor | null,
     limit: number,
-  ): Promise<Array<{ id: string; orgId: string; userId: string }>>;
+  ): Promise<ExpiredTemporaryDto[]>;
   /**
    * The owner pins or unpins their own chat. Pinning an archived chat finds nothing; unpinning always works so a stale pin can be
    * cleared. Neither changes `updatedAt`. Repeating either is a no-op that still returns the row.
@@ -1494,17 +1591,27 @@ export interface ConversationRepository {
     sessionId?: string,
   ): Promise<number>;
   /**
-   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and `attachments` when given
-   * (omitted keeps the stored files); stamped. Mentions and seq stay. Null when the id is not a live question of that session.
+   * Rewrites a stored `user_query` row of the session (an edited question): only `content`, and its files when given
+   * (omitted keeps the stored ones); stamped. A file the question did not have counts as put there by the editor. Mentions and seq stay. Null when the id is not a live question of that session.
+   * With `writer`, somebody else's question in a chat that was handed over becomes theirs in the same write, with what
+   * they ask it with; its files stay with whoever put them there. Any other question stays whose it is.
    */
   updateUserQueryContent(
     messageId: string,
     orgId: string,
     sessionId: string,
     content: string,
-    attachments?: IChatAttachmentRef[],
+    files?: QuestionFiles,
     tx?: Tx,
+    writer?: QuestionWriter,
   ): Promise<MessageDto | null>;
+  /** Who put each file on a live question there; none for an id that is no live question of that session. */
+  whoPutQuestionFiles(
+    orgId: string,
+    sessionId: string,
+    messageId: string,
+    tx?: Tx,
+  ): Promise<FilePutBy[]>;
   /**
    * Records one user's feedback, replacing the entry the same `feedbackProvider` gave before; not stamped (a reader
    * only sees their own). The message after the change. A store that projects per row returns it without the fields
@@ -1582,6 +1689,13 @@ export interface ConversationRepository {
       order?: 'asc' | 'desc';
       /** A durable answer's label (P2.5a), never read unless asked for: it names sources a reader may not see. */
       withLabels?: boolean;
+      /**
+       * In a chat that was handed over, a row someone else than its owner wrote names them as its sender too: a turn's
+       * history is read so.
+       */
+      withSenders?: boolean;
+      /** The caller read in this unit that the chat had one owner only: on MongoDB it is not looked up again. */
+      neverHandedOver?: boolean;
       /** Only messages after this seq (a keyset page); with `skip` it counts from there. */
       afterSeq?: number;
       maxSeq?: number;
@@ -1709,6 +1823,20 @@ export interface ConversationRepository {
   getCitations(ids: string[], orgId: string): Promise<CitationDto[]>;
   /** Removes citations of the org outright (erasure); the count removed. */
   deleteCitations(ids: string[], orgId: string, tx?: Tx): Promise<number>;
+  /** The org's citations in id order after `page.after`, at most `page.limit` (the citation backfill's resumable page). */
+  citationsAfter(
+    orgId: string,
+    page: { after?: string; limit: number },
+  ): Promise<CitationDto[]>;
+  /**
+   * Sets `blockId` and `blockHash` on citations of the org that have no `blockId` (MEM-V2-CIT-5): never a chat or a
+   * redacted citation, never anything else. A malformed block id refuses its fill; a malformed hash is left out.
+   * Counts the citations written.
+   */
+  fillCitationBlocks(
+    orgId: string,
+    fills: readonly CitationBlockFill[],
+  ): Promise<number>;
   /** Which of `ids` a message of the org still names, the messages of `exceptSession` aside. */
   citationIdsInUse(
     orgId: string,
@@ -1745,6 +1873,14 @@ export interface ConversationRepository {
     orgId: string,
     messageIds: readonly string[],
   ): Promise<PartVersionDto[]>;
+  /**
+   * The state `currentPartVersions` gives with each message, for conversations by id: so a conversation with no live
+   * message still says who can read it. A conversation the org does not hold is left out. Read from the primary.
+   */
+  currentSessionStates(
+    orgId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionStateDto[]>;
   /**
    * Turns the conversation's memory switch on or off, with its change row. Its owner only; false when no such
    * conversation of the org is theirs (a deleted one included), and then nothing is written.
@@ -1917,6 +2053,16 @@ export interface ConversationRepository {
     orgId: string,
     recordIds: readonly string[],
   ): Promise<Map<string, string>>;
+  /**
+   * The chats, not deleted, that hold one of `files` for its owner now, each with the ones it holds: the owner sent a
+   * message that attaches the file, or an answer in a chat of theirs cites it as a chat attachment (their own copy of a
+   * chat keeps the citation alone), or it was made in a chat of theirs. A chat handed over from them (`transferOwners`)
+   * counts for what it held by then. A row anyone else sent opens nothing, whatever id it names.
+   */
+  listOwnedChatsHolding(
+    orgId: string,
+    files: readonly ChatFileRef[],
+  ): Promise<ChatHoldingFiles[]>;
   /** The titles of the org's chats among `ids` (plain and agent chats alike) that are not deleted, by id; for display only. */
   listTitles(
     orgId: string,
@@ -1929,14 +2075,25 @@ export interface ConversationRepository {
     orgId: string,
     userId: string,
   ): Promise<Array<{ sessionId: string; shared: boolean }>>;
-  /** The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer holds a share of them; how many moved. */
+  /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
+  listTakenFrom(
+    orgId: string,
+    userId: string,
+    limit: number,
+  ): Promise<string[]>;
+  /**
+   * The sessions `fromUserId` owns among `ids` become `toUserId`'s (owner and initiator) and `toUserId` no longer
+   * holds a share of them; the ids moved. In a transaction, a session another transfer moved first is not among them.
+   * The repository each works on is cleared: the next owner chooses their own. Each keeps whose it was and up to which
+   * row, for its files (`listOwnedChatsHolding`).
+   */
   transferOwners(
     orgId: string,
     ids: readonly string[],
     fromUserId: string,
     toUserId: string,
     tx?: Tx,
-  ): Promise<number>;
+  ): Promise<string[]>;
   /** Marks the sessions deleted with their erasure asked for at `at` (an earlier request's time stands); how many there were. */
   markDeletedForErasure(
     orgId: string,

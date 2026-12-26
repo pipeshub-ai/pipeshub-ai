@@ -80,17 +80,22 @@ groups:
             Past query_wait_timeout PgBouncer drops it and the request fails: a pool is too small or held by slow
             transactions.
       - alert: PgBouncerServerPoolSaturated
-        # max_connections here is the database's max_db_connections; 0 means no limit.
+        # 90 % of the [users] pools in postgres/pgbouncer.ini together (68). max_db_connections (72) is above that sum, as
+        # headroom for a login without its own pool, so a share of it could never be reached. An alias with its own, smaller
+        # max_db_connections (pipeshub_signin) never reaches 62, so it fires at 90 % of its own cap. A test pins both to the ini.
+        # The exporter labels a [databases] alias `name`; `database` is the PostgreSQL database behind it.
         expr: >-
-          pgbouncer_databases_current_connections / (pgbouncer_databases_max_connections > 0) >= 0.9
+          pgbouncer_databases_current_connections{database!="pgbouncer"} >= 62
+          or (pgbouncer_databases_current_connections{database!="pgbouncer"}
+          and pgbouncer_databases_current_connections / (pgbouncer_databases_max_connections > 0) >= 0.9)
         for: 5m
         labels:
           severity: warning
         annotations:
-          summary: PgBouncer has nearly all the server connections it may open to a database
+          summary: PgBouncer has nearly all the server connections its pools allow to a database
           description: >-
-            {{ $value | humanizePercentage }} of max_db_connections for {{ $labels.database }} are open. Further
-            clients wait for one to be released.
+            {{ $value }} server connections to {{ $labels.name }} are open, at least 90 % of what PgBouncer
+            opens for it. Further clients wait for one to be released.
       - alert: PgBouncerClientConnectionsNearMax
         expr: >-
           pgbouncer_used_clients / on (instance, job) pgbouncer_config_max_client_connections > 0.8

@@ -332,15 +332,7 @@ export class OutboxDispatcher {
           this.rerun = false;
           continue;
         }
-        // Rows of one claim are of different entities, so they may go out together.
-        const sent = await Promise.all(events.map((e) => this.publish(e)));
-        const published = events.filter((_, i) => sent[i]).map((e) => e._id);
-        const [only] = published;
-        if (events.length === 1) {
-          if (only !== undefined)
-            await getOutboxRepository().markPublished(only);
-        } else await getOutboxRepository().markPublishedMany(published);
-        delivered += published.length;
+        delivered += await this.deliverClaim(events);
       }
     } catch (error) {
       // The loop itself failing (the database is unreachable, say) is not the
@@ -352,6 +344,45 @@ export class OutboxDispatcher {
       this.running -= 1;
     }
     return delivered;
+  }
+
+  /**
+   * Publishes one claim's rows together (they are of different entities) and marks each as soon as it is out, so a
+   * slow row never holds back the next row of a faster one's entity. Marks that come due while one is being written go
+   * in the next single write. Returns only once every publish and mark has settled, so `stop()` never sees the pass
+   * end beneath a publish still running; the first failure is raised after that.
+   */
+  private async deliverClaim(events: OutboxEventRow[]): Promise<number> {
+    const repo = getOutboxRepository();
+    let due: string[] = [];
+    let writing: Promise<void> = Promise.resolve();
+    const mark = (id: string): Promise<void> => {
+      due.push(id);
+      if (due.length > 1) return writing;
+      writing = writing
+        .catch(() => undefined)
+        .then(() => {
+          const ids = due;
+          due = [];
+          const [only] = ids;
+          return ids.length === 1 && only !== undefined
+            ? repo.markPublished(only)
+            : repo.markPublishedMany(ids);
+        });
+      return writing;
+    };
+    const outcomes = await Promise.allSettled(
+      events.map(async (event) => {
+        if (!(await this.publish(event))) return false;
+        await mark(event._id);
+        return true;
+      }),
+    );
+    const failed = outcomes.find(
+      (o): o is PromiseRejectedResult => o.status === 'rejected',
+    );
+    if (failed !== undefined) throw failed.reason;
+    return outcomes.filter((o) => o.status === 'fulfilled' && o.value).length;
   }
 
   /**

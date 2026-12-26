@@ -30,6 +30,8 @@ const ADDED_SINCE_MAIN: Record<string, string> = {
   patch: 'text/plain',
   // A signed envelope: uploaded as it is, indexed as the file it holds.
   p7m: 'application/pkcs7-mime',
+  // TIFF's second extension, indexed with the raster image types (gif, bmp and tiff were stored before).
+  tif: 'image/tiff',
 }
 
 // Extensions stored under another mime since the fixture: a new .log upload is read as capped

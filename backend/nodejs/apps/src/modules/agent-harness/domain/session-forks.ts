@@ -8,6 +8,8 @@
  */
 import { createHash } from 'node:crypto';
 import { appliedFiltersFor } from '../../../libs/utils/applied-filters';
+import { splitQuotedSelection } from '../../../libs/utils/quoted-selection';
+import { opensTurnText } from '../../../libs/utils/turn-openers';
 import { FOREIGN_TURN_STUB, projectTurns } from './session-audience';
 import type { SessionRole } from './session-roles';
 import type { LabelledTurn, TurnLabel } from './turn-labels';
@@ -52,6 +54,8 @@ export interface ForkedMessageFields {
 
 /** A source conversation message as the fork reads it (tool rows, reasoning and the like left behind). */
 export interface ForkSourceMessage {
+  /** The stored row's id, which its chat's page is asked about (`ShownAnswers`). */
+  id?: string;
   messageType: string;
   /** Who sent it (SS2); null: the session's owner. */
   senderId: string | null;
@@ -78,14 +82,28 @@ export interface ForkedMessage {
   passed?: boolean;
 }
 
-const stubPair = (): ForkedMessage[] =>
-  (['user_query', 'bot_response'] as const).map((messageType) => ({
-    messageType,
-    content: FOREIGN_TURN_STUB,
-    citations: [],
-    fields: {},
-    foreignTurn: true,
-  }));
+/**
+ * The pair standing for a run of someone else's messages, at the times of the run's first and last: copies keep their
+ * original times and a conversation is read in time order, so a stub at the fork's time would move after them.
+ */
+const stubPair = (
+  run: ReadonlyArray<{ message: ForkSourceMessage }>,
+): ForkedMessage[] => {
+  const at = [
+    run[0]?.message.fields.createdAt,
+    run.at(-1)?.message.fields.createdAt,
+  ];
+  return (['user_query', 'bot_response'] as const).map((messageType, i) => {
+    const createdAt = at[i];
+    return {
+      messageType,
+      content: FOREIGN_TURN_STUB,
+      citations: [],
+      fields: createdAt === undefined ? {} : { createdAt },
+      foreignTurn: true,
+    };
+  });
+};
 
 /**
  * A copied message's fields. The people filter the asker chose (ids and names) stay only with the asker's own
@@ -143,19 +161,32 @@ export function forkTranscript(
   forkerId: string,
   ownerId: string,
   passing: ReadonlySet<string> = new Set(),
+  /** The answers the chat's page shows the forker, by index; undefined: not asked. */
+  shown?: ReadonlySet<string>,
 ): ForkedMessage[] {
   const answerOf = turnAnswers(messages);
   const own = (message: ForkSourceMessage): boolean =>
     (message.senderId ?? ownerId) === forkerId;
+  // The question stays behind with what it picked, and the page judges the answer by both.
+  const left = new Set(
+    answersToOthers(messages, forkerId, ownerId).filter(
+      (index) => shown?.has(index) !== true,
+    ),
+  );
   const turns = messages
-    .map((message, index) => ({ message, answer: answerOf[index] }))
+    .map((message, index) => ({ message, index, answer: answerOf[index] }))
     .filter(({ message }) => TURN_MESSAGE_TYPES.has(message.messageType));
   return projectTurns<(typeof turns)[number], ForkedMessage>(
     turns,
-    ({ message, answer }) => own(message) || passing.has(String(answer)),
+    ({ message, index, answer }) =>
+      own(message) ? !left.has(String(index)) : passing.has(String(answer)),
     ({ message }) => ({
       messageType: message.messageType as ForkMessageType,
-      content: message.content,
+      // Another person's question goes without the excerpt it quotes: only its author reads that.
+      content:
+        own(message) || message.messageType !== 'user_query'
+          ? message.content
+          : splitQuotedSelection(message.content).question,
       citations: message.citations,
       fields: own(message)
         ? withPeopleOfSenderOnly(message, forkerId, ownerId)
@@ -186,6 +217,39 @@ export function turnAnswers(messages: readonly ForkSourceMessage[]): number[] {
     }
   });
   return answers;
+}
+
+/** The forker's own answers, by message index, in a turn another participant's question opened. */
+export function answersToOthers(
+  messages: readonly ForkSourceMessage[],
+  forkerId: string,
+  ownerId: string,
+): string[] {
+  const own = (message: ForkSourceMessage): boolean =>
+    (message.senderId ?? ownerId) === forkerId;
+  let asked: ForkSourceMessage | undefined;
+  return messages.flatMap((message, index) => {
+    if (message.messageType === 'user_query' && opensTurnText(message.content))
+      asked = message;
+    return message.messageType === 'bot_response' &&
+      own(message) &&
+      asked !== undefined &&
+      !own(asked)
+      ? [String(index)]
+      : [];
+  });
+}
+
+/** `ids`, as rows' ids, by the index of their message. */
+export function indexesOf(
+  messages: readonly ForkSourceMessage[],
+  ids: ReadonlySet<string>,
+): ReadonlySet<string> {
+  return new Set(
+    messages.flatMap((message, index) =>
+      message.id !== undefined && ids.has(message.id) ? [String(index)] : [],
+    ),
+  );
 }
 
 /** Other participants' answers and their labels, by message index (what the fork checks). */

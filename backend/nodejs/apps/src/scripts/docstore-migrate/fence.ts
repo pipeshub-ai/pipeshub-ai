@@ -266,10 +266,11 @@ interface AppWritesRecord {
 }
 /** Kept beside the fence: what the switch took away, so that the rollback gives exactly that back. */
 export const APP_WRITES_ID = 'app_writes';
-/** The built-in roles that write a database when granted on it. */
-const DB_WRITE_ROLES = ['readWrite', 'dbOwner'];
-/** The actions that write documents (MongoDB privilege actions). */
-const WRITE_ACTIONS = ['insert', 'update', 'remove'];
+/** The roles that write a database when granted on it: the built-in ones, and the app login's TTL role (collMod, made by
+ * mongodb-users in docker-compose.yml), since changing a TTL index's expiry has the TTL monitor delete documents. */
+const DB_WRITE_ROLES = ['readWrite', 'dbOwner', 'pipeshub_app_ttl'];
+/** The actions that write documents (MongoDB privilege actions); collMod changes a TTL index's expiry, which deletes them. */
+const WRITE_ACTIONS = ['insert', 'update', 'remove', 'collMod'];
 interface Privilege {
   resource: { db?: string; collection?: string; anyResource?: boolean };
   actions: string[];

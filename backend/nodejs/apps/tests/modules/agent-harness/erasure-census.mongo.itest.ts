@@ -125,6 +125,7 @@ describe('QA-15 erasure census on a MongoDB replica set', function () {
     const fresh = await seeded(rig, false, rig.w.harness.tenant);
     for (const s of [abandoned, fresh]) {
       await mongoose.connection.collection('citations').deleteMany({ _id: { $in: s.citationIds.map((id) => new Types.ObjectId(id)) } });
+      await mongoose.connection.collection('citationVerifications').deleteMany({ citationId: { $in: s.citationIds } });
       for (const [id, upload] of rig.w.chatAttachments.uploads) {
         if (JSON.stringify(upload).includes(s.canary)) rig.w.chatAttachments.uploads.delete(id);
       }

@@ -4,7 +4,7 @@ import { resolveOAuthTokenService } from '../../../libs/services/oauth-token-ser
 export const USER_TOKEN_REVOKER = 'UserTokenRevoker';
 
 export interface UserTokenRevoker {
-  revokeEveryTokenForUser(userId: string): Promise<void>;
+  revokeEveryTokenForUser(userId: string, reason?: string): Promise<void>;
 }
 
 /**
@@ -13,7 +13,7 @@ export interface UserTokenRevoker {
  * was issued, so there is nothing to revoke.
  */
 export const oauthUserTokenRevoker: UserTokenRevoker = {
-  async revokeEveryTokenForUser(userId) {
-    await resolveOAuthTokenService()?.revokeEveryTokenForUser(userId);
+  async revokeEveryTokenForUser(userId, reason) {
+    await resolveOAuthTokenService()?.revokeEveryTokenForUser(userId, reason);
   },
 };

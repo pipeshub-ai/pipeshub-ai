@@ -15,7 +15,6 @@ import pytest
 from langchain_core.messages import AIMessage
 from openpyxl import Workbook, load_workbook
 
-import app.modules.parsers.excel.excel_parser as excel_module
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.excel.prompt_template import ExcelHeaderDetection
 
@@ -114,12 +113,12 @@ def stub_llm(monkeypatch: pytest.MonkeyPatch) -> None:
     async def get_llm(*args: object, **kwargs: object) -> tuple[MagicMock, dict]:
         return MagicMock(name="llm"), {}
 
-    monkeypatch.setattr(excel_module, "invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
     monkeypatch.setattr("app.utils.table_enrichment.invoke_with_structured_output_and_reflection", rows)
-    monkeypatch.setattr(excel_module, "get_llm_gateway", lambda: _Gateway())
-    monkeypatch.setattr(excel_module, "provider_key", lambda llm: "stub")
-    monkeypatch.setattr(excel_module, "get_llm_invoke_config", lambda llm: {})
-    monkeypatch.setattr(excel_module, "get_llm_for_role", get_llm)
+    monkeypatch.setattr("app.services.llm_gateway.gateway.get_llm_gateway", lambda: _Gateway())
+    monkeypatch.setattr("app.services.llm_gateway.gateway.provider_key", lambda llm: "stub")
+    monkeypatch.setattr("app.utils.opik.get_llm_invoke_config", lambda llm: {})
+    monkeypatch.setattr("app.utils.llm.get_llm_for_role", get_llm)
 
 
 def _colours(parser: ExcelParser, xlsx: bytes) -> dict[str, tuple[str | None, str | None]]:

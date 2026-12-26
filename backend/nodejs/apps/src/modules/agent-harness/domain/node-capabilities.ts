@@ -170,10 +170,23 @@ export const AGENT_READS_FEATURE = 'agent_reads';
 export const RESOLVED_NOTES_NODE_FEATURE = 'resolved_notes';
 
 /**
+ * `POST …/internal/runs/{runId}/live`: the worker's live frames. Never in `NODE_CAPABILITIES`: only a Node without a
+ * Redis server serves the route and names it (`nodeCapabilitiesOf`), and a worker posts to no other.
+ */
+export const LIVE_FRAMES_FEATURE = 'live_frames';
+
+/**
  * `x.pipeshub.run.notice` `memory_unavailable` from a worker: memory could not be checked once the run had started.
  * Without it the worker leaves the notice out (this Node's schema would refuse the code); the model still gets the note.
  */
 export const MEMORY_UNAVAILABLE_NOTICE_FEATURE = 'memory_unavailable_notice';
+
+/**
+ * Memory v2 B1: `POST …/internal/runs/{runId}/memories/packet`, the pre-run memory packet's gate. Never in
+ * `NODE_CAPABILITIES`: only a Node whose deployment turned the packet on (`HARNESS_MEMORY_PACKET`) binds the service and
+ * names it (`nodeCapabilitiesOf`), and a worker pushes no packet under any other.
+ */
+export const MEMORY_PACKET_FEATURE = 'memory_packet';
 
 export const NODE_CAPABILITIES: Readonly<NodeCapabilities> = Object.freeze({
   harnessMajor: 2 as const,
