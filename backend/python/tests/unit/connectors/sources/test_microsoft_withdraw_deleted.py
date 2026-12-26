@@ -900,7 +900,9 @@ async def test_sharepoint_a_run_that_withheld_a_direct_grant_has_every_item_read
                AsyncMock(return_value=(MagicMock(), MagicMock()))):
         with pytest.raises(SharePointSyncIncomplete):
             await c.run_sync()
-    c.drive_delta_sync_point.update_sync_point.assert_awaited_with("sharepoint-permission-model", sync_point_data={"version": 0})
+    model_writes = [call.kwargs["sync_point_data"] for call in c.drive_delta_sync_point.update_sync_point.await_args_list
+                    if call.args == ("sharepoint-permission-model",)]
+    assert model_writes[-1] == {"version": 0}
 
 
 @pytest.mark.asyncio
@@ -979,6 +981,7 @@ async def test_sharepoint_a_completed_run_keeps_items_marked_while_the_deleted_a
     from unittest.mock import patch
 
     from app.connectors.sources.microsoft.sharepoint_online.connector import (
+        PERMISSION_MODEL_SYNC_POINT_KEY,
         PERMISSION_MODEL_VERSION,
     )
 
@@ -993,7 +996,8 @@ async def test_sharepoint_a_completed_run_keeps_items_marked_while_the_deleted_a
     versions: list[int] = []
     c.drive_delta_sync_point = MagicMock(
         read_sync_point=AsyncMock(return_value=None),
-        update_sync_point=AsyncMock(side_effect=lambda key, sync_point_data: versions.append(sync_point_data["version"])),
+        update_sync_point=AsyncMock(side_effect=lambda key, sync_point_data: key == PERMISSION_MODEL_SYNC_POINT_KEY
+                                    and versions.append(sync_point_data["version"])),
     )
     real_sync_users = c._sync_users
 

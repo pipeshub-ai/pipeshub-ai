@@ -220,6 +220,14 @@ class FakeCheckpointStore:
         self.writes.append((key, dict(data)))
         self.sync_points.setdefault(key, {}).update(data)
 
+    async def update_sync_point_if(self, key: str, expected: dict[str, Any], data: dict[str, Any]) -> bool:
+        """Compare-and-set: only while every expected field holds (None matches a missing one); never creates."""
+        point = self.sync_points.get(key)
+        if point is None or any(point.get(k) != v for k, v in expected.items()):
+            return False
+        await self.update_sync_point(key, data)
+        return True
+
     async def delete_sync_point(self, key: str) -> None:
         self.sync_points.pop(key, None)
 
@@ -453,7 +461,9 @@ class FakeRecordsDb:
             return
         self.records[record.external_record_id] = record
 
-    async def on_updated_record_permissions(self, record: Record, permissions: list[Any]) -> None:
+    async def on_updated_record_permissions(
+        self, record: Record, permissions: list[Any], *, read_at_source: bool = True,
+    ) -> None:
         self.permission_updates.append((record, list(permissions)))
         self.record_permissions[record.external_record_id] = list(permissions)
         self.inherit_edges[record.external_record_id] = bool(record.inherit_permissions)

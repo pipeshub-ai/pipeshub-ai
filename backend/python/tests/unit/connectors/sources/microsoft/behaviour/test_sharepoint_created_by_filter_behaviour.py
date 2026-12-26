@@ -886,13 +886,13 @@ class TestUnlisted:
     ) -> None:
         await sync(connector)
         connector._created_by = scope_of(BOB, operator="not_in").located(USERS)
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "b1") is Unlisted.OUT_OF_SCOPE
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "a1") is Unlisted.KEPT
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "n1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "b1") is Unlisted.OUT_OF_SCOPE
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "a1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "n1") is Unlisted.KEPT
 
         connector._created_by = scope_of(ANA, "carol@contoso.com").located(USERS)
         assert connector._created_by.held
-        assert await connector._probe_unlisted_drive_item(DRIVE_ID, "b1") is Unlisted.KEPT
+        assert await connector._probe_unlisted_drive_item(SITE_ID, DRIVE_ID, "b1") is Unlisted.KEPT
 
 
 class TestReindexMore:

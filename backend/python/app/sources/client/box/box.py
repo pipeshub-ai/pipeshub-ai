@@ -6,13 +6,14 @@ import math
 import random
 import threading
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, fields
 from typing import TYPE_CHECKING, Any, Dict, Optional, Union
 
 import requests
 from requests.adapters import HTTPAdapter
 
 from app.sources.client.http.http_request import HTTPRequest
+from app.sources.client.http.read_only import ReadOnlyGuard
 
 try:
     from box_sdk_gen import BoxCCGAuth as BoxSDKCCGAuth
@@ -273,10 +274,18 @@ class StoredTokenRetryStrategy(BoxCallRetryStrategy):
 
 def box_network_session(
     pool_size: int = DEFAULT_POOL_SIZE, retry_strategy: Optional[RetryStrategy] = None,
+    read_only: ReadOnlyGuard | None = None,
 ) -> NetworkSession:
-    """One HTTP connection pool, explicit timeouts and BoxCallRetryStrategy, for a client and every view of it."""
+    """One HTTP connection pool, explicit timeouts and BoxCallRetryStrategy, for a client and every view of it. With
+    ``read_only``, every request it sends, the token exchange included, passes that guard (raw SDK calls too)."""
     http = requests.Session()
-    http.mount("https://", HTTPAdapter(pool_connections=4, pool_maxsize=pool_size))
+    adapter = HTTPAdapter(pool_connections=4, pool_maxsize=pool_size)
+    if read_only is None:
+        http.mount("https://", adapter)
+    else:
+        http.mount("https://", read_only.requests_adapter(adapter))
+        # Box is HTTPS only; plain HTTP still passes the guard rather than the session's default adapter.
+        http.mount("http://", read_only.requests_adapter())
     return NetworkSession(
         network_client=BoxNetworkClient(requests_session=http),
         retry_strategy=retry_strategy or BoxCallRetryStrategy(),
@@ -289,9 +298,11 @@ class _SessionOwner:
 
     network_session: Optional[NetworkSession] = None
     pool_size: int = DEFAULT_POOL_SIZE
+    # Set before create_client() by a caller that only reads (the Box connector): see box_network_session.
+    read_only: Optional[ReadOnlyGuard] = None
 
     def _new_network_session(self, retry_strategy: Optional[RetryStrategy] = None) -> NetworkSession:
-        self.network_session = box_network_session(self.pool_size, retry_strategy)
+        self.network_session = box_network_session(self.pool_size, retry_strategy, self.read_only)
         return self.network_session
 
     def close(self) -> None:
@@ -582,12 +593,14 @@ class BoxRESTClientWithCCG(_SessionOwner):
         enterprise_id: str,
         user_id: Optional[str] = None,
         pool_size: int = DEFAULT_POOL_SIZE,
+        read_only: Optional[ReadOnlyGuard] = None,
     ) -> None:
         self.client_id = client_id
         self.client_secret = client_secret
         self.enterprise_id = enterprise_id
         self.user_id = user_id
         self.pool_size = pool_size
+        self.read_only = read_only
         self.box_client = None
 
     async def create_client(self) -> BoxSDKClient:  # type: ignore[valid-type]
@@ -750,6 +763,7 @@ class BoxCCGConfig:
         base_url: Present for parity; not used by Box SDK
         ssl: Unused; kept for interface parity
         pool_size: HTTP connections kept for the threads that call Box through this client
+        read_only: a guard every request of the client passes (box_network_session), set from its construction
     """
     client_id: str
     client_secret: str
@@ -758,6 +772,7 @@ class BoxCCGConfig:
     base_url: str = "https://api.box.com"   # not used by SDK
     ssl: bool = True
     pool_size: int = DEFAULT_POOL_SIZE
+    read_only: Optional[ReadOnlyGuard] = field(default=None, repr=False, compare=False)
 
     async def create_client(self) -> BoxRESTClientWithCCG:
         """Create a Box client."""
@@ -767,10 +782,11 @@ class BoxCCGConfig:
             enterprise_id=self.enterprise_id,
             user_id=self.user_id,
             pool_size=self.pool_size,
+            read_only=self.read_only,
         )
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "read_only"}
 
 
 @dataclass

@@ -43,6 +43,7 @@ def _make_connector(*, return_dep: bool = False):
     dep.org_id = "org-sp-1"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
+    dep.get_all_user_groups = AsyncMock(return_value=[])
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.get_all_active_users = AsyncMock(return_value=[])
@@ -310,9 +311,11 @@ class TestSharePointTestConnection:
         c.client.sites.get = AsyncMock(return_value=MagicMock(value=[]))
         c.client.sites.by_site_id.return_value.permissions.get = AsyncMock(return_value=MagicMock(value=[]))
         c._sharepoint_rest_pages = _rest_pages({"results": []})
+        c.config_service.get_config = AsyncMock(return_value=None)  # no saved filters: the root is tested
         result = await c.test_connection_and_access()
         assert result is True
-        c.client.sites.by_site_id.return_value.permissions.get.assert_awaited_once()
+        # Graph Sites.FullControl.All is optional (a read-only app re-reads permissions), so it is not checked here.
+        c.client.sites.by_site_id.return_value.permissions.get.assert_not_awaited()
         assert c._sharepoint_rest_pages.calls == [
             "https://contoso.sharepoint.com/_api/web/roleassignments?$top=1"
         ]
@@ -321,6 +324,7 @@ class TestSharePointTestConnection:
     async def test_connection_returns_false_when_reads_fail(self):
         """test_connection_and_access really reads the sites, so a client that can't returns False."""
         c = _make_connector()
+        c.config_service.get_config = AsyncMock(return_value=None)  # no stored filters: the root site is tested
         c.client = MagicMock()
         result = await c.test_connection_and_access()
         assert result is False

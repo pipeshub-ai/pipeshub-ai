@@ -58,7 +58,12 @@ from app.utils.web_fetch_proxy import (
 )
 
 if TYPE_CHECKING:
-    from aiohttp import ClientHandlerType, ClientRequest, ClientResponse
+    from aiohttp import (
+        ClientHandlerType,
+        ClientMiddlewareType,
+        ClientRequest,
+        ClientResponse,
+    )
 
 
 ALLOWED_HOSTS_ENV = "WEB_CONNECTOR_ALLOWED_HOSTS"
@@ -394,15 +399,16 @@ def guarded_session_kwargs(
 
 def create_guarded_session(
     *, allow_private: bool = False, via_proxy: bool = False, operator_hosts: bool = True,
-    operator_proxy: bool = False, **kwargs: object,
+    operator_proxy: bool = False, middlewares: tuple[ClientMiddlewareType, ...] = (), **kwargs: object,
 ) -> aiohttp.ClientSession:
-    """An aiohttp session built with ``guarded_session_kwargs``."""
+    """An aiohttp session built with ``guarded_session_kwargs``; ``middlewares`` run after the address guard's."""
+    session_kwargs = guarded_session_kwargs(
+        allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts, operator_proxy=operator_proxy,
+    )
+    session_kwargs["middlewares"] = (*session_kwargs["middlewares"], *middlewares)  # type: ignore[misc]
     return aiohttp.ClientSession(
         **aiohttp_tracing("public_web"),
-        **guarded_session_kwargs(
-            allow_private=allow_private, via_proxy=via_proxy, operator_hosts=operator_hosts,
-            operator_proxy=operator_proxy,
-        ),
+        **session_kwargs,
         **kwargs,  # type: ignore[arg-type]
     )
 

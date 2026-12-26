@@ -69,6 +69,7 @@ from app.connectors.core.registry.filters import FilterCollection
 from app.connectors.core.sync import sync_runner
 from app.connectors.sources.microsoft.sharepoint_online.connector import (
     FILTERED_SITES_SYNC_POINT_KEY,
+    SITE_FILTER_APPLIED_SYNC_POINT_KEY,
 )
 from app.connectors.sources.microsoft.sharepoint_online.sync_health import (
     SharePointSyncIncomplete,
@@ -647,16 +648,20 @@ class TestASiteFilterEntryThatNamesNoSite:
         assert set(db.records) == before
         assert site_notices(synced) == []
 
-    async def test_a_site_listed_no_more_that_graph_still_has_is_kept_while_the_filter_holds(
+    async def test_an_excluded_site_that_can_no_longer_be_read_goes_even_while_the_filter_holds(
         self, synced: Any, api: Any, db: Any, checkpoints: Any,  # noqa: ANN401
     ) -> None:
+        """A held filter keeps an excluded site syncing only while it reads; kept unread, its records would
+        hold the access it had when last read."""
         api.on("GET", "/v1.0/sites", page([]))
         api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(403, "accessDenied"))
         set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
 
-        unlinked = await run_full_sync(synced, db, checkpoints)
+        await run_full_sync(synced, db, checkpoints)
 
-        assert unlinked == set()
+        assert not OPS_RECORDS & set(db.records)
+        assert OPS_ID not in db.record_groups
+        assert {"i1", "i2"} <= set(db.records)
 
     async def test_a_site_removed_then_included_while_held_is_removed_again_by_a_later_exclusion(
         self, synced: Any, api: Any, db: Any,  # noqa: ANN401
@@ -698,6 +703,161 @@ class TestASiteFilterEntryThatNamesNoSite:
             await run_full_sync(synced, db, checkpoints)
 
         assert [missing in n["message"] for n in site_notices(synced)] == [True, False, True]
+
+
+class TestARemovalTheStoreLeftUndone:
+    """The store's delete of a site or library leaves it stored: the run fails, and the next run removes it."""
+
+    @staticmethod
+    def refuse_once(db: Any, monkeypatch: pytest.MonkeyPatch, group_id: str) -> None:  # noqa: ANN401
+        delete = db.on_record_group_deleted
+        refused: set[str] = set()
+
+        async def flaky(external_group_id: str, connector_id: str, **kwargs: object) -> bool:
+            if external_group_id == group_id and group_id not in refused:
+                refused.add(group_id)
+                return False
+            return await delete(external_group_id, connector_id, **kwargs)
+
+        monkeypatch.setattr(db, "on_record_group_deleted", flaky)
+
+    async def test_a_site_the_filter_excludes(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        self.refuse_once(db, monkeypatch, OPS_ID)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_ID in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_ID not in db.record_groups
+
+    async def test_a_site_gone_at_the_source(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        api.on("GET", "/v1.0/sites", page([]))
+        api.on("GET", f"/v1.0/sites/{OPS_ID}", graph_error(404, "itemNotFound"))
+        self.refuse_once(db, monkeypatch, OPS_ID)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_ID in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_ID not in db.record_groups
+
+    async def test_a_library_gone_at_the_source(
+        self, synced: Any, api: Any, db: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        api.on("GET", drive_path(OPS_ID), page([]))
+        api.on("GET", f"/v1.0/drives/{OPS_DRIVE}", graph_error(404, "itemNotFound"))
+        self.refuse_once(db, monkeypatch, OPS_DRIVE)
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert OPS_DRIVE in db.record_groups
+
+        await synced.run_sync()
+
+        assert OPS_DRIVE not in db.record_groups
+
+
+async def filter_applied_hours_ago(connector: Any, hours: float) -> None:  # noqa: ANN401
+    at = int(datetime.now(timezone.utc).timestamp() * 1000 - hours * 3_600_000)
+    await connector.drive_delta_sync_point.update_sync_point(
+        SITE_FILTER_APPLIED_SYNC_POINT_KEY, sync_point_data={"at": at, "keepOnFullSync": True}
+    )
+
+
+class TestAHeldSiteFilterLastsOnlyInsideTheBound:
+    """A held filter keeps the sites of the filter as it last applied only for two re-scan intervals (one hour each
+    here) from the last run that applied it; then it applies as written."""
+
+    @pytest.fixture(autouse=True)
+    def hourly(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("SHAREPOINT_PERMISSION_RESCAN_HOURS", raising=False)
+
+    @pytest.mark.parametrize(("hours", "ops_kept"), [(1.5, True), (2.5, False), (-3, False)])
+    async def test_past_the_bound_or_stamped_ahead_the_filter_applies_as_written(
+        self, synced: Any, db: Any, checkpoints: Any, hours: float, ops_kept: bool,  # noqa: ANN401
+    ) -> None:
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        await filter_applied_hours_ago(synced, hours)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert (OPS_RECORDS <= set(db.records)) is ops_kept
+        assert {"i1", "i2"} <= set(db.records)
+
+    async def test_a_hold_with_no_applied_time_counts_from_its_first_held_run(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """An install that held its filter before this was stored: the bound starts at the first held run."""
+        checkpoints.sync_points = {k: v for k, v in checkpoints.sync_points.items()
+                                   if not k.endswith(SITE_FILTER_APPLIED_SYNC_POINT_KEY)}
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        began = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert OPS_RECORDS <= set(db.records)
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
+
+    async def test_held_runs_do_not_restart_the_bound(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        """A hold whose clock restarted on each held run would never lapse."""
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+        await filter_applied_hours_ago(synced, 1.5)
+        applied = checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"]
+
+        await run_full_sync(synced, db, checkpoints)
+        await run_full_sync(synced, db, checkpoints)
+
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] == applied
+
+    async def test_a_run_that_applies_the_filter_restarts_the_bound(
+        self, synced: Any, db: Any, checkpoints: Any,  # noqa: ANN401
+    ) -> None:
+        await filter_applied_hours_ago(synced, 5)
+        began = int(datetime.now(timezone.utc).timestamp() * 1000)
+
+        await run_full_sync(synced, db, checkpoints)
+
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] >= began
+
+    async def test_a_run_that_could_not_remove_a_site_does_not_restart_the_bound(
+        self, synced: Any, api: Any, db: Any, checkpoints: Any, monkeypatch: pytest.MonkeyPatch,  # noqa: ANN401
+    ) -> None:
+        """The filter is applied once all it leaves out is gone, not when its removal was tried."""
+        delta_pages(api, {"d1": page([], delta_link=delta_url("d1"))})
+        set_filters(synced, site_ids=sites("in", SITE_ID))
+        TestARemovalTheStoreLeftUndone.refuse_once(db, monkeypatch, OPS_ID)
+        await filter_applied_hours_ago(synced, 1.5)
+        applied = checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"]
+
+        with pytest.raises(SharePointSyncIncomplete):
+            await synced.run_sync()
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] == applied
+
+        await synced.run_sync()
+        assert OPS_ID not in db.record_groups
+        assert checkpoints.values_for(SITE_FILTER_APPLIED_SYNC_POINT_KEY)["at"] > applied
+
+    async def test_the_admin_is_told_how_long_the_hold_lasts(self, synced: Any, db: Any, checkpoints: Any) -> None:  # noqa: ANN401
+        set_filters(synced, site_ids=sites("in", SITE_ID, NO_SUCH_SITE))
+
+        await run_full_sync(synced, db, checkpoints)
+
+        [notice] = site_notices(synced)
+        assert "2 hours" in notice["message"] and "applies as written" in notice["message"]
 
 
 class TestASiteTheListingLeavesOutThatGraphStillHas:

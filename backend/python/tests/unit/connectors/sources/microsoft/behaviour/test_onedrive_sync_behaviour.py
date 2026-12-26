@@ -1554,6 +1554,11 @@ def sharepoint_rest(cloud: MicrosoftCloudStub, monkeypatch: pytest.MonkeyPatch) 
         return real_async_client(*args, **kwargs)
 
     monkeypatch.setattr(f"{SCOPE_MODULE}.httpx", SimpleNamespace(**{**vars(httpx), "AsyncClient": _async_client}))
+    # The scope reader's client is built by the read-only guard: its last hop is the stub, the guard stays in front.
+    monkeypatch.setattr(
+        "app.sources.client.http.read_only.httpx",
+        SimpleNamespace(**{**vars(httpx), "AsyncHTTPTransport": lambda *_a, **_k: httpx.MockTransport(cloud)}),
+    )
 
     stubbed_secret_credential = sys.modules[MODULE].ClientSecretCredential
     certificate_sign_ins: list[dict[str, object]] = []

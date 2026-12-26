@@ -61,6 +61,7 @@ def _make_mock_deps():
     dep.org_id = "org-sp-cov"
     dep.on_new_app_users = AsyncMock()
     dep.on_new_user_groups = AsyncMock()
+    dep.get_all_user_groups = AsyncMock(return_value=[])
     dep.on_new_records = AsyncMock()
     dep.on_new_record_groups = AsyncMock()
     dep.on_record_deleted = AsyncMock()
@@ -2714,6 +2715,9 @@ class TestRunSync:
         c._pass_site_ids_filters = MagicMock(return_value=True)
         c._get_site_permissions = AsyncMock(return_value=[])
         c._sync_site_content = AsyncMock(side_effect=Exception("site sync fail"))
+        # Never confirmed, so past the freshness bound: the site that failed is withdrawn.
+        c.data_entities_processor.on_record_group_deleted = AsyncMock()
+        c._forget_site = AsyncMock()
 
         site = _make_site()
         c._get_all_sites = AsyncMock(return_value=[site])

@@ -11,8 +11,10 @@ licence key a company-wide connector reads none of this (the processor's licence
 """
 
 import asyncio
+import logging
 import re
 import uuid
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Optional
 
@@ -36,6 +38,7 @@ from app.connectors.core.base.sync_point.sync_point import (
 )
 from app.connectors.sources.microsoft.common.expired_group_delta import (
     GROUPS_READ_AGAIN,
+    is_entra_group_id,
     remove_groups_gone_from_directory,
 )
 from app.connectors.sources.microsoft.common.msgraph_client import (
@@ -67,6 +70,7 @@ from app.models.entities import (
 from app.models.permission import EntityType, Permission, PermissionType
 from app.services.notification.types import NotificationSeverity, NotificationType
 from app.utils.error_class import error_text
+from app.utils.logging_fields import log_event
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 SP_PRINCIPAL_USER = 1
@@ -763,18 +767,26 @@ class SharePointPermissionsMixin:
         """Sync Entra groups and every site's SharePoint groups, with their members.
 
         A group whose members can't all be read keeps the members stored for it: writing what was read
-        would take access away from everyone who was not. Such a group is reported to the run's health.
+        would take access away from everyone who was not. Such a group is reported to the run's health, and past
+        the freshness bound it has no members until they are read again, whichever read failed.
         """
         if await self._copies_no_source_access():
             return
         # The grace counts every member read of the run, the role-assignment reads after this included; run_sync
         # finishes it at the end.
         await self._group_grace.load()
+        self._entra_groups_listed: set[str] = set()
+        self._entra_groups_caught_up = False
         try:
             await self._sync_azure_ad_groups()
         except Exception as groups_error:
             self.logger.error(f"Error syncing Azure AD Groups with delta: {error_text(groups_error)}")
             self._health.skipped("Entra groups", groups_error)
+        if not self._entra_groups_caught_up:
+            # Each listed group was read, or withdrawn, on its own. Of the others nothing was read, deletions included.
+            await self._withdraw_unread_groups(
+                "Entra groups", lambda group_id: is_entra_group_id(group_id) and group_id not in self._entra_groups_listed
+            )
         try:
             await self._reread_closed_groups()
         except Exception as reread_error:
@@ -782,6 +794,21 @@ class SharePointPermissionsMixin:
             self.logger.error(f"Error writing re-read closed Entra groups: {error_text(reread_error)}")
             self._health.skipped("re-read closed Entra groups", reread_error)
         await self._sync_site_groups(sites)
+
+    async def _withdraw_unread_groups(self, what: str, unread: Callable[[str], bool]) -> None:
+        """Past the freshness bound: the stored groups this run did not read have no members until they are read
+        again. The run confirms nothing then, so the next one reads every group (``_sync_azure_ad_groups``)."""
+        if not getattr(self, '_permissions_stale', False):
+            return
+        try:
+            stored = await self.data_entities_processor.get_all_user_groups(self.connector_id, raise_on_error=True)
+            groups = [(group, []) for group in stored if unread(group.source_user_group_id or "")]
+            if groups:
+                await self.data_entities_processor.on_new_user_groups(groups)
+                log_event(self.logger, "sharepoint.groups.withdrawn", level=logging.WARNING,
+                          connector_id=self.connector_id, count=len(groups))
+        except Exception as e:
+            self._health.skipped(f"withdrawal of {what}", e)
 
     async def _reread_closed_groups(self) -> None:
         """Entra groups closed past the grace are no longer held on a group-change page, so each sync reads their
@@ -797,11 +824,21 @@ class SharePointPermissionsMixin:
                 refreshed.append(await self._group_with_members(group))
             except Exception as e:
                 if getattr(e, 'response_status_code', None) == HTTPStatus.NOT_FOUND:
-                    self._group_grace.read(group_id)  # deleted: the group-change delta removes it
+                    # Two 404s in a row confirm it is gone (the group-change delta removes it); one may be transient,
+                    # so its count and owed notice stay and the run is not confirmed on it.
+                    if not self._group_grace.missing(group_id):
+                        self._health.skipped(f"members of Entra group {group_id}", e)
                     continue
-                self._health.skipped(f"members of Entra group {group_id}", e)
-                await self._group_grace.refused(group_id, e)
+                if not self._closed_and_told(group_id, refused=await self._group_grace.refused(group_id, e)):
+                    self._health.skipped(f"members of Entra group {group_id}", e)
         await self._write_groups_then_mark_read(refreshed, [g.source_user_group_id for g, _ in refreshed])
+
+    def _closed_and_told(self, group_id: str, *, refused: bool) -> bool:
+        """A group refused past the grace whose members were withdrawn and whose owner has been told (its close notice
+        went out in an earlier sync) is settled for the run's health: its state is known, it is read again each sync,
+        and it does not keep the run from confirming what it read. Until its owner is told it counts as a part the run
+        could not read, as does any other failed read."""
+        return refused and group_id not in self._group_grace.pending
 
     async def _write_groups_then_mark_read(self, groups: list[tuple[AppUserGroup, list[AppUser]]], read: list[str]) -> None:
         """Write groups, then clear the count of those whose members were read. Cleared first, a write that fails
@@ -825,13 +862,17 @@ class SharePointPermissionsMixin:
             except Exception as site_error:
                 self._health.skipped(f"SharePoint groups of site {site.display_name or site.name}",
                                      sanitize_azure_error(site_error), cause=site_error)
+                await self._withdraw_unread_groups(
+                    f"SharePoint groups of site {site.id}", lambda group_id, prefix=f"{site.id}-": group_id.startswith(prefix)
+                )
         if sharepoint_groups_with_members:
             await self.data_entities_processor.on_new_user_groups(sharepoint_groups_with_members)
         self.logger.info(f"Completed SharePoint group synchronization - processed {len(sharepoint_groups_with_members)} groups")
 
     async def _site_groups_with_members(self, site: Site) -> list[tuple[AppUserGroup, list[AppUser]]]:
-        """A site's SharePoint groups with their members. A group whose members can't be read is left out
-        (its stored members stay); a group the site no longer has is written with no members."""
+        """A site's SharePoint groups with their members. A group whose members can't be read is left out (its stored
+        members stay), but past the freshness bound it is written with no members until they are read again; a group
+        the site no longer has is written with no members."""
         site_id = site.id
         site_web_url = (site.web_url or '').rstrip('/')
         if not site_web_url:
@@ -868,6 +909,8 @@ class SharePointPermissionsMixin:
                 self._health.skipped(f"members of SharePoint group {title} on site {site_id}",
                                      sanitize_azure_error(member_error), cause=member_error)
                 self._unreadable_site_groups.setdefault(site_id, set()).add(str(group_id))
+                if getattr(self, '_permissions_stale', False):
+                    out.append((user_group, []))
                 continue
             out.append((user_group, members))
         # The site no longer has these groups: nobody is in them any more.
@@ -892,7 +935,8 @@ class SharePointPermissionsMixin:
             users = await self._fetch_graph_group_members(group_id, is_owner=is_owner)
         except Exception as e:
             if await self._group_grace.refused(key, e):
-                self._health.skipped(f"members of Entra group {key}", e)
+                if not self._closed_and_told(key, refused=True):
+                    self._health.skipped(f"members of Entra group {key}", e)
                 return []
             raise
         self._group_grace.read(key)
@@ -946,7 +990,10 @@ class SharePointPermissionsMixin:
         # past the group deletions on the remaining pages.
         delta_link = (sync_point.get('deltaLink') or sync_point.get('nextLink')) if sync_point else None
 
-        read_every_group = delta_link is None or self._refresh_all_groups
+        # Past the freshness bound each group is read, so that only those which cannot be are withdrawn.
+        read_every_group = (
+            delta_link is None or self._refresh_all_groups or getattr(self, '_permissions_stale', False)
+        )
         caught_up, expired = True, False
         new_delta_link, link_taken = None, False
         if read_every_group:
@@ -974,7 +1021,8 @@ class SharePointPermissionsMixin:
                 # The saved link expired: groups deleted before this one are found by the lookup below.
                 new_delta_link = await self._get_initial_delta_link()
             complete = await self._perform_initial_full_sync()
-            if expired:
+            if expired or delta_link is None:
+                # With no link behind this run, nothing reports the groups deleted since the stored ones were read.
                 try:
                     await remove_groups_gone_from_directory(
                         self.data_entities_processor, self.connector_id, self.msgraph_client,
@@ -984,6 +1032,7 @@ class SharePointPermissionsMixin:
                     # The expired link stays, so the next run looks for them again.
                     caught_up = False
                     self._health.skipped("Entra groups deleted at the source", e)
+            self._entra_groups_caught_up = caught_up
             if new_delta_link and complete and caught_up:
                 await self.user_group_sync_point.update_sync_point(
                     sync_point_key,
@@ -1055,15 +1104,19 @@ class SharePointPermissionsMixin:
     async def _perform_initial_full_sync(self) -> bool:
         """Every Entra group with its members. True when every group's members were read."""
         groups = await self.msgraph_client.get_all_user_groups()
+        self._entra_groups_listed = {group.id for group in groups}
         results = await asyncio.gather(*[self._group_with_members(group) for group in groups], return_exceptions=True)
         group_with_members, read = [], []
         complete = True
         for group, result in zip(groups, results):
             if isinstance(result, Exception):
-                self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
-                if await self._group_grace.refused(group.id, result):
+                refused = await self._group_grace.refused(group.id, result)
+                if not self._closed_and_told(group.id, refused=refused):
+                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", result)
+                # Past the grace, or past the freshness bound, its stored members lose what it grants until read again.
+                if refused or getattr(self, '_permissions_stale', False):
                     group_with_members.append((self._app_user_group(group), []))  # read again by _reread_closed_groups
-                else:
+                if not refused:
                     complete = False
             else:
                 read.append(group.id)
@@ -1127,12 +1180,15 @@ class SharePointPermissionsMixin:
                     refreshed.append(await self._group_with_members(group))
                     read.append(group.id)
                 except Exception as e:
-                    self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
-                    if await self._group_grace.refused(group.id, e):
-                        # Past the grace the page moves on: a group refused for good (hidden membership) would
-                        # otherwise hold every later change. _reread_closed_groups reads it again each sync.
+                    refused = await self._group_grace.refused(group.id, e)
+                    if not self._closed_and_told(group.id, refused=refused):
+                        self._health.skipped(f"members of Entra group {getattr(group, 'display_name', group.id)}", e)
+                    # Past the grace the page moves on: a group refused for good (hidden membership) would
+                    # otherwise hold every later change. _reread_closed_groups reads it again each sync.
+                    # Past the freshness bound its stored members lose what it grants until read again.
+                    if refused or getattr(self, '_permissions_stale', False):
                         refreshed.append((self._app_user_group(group), []))
-                    else:
+                    if not refused:
                         applied = False
             await self._write_groups_then_mark_read(refreshed, read)
             if not applied:

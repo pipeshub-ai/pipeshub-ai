@@ -1,5 +1,8 @@
 import { z } from 'zod/v3';
-import { RELEASE_CATALOG_JSON } from '../contracts/release-catalog.generated';
+import {
+  READ_ONLY_SOURCE_ITEMS,
+  RELEASE_CATALOG_JSON,
+} from '../contracts/release-catalog.generated';
 import { type CatalogItem, catalogItemSchema } from './catalog-item';
 
 const parsed = new Map<string, readonly CatalogItem[]>();
@@ -16,5 +19,23 @@ export function releaseItemsOf(kind: string): readonly CatalogItem[] {
       .parse(JSON.parse(RELEASE_CATALOG_JSON[kind] ?? '[]'));
     parsed.set(kind, items);
   }
-  return items;
+  if (!readOnlySources()) {
+    return items;
+  }
+  return items.filter(
+    (item) =>
+      !READ_ONLY_SOURCE_ITEMS.includes(
+        `${item.kind}:${item.publisher}/${item.name}`,
+      ),
+  );
+}
+
+const OFF = new Set(['', 'false', '0', 'no', 'off']);
+
+/**
+ * READ_ONLY_SOURCES, read as the Python services read it (app/agents/read_only_sources.py): on for any value but a
+ * clear off, so a mistyped value never offers a tool that can write to the source.
+ */
+export function readOnlySources(): boolean {
+  return !OFF.has((process.env.READ_ONLY_SOURCES ?? '').trim().toLowerCase());
 }

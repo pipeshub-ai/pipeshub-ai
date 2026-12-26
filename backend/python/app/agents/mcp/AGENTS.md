@@ -338,6 +338,7 @@ To bring one back, uncomment it and run the discovery from step 1 again. Vendors
 | `MCP_TOOL_CALL_MAX_SECONDS` | `1800` | The longest a tool call may run while it keeps reporting progress |
 | `MCP_MAX_PERSONAL_INSTANCES` | `25` | Personal servers per user |
 | `MCP_TOOL_CACHE_TTL_SECONDS`, `MCP_TOOL_CACHE_STALE_TTL_SECONDS` | `86400`, `900` | How long a server's tool list stays cached |
+| `READ_ONLY_SOURCES` | off | On, the catalog drops the entries that write to a source PipesHub indexes (`SOURCE_WRITE_MCP_TEMPLATES` in `app/agents/read_only_sources.py`), so a create with their `type_id` is refused as unknown, and `MCPAccessResolver` skips instances already made from them |
 
 Each instance also has a connect timeout (15 s by default, at most 45 s) and a call timeout (60 s by default, at most 600 s).
 

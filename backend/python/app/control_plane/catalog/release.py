@@ -12,6 +12,10 @@ from typing import TYPE_CHECKING, cast
 
 from pydantic import ValidationError
 
+from app.agents.read_only_sources import (
+    SOURCE_WRITE_MCP_TEMPLATES,
+    SOURCE_WRITE_TOOLSETS,
+)
 from app.control_plane.contracts.generated.catalog_item import CatalogItem
 
 if TYPE_CHECKING:
@@ -87,6 +91,13 @@ def render_node_module(catalogs: Sequence[KindCatalog]) -> str:
         items = json.dumps([item.to_json() for item in catalog.items], ensure_ascii=False, separators=(",", ":"))
         lines.append(f"  {json.dumps(catalog.kind)}:\n    {json.dumps(items, ensure_ascii=False)},")
     lines.append("};")
+    # What READ_ONLY_SOURCES hides, from the one list the Python registries read (app/agents/read_only_sources.py).
+    blocked = sorted(
+        [f"toolset:pipeshub/{name}" for name in SOURCE_WRITE_TOOLSETS]
+        + [f"mcp:pipeshub/{name}" for name in SOURCE_WRITE_MCP_TEMPLATES]
+    )
+    lines.append("// Hidden while READ_ONLY_SOURCES is on: they can write to the source (app/agents/read_only_sources.py).")
+    lines.append(f"export const READ_ONLY_SOURCE_ITEMS: readonly string[] = {json.dumps(blocked)};")
     return "\n".join(lines) + "\n"
 
 
