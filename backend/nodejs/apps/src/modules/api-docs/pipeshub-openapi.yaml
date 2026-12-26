@@ -72400,7 +72400,8 @@ paths:
         '404':
           description: |
             Connector not found, or one the caller cannot open (another user's
-            personal connector, admins included)
+            personal connector, admins included), or the caller is a connected app
+            whose knowledge limit does not name it whole.
           content:
             application/json:
               schema:
@@ -95430,7 +95431,7 @@ paths:
         including org-wide connectors and other members' personal connectors.
         Only an organization admin may call this; a member is refused with 403.
         A connected app with a knowledge limit gets only the jobs of the connectors its limit names.
-        The listing takes no parameters: query parameters are ignored, and nothing filters or pages it.
+        The listing takes no parameters: query parameters are ignored, and it is not paged.
       operationId: getAllCrawlingJobStatus
       security:
         - bearerAuth: []
