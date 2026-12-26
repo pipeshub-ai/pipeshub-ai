@@ -58,6 +58,7 @@ interface UserRow {
   mobile: string | null;
   has_logged_in: boolean;
   designation: string | null;
+  language: string | null;
   kind: 'human' | 'service';
   description: string | null;
   is_disabled: boolean;
@@ -73,7 +74,7 @@ interface UserRow {
   updated_at: Date;
 }
 
-const COLS = `u.id, u.org_id, u.slug, u.full_name, u.first_name, u.last_name, u.middle_name, u.email, u.mobile, u.has_logged_in, u.designation, u.kind,
+const COLS = `u.id, u.org_id, u.slug, u.full_name, u.first_name, u.last_name, u.middle_name, u.email, u.mobile, u.has_logged_in, u.designation, u.language, u.kind,
   u.description, u.is_disabled, u.restore_op_id, u.role, u.address, u.is_deleted, u.deleted_by, u.deleted_at, u.purge, u.version, u.created_at, u.updated_at`;
 
 function dto(r: UserRow): UserDto {
@@ -97,6 +98,7 @@ function dto(r: UserRow): UserDto {
   if (r.middle_name !== null) o.middleName = r.middle_name;
   if (r.mobile !== null) o.mobile = r.mobile;
   if (r.designation !== null) o.designation = r.designation;
+  if (r.language !== null) o.language = r.language;
   if (r.description !== null) o.description = r.description;
   if (r.restore_op_id !== null) o.restoreOpId = r.restore_op_id;
   if (r.address !== null) o.address = r.address;
@@ -136,6 +138,7 @@ const COLUMNS: Record<string, string> = {
   mobile: 'mobile',
   hasLoggedIn: 'has_logged_in',
   designation: 'designation',
+  language: 'language',
   role: 'role',
   address: 'address',
   kind: 'kind',
