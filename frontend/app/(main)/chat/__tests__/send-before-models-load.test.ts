@@ -156,4 +156,32 @@ describe('sending before the model list has loaded', () => {
       useChatStore.setState({ universalAgentToolCatalogFullNames: [] });
     }
   });
+
+  it.each([
+    ['a project question', '', { projectId: 'p1' }, undefined, '?agentId=agent-1'],
+    ['a first agent question', '?agentId=agent-1', {}, 'agent-1', ''],
+  ])('sends %s to whom it was asked when the address changes while the send waits', async (_, before, chat, agentId, after) => {
+    let loaded = (): void => undefined;
+    fetchModelsForContext.mockReturnValue(new Promise<void>((resolve) => (loaded = resolve)));
+    window.history.replaceState(null, '', `/chat${before}`);
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, chat);
+    useChatStore.setState({ activeSlotId: slotId, agentKnowledgeScope: { apps: ['picked'], kb: [] } });
+    try {
+      const sending = send(slotId);
+      await vi.waitFor(() => expect(fetchModelsForContext).toHaveBeenCalled());
+      window.history.replaceState(null, '', `/chat${after}`);
+      useChatStore.setState({ agentKnowledgeScope: null });
+      loaded();
+      await sending;
+
+      const request = streamMessageForSlot.mock.calls[0][2];
+      expect(request.agentId).toBe(agentId);
+      if (agentId) expect(request.filters.apps).toEqual(['picked']);
+      else expect(request.projectId).toBe('p1');
+    } finally {
+      window.history.replaceState(null, '', '/');
+      useChatStore.setState({ agentKnowledgeScope: null });
+    }
+  });
 });
