@@ -257,6 +257,13 @@ async def create_knowledge_base(
                 )
             owner_user_id = raw_owner.strip()
 
+        replaces_id = body.get("replacesId")
+        if replaces_id is not None and (not isinstance(replaces_id, str) or not replaces_id.strip() or not is_hidden):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="'replacesId' must be a non-empty string, and is only valid when isHidden is true",
+            )
+
         writer_user_ids = _parse_string_id_list(body.get("writerUserIds"), "writerUserIds")
         reader_user_ids = _parse_string_id_list(body.get("readerUserIds"), "readerUserIds")
         team_ids = _parse_string_id_list(body.get("teamIds"), "teamIds")
@@ -277,6 +284,7 @@ async def create_knowledge_base(
             writer_user_ids=writer_user_ids,
             reader_user_ids=reader_user_ids,
             team_ids=team_ids,
+            replaces_id=replaces_id,
         )
 
         if not result or result.get("success") is False:

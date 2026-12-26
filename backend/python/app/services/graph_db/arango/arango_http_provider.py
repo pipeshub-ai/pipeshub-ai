@@ -489,10 +489,12 @@ from app.services.graph_db.user_email_identity import (
     STUB_EDGE_COLLECTIONS,
     STUB_EDGE_IDENTITY_FIELDS,
     VERIFIED_EMAIL_WRITE_COLLECTIONS,
+    EmailPeerChangedError,
     GraphUserEmailConflictError,
     classify_email_peer,
     connector_ids_of_users,
     graph_user_key,
+    reads_changed_peers_again,
     release_addresses,
     split_stub_peers,
 )
@@ -11231,6 +11233,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             error_class.log_failure(self.logger, "graph.provider.failed", e, include_error_text=False, op="get_user_by_user_id")
             return None
 
+    @reads_changed_peers_again
     async def apply_verified_user_email(
         self,
         user_id: str,
@@ -11265,6 +11268,7 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             list(VERIFIED_EMAIL_WRITE_COLLECTIONS),
             [*VERIFIED_EMAIL_WRITE_COLLECTIONS, CollectionNames.APPS.value, CollectionNames.ORGS.value],      # and the grant locks
         )
+        committing = False
         try:
             await release_addresses(self, stub_peers, released, txn)
             for stub_key in stub_keys:
@@ -11282,9 +11286,19 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
                 CollectionNames.USERS.value,
                 transaction=txn,
             )
+            committing = True
             await self.commit_transaction(txn)
-        except Exception:
-            await self.rollback_transaction(txn)
+        except BaseException as failure:  # a cancellation too: the open transaction holds its locks and a connection
+            try:
+                await self.rollback_transaction(txn)
+            except Exception as rollback_error:  # a failed commit may have closed it already; what went wrong first counts
+                # These are read again at once, which would meet this one's locks. A refused commit has let them go.
+                if isinstance(failure, EmailPeerChangedError) or (not committing and self.is_write_conflict(failure)):
+                    raise
+                error_class.log_failure(
+                    self.logger, "graph.provider.step_failed", rollback_error, include_error_text=False,
+                    op="apply_verified_user_email", step="rollback",
+                )
             raise
         return {"email": email, "mergedStubKeys": stub_keys, "connectorIds": connector_ids}
 

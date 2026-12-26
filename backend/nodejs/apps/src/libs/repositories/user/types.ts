@@ -9,11 +9,21 @@
  * Every method that reads or writes inside one organisation takes its id; the
  * only cross-organisation calls are on `IdentityPort`.
  */
+import type { ProjectMemberRole } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
 export type UserRole = 'admin' | 'member';
 
-/** Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. */
+/** A project an heir was a member of before they became its owner, and their role in it. */
+export interface HeirProjectRole {
+  projectId: string;
+  role: ProjectMemberRole;
+}
+
+/**
+ * Progress of a removed account's permanent erasure; `requestedAt` is epoch ms. Of a live account only `getForEdit`,
+ * `getAny`, `listByEmails` and `restoreByEmails` return it (`restoredAt`), for the caller's own use, never for an answer.
+ */
 export interface UserPurgeState {
   requestedAt?: number;
   attempts?: number;
@@ -22,8 +32,15 @@ export interface UserPurgeState {
   heirUserId?: string;
   /** The projects the heir took over, given back by a restore while the heir still owns them. */
   handedOverProjects?: string[];
+  /** The roles the heir had as a member of those projects, put back when they are given back. */
+  heirProjectRoles?: HeirProjectRole[];
   /** The admin chose to delete what only the person reached: the purge deletes it instead of handing it over. */
   deleteData?: boolean;
+  /**
+   * On a restored, live account only: when it was restored (epoch ms), while what the heir took over is still being
+   * given back. The whole state goes once that is done.
+   */
+  restoredAt?: number;
   /**
    * The `at` of an answer without `requestedAt` (from a service that does not echo it) that a later request was sent
    * after: it answers that earlier request, never this one. 0 for an answer without `at`.
@@ -333,6 +350,8 @@ export interface UserRepository {
       heirUserId?: string | null;
       /** Stored as `purge.handedOverProjects`, with the heir. */
       handedOverProjects?: string[];
+      /** Stored as `purge.heirProjectRoles`, with the heir. */
+      heirProjectRoles?: HeirProjectRole[];
       /** Stored as `purge.deleteData`, with or without an heir. */
       deleteData?: boolean;
     },
@@ -351,10 +370,36 @@ export interface UserRepository {
     next: string | null;
   }>;
   /**
-   * Brings removed accounts at these addresses back as members, clearing `deletedAt` and `purge`; returns every live
-   * account at them, restored now or already live. An account whose erasure has started stays removed.
+   * Brings removed accounts at these addresses back as members, clearing `deletedAt`; returns every live account at
+   * them, restored now or already live. `purge` stays, with `restoredAt`, until `setOpenRestore` clears it. An account
+   * whose erasure has started stays removed.
    */
   restoreByEmails(orgId: string, emails: string[], tx?: Tx): Promise<UserDto[]>;
+  /** Writes what is still to be given back to the person restored at `restoredAt` (null: nothing), while that restore is open. */
+  setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+  ): Promise<void>;
+  /**
+   * Takes one project off `purge.heirProjectRoles` of the person restored at `restoredAt`, while that restore is open.
+   * False when it is not on the list any more: another run took it, and its role is not this run's to give.
+   */
+  takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean>;
+  /** Puts back what `takeHeirProjectRole` took, for a store without transactions, while that restore is open. */
+  putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void>;
   /** Stamps `deletedAt = at` on removed accounts removed before it was stored; number stamped (at most `limit`). */
   stampDeletedAt(orgId: string, at: Date, limit: number): Promise<number>;
   /**

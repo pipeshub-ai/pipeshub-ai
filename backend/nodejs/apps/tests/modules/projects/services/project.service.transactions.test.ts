@@ -5,6 +5,7 @@ import mongoose from 'mongoose';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
 import { ForbiddenError } from '../../../../src/libs/errors/http.errors';
+import { MongoProjectRepository } from '../../../../src/libs/repositories/project/mongo';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 const SERVICE = '../../../../src/modules/projects/services/project.service';
@@ -182,5 +183,47 @@ describe('ProjectService.softDelete on a replica set', () => {
     // The fresh module copy is still wired to the shared error classes.
     expect(caught).to.be.instanceOf(ForbiddenError);
     expect(startSessionStub.called).to.equal(false);
+  });
+});
+
+describe('MongoProjectRepository.upsertMembers with ownerUserId', () => {
+  afterEach(() => sinon.restore());
+
+  const add = (projectId: string) =>
+    new MongoProjectRepository().upsertMembers(
+      projectId, [{ principalId: MEMBER_ID, principalType: 'user', role: 'viewer' }], OWNER_ID, { onlyNew: true, ownerUserId: OWNER_ID },
+    );
+
+  /** A stored project whose save, mongoose's own, matches nothing. */
+  const missedSave = (stillTheirs: boolean) => {
+    const project = Project.hydrate({
+      _id: new mongoose.Types.ObjectId(), orgId: new mongoose.Types.ObjectId(ORG_ID), userId: new mongoose.Types.ObjectId(OWNER_ID), name: 'p', members: [], isDeleted: false, __v: 0,
+    });
+    return {
+      project,
+      read: sinon.stub(Project, 'findOne').resolves(project),
+      update: sinon.stub(Project.collection, 'updateOne').resolves({ acknowledged: true, matchedCount: 0, modifiedCount: 0, upsertedCount: 0, upsertedId: null }),
+      exists: sinon.stub(Project, 'exists').returns({ session: async () => (stillTheirs ? { _id: project._id } : null) } as never),
+    };
+  };
+
+  it('asks for the owner in the read and in the save, and answers null when the project passed on in between', async () => {
+    const { project, read, update, exists } = missedSave(false);
+    expect(await add(project._id.toString())).to.equal(null);
+    for (const [filter] of [read.firstCall.args, update.firstCall.args, exists.firstCall.args] as unknown as [{ userId: unknown }][])
+      expect(String(filter.userId)).to.equal(OWNER_ID);
+    expect(exists.firstCall.args[0]).to.include.keys('orgId').and.to.include({ isDeleted: false });
+  });
+
+  it('passes the failure on when someone else changed the members of a project that is still theirs', async () => {
+    const { project } = missedSave(true);
+    expect(await add(project._id.toString()).then(() => null, (e: Error) => e.name)).to.equal('VersionError');
+  });
+
+  it('passes any other failure of the save on', async () => {
+    const project = makeProjectDoc();
+    project.save = sinon.stub().rejects(new Error('store down'));
+    sinon.stub(Project, 'findOne').resolves(project);
+    expect(await add(project._id.toString()).then(() => null, (e: Error) => e.message)).to.equal('store down');
   });
 });

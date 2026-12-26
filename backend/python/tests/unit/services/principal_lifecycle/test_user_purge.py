@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 from unittest.mock import AsyncMock
@@ -206,6 +207,35 @@ async def test_delete_data_deletes_what_only_the_user_reaches_and_hands_over_the
     c = result["counts"]
     assert (c["kbs"], c["agents"], c["templates"]) == (1, 1, 0)
     assert (c["kbsDeleted"], c["agentsDeleted"], c["templatesDeleted"]) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}])
+async def test_an_heir_removed_or_switched_off_fails_the_purge_and_the_next_one_gets_everything(
+    dirs: list, state: dict, delete_data: bool,
+) -> None:
+    g, kv = _data_world(), FakeKv({})
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")
+    g.docs["users"]["hk"].update(state)
+    g.put("users", "jk", userId="admin2", isActive=True)
+    before = copy.deepcopy(g.docs)
+    deps = _deps(g, kv)
+    deps.delete_kb = AsyncMock(return_value={"success": True})
+
+    result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, delete_data=delete_data)
+    # "failed" is what makes the sender ask again, with an heir chosen again.
+    assert (result["state"], result["error"]) == ("failed", "transfer")
+    assert kv.keys[user_result_key(ORG, "u1")]["state"] == "failed"
+    assert g.docs == before and dirs == []
+    deps.delete_kb.assert_not_called()
+    deps.erase_user_kv.assert_not_called()
+
+    result = await purge_user(deps, ORG, "u1", "uk", "admin2", dry_run=False, delete_data=delete_data)
+    assert result["state"] == "done"
+    assert g.docs["apps"]["kb-2"]["createdBy"] == "admin2"
+    assert g.docs["apps"]["kb-1"]["createdBy"] == ("u1" if delete_data else "admin2")  # deleted by delete_kb, a mock here
+    assert deps.delete_kb.await_count == int(delete_data)
+    assert "uk" not in g.docs["users"]
 
 
 async def test_delete_data_dry_run_counts_only(dirs: list) -> None:
