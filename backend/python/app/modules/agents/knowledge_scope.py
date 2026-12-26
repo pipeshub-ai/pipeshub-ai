@@ -626,6 +626,10 @@ def hides_who_can_use(app: Mapping[str, Any]) -> bool:
     return is_only_off(app) and not is_team_connector(app)
 
 
+class ConnectorChangedError(Exception):
+    """The connector was written while its agents were weighed, so the access answers may not be about it as it is now."""
+
+
 async def agents_that_can_use(
     graph_provider: IGraphDBProvider, connector_id: str, agents: Sequence[dict[str, Any]], org_id: str,
 ) -> list[dict[str, Any]]:
@@ -637,8 +641,9 @@ async def agents_that_can_use(
     record counts; Neo4j and ArangoDB already leave such an agent out, as they know its organization from that record.
     A connector that is only turned off or signed out is weighed as if it were on; where that can't be told
     (``hides_who_can_use``) a person's agent counts whoever that is, and a service agent on a collection when it is bound to
-    an account. While the connector is being deleted, when its state can't be read, or when it was written meanwhile, every
-    agent counts. An agent that names the connector only in a published version is not in ``agents``. A failed read raises."""
+    an account. While the connector is being deleted, or when its state can't be read, every agent counts. An agent that names
+    the connector only in a published version is not in ``agents``. Raises ``ConnectorChangedError`` when the connector was
+    written meanwhile, and what a failed read raises."""
 
     async def now() -> tuple[dict[str, Any] | None, str]:
         apps = await graph_provider.get_org_apps(org_id, active_only=False, raise_on_error=True, app_ids=[connector_id])
@@ -701,10 +706,10 @@ async def agents_that_can_use(
     keepers = list(dict.fromkeys(k for ks in by_agent for k in ks))
     answers = await asyncio.gather(*(opens(who, is_account=is_account) for who, is_account in keepers))
     # Turned off or marked DELETING meanwhile, the answers above may be the gate's and not the keepers'. Another delete may
-    # have cleared its mark again, so what the mark writes is compared too; a sync that wrote it only refuses once more.
+    # have cleared its mark again, so what the mark writes is compared too; a sync that wrote it only asks for another try.
     app_now, state_now = await now()
     if state_now != state or written(app_now) != written(app):
-        return list(agents)
+        raise ConnectorChangedError
     using = {k for k, can in zip(keepers, answers, strict=True) if can}
     return [a for a, ks in zip(agents, by_agent, strict=True) if using.intersection(ks)]
 

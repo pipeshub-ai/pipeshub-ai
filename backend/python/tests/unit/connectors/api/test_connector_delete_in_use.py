@@ -252,19 +252,16 @@ async def test_every_agent_counts_when_the_state_of_the_connector_cannot_be_told
 @pytest.mark.parametrize("meanwhile", [
     {"recordsWhenOff": "hide", "adminOffAt": 1}, {"status": "DELETING"}, {"status": None, "updatedAtTimestamp": 2}, {"status": "IDLE"},
 ], ids=["turned off", "being deleted", "marked and cleared again", "another status"])
-async def test_every_agent_counts_when_the_connector_goes_off_while_access_is_read(graph, monkeypatch, meanwhile: dict[str, Any]) -> None:
-    from app.modules.agents.knowledge_scope import agents_that_can_use
-
+async def test_a_connector_written_while_access_is_read_is_not_deleted(graph, monkeypatch, meanwhile: dict[str, Any]) -> None:
     asked = graph.check_access
 
     async def check_access(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401 - as the provider's
         graph.nodes["apps"]["personal"].update(meanwhile)
         return await asked(*args, **kwargs)
 
-    agents = [{"id": "of-alice", "name": "A", "createdBy": "k-alice"}]
-    assert await agents_that_can_use(graph, "personal", agents, "org-1") == []
     monkeypatch.setattr(graph, "check_access", check_access)
-    assert await agents_that_can_use(graph, "personal", agents, "org-1") == agents
+    _attach(graph, "personal", "of-alice")
+    assert await _delete(graph, "personal", monkeypatch) == (409, CHANGED)
 
 
 @pytest.mark.parametrize("connector", ["personal", "limited"])

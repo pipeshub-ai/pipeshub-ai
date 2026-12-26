@@ -10841,6 +10841,7 @@ async def delete_connector_instance(
         # 4a. Block deletion if any active agent has this connector as a knowledge source and its keeper can use it.
         # Must run BEFORE the Kafka events below — once those publish, the deletion is
         # effectively committed. Fail-closed: if the check itself errors, block deletion.
+        changed_just_now = "Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again."
         uses: object = None
         try:
             agents = await graph_provider.check_connector_in_use(connector_id)
@@ -10856,13 +10857,17 @@ async def delete_connector_instance(
             if agents:
                 # Here, not at the top: it loads the agent stack, which only this case needs.
                 from app.modules.agents.knowledge_scope import (
+                    ConnectorChangedError,
                     agents_that_can_use,
                     connector_uses,
                     hides_who_can_use,
                 )
 
                 uses = await connector_uses(graph_provider, connector_id, agents)
-                agents = await agents_that_can_use(graph_provider, connector_id, agents, org_id)
+                try:
+                    agents = await agents_that_can_use(graph_provider, connector_id, agents, org_id)
+                except ConnectorChangedError:
+                    raise HTTPException(status_code=HttpStatusCode.CONFLICT.value, detail=changed_just_now) from None
             if agents:
                 agent_names = await _agent_names_open_to(graph_provider, agents, user_id, org_id)
                 connector_name = instance.get("name") or instance.get("type") or connector_id
@@ -10904,7 +10909,7 @@ async def delete_connector_instance(
             if uses_now != uses:
                 raise HTTPException(
                     status_code=HttpStatusCode.CONFLICT.value,
-                    detail="Cannot delete connector: the agents that use it, or who can open it, changed just now. Please try again.",
+                    detail=changed_just_now,
                 )
 
         logger.info(f"🗑️ Initiating async deletion of connector {connector_id} by user {user_id}")
