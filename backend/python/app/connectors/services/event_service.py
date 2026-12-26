@@ -329,7 +329,7 @@ _storage_release_tasks: set[asyncio.Task] = set()
 _LOCK_RELEASE_RETRIES = 4
 _LOCK_RELEASE_RETRY_DELAY = 0.1
 
-# How long after each other a connector left DELETING without an intent has one recorded (``_owe_the_delete``).
+# How long after each other a connector left DELETING without an intent has one recorded (``_record_owed_delete``).
 _OWED_DELETE_RETRY_SECONDS = (5.0, 30.0, 120.0, 600.0, 1800.0)
 
 
@@ -2084,9 +2084,15 @@ class EventService:
             )
             return None
 
-    async def _owe_the_delete(self, org_id: str, connector_id: str, fields: dict[str, Any]) -> None:
-        """Record the intent of a connector left DELETING while the store took none, once it takes one. Without an intent
-        nothing finishes that delete once the event's redeliveries are used up, and nobody can ask for another."""
+    def _owe_the_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """This event leaves the connector DELETING and may have recorded no intent: see to it that one gets recorded."""
+        task = spawn_in_request(self._record_owed_delete(org_id, connector_id, initiated_by), name=f"owed_delete_{connector_id}")
+        _storage_release_tasks.add(task)
+        task.add_done_callback(_storage_release_tasks.discard)
+
+    async def _record_owed_delete(self, org_id: str, connector_id: str, initiated_by: str | None) -> None:
+        """Record the intent of a connector that is DELETING without one, once the store takes it. Without an intent nothing
+        finishes that delete once the event's redeliveries are used up, and nobody can ask for another."""
         for delay in _OWED_DELETE_RETRY_SECONDS:
             await asyncio.sleep(delay)
             try:
@@ -2095,7 +2101,9 @@ class EventService:
                     return
                 config_service = self.app_container.config_service()
                 if await read_pending_storage_release(config_service, org_id, connector_id) is None:
-                    await record_pending_storage_release(config_service, org_id=org_id, connector_id=connector_id, **fields)
+                    await record_pending_storage_release(
+                        config_service, org_id=org_id, connector_id=connector_id, **intent_fields(app, initiated_by),
+                    )
                 return
             except Exception as e:
                 self.logger.warning("Delete intent not recorded yet | org=%s connector=%s error=%s", org_id, connector_id, type(e).__name__)
@@ -2140,6 +2148,8 @@ class EventService:
         )):
             await lease.aclose()
             self.logger.info("Connector delete left to the finisher that is resuming it | org=%s connector=%s", org_id, connector_id)
+            # The holder may have been unreadable and no finisher: a delete event that died before it recorded an intent.
+            self._owe_the_delete(org_id, connector_id, payload.get("initiatedBy"))
             return False
         try:
             # Stop any sync before deleting the data underneath it.
@@ -2346,12 +2356,7 @@ class EventService:
                 # store says none did. With this attempt's own intent on record the finisher completes the delete either way.
                 may_be_part_deleted = intent_recorded or await self._earlier_delete_stopped(org_id, connector_id) is not False
                 if may_be_part_deleted and not intent_recorded:
-                    task = spawn_in_request(
-                        self._owe_the_delete(org_id, connector_id, intent_fields(current, payload.get("initiatedBy"))),
-                        name=f"owed_delete_{connector_id}",
-                    )
-                    _storage_release_tasks.add(task)
-                    task.add_done_callback(_storage_release_tasks.discard)
+                    self._owe_the_delete(org_id, connector_id, payload.get("initiatedBy"))
             if may_be_part_deleted:
                 self.logger.warning(
                     f"Connector {connector_id} may be partly deleted; it is not put back and its delete is retried"

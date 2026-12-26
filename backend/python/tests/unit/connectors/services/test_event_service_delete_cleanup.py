@@ -157,6 +157,23 @@ class TestAFailedDeleteAndTheFinisher:
         assert lease_key("c1") in leases.kv
 
     @pytest.mark.asyncio
+    async def test_a_delete_that_cannot_read_the_holder_still_gets_finished(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The holder may be a delete event that died before it recorded an intent, and this event's redeliveries end too."""
+        svc = _service({"success": True})
+        config = svc.app_container.config_service.return_value
+        Leases(config).kv[lease_key("c1")] = {"owner": "connector-delete:dead"}
+        config.get_config = AsyncMock(side_effect=ConnectionError("kv down"))
+        recorded = AsyncMock()
+        monkeypatch.setattr(f"{MODULE}.read_pending_storage_release", AsyncMock(side_effect=[ConnectionError("kv down"), None]))
+        monkeypatch.setattr(f"{MODULE}.record_pending_storage_release", recorded)
+        monkeypatch.setattr(f"{MODULE}._OWED_DELETE_RETRY_SECONDS", (0.0, 0.0))
+
+        assert await _delete(svc, None) is False
+        svc.graph_provider.delete_connector_instance.assert_not_awaited()
+        await asyncio.gather(*event_service._storage_release_tasks)
+        recorded.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_a_delete_without_a_lease_does_not_put_back_what_the_finisher_is_deleting(self) -> None:
         """The store did not take the lease, so the finisher could start beside this delete."""
         svc = _service({"success": False, "partial": False, "error": "read failed"})
