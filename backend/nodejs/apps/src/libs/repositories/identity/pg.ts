@@ -243,13 +243,14 @@ export class PgIdentityPort implements IdentityPort, Importable {
     userId: string,
     orgId: string,
     reservedCount: number,
+    to = 0,
   ): Promise<void> {
     await this.changed(
       userId,
       orgId,
-      `/* pipeshub:identity.credential_release_attempt */ UPDATE identity.user_credentials SET wrong_count = 0, updated_at = now()
+      `/* pipeshub:identity.credential_release_attempt */ UPDATE identity.user_credentials SET wrong_count = $4, updated_at = now()
         WHERE org_id = $1 AND user_id = $2::text AND NOT is_blocked AND wrong_count = $3`,
-      [reservedCount],
+      [reservedCount, Math.max(0, to)],
     );
   }
 

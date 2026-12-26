@@ -4580,6 +4580,7 @@ describe('UserController', () => {
     });
 
     it('should not promote users to admin when inviteRole is member', async () => {
+      sinon.stub(userAdminService, 'isUserOrgAdmin').resolves(true);
       // A re-invite records the restore before bringing the account back.
       sinon.stub(UserActivities, 'insertMany').resolves([] as any);
       const deletedId = new mongoose.Types.ObjectId();

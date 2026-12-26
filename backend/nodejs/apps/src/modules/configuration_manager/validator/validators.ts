@@ -290,14 +290,15 @@ export const azureAdConfigSchema = z.object({
   body: z.object({
     clientId: z.string().min(1, { message: 'Azure client ID is required' }),
     tenantId: microsoftTenantIdSchema,
-    enableJit: z.boolean().optional().default(true),
+    // Off unless the admin says so: with it, whoever the provider app admits becomes a member.
+    enableJit: z.boolean().optional().default(false),
   }),
 });
 
 export const googleAuthConfigSchema = z.object({
   body: z.object({
     clientId: z.string().min(1, { message: 'Google client ID is required' }),
-    enableJit: z.boolean().optional().default(true),
+    enableJit: z.boolean().optional().default(false),
   }),
 });
 

@@ -74,13 +74,13 @@ describe('Connector routes: per-user access invitations and connect links', () =
       expect(other.status).to.equal(200)
     })
 
-    it('complete: forwards code and state', async () => {
+    it('complete: forwards code, state and the key of the browser that started', async () => {
       h.backend.on('POST', `${LINK_BACKEND}/complete`, { status: 200, body: { success: true, connectorName: 'Notion' } })
 
-      const r = await call(h, 'POST', '/user-access/link/complete', undefined, { code: 'c', state: 's' })
+      const r = await call(h, 'POST', '/user-access/link/complete', undefined, { code: 'c', state: 's', browserKey: 'k' })
 
       expect(r.status).to.equal(200)
-      expect(single(h.backend.callsTo('POST', `${LINK_BACKEND}/complete`)).body).to.deep.equal({ code: 'c', state: 's' })
+      expect(single(h.backend.callsTo('POST', `${LINK_BACKEND}/complete`)).body).to.deep.equal({ code: 'c', state: 's', browserKey: 'k' })
       const missing = await call(h, 'POST', '/user-access/link/complete', undefined, { code: 'c' })
       expect(missing.status).to.equal(400)
     })

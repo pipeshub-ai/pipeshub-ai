@@ -25649,8 +25649,10 @@ components:
           default: "common"
         enableJit:
           type: boolean
-          description: Enable Just-In-Time (JIT) user provisioning on first sign-in
-          default: true
+          description: |
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Off unless it is asked for.
+          default: false
     GoogleAuthConfig:
       type: object
       description: |
@@ -25668,9 +25670,9 @@ components:
         enableJit:
           type: boolean
           description: |
-            Enable Just-In-Time (JIT) user provisioning on first sign-in. May be left out; an
-            explicit `null` is rejected.
-          default: true
+            Enable Just-In-Time (JIT) user provisioning on first sign-in: whoever the provider app admits
+            becomes a member. Off unless it is asked for. May be left out; an explicit `null` is rejected.
+          default: false
     GoogleWorkspaceCredentials:
       type: object
       description: Google Workspace service account or OAuth credentials
@@ -32428,7 +32430,7 @@ components:
           example: "https://login.microsoftonline.com/common"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; `false` when the request left it out
     StoredGoogleAuthConfig:
       type: object
       description: |
@@ -32441,7 +32443,7 @@ components:
           example: "123456789-abc.apps.googleusercontent.com"
         enableJit:
           type: boolean
-          description: Just-In-Time user provisioning; `true` when the request left it out
+          description: Just-In-Time user provisioning; `false` when the request left it out
     NavigateDateQuery:
       type: string
       description: |
@@ -43160,7 +43162,9 @@ paths:
            invitation email.
         2. **Previously deleted accounts** — restores the account (`isDeleted: false`) as a
            `member`, whatever role it had before, and sends a re-invite email. An `admin` invite
-           then promotes it within the 5-admin limit.
+           then promotes it within the 5-admin limit. Only when an admin invites: for a member's
+           invite these addresses are left out and returned in `refused`, with the reason in
+           `refusedReason`.
         3. **Active accounts with `hasLoggedIn: false`** (pending, not blocked) — resends the
            invitation email.
         4. **Active accounts already logged in** — skipped and counted in `alreadyActive`.
@@ -43977,7 +43981,10 @@ paths:
       summary: Unblock a user in organization
       description: |
         Unblock a previously blocked user. Sets `isBlocked: false` and resets
-        `wrongCredentialCount` to `0` on the user's `UserCredentials` document.
+        `wrongCredentialCount` to `0` on the user's `UserCredentials` document. Where one address can
+        belong to several organizations, the lock protects all of them: `403` when the person is also a
+        member of another one. The lock ends by itself, or when they set a new password from the emailed
+        reset link.
 
         If the `UserCredentials` record is not found (user not blocked or doesn't exist in this
         org), the controller throws a `BadRequestError` — returns `400`, not `404`.
@@ -73780,11 +73787,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [authorizationUrl]
+                required: [authorizationUrl, browserKey]
                 properties:
                   authorizationUrl:
                     type: string
                     format: uri
+                  browserKey:
+                    type: string
+                    description: |
+                      Kept by the page that starts the sign-in and sent back with `complete`, so that only the
+                      browser that started can finish it.
         '400':
           description: The connector has no OAuth app to sign in with
           content:
@@ -73807,8 +73819,8 @@ paths:
         - Connector Instances
       summary: Finish a sign-in started from an emailed connect link
       description: |
-        Public; called by the OAuth callback page with the source's `code` and `state`. Always
-        answers 200 with whether the account was connected. Rate limited per address.
+        Public; called by the OAuth callback page with the source's `code` and `state`, and the
+        `browserKey` of the browser that started. Always answers 200 with whether the account was connected. Rate limited per address.
       operationId: completeConnectAccountLink
       security: []
       requestBody:
@@ -73827,6 +73839,10 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 4000
+                browserKey:
+                  type: string
+                  maxLength: 200
+                  description: The key `authorize` answered to this browser. The sign-in is refused without it.
       responses:
         '200':
           description: The outcome

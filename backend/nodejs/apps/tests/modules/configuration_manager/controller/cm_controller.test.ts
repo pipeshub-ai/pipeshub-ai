@@ -5676,7 +5676,7 @@ describe('ConfigurationManager Controller', () => {
   })
 
   describe('setGoogleAuthConfig (additional)', () => {
-    it('should default enableJit to true when not provided', async () => {
+    it('leaves just-in-time sign-up off when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setGoogleAuthConfig(kvs)
       const req = createMockRequest({ body: { clientId: 'gcid' } })
@@ -5687,7 +5687,7 @@ describe('ConfigurationManager Controller', () => {
 
       const encryptedArg = mockEncService.encrypt.firstCall.args[0]
       const parsed = JSON.parse(encryptedArg)
-      expect(parsed.enableJit).to.be.true
+      expect(parsed.enableJit).to.be.false
     })
 
     it('should call next on error', async () => {
@@ -5744,7 +5744,7 @@ describe('ConfigurationManager Controller', () => {
     // The Azure AD fallback is the community sign-in lists' rename (azureAd -> microsoft).
     useCommunitySignInLists()
 
-    it('should default enableJit to true', async () => {
+    it('leaves just-in-time sign-up off for Microsoft when the admin does not say', async () => {
       const kvs = createMockKeyValueStore()
       const handler = setMicrosoftAuthConfig(kvs)
       const req = createMockRequest({ body: { clientId: 'ms-cid', tenantId: 'ms-tid' } })
@@ -5755,7 +5755,7 @@ describe('ConfigurationManager Controller', () => {
 
       const encryptedArg = mockEncService.encrypt.firstCall.args[0]
       const parsed = JSON.parse(encryptedArg)
-      expect(parsed.enableJit).to.be.true
+      expect(parsed.enableJit).to.be.false
       expect(parsed.authority).to.include('ms-tid')
     })
 

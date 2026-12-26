@@ -19,9 +19,11 @@ sign-in must still be an account with that user's email.
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import logging
+import secrets
 from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Annotated, Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
@@ -403,12 +405,15 @@ async def start_my_sign_in(
 
 
 async def _authorization_url(
-    request: Request, connector_id: str, user_id: str, *, started_at: int, link_user: bool = False
+    request: Request, connector_id: str, user_id: str, *, started_at: int, link_user: bool = False,
+    browser_key: str = "",
 ) -> str:
     """Where to send ``user_id`` to sign in with Notion. Its state is kept for that user only.
 
     ``started_at`` is when the request arrived, before anything was checked: a removal any time after is
-    newer, so it undoes whatever this sign-in saves (save_connection), in any process."""
+    newer, so it undoes whatever this sign-in saves (save_connection), in any process.
+
+    ``browser_key`` binds a connect link's sign-in to the browser that started it (``_browser_mark``)."""
     config_service = _config_service(request)
     try:
         oauth_config = await user_oauth_config(
@@ -425,7 +430,8 @@ async def _authorization_url(
         await provider.close()
     await config_service.update_config(
         sign_in_path(connector_id, user_id),
-        lambda stored: {**stored, "startedAt": started_at} if isinstance(stored, dict) else NO_CHANGE,
+        lambda stored: {**stored, "startedAt": started_at, "browser": _browser_mark(browser_key)}
+        if isinstance(stored, dict) else NO_CHANGE,
         keep_in_cache=False,
     )
     parts = urlparse(url)
@@ -443,6 +449,11 @@ def _encode_sign_in_state(state: str, connector_id: str, link_user: str | None =
         data[_LINK_USER_STATE_KEY] = link_user
         data[_LINK_ORG_STATE_KEY] = current_org_id()
     return base64.urlsafe_b64encode(json.dumps(data).encode()).decode()
+
+
+def _browser_mark(browser_key: str) -> str:
+    """What is kept of the key the starting browser was given: a digest, "" for a sign-in that has none."""
+    return hashlib.sha256(browser_key.encode()).hexdigest() if browser_key else ""
 
 
 def is_user_sign_in_state(state_data: object) -> bool:
@@ -492,9 +503,12 @@ async def complete_user_sign_in(
 
 async def _complete_user_sign_in(
     request: Request, graph_provider: IGraphDBProvider, user: dict[str, Any], *,
-    connector_id: str, state: str, code: str,
+    connector_id: str, state: str, code: str, browser_key: str | None = None,
 ) -> dict[str, Any]:
-    """Finish ``user``'s sign-in and connect them. Returns the connector."""
+    """Finish ``user``'s sign-in and connect them. Returns the connector.
+
+    ``browser_key`` is given for a connect link, where nobody is signed in: it must be the one the browser that
+    started was given. None for a signed-in caller, who is the proof."""
     try:
         app = await _per_user_connector(request, connector_id, graph_provider)
     except HTTPException as e:
@@ -512,6 +526,11 @@ async def _complete_user_sign_in(
         if not stored_state or not hmac.compare_digest(stored_state, state):
             # Not this user's sign-in in progress: leave it (and theirs) alone.
             raise _SignInFailed("This sign-in has expired or was already used. Start again.")
+        if browser_key is not None and not (
+            browser_key and hmac.compare_digest(str(stored.get("browser") or ""), _browser_mark(browser_key))
+        ):
+            # Sent on to somebody else: their Notion account must not be stored as this user's.
+            raise _SignInFailed("This sign-in was started in another browser. Start again.")
         # Dated from when the sign-in began, not this callback: a removal in between undoes it in any process.
         started_at = int(stored.get("startedAt") or 0) or started_at
         try:
@@ -1011,9 +1030,11 @@ async def connect_link_authorize(
     link = await _open_link(request, graph_provider, token)
     with _as_user(link.org_id, link.user_id):
         await _link_target(request, graph_provider, link)
+        browser_key = secrets.token_urlsafe(32)
         url = await _authorization_url(
-            request, link.connector_id, link.user_id, started_at=started_at, link_user=True)
-    return {"authorizationUrl": url}
+            request, link.connector_id, link.user_id, started_at=started_at, link_user=True, browser_key=browser_key)
+    # The page keeps the key and sends it back with the code: the URL alone, passed to a colleague, connects nobody.
+    return {"authorizationUrl": url, "browserKey": browser_key}
 
 
 @user_access_router.post("/api/v1/connectors/user-access/link/complete")
@@ -1021,10 +1042,12 @@ async def connect_link_complete(
     request: Request,
     code: str = Body(..., embed=True, min_length=1, max_length=4000),
     state: str = Body(..., embed=True, min_length=1, max_length=4000),
+    browser_key: str = Body("", embed=True, alias="browserKey", max_length=200),
     graph_provider: IGraphDBProvider = Depends(get_graph_provider),
 ) -> dict[str, Any]:
     """Finish a sign-in started from a connect link. The state names the user; it only completes
-    when its random part matches the one stored for that user's sign-in. Never raises."""
+    when its random part matches the one stored for that user's sign-in, in the browser that started
+    it. Never raises."""
     try:
         data = json.loads(base64.urlsafe_b64decode(state.encode() + b"=" * (-len(state) % 4)))
         connector_id = str(data["connector_id"])
@@ -1040,6 +1063,7 @@ async def connect_link_complete(
                 raise _SignInFailed(_LINK_GONE)
             app = await _complete_user_sign_in(
                 request, graph_provider, user, connector_id=connector_id, state=str(data["state"]), code=code,
+                browser_key=browser_key,
             )
     except Exception as e:
         if not isinstance(e, _SignInFailed):

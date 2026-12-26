@@ -153,7 +153,7 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
         authorizedOrigin: frontendUrl || window.location.origin,
         _uriMismatch: currentRedirect !== recommendedRedirect,
         clientId: config?.clientId ?? '',
-        enableJit: config?.enableJit ?? true,
+        enableJit: config?.enableJit ?? false,
       };
     },
 
@@ -204,7 +204,7 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
         redirectUri: `${baseUrl}/auth/microsoft/callback`, 
         clientId: config?.clientId ?? '',
         tenantId: config?.tenantId ?? '',
-        enableJit: config?.enableJit ?? true,
+        enableJit: config?.enableJit ?? false,
       };
     },
 
@@ -305,7 +305,7 @@ export const PROVIDER_CONFIGS: Record<ConfigurableMethod, ProviderFormConfig> = 
           config?.emailKey ??
           'nameID',
         samlPlatform: config?.samlPlatform ?? '',
-        enableJit: config?.enableJit ?? true,
+        enableJit: config?.enableJit ?? false,
       };
     },
 

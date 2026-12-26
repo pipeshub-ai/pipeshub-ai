@@ -2037,7 +2037,7 @@ export const setMicrosoftAuthConfig =
         keyValueStoreService,
         configCipher(),
         configPaths.auth.microsoft,
-        { clientId, tenantId, authority, enableJit: enableJit ?? true },
+        { clientId, tenantId, authority, enableJit: enableJit ?? false },
       );
 
       if (await changed())
@@ -2105,7 +2105,7 @@ export const setGoogleAuthConfig =
         keyValueStoreService,
         configCipher(),
         configPaths.auth.google,
-        { clientId, enableJit: enableJit ?? true },
+        { clientId, enableJit: enableJit ?? false },
       );
 
       if (await changed())

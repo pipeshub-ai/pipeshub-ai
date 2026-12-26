@@ -773,16 +773,60 @@ class TestConnectLinkRoutes:
         complete = AsyncMock(return_value={"name": "Team Notion"})
         with patch.object(routes, "_complete_user_sign_in", new=complete):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(),
-                                      code="code", state=self._state())
+                                      code="code", state=self._state(), browser_key="k")
         assert result == {"success": True, "connectorName": "Team Notion"}
         assert complete.await_args.args[2]["userId"] == "u1"
-        assert complete.await_args.kwargs == {"connector_id": "c1", "state": "s1", "code": "code"}
+        assert complete.await_args.kwargs == {
+            "connector_id": "c1", "state": "s1", "code": "code", "browser_key": "k"}
+
+    async def test_only_the_browser_that_started_a_link_sign_in_finishes_it(self) -> None:
+        """The holder of a link sends the Notion URL on to a colleague, who approves: nothing is stored."""
+        routes = _routes()
+        store = _Store()
+        token = await create_link(store, "c1", "u1", "org-1", now_ms=10**13)
+        session = "/services/connectors/c1/sign-in/u1"
+        provider = MagicMock()
+
+        async def start_authorization(**_kw: object) -> str:
+            store.data[session] = {"oauth": {"state": "s1"}}
+            return "https://api.notion.com/v1/oauth/authorize?state=s1"
+
+        provider.start_authorization = start_authorization
+        provider.close = AsyncMock()
+        provider.handle_callback = AsyncMock(return_value=MagicMock(access_token="t", refresh_token=None))
+        connect = AsyncMock()
+        with patch.object(routes, "user_oauth_config", new=AsyncMock(return_value=MagicMock())), \
+                patch.object(routes, "OAuthProvider", return_value=provider), \
+                patch.object(routes, "_connect", new=connect):
+            started = await self._call(routes.connect_link_authorize, store, MagicMock(), token=token)
+            key = started["browserKey"]
+            assert key not in started["authorizationUrl"] and key not in json.dumps(store.data[session])
+            state = parse_qs(urlparse(started["authorizationUrl"]).query)["state"][0]
+            for other in ("", "not-the-key"):
+                refused = await self._call(
+                    routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=other)
+                assert refused["success"] is False
+            provider.handle_callback.assert_not_awaited()
+            connect.assert_not_awaited()
+            done = await self._call(
+                routes.connect_link_complete, store, MagicMock(), code="c", state=state, browser_key=key)
+        assert done["success"] is True
+        connect.assert_awaited_once()
+
+    async def test_a_sign_in_that_no_browser_key_was_given_for_is_refused_on_the_public_route(self) -> None:
+        routes = _routes()
+        store = _Store()
+        store.data["/services/connectors/c1/sign-in/u1"] = {"oauth": {"state": "s1"}, "browser": ""}
+        for key in ("", "x"):
+            result = await self._call(
+                routes.connect_link_complete, store, MagicMock(), code="c", state=self._state(), browser_key=key)
+            assert result["success"] is False
 
     @pytest.mark.parametrize("state", ["garbage", "e30", None])
     async def test_complete_never_raises_on_a_bad_state(self, state) -> None:
         routes = _routes()
         bad = state or self._state(userAccess=None)
-        result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c", state=bad)
+        result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c", state=bad, browser_key="k")
         assert result["success"] is False
 
     async def test_complete_refuses_a_user_outside_the_named_org(self) -> None:
@@ -790,7 +834,7 @@ class TestConnectLinkRoutes:
         complete = AsyncMock()
         with patch.object(routes, "_complete_user_sign_in", new=complete):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c",
-                                      state=self._state(linkOrg="org-2"))
+                                      state=self._state(linkOrg="org-2"), browser_key="k")
         assert result == {"success": False,
                           "error_message": "Notion sign-in did not complete. Use the link in your email to try again."}
         complete.assert_not_awaited()
@@ -800,7 +844,7 @@ class TestConnectLinkRoutes:
         with patch.object(routes, "_complete_user_sign_in",
                           new=AsyncMock(side_effect=routes._SignInFailed("wrong account", shareable=True))):
             result = await self._call(routes.connect_link_complete, _Store(), MagicMock(), code="c",
-                                      state=self._state())
+                                      state=self._state(), browser_key="k")
         assert result == {"success": False, "error_message": "wrong account"}
 
     async def test_a_forged_state_leaves_the_users_sign_in_in_progress_alone(self) -> None:
@@ -809,7 +853,7 @@ class TestConnectLinkRoutes:
         session = "/services/connectors/c1/sign-in/u1"
         store.data[session] = {"oauth": {"state": "the-real-one"}}
         result = await self._call(routes.connect_link_complete, store, MagicMock(), code="c",
-                                  state=self._state(state="forged"))
+                                  state=self._state(state="forged"), browser_key="k")
         assert result["success"] is False
         assert store.data[session] == {"oauth": {"state": "the-real-one"}}
 
