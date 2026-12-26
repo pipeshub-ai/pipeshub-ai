@@ -21,6 +21,7 @@ from app import platform_events
 from app.agents.mcp.registry import get_mcp_registry
 from app.agents.registry.toolset_registry import get_toolset_registry
 from app.api.middlewares.auth import require_scopes
+from app.api.middlewares.body_limit import BodyLimitMiddleware
 from app.api.middlewares.request_log import install_request_logging
 from app.api.middlewares.service_auth import install_service_auth
 from app.api.routes.api_toolsets import router as api_toolsets_router
@@ -39,6 +40,7 @@ from app.config.secret_unavailable_handler import (
 )
 from app.connectors.api.artifacts_router import artifacts_router
 from app.connectors.api.permission_explain_router import permission_explain_router
+from app.connectors.api.router import CONVERT_BUFFER_PATH, CONVERT_MAX_UPLOAD_BYTES
 from app.connectors.api.user_access_router import user_access_router
 from app.connectors.core.base.connector.instance_lock import connector_init_lock
 from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
@@ -1361,7 +1363,7 @@ async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: 
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            _component_status[name] = {"state": "retrying", "attempts": attempts, "error": str(e)}
+            _component_status[name] = {"state": "retrying", "attempts": attempts, "error": type(e).__name__}
             logger.log(
                 logging.ERROR if attempts == _RETRY_ALERT_AT_ATTEMPT else logging.WARNING,
                 f"{name} failed to start (attempt {attempts}); retrying in "
@@ -1376,7 +1378,7 @@ async def _keep_trying(name: str, attempt, logger: logging.Logger, first_error: 
 
 def _start_retrying(name: str, attempt, logger: logging.Logger, error: Exception) -> None:  # noqa: ANN001
     # Set before the task first runs, so health never misses the failure.
-    _component_status[name] = {"state": "retrying", "attempts": 1, "error": str(error)}
+    _component_status[name] = {"state": "retrying", "attempts": 1, "error": type(error).__name__}
     task = spawn_detached(_keep_trying(name, attempt, logger, error), name=f"retry_{name}")
     _retry_tasks.append(task)
 
@@ -1497,7 +1499,7 @@ async def start_kafka_consumers(app_container: ConnectorAppContainer, graph_prov
         return consumers
 
     except Exception as e:
-        _component_status["message_consumers"] = {"state": "failed", "error": str(e)}
+        _component_status["message_consumers"] = {"state": "failed", "error": type(e).__name__}
         logger.error(f"Error starting consumers: {error_text(e)}")
         for name, consumer in consumers:
             try:
@@ -2676,6 +2678,8 @@ app.include_router(knowledge_hub_router)
 app.include_router(demo_data_router)
 app.include_router(connector_router)
 app.add_middleware(LocalReposBodyLimit)
+# The form around the file: refused before it is stored on the way in. The handler counts the file itself.
+app.add_middleware(BodyLimitMiddleware, limits={CONVERT_BUFFER_PATH: CONVERT_MAX_UPLOAD_BYTES + 1024 * 1024})
 app.include_router(local_repos_router)
 install_secret_unavailable_handlers(app)
 app.include_router(artifacts_router)

@@ -353,7 +353,6 @@ async def create_team(request: Request) -> JSONResponse:
     logger = services["logger"]
 
     body_dict = json_object(await request.body())
-    logger.info(f"Creating team: {body_dict}")
 
     user_info = {
         "userId": request.state.user.get("userId"),
@@ -384,7 +383,6 @@ async def create_team(request: Request) -> JSONResponse:
         role = body_dict.get("role", "READER")
         user_roles = [{"userId": uid, "role": role} for uid in body_dict.get("userIds", [])]
 
-    logger.info(f"Creating team with users: body_dict: {body_dict}")
     user_team_edges = []
     creator_key = user['_key']
     creator_mongo_id = user_info.get("userId")
@@ -435,7 +433,8 @@ async def create_team(request: Request) -> JSONResponse:
             "createdAtTimestamp": get_epoch_timestamp_in_ms(),
             "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
         })
-    logger.info(f"User team edges: {user_team_edges}")
+    # Counts only, as update_team: the body holds the team's name, its description and people's ids.
+    logger.info("Creating team %s with %d members", team_key, len(user_team_edges))
 
     async def write_team(tx_store: "TransactionStore") -> None:
         if not await tx_store.batch_upsert_nodes([team_body], CollectionNames.TEAMS.value):
@@ -455,7 +454,7 @@ async def create_team(request: Request) -> JSONResponse:
     finally:
         # Membership edges decide what people can read; the viewer-scope cache version moves with them.
         await _principals_changed([creator_mongo_id, *member_mongo_ids])
-    logger.info(f"Team created successfully: {team_body}")
+    logger.info("Team %s created", team_key)
 
     # The team is committed by now. The providers answer None to a failed read, and
     # any error response makes the dashboard say "try again", which would create

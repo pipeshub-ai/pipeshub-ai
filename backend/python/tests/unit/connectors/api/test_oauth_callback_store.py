@@ -386,3 +386,17 @@ async def test_a_sign_in_whose_write_fails_drops_no_caches(world: World, monkeyp
 
     assert (await world.callback())["error"] == "temporarily_unavailable"
     notify.assert_not_awaited()
+
+
+async def test_an_admin_does_not_replace_the_credentials_of_anothers_personal_connector(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _exchange(monkeypatch, _new_token)
+    world.graph.doc.update(scope="personal", createdBy="u2")
+    monkeypatch.setattr(ConnectorRegistry, "_can_access_connector", AsyncMock(return_value=True))  # shared with them
+
+    response = await world.client.get(
+        PATH, params={"base_url": "https://app.example", "code": "auth-code", "state": _state()})
+
+    assert response.json()["success"] is False
+    assert (calls, world.kv.saved()["credentials"]) == ([], OLD)
