@@ -2768,7 +2768,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -3836,7 +3838,9 @@
    "ttlMs": "number"
   },
   "AgentHarnessMemoryStore": {
-   "class": "MongoMemoryStore"
+   "class": "MongoMemoryStore",
+   "repairAfterMs": "number",
+   "transactions": "boolean"
   },
   "AgentHarnessNextRuns": {
    "class": "NextRunService",
@@ -4453,6 +4457,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -12297,7 +12302,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -15452,6 +15459,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -16382,6 +16390,7 @@
     "class": "SessionRepositoryService",
     "options": {
      "class": "Object",
+     "clonedRepository": "function",
      "engines": {
       "class": "CodingEngineService",
       "eligibility": "EngineEligibility",
@@ -16402,6 +16411,7 @@
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
      "pullRequests": "function",
+     "sessions": "fake:sessions",
      "toolsets": "fake:repositoryToolsets",
      "transaction": "fake:controlPlane",
      "workspaces": {
@@ -18348,6 +18358,7 @@
     "runs": {
      "class": "MongoSessionRunLookup"
     },
+    "sources": "fake:forks.sources",
     "store": "fake:forks.store",
     "transaction": "function",
     "workspaces": {
@@ -19204,6 +19215,7 @@
    "class": "SessionRepositoryService",
    "options": {
     "class": "Object",
+    "clonedRepository": "function",
     "engines": {
      "class": "CodingEngineService",
      "eligibility": {
@@ -19381,6 +19393,7 @@
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
     "pullRequests": "function",
+    "sessions": "fake:sessions",
     "toolsets": "fake:repositoryToolsets",
     "transaction": "fake:controlPlane",
     "workspaces": {

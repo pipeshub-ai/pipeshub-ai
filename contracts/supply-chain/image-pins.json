@@ -190,6 +190,8 @@
       "ref": "pipeshubai/pipeshub-ai:latest",
       "category": "first-party",
       "files": [
+        "deployment/docker-compose/docker-compose.external-neo4j.yml",
+        "deployment/docker-compose/docker-compose.external-qdrant.yml",
         "deployment/docker-compose/docker-compose.parsing.yml",
         "deployment/docker-compose/docker-compose.prod-legacy.yml",
         "deployment/docker-compose/docker-compose.yml",
@@ -219,7 +221,7 @@
       "note": "Built and tagged by PipesHub releases or locally; pin the release digest when the release pipeline signs images (SEC-SC-01)."
     },
     {
-      "ref": "pipeshubai/postgres:18-8",
+      "ref": "pipeshubai/postgres:18-9",
       "category": "first-party",
       "files": [
         "deployment/docker-compose/docker-compose.postgres-backup.yml",

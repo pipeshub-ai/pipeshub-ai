@@ -156,7 +156,9 @@
           "value": "",
           "renders": "docker",
           "presets": {
-            "values-local.yaml": "local"
+            "values-k3s.yaml": "off",
+            "values-local.yaml": "local",
+            "values-openshift.yaml": "off"
           }
         },
         "composeVariants": {
@@ -1135,6 +1137,30 @@
       "parser": "env_flag"
     },
     {
+      "name": "HARNESS_MEMORY_PACKET",
+      "kind": "env",
+      "scope": "deployment",
+      "default": false,
+      "parse": "env_flag: 1/true/yes/on or 0/false/no/off, any case; unset or blank: the default; any other value refuses to start under PIPESHUB_HARDENED (InvalidEnvFlagError, naming the flag) and otherwise reads as the default, off, with a warning",
+      "changedBy": "operator (the Node API's environment)",
+      "gates": "the pre-run memory packet (memory v2 B1): on, Node binds the packet's gate (POST .../internal/runs/{runId}/memories/packet) and names memory_packet on its claims, and a worker then pushes a top-level loop run the person's relevant earlier passages that the serve gate allows, as a resolved note; off, no route, no claim feature, and no run is given a packet. The org's harness Labs flag, its memory policy, the person's switch and the per-agent opt-in still decide for each run",
+      "readers": {
+        "node": [
+          "backend/nodejs/apps/src/modules/agent-harness/binders/execution.ts"
+        ]
+      },
+      "shipped": {
+        "compose": null,
+        "composeHarness": null,
+        "deploymentEnvTemplate": null,
+        "backendEnvTemplate": null,
+        "helm": null,
+        "installSh": null
+      },
+      "notes": "Off by default until the packet's pollution gate is measured (ADR-MEM-06 E11, slice C). One switch covers rollout and a rolling upgrade: a worker keys on the claim feature only.",
+      "parser": "env_flag"
+    },
+    {
       "name": "HARNESS_RUN_HISTORY_BY_REFERENCE",
       "kind": "env",
       "scope": "deployment",
@@ -1455,7 +1481,11 @@
               "values-local.yaml": "majority",
               "values-cloud.yaml": "majority",
               "values-eks.yaml": "majority",
-              "values-eks.yaml + values-eks-single-az.yaml": "majority"
+              "values-eks.yaml + values-eks-single-az.yaml": "majority",
+              "values-aks.yaml": "majority",
+              "values-gke.yaml": "majority",
+              "values-k3s.yaml": "majority",
+              "values-openshift.yaml": "majority"
             }
           }
         },
@@ -2625,6 +2655,11 @@
       "reason": "tuning from main (#3782): the Docker policy proxy's log level"
     },
     {
+      "name": "DOCKER_PROXY_LOG_DRIVER",
+      "kind": "env",
+      "reason": "tuning: the log driver the Docker policy proxy gives a sandbox that names none (default local; the Podman overlay sets json-file); refused at start unless it is on the proxy's allow list"
+    },
+    {
       "name": "DOCKER_PROXY_TOKEN",
       "kind": "env",
       "reason": "credential (SEC-A-04): the app's legacy executor's credential at the Docker policy proxy; unset on the compatibility profile (R51-COMPAT, ADR-OPS-07), the executor calls without one, as main did"
@@ -2732,7 +2767,7 @@
     {
       "name": "SANDBOX_BROKER_BACKEND",
       "kind": "env",
-      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
+      "reason": "address: the sandbox broker for Node's run sweeper when /services/endpoints names none, set but empty means the deployment has no broker; its origin is where Node's GET /api/v1/agent-harness/internal/metrics scrapes the broker's /metrics (C9.04)"
     },
     {
       "name": "HARNESS_METRICS_CREDENTIAL_FILE",

@@ -22,9 +22,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.core.org_context import spawn_in_request
-from app.modules.retrieval.entity_permissions import admitted_node_ids
+from app.modules.retrieval.entity_permissions import admit
 from app.modules.retrieval.record_fields import FieldKind
 from app.modules.retrieval.record_fields import field as field_spec
+from app.modules.retrieval.record_query.engine import WINDOW, ParentAdmission
 from app.modules.retrieval.record_query.evaluate import (
     EDGE_ENTITY_TYPES,
     ROLE_CARRIERS,
@@ -102,7 +103,8 @@ def recall_terms(query: RecordQuery, names: Mapping[str, str]) -> list[str]:
             terms += [names[i] for i in cond.organization.ids if i in names]
         elif isinstance(cond, EntityCondition) and cond.entity.id in names:
             terms.append(names[cond.entity.id])
-        elif (isinstance(cond, FieldCondition) and cond.in_ and cond.field not in _NOT_SEARCH_TERMS
+        elif (isinstance(cond, FieldCondition) and cond.in_ and not cond.attribute
+              and cond.field not in _NOT_SEARCH_TERMS
               and field_spec(cond.field).kind in (FieldKind.VALUE, FieldKind.TEXT)):
             terms += [v.replace("_", " ").lower() for v in cond.in_]
         elif isinstance(cond, MentionCondition):
@@ -177,11 +179,13 @@ async def reconcile(
         timeout_seconds=timeout, within=candidate_filters(context.row_scopes),
     )
     kept = [k.id for k in found.keys]
-    admitted = await admitted_node_ids(graph, context, kept)
-    ids = [i for i in kept if i in admitted]
+    proof = await admit(graph, context, kept)
     rows = await graph.get_record_query_rows(
-        context.org_id, record_ids=ids, pushdown=pushed, timeout_seconds=timeout,
-    ) if ids else []
+        context.org_id, admitted=proof, pushdown=pushed, timeout_seconds=timeout,
+    ) if proof.ids else []
+    if rows and (pushed.get("facts") or {}).get("parents"):
+        # Rows carry raw parent ids; a parent condition reads only a parent the user can open, as the engine's do.
+        await ParentAdmission(graph, context, WINDOW).settle(rows)
     sort_ts = {k.id: k.sort_ts for k in found.keys}
     carriers = await known_role_carriers(
         graph, context.org_id, {str(r.get("connectorId") or "") for r in rows},
@@ -202,7 +206,7 @@ async def reconcile(
     by_connector = Counter(str(r.get("connectorName") or "?") for r in check.possible)
     logger.info(
         "record query %s recall: searched=%d outside=%d in_scope=%d admitted=%d possible=%d by_connector=%s "
-        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(ids),
+        "by_condition=%s ms=%d", correlation_id, check.searched, len(outside), len(kept), len(proof.ids),
         len(check.possible), dict(by_connector), dict(kinds), (time.monotonic() - started) * 1000,
     )
     return check

@@ -1,7 +1,7 @@
 import type { OperatorStops } from '../ports/operator-stops';
 import { AGENT_HARNESS_OPERATOR_CONTROLS } from './tokens';
 import { groupAccessOf } from './group-access';
-import { claimFloorEvery } from '../config';
+import { claimFloorEvery, recordCitedMemorySource } from '../config';
 import { HttpEngineAvailability } from '../adapters/http/http-engine-availability';
 import { createExecutionStore } from '../../../libs/repositories/agent-harness/execution';
 import type { ApproverNoticeOutbox } from '../ports/approval-links';
@@ -34,6 +34,12 @@ import {
 import { ModelAccessService } from '../application/model-access-service';
 import { NextRunService } from '../application/next-run-service';
 import { SharedCitationService } from '../application/shared-citations';
+import { MemoryServeGate } from '../application/memory-serve-gate';
+import { MemoryPacketService } from '../application/memory-packet';
+import type { MemoryPartServices } from './memory-parts';
+import { envFlag } from '../../../libs/utils/env-flags';
+import { PersonalAgentConsent } from '../application/memory-agent-consent';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { WorkerFeatureAvailability } from '../application/worker-feature-availability';
 import { WorkspaceService } from '../application/workspace-service';
 import { profileExecutor, runSpecResolver } from '../domain/run-spec';
@@ -64,6 +70,9 @@ import {
   AGENT_HARNESS_EXECUTION_STORE,
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_MEMORY_STORE,
+  AGENT_HARNESS_MEMORY_SERVE_GATE,
+  AGENT_HARNESS_MEMORY_PACKET,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_MODEL_ACCESS,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_SHARED_CITATIONS,
@@ -318,9 +327,10 @@ function bindMemories(
       container,
       AGENT_HARNESS_MEMORY_SERVICE_FACTORY,
     ) ?? ((options) => new MemoryService(options));
+  const settings = memorySettingsOf(container);
   const memories = make({
     store: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
-    settings: memorySettingsOf(container),
+    settings,
     access: container.get<SharedCitationService>(
       AGENT_HARNESS_SHARED_CITATIONS,
     ),
@@ -336,6 +346,11 @@ function bindMemories(
       : {}),
     logger,
   });
+  // MEM-V2-CIT-3b: memory citations are re-checked on record events and in the sweep, only while the org's memory is on.
+  recordCitedMemorySource({
+    memories: container.get<MemoryStore>(AGENT_HARNESS_MEMORY_STORE),
+    memoryOn: async (orgId) => (await memories.policy(orgId)).mode !== 'off',
+  });
   // A run's end settles the memories it proposed with its turn label (P7.3).
   executions.onRunLabelled((run, label) => {
     memories.settleQuietly(run, label);
@@ -347,6 +362,63 @@ function bindMemories(
   container
     .bind<MemoryService>(AGENT_HARNESS_MEMORIES)
     .toConstantValue(memories);
+  const { choices, optIns } = dependencies.memory;
+  if (choices !== undefined && optIns !== undefined) {
+    container
+      .bind<MemoryServeGate>(AGENT_HARNESS_MEMORY_SERVE_GATE)
+      .toConstantValue(
+        new MemoryServeGate({
+          // Read when the gate is called, so the repository's store is the one chosen at start-up.
+          conversations: {
+            currentPartVersions: (orgId, messageIds) =>
+              getConversationRepository().currentPartVersions(
+                orgId,
+                messageIds,
+              ),
+          },
+          settings,
+          personal: choices,
+          consent: new PersonalAgentConsent(optIns),
+          labels: container.get<SharedCitationService>(
+            AGENT_HARNESS_SHARED_CITATIONS,
+          ),
+          logger,
+        }),
+      );
+    // Memory v2 B1: the pre-run packet, off by default until its pollution gate is measured (ADR-MEM-06 E11).
+    const actors = dependencies.schedules?.actors;
+    if (
+      envFlag('HARNESS_MEMORY_PACKET') &&
+      dependencies.memoryParts !== undefined &&
+      actors !== undefined
+    ) {
+      container
+        .bind<MemoryPacketService>(AGENT_HARNESS_MEMORY_PACKET)
+        .toDynamicValue(() => {
+          const parts = container.get<MemoryPartServices>(
+            AGENT_HARNESS_MEMORY_PARTS,
+          );
+          return new MemoryPacketService({
+            runs: executionStore,
+            registry: parts.registry,
+            conversations: {
+              currentPartVersions: (orgId, messageIds) =>
+                getConversationRepository().currentPartVersions(
+                  orgId,
+                  messageIds,
+                ),
+            },
+            feed: parts.feed,
+            gate: container.get<MemoryServeGate>(
+              AGENT_HARNESS_MEMORY_SERVE_GATE,
+            ),
+            actors,
+            ...(logger !== undefined ? { logger } : {}),
+          });
+        })
+        .inSingletonScope();
+    }
+  }
 }
 
 function sessionSharedLookup(

@@ -65,7 +65,7 @@ DURATIONS = HERE / "pg_runtime_shard_durations.json"
 SELECT = ["-m", "integration and not stress"]
 
 # The `shard` list of the workflow's matrix is exactly 1..SHARDS (scripts/test_pg_runtime_shards.py checks).
-SHARDS = 12
+SHARDS = 13
 # The budget is derived, not chosen: a shard's job has JOB_LIMIT_MINUTES; SETUP_MINUTES go to set-up and the two collections (measured:
 # 4-5 min of set-up, a collection each for the shard and the assert_no_skips list), and the same cases took up to RUNNER_SPREAD times as long
 # on one runner as on another (python (17, 4): 17.9 and 31.1 min for 365 cases). So the tests may be predicted at
@@ -429,7 +429,7 @@ def report(runs: dict[str, dict[str, float]], reference: dict[str, float]) -> tu
     """(problems, table) for {run name: seconds per case of one job}: each job's time at the committed runner speed."""
     table, found = [], []
     for name, measured in sorted(runs.items()):
-        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds (R43-3)
+        # a case with no committed time that took long is the one `check` cannot see: it was estimated at a few seconds
         found += [f"{name}: {i} has no committed time and took {t:.0f} s (over {HEAVY_SECONDS:.0f} s): refresh {DURATIONS.name}" for i, t in sorted(measured.items()) if i not in reference and t > HEAVY_SECONDS]
         speed = runner_speed(measured, reference)
         raw = sum(measured.values())

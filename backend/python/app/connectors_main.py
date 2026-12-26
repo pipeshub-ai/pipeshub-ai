@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import functools
 import gc
 import json
@@ -52,6 +51,7 @@ from app.connectors.core.sync.resume_claim import (
     HB_CLOCK,
     HB_SEEN_AT,
     HB_SEEN_VALUE,
+    JUDGED_RUN,
     OPEN_RETRY_SECONDS,
     OWED_ALWAYS,
     ROW_GONE,
@@ -69,6 +69,8 @@ from app.connectors.core.sync.resume_claim import (
     coordination_now_ms,
     expect_store,
     forget_pod_clock_start,
+    owe_catch_up_on_live_run,
+    own_clock_only,
     pod_clock_starts,
     publish_status_metrics,
     resume_without_claim,
@@ -393,7 +395,7 @@ async def _reset_org_stale_sync_state(graph_provider: IGraphDBProvider, logger: 
                     stuck = [doc for doc in stuck if doc not in left_here]
                 # A running sync moves its heartbeat every minute; only one that has not for the whole stale window is
                 # repaired, and only while its document still shows that run (a sync that started since keeps it).
-                await _note_pod_heartbeats(graph_provider, stuck, coordination_now_ms())
+                await _note_pod_heartbeats(graph_provider, logger, stuck, coordination_now_ms())
                 repaired = await _repair_stale(graph_provider, logger, stuck)
                 logger.warning(
                     "Startup sweep: sync leases are unavailable, so only syncs with no progress for the stale window "
@@ -473,12 +475,29 @@ _STALE_CHECK_FIELDS = [
 ]
 
 
-async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, docs: list[dict], now_ms: int) -> None:
-    """A heartbeat written from a pod clock is judged by observation, on the store's clock: note it now, decide in a later pass."""
+#: A heartbeat note that cannot be written is logged at most once per connector in this long (the sweep and the repair run every few minutes).
+_NOTE_FAILURE_LOG_EVERY_SECONDS = 300.0
+_note_failure_logged_at: dict[str, float] = {}
+
+
+async def _note_pod_heartbeats(graph_provider: IGraphDBProvider, logger: logging.Logger, docs: list[dict], now_ms: int) -> None:
+    """A heartbeat written from a pod clock is judged by observation, on the store's clock: note it now, decide in a later pass. A note that
+    cannot be written leaves a dead row undeclared (nothing else will note it), so it is logged: a WARNING per connector at most every
+    ``_NOTE_FAILURE_LOG_EVERY_SECONDS``."""
     for doc in docs:
         if doc.get("id") and doc.get(HB_CLOCK) == "pod":
-            with contextlib.suppress(Exception):
+            try:
                 await observe_pod_heartbeat(graph_provider, doc["id"], doc, now_ms)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                now = time.monotonic()
+                last = _note_failure_logged_at.get(doc["id"])
+                if last is None or now - last >= _NOTE_FAILURE_LOG_EVERY_SECONDS:
+                    _note_failure_logged_at[doc["id"]] = now
+                    error_class.log_failure(
+                        logger, "resume_claim.heartbeat_note_failed", e, level=logging.WARNING, include_error_text=False, connector_id=doc["id"]
+                    )
 
 
 def _progress_stale(doc: dict, now_ms: int, logger: logging.Logger) -> bool:
@@ -506,7 +525,7 @@ async def _repair_org_stale_syncs(graph_provider: IGraphDBProvider, logger: logg
         CollectionNames.APPS.value, "status", _RUNNING_STATUSES, _STALE_CHECK_FIELDS,
     ), org_id)
     now = coordination_now_ms()
-    await _note_pod_heartbeats(graph_provider, docs, now)
+    await _note_pod_heartbeats(graph_provider, logger, docs, now)
     docs = [doc for doc in docs if doc.get("id") and _progress_stale(doc, now, logger)]
     coordinator = get_coordinator()
     if docs and coordinator is not None and getattr(coordinator, "reports_liveness", True):
@@ -586,6 +605,7 @@ def _claim_store_task(app_container: ConnectorAppContainer, logger: logging.Logg
             expect_store()
             if resume_without_claim():
                 store_decided()
+                own_clock_only()
                 return None
             store = await _open_claim_store(app_container, logger)
             store_decided()
@@ -834,6 +854,7 @@ def _row_view(app: dict | None) -> RowView:
             or app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0
         ),
         start_unknown=app.get(START_CLOCK) == "pod",
+        started_raw_ms=int(app.get(ConnectorStateKeys.LAST_SYNC_STARTED_AT) or 0),
         updated_ms=int(app.get("updatedAtTimestamp") or 0),
         heartbeat_pod=app.get(HB_CLOCK) == "pod",
         hb_seen_value=int(app.get(HB_SEEN_VALUE) or 0),
@@ -1057,6 +1078,17 @@ async def _resume_connector(
                 graph_provider=b.graph_provider, resume_token=token,
             )
 
+    async def _owe_catch_up() -> bool:
+        with _org():
+            app = await b.graph_provider.get_document(connector_id, CollectionNames.APPS.value, raise_on_error=True)  # a read that fails raises
+            if app is None:
+                return True  # deleted since: nothing is owed
+            if app.get("status") not in ("SYNCING", "FULL_SYNCING"):
+                return False
+            if not resumes_interrupted_full_sync(app) and await ConnectorFactory.is_manual_sync_strategy(b.config_service, connector_id):
+                return True  # MANUAL: nothing to catch up, as for the publish (``_publish_startup_resync``); a filter save alone starts nothing
+            return await owe_catch_up_on_live_run(b.graph_provider, connector_id, app)
+
     async def _queue_failed() -> None:
         with _org():
             await _queue_failed_start(b.graph_provider, logger, connector_id)
@@ -1078,7 +1110,7 @@ async def _resume_connector(
         if outcome is StartOutcome.FAILED:
             await _queue_failed()
         return
-    job = ResumeJob(connector_id, owed, _read_row, _publish, _queue_failed)
+    job = ResumeJob(connector_id, owed, _read_row, _publish, _queue_failed, _owe_catch_up)
     if await claim.resume_one(job):
         claim.spawn_waiter(job, hold_task=lambda t: _hold_takeover_task(app_container, t))
 
@@ -1184,6 +1216,7 @@ async def _publish_startup_resync(
                 boot_resume=manual,
                 trigger="resume",
                 resume_licence=resume_token,
+                resume_over_run=JUDGED_RUN.get() if resume_token else None,
             )
         )
         logger.info(f"Startup resync for {connector_id}: {result.value}")
@@ -1599,6 +1632,13 @@ async def shutdown_container_resources(container: ConnectorAppContainer) -> None
             await startup_service.shutdown()
         except Exception as e:
             logger.warning(f"Error shutting down startup services: {error_text(e)}")
+
+        try:
+            from app.services.permissions.wiring import stop_scope_generation_follower
+
+            await stop_scope_generation_follower()
+        except Exception as e:
+            error_class.log_failure(logger, "scope_generation.follower_stop_failed", e, include_error_text=False)
 
         # Close configuration service (stops Redis Pub/Sub subscription)
         try:
@@ -2108,6 +2148,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         run_skill_resources_blob_migration_loop(app_container, graph_provider),
         name="skill_resources_blob_migration",
     )
+    # Finishes the cross-connector link work a save left owed, and stores the link keys of records saved before
+    # them; one replica leads.
+    from app.connectors.core.base.data_processor.link_jobs import (
+        run_link_reconcile_loop,
+    )
+    app.state.link_reconcile_task = spawn_detached(
+        run_link_reconcile_loop(app_container, graph_provider), name="link_reconcile",
+    )
     from app.services.janitor.registry import start_janitor
     app.state.janitor_task = start_janitor(app_container, graph_provider)
 
@@ -2185,7 +2233,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # The code-edge reconciler stops before the task managers drain, so its
     # sweep cannot start a build into the unwind.
     for task_name in (
-        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task",
+        "connector_metrics_task", "records_snapshot_task", "trash_purge_task", "storage_release_task", "link_reconcile_task",
         "late_write_sweep_task", "deletion_log_trim_task", "stored_content_heal_task", "code_edge_build_reconcile_task",
         "flat_storage_migration_task", "skill_resources_blob_migration_task",
         "stale_sync_repair_task", "licence_watch_task", "janitor_task", "first_sync_watch_task",

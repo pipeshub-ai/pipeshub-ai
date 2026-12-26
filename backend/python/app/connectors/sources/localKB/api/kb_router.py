@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from functools import partial
 from typing import Any, Dict, List, NoReturn, Optional, Union
 
 from dependency_injector.wiring import inject
@@ -17,6 +18,8 @@ from app.api.connection_limit import (
     ids_outside_connection,
     ids_outside_connection_on_restore,
     keep_path_inside_connection,
+    page_inside_connection,
+    refuse_new_source_with_connection_limit,
     refuse_outside_connection,
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
@@ -70,7 +73,7 @@ from app.connectors.sources.localKB.upload_grant import (
 from app.containers.connector import ConnectorAppContainer
 from app.core import org_context
 from app.modules.record_metadata.schemas import MetadataSchemaRegistry
-from app.services.graph_db.common.utils import api_record
+from app.services.graph_db.common.utils import shown_api_record
 from app.services.storage_documents import StorageDocuments
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from app.utils.user_lookup import get_document_or_503
@@ -210,7 +213,10 @@ def _parse_string_id_list(value: object, field: str) -> list[str] | None:
         400: {"model": ErrorResponse},
         500: {"model": ErrorResponse},
     },
-    dependencies=[Depends(require_scopes(OAuthScopes.KB_WRITE))],
+    dependencies=[
+        Depends(require_scopes(OAuthScopes.KB_WRITE)),
+        Depends(refuse_new_source_with_connection_limit),
+    ],
 )
 @inject
 async def create_knowledge_base(
@@ -314,30 +320,23 @@ async def list_user_knowledge_bases(
         user_id = request.state.user.get("userId")
         org_id = request.state.user.get("orgId")
 
-        result = await kb_service.list_user_knowledge_bases(
+        async def inside_limit(kbs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            outside = await ids_outside_connection(
+                request, request.app.state.graph_provider, org_id, user_id, [kb["id"] for kb in kbs],
+            )
+            return [kb for kb in kbs if kb["id"] not in outside]
+
+        result = await page_inside_connection(request, partial(
+            kb_service.list_user_knowledge_bases,
             user_id=user_id,
             org_id=org_id,
-            page=page,
-            limit=limit,
             search=search,
             permissions=parsed_permissions,
             sort_by=sort_by,
-            sort_order=sort_order
-        )
+            sort_order=sort_order,
+        ), inside_limit, key="knowledgeBases", page=page, limit=limit)
         if isinstance(result, dict) and result.get("success") is False:
             _raise_refusal(result)
-
-        if isinstance(result, dict) and result.get("knowledgeBases"):
-            # shortcut: hiding after paging can leave a page short and the totals
-            # high; filter in the listing query if that matters to a client.
-            outside = await ids_outside_connection(
-                request, request.app.state.graph_provider, org_id, user_id,
-                [kb.get("id") for kb in result["knowledgeBases"] if isinstance(kb, dict)],
-            )
-            if outside:
-                result["knowledgeBases"] = [
-                    kb for kb in result["knowledgeBases"] if not (isinstance(kb, dict) and kb.get("id") in outside)
-                ]
 
         return result
 
@@ -1374,7 +1373,7 @@ async def update_record(
 
         # The stored document, as the record endpoint returns it.
         if isinstance(result.get("updatedRecord"), dict):
-            result = {**result, "updatedRecord": api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
+            result = {**result, "updatedRecord": await shown_api_record(result["updatedRecord"], keep=UPDATE_RESPONSE_DOCUMENTED_FIELDS)}
 
         # Enrich response with required fields for UpdateRecordResponse
         graph_provider = request.app.state.graph_provider

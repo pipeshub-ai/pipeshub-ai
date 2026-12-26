@@ -96,6 +96,7 @@
   },
   "chatStream": {
     "thinkingFallback": "Sto pensando…",
+    "takingLonger": "Ci sta mettendo più del solito. Puoi continuare ad aspettare o interrompere.",
     "refiningResponse": "Perfezionamento della risposta…",
     "reconnecting": "Riconnessione…",
     "durableStreamLost": "La connessione si è interrotta, ma la risposta è ancora in elaborazione. Ricarica la pagina per vederla.",
@@ -381,7 +382,19 @@
       "credentialsNewPairPartialError": "Inserisci l'ID della chiave di accesso e la chiave di accesso segreta, oppure scegli il ruolo IAM qui sopra.",
       "credentialsKeptOnlyForSameBucket": "La coppia di chiavi salvata resta valida solo per il bucket e la regione con cui è stata salvata. Inserisci di nuovo le chiavi o scegli il ruolo IAM.",
       "regionPlaceholder": "ad es. us-east-1",
-      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo."
+      "reloadFailed": "Non è stato possibile leggere le impostazioni salvate dopo il salvataggio. Ricarica la pagina prima di salvare di nuovo.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Usa una chiave dell'account",
+      "azureUseIdentity": "Usa l'identità gestita o del carico di lavoro di questo server (senza chiave)",
+      "azureIdentityHint": "PipesHub accede con l'identità del server su cui è in esecuzione. Assegna a questa identità il ruolo Storage Blob Data Contributor sull'account di archiviazione. Salvando si rimuove la chiave salvata in precedenza.",
+      "azureUploadNote": "I caricamenti nelle raccolte su Azure Blob Storage richiedono una versione di PipesHub che invia l'intestazione del tipo di blob di Azure. Senza questa modifica non riescono.",
+      "gcsUseKey": "Usa una chiave dell'account di servizio",
+      "gcsUseIdentity": "Usa le credenziali predefinite dell'applicazione di questo server (senza chiave)",
+      "gcsIdentityHint": "PipesHub accede con l'account di servizio del server su cui è in esecuzione. Assegnagli il ruolo Storage Object Admin sul bucket e il ruolo Service Account Token Creator su se stesso per poter firmare i link di download. Salvando si rimuove la chiave salvata in precedenza.",
+      "gcsKeyLabel": "File della chiave dell'account di servizio (JSON)*",
+      "gcsKeyStored": "Una chiave è già memorizzata. Scegli un file solo per sostituirla.",
+      "gcsKeyUnreadable": "Impossibile leggere il file. Selezionalo di nuovo.",
+      "gcsKeyEmpty": "Il file è vuoto. Scegli il file della chiave del tuo account di servizio."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1263,6 +1276,8 @@
     "temporaryChatTooltip": "Avvia una chat temporanea. Non viene salvata nella cronologia né nella ricerca.",
     "temporaryChatClose": "Chiudi chat temporanea",
     "temporaryChatDeleted": "Chat temporanea eliminata",
+    "temporaryChatDeleteFailed": "Impossibile eliminare la chat temporanea",
+    "temporaryChatDeleteFailedDescription": "Riproveremo alla prossima apertura dell'app e dopo 24 ore.",
     "temporaryChatNoticeSaved": "Non comparirà nella cronologia delle chat né nella ricerca, e non può essere condivisa, fissata o duplicata.",
     "temporaryChatNoticeDeleted": "Viene eliminata quando la chiudi e comunque dopo 24 ore. Un aggiornamento della pagina la mantiene.",
     "temporaryChatPlaceholder": "Chiedi qualsiasi cosa. Questa chat non verrà salvata",
@@ -1395,6 +1410,8 @@
     },
     "loadFailedTitle": "Impossibile caricare questa chat",
     "loadFailedDescription": "Controlla la connessione e riprova.",
+    "loadRefusedTitle": "Questa chat non è disponibile",
+    "loadRefusedDescription": "Potrebbe essere stata eliminata o potresti non avere accesso.",
     "toasts": {
       "stopStreamTitle": "Interruzione…",
       "stopStreamDescription": "La risposta si interromperà a breve. Le risposte parziali verranno conservate.",
@@ -1694,6 +1711,7 @@
         "visibilityPrivateOwner": "Privato per il proprietario",
         "toolsStatusNone": "Nessuno abilitato",
         "toolsSubtitle": "Le chat in questo progetto possono usare solo gli strumenti che selezioni qui.",
+        "toolUnavailable": "Uno strumento che non puoi usare",
         "toolKind": {
           "read": "Legge dati",
           "write": "Apporta modifiche",
@@ -2051,6 +2069,11 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "nothingOpen": {
+      "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
+      "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
+    },
     "sourceLoading": "Caricamento…",
     "mentionBack": "Indietro",
     "mentionRemove": "Rimuovi {{name}}",
@@ -2117,6 +2140,8 @@
       "keysHintTick": "↑ ↓ per spostarti · Invio per scegliere · Alt+Invio per spuntare · → per aprire una fonte · Esc per chiudere",
       "tooManySources": "Un messaggio può citare fino a {{max}} fonti. Rimuovine alcune e invia di nuovo.",
       "projectFiles": "File del progetto",
+      "internalSearchOff": "La ricerca interna è disattivata, quindi le fonti scelte non verranno consultate.",
+      "internalSearchTurnOn": "Attiva la ricerca interna",
       "notInProject": "Non in questo progetto, quindi non inviato: {{names}}",
       "projectSourcesFailed": "Non è stato possibile caricare alcune fonti del progetto.",
       "someSourcesNotSearched": "Alcune fonti non sono state cercate. Apri una fonte per cercare al suo interno."
@@ -2156,6 +2181,8 @@
       "description": "Controlla il link o chiedi alla persona che lo ha condiviso con te.",
       "back": "Torna alle chat"
     },
+    "loadOlderMessages": "Carica messaggi precedenti",
+    "loadOlderMessagesFailed": "Impossibile caricare i messaggi precedenti. Riprova.",
     "latestMessages": "Messaggi più recenti",
     "questionRail": "Domande in questa chat",
     "sendFeedback": "Invia feedback",
@@ -2524,6 +2551,7 @@
         "removeUserThisOrg": "questa organizzazione",
         "removeUserErases": "Le sue chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori vengono cancellati. L'operazione non può essere annullata.",
         "removeUserSharedChats": "Le chat che ha condiviso con altri non vengono cancellate. Passano a un amministratore, così le persone con cui erano condivise le conservano.",
+        "removeUserTeams": "Se è l'unico proprietario attivo di un team, un amministratore ne diventa il proprietario.",
         "removeUserDeleteData": "Elimina anche i suoi dati",
         "removeUserDeleteDataHint": "Raccolte, agenti, modelli, skill e progetti accessibili solo a questo utente vengono eliminati quando l'account viene eliminato definitivamente, invece di passare a te. Tutto ciò che è condiviso con altri passa comunque a un amministratore.",
         "removeButton": "Rimuovi",
@@ -2651,6 +2679,8 @@
         "alreadyMembersSkipped_one": "{{count}} indirizzo appartiene già a un membro, quindi non gli è stato inviato alcun invito.",
         "alreadyMembersSkipped_other": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
         "alreadyMembersSkipped_many": "{{count}} indirizzi appartengono già a dei membri, quindi non sono stati inviati inviti.",
+        "noSeatsTitle": "Non tutti sono stati invitati",
+        "noSeatsDescription": "Non c'erano postazioni libere per gli indirizzi ancora in elenco. Quando saranno stati rimossi utenti o aggiunte postazioni, invia di nuovo.",
         "alreadyMembersTitle": "Già membri — nessun invito inviato",
         "alreadyMembersDescription_one": "Questo indirizzo appartiene già a un membro attivo.",
         "alreadyMembersDescription_other": "Tutti gli indirizzi appartengono già a membri attivi.",
@@ -2664,7 +2694,10 @@
         "invalidBlocksSend_many": "{{count}} indirizzi non validi sono segnalati in rosso. Correggili o rimuovili per inviare gli inviti.",
         "warnMember": "{{email}} è già un membro, quindi non verrà inviato alcun invito a questo indirizzo.",
         "warnInvited": "{{email}} è già stato invitato. Inviando di nuovo, l'invito verrà reinviato.",
-        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
+        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati.",
+        "warnRemoved": "{{email}} è stato rimosso da questo spazio di lavoro. Con l'invito vengono ripristinati il vecchio account e i dati ancora conservati.",
+        "warnErasing": "{{email}} è in fase di eliminazione definitiva e al momento non può essere invitato. Togli questo indirizzo dall'elenco o riprova più tardi.",
+        "warnManyRemoved": "Alcuni indirizzi appartengono a persone rimosse. Gli inviti ripristinano i loro vecchi account e i dati ancora conservati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
       },
       "bulk": {
         "resendInvite": "Reinvia invito",
@@ -3368,6 +3401,7 @@
       "loadError": "Impossibile caricare gli accessi dei tuoi agenti"
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Salvando si rimuove qualsiasi chiave API o file di chiave salvato per questo modello.",
       "title": "Modelli AI",
       "subtitle": "Configura e gestisci modelli AI di diversi provider",
       "searchPlaceholder": "Cerca...",
@@ -5495,7 +5529,8 @@
           "applies": "Questa modifica raggiunge la ricerca entro 30 secondi.",
           "blocker": {
             "serving_off": "La ricerca più veloce è disattivata per questa installazione.",
-            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce."
+            "store_unsupported": "Il vector store di questa installazione non supporta la ricerca più veloce.",
+            "switch_again": "La ricerca più veloce non è stata riattivata. Passa alla verifica classica, poi torna alla ricerca più veloce."
           },
           "saveError": "Impossibile modificare questa impostazione. Riprova."
         },
@@ -6836,7 +6871,9 @@
         "title": "L'indice di ricerca non entra nella memoria del database vettoriale",
         "message": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il database vettoriale ne ha circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
         "messageHost": "L'indice di ricerca richiede circa {{needed}} GB di memoria per restare veloce; il server che esegue il database vettoriale ha in totale solo circa {{available}} GB, quindi le ricerche leggono dal disco e rallentano ulteriormente quando ne vengono eseguite diverse insieme.",
-        "guide": "Guida al dimensionamento del database vettoriale"
+        "guide": "Guida al dimensionamento del database vettoriale",
+        "layoutColdTitle": "Una parte dell'indice di ricerca viene letta dal disco",
+        "layoutColdMessage": "Una parte di ciò che ogni ricerca legge è tenuta su disco, quindi le ricerche sono più lente del necessario. La guida al dimensionamento spiega come mantenerla in memoria."
       }
     },
     "tenants": {
@@ -7345,6 +7382,7 @@
       },
       "notForProduction": "Non per la produzione",
       "unlimitedSeats": "Illimitati",
+      "seatsInUse": "{{used}} di {{seats}} in uso",
       "fields": {
         "type": "Piano",
         "licensee": "Concessa a",
@@ -7427,6 +7465,9 @@
         "seatsChanged": "Postazioni modificate.",
         "seatsGoDown": "Dal {{date}} il numero di utenti scenderà a {{seats}}. Fino ad allora mantieni le postazioni già pagate.",
         "seatsHint": "Più utenti: la differenza per il resto del periodo viene addebitata subito. Meno utenti: vale dal prossimo rinnovo, senza accredito.",
+        "seatsHintCancelled": "Questo abbonamento termina il {{date}}, quindi non c'è un rinnovo da cui far valere un numero più basso. Più utenti: la differenza per il resto del periodo viene addebitata subito.",
+        "seatsRenewalShort": "Ora {{used}} persone occupano una postazione, ma dal {{date}} ne sono coperte solo {{seats}}. Rimuovi degli utenti o scegli un numero più alto prima di allora. In caso contrario non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare 14 giorni dopo.",
+        "seatsTooMany": "Per più di {{max}} utenti, scrivi a {{email}}.",
         "manageSubscription": "Gestisci abbonamento",
         "subscriptionLoadFailed": "Impossibile leggere l'abbonamento. La chiave qui continua a funzionare; riprova più tardi.",
         "errors": {
@@ -7449,6 +7490,7 @@
           "seats_in_use": "Ci sono già più persone con una postazione. Scegli un numero maggiore o rimuovi prima alcune persone.",
           "payment_failed": "La carta è stata rifiutata, quindi non è cambiato nulla. Aggiornala in Gestisci abbonamento.",
           "subscription_not_active": "L'abbonamento non è attivo. Prima regolarizzalo in Gestisci abbonamento.",
+          "subscription_cancelled": "Questo abbonamento è stato annullato, quindi non c'è un rinnovo da cui far valere un numero più basso.",
           "license_expired": "La chiave qui è scaduta. Verrà sostituita al prossimo aggiornamento giornaliero, oppure apri Gestisci abbonamento.",
           "license_revoked": "Questo abbonamento è stato revocato.",
           "rate_limited": "Troppe richieste. Attendi un minuto e riprova.",
@@ -7483,7 +7525,9 @@
         "container": "Container",
         "mountName": "Nome del mount",
         "baseUrl": "URL di base",
-        "accessKeyPair": "Coppia di chiavi di accesso (salvata)"
+        "accessKeyPair": "Coppia di chiavi di accesso (salvata)",
+        "serverIdentity": "Identità del server (senza chiave)",
+        "serviceAccountKey": "Chiave dell'account di servizio"
       },
       "switchDialog": {
         "title": "Cambiare dove vengono archiviati i file?",
@@ -8315,6 +8359,9 @@
     "signUp": {
       "title": "Inizia",
       "subtitle": "Benvenuto in Pipeshub -- iniziamo!",
+      "setupTokenLabel": "Token di configurazione*",
+      "setupTokenPlaceholder": "Incolla il token di configurazione",
+      "setupTokenHint": "Dimostra che gestisci questo server. Il programma di installazione lo mostra al termine e, su Kubernetes, è la chiave setup-token del Secret dell'app. Se hai impostato PIPESHUB_SETUP_TOKEN, è quel valore; altrimenti l'app lo scrive nel proprio log a ogni avvio finché non esiste il primo account (cerca \"Setup token\").",
       "firstNameLabel": "Nome*",
       "lastNameLabel": "Cognome*",
       "orgNameLabel": "Nome dell'area di lavoro*",
@@ -8348,6 +8395,8 @@
       "emailFailedToast": "Organizzazione creata",
       "emailFailedDescription": "Non siamo riusciti a inviare l'email di verifica. Contatta il supporto.",
       "errors": {
+        "setupTokenRequired": "Il token di configurazione è obbligatorio.",
+        "setupTokenInvalid": "Questo token di configurazione non è corretto.",
         "firstNameRequired": "Il nome è obbligatorio.",
         "lastNameRequired": "Il cognome è obbligatorio.",
         "orgNameRequired": "Il nome dell'area di lavoro è obbligatorio.",
@@ -8717,7 +8766,7 @@
       "about": "Un ricordo su di te",
       "here": "Un ricordo di questa conversazione",
       "unknown": "Uno dei tuoi ricordi",
-      "note": "Non verrà più usato né salvato di nuovo da una menzione, a meno che tu non lo conservi."
+      "note": "Il ricordo viene così eliminato. Se se ne parla di nuovo in una chat, può essere salvato di nuovo."
     }
   },
   "connectCard": {
@@ -9818,6 +9867,9 @@
     "editedByYou": "Modificata da te",
     "unknownOrigin": "Proviene da contenuti di origine sconosciuta. Solo tu puoi vederla e non viene usata finché non la accetti.",
     "followedOutsideContent": "È stata suggerita dopo che l'assistente ha letto contenuti esterni alla tua organizzazione, come una pagina web o un'email esterna. Verifica che sia qualcosa che vuoi prima di accettarla.",
+    "targetChanged": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale.",
+    "targetChangedTo": "Il ricordo che questo corregge è stato modificato dopo il suggerimento. Se lo accetti, sostituirà la versione attuale: «{{content}}».",
+    "targetDeleted": "Il ricordo che questo corregge è stato eliminato dopo il suggerimento. Se lo accetti, verrà salvato come nuovo ricordo.",
     "status": {
       "pending": "Non ancora revisionata",
       "proposed": "In attesa di revisione",
@@ -9844,7 +9896,7 @@
     },
     "confirmDelete": {
       "title": "Eliminare questa memoria?",
-      "message": "Viene eliminata subito e nessuna esecuzione successiva la userà."
+      "message": "Viene eliminata subito. Se se ne parla di nuovo in una chat, può essere salvata di nuovo."
     },
     "refusal": {
       "notFound": "Questa memoria non esiste più.",
@@ -9854,7 +9906,8 @@
       "notReviewable": "Questa memoria è già stata revisionata.",
       "policyInvalid": "Controlla le impostazioni della memoria.",
       "replaceUnknown": "Quella memoria non può essere sostituita qui.",
-      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui."
+      "forgetNotApproved": "Questa memoria non è stata dimenticata: non è stato possibile confermare la tua approvazione della richiesta. Puoi eliminarla qui.",
+      "changed": "Questo ricordo è cambiato nel frattempo. Ricarica per vedere la versione attuale."
     },
     "notSaving": "L'agente non salva nuove memorie mentre la chat con agenti durevoli è disattivata. Puoi comunque rivedere, modificare ed eliminare ciò che è salvato qui."
   },
@@ -12238,8 +12291,9 @@
     "graceKeyWithoutSync": "La tua chiave di licenza inizia il {{start}}, ma non include la copia degli accessi dalle fonti. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, saranno limitati alle persone che li hanno creati, anche dopo l'inizio della chiave. Non viene eliminato nulla.",
     "graceKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza dell'aggiornamento mantiene la copia degli accessi dalle fonti per i connettori aziendali fino al {{date}}. Dopo, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Non viene eliminato nulla.",
     "openLicensePage": "Apri le impostazioni della licenza",
-    "seatsOver": "La tua installazione ha {{used}} utenti attivi; la licenza ne copre {{seats}}. Dal {{date}} non sarà possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare.",
-    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti o installi una chiave con più utenti.",
+    "seatsFull": "Tutte le {{seats}} postazioni della licenza sono occupate, contando gli utenti invitati e disattivati. Per aggiungere altre persone, aggiungi postazioni o rimuovi degli utenti.",
+    "seatsOver": "La tua installazione ha {{used}} utenti, contando quelli invitati e disattivati; la licenza ne copre {{seats}}. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento smetteranno di funzionare il {{date}}.",
+    "seatsRefusing": "La tua installazione supera gli utenti previsti dalla licenza. Non è possibile aggiungere nuovi utenti e le funzionalità a pagamento sono disattivate finché non rimuovi alcuni utenti (disattivarli non libera una postazione) o installi una chiave con più utenti.",
     "syncEndingKeyEnded": "La tua chiave di licenza è scaduta il {{ended}}. Il periodo di tolleranza consente ai connettori a livello aziendale di continuare a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato.",
     "syncEndingKeyEnds": "La tua chiave di licenza scade il {{ended}}. Con il periodo di tolleranza, i connettori a livello aziendale continuano a copiare gli accessi dalle rispettive fonti fino al {{date}}. Dopo tale data, senza una nuova chiave, saranno limitati alle persone che li hanno creati. Nulla viene eliminato."
   },
@@ -12587,7 +12641,9 @@
         "localNote": "Su questo server. Niente da configurare",
         "s3Note": "Un bucket nel tuo account AWS",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Un contenitore nel tuo account Azure"
+        "azureBlobNote": "Un contenitore nel tuo account Azure",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Un bucket nel tuo progetto Google Cloud"
       },
       "app": {
         "question": "Quale app devo leggere per prima?",

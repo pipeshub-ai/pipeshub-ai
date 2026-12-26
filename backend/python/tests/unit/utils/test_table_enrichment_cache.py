@@ -195,7 +195,7 @@ async def test_the_excel_summary_is_paid_once_per_record(store: MemoryResultStor
 
 @pytest.mark.parametrize("truncation", [{"finish_reason": "length"}, {"stop_reason": "max_tokens"}])
 async def test_a_truncated_excel_summary_is_not_stored(store: MemoryResultStore, truncation: dict[str, str]) -> None:
-    """The Excel parser has its own truncation check (QA-S7a-7); a cut summary is paid again, never served."""
+    """The Excel parser has its own truncation check; a cut summary is paid again, never served."""
     table = {"headers": ["name", "qty"], "data": [[{"header": "name", "value": "bolt"}, {"header": "qty", "value": 10}]]}
     parser = _excel(CountingModel("indexing", reply="Cut o", metadata=truncation))
     with record_in_flight(ORG, REC):
@@ -207,7 +207,7 @@ async def test_a_truncated_excel_summary_is_not_stored(store: MemoryResultStore,
 async def test_a_stored_value_that_no_longer_decodes_is_a_miss_that_is_replaced(
     store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """QA-S7a-3 (probe q6): a schema change without a kind-version bump must not raise at the call site."""
+    """A schema change without a kind-version bump must not raise at the call site."""
     import json
 
     from app.services.paid_cache.keys import KIND_TABLE_ROWS
@@ -239,7 +239,6 @@ async def test_a_stored_value_that_no_longer_decodes_is_a_miss_that_is_replaced(
 
 
 async def test_csv_header_detection_and_generation_are_cached(store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.parsers.csv import csv_parser
 
     detections, generations = _Calls(), _Calls()
 
@@ -250,7 +249,7 @@ async def test_csv_header_detection_and_generation_are_cached(store: MemoryResul
         generations.n += 1
         return TableHeaders(headers=["a", "b"])
 
-    monkeypatch.setattr(csv_parser, "invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
     llm = CountingModel("indexing")
     parser = _csv()
     with record_in_flight(ORG, REC):
@@ -263,12 +262,11 @@ async def test_csv_header_detection_and_generation_are_cached(store: MemoryResul
 
 
 async def test_a_header_list_of_the_wrong_length_is_not_stored(store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.parsers.csv import csv_parser
 
     async def structured(llm: object, messages: list, model: type) -> object:
         return TableHeaders(headers=["only-one"])
 
-    monkeypatch.setattr(csv_parser, "invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
     with record_in_flight(ORG, REC):
         await _csv().generate_headers_with_llm([["bolt", "10"]], 2, CountingModel("indexing"))
 
@@ -276,7 +274,6 @@ async def test_a_header_list_of_the_wrong_length_is_not_stored(store: MemoryResu
 
 
 async def test_excel_header_detection_is_cached(store: MemoryResultStore, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app.modules.parsers.excel import excel_parser
 
     calls = _Calls()
 
@@ -284,7 +281,7 @@ async def test_excel_header_detection_is_cached(store: MemoryResultStore, monkey
         calls.n += 1
         return ExcelHeaderDetection(has_headers=True, num_header_rows=1, confidence="high", reasoning="top row")
 
-    monkeypatch.setattr(excel_parser, "invoke_with_structured_output_and_reflection", structured)
+    monkeypatch.setattr("app.utils.streaming.invoke_with_structured_output_and_reflection", structured)
     llm = CountingModel("indexing")
     parser = _excel(llm)
     with record_in_flight(ORG, REC):

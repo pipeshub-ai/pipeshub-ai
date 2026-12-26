@@ -156,6 +156,7 @@ from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
 from harness_core.activity import BoundedCommandActivity
@@ -189,6 +190,7 @@ from harness_core.gateway.asking import asks_person
 from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
+from harness_core.journal.children import workspace_of_run
 from harness_core.journal.types import (
     AGENT_READS,
     KNOWLEDGE_EXPORTS,
@@ -312,7 +314,9 @@ class DurableEngineServices:
     clock: Clock
     placeholder_key: bytes = field(repr=False)
     # Skills a run pins, resolved and seeded by the controller; ``None``: the run gets none.
-    skill_bundles_for: Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str], SkillBundleBuilder] | None = None
+    skill_bundles_for: (
+        Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str, str], SkillBundleBuilder] | None
+    ) = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     # P9: spans of sandbox acquires and tool calls (``HARNESS_OTEL``; none by default).
     tracer: HarnessTracer = NOOP_TRACER
@@ -1213,7 +1217,8 @@ class PipesHubEngineAssembler:
             from harness_core.skills.memory import InMemorySkillContentSource
 
             return StoredSkillBundleBuilder(source=InMemorySkillContentSource(), objects=objects, workspaces=workspaces)
-        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id)
+        workspace_id = workspace_of_run(claim.spec, claim.session_id)
+        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id, workspace_id)
 
 
 def granted_capabilities(catalog: Any) -> Callable[[], Awaitable[Mapping[str, JsonValue]]]:  # noqa: ANN401 - Catalog
@@ -1303,7 +1308,7 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
         return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
-    rendered = render_memories(given)
+    rendered = render_memories(given, zone=resolve_zone(run.timezone))
     log.info(
         "memory.recalled",
         pinned=len(recalled),

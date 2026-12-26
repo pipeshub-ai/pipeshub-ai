@@ -108,7 +108,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
   const get = async (run: HarnessRun) =>
     (await h.service.get(run.orgId, run.runId)) as HarnessRun;
 
-  it('QA-AD-1: two sweepers racing at the deadline expire the approval once, and neither fails the run', async () => {
+  it('two sweepers racing at the deadline expire the approval once, and neither fails the run', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     h.setNow(EXPIRES_AT);
     const counts = await Promise.all([
@@ -121,7 +121,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect(await h.service.sweep(10)).to.equal(0);
   });
 
-  it('QA-AD-5: an expiry that uses up the bound leaves the store sweep for the next tick', async () => {
+  it('an expiry that uses up the bound leaves the store sweep for the next tick', async () => {
     const overdue = await h.claim(
       (
         await h.admit({
@@ -140,7 +140,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect((await get(overdue)).status).to.equal('running');
   });
 
-  it('QA-AD-6: a wait that comes due after the expiry listed nothing is left to the next pass, not failed', async () => {
+  it('a wait that comes due after the expiry listed nothing is left to the next pass, not failed', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     const store = h.backend.executionStore;
     const list = store.approvalWaitsDue.bind(store);
@@ -155,7 +155,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect(await resolved(run)).to.deep.equal([['ix.approve.t2.0', 'expired']]);
   });
 
-  it('QA-AD-7: an expiry that never succeeds leaves the run to the ordinary deadline failure after the grace', async () => {
+  it('an expiry that never succeeds leaves the run to the ordinary deadline failure after the grace', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     h.backend.executionStore.approvalWaitsDue = async () => [];
     h.setNow(EXPIRES_AT + APPROVAL_EXPIRY_GRACE_MS);
@@ -163,7 +163,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     expect((await get(run)).status).to.equal('failed');
   });
 
-  it('QA-AD-2: a person decides between the sweeper listing the run and expiring it: the decision stands, nothing fails', async () => {
+  it('a person decides between the sweeper listing the run and expiring it: the decision stands, nothing fails', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     const store = h.backend.executionStore;
     const list = store.approvalWaitsDue.bind(store);
@@ -192,7 +192,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     ]);
   });
 
-  it('QA-AD-3: a run cancelled while it waits is never resumed by the expiry', async () => {
+  it('a run cancelled while it waits is never resumed by the expiry', async () => {
     const run = await waiting([['ix.approve.t2.0', 'approval']]);
     h.setNow(ASKED_AT + HOUR);
     await h.service.control({
@@ -222,7 +222,7 @@ describe('APPROVAL-DEADLINE QA (adversarial)', () => {
     ],
     ['a connect', [['ix.connect.t2.0', 'connect']]],
   ] as const) {
-    it(`QA-AD-4: ${label} is not an approval and does not expire at the approval wait`, async () => {
+    it(`${label} is not an approval and does not expire at the approval wait`, async () => {
       const run = await waiting(asks);
       h.setNow(EXPIRES_AT);
       await h.service.sweep(10);

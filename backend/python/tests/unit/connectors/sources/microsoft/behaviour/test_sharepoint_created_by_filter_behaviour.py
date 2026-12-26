@@ -966,7 +966,7 @@ class TestReindexMore:
         assert "a1" in published(db)
 
 
-# ---- a value keeps what it resolved to (D-11, D-14) ------------------------------------------------------------------
+# ---- a value keeps what it resolved to ------------------------------------------------------------------
 
 ANA_FILES = {"a1", "a3", "x1"}
 RESOLVED = f"/services/connectors/{CONNECTOR_ID}/sharepoint/created_by_resolved"

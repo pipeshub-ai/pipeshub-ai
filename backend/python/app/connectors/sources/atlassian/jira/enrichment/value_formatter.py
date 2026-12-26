@@ -468,6 +468,11 @@ def restrict_cross_issue_refs(
     return {**issue, "fields": fields}
 
 
+def ticket_line_values(base_context: str) -> dict[str, str]:
+    """Label -> value of the ticket's own lines, which ``enrich_from_issue`` shows in place of the live ones."""
+    return {label: line.split(": ", 1)[1] for label, line in _parse_ticket_info_lines(base_context).items()}
+
+
 def enrich_from_issue(
     base_context: str,
     issue: dict[str, Any],

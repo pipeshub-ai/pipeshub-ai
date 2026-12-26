@@ -117,9 +117,6 @@
    "metadata_filter_clause",
    "time_range_filter_clause"
   ],
-  "_get_knowledge_hub_access_v3": [
-   "self._kh_gate_cypher()"
-  ],
   "_get_virtual_ids_for_connector": [
    "matches",
    "metadata_filter_clause",
@@ -242,7 +239,6 @@
   ],
   "_kh_v3_child_rule": [
    "_cypher_read_by_app(c)",
-   "deleted(c, state=state)",
    "from_app",
    "hides(p, state=state)",
    "hop",
@@ -303,9 +299,6 @@
    "_cypher_read_by_app(\"kh_n\")",
    "below_declared(\"kh_n\", \"b\")",
    "below_seed(\"kh_n\", \"e\")",
-   "deleted(\"cb\", state=state)",
-   "deleted(\"dg\", state=state)",
-   "deleted(\"kh_n\", state=state)",
    "from_app(\"dg\", \"g\")",
    "from_app(\"kh_n\", \"a\")",
    "hides(\"dg\", state=state)",
@@ -360,6 +353,9 @@
   "_record_linked_entities": [
    "_cypher_by_id(\"rec\", \"Record\", \"$record_id\")",
    "fields"
+  ],
+  "_record_query_attribute_kept": [
+   "name"
   ],
   "_record_query_cypher": [
    "carry",
@@ -454,7 +450,6 @@
    "condition"
   ],
   "below_declared": [
-   "deleted(v, state=state)",
    "hides(mg, state=state)",
    "mg",
    "v"
@@ -678,6 +673,9 @@
   "get_knowledge_hub_access_context_v2": [
    "self._kh_gate_cypher()"
   ],
+  "get_knowledge_hub_access_v3": [
+   "self._kh_gate_cypher()"
+  ],
   "get_knowledge_hub_connector_page_v3": [
    "\" AND \".join(conditions)",
    "\"CASE WHEN sentinel OR node IS NULL THEN false ELSE \" + own_from_app() + \" END\" if scoped_start and not flatten else \"false\"",
@@ -695,11 +693,6 @@
    "_cypher_read_by_app('kh_sn')",
    "by_probe(placeholder_test(\"node\", walked_from_app(\"node\"), listing=True))",
    "child_rule(\"ca\", \"pa\")",
-   "deleted(\"cb\", state=state)",
-   "deleted(\"cl\", state=state)",
-   "deleted(\"dg\", state=state)",
-   "deleted(\"mb\", state=state)",
-   "deleted(\"sd\", state=state)",
    "direct_hop",
    "enrich",
    "filter_clause",
@@ -789,6 +782,7 @@
   "get_record_query_rows": [
    "', '.join(named)",
    "entities",
+   "parents",
    "row"
   ],
   "get_record_taxonomy_links": [
@@ -871,9 +865,6 @@
   "list_accessible_artifacts": [
    "match + extra"
   ],
-  "list_user_knowledge_bases": [
-   "sort_direction"
-  ],
   "lock_external_app_memberships": [
    "holder",
    "match",
@@ -933,8 +924,7 @@
    "matches"
   ],
   "read_children": [
-   "sorted_out",
-   "sorted_out.replace(\"RETURN \", \"RETURN count(r) AS count, max(elementId(r)) AS last, \", 1)"
+   "sorted_out"
   ],
   "read_nodes": [
    "sorted_out"
@@ -972,7 +962,6 @@
   ],
   "seed": [
    "below_declared(v, tag)",
-   "deleted(v, state=state)",
    "from_app(v, tag)",
    "self._kh_v3_hidden_above(v, tag + 's')",
    "self._kh_v3_in_hidden_group(v, tag + 'm')",
