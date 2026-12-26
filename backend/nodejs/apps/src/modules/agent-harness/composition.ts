@@ -1,3 +1,4 @@
+import type { AskedAgainFor } from './ports/asked-again';
 import { envFlag } from '../../libs/utils/env-flags';
 import type {
   InboxCountPublisher,
@@ -12,6 +13,7 @@ import {
   createAuditChainStore,
   type HarnessAuditChain,
 } from '../../libs/repositories/agent-harness/audit';
+import type { ChatNodes } from './ports/chat-nodes';
 import type { OperatorStops, OrgStopReader } from './ports/operator-stops';
 import { bindOperatorControls } from './binders/operator-controls';
 import { bindRunLists } from './binders/run-lists';
@@ -40,6 +42,7 @@ import { AuditChainStore } from './ports/audit';
 import {
   MemoryEraser,
   MemoryStore,
+  PersonalAgentMemoryOptIns,
   PersonalMemoryChoice,
 } from './ports/memory-store';
 import type { RunFeedbackService } from './application/run-feedback';
@@ -61,6 +64,7 @@ import { InteractionService } from './application/interaction-service';
 import { SessionRunService } from './application/session-run-service';
 import { ActivityPanelSetting } from './ports/activity-panel';
 import { ActivityFrame } from './projection/activity';
+import type { LiveFrameIngest } from './application/live-frame-ingest';
 import { ApproverDirectory } from './ports/approver-directory';
 import { RunWakeup } from './ports/run-wakeup';
 import { noRunReady, RunReadyNotifier } from './ports/run-ready';
@@ -236,7 +240,12 @@ import {
 } from './ports/session-erasure';
 import { SessionErasureWorker } from './application/session-erasure';
 import { SessionForkService } from './application/session-fork-service';
-import { ArtifactCopier, SessionForkStore } from './ports/session-forks';
+import {
+  ArtifactCopier,
+  SessionForkStore,
+  ShownAnswers,
+  SourcesForCopier,
+} from './ports/session-forks';
 import { WorkspaceObjectBytes } from './ports/workspace-objects';
 import { DURABLE_TRANSACTION_OPTIONS } from '../../libs/repositories/agent-harness/durable-transaction/mongo';
 import { ConfigDocumentStore } from './ports/config-document-store';
@@ -313,6 +322,10 @@ import {
   bindEngineProfiles,
 } from './binders/policy-settings';
 import { bindDirectoryCaches } from './binders/directory-caches';
+import {
+  bindMemoryParts,
+  type MemoryPartServices,
+} from './binders/memory-parts';
 import { chatModelGroupsOf } from './binders/group-access';
 import type {
   ActorGroupMembership,
@@ -372,6 +385,7 @@ import {
   AGENT_HARNESS_MEMORIES,
   AGENT_HARNESS_NEXT_RUNS,
   AGENT_HARNESS_RETENTION_SWEEPER,
+  AGENT_HARNESS_MEMORY_PARTS,
   AGENT_HARNESS_RUN_ADMISSION_SERVICE,
   AGENT_HARNESS_ADMISSION_STORE,
   AGENT_HARNESS_EXECUTION_STORE,
@@ -517,6 +531,8 @@ export interface AgentHarnessDependencies {
     setting: ActivityPanelSetting;
     bus: LiveBus<ActivityFrame> | null;
   };
+  /** Fills `liveBus` and `activity.bus` from the workers' posts, on an install without a Redis server. */
+  liveFrames?: LiveFrameIngest | null;
   /** Wakes a worker holding a call for approval (P2.6c); absent: it sees the decision at its next poll. */
   wakeup?: RunWakeup | null;
   /** Tells idle claimers a run became claimable, after its commit (LAT1); absent: they find it at their next poll. */
@@ -634,7 +650,11 @@ export interface AgentHarnessDependencies {
     store: SessionForkStore<StoreSession>;
     artifacts: ArtifactCopier;
     objects: WorkspaceObjectBytes;
+    sources: SourcesForCopier;
+    shown?: ShownAnswers;
   };
+  /** A regenerated answer's question as its actor may ask it again. Absent: an actor regenerates only their own. */
+  askedAgain?: AskedAgainFor;
   /**
    * Scheduled and triggered runs (P8a): who a schedule acts as (read at each
    * firing), its Labs switch, how its actor is told about an approval, and
@@ -672,6 +692,17 @@ export interface AgentHarnessDependencies {
    * `teamMembershipChanged` / `agentChanged` drop the directory caches, and the
    * directory those caches front. Absent: no directory caches are bound.
    */
+  /**
+   * MEM-V2 V1.1: the `conversation-changes` consumers of the parts layer (one per index, all in the group
+   * `memory-part-registry`). Absent: no registry consumer or reconciler runs.
+   */
+  memoryParts?: {
+    consumer: (index: number) => IMessageConsumer;
+    /** Consumers per process; absent: 32. */
+    concurrency?: number;
+    /** Memory's chat nodes in the graph (CHAT-3), kept by the reconciler; absent: none are kept. */
+    chatNodes?: ChatNodes;
+  };
   directory?: {
     events: () => IMessageConsumer;
     membership: MembershipPort;
@@ -694,6 +725,8 @@ export interface AgentHarnessDependencies {
     store?: MemoryStore & MemoryEraser;
     /** Each person's own memory switch; absent: nobody can turn their memory off. */
     choices?: PersonalMemoryChoice;
+    /** The agents each person let read their memory; absent: no serve gate is bound. */
+    optIns?: PersonalAgentMemoryOptIns;
   };
   erasure?: {
     /** Also read before every erasure step: a live conversation is never erased (E7B). */
@@ -1008,6 +1041,7 @@ export const AGENT_HARNESS_BINDERS: readonly HarnessBinder[] = [
   bindRunLists,
   bindPublications,
   bindDirectoryCaches,
+  bindMemoryParts,
   bindControlPlaneAdmin,
   bindRunFeedback,
   bindInbox,
@@ -1447,6 +1481,7 @@ export function startAgentHarnessBackgroundServices(
     recordCapabilitySettlement(() => capabilities.settled());
   }
   startCapabilityRepair(container);
+  startMemoryParts(container);
   const sweeper = new RunSweeper({
     executions: container.get<ExecutionService>(
       AGENT_HARNESS_EXECUTION_SERVICE,
@@ -1502,6 +1537,20 @@ export function startAgentHarnessBackgroundServices(
       .toConstantValue(linkWatch);
     startEditionWorkers(container);
   }
+}
+
+/** MEM-V2 V1.1: the parts registry's change consumer and its hourly reconciler; a consumer that cannot start is logged and the reconciler still repairs. */
+function startMemoryParts(container: Container): void {
+  if (!container.isBound(AGENT_HARNESS_MEMORY_PARTS)) return;
+  const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+  parts.reconciler.start();
+  parts.consumer.start().catch((error: unknown) => {
+    container
+      .get<Logger>('Logger')
+      .error('memory_parts.consumer_start_failed', {
+        errorType: error instanceof Error ? error.name : typeof error,
+      });
+  });
 }
 
 /** Seals the plaintext queries stored before LCFIX and drops `/review` diffs from messages (LC2FIX); a failure is logged and the next boot resumes it. */
@@ -1703,6 +1752,10 @@ async function stopBackgroundServicesOnce(container: Container): Promise<void> {
   }
   if (container.isBound(AGENT_HARNESS_RUN_SWEEPER)) {
     await container.get<RunSweeper>(AGENT_HARNESS_RUN_SWEEPER).stop();
+  }
+  if (container.isBound(AGENT_HARNESS_MEMORY_PARTS)) {
+    const parts = container.get<MemoryPartServices>(AGENT_HARNESS_MEMORY_PARTS);
+    await Promise.all([parts.consumer.stop(), parts.reconciler.stop()]);
   }
   if (container.isBound(AGENT_HARNESS_ERASURE_WORKER)) {
     await container

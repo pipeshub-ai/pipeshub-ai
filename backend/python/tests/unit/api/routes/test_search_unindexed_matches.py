@@ -22,6 +22,8 @@ from app.agents.actions.knowledge_graph.ops.outside_dates import (
 )
 from app.api.routes import search as search_route
 from app.api.routes.search import RetrieveQuery, SearchQuery, retrieve, search
+from app.modules.retrieval.degraded_notice import STORAGE_INCOMPLETE_MESSAGE
+from app.modules.retrieval.retrieval_service import SEARCH_STORAGE_OUTAGE_MESSAGE
 from app.modules.retrieval.selection_scope import SelectionScope, within_connection
 from app.modules.retrieval.title_hits import UnindexedMatch
 from app.services.graph_db.interface.graph_db_provider import STRICT_SCOPE_FILTER_KEY
@@ -382,3 +384,32 @@ async def test_a_failed_name_lookup_is_one_text_free_line(caplog: pytest.LogCapt
         (line,) = [r for r in caplog.records if r.getMessage() == "title_lookup.failed"]
         assert "Traceback" in line.exc_text and "KeyError: <message omitted>" in line.exc_text
     assert_text_free(caplog.records, *SENTINELS)
+
+
+class TestAStorageOutage:
+    """The name lookup reads no stored content, so an outage of storage does not cost what it found."""
+
+    OUTAGE = {
+        "searchResults": [], "records": [], "status": "storage_unavailable", "status_code": 503,
+        "message": SEARCH_STORAGE_OUTAGE_MESSAGE, "searchIncomplete": STORAGE_INCOMPLETE_MESSAGE, "searchDegraded": True,
+    }
+
+    @pytest.mark.asyncio
+    async def test_records_found_by_name_are_an_incomplete_answer(self) -> None:
+        status, body, _ = await _search(self.OUTAGE, [_match()])
+        assert status == 200 and body["status"] == "success"
+        assert [m["recordId"] for m in body["unindexedMatches"]] == ["r2"]
+        assert body["searchIncomplete"] == STORAGE_INCOMPLETE_MESSAGE
+        assert body["message"].startswith(f"{STORAGE_INCOMPLETE_MESSAGE} 1 record(s) matched by name only")
+        assert "No indexed content matched" not in body["message"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("by_name", [[], None])
+    async def test_nothing_found_by_name_stays_the_outage(self, by_name: list[UnindexedMatch] | None) -> None:
+        status, body, _ = await _search(self.OUTAGE, by_name)
+        assert (status, body["status"], body["message"]) == (503, "storage_unavailable", SEARCH_STORAGE_OUTAGE_MESSAGE)
+
+    @pytest.mark.asyncio
+    async def test_another_outage_still_stops_the_lookup(self) -> None:
+        status, body, _ = await _search({**self.OUTAGE, "status": "search_index_unavailable"}, [_match()])
+        assert status == 503 and "unindexedMatches" not in body

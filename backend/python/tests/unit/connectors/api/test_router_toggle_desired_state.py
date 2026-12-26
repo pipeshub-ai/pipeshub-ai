@@ -40,9 +40,19 @@ def _instance(**overrides: object) -> dict[str, Any]:
     }
 
 
-def _graph() -> AsyncMock:
+def _api_view(stored: dict[str, Any]) -> dict[str, Any]:
+    """What the registry answers for a stored connector: its API view leaves the admin-off marker out."""
+    return {k: v for k, v in stored.items() if k not in ("adminOffAt", "configSaveOffAt")}
+
+
+def _graph(stored: dict[str, Any] | None = None) -> AsyncMock:
+    connector = _instance() if stored is None else stored
+
+    async def get_document(key: str, collection: str, *_a: object, **_k: object) -> dict[str, Any]:
+        return connector if collection == "apps" else {"_key": "o1", "accountType": "free"}
+
     graph = AsyncMock()
-    graph.get_document = AsyncMock(return_value={"_key": "o1", "accountType": "free"})
+    graph.get_document = AsyncMock(side_effect=get_document)
     graph.begin_transaction = AsyncMock(return_value="txn1")
     graph.increment_node_field = AsyncMock(return_value=7)
     return graph
@@ -51,9 +61,10 @@ def _graph() -> AsyncMock:
 async def _toggle(body: dict[str, Any], **instance: object) -> tuple[dict[str, Any], MagicMock, AsyncMock]:
     from app.connectors.api.router import toggle_connector_instance
 
-    request, graph = _request(body), _graph()
+    stored = _instance(**instance)
+    request, graph = _request(body), _graph(stored)
     registry = request.app.state.connector_registry
-    registry.get_connector_instance = AsyncMock(return_value=_instance(**instance))
+    registry.get_connector_instance = AsyncMock(return_value=_api_view(stored))
     registry.update_connector_instance = AsyncMock(return_value={"updatedAtTimestamp": 1000})
     with patch(_BETA_PATCH, new_callable=AsyncMock), patch(_EVICT_PATCH, new_callable=AsyncMock), \
          patch(_CONFIG_PATCH, return_value=AsyncMock()), patch(_FILTERS_PATCH, new_callable=AsyncMock), \
@@ -72,7 +83,9 @@ def _assert_nothing_written(request: MagicMock, graph: AsyncMock) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_active", [True, False])
 async def test_a_sync_request_for_the_current_state_changes_nothing(is_active: bool) -> None:
-    result, request, graph = await _toggle({"type": "sync", "enabled": is_active}, isActive=is_active)
+    # An off connector already carries the admin-off marker its first off wrote (test_connector_records_when_off.py).
+    marker = {} if is_active else {"adminOffAt": 1}
+    result, request, graph = await _toggle({"type": "sync", "enabled": is_active}, isActive=is_active, **marker)
 
     assert result["success"] is True
     assert result["enabled"] is is_active and result["changed"] is False
@@ -84,7 +97,7 @@ async def test_a_retried_enable_does_not_turn_the_connector_back_off() -> None:
     """The case a flip gets wrong: the first enable landed, and its retry finds the connector on."""
     first, request, _ = await _toggle({"type": "sync", "enabled": True}, isActive=False)
     assert first["changed"] is True and first["enabled"] is True
-    update = request.app.state.connector_registry.update_connector_instance.await_args
+    update = request.app.state.connector_registry.update_connector_instance.await_args_list[0]   # the flip; the handoff writes follow
     assert update.kwargs["updates"]["isActive"] is True
 
     retry, request, graph = await _toggle({"type": "sync", "enabled": True}, isActive=True)

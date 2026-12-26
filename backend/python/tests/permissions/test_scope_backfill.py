@@ -10,7 +10,6 @@ from dataclasses import replace
 import pytest
 
 from app.core import org_context as oc
-from app.services.permissions.mode import ENV_SCOPE_FIELDS
 from app.services.permissions.scope_fields import (
     ENV_SCOPE_GENERATION,
     SCOPE_FIELDS_VERSION,
@@ -50,7 +49,7 @@ class Killed(BaseException):
 
 @pytest.fixture(autouse=True)
 def flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 async def setup(page_size: int = 100) -> tuple[InMemoryVectorDB, Loaded, ScopeBackfill, str]:
@@ -64,7 +63,7 @@ def keys_of(vdb) -> list[set[str]]:
 
 
 async def test_the_flag_off_refuses_and_touches_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ENV_SCOPE_FIELDS, raising=False)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     vdb, loaded, job, app = await setup()
     loaded.graph.stamps.failure = AssertionError("no graph read while the fields are off")
     with pytest.raises(ScopeFieldsOff):
@@ -148,6 +147,11 @@ async def test_a_graph_that_cannot_be_read_marks_the_points_stale_and_never_gues
         return await real(org, ids)
 
     loaded.graph.stamps.nodes = flaky  # type: ignore[method-assign]
+
+    async def projection_down(org: str, ids: frozenset[str]) -> tuple[dict, dict]:
+        raise RuntimeError("graph down")      # the projector's read (`closure_step`) fails as well
+
+    loaded.graph.stamps.closure_step = projection_down  # type: ignore[method-assign]
     p = await job.run_connector(ORG, app)
     assert p.stale > 0
     assert all(f in (None, STALE_SCOPE) for f in (await read_stamps(vdb, loaded)).values())
@@ -235,12 +239,12 @@ async def test_a_done_checkpoint_of_an_older_generation_is_not_done(monkeypatch:
     vdb, loaded, job, app = await setup()
     assert (await job.run_connector(ORG, app)).state == DONE
     assert loaded.graph.app_docs[app]["scopeBackfillGeneration"] == 1
-    monkeypatch.delenv(ENV_SCOPE_FIELDS)
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", False)
     want = await expected(loaded)
     target = next(i for i, n in loaded.graph.stamps.node_map.items() if n.kind == "record" and n.vrid and want.get(n.vrid) == ScopeFields.container())
     n = loaded.graph.stamps.node_map[target]
     loaded.graph.stamps.node_map = {**loaded.graph.stamps.node_map, target: replace(n, rule="RESTRICTED", granted=True)}
-    monkeypatch.setenv(ENV_SCOPE_FIELDS, "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
     assert (await job.run_connector(ORG, app)).state == DONE  # same generation: not read again, the old stamp stays
     assert (await read_stamps(vdb, loaded))[n.vrid] == ScopeFields.container()
     monkeypatch.setenv(ENV_SCOPE_GENERATION, "2")
@@ -384,6 +388,11 @@ async def test_a_page_written_again_after_a_failure_is_not_counted_twice() -> No
         return await real_nodes(org, ids)
 
     loaded.graph.stamps.nodes = flaky  # type: ignore[method-assign]
+
+    async def projection_down(org: str, ids: frozenset[str]) -> tuple[dict, dict]:
+        raise RuntimeError("graph down")      # the projector's read (`closure_step`) fails as well
+
+    loaded.graph.stamps.closure_step = projection_down  # type: ignore[method-assign]
     real_save, saves = job._checkpoints.save, {"n": 0}
 
     async def save_once_failing(a: str, p: scope_backfill.Progress, lease: object = None) -> None:
@@ -865,6 +874,23 @@ async def test_a_connector_is_exact_only_when_the_pass_left_no_legacy_or_stale_p
     assert p.state == DONE and p.exact is exact and (p.legacy == 0 and p.stale == 0) is exact
     assert loaded.graph.app_docs[app]["scopeBackfillExact"] is exact
     assert (await status(loaded.graph, ORG, app)).exact is exact       # and it reads back
+
+
+async def test_a_pass_writes_legacy_over_the_stamp_of_a_record_deleted_since_and_stays_exact() -> None:
+    """The product's delete path removes such a point; until it runs, a pass that sees the record deleted must not leave its old stamp."""
+    vdb = InMemoryVectorDB()
+    loaded = await load(vdb, COLL, {"w": CASES["stamped:KB-C-01"]})
+    app, job = loaded.apps[0], ScopeBackfill(loaded.graph, vdb, loaded.locator, log, clock=advancing_clock())
+    assert (await job.run_connector(ORG, app)).exact
+    stamped = await read_stamps(vdb, loaded)
+    vrid, (rid,) = next((v, tuple(recs)) for v, recs in loaded.records.items() if len(recs) == 1 and (f := stamped[v]) is not None and f.exact)
+    nodes = loaded.graph.stamps.node_map
+    nodes[rid] = replace(nodes[rid], deleted=True)
+    p = await job.run_connector(ORG, app, restart=True)
+    got = await read_stamps(vdb, loaded)
+    assert got[vrid] == ScopeFields.legacy()
+    assert p.exact      # (a deleted record's point is not one a reader can be shown: it costs the connector no exactness)
+    assert {v: f for v, f in got.items() if v != vrid} == {v: f for v, f in stamped.items() if v != vrid}
 
 
 def test_a_pass_that_is_not_done_is_not_exact() -> None:

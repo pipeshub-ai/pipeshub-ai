@@ -35,7 +35,7 @@ from app.agents.actions.knowledge_graph.views import (
     _trunc,
 )
 from app.agents.agent_loop.knowledge_graph_policy import knowledge_graph_policy_in
-from app.models.entities import resolve_weburl
+from app.models.entities import shown_web_url
 from app.models.source_dates import RecordDates
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.modules.named_entities.domain.config import load_named_entity_config
@@ -432,7 +432,8 @@ def record_line(
     dated = _listing_date(record)
     if dated:
         parts.append(f"{dated[0]}: {_compact_date(dated[1])}")
-    url = None if record.get("hideWeburl") else resolve_weburl(record.get("webUrl"), frontend_url)
+    url = shown_web_url(record.get("webUrl"), record.get("hideWeburl"), record.get("connectorName"),
+                        record.get("_key") or record.get("id"), frontend_url, connector_id=record.get("connectorId"))
     if url:
         parts.append(f"url={url}")
     return " | ".join(parts)

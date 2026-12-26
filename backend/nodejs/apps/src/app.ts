@@ -60,6 +60,7 @@ import {
 } from './libs/services/oauth-token-service.provider';
 import { requestContextMiddleware } from './libs/middlewares/request.context';
 import { accessLog } from './libs/middlewares/access-log.middleware';
+import { pageForItsDataAddress } from './libs/middlewares/page-data-address.middleware';
 import { precompressedStatic } from './libs/middlewares/precompressed-static.middleware';
 import {
   HEADER_CHANNEL,
@@ -83,7 +84,10 @@ import {
 import { PgInbox } from './libs/services/consumer-inbox';
 import { AuthTokenService } from './libs/services/authtoken.service';
 import { useRunTokenMinter } from './libs/services/token-class';
-import { OutboxDispatcher } from './libs/services/outbox/outbox.dispatcher';
+import {
+  OutboxDispatcher,
+  startOutboxDispatchers,
+} from './libs/services/outbox/outbox.dispatcher';
 import {
   JanitorRunner,
   buildJanitorTasks,
@@ -107,6 +111,9 @@ import { MigrationService } from './modules/configuration_manager/services/migra
 import { createOAuthRouter } from './modules/tokens_manager/routes/oauth.routes';
 import { createProcessMetricsServer } from './libs/services/process-metrics';
 import { KeyValueStoreService } from './libs/services/keyValueStore.service';
+import { getOrgRepository } from './libs/repositories/org';
+import type { SetupTokenService } from './modules/user_management/services/setup-token.service';
+import { withDeadline } from './modules/storage/utils/call-deadline';
 import { enforceDataEdition } from './libs/config/data-edition';
 import { installOrgErase } from './modules/user_management/services/org-erase.boot';
 import type { EntitiesEventProducer } from './modules/user_management/services/entity_events.service';
@@ -380,6 +387,9 @@ export function shareUserDeactivation(from: Container, to: Container): void {
   );
 }
 
+/** How long start-up waits for each step of preparing the setup token. */
+const SETUP_TOKEN_STARTUP_DEADLINE_MS = 2_000;
+
 export class Application {
   private app: Express;
   private headerPolicy?: SecurityHeaderPolicy;
@@ -397,6 +407,7 @@ export class Application {
   private notificationContainer!: Container;
   private desktopProxyContainer!: Container;
   private outboxDispatcher: OutboxDispatcher | null = null;
+  private changeRowsDispatcher: OutboxDispatcher | null = null;
   private janitor: JanitorRunner | null = null;
   private scheduleRepairTimer: NodeJS.Timeout | null = null;
   private serviceWatchTimer: NodeJS.Timeout | null = null;
@@ -675,13 +686,12 @@ export class Application {
       // this is what actually delivers them. Without it running, events queue
       // durably and nothing reaches the permission graph, so it starts with
       // the application rather than on first use.
-      this.outboxDispatcher = new OutboxDispatcher(
-        this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
-        this.logger,
-        undefined,
-        () => dependencyHealth.report('broker'),
-      );
-      this.outboxDispatcher.start();
+      [this.outboxDispatcher, this.changeRowsDispatcher] =
+        startOutboxDispatchers(
+          this.entityManagerContainer.get<IMessageProducer>('MessageProducer'),
+          this.logger,
+          () => dependencyHealth.report('broker'),
+        );
 
       // Mongo expires old notifications by itself; on PostgreSQL the janitor's ttlSweep task does it (as the jobs role).
       // The consumer inbox needs it too: it prunes the inbox past the replay window.
@@ -711,6 +721,7 @@ export class Application {
       // Serve static frontend files\
       const publicDir = path.join(__dirname, 'public');
       const staticAssetPrefix = `${path.sep}_next${path.sep}static${path.sep}`;
+      this.app.use(pageForItsDataAddress());
       this.app.use(precompressedStatic(publicDir));
       this.app.use(
         express.static(publicDir, {
@@ -1431,11 +1442,36 @@ export class Application {
     })();
   }
 
+  // A new install prints or points at its setup token. Only a preset token that could never be accepted stops
+  // start-up. A count or a store that fails or is slow does not: org creation still demands the token, and makes it
+  // if this could not.
+  private async announceSetupToken(): Promise<void> {
+    const bounded = <T>(work: Promise<T>): Promise<T> =>
+      withDeadline(work, SETUP_TOKEN_STARTUP_DEADLINE_MS, 'setup token');
+    let setupTokens: SetupTokenService;
+    try {
+      if ((await bounded(getOrgRepository().countLive())) > 0) return;
+      setupTokens =
+        this.entityManagerContainer.get<SetupTokenService>('SetupTokenService');
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+      return;
+    }
+    setupTokens.assertPresetUsable();
+    try {
+      await bounded(setupTokens.announce());
+    } catch (error) {
+      this.logger.warn('Could not prepare the setup token', { error });
+    }
+  }
+
   async start(): Promise<void> {
     try {
       // Sessions are timed by the document store's clock: read its offset before the first request can start one. If it
       // cannot be read yet, the server still starts; starting or ending a session answers 503 until a read succeeds.
       await ensureSessionClock().catch(() => undefined);
+      // Before the server listens, so a sign-up never arrives ahead of the token it needs.
+      await this.announceSetupToken();
       // Before the server listens: records that the session-end records are being rewritten (the wait is bounded, and a failure never stops start-up).
       // A record held for retry is dropped, not written, once its organisation has been erased.
       setHeldRecordGuard(erasedByNow);
@@ -1632,8 +1668,12 @@ export class Application {
       // producer one of them owns.
       // Awaited: a pass in flight is publishing through a producer the
       // containers below are about to disconnect.
-      await this.outboxDispatcher?.stop();
+      await Promise.all([
+        this.outboxDispatcher?.stop(),
+        this.changeRowsDispatcher?.stop(),
+      ]);
       this.outboxDispatcher = null;
+      this.changeRowsDispatcher = null;
       await this.janitor?.stop();
       this.janitor = null;
 

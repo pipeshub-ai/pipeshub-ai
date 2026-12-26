@@ -82,7 +82,7 @@ class SlackFullSyncKeepMixin:
         pending_before = list(pending_threads)
         handled_ts: set[str] = set()
         if deferred_threads:
-            self.logger.info(
+            self.logger.debug(
                 f"Processing {len(deferred_threads)} deferred threads for channel {channel_id}"
             )
             for dt in deferred_threads:
@@ -122,7 +122,7 @@ class SlackFullSyncKeepMixin:
                         or self._thread_lost_messages(dt.msg, sp_data or {})
                     )
                     if read_in_full:
-                        self.logger.info(
+                        self.logger.debug(
                             f"[DeferredThread] Processing thread parent ts={ts}, "
                             f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (full)"
                         )
@@ -130,7 +130,7 @@ class SlackFullSyncKeepMixin:
                             dt.msg, dt.ctx, dt.rg_id
                         )
                     else:
-                        self.logger.info(
+                        self.logger.debug(
                             f"[DeferredThread] Processing thread parent ts={ts}, "
                             f"reply_count={dt.msg.get('reply_count')}, channel={dt.ctx.channel_id} (incremental)"
                         )
@@ -201,7 +201,7 @@ class SlackFullSyncKeepMixin:
             await self.messages_sync_point.update_sync_point(
                 sync_key, {"last_sync_time": newest_ts}
             )
-            self.logger.info(f"Checkpoint updated for {channel_id}: ts={newest_ts}")
+            self.logger.debug(f"Checkpoint updated for {channel_id}: ts={newest_ts}")
 
         self.logger.info(f"{total_msgs} messages synced for {channel_id}")
 
@@ -416,7 +416,7 @@ class SlackFullSyncKeepMixin:
                 (m for m in resp.data.get("messages", []) if m.get("ts") == ts), None
             )
             if not parent or not parent.get("reply_count"):
-                self.logger.info(
+                self.logger.debug(
                     f"Thread ts={ts} in {channel_id} has no replies left to read; no longer retried"
                 )
                 return True

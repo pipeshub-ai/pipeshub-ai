@@ -47,8 +47,10 @@ import {
 import { ChildInteractions, StateFrame } from './child-interactions';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
-import { RunProjector } from './run-projector';
+import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
+import { mayReceiveMeasurementFrames } from '../../user_management/services/user-admin.service';
 import { type AnswerAccess, AUDIENCE_VIEWS } from './audiences';
+import { writerOf } from '../../../libs/repositories/conversation/chat-files';
 import { conversationLink } from '../domain/run-end-notice';
 import {
   RunJournalFollowing,
@@ -80,6 +82,8 @@ import {
  */
 
 const HEARTBEAT_MS = 15_000;
+/** Unsent bytes at which a client counts as not keeping up. One catch-up burst alone fills Node's socket buffer. */
+const MAX_UNSENT_BYTES = 1024 * 1024;
 const ARTIFACT_PRESENTED = 'x.pipeshub.artifact.presented';
 
 const TERMINAL_EVENTS = new Set([
@@ -90,7 +94,7 @@ const TERMINAL_EVENTS = new Set([
 ]);
 
 export interface FrameSink {
-  /** False when the client is not keeping up (Node's socket buffer is full). */
+  /** False when Node's socket buffer is full; `pending` says by how much. */
   write(chunk: string): boolean;
   end(): void;
   onDrain(listener: () => void): void;
@@ -256,6 +260,8 @@ class RunStream implements StreamHandle {
    * owner): null while the run is still going, whose tools just read it with the owner's permission.
    */
   private owner: OwnerRecords | null = null;
+  /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
+  private measurementFrames: boolean | null = null;
   /** What the run's calls read, and the sources the owner's access was decided on. */
   private readonly ownerReads = new RunReads();
   private readonly ownerSources = new Map<string, CheckedSource>();
@@ -376,7 +382,30 @@ class RunStream implements StreamHandle {
     await this.decideOwnerRecords(events);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
+    await this.decideMeasurementFrames(events);
     return events;
+  }
+
+  /**
+   * The run's measurement frames go to a reader who may see them now, by their stored record, whoever admitted the
+   * run: asked once, when a read first brings one. Another audience never reads them (`audiences.ts`).
+   */
+  private async decideMeasurementFrames(
+    events: readonly JournalEvent[],
+  ): Promise<void> {
+    const run = this.request.run;
+    if (this.measurementFrames !== null || this.request.audience !== 'owner')
+      return;
+    if (
+      !events.some(
+        (e) => e.runId === run.runId && e.type === TELEMETRY_RECORDED,
+      )
+    )
+      return;
+    this.measurementFrames = await mayReceiveMeasurementFrames({
+      userId: this.request.viewerId ?? run.actorId,
+      orgId: run.orgId,
+    });
   }
 
   /**
@@ -529,7 +558,7 @@ class RunStream implements StreamHandle {
     const owner = conversation['initiator'];
     const foreign = (
       (conversation['messages'] ?? []) as Array<Record<string, unknown>>
-    ).filter((row) => String(row['senderId'] ?? owner) !== userId);
+    ).filter((row) => String(writerOf(row) ?? owner) !== userId);
     const decided = this.deps.sharedCitations.checksRecords();
     const viewer = {
       authorization: this.request.authorization,
@@ -728,6 +757,7 @@ class RunStream implements StreamHandle {
         owner: () => this.owner,
         artifacts: () => this.artifacts,
         answer: () => this.answer,
+        measurementFrames: () => this.measurementFrames === true,
       },
       resumeAfter,
       {
@@ -1055,7 +1085,11 @@ class RunStream implements StreamHandle {
   private write(frame: ProjectedFrame): void {
     this.frames += 1;
     this.lastSentId = frame.id;
-    if (!this.sink.write(formatSseFrame(frame))) this.congested = true;
+    if (
+      !this.sink.write(formatSseFrame(frame)) &&
+      this.sink.pending >= MAX_UNSENT_BYTES
+    )
+      this.congested = true;
   }
 
   /** D-MCP-ASK, D-SLACK-ASK: an audience that cannot show a card ends its stream where the run waits on one. */

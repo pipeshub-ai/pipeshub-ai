@@ -63,6 +63,31 @@ def held_permission_skips() -> set[str] | None:
     return _held_permission_skips.get()
 
 
+# The records a connector withheld on purpose in the current reindex batch (left NOT_STARTED, not to be queued this
+# round: an issue that moved to another repository, say). The batch's recovery, which reindexes as stored what a failed
+# connector left NOT_STARTED, leaves these alone.
+_withheld_from_reindex: ContextVar[set[str] | None] = ContextVar("withheld_from_reindex", default=None)
+
+
+@contextmanager
+def reindex_withhold_scope() -> Iterator[set[str]]:
+    """A reindex batch's scope: yields the ids its connector withholds (``withhold_from_reindex``)."""
+    withheld: set[str] = set()
+    token = _withheld_from_reindex.set(withheld)
+    try:
+        yield withheld
+    finally:
+        _withheld_from_reindex.reset(token)
+
+
+def withhold_from_reindex(record_id: str) -> None:
+    """Note that the connector leaves this record unqueued this round on purpose. Outside a reindex batch it does
+    nothing."""
+    withheld = _withheld_from_reindex.get()
+    if withheld is not None:
+        withheld.add(record_id)
+
+
 class RecordOutcome(StrEnum):
     NEW = "new"                # not stored before, or stored only as a placeholder
     UPDATED = "updated"        # stored before; its source revision changed, or it came back from the trash

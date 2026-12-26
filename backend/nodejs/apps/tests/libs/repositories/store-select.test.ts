@@ -136,7 +136,9 @@ describe('DOC_STORE switch', () => {
       expect(keys()).to.deep.equal(withEdition(shipped.filter((b) => b !== 'integrations')))
       process.env.DOC_STORE_MONGO_REPOS = 'identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job'
       expect(keys()).to.include('identity') // an OAuth app takes its slug number from the identity tables
-      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,document,project,prompt,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family'
+      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search'
+      expect(keys()).to.deep.equal(all) // citation verification rows still need their table
+      process.env.DOC_STORE_MONGO_REPOS = 'conversation,semantic-search,citation-verification,document,project,prompt,notification,mail-log,outbox,connectors-config,oauth-app,oauth-token,identity-lookup,delegation,slack-thread,slack-user-link,identity,credential,user,group,org,org-auth-config,activity,picture,reset-link,org-metrics-job,session-family'
       expect(keys()).to.deep.equal(withEdition(['platform', 'harness'])) // the harness has no per-store fallback: its branch is needed under postgres
     })
 

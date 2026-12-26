@@ -5,7 +5,10 @@ import '@/lib/__tests__/test-i18n';
 import { installBrowserShims, openPaletteSections, renderInTheme } from './agent-builder-harness';
 import type { BuilderSidebarToolset } from '@/app/(main)/toolsets/api';
 import type { McpMyServerEntry } from '../../../workspace/mcp-servers/types';
-import type { NodeTemplate } from '../types';
+import type { Edge, Node } from '@xyflow/react';
+import type { TFunction } from 'i18next';
+import type { Connector } from '@/app/(main)/workspace/connectors/types';
+import type { FlowNodeData, NodeTemplate } from '../types';
 import { useFeatureFlagsStore } from '@/lib/store/feature-flags-store';
 import { useUserStore } from '@/lib/store/user-store';
 import {
@@ -50,6 +53,8 @@ vi.mock('../../../workspace/mcp-servers/team/components/mcp-instance-config-pane
 }));
 
 import { AgentBuilderSidebar } from '../components/agent-builder-sidebar';
+import { addNodeAtViewportCenter } from '../components/canvas-drop-handler';
+import { PaletteTapAddContext } from '../components/sidebar-draggable-row';
 
 function toolset(overrides: Partial<BuilderSidebarToolset> = {}): BuilderSidebarToolset {
   return {
@@ -278,6 +283,116 @@ describe('palette search box', () => {
     renderSidebar();
     typeQuery('serper');
     expect(screen.queryByText('No results found')).toBeNull();
+  });
+});
+
+describe('adding a knowledge group', () => {
+  const drive = (key: string, name: string) => ({ _key: key, name, type: 'DRIVE', appGroup: 'Google', scope: 'team' }) as Connector;
+  const connectors = [drive('c-1', 'Team Drive'), drive('c-2', 'Team Drive'), drive('c-3', 'Legal Drive')];
+  const all: NodeTemplate[] = [
+    template({ type: 'app-group', label: 'Apps', category: 'knowledge' }),
+    template({ type: 'app-team-drive', label: 'Team Drive', category: 'knowledge' }),
+    template({ type: 'app-legal-drive', label: 'Legal Drive', category: 'knowledge' }),
+    template({ type: 'kb-group', label: 'Collections', category: 'knowledge', defaultConfig: { selectedKBs: ['1', '2', '3'] } }),
+    template({ type: 'kb-1', label: 'Sales playbook', category: 'knowledge', defaultConfig: { kbId: '1' } }),
+    template({ type: 'kb-2', label: 'Engineering wiki', category: 'knowledge', defaultConfig: { kbId: '2' } }),
+    template({ type: 'kb-3', label: 'Sales wiki', category: 'knowledge', defaultConfig: { kbId: '3' } }),
+  ].map((tmpl) => ({ ...tmpl, outputs: ['context'] }));
+  const agent = {
+    id: 'agent-core-1', type: 'flowNode', position: { x: 0, y: 0 },
+    data: { id: 'agent-core-1', type: 'agent-core', label: 'Agent', config: {}, inputs: ['knowledge'], outputs: [] },
+  } as Node<FlowNodeData>;
+  let nodes: Node<FlowNodeData>[];
+  let edges: Edge[];
+  const onError = vi.fn();
+  const add = (data: Record<string, string>) => {
+    ({ nodes, edges } = addNodeAtViewportCenter({
+      data, nodes, edges,
+      reactFlow: { screenToFlowPosition: (p) => p },
+      canvas: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 600 }) } as Element,
+      drop: {
+        nodeTemplates: all, configuredConnectors: connectors, activeAgentConnectors: [], readOnly: false, onError,
+        t: ((key: string) => key) as unknown as TFunction,
+      },
+    }));
+  };
+  const added = () => nodes.slice(1).map((n) => n.data.config?.kbId ?? n.data.config?.connectorInstanceId ?? n.data.type);
+  const groupRow = (label: string) =>
+    screen.getByText(label, { selector: '.agent-builder-sidebar-category-row *' }).closest('.agent-builder-sidebar-category-row') as HTMLElement;
+  const addGroup = (label: string) => fireEvent.click(within(groupRow(label)).getByRole('button', { name: 'Add to canvas' }));
+
+  beforeEach(() => {
+    nodes = [agent];
+    edges = [];
+    onError.mockClear();
+    renderPalette();
+  });
+
+  function renderPalette(collectionsUnread = false) {
+    const paging = (hasMore: boolean) => ({ hasMore, total: null, loadingMore: false, more: async () => {} });
+    renderInTheme(
+      <PaletteTapAddContext.Provider value={add}>
+        <AgentBuilderSidebar
+          open width={320} loading={false} nodeTemplates={all} availableSkills={[]} configuredConnectors={connectors}
+          toolsets={[]} activeToolsetTypeKeys={new Set()} toolsetMergeCheckNodes={[]} refreshToolsets={async () => {}}
+          mcpServers={[]} mcpMergeCheckNodes={[]} refreshMcpServers={async () => {}} onNotify={vi.fn()} webSearchAttached={null}
+          catalogs={{ knowledgeBases: paging(collectionsUnread), connectors: paging(false), toolsets: paging(false) }}
+        />
+      </PaletteTapAddContext.Provider>,
+    );
+  }
+
+  it('adds only the collections a search shows, each joined to the agent', () => {
+    typeQuery('playbook');
+    addGroup('Collections');
+    expect(added()).toEqual(['1']);
+
+    // The one that is on the canvas already is passed over without a word.
+    typeQuery('sales');
+    addGroup('Collections');
+    expect(added()).toEqual(['1', '3']);
+    expect(onError).not.toHaveBeenCalled();
+    expect(edges.map((e) => [e.source, e.targetHandle])).toEqual(nodes.slice(1).map((n) => [n.id, 'knowledge']));
+
+    addGroup('Collections');
+    expect(added()).toEqual(['1', '3']);
+    expect(onError.mock.calls).toEqual([['agentBuilder.dropDuplicateKB']]);
+  });
+
+  it('dragging the group carries what its button adds', () => {
+    typeQuery('playbook');
+    const data: Record<string, string> = {};
+    const handle = groupRow('Collections').querySelector('[draggable="true"]') as HTMLElement;
+    fireEvent.dragStart(handle, { dataTransfer: { setData: (k: string, v: string) => void (data[k] = v) } });
+    add(data);
+    expect(added()).toEqual(['1']);
+  });
+
+  it('adds only the apps a search shows, two of one name as two cards', () => {
+    typeQuery('team drive');
+    addGroup('Apps');
+    expect(added()).toEqual(['c-1', 'c-2']);
+    expect(new Set(nodes.map((n) => n.id)).size).toBe(3);
+  });
+
+  it('adds the whole group as one card without a search', () => {
+    openPaletteSections();
+    addGroup('Collections');
+    expect(added()).toEqual(['kb-group']);
+    expect(nodes[1].data.config?.selectedKBs).toEqual(['1', '2', '3']);
+  });
+
+  it('a search that shows every collection adds that one card too, but not while some are still unread', () => {
+    typeQuery('collections');
+    addGroup('Collections');
+    expect(added()).toEqual(['kb-group']);
+
+    cleanup();
+    nodes = [agent];
+    renderPalette(true);
+    typeQuery('collections');
+    addGroup('Collections');
+    expect(added()).toEqual(['1', '2', '3']);
   });
 });
 

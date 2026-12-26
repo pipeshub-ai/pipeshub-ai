@@ -20,6 +20,7 @@ from tests.integration.graph_db.postgres.pg_support import (
 )
 from tests.integration.graph_db.test_stage_states_it import (  # noqa: F401
     test_a_compare_and_set_for_an_earlier_run_is_refused,
+    test_a_forced_request_is_answered_once_and_an_ordinary_claim_does_not_forget_the_answer,
     test_a_null_field_clears_the_stored_value,
     test_a_stored_state_round_trips_through_the_model,
     test_concurrent_compare_and_sets_succeed_exactly_once,

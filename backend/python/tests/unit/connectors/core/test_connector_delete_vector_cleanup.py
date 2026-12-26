@@ -137,6 +137,7 @@ async def test_the_delete_route_publishes_every_payload() -> None:
 
     graph = AsyncMock()
     InMemoryRecordAccess().readable("user-1", "org-1", "mail-1", origin="UPLOAD").serve(graph)
+    graph.get_user_kb_permission = AsyncMock(return_value="OWNER")
     graph.delete_record = AsyncMock(return_value={
         "success": True,
         "eventData": {
@@ -165,6 +166,7 @@ async def test_the_delete_route_reports_the_record_whose_cleanup_did_not_go_out(
 
     graph = AsyncMock()
     InMemoryRecordAccess().readable("user-1", "org-1", "mail-1", origin="UPLOAD").serve(graph)
+    graph.get_user_kb_permission = AsyncMock(return_value="OWNER")
     graph.delete_record = AsyncMock(return_value={
         "success": True,
         "eventData": {

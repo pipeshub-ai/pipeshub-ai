@@ -163,6 +163,66 @@ class TestConfigureApp:
         assert "result_backend_transport_options" not in conf_dict
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reject_unauthorized", ["true", "false"])
+    async def test_configure_app_carries_redis_tls_trust_to_both_celery_connections(
+        self, monkeypatch, reject_unauthorized
+    ) -> None:
+        """A rediss:// URL alone leaves kombu's broker unverified and Celery's result backend refusing to start: both
+        connections need the provider's CA and verification setting."""
+        import ssl
+
+        from celery import Celery
+
+        monkeypatch.delenv("CELERY_BROKER_URL", raising=False)
+        monkeypatch.delenv("CELERY_RESULT_BACKEND", raising=False)
+        monkeypatch.delenv("REDIS_MODE", raising=False)
+        monkeypatch.setenv("REDIS_TLS_ENABLED", "true")
+        monkeypatch.setenv("REDIS_TLS_CA_PATH", "/etc/pipeshub/store-tls/ca.crt")
+        monkeypatch.setenv("REDIS_TLS_REJECT_UNAUTHORIZED", reject_unauthorized)
+        expected = ssl.CERT_REQUIRED if reject_unauthorized == "true" else ssl.CERT_NONE
+
+        celery_app = CeleryApp(logger=MagicMock(), config_service=_make_config_service())
+        celery_app.app = Celery("tls-test")
+        with (
+            patch.object(celery_app, "start_worker"),
+            patch.object(celery_app, "start_beat"),
+        ):
+            await celery_app.configure_app()
+
+        broker = celery_app.app.connection_for_write()
+        assert broker.as_uri().startswith("rediss://")
+        assert broker.ssl["ssl_cert_reqs"] == expected
+        assert broker.ssl["ssl_ca_certs"] == "/etc/pipeshub/store-tls/ca.crt"
+        assert broker.ssl["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
+        backend = celery_app.app.backend.connparams
+        assert backend["ssl_cert_reqs"] == expected
+        assert backend["ssl_ca_certs"] == "/etc/pipeshub/store-tls/ca.crt"
+        assert backend["ssl_min_version"] == ssl.TLSVersion.TLSv1_2
+
+    @pytest.mark.asyncio
+    async def test_configure_app_keeps_tls_options_off_an_explicit_plaintext_broker(self, monkeypatch) -> None:
+        """Only the connection built from the provider takes its TLS options; an explicit redis:// result backend
+        given them would be refused by Celery for mixing a plaintext scheme with TLS settings."""
+        from celery import Celery
+
+        monkeypatch.delenv("CELERY_BROKER_URL", raising=False)
+        monkeypatch.setenv("CELERY_RESULT_BACKEND", "redis://standalone-backend:6379/1")
+        monkeypatch.delenv("REDIS_MODE", raising=False)
+        monkeypatch.setenv("REDIS_TLS_ENABLED", "true")
+
+        celery_app = CeleryApp(logger=MagicMock(), config_service=_make_config_service())
+        celery_app.app = Celery("tls-mixed-test")
+        with (
+            patch.object(celery_app, "start_worker"),
+            patch.object(celery_app, "start_beat"),
+        ):
+            await celery_app.configure_app()
+
+        assert "broker_use_ssl" in celery_app.app.conf and celery_app.app.conf.broker_use_ssl
+        assert not celery_app.app.conf.redis_backend_use_ssl
+        assert "ssl_cert_reqs" not in celery_app.app.backend.connparams
+
+    @pytest.mark.asyncio
     async def test_configure_app_prefers_explicit_broker_overrides(self, monkeypatch):
         """An explicit override must win, and must skip the config lookup
         entirely -- this is the escape hatch for REDIS_MODE=cluster."""
