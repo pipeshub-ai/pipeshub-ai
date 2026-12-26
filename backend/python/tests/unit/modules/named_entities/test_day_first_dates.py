@@ -32,6 +32,9 @@ ENGLISH = "This supply agreement starts on 07/03/2026 and stays in force for twe
     ([ENGLISH, "Sort code 12-34-56."], False),  # not a date
     ([ENGLISH, "Lot 31/02/2026, lot 26/00/2026."], False),  # days no calendar has settle nothing
     (["Il contratto n.07/03/2026 è valido per dodici mesi dalla firma delle parti."], True),
+    ([ITALIAN, "Periodo 2026-03-26/2026-04-01."], True),  # an ISO interval holds no year-last date
+    (["Due date: 07/03/2026"], False),  # too short for its language to be told
+    (["Expires 07/03/2026"], False),
     ([], False),
 ])
 def test_the_order_a_document_writes_its_dates_in(texts: list[str], expected: bool) -> None:
@@ -73,3 +76,9 @@ def test_a_short_year_gets_the_same_century_in_either_order(year: str) -> None:
     by_month = normalize_temporal(EntityKind.DATE, f"03/07/{year}", NormalizationContext())
     assert by_day is not None and by_month is not None
     assert (by_day.start_ms, by_day.end_ms) == (by_month.start_ms, by_month.end_ms)
+
+
+@pytest.mark.parametrize("day_first", [True, False])
+def test_an_iso_interval_reads_the_same_in_either_order(day_first: bool) -> None:
+    value = normalize_temporal(EntityKind.DATE_RANGE, "2024-01-01/2024-03-31", NormalizationContext(day_first=day_first))
+    assert value is not None and value.timex == "2024-01-01/2024-03-31"

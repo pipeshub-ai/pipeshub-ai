@@ -334,7 +334,7 @@
       "extractedNames": [
        "100%"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -365,7 +365,7 @@
       "extractedNames": [
        "Priya Raman"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -387,7 +387,7 @@
       "extractedNames": [
        "eng-ml"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -409,7 +409,7 @@
       "extractedNames": [
        "Redwood Labs"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -431,7 +431,7 @@
       "extractedNames": [
        "redwood-instruct-2025-v2.1"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1331,7 +1331,7 @@
       "extractedNames": [
        "15 March 2027"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1359,7 +1359,7 @@
       "extractedNames": [
        "this quarter"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1390,7 +1390,7 @@
       "extractedNames": [
        "EUR 12,500"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1416,7 +1416,7 @@
       "extractedNames": [
        "last week"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1443,7 +1443,7 @@
       "extractedNames": [
        "12 April"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1468,7 +1468,7 @@
       "extractedNames": [
        "09/18-09"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1499,7 +1499,7 @@
       "extractedNames": [
        "2.5m USD"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1527,7 +1527,7 @@
       "extractedNames": [
        "30 days"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1553,7 +1553,7 @@
       "extractedNames": [
        "FY2027"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1584,7 +1584,7 @@
       "extractedNames": [
        "€50k"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1610,7 +1610,7 @@
       "extractedNames": [
        "5 km"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -1638,7 +1638,7 @@
       "extractedNames": [
        "72 F"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1671,7 +1671,7 @@
       "extractedNames": [
        "São Paulo"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1693,7 +1693,7 @@
       "extractedNames": [
        "CFO"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1715,7 +1715,7 @@
       "extractedNames": [
        "Zoë Café Ltd."
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1737,7 +1737,7 @@
       "extractedNames": [
        "Müller & Söhne GmbH"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1759,7 +1759,7 @@
       "extractedNames": [
        "Brazil"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -1784,7 +1784,7 @@
        "jane o'neil",
        "Jane O'Neil"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -2589,7 +2589,7 @@
       "extractedNames": [
        "2026-03-04T04:12:08Z"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2617,7 +2617,7 @@
       "extractedNames": [
        "March 3, 2026"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2646,7 +2646,7 @@
        "next Friday",
        "tomorrow"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call",
        "value"
@@ -2678,7 +2678,7 @@
       "extractedNames": [
        "-$1,250.50"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2704,7 +2704,7 @@
       "extractedNames": [
        "Q3 2026"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2734,7 +2734,7 @@
       "extractedNames": [
        "450 ms"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2762,7 +2762,7 @@
       "extractedNames": [
        "3 days"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2791,7 +2791,7 @@
       "extractedNames": [
        "($300)"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2816,7 +2816,7 @@
       "extractedNames": [
        "35%"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "value"
       ],
@@ -2847,7 +2847,7 @@
       "extractedNames": [
        "https://docs.acmepay.example/runbooks/rollback?id=7"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "pattern"
       ],
@@ -2869,7 +2869,7 @@
       "extractedNames": [
        "ticket"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -2891,7 +2891,7 @@
       "extractedNames": [
        "maria.gonzalez@acmepay.example"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "pattern"
       ],
@@ -2913,7 +2913,7 @@
       "extractedNames": [
        "Sam Patel"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -2935,7 +2935,7 @@
       "extractedNames": [
        "Acme Payments Inc."
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],
@@ -2957,7 +2957,7 @@
       "extractedNames": [
        "Maria Gonzalez"
       ],
-      "extractorVersion": "ner-2",
+      "extractorVersion": "ner-3",
       "extractors": [
        "single_call"
       ],

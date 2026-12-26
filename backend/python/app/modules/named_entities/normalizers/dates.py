@@ -101,17 +101,19 @@ class NormalizationContext:
     day_first: bool = False
 
 
-# A date in numbers with its year last, wherever the recognizer finds one: "26/08/2026", "n.7-3-26". Not the dotted
-# form, which is day first anywhere.
-_YEAR_LAST = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b")
+# A date in numbers with its year last: "26/08/2026", "n.7-3-26", but not the "01-01/2024" inside an ISO interval. The
+# dotted form is left out: it is day first anywhere.
+_YEAR_LAST = re.compile(r"(?<!\w)(?<!\d[/-])(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})\b")
+# Letters a text needs before its language decides: "Due date" alone is detected as Italian.
+_LANGUAGE_LETTERS = 40
 # Languages whose own order for such a date is not day first, or not one order.
 _NOT_DAY_FIRST = frozenset({"en", "zh", "ja", "ko"})
 
 
 def _readings(found: re.Match[str]) -> tuple[date | None, date | None]:
     """A year-last date read day first, and read month first; ``None`` for a day the calendar does not have."""
-    first, second, year = int(found[1]), int(found[2]), int(found[3])
-    if len(found[3]) == 2:
+    first, second, year = int(found[1]), int(found[3]), int(found[4])
+    if len(found[4]) == 2:
         year += 2000 if year < 69 else 1900  # the century dateparser gives it
     return _calendar_day(year, second, first), _calendar_day(year, first, second)
 
@@ -125,7 +127,7 @@ def _calendar_day(year: int, month: int, day: int) -> date | None:
 
 def writes_day_first(texts: Sequence[str]) -> bool:
     """Whether a document writes the day before the month. A date that reads only one way settles it ("26/08/2026"),
-    else the document's language does."""
+    else the document's language does, when there is text enough to tell it."""
     readings = [_readings(found) for text in texts for found in _YEAR_LAST.finditer(text)]
     if not readings:
         return False
@@ -133,6 +135,8 @@ def writes_day_first(texts: Sequence[str]) -> bool:
     month_first = any(by_month and not by_day for by_day, by_month in readings)
     if day_first != month_first:
         return day_first
+    if sum(map(str.isalpha, "".join(texts)[:1000])) < _LANGUAGE_LETTERS:
+        return False
     from app.modules.parsers.text_splitting import detect_language
 
     return detect_language("\n".join(texts)) not in _NOT_DAY_FIRST

@@ -406,6 +406,7 @@ def _money(surface: str) -> str | None:
         ("(USD): (500)", "USD:-500"),
         ("(₹): 500", "INR:500"),
         ("(EUR): 2,5 Mio.", "EUR:2500000.0"),
+        ("$5musd", "USD:5000000"),
         ("(USD m): 5", None),
         ("(USD '000): 5", None),
         ("(USD 000): 5", None),

@@ -96,7 +96,7 @@ SCALE_WORDS = (
 LOWER_CODES = r"usd|eur|gbp|inr|aud|chf|jpy|cny|sgd|hkd|nzd|sek|nok|dkk|zar|brl|mxn|aed"
 _LOWER_CODE = re.compile(rf"\b(?P<code>{LOWER_CODES})\b")
 # The abbreviation's dot goes with it: "2,5 Mrd. €" must not leave "2,5. €".
-_SCALE = re.compile(rf"(?<=\d)\s?(?P<scale>{SCALE_WORDS})\.?(?=\s|$|[^\w]|(?-i:[A-Z]{{3}})\b)", re.IGNORECASE)
+_SCALE = re.compile(rf"(?<=\d)\s?(?P<scale>{SCALE_WORDS})\.?(?=\s|$|[^\w]|(?-i:[A-Z]{{3}})\b|(?:{LOWER_CODES})\b)", re.IGNORECASE)
 # Dashes that are a minus before an amount or a range's "to" between two.
 _DASHES = "-−‒–—"
 # A minus sign, or accounting parentheses: "-$500", "−€20", "($1,200)".
