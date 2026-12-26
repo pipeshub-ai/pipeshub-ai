@@ -68,6 +68,7 @@ require_classify_token = require_service_token(TokenScopes.DOCUMENT_CLASSIFY)
 # is above that and below what would exhaust the process when parsed.
 MAX_CLASSIFY_REQUEST_BYTES = env_positive_int("EXTRACTION_MAX_REQUEST_BYTES", 128 * 1024 * 1024)
 CLASSIFY_PATH = "/api/v1/extract/classify"
+ENTITIES_PATH = "/api/v1/extract/entities"  # the same container as the classify body, so the same cap
 
 # On the router, not the app, so the checks hold wherever this router is included.
 router = APIRouter(
