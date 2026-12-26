@@ -267,8 +267,17 @@ describe('agent harness memory packet route (memory v2 B1)', () => {
     await controller.packet(packetRequest({ attemptId: 'a-1', fence: 1, contentKeys: ['k1'] }), res as never, next);
     expect(next.called).to.equal(false);
     expect(authority.authorizeAttempt.firstCall.args[1]).to.deep.equal({ attemptId: 'a-1', fence: 1 });
-    expect(serve.firstCall.args).to.deep.equal(['org-1', 'run-1', ['k1']]);
+    expect(serve.firstCall.args).to.deep.equal(['org-1', 'run-1', ['k1'], 'push']);
     expect(res.json.firstCall.args[0]).to.deep.equal({ outcome: 'checked', seq: 3, parts: [] });
+  });
+
+  it('names who asks (memory v2 B2): the recall tool says so, a body without it is the pre-run packet', async () => {
+    const serve = sinon.stub().resolves({ outcome: 'checked', seq: 3, parts: [] });
+    const { controller, res } = controllerWith({ serve });
+    const next = sinon.spy();
+    await controller.packet(packetRequest({ attemptId: 'a-1', fence: 1, contentKeys: ['k1'], via: 'tool' }), res as never, next);
+    expect(next.called).to.equal(false);
+    expect(serve.firstCall.args).to.deep.equal(['org-1', 'run-1', ['k1'], 'tool']);
   });
 
   it('a Node that does not serve the packet answers unavailable; too many keys or another field is a 400', async () => {
@@ -280,6 +289,7 @@ describe('agent harness memory packet route (memory v2 B1)', () => {
     for (const body of [
       { attemptId: 'a-1', fence: 1, contentKeys: Array.from({ length: 51 }, (_, n) => `k${n}`) },
       { attemptId: 'a-1', fence: 1, contentKeys: [], orgId: 'org-2' },
+      { attemptId: 'a-1', fence: 1, contentKeys: [], via: 'loop' },
     ]) {
       const refused = sinon.spy();
       await bound.controller.packet(packetRequest(body), bound.res as never, refused);

@@ -3,15 +3,19 @@ at any depth up to ``depth``. See ``docs/record-query.md`` (Hierarchy).
 
 What "within" means depends on the root:
 
-- a folder, page or any other record outside the work family: its content
-  below it over PARENT_CHILD (Drive, OneDrive and SharePoint folders,
-  Confluence and Notion page trees, knowledge-base folders, a mail's
-  attachments), entering only content: a comment, message or ticket below a
-  page is not inside it, and the walk does not go through one;
+- a folder, page or any other record outside the work family: the content
+  it contains, its children and its attachments (Drive, OneDrive and
+  SharePoint folders, Confluence and Notion page trees and their attached
+  files, knowledge-base folders, a mail's attachments), entering only
+  content: a comment, message or ticket below a page is not inside it, and
+  the walk does not go through one. An attachment is one level below the
+  record that carries it, and a record reached twice counts once;
 - a work record (an epic, a story, a project, an iteration, a release): the
   membership its connector declared for that record type (``membership``), or
   the record-type registry's fallback when it declared none. A root with
-  neither is refused rather than walked to a zero.
+  neither is refused rather than walked to a zero. The walk follows
+  attachments too, and stays off a work record's attached files only because
+  it enters work types alone and files are the only attached records.
 
 ``{"field": "parent", "in": [ids]}`` runs as this condition at depth 1, so the
 two always give the same records. The roots are read through the access check,

@@ -1016,8 +1016,8 @@ def _entry_script(svc: dict[str, Any]) -> str:
 
 @pytest.mark.parametrize("name", ["local-llm", "model-server/llama-cpu", "model-server/llama-gpu"])
 def test_the_model_server_watches_for_its_weights_in_swap_and_still_starts_the_same_server(name: str) -> None:
-    """Under Docker's systemd driver the no-swap limit lives only in the cgroup (the unit keeps MemorySwapMax=infinity),
-    so a later re-apply of the unit lifts it. Each server starts the same watch in the background, then execs
+    """Under Docker's systemd driver with runc older than 1.6.0 the no-swap limit lives only in the cgroup (the unit keeps
+    MemorySwapMax=infinity), so a later re-apply of the unit lifts it. Each server starts the same watch in the background, then execs
     llama-server with its own arguments: the server replaces the shell, so the container's stop signal reaches it."""
     services = _llama_services()
     script = _entry_script(services[name])

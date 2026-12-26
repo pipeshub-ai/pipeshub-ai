@@ -446,6 +446,10 @@ jobs:
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/installer_day2_test.sh
 
+      - name: Image signature and digest pin tests
+        if: steps.changes.outputs.changed == 'true'
+        run: bash deployment/docker-compose/tests/image_signature_test.sh
+
       - name: One-click upgrade helper tests
         if: steps.changes.outputs.changed == 'true'
         run: bash deployment/docker-compose/tests/updater_test.sh

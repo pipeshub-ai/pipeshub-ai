@@ -127,5 +127,17 @@ class InternalRoutesClosedByDefault(unittest.TestCase):
         self.assertEqual(internal_routes("--set", "config.internalRoutesPublicAccess=log"), "log")
 
 
+class AppRolloutWithTheSandboxOff(unittest.TestCase):
+    """config.sandboxMode=off runs no DinD sidecar in the app pod, so a DinD existingClaim is not a disk the app pod holds
+    (pipeshub-ai.appHoldsADisk): the rollout stays surge-first."""
+
+    def test_a_dind_claim_with_the_sandbox_off_rolls_surge_first(self) -> None:
+        docs = render("--set", "persistence.enabled=false", "--set", "replicaCount=2", "--set", "sandbox.dind.enabled=true",
+                      "--set", "sandbox.dind.storage.existingClaim=docker-cache", "--set", "config.sandboxMode=off",
+                      "--set", "rollingUpdate.maxSurge=0", "--set", "rollingUpdate.maxUnavailable=1")
+        app = next(d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"].endswith("pipeshub-ai"))
+        self.assertEqual(app["spec"]["strategy"]["rollingUpdate"], {"maxSurge": 1, "maxUnavailable": 0})
+
+
 if __name__ == "__main__":
     unittest.main()
