@@ -1263,6 +1263,17 @@ class TestUniquePermissions:
 
         assert page_record.inherit_permissions is stored_inherits
 
+    async def test_a_reindexed_page_of_a_site_without_a_name_is_titled_with_its_web_address(
+        self, connector, api, db
+    ) -> None:
+        stored = seed_page(db, connector, HOME_PAGE_ID, "Home", etag="pe1")
+        api.on("GET", f"{PAGES}/{HOME_PAGE_ID}", site_page(HOME_PAGE_ID, "Home", etag="pe2"))
+        api.on("GET", f"/v1.0/sites/{SITE_ID}", {**site_payload(), "name": "", "displayName": ""})
+
+        page_record, _ = await connector._check_and_fetch_updated_page_record(stored)
+
+        assert page_record.record_name == "Home - eng"
+
     async def test_unique_permissions_are_read_once_per_library_per_run(self, connector, api, db) -> None:
         serve_library_permissions(api, unique_items=((7, ADMIN_FOLDER_ID),))
         delta_pages(api, {None: page([
@@ -1439,6 +1450,59 @@ class TestPrincipalMapping:
         await connector._sync_user_groups()
 
         assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+
+    async def test_a_directory_role_whose_type_cannot_be_read_keeps_the_stored_members(self, connector, api, db) -> None:
+        """Taken for a group, the role is answered 404 and would be saved as a deleted group: with nobody in it."""
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/groups/{ADMIN_ROLE_ID}/transitiveMembers", graph_error(404, "Request_ResourceNotFound"))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator", "PrincipalType": 4}))
+        db.user_groups[f"{SITE_ID}-3"] = ["root@contoso.com"]
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["root@contoso.com"]
+        assert not connector._health.complete, "the run says the group's members were not read"
+
+    async def test_a_failed_directory_type_lookup_leaves_the_grants_unknown_and_is_not_remembered(
+        self, connector, api
+    ) -> None:
+        serve_site(api)
+        await connector._get_all_sites()
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}", graph_error(500, "generalException"))
+        api.on("GET", f"/v1.0/directoryRoles/{ADMIN_ROLE_ID}/members", page([user_member("u-admin", "root@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/roleassignments", rest_users(
+            role_assignment({"LoginName": f"c:0t.c|tenant|{ADMIN_ROLE_ID}", "Title": "Global Administrator",
+                             "PrincipalType": 4}, "Edit")))
+
+        assert await connector._get_site_permissions(SITE_ID) is None, "None keeps the stored grants"
+
+        api.on("GET", f"/v1.0/directoryObjects/{ADMIN_ROLE_ID}",
+               {"@odata.type": "#microsoft.graph.directoryRole", "id": ADMIN_ROLE_ID})
+        permissions = await connector._get_site_permissions(SITE_ID)
+
+        assert mapped(permissions) == {(EntityType.USER, "u-admin", PermissionType.WRITE)}
+
+    async def test_a_security_group_is_still_read_when_the_app_may_not_look_up_directory_objects(
+        self, connector, api, db
+    ) -> None:
+        serve_site(api)
+        api.on("GET", GROUPS_DELTA, page([], delta_link=groups_delta_url("D1")))
+        api.on("GET", "/v1.0/groups", page([]))
+        api.on("GET", f"/v1.0/directoryObjects/{SECURITY_GROUP_ID}", graph_error(403, "Authorization_RequestDenied"))
+        api.on("GET", f"/v1.0/groups/{SECURITY_GROUP_ID}/transitiveMembers", page([user_member("u1", "ana@contoso.com")]))
+        api.on("GET", f"{SITE_REST}/sitegroups", rest_users({"Id": 3, "Title": "Site Owners"}))
+        api.on("GET", f"{SITE_REST}/sitegroups/GetById(3)/users", rest_users(
+            {"LoginName": f"c:0t.c|tenant|{SECURITY_GROUP_ID}", "Title": "Finance", "PrincipalType": 4}))
+
+        await connector._sync_user_groups()
+
+        assert db.user_groups[f"{SITE_ID}-3"] == ["ana@contoso.com"]
+        assert connector._health.complete
 
 
 class TestGuests:
@@ -2089,14 +2153,39 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert unlinked == self.REALLY_GONE
         assert seeded.full_sync_coverage().complete is True, "a page that is not a 404 is not a failed listing"
 
-    async def test_a_site_without_a_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
+    async def test_a_site_without_a_name_is_synced_under_its_web_address(self, connector, api, db) -> None:
+        serve_eng_and_ops(api)
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+
+        await connector.run_sync()
+
+        assert db.record_groups[OPS_ID].name == "ops"
+        assert self.OPS_SITE <= stored_nodes(db), "its library, file and site group are synced"
+        assert connector.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_that_lost_its_name_keeps_its_links(self, seeded, api, db, checkpoints) -> None:
         nameless = {**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}
         api.on("GET", "/v1.0/sites", page([nameless]))
 
         unlinked = await run_full_sync(seeded, db, checkpoints)
 
-        assert unlinked - self.REALLY_GONE == set()
-        assert unlinked & self.REALLY_GONE == self.REALLY_GONE
+        assert unlinked == self.REALLY_GONE
+        assert seeded.full_sync_coverage().complete is True
+
+    async def test_a_stored_site_without_a_name_or_address_is_kept_and_reported(
+        self, seeded, api, db, checkpoints
+    ) -> None:
+        nameless = {**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}
+        api.on("GET", "/v1.0/sites", page([nameless]))
+
+        unlinked = await run_full_sync(seeded, db, checkpoints)
+        await asyncio.gather(*seeded._background_tasks)
+
+        assert OPS_ID in db.kept_record_groups
+        assert seeded.full_sync_coverage().complete is False
+        assert seeded._health.error_class == "unavailable", "the source's answer was the problem, not a fault of ours"
+        assert unlinked == {f"{RECORDS}/i-old", f"{RECORDS}/pg-old"}, "only Graph's 404s; the sweep does not run"
+        assert [n["title"] for n in seeded._notification_service.sent] == ["SharePoint sync could not read everything"]
 
     async def test_a_site_the_site_filter_now_excludes_is_not_kept(self, seeded, api, db, checkpoints) -> None:
         seeded.config_service.config["filters"] = {"sync": {"values": {
@@ -2193,14 +2282,17 @@ class TestFullSyncUnlinksOnlyWhatIsGone:
         assert OPS_ID in await ContainerTracker(seeded.drive_delta_sync_point, "sharepoint-known-sites").known()
         assert self.OPS_SITE <= stored_nodes(db), "still there at the source: nothing of it is deleted"
 
-    async def test_a_site_with_no_name_not_stored_notes_nothing(self, connector, api, db, checkpoints) -> None:
+    async def test_a_site_with_no_name_or_address_not_stored_notes_nothing(
+        self, connector, api, db, checkpoints
+    ) -> None:
         serve_eng_and_ops(api)
-        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, OPS_URL, "ops"), "name": "", "displayName": ""}]))
+        api.on("GET", "/v1.0/sites", page([{**site_payload(OPS_ID, "", "ops"), "name": "", "displayName": ""}]))
 
         await run_full_sync(connector, db, checkpoints)
 
         assert db.kept_record_groups == []
-        assert connector.full_sync_coverage().complete is True
+        assert OPS_ID not in db.record_groups
+        assert connector.full_sync_coverage().complete is False, "the site was left out, and the run says so"
 
     async def test_a_site_group_whose_members_fail_to_read_keeps_its_members_and_links(
         self, seeded, api, db, checkpoints
