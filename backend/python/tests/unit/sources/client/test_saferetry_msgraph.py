@@ -11,13 +11,18 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
+from kiota_abstractions.authentication import AnonymousAuthenticationProvider  # type: ignore
+from kiota_http.kiota_client_factory import KiotaClientFactory  # type: ignore
 from kiota_http.middleware.options import RetryHandlerOption  # type: ignore
 from msgraph.generated.users.item.send_mail.send_mail_post_request_body import (  # type: ignore
     SendMailPostRequestBody,
 )
 
 from app.sources.client.microsoft.microsoft import MSGraphClientWithDelegatedAuth
-from app.sources.client.microsoft.send_safe_middleware import SendSafeRetryHandler
+from app.sources.client.microsoft.send_safe_middleware import (
+    SendSafeRetryHandler,
+    send_safe_graph_adapter,
+)
 from harness_core.effects.ambiguity import track_sends
 from tests.unit.sources.client.saferetry_fakes import DROP, FakeHTTP, http_fake
 
@@ -81,3 +86,11 @@ def test_sr_3_only_a_refused_write_is_retried(method: str, status: int, retried:
     request = httpx.Request(method, "https://graph.microsoft.com/v1.0/me/messages", content=b"{}")
     response = httpx.Response(status, request=request)
     assert SendSafeRetryHandler().should_retry(request, RetryHandlerOption(), response) is retried
+
+
+def test_graph_calls_do_not_share_one_http2_connection() -> None:
+    """Microsoft closes a shared connection after 20 to 30 s, and httpcore then drops every request open on it."""
+    client = send_safe_graph_adapter(AnonymousAuthenticationProvider())._http_client
+    transports = [client._transport, *(mount for mount in client._mounts.values() if mount)]
+    assert not any(kiota.transport._pool._http2 for kiota in transports)
+    assert client.timeout == KiotaClientFactory.get_default_client().timeout

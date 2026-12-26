@@ -60,7 +60,11 @@ class FakeWrapUp:
     def held(self) -> bool:
         return self.is_held
 
-    async def hold(self) -> bool:
+    @property
+    def next_size(self) -> WrapUpSize:
+        return self.size
+
+    async def hold(self, calls: int = 1) -> bool:
         self.holds += 1
         self.is_held = self.is_held or self.can_hold
         return self.is_held

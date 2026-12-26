@@ -318,6 +318,21 @@ class TestDeleteKey:
 
 class TestGetAllKeys:
     @pytest.mark.asyncio
+    async def test_glob_characters_in_the_prefix_are_literal(self) -> None:
+        store = _make_store()
+        store._key_namespace_prefix = "a*[1]:"
+        patterns = []
+
+        async def _scan_iter(match: str | None = None, count: int | None = None) -> AsyncIterator[str]:
+            patterns.append(match)
+            for key in ():
+                yield key
+
+        store._mock_client.scan_iter = _scan_iter
+        await store.get_all_keys()
+        assert patterns == ["a\\*\\[1\\]:pipeshub:kv:*"]
+
+    @pytest.mark.asyncio
     async def test_returns_decoded_keys(self):
         store = _make_store()
 

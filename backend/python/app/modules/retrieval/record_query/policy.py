@@ -1,5 +1,5 @@
-"""The fixed lines a record query answer states about the hierarchy, a breakdown
-and a count that did not finish, and the caps behind them. One place, so every
+"""The fixed lines a record query answer states about the hierarchy, a breakdown,
+archived records left out and a count that did not finish, and the caps behind them. One place, so every
 line is fixed text plus counts, ids and record types, never free text from a
 record; ``number_class`` holds the labels of the numbers themselves.
 """
@@ -55,6 +55,45 @@ ROLE_NOT_WRITTEN = ("Not counted: {n} records whose source does not record a {ro
 OTHER_GROUP = "(other)"
 TOP_GROUPS_CAPPED = "top groups among the records counted"
 
+# --- archived content -----------------------------------------------------------------------------------------------
+
+# A query that names neither content_state nor a record by id leaves archived records out, as their source does. The
+# count is over records the asker can open; a count that did not finish states no number. The form the line names keeps
+# records with no stored state: a content_state condition would leave out every one, of every other source too.
+ARCHIVED_INCLUDE = 'add describe: ["content_state"] to include them'
+ARCHIVED_NOT_COUNTED = "{n} archived {noun} {verb} not counted; " + ARCHIVED_INCLUDE + "."
+ARCHIVED_NOT_COUNTED_UNSURE = "Archived {noun} are not counted; " + ARCHIVED_INCLUDE + "."
+# Text alone ranks and counts nothing, and describe needs a condition: the line names both.
+ARCHIVED_NOT_LISTED = (
+    "Archived {noun} are not listed; name a condition (such as source) and " + ARCHIVED_INCLUDE + "."
+)
+# (one, several) by record type; records of several types, or of any other type, are "records".
+ARCHIVED_NOUNS: dict[str, tuple[str, str]] = {
+    "CONFLUENCE_PAGE": ("page", "pages"),
+    "WEBPAGE": ("page", "pages"),
+    "CONFLUENCE_BLOGPOST": ("blog post", "blog posts"),
+}
+_RECORDS = ("record", "records")
+
+
+def _archived_nouns(record_types: list[str]) -> tuple[str, str]:
+    nouns = {ARCHIVED_NOUNS.get(t, _RECORDS) for t in record_types}
+    return nouns.pop() if len(nouns) == 1 else _RECORDS
+
+
+def archived_not_listed(record_types: list[str]) -> str:
+    """The line for archived records left out of a ranking that counts nothing."""
+    return ARCHIVED_NOT_LISTED.format(noun=_archived_nouns(record_types)[1])
+
+
+def archived_not_counted(record_types: list[str], n: int | None) -> str:
+    """The line for archived records left out: of ``record_types``, ``n`` of them, or no number when ``n`` is None."""
+    one, many = _archived_nouns(record_types)
+    if n is None:
+        return ARCHIVED_NOT_COUNTED_UNSURE.format(noun=many)
+    return ARCHIVED_NOT_COUNTED.format(n=n, noun=one if n == 1 else many, verb="is" if n == 1 else "are")
+
+
 # --- counts that did not finish -------------------------------------------------------------------------------------
 
 # A count that stopped before it admitted any record says nothing about how many match: no number, no "exact".
@@ -88,6 +127,11 @@ def count_text(n: int, *, complete: bool) -> str:
 
 
 __all__ = [
+    "ARCHIVED_INCLUDE",
+    "ARCHIVED_NOT_COUNTED",
+    "ARCHIVED_NOT_COUNTED_UNSURE",
+    "ARCHIVED_NOT_LISTED",
+    "ARCHIVED_NOUNS",
     "DEPTH_SENTENCE",
     "HIERARCHY_GUIDE",
     "INSIDE_NOT_OFFERED_MSG",
@@ -107,5 +151,7 @@ __all__ = [
     "UNDECLARED_ZERO",
     "WORDS_ONLY_RANKING",
     "TextStep",
+    "archived_not_counted",
+    "archived_not_listed",
     "count_text",
 ]

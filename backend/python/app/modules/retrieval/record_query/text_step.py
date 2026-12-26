@@ -43,7 +43,7 @@ from app.modules.retrieval.record_query.policy import TextStep
 from app.utils.exact_text_index import STOP_WORDS, _word_specificity
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from app.modules.retrieval.lexical_search import LexicalSearchResult
     from app.modules.retrieval.record_query.model import TextPart
@@ -276,13 +276,38 @@ async def _busy() -> TextOutcome:
     return TextOutcome(TextStep.DID_NOT_RUN, reason="busy")
 
 
+async def _keep_scope_holders(
+    phrases: list[_Phrase], keep: Callable[[set[str]], Awaitable[set[str]]], deadline_seconds: float,
+) -> None:
+    """Narrow each phrase's holders to those ``keep`` admits. Holders are only ever dropped, so a count stays a lower bound; when
+    ``keep`` fails none is counted, rather than counting records the answer leaves out."""
+    found = set().union(*(p.found for p in phrases))
+    if not found:
+        return
+    try:
+        kept = await asyncio.wait_for(keep(found), deadline_seconds)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # the phrase counts say "at least 0" and why; the call still answers
+        logger.info("record_query.text_step.holders_failed", extra={"error_class": type(exc).__name__})
+        kept = set()
+        why = "timeout" if isinstance(exc, TimeoutError) else "lookup_failed"
+        for state in phrases:
+            if state.found:
+                state.reason = why
+    for state in phrases:
+        state.found &= kept
+
+
 async def run_text_step(
     text: TextPart, matches: Sequence[Match] | None, searcher: TextSearcher, *, approximate: bool = False, limit: int = 10,
     deadline_seconds: float = TEXT_DEADLINE_SECONDS, correlation_id: str = "",
+    keep_holders: Callable[[set[str]], Awaitable[set[str]]] | None = None,
 ) -> TextOutcome:
     """Rank ``matches`` by ``text.about`` and count each phrase in them. ``matches`` None: no filter, so the ranking and the phrase
     lookups run over the user's scope and no number is a count of matches. ``approximate``: the filter's count stopped, so the
-    matches are only part of them."""
+    matches are only part of them. ``keep_holders``, with no filter: of the virtual records holding a phrase, those a record the
+    answer may count holds (one read for every phrase); the matches were already filtered, so it is not called with them."""
     started = time.monotonic()
     first_copy: dict[str, str] | None = None
     vrids: list[str] | None = None
@@ -341,6 +366,9 @@ async def run_text_step(
     for state, task in zip(phrases, [t for t in jobs if jobs[t] == "phrase"]):
         if task in late:
             state.reason = state.reason or "timeout"
+    if matches is None and keep_holders is not None:
+        await _keep_scope_holders(phrases, keep_holders, deadline_seconds)
+    for state in phrases:
         holders = state.found if first_copy is None else {v for v in state.found if v in first_copy}
         count = len(holders) if matches is None else sum(
             1 for m in matches if m.indexed and m.virtual_record_id in holders)

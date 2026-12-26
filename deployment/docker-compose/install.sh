@@ -379,15 +379,19 @@ saved_line() { # args: .env key -> the line that sets it, as written ("" when no
 # Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
 # run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
 put_pins_back() {
-  local env="$1" key line
+  local env="$1" key line tmp
   [[ -f "$env" ]] || return 0
   for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
     line="$2"; shift
     [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
+    # Written beside first: piped straight into .env, an awk that stops part way would leave .env cut short.
+    tmp="$(mktemp)" || return 1
     LINE="$line" awk -v key="${key}=" '
       index($0, key) == 1 { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"]; done = 1; next }
       { print }
-      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" | write_env_file "$env" || return 1
+      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" >"$tmp" \
+      && write_env_file "$env" <"$tmp" || { rm -f "${tmp:?}"; return 1; }
+    rm -f "${tmp:?}"
   done
 }
 # The one folder name a release's files are kept under. A branch has "/" in its name, and nothing here may name the
@@ -408,6 +412,12 @@ keep_release() { # args: kept-folder install-folder file...
     { mkdir -p "$(dirname "$new/$file")" && cp -p "$dir/$file" "$new/$file"; } || { rm -rf "${new:?}"; return 1; }
   done
   rm -rf "${to:?}" && mv "$new" "$to"
+}
+
+# Removes a file that an upgrade being undone had added. Not the helper: only it takes over a lock that a dead run left,
+# and releases up to 1.3.0 do not ship one.
+remove_added_file() { # args: install-folder file
+  [[ "$2" == scripts/pipeshub-updater.sh ]] || rm -f "${1:?}/$2"
 }
 
 # args: pid -> when it started, or "" (as the upgrade lock records it).
@@ -473,7 +483,7 @@ finish_cut_swap() { # args: install-folder
       if [[ -f "$from/$file" ]]; then
         cp -p "$from/$file" "$dir/$file.pipeshub-new" && mv -f "$dir/$file.pipeshub-new" "$dir/$file"
       else
-        rm -f "${dir:?}/$file"
+        remove_added_file "$dir" "$file"
       fi || die "Could not put ${dir}/${file} back; it is in ${from}."
     done
     if [[ ${#files[@]} -gt 0 ]]; then
@@ -1230,7 +1240,7 @@ agent_harness_requested() { # -> true|false
 # to it). An image without the label predates the sandbox broker: this installer then sets it up as the upstream
 # installer did (SANDBOX_MODE=docker, no broker), so a release image that is not published yet breaks nothing.
 APP_IMAGE_CAPABILITIES_LABEL="ai.pipeshub.capabilities"
-APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes"
+APP_IMAGE_CAPABILITIES_ALL="sandbox-broker,secret-key-file,agent-harness,engine-build-files,ai-mode,live-probes,gvisor-release-floor,ready-probes,external-store-tls,kafka-env-config"
 
 # -> the label's list; "none" when the image has no label; "unknown" when neither the local copy nor the registry can
 # be read (an image not pulled yet with no registry access, or no buildx): this release's own list is assumed then.
@@ -2851,6 +2861,8 @@ engines_compose_files() {
   COMPOSE_FILES=("${files[@]}")
   COMPOSE_FILES_SHOWN="$(printf '%q ' "${files[@]}")"
   COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
+  # These files can hold a parsing service the installer's own list does not, which then needs the CAs too.
+  [[ ! -f "$CA_COMPOSE_FILE" ]] || write_ca_compose_file "$CA_COMPOSE_FILE"
 }
 
 engines_compose() { docker compose "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" "$@"; }
@@ -3831,12 +3843,70 @@ collect_ca_certs() { # args: out_file cert_file...
   done
 }
 
+# Whether a compose file defines the parsing service: 0 yes, 1 no, 2 written in a way this cannot read.
+parsing_in_file() { # args: file
+  # A key of the services mapping, at whatever indentation the file uses; a network or volume may share the name.
+  LC_ALL=C awk '
+    NR == 1 { sub(/^\357\273\277/, "") }
+    { sub(/\r$/, "") }
+    # Services brought in from another file, or merged in from an anchor, are not read here.
+    /^(["\047]?include["\047]?[ \t]*:|<<[ \t]*:)/ { unread = 1 }
+    /^[^ \t#]/ {
+      in_services = /^["\047]?services["\047]?[ \t]*:([ \t]+&[^ \t]+)?[ \t]*(#.*)?$/; depth = 0
+      if (!in_services && /^["\047]?services["\047]?[ \t]*:/) unread = 1
+      next }
+    !in_services || /^[ \t]*(#.*)?$/ { next }
+    { match($0, /^ */); if (!depth) depth = RLENGTH }
+    RLENGTH == depth && /^ *["\047]?parsing["\047]?[ \t]*:([ \t]|$)/ { found = 1 }
+    RLENGTH == depth && /^ *(<<[ \t]*:|\?([ \t]|$))/ { unread = 1 }
+    END { exit found ? 0 : unread ? 2 : 1 }' "$1"
+}
+
+# True when a compose file of this run defines the separate parsing service.
+stack_has_parsing() {
+  local f files=(${COMPOSE_FILES[@]+"${COMPOSE_FILES[@]}"})
+  (( ${#files[@]} > 0 )) || files=(${BASE_COMPOSE_FILES[@]+"${BASE_COMPOSE_FILES[@]}"})
+  for f in ${files[@]+"${files[@]}"}; do
+    [[ "$f" != -f ]] && parsing_in_file "$f" && return 0
+  done
+  return 1
+}
+
+# The installer's own `up` does not read COMPOSE_FILE, so the CA override cannot name a parsing service found only there.
+warn_if_parsing_only_in_compose_file() {
+  local entry entries=() status
+  ! stack_has_parsing || return 0
+  for entry in ${BASE_COMPOSE_FILES[@]+"${BASE_COMPOSE_FILES[@]}"}; do
+    [[ "$entry" != -f ]] || continue
+    status=0; parsing_in_file "$entry" || status=$?
+    (( status != 2 )) || warn "Cannot tell whether ${entry} defines a parsing service: if it does, give that service the custom CA settings of ${CA_COMPOSE_FILE:-docker-compose.ca.yml} by hand."
+  done
+  [[ -n "${SAVED_COMPOSE_FILE:-}" ]] || return 0
+  IFS="${SAVED_COMPOSE_PATH_SEPARATOR:-:}" read -r -a entries <<< "$SAVED_COMPOSE_FILE"
+  for entry in "${entries[@]}"; do
+    [[ -f "$entry" ]] || continue
+    local COMPOSE_FILES=(-f "$entry")
+    if stack_has_parsing; then
+      warn "COMPOSE_FILE in .env names a parsing service that install.sh does not run: add ${entry} to PIPESHUB_COMPOSE_OVERRIDES so parsing gets the custom CAs too."
+      return 0
+    fi
+  done
+}
+
 write_ca_compose_file() { # args: path
+  local service services=(pipeshub-ai) checksum
+  stack_has_parsing && services+=(parsing)
+  # In the container config, so `up` recreates, once, a service still running with other CAs, also after an
+  # interrupted run. The bundle is part of it: the CAs can be new while the bundle on disk is not yet.
+  checksum="$({ cat "$CA_DIR/custom-ca.pem" "$CA_DIR/ca-bundle.pem" 2>/dev/null || true; } | cksum | tr ' ' '-')"
   cat >"$1" <<'EOF'
 # Generated by install.sh --ca-cert; remove with ./install.sh --remove-ca-certs.
-# Do not edit: the next --ca-cert run overwrites it.
+# Do not edit: install.sh overwrites it.
 services:
-  pipeshub-ai:
+EOF
+  for service in "${services[@]}"; do
+    printf '  %s:\n    labels:\n      - com.pipeshub.ca-checksum=%s\n' "$service" "$checksum" >>"$1"
+    cat >>"$1" <<'EOF'
     environment:
       # Python TLS clients (httpx, aiohttp, requests) use this bundle instead of
       # their own list, so it holds the public CAs as well as the custom ones.
@@ -3844,9 +3914,12 @@ services:
       - REQUESTS_CA_BUNDLE=/etc/pipeshub/certs/ca-bundle.pem
       # Node adds these to its built-in list.
       - NODE_EXTRA_CA_CERTS=/etc/pipeshub/certs/custom-ca.pem
+      # The application points the libraries with a CA setting of their own (httplib2, gRPC) at the bundle.
+      - PIPESHUB_CA_CERT_FILE=/etc/pipeshub/certs/custom-ca.pem
     volumes:
       - ./certs:/etc/pipeshub/certs:ro
 EOF
+  done
 }
 
 # Reads the custom CAs on stdin, refuses any the image's TLS stack cannot load,
@@ -3887,13 +3960,9 @@ remove_ca_files() {
 # SSL_CERT_FILE naming a missing file breaks every HTTPS call the app makes.
 ensure_ca_bundle() { # args: image
   [[ -f "$CA_COMPOSE_FILE" ]] || return 0
-  local stale=false
-  # An existing bundle built from other CAs is what the running app loaded, so new CAs need it recreated. Checked
-  # here, not only where --ca-cert writes the file, so a retry after a failed build still recreates it.
-  [[ -f "$CA_DIR/ca-bundle.pem" ]] && ! ca_bundle_is_current "$CA_DIR" && stale=true
   info "Building the CA bundle from $1 and the custom CAs in ${CA_DIR}..."
   if build_ca_bundle "$1" "$CA_DIR"; then
-    $stale && _CA_CHANGED=true
+    write_ca_compose_file "$CA_COMPOSE_FILE"  # its checksum covers the bundle
     success "CA bundle ready (${CA_DIR}/ca-bundle.pem)"
   elif ca_bundle_is_current "$CA_DIR"; then
     warn "Could not rebuild the CA bundle; keeping the existing ${CA_DIR}/ca-bundle.pem."
@@ -4303,7 +4372,7 @@ replace_file() { # args: source destination
 restore_release() { # args: kept-folder ref
   local file rc=0
   for file in "${_RELEASE_FILES[@]}"; do
-    if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else rm -f "${SCRIPT_DIR:?}/$file" || rc=1; fi
+    if [[ -f "$1/$file" ]]; then replace_file "$1/$file" "${SCRIPT_DIR}/$file" || rc=1; else remove_added_file "$SCRIPT_DIR" "$file" || rc=1; fi
   done
   printf '%s\n' "$2" >"$RELEASE_MARKER" || rc=1
   [[ ! -f "$1/$FILES_MANIFEST" ]] || replace_file "$1/$FILES_MANIFEST" "${SCRIPT_DIR}/$FILES_MANIFEST" || rc=1
@@ -4710,22 +4779,15 @@ fi
 # The app container trusts the CAs through docker-compose.ca.yml, which every
 # compose call below includes while it exists.
 # ==============================================================================
-_CA_CHANGED=false
 if [[ ${#CLI_CA_CERTS[@]} -gt 0 ]]; then
   mkdir -p "$CA_DIR"
   chmod 755 "$CA_DIR"
-  _old_ca="$(cat "$CA_DIR/custom-ca.pem" 2>/dev/null || true)"
   if ! collect_ca_certs "$CA_DIR/custom-ca.pem.tmp" "${CLI_CA_CERTS[@]}"; then
     rm -f "$CA_DIR/custom-ca.pem.tmp"
     die "No CA settings were changed."
   fi
   chmod 644 "$CA_DIR/custom-ca.pem.tmp"
   mv "$CA_DIR/custom-ca.pem.tmp" "$CA_DIR/custom-ca.pem"
-  # A new compose file changes the container config, so `up` recreates the app
-  # by itself; only a changed CA under an existing file needs a forced recreate.
-  if [[ -f "$CA_COMPOSE_FILE" && "$_old_ca" != "$(cat "$CA_DIR/custom-ca.pem")" ]]; then
-    _CA_CHANGED=true
-  fi
   write_ca_compose_file "$CA_COMPOSE_FILE"
   success "Trusting $(grep -c -- '-----BEGIN CERTIFICATE-----' "$CA_DIR/custom-ca.pem") custom CA certificate(s) (${CA_DIR}/custom-ca.pem)"
 elif $FLAG_REMOVE_CA_CERTS; then
@@ -4733,9 +4795,15 @@ elif $FLAG_REMOVE_CA_CERTS; then
   # it has been recreated without the override (remove_ca_files).
   rm -f "$CA_COMPOSE_FILE"
   success "Removed the custom CA certificates from the configuration; the app will use the default CA list."
+elif [[ -f "$CA_COMPOSE_FILE" ]]; then
+  # Rewritten each run: the parsing service may have been added or removed since.
+  write_ca_compose_file "$CA_COMPOSE_FILE"
 fi
 
-[[ -f "$CA_COMPOSE_FILE" ]] && COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+if [[ -f "$CA_COMPOSE_FILE" ]]; then
+  warn_if_parsing_only_in_compose_file
+  COMPOSE_FILES+=(-f "$CA_COMPOSE_FILE")
+fi
 COMPOSE_FILES_SHOWN="$(printf '%q ' "${COMPOSE_FILES[@]}")"
 COMPOSE_FILES_SHOWN="${COMPOSE_FILES_SHOWN% }"
 
@@ -5196,12 +5264,26 @@ export_requested_image_source() {
 
 # Saved only once the run can no longer be refused or declined (the launch question, Qdrant's backup prompt,
 # MongoDB's checks), so a stopped run leaves .env as it was, and a later plain --upgrade does what this run did.
+# All of them in one write of .env: a run stopped between two writes would leave one version's tag beside another's
+# image digest.
 persist_requested_image_source() {
-  local kv
-  for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do
+  local kv env="$ENV_FILE" staged steps at_exit
+  if [[ -z "${_REQUESTED_SOURCE_VARS[0]+set}" || ! -f "$env" ]]; then _REQUESTED_SOURCE_VARS=(); return 0; fi
+  if steps="$(env_copy_left)"; then die "$steps"; fi
+  env_assignments "$env" lines >/dev/null \
+    || die "${env} has a quoted value that never closes, so the image settings cannot be saved in it. Close the quote, then run again."
+  staged="$(mktemp)" || die "Cannot create a temporary file; ${env} was left unchanged."
+  at_exit="${_AT_EXIT:-}"
+  _AT_EXIT="rm -f $(printf '%q' "$staged")${at_exit:+; $at_exit}"
+  cat "$env" >"$staged" || die "Cannot read ${env}."
+  for kv in "${_REQUESTED_SOURCE_VARS[@]}"; do
     kv="${kv%%=*}=$(env_line_value "${kv%%=*}" "${kv#*=}")" || exit 1
-    persist_env_var "${kv%%=*}" "${kv#*=}"
+    ENV_FILE="$staged" persist_env_var "${kv%%=*}" "${kv#*=}"
   done
+  write_env_file "$env" <"$staged" \
+    || die "Saving the image settings in ${env} failed (is the disk full?); ${env} was left unchanged."
+  rm -f "${staged:?}"
+  _AT_EXIT="$at_exit"
   _REQUESTED_SOURCE_VARS=()
 }
 
@@ -5223,7 +5305,7 @@ fi
 if $ENV_EXISTS && ! $INSTALL_SEPARATE && ! $FLAG_UPGRADE && ! $FLAG_BUILD && [[ -z "$OFFLINE_BUNDLE" \
     && -z "${CLI_VERSION}${PIPESHUB_VERSION:-}" && -n "$_PRE_TAG" && "$_PRE_APP_PIN" =~ :([A-Za-z0-9._-]+)@ \
     && "${BASH_REMATCH[1]}" != "$_PRE_TAG" ]]; then
-  die "IMAGE_TAG in .env is ${_PRE_TAG}, but this install runs ${BASH_REMATCH[1]} (PIPESHUB_APP_PINNED). Nothing was changed. To move to ${_PRE_TAG}: ./install.sh --upgrade --version ${_PRE_TAG}. To stay: set IMAGE_TAG=${BASH_REMATCH[1]} in .env."
+  die "IMAGE_TAG in .env is ${_PRE_TAG}, but PIPESHUB_APP_PINNED there is the image of ${BASH_REMATCH[1]}, so which to run is not clear. Nothing was changed. To run ${BASH_REMATCH[1]}: set IMAGE_TAG=${BASH_REMATCH[1]} in .env. To move to ${_PRE_TAG}: ./install.sh --upgrade --version ${_PRE_TAG}."
 fi
 _overrides_given="$PIPESHUB_COMPOSE_OVERRIDES"
 if $FLAG_UPGRADE; then
@@ -6710,6 +6792,7 @@ if $FLAG_PRINT_ENV_ONLY; then
   if [[ -n "$_ca_bundle_step" ]]; then
     warn "${_ca_image} is not on this host, so the CA bundle is not built yet. Once the image is pulled or loaded, build it first:"
     printf "\n  ${BOLD}%s${RESET}\n\n" "$_ca_bundle_step"
+    warn "Run the CA bundle command before the \"up\" command below: a container started first keeps the old bundle until install.sh runs again."
   fi
   _pf_mode="$(ai_mode_floor)"
   if [[ -n "$_pf_mode" && "$_pf_mode" != cloud ]]; then
@@ -8044,12 +8127,13 @@ pin_release_images() { # args: pulled(true|false) with_sandbox(true|false)
     sandbox="$(pin_release_image sandbox "$_SANDBOX_IMAGE" "$mode" "$check")" || exit 1
   fi
   rm -f "$_COSIGN_ERR"
-  env_file_set PIPESHUB_APP_PINNED "$app"
-  env_file_set PIPESHUB_SANDBOX_PINNED "$sandbox"
+  # Exported now, for Compose and the engine steps. Saved with the tag (persist_requested_image_source): a run that
+  # stops before then must not leave one version's digest beside another's tag.
+  export PIPESHUB_APP_PINNED="$app" PIPESHUB_SANDBOX_PINNED="$sandbox"
   # These digests are the ones to keep: a pin queued to be cleared (a changed repository) would replace them at the save.
   local kv kept=()
   for kv in ${_REQUESTED_SOURCE_VARS[@]+"${_REQUESTED_SOURCE_VARS[@]}"}; do [[ "$kv" == PIPESHUB_*_PINNED=* ]] || kept+=("$kv"); done
-  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"})
+  _REQUESTED_SOURCE_VARS=(${kept[@]+"${kept[@]}"} "PIPESHUB_APP_PINNED=$app" "PIPESHUB_SANDBOX_PINNED=$sandbox")
 }
 
 # ── Offline bundle (R41SUPPLY-FU-7, ADR-SEC-06 D2) ───────────────────────────
@@ -8307,9 +8391,10 @@ if $_USE_BUILD; then
   info "(This may take 10–30+ minutes on first run)"
   export_build_info "$(cd "${SCRIPT_DIR}/../../" && pwd)"
   # A local build has no registry digest or release signature to pin. Cleared before any build: Compose tags the
-  # build with the service's image, and a pinned digest there is a tag Docker refuses. Written to .env only below,
-  # once the run can no longer be declined.
+  # build with the service's image, and a pinned digest there is a tag Docker refuses. Saved with the tag, once the run
+  # can no longer be declined.
   export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
+  _REQUESTED_SOURCE_VARS+=(PIPESHUB_APP_PINNED= PIPESHUB_SANDBOX_PINNED=)
   # The broker runs from the app image, and the CA bundle is cut from it, so build it before anything starts.
   if [[ "$SANDBOX_PLAN" == "migrate" || -f "$CA_COMPOSE_FILE" ]]; then
     docker compose "${_PROGRESS[@]}" "${COMPOSE_FILES[@]}" -p "$PROJECT_NAME" --env-file "$ENV_FILE" build pipeshub-ai \
@@ -8321,8 +8406,6 @@ if $_USE_BUILD; then
   preflight_gvisor_engines
   upgrade_qdrant_storage
   prepare_mongo_for_launch
-  env_file_set PIPESHUB_APP_PINNED ""
-  env_file_set PIPESHUB_SANDBOX_PINNED ""
   persist_requested_image_source
   prepare_sandbox_plane
   if $ENGINES_REQUESTED; then engines_prepare_for_launch build; fi
@@ -8340,8 +8423,7 @@ else
   if $_KEEP_VERSION && [[ -n "$_app_pin_before" ]]; then _KEEP_PINS=true; fi
   if ! $_KEEP_PINS; then
     # The pull must fetch the tag, not the digest an earlier run pinned.
-    env_file_set PIPESHUB_APP_PINNED ""
-    env_file_set PIPESHUB_SANDBOX_PINNED ""
+    export PIPESHUB_APP_PINNED="" PIPESHUB_SANDBOX_PINNED=""
   fi
   if [[ "$_DO_PULL" == true ]]; then
     info "Refreshing the PipesHub images ($_APP_IMAGE$([ "${DEPLOY_TYPE:-}" = "eval" ] || echo ", $_SANDBOX_IMAGE"))... (pass --no-pull to keep cached images)"
@@ -8440,16 +8522,6 @@ if $FLAG_ROTATE_SIGNING_SECRETS; then
       --env-file "$ENV_FILE" \
       up -d --force-recreate --no-deps pipeshub-ai; then
     die "Failed to recreate pipeshub-ai after writing ROTATE_SIGNING_SECRETS. Signing secrets may not have rotated."
-  fi
-elif $_CA_CHANGED; then
-  # aiohttp loads the CA list once at import, so a running app keeps the old CAs.
-  info "Recreating the app container so it loads the new CA certificates..."
-  if ! docker compose "${_PROGRESS[@]}" \
-      "${COMPOSE_FILES[@]}" \
-      -p "$PROJECT_NAME" \
-      --env-file "$ENV_FILE" \
-      up -d --force-recreate --no-deps pipeshub-ai; then
-    die "Failed to recreate pipeshub-ai with the new CA certificates."
   fi
 fi
 if $FLAG_REMOVE_CA_CERTS; then

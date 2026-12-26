@@ -102,9 +102,12 @@ class HierarchyFragments(Protocol):
         ("out": root to member, "in": member to root, "any")."""
         ...
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
-        """Fact fragment: the ids of the PARENT_CHILD parents of each admitted record ``alias`` that are of its own
-        family (``param`` holds the families), at most ``PARENTS_PER_ROW``. Ids only, so the engine admits each
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
+        """Fact fragment: the ids of the records that contain each admitted record ``alias`` over a relation in
+        ``relations`` (the bound ``containment.containment_param()``: a child's parent, an attachment's carrier),
+        each once, at most ``PARENTS_PER_ROW``. A parent counts when ``inside`` it would reach the record: it is of
+        the record's own family (``param`` holds the families), or it is of no family (a mail, a message) and the
+        record is content (``content`` holds ``record_types.CONTENT_TYPES``). Ids only, so the engine admits each
         before it reads anything of it."""
         ...
 
@@ -203,11 +206,16 @@ class CypherFragments:
         left, right = {"out": ("-", "->"), "in": ("<-", "-"), "any": ("-", "-")}[_direction(direction)]
         return f"({root}){left}[{edge}:RECORD_LINK]{right}({member}:Record)"
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
-        return (f"[(par:Record)-[pr:NODE_RELATION]->({alias}) WHERE pr.relationshipType = 'PARENT_CHILD' "
+        alias, param, relations, content = _checked(alias), _checked(param), _checked(relations), _checked(content)
+        # Deduplicated before the limit: a parent over both relations is one entry and never hides a second parent.
+        return (f"reduce(acc = [], pid IN [(par:Record)-[pr:NODE_RELATION]->({alias}) "
+                f"WHERE pr.relationshipType IN ${relations} "
                 f"AND par.orgId = {alias}.orgId AND {cypher_live_record('par')} "
-                f"AND {self.same_family(alias, 'par', param)} | par.id][..{PARENTS_PER_ROW}]")
+                f"AND ({self.same_family(alias, 'par', param)} OR (none(fam IN ${param} WHERE par.recordType IN fam) "
+                f"AND {alias}.recordType IN ${content})) | par.id] "
+                f"| CASE WHEN pid IN acc OR size(acc) >= {PARENTS_PER_ROW} THEN acc ELSE acc + pid END)")
 
 
 class AqlFragments:
@@ -246,13 +254,17 @@ class AqlFragments:
         keyword = {"out": "OUTBOUND", "in": "INBOUND", "any": "ANY"}[_direction(direction)]
         return f"FOR {member}, {edge} IN 1..1 {keyword} {root} {CollectionNames.RECORD_LINKS.value}"
 
-    def parent_ids(self, alias: str, param: str, *, admitted: AdmittedIds) -> str:
+    def parent_ids(self, alias: str, param: str, relations: str, content: str, *, admitted: AdmittedIds) -> str:
         _ids(admitted)
+        alias, param, relations, content = _checked(alias), _checked(param), _checked(relations), _checked(content)
+        # COLLECT before the limit: a parent over both relations is one entry and never hides a second parent.
         return (f"(FOR par, pr IN 1..1 INBOUND {alias} {CollectionNames.NODE_RELATIONS.value} "
-                f'FILTER pr.relationshipType == "PARENT_CHILD" '
+                f"FILTER pr.relationshipType IN @{relations} "
                 f'AND IS_SAME_COLLECTION("{CollectionNames.RECORDS.value}", par) AND par.orgId == {alias}.orgId '
-                f"AND {aql_live_record('par')} AND {self.same_family(alias, 'par', param)} "
-                f"LIMIT {PARENTS_PER_ROW} RETURN par._key)")
+                f"AND {aql_live_record('par')} AND ({self.same_family(alias, 'par', param)} "
+                f"OR (LENGTH(FOR fam IN @{param} FILTER par.recordType IN fam LIMIT 1 RETURN 1) == 0 "
+                f"AND {alias}.recordType IN @{content})) "
+                f"COLLECT parent = par._key LIMIT {PARENTS_PER_ROW} RETURN parent)")
 
 
 class SqlFragments:

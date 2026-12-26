@@ -388,3 +388,38 @@ async def test_a_failed_part_lookup_ends_its_sibling_lookups_before_the_step_ret
     assert left_running == ["ended"]
     [phrase] = out.contains
     assert not phrase.complete
+
+
+# ---- holders over the whole scope ----
+
+async def test_with_no_filter_a_text_only_records_left_out_hold_is_not_counted_and_every_phrase_shares_one_read() -> None:
+    fake = Fake(chunks={"a": ["gateway roadmap"], "b": ["gateway notes"], "c": ["roadmap old"]})
+    reads: list[set[str]] = []
+
+    async def keep(vrids: set[str]) -> set[str]:
+        reads.append(set(vrids))
+        return vrids - {"c"}
+
+    out = await run_text_step(TextPart.model_validate({"phrases": ["gateway", "roadmap"]}), None, fake, keep_holders=keep)
+    assert [(c.phrase, c.count, c.complete) for c in out.contains] == [("gateway", 2, False), ("roadmap", 1, False)]
+    assert reads == [{"a", "b", "c"}]
+
+
+async def test_holders_that_cannot_be_read_count_none_and_say_why() -> None:
+    fake = Fake(chunks={"a": ["gateway"]})
+
+    async def keep(vrids: set[str]) -> set[str]:
+        raise RuntimeError("graph down")
+
+    out = await run_text_step(TextPart.model_validate({"phrases": ["gateway"]}), None, fake, keep_holders=keep)
+    assert [(c.count, c.complete, c.reason) for c in out.contains] == [(0, False, "lookup_failed")]
+
+
+async def test_matches_already_filtered_never_ask_for_holders() -> None:
+    fake = Fake(chunks={"a": ["gateway"]})
+
+    async def keep(vrids: set[str]) -> set[str]:
+        raise AssertionError("not called inside the matches")
+
+    out = await run_text_step(TextPart.model_validate({"phrases": ["gateway"]}), _matches("a"), fake, keep_holders=keep)
+    assert out.contains[0].count == 1
