@@ -50,9 +50,9 @@ class CopyOutcome:
     reason: str | None = None
 
 
-def copy_artifact_id(org_id: str, to_conversation_id: str, artifact_id: str, version: int | None) -> str:
+def copy_artifact_id(org_id: str, to_conversation_id: str, artifact_id: str, version: int) -> str:
     """One copy per (org, target conversation, artifact version)."""
-    name = "\x00".join((org_id, to_conversation_id, artifact_id, "" if version is None else str(version)))
+    name = "\x00".join((org_id, to_conversation_id, artifact_id, str(version)))
     return str(uuid.uuid5(_COPY_NAMESPACE, name))
 
 
@@ -83,7 +83,7 @@ class ArtifactCopier:
             return self._refused(ref, "not_permitted")
         except ArtifactNotFoundError:
             return self._refused(ref, "version_missing")
-        copy_id = copy_artifact_id(actor.org_id, to_conversation_id, ref.artifact_id, ref.version)
+        copy_id = copy_artifact_id(actor.org_id, to_conversation_id, ref.artifact_id, version)
         existing: dict[str, Any] | None = await self._graph.get_document(copy_id, CollectionNames.RECORDS.value)
         if existing is None:
             try:

@@ -897,7 +897,8 @@ export class ExecutionService {
    * A run that goes on after a wait (an approval, a child, a lost worker) reads the earlier turns it was admitted with
    * again: once one of them may not be told to its actor any more, the run ends and they ask again. A check that can't
    * answer puts it off, so the queue moves on to other runs, until its deadline ends it. A first claim soon after the
-   * admission follows the admission's own check.
+   * admission follows the admission's own check; a child's admission has none, so one that goes on from an earlier
+   * engine's state is always asked about.
    */
   private async refuseChangedHistory(
     subject: ClaimSubject,
@@ -907,7 +908,8 @@ export class ExecutionService {
     // One that waits for a person is no claim's to end; one without its history is failed for that.
     if (
       (run.fence === 0 &&
-        this.clock.now() - run.createdAt < ADMISSION_CHECK_HOLDS_MS) ||
+        this.clock.now() - run.createdAt < ADMISSION_CHECK_HOLDS_MS &&
+        listedCarry(subject.pinned?.spec) === null) ||
       history === 'not_visible' ||
       (run.status !== 'queued' && !WORKER_OWNED_RUN_STATUSES.has(run.status))
     )

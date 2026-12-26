@@ -11,6 +11,7 @@ import {
   HarnessConflictError,
   HarnessDecisionRefusedError,
   HarnessNotFoundError,
+  HistoryUncheckedError,
 } from '../domain/errors';
 import {
   CommitReceipt,
@@ -382,10 +383,27 @@ export class SessionInteractionService {
       );
     }
     // Any decision sets the run going, a denial too: its model reads the chat's earlier answers again.
-    await this.recheckHistory?.(
-      subject,
-      decider.isRunActor ? command.authorization : undefined,
-    );
+    try {
+      await this.recheckHistory?.(
+        subject,
+        decider.isRunActor ? command.authorization : undefined,
+      );
+    } catch (error) {
+      if (!(error instanceof HistoryUncheckedError)) throw error;
+      // Sent again after it was stored, it sets nothing going: whoever may decide it is told what was decided.
+      const stored = await this.executions.interactionDecisions(
+        command.orgId,
+        command.runId,
+      );
+      const interactions = command.interactionIds.flatMap((interactionId) => {
+        const decision = stored.get(interactionId);
+        return decision === undefined
+          ? []
+          : [{ interactionId, decision, alreadyDecided: true as const }];
+      });
+      if (interactions.length < command.interactionIds.length) throw error;
+      return { receipt: null, interactions };
+    }
     const fenceFor = (ids: readonly string[]): CommitFence | undefined =>
       this.decisionFence(command, decider, participant, rules, ids);
     // An ask a rule says needs several approvals is counted, and resolved by the approval that completes it.
