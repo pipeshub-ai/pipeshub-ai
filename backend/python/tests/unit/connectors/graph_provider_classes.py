@@ -38,7 +38,7 @@ READS = frozenset("""
     filter_accessible_virtual_record_ids filter_linked_record_ids filter_nodes_with_permission_role find_blocks_by_external_ref_prefix find_duplicate_records
     find_file_by_name_in_parent find_folder_by_name_in_parent find_legacy_taxonomy_nodes find_merged_taxonomy_nodes_with_edges find_named_entities
     find_named_entities_by_alias find_named_entities_by_key_prefix find_next_queued_duplicate find_organizations find_orphan_named_entities find_people
-    find_people_linked_to_records
+    find_people_linked_to_records get_people_by_source_key_range get_people_by_source_keys
     find_slack_burst_record_by_ts get_slack_message_records_in_span find_taxonomy_nodes find_team_by_name find_uncalled_blocks find_users get_accessible_connector_types
     get_accessible_containers get_accessible_virtual_record_ids get_account_type get_address_links_batch get_agent
     get_all_agent_templates get_all_agents
@@ -125,7 +125,7 @@ HARMLESS = frozenset("""
     stage_states_delete_unheld_revisions stage_states_for_revision stage_states_stale stage_states_unheld_revisions
     stamp_kh_children_order stamp_kh_listing_state store_page_token sweep_deleted_connector_writes update_drive_sync_state update_indexing_status_for_record_ids update_kb_permission update_record_fields_for_ids
     update_knowledge_base update_queued_duplicates_status update_sync_point_if update_user_sync_state upsert_authenticated_as
-    upsert_person_by_email upsert_person_by_source_key upsert_sync_point create_sync_point_if_absent
+    upsert_person_by_email upsert_person_by_source_key upsert_sync_point create_sync_point_if_absent mark_people_merged move_merged_person_relations delete_merged_person
     remove_orphan_owed_markers set_owed_due_time settle_owed_copy stage_state_followers_cas
 """.split())
 

@@ -9,7 +9,12 @@ import { expect } from 'chai';
 import {
   crawlingQueuePrefix,
   crawlingRedisProvider,
+  jobStoreErrorListener,
 } from '../../../../src/modules/crawling_manager/services/crawling_queue';
+import {
+  ConnectionLost,
+  PoolTimeout,
+} from '../../../../src/libs/db/errors';
 import { IRedisConnectionProvider } from '../../../../src/libs/services/redis/connectionProvider.interface';
 import { resetRedisProviderRegistry } from '../../../../src/libs/services/redis/connectionProviderFactory';
 
@@ -85,6 +90,40 @@ describe('crawling queue wiring', () => {
       expect(crawlingRedisProvider(config)).to.equal(
         crawlingRedisProvider(config),
       );
+    });
+  });
+
+  describe('jobStoreErrorListener', () => {
+    const clusterError = (lastNodeError: Error): Error =>
+      Object.assign(new Error('Failed to refresh slots cache.'), {
+        lastNodeError,
+      });
+    const levelsOf = (error: Error): string[] => {
+      const levels: string[] = [];
+      const onError = jobStoreErrorListener((level) => levels.push(level));
+      onError(error);
+      onError(error);
+      return levels;
+    };
+
+    it('logs a lost connection once, a Redis Cluster one included', () => {
+      const closed = new Error('Connection is closed.');
+      expect(levelsOf(closed)).to.deep.equal(['warn']);
+      expect(levelsOf(clusterError(closed))).to.deep.equal(['warn']);
+    });
+
+    it('logs a lost PostgreSQL connection once, a query that got no reply included', () => {
+      const noReply = new Error('Query read timeout');
+      expect(levelsOf(new ConnectionLost(false, noReply))).to.deep.equal([
+        'warn',
+      ]);
+      expect(levelsOf(new PoolTimeout(noReply))).to.deep.equal(['warn']);
+    });
+
+    it('logs a refused credential as an ERROR each time: no retry cures it', () => {
+      const refused = new Error('WRONGPASS invalid username-password pair');
+      expect(levelsOf(refused)).to.deep.equal(['error', 'error']);
+      expect(levelsOf(clusterError(refused))).to.deep.equal(['error', 'error']);
     });
   });
 });

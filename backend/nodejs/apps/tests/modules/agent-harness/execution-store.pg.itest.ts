@@ -127,7 +127,7 @@ import {
 
 /** The methods whose first argument is the org they are for (the contract calls them with no org bound). */
 const EXECUTION_ORG_ARGS = { activeRunsOfActor: 0, completedRootChildren: 0, failRun: 0, findReceipt: 0, get: 0, getActive: 0, markRunWaiting: 0, pendingApprovalRuns: 0, readClaimSubject: 0, readEnding: 0, readEvents: 0, relaxRequirement: 0, sessionRunParents: 0, storeFollowups: 0, unansweredQuestionRuns: 0 };
-const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
+const ADMISSION_ORG_ARGS = { answeredRun: 0, dropNextRuns: 0, holdsOtherAnswers: 0, labelledRunIds: 0, labelledTurns: 0, nextPending: 0, requestCompact: 0, settleNextRun: 0 };
 const CHILD_ORG_ARGS = { heads: 0, openChildren: 0 };
 
 /** The real conversation writer, able to fail its next transcript write after a partial write (L-11). */

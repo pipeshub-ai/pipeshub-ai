@@ -13,6 +13,7 @@ import {
   hasMultiStepActivity,
   holdsLiveText,
   earlierReplies,
+  SteeringMessage,
   getVisibleRootParts,
   buildActivitySummary,
   CollapsibleActivitySection,
@@ -1607,6 +1608,17 @@ describe('AgentActivityTimeline — a message the user added while it worked (T2
       },
     ]);
     expect(screen.getByTestId('steering-attachments').textContent).toContain('q4.pdf');
+  });
+
+  it('a message someone else added says so; one of the reader does not', () => {
+    const label = (askedByOther?: boolean) => {
+      cleanup();
+      render(h(Theme, null, h(SteeringMessage, { part: { type: 'user_input', content: 'Shorter.', askedByOther } })));
+      return screen.getByTestId('steering-message').textContent;
+    };
+    expect(label(true)).toBe('Added by the person who askedShorter.');
+    expect(label(false)).toBe('You addedShorter.');
+    expect(label()).toBe('You addedShorter.');
   });
 
   it('keeps an answer the run gave before it took the message, and the message, out of the steps', () => {
