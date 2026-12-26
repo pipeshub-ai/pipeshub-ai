@@ -131,8 +131,9 @@ function withPeopleOfSenderOnly(
 /**
  * A copied turn keeps who said it for the parts registry only (`metadata.partAuthorId`): the copy is the same part as
  * the original, the fork owner's memory never takes another member's as theirs, and erasing that member reaches it. An
- * older copy that names nobody stays so: whose words it holds is not known. The fields a reader is judged by (`senderId`,
- * `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their own conversation.
+ * older copy that names nobody is noted as nobody's (null): whose words it holds is not known. The fields a reader is
+ * judged by (`senderId`, `authorUserId`, `requestedBy`) stay unset, so the forker still reads the copy as a turn of their
+ * own conversation.
  */
 const recordedAuthor = (fields: ForkedMessageFields): string | undefined => {
   const value = fields.metadata?.[PART_AUTHOR_FIELD];
@@ -144,13 +145,11 @@ function withPartAuthor(
   authorId: string | undefined,
 ): ForkedMessageFields {
   // An author already recorded (a hand-over) stays: the conversation's owner then is not who said it.
-  const saidBy = recordedAuthor(fields) ?? authorId;
-  return saidBy === undefined
-    ? fields
-    : {
-        ...fields,
-        metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
-      };
+  const saidBy = recordedAuthor(fields) ?? authorId ?? null;
+  return {
+    ...fields,
+    metadata: { ...fields.metadata, [PART_AUTHOR_FIELD]: saidBy },
+  };
 }
 
 /**

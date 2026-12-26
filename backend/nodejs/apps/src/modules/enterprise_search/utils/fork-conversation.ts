@@ -389,21 +389,21 @@ function withOwnAuthor(
 
 /**
  * The copy of a turn keeps who said it, for the memory parts registry only (`metadata.partAuthorId`): the fields a
- * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays.
+ * reader is judged by name the copier or nobody. An author already recorded (a hand-over, a copy of a copy) stays. Null:
+ * who said it is not known, so the copy is nobody's.
  */
 function withPartAuthor(
   message: IMessage,
   saidBy: string | undefined,
 ): IMessage {
   if (
-    saidBy === undefined ||
     message.metadata?.partAuthorId != null ||
     !PART_MESSAGE_TYPES.includes(message.messageType)
   )
     return message;
   return {
     ...message,
-    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy },
+    metadata: { ...message.metadata, [PART_AUTHOR_FIELD]: saidBy ?? null },
   };
 }
 

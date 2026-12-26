@@ -524,7 +524,7 @@ describe('copySessionUpToMessage', () => {
       const copies = store.messagesOf(result.conversation._id) as any[]
       // Who said the turn goes with it, for the memory parts registry, whoever copies it.
       // An older copy notes nobody: no hand-over makes it the earlier owner's.
-      expect(copies.map((m) => m.metadata?.partAuthorId ?? null)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
+      expect(copies.map((m) => m.metadata?.partAuthorId)).to.deep.equal(copied ? [null, null] : [String(handedOver ? other : owner), String(owner)])
       return copies[0]
     }
 

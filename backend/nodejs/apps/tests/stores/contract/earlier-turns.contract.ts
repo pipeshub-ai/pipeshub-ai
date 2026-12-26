@@ -61,6 +61,13 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     await repo.appendMessages(chat._id, org, rest);
     expect(await repo.transferOwners(org, [chat._id], bob, ann)).to.deep.equal([chat._id]);
     await repo.appendMessages(chat._id, org, [...(await turn(org, 'plover', OWN, true)), ...(await turn(org, 'curlew', OWN, false))]);
+    // Turns of `bob`'s copied in since: the rows name who asked for them, and no note says who said them.
+    const copies = [...(await turn(org, 'wigeon', CITED, true)), ...(await turn(org, 'gadwall', READ, false))];
+    await repo.appendMessages(
+      chat._id,
+      org,
+      copies.map((row) => ({ ...row, copied: true, ...(row.messageType === 'user_query' ? { authorUserId: bob } : { requestedBy: bob }) }) as NewMessage),
+    );
     const rows = await repo.appendMessages(chat._id, org, [
       question('the last question'),
       { messageType: 'bot_response', content: 'the last answer', createdAt: new Date(), updatedAt: new Date() },
@@ -132,7 +139,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
     return ai.streamCalls[0]!.body.previousConversations as Array<{ role: string; content: string }>;
   };
 
-  it("in the owner's private copy of the chat, tells the model nothing of an earlier owner's answer once they can't open what its run read", async () => {
+  it("a follow-up in the owner's private copy of the chat leaves out what the page leaves out", async () => {
     const org = fx.newId(), bob = fx.newId(), ann = fx.newId();
     const words = (
       await told('follow-up', org, ann, await copied(org, ann, await inOrg(org, () => handedOver(org, bob, ann), ann)))
@@ -150,15 +157,21 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
         return told(how, org, ann, chat);
       };
 
-      it("tells the model nothing of an earlier owner's answer that cites a record their agent read", async () => {
+      it('leaves out what the page leaves out: an answer by what it cites', async () => {
         expect(JSON.stringify(await ask())).to.not.include('heron');
       });
 
-      it("tells the model nothing of an earlier owner's answer whose run read a record it does not cite", async () => {
+      it('leaves out what the page leaves out: an answer by what its run read', async () => {
         expect(JSON.stringify(await ask())).to.not.include('osprey');
       });
 
-      it("tells the model the owner's own answers, with what an agent read for them", async () => {
+      it('leaves out what the page leaves out: a copied answer that names who asked for it', async () => {
+        const words = (await ask()).map((t) => t.content).join(' ');
+        expect(words).to.not.include('wigeon answered');
+        expect(words).to.not.include('gadwall answered');
+      });
+
+      it("keeps the owner's own answers, with what an agent read for them", async () => {
         const all = await ask();
         const words = all.map((t) => t.content);
         expect(words).to.include.members(['plover asked', 'plover answered', 'curlew asked', 'curlew answered']);
