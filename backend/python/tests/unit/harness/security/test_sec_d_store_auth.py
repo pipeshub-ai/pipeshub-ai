@@ -266,7 +266,7 @@ def test_heal_generates_only_what_is_missing_and_never_prints_a_value(tmp_path: 
         "info() { printf 'INFO %s\\n' \"$*\"; }",
         _install_function(
             "gen_secret", "env_assignments", "get_existing_val", "_unquote", "env_unquoted", "env_copy_left",
-            "persist_env_var", "heal_regenerable_credentials",
+            "write_env_file", "persist_env_var", "heal_regenerable_credentials",
         ),
         _regenerable(),
         "heal_regenerable_credentials",

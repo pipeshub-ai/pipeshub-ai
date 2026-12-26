@@ -22,10 +22,32 @@
 # requires a full git clone, so use option 1 for that.
 #
 # Optional environment overrides (standalone mode):
-#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: latest release, else main)
+#   PIPESHUB_REF   branch, tag, or commit SHA to install (default: the latest release; if that cannot be read the run
+#                  stops, and main is used only when you name it here)
 #   PIPESHUB_DIR   directory to download deployment files into (default: ./pipeshub)
+#
+# Run again in a directory that already has an install, it starts the files that are there and changes no version.
+# With --upgrade or --version it downloads that release's files first and keeps the ones it replaces in
+# .pipeshub-releases/ for ./rollback.sh.
 # ==============================================================================
 set -euo pipefail
+
+# bash 3.2 (macOS) can end a script with status 0 on an unset variable or a broken line once an EXIT trap is set, so 0
+# counts only when the run got to a place that says it finished. Cleanup goes in _AT_EXIT, which may read $st.
+_FINISHED=false
+_AT_EXIT=""
+exit() { local st="${1-$?}"; [[ "$st" != 0 ]] || _FINISHED=true; builtin exit "$st"; }
+on_exit() {
+  local st=$?
+  trap - EXIT
+  if (( st == 0 )) && ! $_FINISHED; then
+    printf '✗ This stopped before it finished, so what it was asked to do is not done. See the message above.\n' >&2
+    st=1
+  fi
+  [[ -z "$_AT_EXIT" ]] || eval "$_AT_EXIT"
+  builtin exit "$st"
+}
+trap on_exit EXIT
 
 REPO="pipeshub-ai/pipeshub-ai"
 RAW_BASE="https://raw.githubusercontent.com"
@@ -52,6 +74,206 @@ if [[ -n "$SELF_DIR" && -f "$SELF_DIR/$INNER_SUBPATH/install.sh" ]]; then
 fi
 
 # ── Standalone mode ───────────────────────────────────────────────────────────
+DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
+
+die() { err "$@"; }
+# ── Replacing an install's files ──────────────────────────────────────────────
+# The same in install.sh, rollback.sh and the one-line installer (the day-2 test compares them). Before the first file
+# changes, the old set is copied aside and .pipeshub-swap records what is about to change; it goes once the outcome is
+# settled. A run that finds it was cut off, so it puts the old files back unless the new version had started.
+release_upgrade_lock() { # args: install-folder -> gives back the lock if this process holds it
+  local lock="$1/.pipeshub-upgrade.lock"
+  [[ "$(sed -n 1p "$lock/owner" 2>/dev/null)" != "$$" ]] || rm -rf "${lock:?}"
+}
+
+die_locked() { # args: install-folder [message while the owner runs]
+  local lock="$1/.pipeshub-upgrade.lock" owner
+  owner="$(sed -n 1p "$lock/owner" 2>/dev/null)" || owner=""
+  if [[ "$owner" =~ ^[0-9]+$ ]] && ps -p "$owner" >/dev/null 2>&1; then
+    die "${2:-An upgrade, backup or restore is running in $1 (.pipeshub-upgrade.lock). Run this again once it has finished. Nothing was changed.}"
+  fi
+  die "${lock} was left behind by a run that no longer exists, and cannot be taken over (a run with sudo can leave it owned by root). If no upgrade, backup or restore is running, remove it and run this again: sudo rm -rf '${lock}'  Nothing was changed."
+}
+
+# Writes a file of secrets from stdin: beside it first, mode 600, then renamed over it, so a full disk or a stop leaves
+# the old content whole. A link stays a link: the file it points at is replaced. args: file
+write_env_file() {
+  local dest="$1" link hops=0 tmp
+  while [[ -L "$dest" ]]; do
+    hops=$((hops + 1)); (( hops <= 40 )) || return 1
+    link="$(readlink "$dest")" || return 1
+    [[ "$link" == /* ]] || link="$(dirname "$dest")/$link"
+    dest="$link"
+  done
+  tmp="$(mktemp "${dest}.tmp.XXXXXX")" || return 1
+  # The owner is kept when this runs as root on a user's file, before anything is in the new one.
+  [[ ! -f "$dest" || "$(id -u)" != 0 ]] \
+    || chown "$(stat -c '%u:%g' "$dest" 2>/dev/null || stat -f '%u:%g' "$dest")" "$tmp" 2>/dev/null || true
+  if chmod 600 "$tmp" && cat >"$tmp" && mv -f "$tmp" "$dest"; then
+    return 0
+  fi
+  rm -f "${tmp:?}"
+  return 1
+}
+
+version_tag() { # args: .env -> the release or channel it names
+  { sed -n 's/^IMAGE_TAG=//p' "$1" 2>/dev/null || true; } | tail -1 | tr -d '\r\042\047'
+}
+saved_line() { # args: .env key -> the line that sets it, as written ("" when none does)
+  { grep "^${2}=" "$1" 2>/dev/null || true; } | tail -1
+}
+# Puts the image digests back as they were: a pin names one release, so it goes back with the files and the tag of a
+# run that started nothing. args: .env app-line sandbox-line (as saved_line printed them)
+put_pins_back() {
+  local env="$1" key line
+  [[ -f "$env" ]] || return 0
+  for key in PIPESHUB_APP_PINNED PIPESHUB_SANDBOX_PINNED; do
+    line="$2"; shift
+    [[ "$(saved_line "$env" "$key")" != "$line" ]] || continue
+    LINE="$line" awk -v key="${key}=" '
+      index($0, key) == 1 { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"]; done = 1; next }
+      { print }
+      END { if (!done && ENVIRON["LINE"] != "") print ENVIRON["LINE"] }' "$env" | write_env_file "$env" || return 1
+  done
+}
+# The one folder name a release's files are kept under. A branch has "/" in its name, and nothing here may name the
+# folder itself or the one above it.
+kept_name() { # args: release or ref
+  local name="${1//\//_}"
+  case "$name" in ""|.|..) name=previous ;; esac
+  printf '%s' "$name"
+}
+
+# The files about to be replaced, copied aside whole before the first of them changes: built beside the set's name and
+# renamed into place, so a copy that is cut off is never taken for a set.
+keep_release() { # args: kept-folder install-folder file...
+  local to="$1" dir="$2" file new="${1}.new"; shift 2
+  rm -rf "${new:?}" && mkdir -p "$new" || return 1
+  for file in "$@" .pipeshub-files.cksum; do
+    [[ -f "$dir/$file" ]] || continue
+    { mkdir -p "$(dirname "$new/$file")" && cp -p "$dir/$file" "$new/$file"; } || { rm -rf "${new:?}"; return 1; }
+  done
+  rm -rf "${to:?}" && mv "$new" "$to"
+}
+
+# args: pid -> when it started, or "" (as the upgrade lock records it).
+proc_started() {
+  local at
+  at="$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true)"
+  # A ps without these options (busybox): the start time the kernel keeps.
+  [[ -n "$at" ]] || at="$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20 || true)"
+  printf '%s' "$at"
+}
+# True while the run that is replacing these files still runs: its swap is not a cut one, whoever looks.
+swap_is_live() { # args: install-folder
+  local pid since
+  pid="$(sed -n 's/^owner=//p' "$1/.pipeshub-swap" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  since="$(sed -n 's/^owner_since=//p' "$1/.pipeshub-swap")"
+  if [[ -n "$since" ]]; then [[ "$(proc_started "$pid")" == "$since" ]]; else kill -0 "$pid" 2>/dev/null || [[ -d "/proc/$pid" ]]; fi
+}
+# args: install-folder old-release kept-folder-name started-mark-name env-backup-name-or-empty file...
+begin_swap() {
+  local dir="$1" old="$2" keep="$3" mark="$4" env="$5" journal="$1/.pipeshub-swap"; shift 5
+  { printf 'old=%s\nkeep=%s\nmark=%s\nenv=%s\nwas=%s\n' "$old" "$keep" "$mark" "$env" "$(version_tag "$dir/.env")"
+    printf 'app_pin=%s\nsandbox_pin=%s\n' "$(saved_line "$dir/.env" PIPESHUB_APP_PINNED)" "$(saved_line "$dir/.env" PIPESHUB_SANDBOX_PINNED)"
+    printf 'owner=%s\nowner_since=%s\n' "$$" "$(proc_started "$$")"
+    [[ $# -eq 0 ]] || printf 'file=%s\n' "$@"; } >"$journal.new" && mv -f "$journal.new" "$journal"
+}
+
+# 0 when a replacement that was cut off has been undone. The new files stay when the new version had started, or .env
+# already names it; otherwise the old files and image digests come back. A rollback that was cut off before starting is
+# undone with its whole .env.
+finish_cut_swap() { # args: install-folder
+  local dir="$1" journal="$1/.pipeshub-swap" line key val old="" keep="" mark="" env="" was="" app_pin="" sandbox_pin=""
+  local file from bad=false
+  local -a files=()
+  [[ -f "$journal" ]] || return 1
+  ! swap_is_live "$dir" || return 1
+  while IFS= read -r line; do
+    key="${line%%=*}"; val="${line#*=}"
+    case "$key" in
+      old) old="$val" ;; keep) keep="$val" ;; mark) mark="$val" ;; env) env="$val" ;; was) was="$val" ;; file) files+=("$val") ;;
+      app_pin) app_pin="$val" ;; sandbox_pin) sandbox_pin="$val" ;;
+    esac
+  done <"$journal"
+  # old is a release or a branch and is only ever written into the marker; every other value is a path in this folder.
+  [[ -n "$old" && -n "$mark" ]] || bad=true
+  for val in "$keep" "$mark" "$env"; do
+    case "$val" in */*|.|..) bad=true ;; esac
+  done
+  for file in ${files[@]+"${files[@]}"}; do
+    case "/$file/" in //*|*/../*) bad=true ;; esac
+  done
+  ! $bad || die "${journal} is damaged, so the files here may be of two releases. Copy one release's deployment/docker-compose files here, then remove it."
+  if [[ ! -e "$dir/$mark" ]] && { [[ -n "$env" ]] || [[ "$(version_tag "$dir/.env")" == "$was" ]]; }; then
+    from="$dir/.pipeshub-releases/$keep"
+    [[ ${#files[@]} -eq 0 || ( -n "$keep" && -d "$from" ) ]] \
+      || die "An upgrade was cut off and the files it replaced are not in ${from}. Copy one release's files here, then remove ${journal}."
+    if [[ -n "$env" && -f "$dir/$env" ]]; then
+      write_env_file "$dir/.env" <"$dir/$env" || die "Could not put ${dir}/.env back; the earlier one is ${dir}/${env}."
+    elif [[ -z "$env" ]]; then
+      put_pins_back "$dir/.env" "$app_pin" "$sandbox_pin" || die "Could not put the image digests back in ${dir}/.env."
+    fi
+    for file in ${files[@]+"${files[@]}"}; do
+      if [[ -f "$from/$file" ]]; then
+        cp -p "$from/$file" "$dir/$file.pipeshub-new" && mv -f "$dir/$file.pipeshub-new" "$dir/$file"
+      else
+        rm -f "${dir:?}/$file"
+      fi || die "Could not put ${dir}/${file} back; it is in ${from}."
+    done
+    if [[ ${#files[@]} -gt 0 ]]; then
+      [[ ! -f "$from/.pipeshub-files.cksum" ]] || cp -p "$from/.pipeshub-files.cksum" "$dir/" || true
+      if [[ "$old" == previous ]]; then rm -f "$dir/.pipeshub-release"; else printf '%s\n' "$old" >"$dir/.pipeshub-release"; fi
+    fi
+    rm -f "$journal"
+    return 0
+  fi
+  rm -f "$journal" "${dir:?}/$mark"
+  return 1
+}
+# ── end of the shared part ────────────────────────────────────────────────────
+
+take_upgrade_lock() {
+  local rc=2
+  [[ "$(sed -n 1p "$DEST/.pipeshub-upgrade.lock/owner" 2>/dev/null)" != "$$" ]] || return 0
+  # Given back on any exit, when this process is the one that holds it.
+  _AT_EXIT='release_upgrade_lock "$DEST"'
+  if [[ -f "$DEST/scripts/pipeshub-updater.sh" ]]; then rc=0; bash "$DEST/scripts/pipeshub-updater.sh" --hold "$$" || rc=$?; fi
+  (( rc != 0 )) || return 0
+  # 1 is "held". A helper that is missing or cannot run must not stop the run that replaces it, unless a lock is there.
+  if (( rc != 1 )) && [[ ! -d "$DEST/.pipeshub-upgrade.lock" ]]; then return 0; fi
+  die_locked "$DEST"
+}
+refuse_unfinished_restore() {
+  [[ ! -e "$DEST/.restore-incomplete" ]] \
+    || err "A restore did not finish in $DEST. Run scripts/pipeshub-backup.sh restore <backup> --overwrite there first. Nothing was changed."
+}
+
+# Stopping and removing go on whatever state the files are in.
+_leaving=false
+for _arg in "$@"; do case "$_arg" in --stop|--uninstall|--doctor|-h|--help) _leaving=true ;; esac; done
+if ! $_leaving; then
+  refuse_unfinished_restore
+  if [[ -f "$DEST/.pipeshub-swap" ]]; then
+    take_upgrade_lock
+    ! finish_cut_swap "$DEST" || note "An upgrade was cut off; the files that were there before it are back."
+  fi
+fi
+
+# The commands that only read an install never download one.
+for _arg in "$@"; do
+  case "$_arg" in
+    --status|--logs|--support-bundle)
+      if [[ ! -f "$DEST/.env" || ! -f "$DEST/install.sh" ]]; then
+        [[ "$_arg" != --status ]] || { case " $* " in *" --json "*) echo '{"installed":false}' ;; *) echo "PipesHub is not installed in $DEST." ;; esac; exit 3; }
+        err "PipesHub is not installed in $DEST."
+      fi
+      export PIPESHUB_NO_PULL="${PIPESHUB_NO_PULL:-1}"
+      exec bash "$DEST/install.sh" "$@" ;;
+  esac
+done
+
 note "PipesHub standalone installer (no local repository detected)."
 
 for _arg in "$@"; do
@@ -73,31 +295,101 @@ else
   err "Need either curl or wget to download PipesHub. Install one and re-run."
 fi
 
-# Resolve the ref to install: explicit override wins; otherwise the latest
-# published release tag; otherwise main.
-REF="${PIPESHUB_REF:-}"
-if [[ -z "$REF" ]]; then
-  _latest="$(fetch "$API_BASE/repos/$REPO/releases/latest" 2>/dev/null \
-          | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true)"
-  if [[ -n "$_latest" ]]; then
-    REF="$_latest"
-    note "Using latest GitHub release: $REF"
+_upgrade=false
+_version="${PIPESHUB_VERSION:-}"
+_prev_arg=""
+for _arg in "$@"; do
+  [[ "$_arg" != --upgrade ]] || _upgrade=true
+  [[ "$_prev_arg" != --version ]] || _version="$_arg"
+  _prev_arg="$_arg"
+done
+# v1.2.3, as releases are tagged, names the image 1.2.3.
+[[ ! "$_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-slim)?$ ]] || _version="${_version#v}"
+
+saved_image_tag() { # -> IMAGE_TAG in the install's .env, unquoted
+  sed -n 's/^IMAGE_TAG=//p' "$DEST/.env" 2>/dev/null | tail -1 | tr -d "\r\042\047" || true
+}
+
+run_installer() { # args: the installer's arguments
+  # Reconnect stdin to the terminal so the installer's interactive prompts work
+  # even though our own stdin is the piped script body (curl | bash). Probe that
+  # /dev/tty is actually openable (it isn't in CI or a detached pipe, where the
+  # device node exists but has no controlling terminal); otherwise pass stdin
+  # through unchanged so callers can still drive it with --yes / env vars.
+  if (exec </dev/tty) 2>/dev/null; then
+    exec bash "$DEST/install.sh" "$@" </dev/tty
+  elif [[ -z "$SELF_DIR" ]]; then
+    # curl | bash: stdin is this script, and a question would take its next line for the answer.
+    exec bash "$DEST/install.sh" "$@" </dev/null
   else
-    REF="main"
-    note "Could not read GitHub latest release (network or unauthenticated 60/hr rate limit). Falling back to main."
+    exec bash "$DEST/install.sh" "$@"
   fi
+}
+
+# An existing install, and nothing asked that changes its version: its own files run, and no newer image is pulled
+# (an installer from an earlier release re-pulls a rolling tag unless told not to).
+if [[ -f "$DEST/.env" && -f "$DEST/install.sh" && -f "$DEST/docker-compose.yml" \
+      && "$_upgrade" == false && -z "$_version" && -z "${PIPESHUB_REF:-}" ]]; then
+  note "PipesHub is already installed in $DEST; running it as it is."
+  note "To upgrade, run this again with: --upgrade --version X.Y.Z"
+  export PIPESHUB_NO_PULL="${PIPESHUB_NO_PULL:-1}"
+  run_installer "$@"
+fi
+
+# The command that runs this again as root, with the settings the user gave: sudo drops the environment. A secret is
+# named for them to pass again, never printed.
+sudo_command() { # args: the installer's arguments
+  local name set="" secret="" arg args=""
+  for name in $(compgen -e | grep '^PIPESHUB_' | sort); do
+    case "$name" in
+      *PASSWORD*|*SECRET*|*TOKEN*|*KEY*|*CREDENTIAL*) secret+=" $name" ;;
+      *) if [[ "${!name}" == *://*@* ]]; then secret+=" $name"; else set+=" $name=$(printf '%q' "${!name}")"; fi ;;
+    esac
+  done
+  for arg in "$@"; do args+=" $(printf '%q' "$arg")"; done
+  printf 'curl -fsSL https://get.pipeshub.com/install | sudo%s bash -s --%s' "${set:+ env$set}" "$args"
+  [[ -z "$secret" ]] || printf '  (not shown, add it after "sudo env" as you set it:%s)' "$secret"
+}
+
+# An unreadable .env hides which release runs, so no file is replaced on a guess.
+[[ ! -e "$DEST/.env" || -r "$DEST/.env" ]] \
+  || err "Cannot read $DEST/.env (a run with sudo leaves it owned by root). Nothing was changed. Run this with sudo: $(sudo_command "$@")"
+
+latest_release() {
+  fetch "$API_BASE/repos/$REPO/releases/latest" 2>/dev/null \
+    | awk -F'"' '/"tag_name"/ && !n++ { print $4 }' || true
+}
+
+# Resolve the ref to install: explicit override wins; on an existing install, the release of the image this run will
+# start; otherwise the latest published release. Never a branch nobody asked for.
+REF="${PIPESHUB_REF:-}"
+if [[ -z "$REF" && -f "$DEST/.env" ]]; then
+  _target="${_version:-$(saved_image_tag)}"
+  if [[ "${_target%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then REF="v${_target%-slim}"; fi
+fi
+if [[ -z "$REF" ]]; then
+  REF="$(latest_release)"
+  [[ -n "$REF" ]] || err "Could not read the latest release from GitHub (no network, or its limit of 60 requests an hour from one address). Nothing was changed. Name the release and run again, for example: curl -fsSL https://get.pipeshub.com/install | PIPESHUB_REF=vX.Y.Z bash   (releases: https://github.com/$REPO/releases)"
+  note "Using latest GitHub release: $REF"
 fi
 note "Installing from ref: $REF"
 
-DEST="${PIPESHUB_DIR:-$PWD/pipeshub}"
 mkdir -p "$DEST" || err "Cannot create install directory: $DEST"
 note "Downloading deployment files into: $DEST"
+
+# Files of an install are replaced only while no backup, restore or upgrade is using them (the lock the installer, the
+# one-click helper and pipeshub-backup.sh share; the installer started below finds it held by its parent).
+if [[ -f "$DEST/.env" ]]; then
+  take_upgrade_lock
+  # Looked at with the lock held: a restore that began meanwhile cannot be missed.
+  refuse_unfinished_restore
+fi
 
 # Everything is downloaded and checked here first, and moved into place only once all of it is good. A refusal thus
 # leaves a running install as it was: its host watcher runs scripts/pipeshub-updater.sh from $DEST on every request.
 # Inside $DEST, so that each move is a rename and a script being read is never rewritten under its reader.
 _stage="$(mktemp -d "$DEST/.download.XXXXXX")" || err "Cannot write to $DEST"
-trap 'rm -rf "$_stage"' EXIT
+_AT_EXIT='rm -rf "$_stage"; release_upgrade_lock "$DEST"'
 _staged=()
 stage() { # args: path below the compose directory, what needs it (for the error)
   mkdir -p "$_stage/$(dirname "$1")" || err "Cannot create $_stage/$(dirname "$1")"
@@ -132,7 +424,8 @@ if [[ $EUID -ne 0 ]] && command -v docker >/dev/null 2>&1 && [[ -S /var/run/dock
    && command -v sudo >/dev/null 2>&1; then
   _docker=(sudo docker)
 fi
-_compose_version="$("${_docker[@]}" compose version --short </dev/null 2>/dev/null || true)"   # curl | bash: stdin is this script
+# stdin is this script under curl | bash, so the command must not read it
+_compose_version="$("${_docker[@]}" compose version --short </dev/null 2>/dev/null || true)"
 _compose_rc=0
 [[ -z "$_min_compose" ]] || semver_gte "$_compose_version" "$_min_compose" || _compose_rc=$?
 if [[ "$_compose_rc" -eq 1 ]]; then
@@ -177,7 +470,9 @@ scripts/local-ai-model.sh 24fac88a3fcb5f3958499fb220c16c39fb31464a0efc931f601134
 scripts/local-ai-model.sh 90af47570c9a73edb1b5db794f47dc83f25439db01e564f321b3c63700756144
 scripts/pipeshub-updater.sh 3a5a7fe5b01056a688360759765db65acb0789506f4255b219e66abb1de6849e
 scripts/pipeshub-updater.sh 1f771114c3448f6ce36422dbedaa588a0e7b5a354fcb57ada2a231fe15379274
+scripts/pipeshub-updater.sh adec3c682c6b85992fc4aec19a13c4b3c59477cd18774a8d38b05d4f8916e154
 scripts/pipeshub-updater.sh e0b59bc86179c693d3f049e9d5cbe65d8812cb636f65ff50ecd62af8d89ac87d
+scripts/pipeshub-updater.sh 01bd1c39616a5c23f29cc95d9cd40f5b11f2feb3ea8f3d0b0dfd13738adaa628
 "
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
@@ -193,6 +488,18 @@ while IFS= read -r _file; do
   chmod +x "$_stage/$_file"
 done < <(installer_download_files "$_stage/install.sh")
 chmod +x "$_stage/install.sh"
+# rollback.sh goes with them; a ref from before it, or a failed download, leaves the one that is there.
+if dl "$base_url/rollback.sh" "$_stage/rollback.sh"; then
+  chmod +x "$_stage/rollback.sh"
+  _staged+=("rollback.sh")
+else
+  rm -f "$_stage/rollback.sh"
+  note "rollback.sh could not be downloaded for $REF."
+fi
+for _file in "${_staged[@]}"; do
+  [[ -s "$_stage/$_file" ]] || err "$_file from $REF is empty; nothing was changed."
+  case "$_file" in *.sh) bash -n "$_stage/$_file" || err "$_file from $REF is not a complete script; nothing was changed." ;; esac
+done
 
 # Whatever would stop a move is looked for before the first one, so the files are replaced together or not at all.
 for _file in "${_staged[@]}"; do
@@ -202,22 +509,103 @@ for _file in "${_staged[@]}"; do
   # Compose creates a missing bind-mount source as a directory; mv would put the file inside it.
   [[ ! -d "$DEST/$_file" ]] || err "$DEST/$_file is a directory, but the install needs a file there. Remove it and re-run."
 done
+# The files these installers download, with their checksums as written, so that a file edited since is noticed.
+FILES_MANIFEST=".pipeshub-files.cksum"
+record_files() { # args: dir file... -> notes each file as it is now
+  local dir="$1" file; shift
+  for file in "$@"; do printf '%s\t%s\n' "$(cksum <"$dir/$file")" "$file"; done >"$dir/$FILES_MANIFEST"
+}
+# Copies every file that differs from what was written here aside, and says so. args: dir copy-folder file...
+keep_edited_files() {
+  local dir="$1" to="$2" file was; shift 2
+  [[ -f "$dir/$FILES_MANIFEST" ]] || return 0
+  for file in "$@"; do
+    [[ -f "$dir/$file" ]] || continue
+    was="$(awk -F'\t' -v f="$file" '$2 == f { print $1 }' "$dir/$FILES_MANIFEST")"
+    [[ -n "$was" && "$was" != "$(cksum <"$dir/$file")" ]] || continue
+    mkdir -p "$(dirname "$to/$file")" && cp -p "$dir/$file" "$to/$file" || return 1
+    echo "! You edited $file. The release's copy replaces it; yours is kept as $to/$file."
+  done
+}
+
+# A .env the new installer would refuse is refused before a file is replaced.
+if [[ -f "$DEST/.env" ]] && grep -q PIPESHUB_CHECK_ENV "$_stage/install.sh"; then
+  case " $* " in
+    *" --stop "*|*" --uninstall "*|*" --doctor "*) ;;
+    *) PIPESHUB_CHECK_ENV="$DEST/.env" bash "$_stage/install.sh" </dev/null || err "Nothing was changed." ;;
+  esac
+fi
+
+# The set being replaced, kept under the release it came from, for ./rollback.sh.
+_old="$(cat "$DEST/.pipeshub-release" 2>/dev/null || true)"
+if [[ -z "$_old" ]]; then
+  _old="$(saved_image_tag)"
+  if [[ "${_old%-slim}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then _old="v${_old%-slim}"; else _old=previous; fi
+fi
+_keep="$DEST/.pipeshub-releases/$(kept_name "$_old")"
+_replacing=false
+_mark="$DEST/.pipeshub-started.$$"
+if [[ -f "$DEST/install.sh" ]]; then
+  _replacing=true
+  keep_release "$_keep" "$DEST" "${_staged[@]}" || err "Cannot keep a copy of the files in $DEST; nothing was changed."
+  keep_edited_files "$DEST" "$DEST/.pipeshub-releases/edited-$(date -u +%Y%m%dT%H%M%SZ)" "${_staged[@]}" \
+    || err "Cannot keep a copy of your edited files; nothing was changed."
+fi
+# install.sh moves last: a swap cut off earlier leaves the installer that was there to run.
+_ordered=()
+for _file in "${_staged[@]}"; do [[ "$_file" == install.sh ]] || _ordered+=("$_file"); done
+_staged=("${_ordered[@]}" install.sh)
+if $_replacing; then
+  rm -f "$_mark"
+  begin_swap "$DEST" "$_old" "${_keep##*/}" "${_mark##*/}" "" "${_staged[@]}" || err "Cannot write to $DEST; nothing was changed."
+fi
 for _file in "${_staged[@]}"; do
-  mv -f "$_stage/$_file" "$DEST/$_file" || err "Cannot replace $DEST/$_file"
+  if ! mv -f "$_stage/$_file" "$DEST/$_file"; then
+    ! $_replacing || cp -Rp "$_keep/." "$DEST/" || true
+    err "Cannot replace $DEST/$_file; the files that were there are in $_keep."
+  fi
 done
-rm -rf "$_stage"   # exec below runs no EXIT trap
-trap - EXIT
+printf '%s\n' "$REF" >"$DEST/.pipeshub-release"
+record_files "$DEST" "${_staged[@]}" || note "Could not record the files' checksums."
+rm -rf "$_stage"
+_AT_EXIT='release_upgrade_lock "$DEST"'
+
+# A new installer that stops before it starts anything (a pull that fails) leaves the old containers running, so the
+# files that were there go back with them.
+run_replacing() { # args: the installer's arguments
+  local mark="$_mark" tag app_pin sandbox_pin rc=0 arg claim="$_version"
+  tag="$(saved_image_tag)"
+  app_pin="$(saved_line "$DEST/.env" PIPESHUB_APP_PINNED)"; sandbox_pin="$(saved_line "$DEST/.env" PIPESHUB_SANDBOX_PINNED)"
+  for arg in "$@"; do case "$arg" in --stop|--uninstall|--doctor|--status|--logs|--support-bundle|-h|--help) claim="" ;; esac; done
+  # The installer keeps the files chosen here.
+  export PIPESHUB_KEEP_FILES=1
+  if (exec </dev/tty) 2>/dev/null; then
+    PIPESHUB_STARTED_MARK="$mark" bash "$DEST/install.sh" "$@" </dev/tty || rc=$?
+  elif [[ -z "$SELF_DIR" ]]; then
+    PIPESHUB_STARTED_MARK="$mark" bash "$DEST/install.sh" "$@" </dev/null || rc=$?
+  else
+    PIPESHUB_STARTED_MARK="$mark" bash "$DEST/install.sh" "$@" || rc=$?
+  fi
+  # Exit 0 from the installer is checked against what was asked for.
+  if (( rc == 0 )) && [[ "$(cat "$DEST/.pipeshub-release" 2>/dev/null)" != "$REF" || ( -n "$claim" && "$(saved_image_tag)" != "$claim" ) ]]; then
+    printf '✗ %s was asked for, but this install has other files or names %s. It was not upgraded.\n' "${claim:-$REF}" "$(saved_image_tag)" >&2
+    rc=1
+  fi
+  if (( rc != 0 )) && [[ ! -e "$mark" && "$(saved_image_tag)" == "$tag" ]]; then
+    if cp -Rp "$_keep/." "$DEST/"; then
+      if [[ "$_old" == previous ]]; then rm -f "$DEST/.pipeshub-release"; else printf '%s\n' "$_old" >"$DEST/.pipeshub-release"; fi
+      put_pins_back "$DEST/.env" "$app_pin" "$sandbox_pin" || note "Could not put the image digests back in $DEST/.env."
+      note "Nothing was started, so the files that were there are back."
+    else
+      note "Could not put every file back; they are in $_keep."
+    fi
+  fi
+  rm -f "$mark" "$DEST/.pipeshub-swap"
+  exit "$rc"
+}
 
 note "Launching installer..."
 # Inner banner prints this so the ref survives even if the terminal scrolls.
 export PIPESHUB_INSTALL_REF="$REF"
-# Reconnect stdin to the terminal so the installer's interactive prompts work
-# even though our own stdin is the piped script body (curl | bash). Probe that
-# /dev/tty is actually openable (it isn't in CI or a detached pipe, where the
-# device node exists but has no controlling terminal); otherwise pass stdin
-# through unchanged so callers can still drive it with --yes / env vars.
-if (exec </dev/tty) 2>/dev/null; then
-  exec bash "$DEST/install.sh" "$@" </dev/tty
-else
-  exec bash "$DEST/install.sh" "$@"
-fi
+# One compound command: bash has read all of it before the installer can read stdin.
+if $_replacing; then run_replacing "$@"; else run_installer "$@"; fi; _FINISHED=true

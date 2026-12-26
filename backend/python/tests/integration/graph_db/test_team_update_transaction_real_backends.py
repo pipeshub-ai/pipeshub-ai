@@ -31,6 +31,7 @@ from tests.integration.real_graph import (
     backend_unavailable,
     connect_arango,
     connect_neo4j,
+    org_document,
 )
 
 if TYPE_CHECKING:
@@ -61,6 +62,7 @@ async def world(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
                     await graph.delete_nodes_and_edges(keys, collection)
 
         cleanup.push_async_callback(remove)      # before seeding: a seed that fails partway is cleaned up too
+        await cleanup.enter_async_context(org_document(graph, team.org_id))
         await seed_team(team)
         yield team
 
