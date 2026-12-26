@@ -8,6 +8,8 @@ The body is the first of: the HTML body; the HTML encapsulated in the compressed
 plain-text body; the text of the RTF body. Remote images are removed from it, and the caller
 parses the page with remote fetching off as well, so opening a mail never contacts its sender.
 Attachments are listed by name, type and size; their contents are not read.
+
+The page, the body cleaning and the size limit are shared with ``eml_to_html``.
 """
 from __future__ import annotations
 
@@ -42,9 +44,9 @@ _DROPPED_TAGS = (
 _IMAGE_TAGS = ("img", "picture", "source", "image", "input", "video", "audio", "body", "table", "td")
 
 
-def _too_large_reason() -> str:
+def too_large_reason(extension: str) -> str:
     megabytes = MSG_MAX_BYTES // (1024 * 1024)
-    return f"This .msg file is larger than {megabytes} MB, so PipesHub doesn't read it."
+    return f"This .{extension} file is larger than {megabytes} MB, so PipesHub doesn't read it."
 
 
 def _remote(value: str) -> bool:
@@ -59,7 +61,7 @@ def _strip_remote(soup: BeautifulSoup) -> None:
                 del tag[attribute]
 
 
-def _body_html(fragment: str) -> str:
+def body_html(fragment: str) -> str:
     from bs4 import BeautifulSoup
 
     soup = BeautifulSoup(fragment, "html.parser")
@@ -73,7 +75,7 @@ def _body_html(fragment: str) -> str:
     return body.decode_contents() if body is not None else str(soup)
 
 
-def _text_html(text: str) -> str:
+def text_html(text: str) -> str:
     paragraphs = [p for p in text.replace("\r\n", "\n").split("\n\n") if p.strip()]
     return "".join(f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs)
 
@@ -94,16 +96,16 @@ def _body(message: Message) -> str:
     )
 
     if html_body := message.html_body:
-        return _body_html(html_body)
+        return body_html(html_body)
     rtf = _rtf(message)
     if rtf and is_encapsulated_html(rtf):
-        return _body_html(deencapsulate_html(rtf))
+        return body_html(deencapsulate_html(rtf))
     if plain := message.body:
-        return _text_html(plain)
+        return text_html(plain)
     if rtf:
         from striprtf.striprtf import rtf_to_text
 
-        return _text_html(rtf_to_text(rtf.decode("latin-1"), errors="ignore"))
+        return text_html(rtf_to_text(rtf.decode("latin-1"), errors="ignore"))
     return ""
 
 
@@ -127,16 +129,18 @@ def _addresses(message: Message) -> tuple[list[str], list[str]]:
     return [a for a in to if a], [a for a in cc if a]
 
 
+def attachment_item(name: str, mime_type: str, size: int | None) -> str:
+    detail = f"{mime_type}, {size:,} bytes" if size else mime_type
+    return f"<li>{html.escape(name)} ({html.escape(detail)})</li>"
+
+
 def _attachments(message: Message) -> list[str]:
     listed = []
     for attachment in message.attachments:
         props = attachment.properties
         name = attachment.file_name or props.str_prop_value(_PID_ATTACH_FILENAME) or "attachment"
         size = props.int_prop_value(_PID_ATTACH_SIZE)
-        detail = attachment.mime_type or "application/octet-stream"
-        if size:
-            detail = f"{detail}, {size:,} bytes"
-        listed.append(f"<li>{html.escape(name)} ({html.escape(detail)})</li>")
+        listed.append(attachment_item(name, attachment.mime_type or "application/octet-stream", size))
     return listed
 
 
@@ -144,21 +148,20 @@ def _header(label: str, value: str | None) -> str:
     return f"<p><strong>{label}:</strong> {html.escape(value)}</p>" if value else ""
 
 
-def _page(message: Message) -> str:
-    subject = message.subject or ""
-    sent: dt.datetime | None = message.sent_date
-    to, cc = _addresses(message)
-    attachments = _attachments(message)
+def mail_page(
+    *, subject: str, sender: str | None, to: str, cc: str, date: str | None, body: str, attachments: list[str],
+) -> str:
+    """The page every mail format is read as. *body* and *attachments* are HTML; the headers are text."""
     parts = [
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">",
         f"<title>{html.escape(subject)}</title></head><body>",
         f"<h1>{html.escape(subject)}</h1>" if subject else "",
-        _header("From", message.sender),
-        _header("To", "; ".join(to)),
-        _header("Cc", "; ".join(cc)),
-        _header("Date", sent.astimezone(dt.UTC).isoformat() if sent and sent.year > _NO_DATE_YEAR else None),
+        _header("From", sender),
+        _header("To", to),
+        _header("Cc", cc),
+        _header("Date", date),
         "<hr/>",
-        _body(message),
+        body,
     ]
     if attachments:
         parts += ["<h2>Attachments</h2><ul>", *attachments, "</ul>"]
@@ -169,11 +172,21 @@ def _page(message: Message) -> str:
     return fix_surrogates("".join(parts))
 
 
+def _page(message: Message) -> str:
+    sent: dt.datetime | None = message.sent_date
+    to, cc = _addresses(message)
+    return mail_page(
+        subject=message.subject or "", sender=message.sender, to="; ".join(to), cc="; ".join(cc),
+        date=sent.astimezone(dt.UTC).isoformat() if sent and sent.year > _NO_DATE_YEAR else None,
+        body=_body(message), attachments=_attachments(message),
+    )
+
+
 def msg_to_html(content: bytes) -> str:
     """*content*, an Outlook .msg file, as an HTML page. Raises only ``UnreadableFileError``
     for a problem with the file."""
     if len(content) > MSG_MAX_BYTES:
-        raise UnreadableFileError("msg", _too_large_reason())
+        raise UnreadableFileError("msg", too_large_reason("msg"))
     damaged = UnreadableFileError("msg", damaged_file_reason("msg"))
     from oxmsg import Message
 

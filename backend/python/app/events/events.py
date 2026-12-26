@@ -4375,7 +4375,7 @@ class EventProcessor:
                         file_content = content_bytes = None
                     yield event
 
-            elif route is Route.MSG:
+            elif route in (Route.MSG, Route.EML):
                 async for event in self.processor.process_msg_document(
                     recordName=record_name,
                     recordId=record_id,
@@ -4386,6 +4386,7 @@ class EventProcessor:
                     virtual_record_id=virtual_record_id,
                     event_type=event_type,
                     prev_virtual_record_id=prev_virtual_record_id,
+                    extension=route.value,
                 ):
                     if event.event == IndexingEvent.PARSING_COMPLETE:
                         file_content = content_bytes = None

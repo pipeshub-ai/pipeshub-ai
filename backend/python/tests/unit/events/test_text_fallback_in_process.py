@@ -100,6 +100,28 @@ async def test_a_binary_file_named_msg_keeps_its_reason() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_mail_file_is_read_as_text_only_when_it_is_no_mail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Over the size limit an .eml keeps its reason: it is text, so the fallback would index its encoded attachments."""
+    from unittest.mock import patch
+
+    from app.modules.parsers.email import eml_to_html as eml_module
+    from app.services.parsing.interface import OversizedFileError
+
+    async def run(content: bytes) -> str:
+        proc = _processor(_graph("a.eml", "eml", "message/rfc822"))
+        proc._pipeline = MagicMock(return_value=MagicMock(apply=AsyncMock()))
+        with patch("app.events.processor.parse_pool.run_blocking", side_effect=lambda fn, *a, **_k: fn(*a)):
+            _ = [e async for e in proc.process_msg_document(
+                "a.eml", "rec-1", 1, "src", "org-1", content, "vr-1", extension="eml")]
+        return str(proc._pipeline.return_value.apply.await_args.args[0].record.block_containers.blocks)
+
+    assert "only prose" in await run(b"only prose, no headers\n")
+    monkeypatch.setattr(eml_module, "MSG_MAX_BYTES", 10)
+    with pytest.raises(OversizedFileError):
+        await run(b"From: a@x.test\n\nbody\n")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("stop", ["worker", "abandoned", "memory"])
 async def test_in_process_html_pool_stops_are_not_read_as_text(stop: str) -> None:
     from app.modules.parsers.parse_pool import ParseAbandonedError, ParseWorkerError

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from app.modules.parsers.docx.docparser import DocParser
-from app.modules.parsers.email.msg_parser import MsgParser
+from app.modules.parsers.email.msg_parser import EmlParser, MsgParser
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.ooxml.ooxml_package_parser import OoxmlPackageParser
 from app.modules.parsers.text.plain_text_parser import PlainTextParser
@@ -26,6 +26,7 @@ def registry() -> ParserRegistry:
 
 _EXPECTED = {
     "msg": (MsgParser, "application/vnd.ms-outlook"),
+    "eml": (EmlParser, "message/rfc822"),
     "odt": (DocParser, "application/vnd.oasis.opendocument.text"),
     "rtf": (DocParser, "text/rtf"),
     "xlsm": (ExcelParser, "application/vnd.ms-excel.sheet.macroEnabled.12"),
@@ -41,8 +42,8 @@ _EXPECTED = {
 @pytest.mark.parametrize("ext", sorted(_EXPECTED))
 def test_each_extension_resolves_whatever_mime_comes_with_it(registry, ext: str, provider) -> None:  # type: ignore[no-untyped-def]
     cls, _ = _EXPECTED[ext]
-    # A .log/.cfg stored as text/plain keeps main's text parser (pinned below).
-    mimes = ("application/octet-stream", "", None) if ext in ("log", "cfg") else (
+    # A .log/.cfg/.eml stored as text/plain keeps main's text parser (pinned below).
+    mimes = ("application/octet-stream", "", None) if ext in ("log", "cfg", "eml") else (
         "application/octet-stream", "text/plain", "", None)
     for mime in mimes:
         for form in (ext, ext.upper(), f".{ext}"):
@@ -64,12 +65,13 @@ def test_the_libreoffice_parsers_convert_from_their_own_format(registry) -> None
 
 def test_the_mail_parsers_never_fetch_remote_images(registry) -> None:  # type: ignore[no-untyped-def]
     for provider in (ParserProvider.DEFAULT, ParserProvider.DOCLING):
-        assert registry.resolve("", "msg", provider)._html._allow_remote_fetch is False
+        for ext in ("msg", "eml"):
+            assert registry.resolve("", ext, provider)._html._allow_remote_fetch is False
     # Every other HTML parser still fetches a page's images as before.
     assert registry.resolve("text/html", "html", ParserProvider.DEFAULT)._allow_remote_fetch is True
 
 
-@pytest.mark.parametrize("ext", ["log", "cfg"])
+@pytest.mark.parametrize("ext", ["log", "cfg", "eml"])
 def test_a_text_plain_log_keeps_main_s_text_parser(registry, ext: str) -> None:  # type: ignore[no-untyped-def]
     from app.modules.parsers.markdown.markdown_it_parser import MarkdownItParser
 

@@ -184,6 +184,10 @@ class UnreadableFileError(ParseError, NonRetryableError):
         return (type(self), (self.details["extension"], self.message))
 
 
+class OversizedFileError(UnreadableFileError):
+    """A file over its type's size limit. It says nothing about the content, so it is never read as text instead."""
+
+
 def damaged_file_reason(extension: str) -> str:
     """What to tell someone whose file could not be read because it is damaged or mislabelled."""
     ext = extension.lstrip(".").lower()
