@@ -2676,7 +2676,7 @@ class SharePointConnector(SharePointPermissionsMixin, FolderIdScoped, BaseConnec
         the filter holds (a user it names under In is not found) it removes nothing and the mark stays cleared: the
         run that finds every user lists in full.
 
-        A value keeps every user it resolved to under this filter (D-14): what this run's listing resolves is added to
+        A value keeps every user it resolved to under this filter: what this run's listing resolves is added to
         what earlier runs kept, never put in its place, so a cut listing, a rename or a person no longer listed never
         narrows Not in, holds In, or lists in full. What is kept is saved before anything is written, and forgotten
         once the filter is cleared."""

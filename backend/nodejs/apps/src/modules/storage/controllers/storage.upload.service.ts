@@ -17,6 +17,7 @@ import {
   NotFoundError,
   ServiceUnavailableError,
 } from '../../../libs/errors/http.errors';
+import { StorageValidationError } from '../../../libs/errors/storage.errors';
 import { StorageServiceAdapter } from '../adapter/base-storage.adapter';
 import { withWriteWindow } from './storage.write-window';
 import {
@@ -41,6 +42,7 @@ import {
   normalizeExtension,
   requireId,
   storageUnavailable,
+  documentNameHeader,
   validateFileAndDocumentName,
   writeToStorage,
 } from '../utils/utils';
@@ -115,7 +117,9 @@ export class UploadDocumentService {
       (size > maxFileSizeForPipesHubService &&
         this.storageVendor === StorageVendor.S3) ||
       (size > maxFileSizeForPipesHubService &&
-        this.storageVendor === StorageVendor.AzureBlob)
+        this.storageVendor === StorageVendor.AzureBlob) ||
+      (size > maxFileSizeForPipesHubService &&
+        this.storageVendor === StorageVendor.Gcs)
     ) {
       const placeholderDocument = await createPlaceholderDocument(
         req,
@@ -203,6 +207,7 @@ export class UploadDocumentService {
         concatenatedPath,
       );
     } catch (error) {
+      if (error instanceof StorageValidationError) throw error;
       throw storageUnavailable(STORAGE_WRITE_FAILED_MESSAGE, error);
     }
     const baseUrl = storageURL ? getBaseUrl(storageURL) : undefined;
@@ -229,6 +234,8 @@ export class UploadDocumentService {
       patch.s3 = { url: baseUrl };
     } else if (this.storageVendor === StorageVendor.AzureBlob) {
       patch.azureBlob = { url: baseUrl };
+    } else if (this.storageVendor === StorageVendor.Gcs) {
+      patch.gcs = { url: baseUrl };
     }
     // Path, flag, vendor URL and the sequence in one write: the link can change this document's bytes from now on.
     const marked = await getDocumentRepository().markAwaitingDirectUpload(
@@ -243,7 +250,7 @@ export class UploadDocumentService {
 
     res.setHeader('Location', storageURL);
     res.setHeader('x-document-id', documentId);
-    res.setHeader('x-document-name', documentName as string);
+    res.setHeader('x-document-name', documentNameHeader(documentName));
     res.status(HTTP_STATUS.PERMANENT_REDIRECT).json({ document: saved });
   }
 

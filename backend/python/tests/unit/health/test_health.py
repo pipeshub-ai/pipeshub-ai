@@ -259,6 +259,16 @@ class TestHealthCheckKvStore:
             await Health.health_check_kv_store(container)
             redis_kv.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_a_blank_value_means_redis_as_the_store_itself_reads_it(self):
+        container = _make_container()
+        with (
+            patch.dict(os.environ, {"KV_STORE_TYPE": ""}),
+            patch.object(Health, "_health_check_redis_kv_store", new_callable=AsyncMock) as redis_kv,
+        ):
+            await Health.health_check_kv_store(container)
+            redis_kv.assert_awaited_once()
+
 
 # ---------------------------------------------------------------------------
 # _health_check_redis_kv_store

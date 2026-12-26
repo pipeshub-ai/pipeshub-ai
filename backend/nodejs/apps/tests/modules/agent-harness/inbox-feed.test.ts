@@ -50,7 +50,7 @@ const source = (name: InboxWaitingSource['name'], items: InboxItem[] | Error): I
   };
 };
 
-function world(waiting: InboxWaitingSource[] = []) {
+function world(waiting: InboxWaitingSource[] = [], workingJobs?: () => Promise<number>) {
   const repo = new FakeNotifications();
   const store = new InMemoryInboxStore();
   const pushed: Array<[string, InboxCounts]> = [];
@@ -60,6 +60,7 @@ function world(waiting: InboxWaitingSource[] = []) {
     preferences: store,
     schedules: async (_o, userId, _a, scheduleId) => userId === 'ana' && scheduleId === 's-ana',
     publisher: { publish: (userId, counts) => pushed.push([userId, counts]) },
+    ...(workingJobs !== undefined ? { workingJobs } : {}),
     now: () => NOW,
   });
   return { repo, store, feed, pushed };
@@ -86,6 +87,62 @@ describe('G2 the Inbox feed (ADR-INBOX-01)', () => {
     });
     expect(page.items[0]!.pointer).to.deep.equal({ type: 'conversation', conversationId: 'c1', runId: 'r1', interactionId: 'i1' });
     expect(page.counts).to.deep.equal({ unread: 2, waiting: 1, badge: 3, paused: false, pausedUntil: null });
+  });
+
+  it('a token limited to certain knowledge: no approval, question or working job is listed or counted; the rest stays', async () => {
+    const LIMITED: InboxViewer = { ...ANA, withoutRuns: true };
+    const question = questionItem({ runId: 'r2', callId: 'q1', sessionId: 'c1', question: 'Which region?', runUpdatedAt: NOW } as never);
+    const memory = memoryItem({ memoryId: 'm1', content: 'Prefers tables', createdAt: NOW - 50, agentKey: null } as never, true);
+    const approvals = source('approvals', [approval]);
+    const questions = source('questions', [question]);
+    const { repo, feed, pushed } = world([approvals, questions, source('memories', [memory])], async () => 2);
+    const notice = repo.seed(ANA, { createdAt: new Date(NOW - 100), type: 'chatShared', title: 'Jordan shared a chat with you' });
+
+    const page = await feed.feed(LIMITED, { view: 'inbox', filter: 'all', limit: 30 });
+    expect(page.items.map((i) => i.kind)).to.deep.equal(['memory_review', 'share']);
+    expect(page.counts).to.deep.equal({ unread: 1, waiting: 1, badge: 2, paused: false, pausedUntil: null });
+    expect(await feed.counts(LIMITED)).to.deep.equal(page.counts);
+    expect([...approvals.asked, ...questions.asked]).to.deep.equal([]);
+    expect(page.partial).to.equal(undefined);
+
+    const all = await feed.feed(ANA, { view: 'inbox', filter: 'all', limit: 30 });
+    expect(all.items).to.have.length(4);
+    expect(all.counts).to.include({ waiting: 3, working: 2 });
+
+    // The person's open pages are told all of their counts, whoever made the change.
+    const { counts } = await feed.apply(LIMITED, 'read', { ids: [notice._id] });
+    expect(counts).to.deep.equal({ unread: 0, waiting: 1, badge: 1, paused: false, pausedUntil: null });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(pushed).to.have.length(1);
+    expect(pushed[0]![1]).to.include({ unread: 0, waiting: 3, working: 2 });
+  });
+
+  it('a token limited to certain knowledge: notices of runs and workflows are neither listed, counted nor changed; the person keeps them', async () => {
+    const LIMITED: InboxViewer = { ...ANA, withoutRuns: true };
+    const { repo, feed } = world();
+    const ended = repo.seed(ANA, { createdAt: new Date(NOW - 10), type: 'AGENT_SCHEDULE_RUN_ENDED', title: 'Weekly report', message: 'The first lines of the answer', payload: { status: 'completed', scheduleId: 's-ana' } });
+    const finished = repo.seed(ANA, { createdAt: new Date(NOW - 20), type: 'AGENT_RUN_FINISHED', title: 'Report', payload: { conversationId: 'c9' } });
+    const archived = repo.seed(ANA, { createdAt: new Date(NOW - 30), type: 'AGENT_RUN_FINISHED', title: 'Old report', status: 'archived' });
+    const share = repo.seed(ANA, { createdAt: new Date(NOW - 40), type: 'chatShared', title: 'Jordan shared a chat with you' });
+
+    const page = await feed.feed(LIMITED, { view: 'inbox', filter: 'all', limit: 30 });
+    expect(page.items.map((i) => i.kind)).to.deep.equal(['share']);
+    expect(page.counts).to.include({ unread: 1, badge: 1 });
+    expect(await feed.counts(LIMITED)).to.deep.equal(page.counts);
+    expect((await feed.feed(LIMITED, { view: 'archived', filter: 'all', limit: 30 })).items).to.deep.equal([]);
+
+    expect((await feed.apply(LIMITED, 'read', { ids: [ended._id] })).counts).to.include({ unread: 1 });
+    await feed.apply(LIMITED, 'read', { conversationId: 'c9' });
+    await feed.apply(LIMITED, 'read', { all: true });
+    expect([ended, finished, share].map((r) => r.status)).to.deep.equal(['unread', 'unread', 'read']);
+    await feed.removeArchived(LIMITED, { all: true });
+    await feed.removeArchived(LIMITED, { ids: [archived._id] });
+    expect(archived.isDeleted).to.equal(false);
+
+    expect((await feed.feed(ANA, { view: 'inbox', filter: 'all', limit: 30 })).items).to.have.length(3);
+    expect(await feed.counts(ANA)).to.include({ unread: 2 });
+    expect((await feed.feed(ANA, { view: 'archived', filter: 'all', limit: 30 })).items).to.have.length(1);
+    expect(archived.status).to.equal('archived');
   });
 
   it("IBX-F2: a person's feed holds only their own notices", async () => {

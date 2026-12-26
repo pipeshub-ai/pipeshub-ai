@@ -466,6 +466,7 @@ describe('Knowledge Base Utils - coverage', () => {
       globalThis.fetch = sinon.stub().resolves({
         ok: false,
         status: 403,
+        headers: new Headers(),
         text: sinon.stub().resolves('Forbidden'),
         body: { cancel: sinon.stub().resolves() },
       } as any)

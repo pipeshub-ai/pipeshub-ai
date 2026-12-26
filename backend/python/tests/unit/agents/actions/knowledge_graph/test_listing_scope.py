@@ -477,7 +477,7 @@ class TestSearchesInsideASelection:
         assert _ids(text) == {"in-1", "in-2"}
 
     async def test_a_selected_record_group_is_searched_by_record_type_from_itself(self) -> None:
-        """The QA-03 call: a record group selected and named, records of one type."""
+        """A record group selected and named, records of one type."""
         graph = self._graph()
         state = self._state(graph, records=[], recordGroups=["rg-1"])
 

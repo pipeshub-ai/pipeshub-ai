@@ -1,5 +1,5 @@
 /**
- * MEM-V2 V1.1 PR 3 end to end on a real Redis broker, correctness only (QA-P3-3): at 100 conversation writes/s with
+ * MEM-V2 V1.1 PR 3 end to end on a real Redis broker, correctness only: at 100 conversation writes/s with
  * injected outages, every written message is registered within 30 s, a bulk delete removes every holder, both consumer
  * groups end at lag 0. The latency budget is the perf tier's (`memory-parts-lag.perf.itest.ts`): a shared CI runner's
  * load must not fail this one. Body and variables: support/memory-parts-e2e.ts.

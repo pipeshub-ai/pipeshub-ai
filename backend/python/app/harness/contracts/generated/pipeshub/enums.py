@@ -32,9 +32,9 @@ MEMORY_ITEM_STATUSES: Final[tuple[MemoryItemStatus, ...]] = ("proposed", "kept",
 MemoryScopeKind = Literal["person", "conversation", "agent", "project", "team", "product", "org"]
 MEMORY_SCOPE_KINDS: Final[tuple[MemoryScopeKind, ...]] = ("person", "conversation", "agent", "project", "team", "product", "org")
 
-# How an item would leave memory: pushed into a run (hook), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).
-MemoryServePath = Literal["hook", "tool", "export"]
-MEMORY_SERVE_PATHS: Final[tuple[MemoryServePath, ...]] = ("hook", "tool", "export")
+# How an item would leave memory: pushed into a run (hook), pushed into a run as a passage of an earlier conversation found by a search for its request (packet), by a call the model made (tool), or the person's own export and Memories page, which feed no model (export).
+MemoryServePath = Literal["hook", "packet", "tool", "export"]
+MEMORY_SERVE_PATHS: Final[tuple[MemoryServePath, ...]] = ("hook", "packet", "tool", "export")
 
 # A stored account: a user's own key, or an org's cloud account.
 ModelAccountKind = Literal["user_api_key", "org_cloud"]

@@ -1,4 +1,4 @@
-# Overlay for rootful Podman 5 or later, driven by Docker Compose 2.24.4 or later (`!override`).
+# Overlay for rootful Podman 5 or later, driven by Docker Compose 2.29.1 or later (the oldest that reads docker-compose.yml).
 # Not yet tested on a real host. Guide: docs/deployment/podman.md
 #
 #   docker compose -f docker-compose.yml -f docker-compose.podman.yml -p pipeshub-ai up -d

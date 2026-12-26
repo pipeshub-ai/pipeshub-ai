@@ -36,6 +36,10 @@ if TYPE_CHECKING:
     from app.services.vector_db.opensearch.opensearch import OpenSearchService
     from app.services.vector_db.record_index import FencedWriteOutcome, IndexWriterV2
 
+#: How often a schedule writes a document this store answers unproven (contended past ``OS_RETRY_ON_CONFLICT``). The
+#: projector writes such a page again on every run, without a limit; the test has one, so a write never proven fails.
+WRITE_TRIES = 20
+
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(900), pytest.mark.asyncio(loop_scope="module")]
 
 
@@ -74,7 +78,7 @@ async def test_store_case(case, writer: IndexWriterV2) -> None:
 
 @pytest.mark.timeout(5400)
 async def test_random_schedules_end_with_no_violation(writer: IndexWriterV2) -> None:
-    assert await run_random_schedules(writer, write_scope, seeds=schedule_seeds()) == []
+    assert await run_random_schedules(writer, write_scope, seeds=schedule_seeds(), tries=WRITE_TRIES) == []
 
 
 async def test_the_index_has_one_shard_and_maps_the_fence_as_a_long(writer: IndexWriterV2) -> None:

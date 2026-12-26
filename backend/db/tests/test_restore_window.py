@@ -627,18 +627,24 @@ def test_a_volatile_backup_read_rule_is_refused(conns, tmp_path):
         backup_body(admin, "SELECT true")
 
 
+ARMED = "UPDATE migration.capture_control SET state = 'armed', epoch = 1"      # intents are recorded only while capture is armed at their epoch
+CAPTURE_OFF = "UPDATE migration.capture_control SET state = 'off', epoch = 0"
+
+
 def test_an_org_export_leaves_the_graph_move_bookkeeping_out_and_sequences_still_pass_its_rows(conns, tmp_path):
     """Capture intents and rollback-log rows name keys to re-read from this install's source store: they are install state, not org data.
-    The export lists no migration table and the emptiness check of `open` ignores them. The restore login may still insert such rows,
-    at positions it chooses, so `sequences` moves their sequences past every row present: no later intent or log row reuses a position."""
+    The export lists no migration table and the emptiness check of `open` ignores them. The restore login can write none of them, and
+    `sequences` still moves their sequences past every row present: no later intent or log row reuses a position."""
     org_db, admin, migrate, backup = conns
     seqs = ("migration.capture_seq", admin.execute("SELECT pg_get_serial_sequence('migration.graph_rollback_log', 'seq')").fetchone()[0])
     saved = [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs]
     try:
+        migrate.execute(ARMED)
         admin.execute("INSERT INTO kt.docs (org_id, id, title) VALUES (%s, 'g1', 't')", (NEW_ORG,))
-        admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r1')", (NEW_ORG,))
-        admin.execute("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
-                      "VALUES (%s, txid_current(), 1, 'N', 'records', '[\"r1\"]', now())", (NEW_ORG,))
+        for key in ("r1", "r2"):                                          # two of each, so a sequence at 1 is behind them
+            admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', %s)", (NEW_ORG, key))
+            admin.execute("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
+                          "VALUES (%s, txid_current(), 1, 'N', 'records', jsonb_build_array(%s::text), now())", (NEW_ORG, key))
         order = restore_window.export_org(migrate, backup, NEW_ORG, tmp_path)
         assert order == ["kt.docs"] and not list(tmp_path.glob("migration.*"))
         assert "migration." not in (tmp_path / "order.txt").read_text()
@@ -646,25 +652,58 @@ def test_an_org_export_leaves_the_graph_move_bookkeeping_out_and_sequences_still
         for s in seqs:                                                    # behind the rows, as in an install that handed out fewer
             admin.execute("SELECT setval(%s::regclass, 1)", (s,))
         restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
-        top = admin.execute("SELECT greatest((SELECT max(seq) FROM migration.graph_capture), (SELECT max(seq) FROM migration.graph_rollback_log))").fetchone()[0] + 1000
-        with as_restore(org_db) as r:                                     # the window's insert grant, outside the CLI
-            r.execute("INSERT INTO migration.graph_capture (org_id, seq, epoch, pod, op, coll, key) VALUES (%s, %s, 1, 'p1', 'N', 'records', 'r9')",
-                      (NEW_ORG, top))
-            r.execute("INSERT INTO migration.graph_rollback_log (org_id, seq, txid, epoch, kind, coll, keys, at) OVERRIDING SYSTEM VALUE "
-                      "VALUES (%s, %s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG, top))
+        tops = [admin.execute(f"SELECT max(seq) FROM {t}").fetchone()[0] for t in ("migration.graph_capture", "migration.graph_rollback_log")]
         assert set(seqs) <= set(restore_window.restore_sequences(migrate, backup))
-        assert [admin.execute(f"SELECT last_value FROM {s}").fetchone()[0] for s in seqs] == [top, top]
+        assert [admin.execute(f"SELECT last_value FROM {s}").fetchone()[0] for s in seqs] == tops
         restore_window.close_window(admin, migrate)
         with admin.transaction():                                         # the next intent takes a position no row holds
             admin.execute("SET LOCAL ROLE pipeshub_connectors")
             admin.execute("SELECT set_config('app.org_id', %s, true)", (NEW_ORG,))
             assert admin.execute("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r10') "
-                                 "RETURNING seq", (NEW_ORG,)).fetchone()[0] > top
+                                 "RETURNING seq", (NEW_ORG,)).fetchone()[0] > tops[0]
     finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
         restore_window.close_window(admin, migrate, abandon=True)
         admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
         admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
         for s, (last, called) in zip(seqs, saved, strict=True):
+            admin.execute("SELECT setval(%s::regclass, %s, %s)", (s, last, called))
+
+
+def test_the_restore_login_cannot_write_capture_or_rollback_log_rows(conns):
+    """A restored position would come from the restore input, and the next writer would be handed positions after it: a seq near the
+    top leaves none. So the restore login writes no intent, marker or log row, even inside its window and while capture is armed, and
+    the database refuses it by rule, not by a grant that could be added later. Neither sequence moves, with or without a seq given."""
+    org_db, admin, migrate, backup = conns
+    seqs = ("migration.capture_seq", admin.execute("SELECT pg_get_serial_sequence('migration.graph_rollback_log', 'seq')").fetchone()[0])
+    before = [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs]
+    top = 2**63 - 2
+    try:
+        migrate.execute(ARMED)
+        restore_window.open_window(admin, migrate, backup, NEW_ORG, PASSWORD, hours=1)
+        for stmt, args, refusal in (
+            ("INSERT INTO migration.graph_capture (org_id, seq, epoch, pod, op, coll, key) VALUES (%s, %s, 1, 'p1', 'N', 'records', 'r9')",
+             (NEW_ORG, top), "a restore writes none of its rows"),
+            ("INSERT INTO migration.graph_rollback_log (org_id, seq, txid, epoch, kind, coll, keys, at) OVERRIDING SYSTEM VALUE "
+             "VALUES (%s, %s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG, top), "a restore writes none of its rows"),
+            ("INSERT INTO migration.capture_marker (seq, epoch, pod, coll, reason) VALUES (%s, 1, 'p1', 'records', 'ddl')", (top,), "permission denied"),
+            # no seq: a column default or identity is taken before a row trigger runs, so the refusal must come before any row is formed
+            ("INSERT INTO migration.graph_capture (org_id, epoch, pod, op, coll, key) VALUES (%s, 1, 'p1', 'N', 'records', 'r9')",
+             (NEW_ORG,), "a restore writes none of its rows"),
+            ("INSERT INTO migration.graph_rollback_log (org_id, txid, epoch, kind, coll, keys, at) "
+             "VALUES (%s, txid_current(), 1, 'N', 'records', '[\"r9\"]', now())", (NEW_ORG,), "a restore writes none of its rows"),
+        ):
+            with as_restore(org_db) as r, pytest.raises(psycopg.errors.InsufficientPrivilege, match=refusal):
+                r.execute(stmt, args)
+        assert [admin.execute(f"SELECT last_value, is_called FROM {s}").fetchone() for s in seqs] == before
+        assert admin.execute("SELECT (SELECT count(*) FROM migration.graph_capture WHERE org_id = %s) "
+                             "+ (SELECT count(*) FROM migration.graph_rollback_log WHERE org_id = %s)", (NEW_ORG, NEW_ORG)).fetchone()[0] == 0
+    finally:
+        migrate.execute(CAPTURE_OFF)                                      # first: a failed close must not leave capture armed
+        restore_window.close_window(admin, migrate, abandon=True)
+        admin.execute("DELETE FROM migration.graph_capture WHERE org_id = %s", (NEW_ORG,))
+        admin.execute("DELETE FROM migration.graph_rollback_log WHERE org_id = %s", (NEW_ORG,))
+        for s, (last, called) in zip(seqs, before, strict=True):
             admin.execute("SELECT setval(%s::regclass, %s, %s)", (s, last, called))
 
 

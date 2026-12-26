@@ -2,7 +2,7 @@ import { i18n } from '@/lib/i18n';
 import { useSetupRequiredStore } from '@/lib/store/setup-required-store';
 import { toast } from '@/lib/store/toast-store';
 import { useChatStore } from '../store';
-import { cancelStreamForSlot } from '../streaming';
+import { cancelStreamForSlot, deleteOnceNamed } from '../streaming';
 import type { ChatSlot } from '../types';
 import { purgeJustClosedChat } from './purge-temporary-chat';
 import { keepHeldSends } from './queued-send';
@@ -34,6 +34,7 @@ export function deleteTemporaryChat(slotId: string): void {
   // Without an id yet, the stream deletes the chat as soon as the server names it (`deleteIfClosed`).
   const sayDeleted = () => toast.info(i18n.t('chat.temporaryChatDeleted'));
   if (!slot.convId) {
+    deleteOnceNamed(slotId);
     sayDeleted();
     return;
   }
