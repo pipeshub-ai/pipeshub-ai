@@ -159,17 +159,15 @@ def _ip_is_blocked(ip: IPAddress, *, block_non_global: bool = True, allow_privat
     deployment's own network (RFC1918, ULA, CGNAT). Loopback, link-local, metadata,
     multicast, reserved and unspecified addresses stay blocked.
     """
-    policy = {"block_non_global": block_non_global, "allow_private": allow_private}
     if _has_zone(ip):
         return True
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            return _ip_is_blocked(ip.ipv4_mapped, **policy)
-        if ip in _NAT64_WELL_KNOWN_PREFIX:
-            return _ip_is_blocked(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF), **policy)
-        relayed = [ip.sixtofour] if ip.sixtofour is not None else list(ip.teredo or ())
-        if any(_ip_is_blocked(embedded, **policy) for embedded in relayed):
-            return True
+    return any(
+        _is_refused(judged, block_non_global=block_non_global, allow_private=allow_private) for judged in _judged_by(ip)
+    )
+
+
+def _is_refused(ip: IPAddress, *, block_non_global: bool, allow_private: bool) -> bool:
+    """The policy of ``_ip_is_blocked`` for one address, whatever it carries."""
     if ip in _CLOUD_METADATA_ADDRESSES:
         return True
     if allow_private:
@@ -243,6 +241,21 @@ def _unwrapped(ip: IPAddress) -> IPAddress:
     return ip
 
 
+def _judged_by(ip: IPAddress) -> list[IPAddress]:
+    """The addresses whose verdict is the verdict on ``ip``: the IPv4 address an IPv4-mapped or NAT64 one carries, or
+    ``ip`` itself and the IPv4 addresses a 6to4 or Teredo one carries."""
+    ip = _unwrapped(ip)
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return [ip]
+    return [ip, ip.sixtofour] if ip.sixtofour is not None else [ip, *(ip.teredo or ())]
+
+
+def _refused_kind(ip: IPAddress) -> str:
+    if ip.is_loopback or ip.is_unspecified:
+        return "loopback"
+    return "metadata" if is_never_allowed_address(ip) else "private"
+
+
 def announce_refused(target: IPAddress | str) -> None:
     """Announce that a refused address or host name was asked for. Call it where the refusal is
     raised, not where an address is only classified. The address itself is never in the payload."""
@@ -253,11 +266,8 @@ def announce_refused(target: IPAddress | str) -> None:
         else:
             kind = "loopback" if name == "localhost" or name.endswith(".localhost") else "private"
     else:
-        ip = _unwrapped(target)
-        if ip.is_loopback or ip.is_unspecified:
-            kind = "loopback"
-        else:
-            kind = "metadata" if is_never_allowed_address(target) else "private"
+        kinds = {_refused_kind(judged) for judged in _judged_by(target)}
+        kind = next(kind for kind in ("metadata", "loopback", "private") if kind in kinds)
     platform_events.emit("outbound_address.refused", kind=kind)
 
 
