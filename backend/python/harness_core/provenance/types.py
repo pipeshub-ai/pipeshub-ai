@@ -12,6 +12,7 @@ Sources are typed references, never content: a web page (its address and when it
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -30,6 +31,12 @@ RecordKind = Literal["indexed", "attachment", "generated"]
 _READERS: Final[dict[str, int]] = {"public": 0, "principals": 1, "unknown": 2}
 # A result naming more is recorded as unknown: a bounded document, and fail closed (``MAX_LABEL_SOURCES``'s rule).
 MAX_SOURCES: Final = 2000
+# The longest text the recorded event holds for a source's own fields (``x.pipeshub.provenance.recorded``).
+_TEXT_LIMITS: Final[Mapping[str, int]] = MappingProxyType({
+    "url": 4096, "path": 4096, "fetchedAt": 64, "recordId": 1024, "publicationId": 1024, "connector": 1024,
+    "externalRecordId": 1024, "connectorId": 1024, "memoryId": 1024, "name": 1024,
+})
+_COMMIT: Final = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 # What an edition records about a checked source beside its identity (``RecordRef.attributes``): the item's extra
 # wire fields, which an edition's schema overlay declares. Never part of a source's identity.
 type SourceAttributes = Mapping[str, JsonValue]
@@ -291,6 +298,40 @@ def bounded(readers: Readers, integrity: Integrity, sources: Iterable[SourceRef]
     return ResultProvenance(readers, integrity, found)
 
 
+def _fits(source: SourceRef) -> bool:
+    """Whether the recorded event can hold ``source`` as it is."""
+    for key, value in source.to_wire().items():
+        limit = _TEXT_LIMITS.get(key)
+        if limit is not None and not (isinstance(value, str) and 0 < len(value) <= limit and encodable(value)):
+            return False
+        if key == "url" and not str(value).startswith(("https://", "http://")):
+            return False
+        if key == "commit" and _COMMIT.fullmatch(str(value)) is None:
+            return False
+    return True
+
+
+def encodable(text: str) -> bool:
+    """Whether ``text`` can be sent as UTF-8 (a lone surrogate cannot)."""
+    return not any("\ud800" <= c <= "\udfff" for c in text)
+
+
+def recordable(provenance: ResultProvenance) -> ResultProvenance:
+    """``provenance`` as the event can hold it. A source it cannot hold whole is left out, never cut: a cut address
+    names another page. A web page or repository left out keeps the readers decided for the result (public content
+    whose address is not named) and is still an outsider's; any other source left out makes the readers unknown,
+    since nobody can check who may read it."""
+    left_out = [s for s in provenance.sources if not _fits(s)]
+    if not left_out:
+        return provenance
+    public_only = all(isinstance(s, WebPage | RepositoryRef) for s in left_out)
+    return ResultProvenance(
+        provenance.readers if public_only else "unknown",
+        "external" if any(isinstance(s, WebPage | RepositoryRef) for s in left_out) else provenance.integrity,
+        tuple(s for s in provenance.sources if _fits(s)),
+    )
+
+
 def provenance_from_wire(data: object) -> ResultProvenance | None:
     """A recorded provenance; ``None`` when it cannot be read (the caller counts that result as unknown)."""
     if not isinstance(data, dict):
@@ -337,8 +378,10 @@ __all__ = [
     "attributed",
     "bounded",
     "classified_id",
+    "encodable",
     "join_all",
     "provenance_from_wire",
+    "recordable",
     "source_from_wire",
     "source_id",
 ]
