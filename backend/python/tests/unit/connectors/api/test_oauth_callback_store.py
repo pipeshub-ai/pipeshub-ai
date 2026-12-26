@@ -287,6 +287,38 @@ async def test_a_genuine_provider_refusal_still_signs_the_connector_out(
     assert world.kv.saved()["oauth"]["used_codes"] == ["auth-code"]
 
 
+async def test_a_failed_re_authentication_that_is_repeated_never_reports_the_earlier_account_as_connected(
+    world: World, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _exchange(monkeypatch, lambda _n: _refused())
+    await world.callback()
+
+    body = await world.callback()  # the browser refreshes the page of the failed sign-in
+
+    assert (calls, body["success"]) == ([0], False)
+    assert "already been used" in body["error_message"]
+    assert world.graph.flags == [False]
+    assert world.kv.saved()["credentials"] == OLD
+
+
+@pytest.mark.parametrize("meanwhile", [
+    {"credentials": NEW, "oauth": {"used_codes": ["auth-code"]}},  # another callback finished this sign-in
+    {"oauth": {"state": "newer", "used_codes": []}},  # the user started a new one
+], ids=["finished", "started again"])
+async def test_a_failed_exchange_does_not_undo_what_was_saved_while_it_ran(
+    world: World, monkeypatch: pytest.MonkeyPatch, meanwhile: dict[str, Any],
+) -> None:
+    async def refuse(_n: int) -> oauth_service.OAuthToken:
+        await world.config.update_config(CONFIG_PATH, lambda current: {**current, **meanwhile})
+        raise _invalid_grant()
+
+    _exchange(monkeypatch, refuse)
+
+    assert (await world.callback())["success"] is False
+    saved = world.kv.saved()
+    assert {name: saved[name] for name in meanwhile} == meanwhile
+
+
 async def _concurrently(world: World, first: Callable[[], Any], second: Callable[[], Any],
                         monkeypatch: pytest.MonkeyPatch) -> tuple[list[dict[str, Any]], list[int]]:
     """Two callbacks with one code. The first exchange waits until the other callback reached its exchange or

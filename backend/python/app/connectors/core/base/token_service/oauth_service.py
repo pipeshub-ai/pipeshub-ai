@@ -762,13 +762,17 @@ class OAuthProvider:
         return await self._under_refresh_lock(write)
 
     async def _mark_code_used(self, oauth_data: dict) -> None:
-        """After a failed exchange or save: record the code as used, keeping the credentials that are stored now (never
-        this sign-in's, and never an older copy over a refresh's). Best effort: the code's claim already stops a replay."""
+        """After a failed exchange: record the code as used, keeping the credentials that are stored now (never this
+        sign-in's, and never an older copy over a refresh's). Best effort: the code's claim already stops a replay."""
+        def mark(current: object) -> object:
+            # A record removed meanwhile stays removed. One whose state is no longer this sign-in's was finished by another
+            # callback or started again: putting this state back would undo that.
+            if not isinstance(current, dict) or (current.get("oauth") or {}).get("state") != oauth_data.get("state"):
+                return NO_CHANGE
+            return {**current, "oauth": oauth_data}
+
         async def write() -> None:
-            await self.configuration_service.update_config(
-                # A record removed meanwhile stays removed: marking its code used must not recreate it.
-                self.credentials_path, lambda current: {**current, "oauth": oauth_data} if isinstance(current, dict) else NO_CHANGE,
-            )
+            await self.configuration_service.update_config(self.credentials_path, mark)
 
         with contextlib.suppress(Exception):
             await self._under_refresh_lock(write)
@@ -783,46 +787,26 @@ class OAuthProvider:
         oauth_data = config.get('oauth', {}) or {}
         stored_state = oauth_data.get("state")
 
-        # Validate state first (must match for security)
-        if not stored_state or stored_state != state:
-            # Check if this is a duplicate callback (code already used, credentials exist)
-            # This handles browser refreshes or duplicate callback attempts
-            existing_creds = config.get('credentials')
-            used_codes = oauth_data.get("used_codes", [])
-
-            # Only treat as success if:
-            # 1. Credentials exist AND
-            # 2. This specific code was already used (indicates duplicate callback)
-            if isinstance(existing_creds, dict) and existing_creds.get('access_token') and code in used_codes:
-                try:
-                    token = OAuthToken.from_dict(existing_creds)
-                    self.token = token
-                    self.replayed_sign_in = self._stored_sign_in(config)
-                    return token
-                except (TypeError, ValueError, KeyError):
-                    # Not an OAuthStateError: this code was used and the saved credentials no longer load, so
-                    # the connector is marked signed out.
-                    raise ValueError("Invalid or expired state") from None
-
-            # State mismatch and not a duplicate callback
-            raise OAuthStateError("Invalid or expired state")
-
-        # Check if this specific code has already been used (prevent duplicate code usage)
         used_codes = oauth_data.get("used_codes", [])
+
+        # A finished sign-in clears its state as it saves its credentials, so a used code without a state is one whose
+        # credentials are stored: a browser refresh or a duplicate callback. With a state still there the sign-in did not
+        # finish, and the stored credentials are an earlier one's, never proof of this code.
+        existing_creds = config.get('credentials')
+        if not stored_state and code in used_codes and isinstance(existing_creds, dict) and existing_creds.get('access_token'):
+            try:
+                token = OAuthToken.from_dict(existing_creds)
+            except (TypeError, ValueError, KeyError):
+                # Not an OAuthStateError: this code was used and the saved credentials no longer load, so
+                # the connector is marked signed out.
+                raise ValueError("Invalid or expired state") from None
+            self.token = token
+            self.replayed_sign_in = self._stored_sign_in(config)
+            return token
+
+        if not stored_state or stored_state != state:
+            raise OAuthStateError("Invalid or expired state")
         if code in used_codes:
-            # This code was already used - check if we have valid credentials from it
-            existing_creds = config.get('credentials')
-            if isinstance(existing_creds, dict) and existing_creds.get('access_token'):
-                # Return existing credentials from this code (duplicate callback protection)
-                try:
-                    token = OAuthToken.from_dict(existing_creds)
-                    self.token = token
-                    self.replayed_sign_in = self._stored_sign_in(config)
-                    return token
-                except (TypeError, ValueError, KeyError):
-                    # Not an OAuthStateError: the saved credentials no longer load, so the connector is marked signed out.
-                    raise ValueError("Authorization code has already been used") from None
-            # Code was used and nothing was saved
             raise OAuthStateError("Authorization code has already been used")
         await self._claim_code(code)
         try:
