@@ -228,7 +228,7 @@ class StructuralYAMLParser:
                 kind = "doc_sep"
             elif stripped.startswith("#"):
                 kind = "comment"
-            elif spec is not None and not spec.tag.sub("", text).strip():
+            elif spec is not None and not spec.tag.sub(lambda _tag: "", text).strip():
                 kind = "tag"
             else:
                 kind = "content"
@@ -473,7 +473,8 @@ class StructuralYAMLParser:
             parent_index=parent.index,
             content_hash=_content_hash(text),
             citation_metadata=CitationMetadata(
-                section_title=path or ctx.record_name, line_number=anchor.number
+                # Never the record name: a copy with the same bytes shares this block's points.
+                section_title=path or None, line_number=anchor.number
             ),
         )
         ctx.blocks.append(block)
@@ -488,7 +489,7 @@ def _mask_tags(text: str, spec: DialectSpec | None) -> str:
     """Replace each template tag with filler of the same length so offsets line up."""
     if spec is None:
         return text
-    return spec.tag.sub(lambda m: _MASK_CHAR * len(m.group(0)), text)
+    return spec.tag.sub(lambda tag: _MASK_CHAR * len(tag), text)
 
 
 def _opens_block_scalar(text: str, indent: int, spec: DialectSpec | None) -> bool:

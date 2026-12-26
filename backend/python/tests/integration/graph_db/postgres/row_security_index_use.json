@@ -1,8 +1,5 @@
 {
- "conversation.attachment_carried": {
-  "conversation.chat_messages": 1
- },
- "conversation.attachment_carrier": {
+ "conversation.attachment_carriers": {
   "conversation.chat_messages": 1
  },
  "conversation.mark_attachments_removed": {
@@ -44,6 +41,12 @@
  "graph.copy_named_entity_mentions_values": {
   "graph.nodes": 1
  },
+ "graph.count_connector_records_by_status_long": {
+  "graph.nodes": 1
+ },
+ "graph.count_records_indexed_since_long": {
+  "graph.nodes": 1
+ },
  "graph.directory_link_accounts": {
   "graph.nodes": 1
  },
@@ -83,9 +86,6 @@
  "graph.get_entity_candidate_records_person": {
   "graph.nodes": 1
  },
- "graph.get_entity_candidate_records_person_any": {
-  "graph.nodes": 1
- },
  "graph.get_failed_records_by_org": {
   "graph.nodes": 1
  },
@@ -117,6 +117,9 @@
   "graph.nodes": 1
  },
  "graph.get_record_group_virtual_record_ids": {
+  "graph.nodes": 1
+ },
+ "graph.get_records_by_connector_external_ids": {
   "graph.nodes": 1
  },
  "graph.get_records_by_file_path": {
@@ -182,6 +185,9 @@
  "graph.key_by_external_id": {
   "graph.nodes": 1
  },
+ "graph.link_catchup_page_long": {
+  "graph.nodes": 1
+ },
  "graph.list_unsupported_page": {
   "graph.nodes": 1
  },
@@ -216,6 +222,9 @@
   "graph.nodes": 1
  },
  "graph.stage_states_followers_due": {
+  "graph.nodes": 1
+ },
+ "graph.stamp_declared_long": {
   "graph.nodes": 1
  },
  "graph.upsert_person_source_find": {

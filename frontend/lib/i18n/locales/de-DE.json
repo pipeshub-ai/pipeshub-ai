@@ -129,6 +129,7 @@
       "quarantined": "Dieser Lauf ist wiederholt fehlgeschlagen und wurde gestoppt. Senden Sie Ihre Nachricht erneut, um es noch einmal zu versuchen.",
       "capabilityLost": "Ein Tool oder eine Verbindung, die dieser Agent benötigt, ist nicht mehr verfügbar. Versuchen Sie es erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "modelNoLongerConfigured": "Das KI-Modell, das diese Unterhaltung verwendet hat, ist nicht mehr eingerichtet. Senden Sie Ihre Nachricht erneut, um mit einem aktuellen Modell fortzufahren, oder bitten Sie Ihren Admin, die KI-Modelle zu prüfen.",
+      "historyChanged": "Eine frühere Antwort in diesem Chat ist für Sie nicht mehr verfügbar. Diese Aufgabe wurde daher beendet. Senden Sie Ihre Nachricht erneut, um sie ohne diese Antwort auszuführen.",
       "engineUnavailable": "Die Coding-Engine dieses Agenten kann in dieser Installation gerade nicht laufen. Es wurde nichts ausgeführt. Wenden Sie sich an Ihren Administrator.",
       "mcpUnavailable": "MCP-Server sind gerade nicht erreichbar. Versuchen Sie es in einer Minute erneut; wenn das weiterhin passiert, wenden Sie sich an Ihren Administrator.",
       "mcpToolWithdrawn_one": "{{servers}} bietet ein Tool, das diese Aufgabe verwendet hat, nicht mehr an, deshalb wurde die Aufgabe gestoppt. Senden Sie Ihre Nachricht erneut, um ohne das Tool fortzufahren, oder bitten Sie Ihren Admin, die Tools der App zu prüfen.",
@@ -356,7 +357,19 @@
       "credentialsNewPairPartialError": "Geben Sie die Zugriffsschlüssel-ID und den geheimen Zugriffsschlüssel ein, oder wählen Sie oben die IAM-Rolle.",
       "credentialsKeptOnlyForSameBucket": "Das gespeicherte Schlüsselpaar bleibt nur für den Bucket und die Region erhalten, mit denen es gespeichert wurde. Geben Sie die Schlüssel erneut ein oder wählen Sie die IAM-Rolle.",
       "regionPlaceholder": "z. B. us-east-1",
-      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern."
+      "reloadFailed": "Die gespeicherten Einstellungen konnten nach dem Speichern nicht gelesen werden. Laden Sie die Seite neu, bevor Sie erneut speichern.",
+      "providerGcs": "Google Cloud Storage",
+      "azureUseAccountKey": "Kontoschlüssel verwenden",
+      "azureUseIdentity": "Verwaltete Identität oder Workload-Identität dieses Servers verwenden (ohne Schlüssel)",
+      "azureIdentityHint": "PipesHub meldet sich mit der Identität des Servers an, auf dem es läuft. Weisen Sie dieser Identität für das Speicherkonto die Rolle Storage Blob Data Contributor zu. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "azureUploadNote": "Uploads in Sammlungen auf Azure Blob Storage benötigen eine PipesHub-Version, die den Blob-Typ-Header von Azure sendet. Ohne diese Änderung schlagen sie fehl.",
+      "gcsUseKey": "Dienstkontoschlüssel verwenden",
+      "gcsUseIdentity": "Standardanmeldedaten dieses Servers verwenden (ohne Schlüssel)",
+      "gcsIdentityHint": "PipesHub meldet sich mit dem Dienstkonto des Servers an, auf dem es läuft. Weisen Sie ihm die Rolle Storage Object Admin für den Bucket und die Rolle Service Account Token Creator für sich selbst zu, damit es Download-Links signieren kann. Beim Speichern wird ein zuvor gespeicherter Schlüssel entfernt.",
+      "gcsKeyLabel": "Schlüsseldatei des Dienstkontos (JSON)*",
+      "gcsKeyStored": "Ein Schlüssel ist gespeichert. Wählen Sie nur dann eine Datei, wenn Sie ihn ersetzen möchten.",
+      "gcsKeyUnreadable": "Diese Datei konnte nicht gelesen werden. Wählen Sie sie erneut aus.",
+      "gcsKeyEmpty": "Diese Datei ist leer. Wählen Sie die Schlüsseldatei Ihres Dienstkontos aus."
     },
     "stepSmtp": {
       "stepName": "SMTP",
@@ -1189,6 +1202,7 @@
     "regenerate": "Neu generieren",
     "answerHidden": {
       "lost": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff mehr haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen, oder fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
+      "sourceDeleted": "Diese Antwort ist ausgeblendet, weil der Assistent dafür eine Quelle gelesen hat, die inzwischen gelöscht wurde. Fragen Sie erneut, um eine Antwort aus dem zu erhalten, was Sie jetzt öffnen können.",
       "lostReader": "Diese Antwort ist ausgeblendet, weil sie eine Quelle verwendet hat, auf die Sie keinen Zugriff haben, zum Beispiel einen Konnektor oder eine Datei, deren Freigabe geändert wurde. Bitten Sie Ihren Administrator darum, wenn Sie sie brauchen.",
       "notTheirs": {
         "personal": "Diese Antwort ist ausgeblendet, weil sie mit dem Zugriff der fragenden Person erstellt wurde, den Sie nicht haben.",
@@ -1234,10 +1248,11 @@
     "agentSidebarLabel": "Agent",
     "agentNameLoading": "Wird geladen…",
     "sharedAgentChat": "Geteilter Agent-Chat",
-    "sharedAgentChatNotice": "Personen, mit denen du diesen Chat teilst, können ihn lesen, aber den Agenten nicht öffnen, solange du den Agenten nicht auch mit ihnen teilst.",
-    "sharedChatNotice": "Personen sehen eine Antwort nur, wenn sie alle dafür verwendeten Quellen öffnen können.",
+    "sharedAgentChatNotice": "Personen, mit denen du diesen Chat teilst, können ihn lesen, aber den Agenten nicht öffnen, solange du den Agenten nicht auch mit ihnen teilst. Eine Antwort bleibt für sie ausgeblendet, wenn der Agent Dateien gelesen hat, die nur du öffnen kannst.",
+    "sharedChatNotice": "Personen sehen eine Antwort nur, wenn sie alles öffnen können, was der Assistent dafür gelesen hat, auch Dateien, die die Antwort nicht zeigt. Hat er Dateien gelesen, die nur du öffnen kannst, bleibt die Antwort für sie ausgeblendet.",
     "moreAgents": "Weitere Agenten",
     "agentHeaderMenuAria": "Agentenoptionen",
+    "composerFilterToolsNote": "Filter schränken deine verbundenen Apps und MCP-Server nicht ein. Antworten können weiterhin verwenden, was sie liefern.",
     "agentMenuNewChat": "Neuer Chat",
     "agentMenuAllChats": "Alle Chats",
     "newAgent": "Neuer Agent",
@@ -1631,7 +1646,22 @@
         "noProjects": "Sie haben noch keine Projekte",
         "removeOption": "Kein Projekt",
         "moving": "Wird verschoben…",
-        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden"
+        "moveFailed": "Die Unterhaltung konnte nicht verschoben werden",
+        "checkingReaders": "Es wird geprüft, wer diesen Chat lesen kann…",
+        "readersUnknown": "Es konnte nicht geprüft werden, wer diesen Chat lesen kann. Wenn die Personen im aktuellen Projekt ihn lesen können, können es danach auch alle, die {{project}} öffnen können.",
+        "staysPrivate": "Dieser Chat bleibt privat. Personen in {{project}} können ihn nur lesen, wenn Sie ihn mit ihnen geteilt haben.",
+        "opensToProject": "Alle, die {{project}} öffnen können, werden diesen Chat lesen können.",
+        "opensToOrganization": "Jede Person in Ihrer Organisation kann {{project}} öffnen. Daher werden alle diesen Chat lesen können."
+      },
+      "chatAccess": {
+        "label": "Personen in {{project}}",
+        "labelUnnamed": "Personen in diesem Projekt",
+        "private": "Kein Zugriff",
+        "project": "Kann ansehen",
+        "privateHint": "Sie können diesen Chat nur lesen, wenn er mit ihnen geteilt wird.",
+        "projectHint": "Alle, die das Projekt öffnen können, können diesen Chat lesen.",
+        "loadFailed": "Es konnte nicht geprüft werden, ob Personen im Projekt diesen Chat lesen können. Schließen Sie diesen Bereich und öffnen Sie ihn erneut.",
+        "saveFailed": "Es konnte nicht geändert werden, wer diesen Chat lesen kann"
       },
       "deleteDialog": {
         "title": "Dieses Projekt löschen?",
@@ -1877,6 +1907,7 @@
       "failed": "Die Nachricht konnte der laufenden Aufgabe nicht hinzugefügt werden. Senden Sie sie erneut, wenn die Aufgabe abgeschlossen ist.",
       "send": "Zur laufenden Aufgabe hinzufügen",
       "you": "Von Ihnen hinzugefügt",
+      "asker": "Von der Person hinzugefügt, die gefragt hat",
       "notTaken": "Die Aufgabe wurde beendet, bevor sie diese Nachricht verwenden konnte."
     },
     "continuePrivately": {
@@ -2008,7 +2039,7 @@
     "mentionYourApps": "Ihre Apps",
     "mentionCollections": "Sammlungen",
     "sourceUnavailable": "Eine Quelle, die du nicht öffnen kannst",
-    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
+    "notSentChatChanged": "Deine Frage wurde nicht gesendet, weil sich der Chat inzwischen geändert hat oder eine andere Antwort begonnen hat. Stell sie noch einmal in dem Chat, zu dem sie gehört.",
     "nothingOpen": {
       "picked": "Du kannst keine der Quellen öffnen, auf die dieser Chat beschränkt ist. Wähle andere Quellen aus oder entferne diese, um in allem zu fragen, was du öffnen kannst.",
       "question": "Du kannst keine der Quellen öffnen, in denen diese Frage gestellt wurde. Wähle andere Quellen aus und frag dann noch einmal."
@@ -2033,6 +2064,7 @@
       "downloadFile": "{{name}} herunterladen"
     },
     "deleteChatArtifactsNote": "Dateien, die der Assistent in diesem Chat erstellt hat, werden ebenfalls gelöscht.",
+    "deleteChatSkillsNote": "Skills, die der Assistent in diesem Chat gespeichert oder geändert hat, können ebenfalls gelöscht werden, auch für die Personen, mit denen sie geteilt sind.",
     "sourcesSettingUp": "Wird noch eingerichtet: {{sources}}. Antworten enthalten eventuell noch nicht alles aus diesen Quellen.",
     "noResultsFor": "Keine Ergebnisse für „{{query}}“",
     "matchedByName": "Nach Name gefunden",
@@ -2466,11 +2498,11 @@
         "removeUserOAuthAppsOne": "Diese Person hat 1 OAuth-App erstellt. Sie geht auf Sie über, damit alle, die darüber verbunden sind, verbunden bleiben.",
         "removeUserOAuthAppsMany": "Diese Person hat {{count}} OAuth-Apps erstellt. Sie gehen auf Sie über, damit alle, die darüber verbunden sind, verbunden bleiben.",
         "removeUserThisOrg": "dieser Organisation",
-        "removeUserErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen dieser Person werden gelöscht. Das lässt sich nicht rückgängig machen.",
-        "removeUserSharedChats": "Chats, die die Person mit anderen geteilt hat, werden nicht gelöscht. Sie gehen an einen Admin über, damit die anderen sie behalten.",
+        "removeUserErases": "Die verbundenen Konten, Zeitpläne und Erinnerungen dieser Person werden sofort gelöscht. Das lässt sich nicht rückgängig machen. Ihre Chats und hochgeladenen Dateien bleiben möglicherweise erhalten.",
+        "removeUserSharedChats": "Chats, die mit anderen geteilt wurden, werden nicht gelöscht.",
         "removeUserTeams": "Ist die Person die einzige aktive Eigentümerin eines Teams, wird ein Admin Eigentümer.",
-        "removeUserDeleteData": "Auch ihre Daten löschen",
-        "removeUserDeleteDataHint": "Wissensdatenbanken, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, werden beim endgültigen Entfernen des Kontos gelöscht, statt an Sie überzugehen. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
+        "removeUserDeleteData": "Private Elemente dieser Person nicht an einen Admin übertragen",
+        "removeUserDeleteDataHint": "Sammlungen, Agenten, Vorlagen, Skills und Projekte, auf die nur diese Person zugreifen konnte, bleiben beim entfernten Konto. Sie werden später nur gelöscht, wenn Ihr Server so eingerichtet ist, dass er die Daten entfernter Personen löscht. Alles, was mit anderen geteilt wurde, geht weiterhin an einen Admin.",
         "removeButton": "Entfernen",
         "cancelButton": "Abbrechen",
         "removeSuccess": "Benutzer erfolgreich entfernt",
@@ -2597,6 +2629,8 @@
         "alreadyMembersSkipped_other": "{{count}} Adressen gehören bereits Mitgliedern, daher wurden keine Einladungen gesendet.",
         "noSeatsTitle": "Nicht alle wurden eingeladen",
         "noSeatsDescription": "Für die noch aufgeführten Adressen war kein Platz frei. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "noSeatsForDescription": "Für diese Adressen war kein Platz frei: {{emails}}. Senden Sie erneut, sobald Benutzer entfernt oder Plätze hinzugefügt wurden.",
+        "notRestoredDescription": "Diese Personen konnten gerade nicht wiederhergestellt werden: {{emails}}. Senden Sie in Kürze erneut.",
         "alreadyMembersTitle": "Bereits Mitglieder – keine Einladungen gesendet",
         "alreadyMembersDescription_one": "Diese Adresse gehört bereits einem aktiven Mitglied.",
         "alreadyMembersDescription_other": "Jede Adresse gehört bereits einem aktiven Mitglied.",
@@ -2634,7 +2668,7 @@
         "andMore_other": "und {{count}} weitere",
         "removeConfirmTitle_one": "{{count}} Benutzer entfernen?",
         "removeConfirmTitle_other": "{{count}} Benutzer entfernen?",
-        "removeConfirmErases": "Private Chats, hochgeladene Dateien, Arbeitsbereiche, Code-Sandboxes und Engine-Anmeldungen der ausgewählten Personen werden gelöscht. Das lässt sich nicht rückgängig machen.",
+        "removeConfirmErases": "Die verbundenen Konten, Zeitpläne und Erinnerungen der ausgewählten Personen werden sofort gelöscht. Das lässt sich nicht rückgängig machen. Ihre Chats und hochgeladenen Dateien bleiben möglicherweise erhalten.",
         "cancelConfirmTitle_one": "{{count}} Einladung zurückziehen?",
         "cancelConfirmTitle_other": "{{count}} Einladungen zurückziehen?",
         "cancelConfirmMessage": "Die ausgewählten Personen können mit der erhaltenen Einladung nicht mehr beitreten."
@@ -3211,6 +3245,7 @@
       }
     },
     "aiModels": {
+      "keylessRemovesSavedKey": "Beim Speichern werden für dieses Modell gespeicherte API-Schlüssel oder Schlüsseldateien entfernt.",
       "title": "KI-Modelle",
       "subtitle": "KI-Modelle verschiedener Anbieter konfigurieren und verwalten",
       "searchPlaceholder": "Suchen...",
@@ -5057,6 +5092,14 @@
             "message": "Private Spaces werden nur mit den bei einer früheren Synchronisierung bestätigten Zugriffsrechten synchronisiert, und nur bis {{days}} Tage nach der Bestätigung. Nie synchronisierte oder länger zurück bestätigte private Spaces werden übersprungen, und die Seitenhierarchie ist nicht verfügbar. Offene Spaces sind nicht betroffen. Eine vollständige Synchronisierung, auch eine durch geänderte Filter ausgelöste, beendet dies für private Spaces, bis Drupal Wiki deren Mitglieder wieder auflistet.",
             "message_dated": "Private Spaces werden nur mit den bei einer früheren Synchronisierung bestätigten Zugriffsrechten synchronisiert, und nur bis {{days}} Tage nach der Bestätigung. Nie synchronisierte oder länger zurück bestätigte private Spaces werden übersprungen, und die Seitenhierarchie ist nicht verfügbar. Offene Spaces sind nicht betroffen. Eine vollständige Synchronisierung, auch eine durch geänderte Filter ausgelöste, beendet dies für private Spaces, bis Drupal Wiki deren Mitglieder wieder auflistet. Die älteste verwendete Zugriffsbestätigung stammt vom {{confirmedOn}}."
           },
+          "access_limit_kept": {
+            "title": "Zugriff konnte nicht wiederhergestellt werden",
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte nicht alle Inhalte und Zugriffsrechte mit der Quelle abgleichen. Starten Sie erneut eine vollständige Synchronisierung. Wenn diese Meldung wieder erscheint, prüfen Sie, ob das Konto des Connectors alles lesen kann, was er synchronisiert, einschließlich Gruppen und Rollen."
+          },
+          "access_limit_held": {
+            "title": "Zugriff konnte nicht wiederhergestellt werden",
+            "message": "Der Zugriff auf die Inhalte dieses Connectors bleibt eingeschränkt. Manche Personen können hier möglicherweise Inhalte nicht öffnen, die sie in der Quelle öffnen können. Die letzte vollständige Synchronisierung konnte bei einem Teil davon nicht abgleichen, wer Zugriff hat. Gruppen und Rollen: {{groups}}. Ordner, Kanäle und Bereiche: {{places}}. Dateien und andere Elemente: {{items}}. Prüfen Sie, ob das Konto des Connectors sie und ihre Mitglieder lesen kann, und starten Sie dann erneut eine vollständige Synchronisierung."
+          },
           "folder_filter_unmatched": {
             "title": "Ordnermuster ohne Treffer",
             "message": "Kein Ordner, den dieser Connector synchronisiert, passt zu {{values}}, daher wird dafür nichts synchronisiert. Prüfen Sie die Schreibweise im Filter „Folders“.",
@@ -5995,7 +6038,8 @@
         "turnedOff": "E-Mail ausgeschaltet",
         "turnedOn": "E-Mail eingeschaltet",
         "deleted": "SMTP-Einstellungen gelöscht",
-        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut."
+        "actionFailed": "Die SMTP-Einstellungen konnten nicht aktualisiert werden. Versuchen Sie es erneut.",
+        "needsOtherSignIn": "Zuerst eine weitere Anmeldemethode hinzufügen"
       },
       "fields": {
         "host": "SMTP-Host *",
@@ -7400,7 +7444,9 @@
         "container": "Container",
         "mountName": "Mount-Name",
         "baseUrl": "Basis-URL",
-        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)"
+        "accessKeyPair": "Zugriffsschlüsselpaar (gespeichert)",
+        "serverIdentity": "Serveridentität (ohne Schlüssel)",
+        "serviceAccountKey": "Dienstkontoschlüssel"
       },
       "switchDialog": {
         "title": "Speicherort für Dateien ändern?",
@@ -8750,6 +8796,7 @@
     },
     "team": "Team",
     "teamsNoRoles": "Teams haben keine Rollen",
+    "teamRolesNote": "Wer Inhaber des Teams ist oder es bearbeiten kann, kann auch diese Sammlung bearbeiten. Andere Teammitglieder können sie ansehen.",
     "invite": "Zu PipesHub einladen",
     "searchPlaceholderTeams": "E-Mails, Teams oder Namen (durch Kommas getrennt)",
     "searchPlaceholderUsers": "E-Mails oder Namen (durch Kommas getrennt)",
@@ -12051,15 +12098,15 @@
     "memberRestoring": "Der Zugriff auf einige Unternehmensquellen wird wiederhergestellt, daher sind Ihre Ergebnisse vorerst womöglich unvollständig.",
     "connector": {
       "affected": "Wird beschränkt",
-      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
-      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
-      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht.",
+      "affectedTooltip": "Dieser Connector übernimmt Zugriffsrechte aus seiner Quelle, wofür ein Lizenzschlüssel nötig ist. Ohne ihn kann ab {{date}} nur die Person, die ihn erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "affectedTooltipKeyLater": "Ihr Lizenzschlüssel gilt ab {{start}}, also erst nach dem Ende der Kulanzzeit nach dem Upgrade am {{date}}. Dazwischen kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
+      "affectedTooltipKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Ab {{date}}, wenn die Kulanzzeit nach dem Upgrade endet, kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Es wird nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "limited": "Beschränkt",
-      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht.",
+      "limitedTooltip": "Kein Lizenzschlüssel erlaubt die Berechtigungssynchronisierung, daher kann nur die Person, die diesen Connector erstellt hat, seine Inhalte sehen. Installieren Sie einen Schlüssel, um den Zugriff wiederherzustellen. Es wurde nichts gelöscht. Ersteller behalten nur das, was sie bereits öffnen konnten.",
       "restoring": "Zugriff wird wiederhergestellt",
       "restoringTooltip": "Ein Lizenzschlüssel ist vorhanden. Der Zugriff kehrt zurück, sobald die vollständige Synchronisierung dieses Connectors abgeschlossen ist."
     },
-    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen.",
+    "graceKeyStartsLater": "Ihr Lizenzschlüssel gilt ab {{start}}. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Endet die Kulanzzeit früher, können bis zum Start des Schlüssels nur die Personen, die sie erstellt haben, ihre Inhalte sehen. Ersteller behalten nur das, was sie bereits öffnen konnten.",
     "graceKeyWithoutSync": "Ihr Lizenzschlüssel gilt ab {{start}}, umfasst aber nicht das Übernehmen von Zugriffsrechten aus Quellen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie auf die Personen beschränkt, die sie erstellt haben, auch nach dem Start des Schlüssels. Es wird nichts gelöscht.",
     "graceKeyEnded": "Ihr Lizenzschlüssel ist am {{ended}} abgelaufen. Dank der Kulanzzeit nach dem Upgrade übernehmen unternehmensweite Connectors bis {{date}} weiter Zugriffsrechte aus ihren Quellen. Danach werden sie ohne neuen Schlüssel auf die Personen beschränkt, die sie erstellt haben. Es wird nichts gelöscht.",
     "openLicensePage": "Lizenzeinstellungen öffnen",
@@ -12090,6 +12137,8 @@
     "unsupportedMediaType": "Dieser Datei- oder Inhaltstyp wird nicht unterstützt.",
     "notImplemented": "Der Server unterstützt dies noch nicht.",
     "uploadFailed": "Der Upload hat nicht geklappt. Bitte versuchen Sie es erneut; wenn es weiterhin fehlschlägt, wenden Sie sich an Ihren Administrator.",
+    "appSessionRenewed": "Ihre Sitzung wurde erneuert, deshalb wurde dies nicht gesendet. Bitte versuchen Sie es erneut.",
+    "appSessionSignInAgain": "Mit Ihrer aktuellen Sitzung ist das nicht möglich. Melden Sie sich ab, melden Sie sich erneut an und versuchen Sie es dann noch einmal.",
     "stream": {
       "sessionExpired": "Ihre Sitzung ist abgelaufen. Melden Sie sich erneut an, um fortzufahren.",
       "forbidden": "Sie haben keinen Zugriff darauf. Wenden Sie sich an einen Workspace-Administrator, wenn Sie ihn benötigen.",
@@ -12412,7 +12461,9 @@
         "localNote": "Auf diesem Server. Nichts einzurichten",
         "s3Note": "Ein Bucket in Ihrem AWS-Konto",
         "azureBlob": "Azure Blob Storage",
-        "azureBlobNote": "Ein Container in Ihrem Azure-Konto"
+        "azureBlobNote": "Ein Container in Ihrem Azure-Konto",
+        "gcs": "Google Cloud Storage",
+        "gcsNote": "Ein Bucket in Ihrem Google-Cloud-Projekt"
       },
       "app": {
         "question": "Welche App soll ich zuerst lesen?",

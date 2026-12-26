@@ -84,6 +84,8 @@ describe('what a deleted record leaves in a journal event', () => {
     const answer = {
       answer: text,
       partTexts: [text, 'More [2].'],
+      notFound: { subject: 'gone.pdf', hits: 0, line: 'I found nothing on gone.pdf.', near: [] },
+      limits: { items: [], line: 'I could not open gone.pdf.' },
       reasoning: [{ content: 'thinking about it' }],
       citations: [
         { chunkIndex: 1, content: 'gone text', citationType: 'vectordb|document', metadata: { recordId: 'r1' } },
@@ -92,6 +94,7 @@ describe('what a deleted record leaves in a journal event', () => {
     };
     const once = redactEventData('x.pipeshub.answer.finalized', answer, new Set(['r1']), false)!.data as Record<string, unknown>;
     expect(once).to.deep.include({ answer: '', partTexts: ['', ''], reasoning: [], citations: [], sourceRemoved: true });
+    expect(once).to.not.have.any.keys('notFound', 'limits');
     expect(redactEventData('x.pipeshub.answer.finalized', once, new Set(['r1']), false)).to.equal(null);
   });
 

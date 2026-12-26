@@ -199,6 +199,10 @@ class FakeRecordsDb:
         self.fail_delete_for: set[str] = set()
         self.fail_stored_permission_reads = False
         self.kept_records: list[str] = []
+        # Stored content state by record id, and each batch the connector asked to write.
+        self.content_states: dict[str, str] = {}
+        self.content_state_writes: list[dict[str, str]] = []
+        self.fail_content_states = False
         self.full_sync = False
         self.unlinked_record_groups: list[str] = []
         self.fail_group_listing = False
@@ -225,6 +229,15 @@ class FakeRecordsDb:
             raise RuntimeError(f"database unavailable for {external_record_id}")
         stored = self.records.get(external_record_id)
         return None if stored is None else as_base_record(stored)
+
+    async def get_records_by_external_ids(self, connector_id: str, external_record_ids: list[str]) -> dict[str, Record]:
+        """One read for many: it fails as a whole when any lookup it holds fails."""
+        if self.fail_lookup_for & set(external_record_ids):
+            raise RuntimeError("database unavailable")
+        return {
+            i: as_base_record(self.records[i]) for i in external_record_ids
+            if i in self.records and self.records[i].connector_id == connector_id
+        }
 
     async def get_records_by_parent(
         self, connector_id: str, parent_external_record_id: str, record_type: Optional[str] = None,
@@ -313,7 +326,21 @@ class FakeRecordsDb:
         )
         return [r for r in rows if after_key is None or r.id > after_key][:limit]
 
-    def note_kept_records(self, connector_id: str, record_ids: list[str]) -> None:
+    async def set_content_states(self, connector_id: str, states: dict[str, Any]) -> int:
+        """As the processor: nothing while the release switch is off; then only the states that changed."""
+        from app.models import content_state
+
+        if not content_state.CONTENT_STATE_WRITE or not states:
+            return 0
+        if self.fail_content_states:
+            raise RuntimeError("store unavailable")
+        stored = {r.id for r in self.records.values() if r.connector_id == connector_id}
+        changed = {k: v.value for k, v in states.items() if k in stored and self.content_states.get(k) != v.value}
+        self.content_state_writes.append(dict(changed))
+        self.content_states.update(changed)
+        return len(changed)
+
+    def note_kept_records(self, connector_id: str, record_ids: list[str], *, access_read: bool = False) -> None:
         """Noted as seen by the full sync in progress, under the external ids its record writes are tracked by."""
         from app.config.constants.arangodb import CollectionNames
 
@@ -335,7 +362,7 @@ class FakeRecordsDb:
             raise RuntimeError("database unavailable")
         return list({g.source_user_group_id: g for g, _ in self.user_groups}.values())
 
-    def note_kept_user_groups(self, connector_id: str, groups: list[Any]) -> None:
+    def note_kept_user_groups(self, connector_id: str, groups: list[Any], *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         seen = getattr(self, "full_sync_seen", None)
@@ -343,7 +370,7 @@ class FakeRecordsDb:
             for group in groups:
                 seen.add(CollectionNames.GROUPS.value, group.source_user_group_id)
 
-    async def note_kept_user_group(self, connector_id: str, external_group_id: str) -> None:
+    async def note_kept_user_group(self, connector_id: str, external_group_id: str, *, access_read: bool = False) -> None:
         from app.config.constants.arangodb import CollectionNames
 
         if self.fail_note_kept_group:

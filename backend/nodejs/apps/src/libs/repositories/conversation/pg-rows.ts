@@ -22,6 +22,7 @@ import {
   stripHandOvers,
   type HandedChat,
 } from './chat-files';
+import { asItsWriters } from './hand-overs/turn-writer';
 import { clean } from './stored-shapes';
 
 /** Also exported here, beside the row conversions, for callers that import it from this module. */
@@ -110,6 +111,8 @@ export interface MessageSqlRow {
   label?: unknown;
   /** The row's chat, when it was handed over (`asOfItsOwner`). */
   handed?: HandedChat | null;
+  /** Whose the row is by its turn's question, when it names no one (`TURN_WRITER`). */
+  turn_writer?: string | null;
 }
 
 export interface CitationSqlRow {
@@ -154,6 +157,7 @@ function sessionErrors(
     out.timestamp = new Date(String(e.timestamp));
     put(out, 'messageId', e.messageId);
     put(out, 'stack', e.stack);
+    put(out, 'requestedBy', e.requestedBy);
     if (e.metadata)
       out.metadata = doc
         ? asMap(e.metadata as Record<string, unknown>)
@@ -356,7 +360,7 @@ export function messageDto(
   put(o, 'consent', r.consent);
   return {
     dto: asOfItsOwner(
-      o,
+      asItsWriters(o, r.turn_writer, withSender),
       r.handed ?? undefined,
       withSender,
     ) as unknown as MessageDto,

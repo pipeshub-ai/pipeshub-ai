@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 _MAIN: dict[str, Any] = json.loads(PINNED_LISTS.read_text())
 
-_NEW = ("msg", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
+_NEW = ("msg", "eml", "odt", "rtf", "xlsm", "log", "cfg", "docm", "dotx", "potx", "pptm")
 _GRAMMARS = ("pyi", "mts", "cts", "scala", "groovy", "gradle", "lua")
 # Cython, read with the Python grammar (extensions of the pyi type, registry version 6).
 _CYTHON = ("pyx", "pxd")
@@ -38,7 +38,7 @@ _CYTHON = ("pyx", "pxd")
 _LINE_SPAN = ("m", "mm", "gn", "gni", "mojom", "test-mojom", "idl", "webidl", "pdl", "grdp")
 _RTF = ("application/rtf", "text/rtf", "application/x-rtf")
 _NEW_MIMES = (
-    "application/vnd.ms-outlook", "application/vnd.oasis.opendocument.text", *_RTF,
+    "application/vnd.ms-outlook", "message/rfc822", "application/vnd.oasis.opendocument.text", *_RTF,
     "application/vnd.ms-excel.sheet.macroEnabled.12", "application/vnd.ms-word.document.macroEnabled.12",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
     "application/vnd.openxmlformats-officedocument.presentationml.template",
@@ -55,7 +55,7 @@ _ADDED: dict[str, object] = {
     "gate_mimes": (*_NEW_MIMES, *_TEXT_MIMES, _PPTM_MIME, *_RASTER_MIMES),
     "gate_extensions": (*_NEW, *_GRAMMARS, "markdown", *_CYTHON, *_RASTER),
     "_MIME_TO_FORMAT": {
-        "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
+        "application/vnd.ms-outlook": "msg", "message/rfc822": "eml", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsx",
         "application/vnd.ms-word.document.macroEnabled.12": "docm",
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
@@ -71,7 +71,7 @@ _ADDED: dict[str, object] = {
     "docling_name_ext": {"markdown": ".md"},
     "legacy_parser_extensions": ("markdown", *_RASTER),
     "mime_to_extension": {
-        "application/vnd.ms-outlook": "msg", "application/vnd.oasis.opendocument.text": "odt",
+        "application/vnd.ms-outlook": "msg", "message/rfc822": "eml", "application/vnd.oasis.opendocument.text": "odt",
         **dict.fromkeys(_RTF, "rtf"), "application/vnd.ms-excel.sheet.macroEnabled.12": "xlsm",
         "application/vnd.ms-word.document.macroEnabled.12": "docm",
         _TEMPLATE_MIMES[0]: "dotx", _TEMPLATE_MIMES[1]: "potx", "text/x-log": "log", "text/x-cfg": "cfg",
@@ -140,7 +140,7 @@ def _main_value_for_spelling(table: dict[str, str], mime: str) -> str | None:
 def test_the_tier_lists_are_reproduced_by_the_fall_through() -> None:
     by_ext = {e: file_types.by_extension(e).tier for e in file_types._BY_EXTENSION}  # type: ignore[union-attr]
     heavy_new = {"odt", "rtf", "xlsm", "docm", "dotx", "potx", "pptm", *_RASTER}
-    light_new = {"msg", "log", "cfg", "markdown"}
+    light_new = {"msg", "eml", "log", "cfg", "markdown"}
     assert _sorted(e for e, t in by_ext.items() if t == "heavy") == sorted({*_MAIN["HEAVY_EXTENSIONS"], *heavy_new})
     assert _sorted(e for e, t in by_ext.items() if t == "light") == sorted({*_MAIN["LIGHT_EXTENSIONS"], *light_new})
     main_by_mime = {
@@ -176,6 +176,7 @@ def test_the_node_table_is_main_s_without_the_upper_case_duplicates() -> None:
         # A signed envelope is uploaded as it is and indexed as the file it holds.
         "p7m": "application/pkcs7-mime",
         "tif": "image/tiff",
+        "eml": "message/rfc822",
     }
     assert file_types.node_upload_table() == dict(sorted({**main, **added}.items()))
     dropped = {k for k in _MAIN["node_extension_to_mime"] if k != k.lower()}

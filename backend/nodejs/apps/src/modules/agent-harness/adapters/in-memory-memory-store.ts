@@ -168,6 +168,10 @@ export class InMemoryMemoryStore implements MemoryStore, MemoryEraser {
           (filter.statuses === undefined ||
             filter.statuses.includes(entry.status)) &&
           (filter.current !== true || isCurrent(entry)) &&
+          (filter.fromNothing !== true ||
+            (entry.label?.complete === true &&
+              entry.label.sources.length === 0 &&
+              entry.unnamedReads === false)) &&
           (filter.sessionOf === undefined ||
             entry.scope !== 'session' ||
             (filter.sessionOf !== null &&

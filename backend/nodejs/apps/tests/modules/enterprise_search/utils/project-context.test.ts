@@ -82,6 +82,16 @@ describe('project-context', () => {
       expect(payload).to.deep.equal({ filters: { apps: ['a'] } })
     })
 
+    it('an entry that is no id counts as a choice, and selects nothing', () => {
+      const project = makeProject({ knowledgeScope: { apps: ['a'], kb: ['kb-1'] } } as never)
+      for (const key of ['apps', 'kb', 'records']) {
+        const payload: Record<string, unknown> = { filters: { [key]: [undefined] } }
+        applyProjectScope(payload, project)
+        expect(payload.filters, key).to.deep.include({ apps: [], kb: [] })
+        expect(payload.strictScope).to.equal(true)
+      }
+    })
+
     it('sets projectInstructions when the project has instructions', () => {
       const payload: Record<string, unknown> = {}
       applyProjectScope(payload, makeProject({ instructions: '  Be concise.  ' }))
@@ -481,10 +491,10 @@ describe('project-context', () => {
       expect(payload.tools).to.deep.equal(['project-tool'])
     })
 
-    it('treats an explicit empty tools array the same as "not narrowed" (falls back to the whole project set)', () => {
+    it('keeps an empty tools list empty: every tool was turned off, which is not the same as no list', () => {
       const payload: Record<string, unknown> = { tools: [] }
       applyProjectScope(payload, makeProject({ tools: ['project-tool'] }))
-      expect(payload.tools).to.deep.equal(['project-tool'])
+      expect(payload.tools).to.deep.equal([])
     })
 
     it('sets tools to [] when the project has none configured', () => {

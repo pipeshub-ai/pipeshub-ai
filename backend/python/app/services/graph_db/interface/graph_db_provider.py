@@ -24,7 +24,6 @@ from app.config.constants.arangodb import (
     Connectors,
     DeleteSource,
     OriginTypes,
-    PermissionModel,
     ProgressStatus,
     RecordRelations,
     RecordTypes,
@@ -40,6 +39,7 @@ from app.models.entities import Person
 from app.modules.authz.shared_chat_files import without_closed_chat_files
 from app.services.graph_db import attr_rev
 from app.services.graph_db.capture.runtime import install_capture
+from app.services.graph_db.common.app_opens import app_opens
 from app.services.graph_db.common.link_marks import OwedLinkHolder, OwedLinkKey
 from app.services.graph_db.common.record_group_stamp import (
     stamp_generic_record_group_writes,
@@ -494,16 +494,14 @@ def record_filter_scope(filters: "Mapping[str, Any] | None", connector_ids: "Ite
 def gate_opens_every_record(gated_apps: "Iterable[Mapping[str, Any]]", connector_ids: "Iterable[str]",
                             exclude_app_ids: "Iterable[str]" = ()) -> list[str]:
     """Of the apps a user passes the gate of (``get_gated_apps``' docs), the ones among ``connector_ids`` that open
-    every record of theirs to whoever passes it: a Collection, an app-level connector, or one whose ``accessLimit`` is
-    set (written app-level). ``check_access`` may admit any record of those, whichever grant passed the gate, so
+    every record of theirs to whoever passes it (``app_opens``): a Collection or an app-level connector, not one limited to its
+    creator. ``check_access`` may admit any record of those, whichever grant passed the gate, so
     ``record_filter_readable`` reads them whole unless its enumeration's connector read listed them whole (``listed_whole``)."""
     wanted = {str(c) for c in connector_ids if c} - {str(a) for a in exclude_app_ids}
     out: set[str] = set()
     for app in gated_apps or ():
         app_id = str(app.get("_key") or app.get("id") or "")
-        if app_id in wanted and (app.get("type") == Connectors.KNOWLEDGE_BASE.value
-                                 or app.get("permissionModel") == PermissionModel.APP_LEVEL.value
-                                 or app.get("accessLimit") is not None):
+        if app_id in wanted and app_opens(app):
             out.add(app_id)
     return sorted(out)
 
@@ -1077,6 +1075,9 @@ class IGraphDBProvider(ABC):
     # Whether a read made in an open transaction sees what others committed after it began (PostgreSQL). Where it does
     # not (ArangoDB's snapshot), a caller that must see the present reads outside its transaction.
     transaction_sees_later_commits = False
+
+    # Whether stage states are kept by organization (PostgreSQL).
+    stage_states_by_org: bool = False
 
     def serves(self, method: str) -> bool:
         """Whether this store answers the interface method named ``method``.
@@ -2656,7 +2657,9 @@ class IGraphDBProvider(ABC):
     async def get_virtual_record_ids_for_record_ids(
         self,
         record_ids: list[str],
-        transaction: Optional[str] = None
+        transaction: Optional[str] = None,
+        *,
+        raise_on_error: bool = False,
     ) -> dict[str, str]:
         """
         Resolve record _keys to virtualRecordIds (e.g. to fetch blob for child records).
@@ -2664,6 +2667,7 @@ class IGraphDBProvider(ABC):
         Args:
             record_ids (List[str]): List of record _keys
             transaction (Optional[str]): Optional transaction context
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Dict[str, str]: Mapping record_id -> virtual_record_id
@@ -4509,6 +4513,8 @@ class IGraphDBProvider(ABC):
         status_filters: list[str] | None = None,
         after_key: str | None = None,
         exclude_statuses: list[str] | None = None,
+        *,
+        raise_on_error: bool = False,
     ) -> list['Record']:
         """
         Get all records belonging to a record group up to a specified depth.
@@ -4538,6 +4544,7 @@ class IGraphDBProvider(ABC):
                         paginating a result set that mutates while being iterated.
             exclude_statuses (Optional[List[str]]): Status values to exclude, applied
                         on top of status_filters.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             List[Record]: List of properly typed Record instances. Origin is not
@@ -5250,6 +5257,26 @@ class IGraphDBProvider(ABC):
         pass
 
     @abstractmethod
+    async def set_project_files_team_level(
+        self, kb_id: str, team_ids: list[str], role: str, org_id: str, *, only_missing: bool,
+    ) -> list[str]:
+        """Set what existing grants of ``team_ids`` on a project's file collection give; the teams changed.
+
+        Creates no grant, and touches no other collection and nothing outside ``org_id``. With ``only_missing``
+        a grant that names a level keeps it, also one written at the same moment. A failure raises."""
+
+    @abstractmethod
+    async def limit_project_files_access(
+        self, kb_id: str, org_id: str, users: Mapping[str, str], teams: Mapping[str, str], transaction: str | None = None,
+    ) -> dict[str, int] | None:
+        """Take away what users, teams and the organization hold on a project's file collection beyond ``users`` (user id to highest role)
+        and ``teams`` (team id to highest level, ``common.project_files_limit``), deactivated people's grants included. Never adds a grant or raises a role.
+
+        One transaction, its grants locked before they are judged. Returns ``{closed, lowered, ownersLeft, owned}``, ``owned`` when
+        the owner ``users`` names holds the role. Until they do, the organization's other owners stay; none does when ``users`` names no
+        owner. None when ``org_id`` has no such project collection. A failure raises."""
+
+    @abstractmethod
     async def remove_kb_permission(
         self,
         kb_id: str,
@@ -5376,6 +5403,8 @@ class IGraphDBProvider(ABC):
         sort_by: str,
         sort_order: str,
         ownership: str = "all",
+        *,
+        with_counts: bool = True,
     ) -> tuple[list[dict], dict[str, int]]:
         """Permission-first listing of user-visible artifacts.
 
@@ -5386,6 +5415,8 @@ class IGraphDBProvider(ABC):
         ``shared`` every other role, anything else keeps both. The second
         element is ``{"mine": n, "shared": n}`` counted with every filter but
         ``ownership``, so one call yields the count of each gallery tab.
+        ``with_counts=False`` skips that query and returns an empty dict, for a
+        caller that counts the rows itself.
 
         Display-policy filters must run in the query (not post-fetch) so
         pagination totals stay correct:
@@ -5577,6 +5608,55 @@ class IGraphDBProvider(ABC):
         answers None unless ``raise_on_error`` is set.
         """
         pass
+
+    @abstractmethod
+    async def get_people_by_source_key_range(
+        self, org_id: str, prefix: str, *, after_key: str = "", limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        """A page of the persons of ``org_id`` whose source key starts with ``prefix``, in source key order after
+        ``after_key``, at most ``limit``: ``{"id", "sourceKey", "email", "createdAtTimestamp",
+        "updatedAtTimestamp"}`` each. A range read on the ``(orgId, sourceKey)`` index where the store has one, so a
+        prefix that names nobody costs one index seek. For the people merge job. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def get_people_by_source_keys(self, org_id: str, source_keys: list[str]) -> list[dict[str, Any]]:
+        """The persons of ``org_id`` stored under one of ``source_keys`` (exact keys), in the row shape of
+        :meth:`get_people_by_source_key_range`. A failed read raises."""
+        pass
+
+    @abstractmethod
+    async def mark_people_merged(
+        self, org_id: str, into_id: str, from_ids: list[str], *, source_key: str, holder_id: str | None,
+    ) -> dict[str, Any] | None:
+        """Phase 1 of a people merge, in one transaction: each person of ``from_ids`` that has no email, is not
+        marked already and holds no edge other than ``entityRelations`` is taken off its lookup key (stored under
+        ``"~merged:<into_id>:<its id>"``, its ``updatedAtTimestamp`` the time it was marked), so no reader finds it
+        again; persons already marked into one of them are re-pointed at ``into_id``; and ``into_id`` is stored
+        under ``source_key``. Its edges stay where they are: :meth:`move_merged_person_relations` moves them.
+
+        ``holder_id`` is the person the caller read under ``source_key`` (None for nobody). When another person
+        holds it now, or the holder can be neither the survivor nor marked, nothing is written and None is
+        returned: the job reads the group again on its next run. Nothing is written either when nothing would
+        change. Returns ``{"marked": [ids], "rekeyed": bool}``. A failure raises and writes nothing."""
+        pass
+
+    @abstractmethod
+    async def move_merged_person_relations(self, org_id: str, from_id: str, into_id: str, *, limit: int) -> int | None:
+        """Phase 2 of a people merge, one bounded batch in one transaction: up to ``limit`` ``entityRelations``
+        edges of the person ``from_id`` (marked into ``into_id`` by :meth:`mark_people_merged`), in either
+        direction, are moved to ``into_id``: an edge ``into_id`` already has (same other end, direction and edge
+        type, a missing edge type included) or one that would join ``into_id`` to itself is dropped instead.
+        Returns how many edges left ``from_id`` (0: none left), or None when ``from_id`` is not marked into
+        ``into_id`` or ``into_id`` is no live person of the org, and then writes nothing."""
+        pass
+
+    @abstractmethod
+    async def delete_merged_person(self, org_id: str, person_id: str) -> bool:
+        """Delete the person ``person_id`` only if it is marked merged and has no edge of any kind, in one
+        transaction. Returns whether it was deleted."""
+        pass
+
     @abstractmethod
     async def ensure_app_membership(
         self,
@@ -8320,7 +8400,7 @@ class IGraphDBProvider(ABC):
             personal_scope: Personal scope value (e.g., "personal")
             transaction: Optional transaction ID
             apply_access_limit: Leave out a limited connector (``accessLimit`` set) unless it is
-                of ``org_id`` and its limit admits the user, as the team list for a member does.
+                of ``org_id`` and its limit names the user: its creator is listed it, linked or not.
                 A connectors page for a member sets it; an admin's leaves it off.
 
         Returns:
@@ -8383,7 +8463,7 @@ class IGraphDBProvider(ABC):
                 this list are counted and returned
             transaction: Optional transaction ID
             apply_access_limit: Leave out a limited connector (``accessLimit`` set), in the
-                count too, unless it is of ``org_id`` and its limit admits the user, whatever
+                count too, unless it is of ``org_id`` and its limit names the user, whatever
                 ``scope``. Independent of ``is_admin``, which only widens past edges.
 
         Returns:
@@ -8579,20 +8659,22 @@ class IGraphDBProvider(ABC):
         self,
         connector_id: str,
         transaction: str | None = None
-    ) -> list[str]:
+    ) -> list[dict[str, Any]]:
         """
         Check if a connector is currently in use by any active agents.
 
         Finds all agentKnowledge nodes referencing the given connectorId and
-        returns the names of non-deleted agents linked to them via
+        returns the names of non-deleted agents of the bound organization linked to them via
         agentHasKnowledge edges.
+        With each name comes whom the agent searches as.
 
         Args:
             connector_id (str): Connector ID to check.
             transaction (Optional[str]): Optional transaction ID.
 
         Returns:
-            List[str]: Agent names using the connector. Empty list if not in use.
+            One entry per agent: ``id``, ``name``, and what says whom it searches as
+            (``createdBy``, ``isServiceAccount``, ``serviceAccountUserId``). Empty list if not in use.
         """
         pass
 
@@ -9027,6 +9109,7 @@ class IGraphDBProvider(ABC):
         include_service_accounts: bool = False,
         org_id: str | None = None,
         is_org_admin: bool = False,
+        raise_on_error: bool = False,
     ) -> tuple[list[dict], int]:
         """
         Get all teams that a user is a member of, or every team in the
@@ -9051,6 +9134,7 @@ class IGraphDBProvider(ABC):
             is_org_admin (bool): With org_id, list every team in that
                 organisation (not only the caller's), each with
                 canEdit/canManageMembers/canDelete as for get_team_with_users.
+            raise_on_error (bool): Raise a failed read instead of answering that there is none.
 
         Returns:
             Tuple[List[Dict], int]: (List of teams with members and permissions, total count)
@@ -9401,8 +9485,16 @@ class IGraphDBProvider(ABC):
     async def backfill_app_org_ids(self) -> dict:
         """Give every App without an ``orgId`` the id of the one organization
         linked to it, so the org filters on Apps keep connectors created before
-        Apps carried one. Returns ``{"backfilled": n, "ambiguous": m}``: an App
-        linked from several organizations is left alone and counted."""
+        Apps carried one. The account of its creator (``createdBy``) must not say
+        otherwise: when it is in other organizations only, the App is marked as
+        nobody's (``NOBODYS_ORG``). One that several organizations link gets the id
+        of the only one of them its creator has an account in, or is left alone.
+        One that none links gets the only organization there has ever been (no
+        other of our own, active or not, and none that a person or App names),
+        when its creator has an account there.
+        Returns ``{"backfilled": n, "ambiguous": m, "unowned": [app ids],
+        "unchecked": [app ids]}``: the ``m`` Apps with no certain owner, and those
+        given to the one that links them whose creator has no account."""
         raise NotImplementedError
 
     async def relink_classified_departments(self, org_id: str, batch_size: int = 500) -> dict:
@@ -9512,9 +9604,10 @@ class IGraphDBProvider(ABC):
         return []
 
     async def kh_warm_flat_reads(self, user_key: str, app_id: str) -> None:
-        """Run once, off the request path, the read of a user's grants in one App that a flat listing or search starts
-        with, so that its plan is made before a person asks: no browse runs it, and the listing itself walks the whole
-        connector, too much to run as a warm-up. Nothing for a backend with no plan cache to keep. Raises what the read raises."""
+        """Run once, off the request path, the reads of a user's grants in one App that a flat listing or search starts
+        with (one from the App, one from a folder or record group below it), so that their plans are made before a person
+        asks: no browse runs them, and the listing itself walks the whole connector, too much to run as a warm-up. Called
+        with the App's org bound. Nothing for a backend with no plan cache to keep. Raises what the reads raise."""
 
     async def kh_refresh_plans(self, max_age: float | None = None) -> int:
         """Plan again, off the request path, the listing statements in use whose cached plan is older than ``max_age``;
@@ -11280,7 +11373,9 @@ class IGraphDBProvider(ABC):
         ``pushdown`` (``record_query.pushdown.Pushdown``), where a condition
         only classification satisfies also passes a record not classified
         yet (``record_query_rows.classification_pending``). The scan stops at
-        ``scan_cap`` candidates and ``capped`` says it did. One query per call:
+        ``scan_cap`` candidates and ``capped`` says more were left: a scope of
+        exactly ``scan_cap`` is not capped, so a caller that rescans a capped
+        scan with a bigger cap never reads a whole scope twice. One query per call:
         the keys come back ordered as entity candidates are (newest first,
         then id), each with the timestamp it is ordered by.
 

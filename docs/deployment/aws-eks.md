@@ -24,7 +24,7 @@ You need AWS credentials (`aws sts get-caller-identity` works) and a hostname. I
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1
 ```
 
-The app image is `pipeshubai/pipeshub-ai:0.10.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:1.3.0-slim`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
+The app image is the slim image of the release named by `appVersion` in `deployment/helm/pipeshub-ai/Chart.yaml`, for example `pipeshubai/pipeshub-ai:1.3.0-slim`. Pass `--image` to use another public tag, such as `pipeshubai/pipeshub-ai:nightly`. A private image also needs a registry token. The token is stored only as a Kubernetes pull secret. It is not written into the chart and it is not printed.
 
 ```bash
 PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
@@ -33,7 +33,7 @@ PIPESHUB_DOCKER_TOKEN='...' ./deployment/helm/aws/deploy.sh \
   --image myorg/pipeshub-ai:1.2.0
 ```
 
-`--image` is `account/image` or `account/image:tag`. With no tag, the tag is `0.10.0-slim`. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
+`--image` is `account/image` or `account/image:tag`. With no tag, it is that same release, so your registry must hold that tag (`<appVersion>-slim`); name the tag to keep another one. The Docker username defaults to that account. Pass `--docker-username` when the token belongs to a different user, such as a robot account for an organization image. Omit the token and `--image` to deploy the public image. Pass both again on later runs: a run without them switches back to the public image. Prefer `PIPESHUB_DOCKER_TOKEN` over `--docker-token` so the token is not saved in shell history.
 
 **Released images need one more setting.** No image published up to 1.3.0, the default included, reads the encryption
 key the way the chart sends it by default (`SECRET_KEY_FILE`). Those releases also write a log file under `/app` at
@@ -72,7 +72,7 @@ Run one PipesHub install per cluster: the saved key, the IAM roles and the backu
 The script protects what it did not create, and the only copy of the encryption key:
 
 - **A release installed by hand.** If `helm install` made the key Secret itself, the upgrade would delete it. The script stops and prints the `kubectl annotate` command that keeps it.
-- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`.
+- **`secret-key`.** A saved `<cluster>/secret-key` is compared with the one in the cluster before anything is changed. If they differ, the script changes neither, stops, and prints how to keep either one. If the cluster has no Secret (for example after `--destroy`), it asks to reuse the saved key; `--yes` reuses it. If the release is still there but its Secret is gone, it stops: restore the whole Secret. You need `secretsmanager:DescribeSecret` and `secretsmanager:GetSecretValue`. To install again under the same cluster name after `--purge`, restore the saved key first, which needs `secretsmanager:RestoreSecret`.
 - **DNS.** A record for the hostname that points anywhere else is left as it is. The script finishes the install, warns, prints how to move the hostname here, and exits with status 3. That includes a record you point at a CDN in front of the load balancer on purpose: every run then exits 3.
 - **S3.** A bucket you name with `--bucket` that already exists is only read, and the script lists what differs from the settings above. Add `--configure-bucket` to apply them. The same holds for a bucket with the default name that you pass with `--bucket`, unless this install has a record that it created it. On the bucket it created, a re-run adds a setting that is missing and leaves a KMS key you have set since. A bucket with those settings missing still works. Reading them needs `s3:ListBucket`, `s3:GetBucketPublicAccessBlock`, `s3:GetEncryptionConfiguration` and `s3:GetBucketVersioning`.
 
@@ -82,7 +82,7 @@ If a step fails, the script prints the command that failed. Fix the cause and ru
 
 Before asking for confirmation, `--destroy` lists what it will delete and what it leaves. It deletes the DNS record only when the record points at this install's load balancer.
 
-Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` deletes the key for good, saved copy included. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
+Deleting a cluster deletes the only running copy of `secret-key`, and the disks and backups you keep cannot be read without it. So `--destroy` of a cluster this script created first compares every Secret in the cluster that holds a `secret-key` with `<cluster>/secret-key`. It stops, before deleting anything, if one is missing or different, if the Secrets or releases cannot be listed, if a release has no such Secret, or if a Secret is in the middle of a key rotation, because the second key is not saved. With `--existing-cluster` the Secret stays, so the same checks only warn, except for a Secret that `helm uninstall` would delete. `--discard-unsaved-key` goes on anyway. `--purge` also schedules the saved copy for deletion; Secrets Manager can restore it for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. It does not delete the `<cluster>/secret-key-<...>` copies saved while repairing or separating keys, and prints the commands that do.
 
 To remove the release and the cluster, and keep the database disks:
 
@@ -96,7 +96,7 @@ To also delete that cluster's database disks, snapshots, S3 bucket, backup vault
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes
 ```
 
-`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
+`--purge` implies `--destroy`. It deletes a disk only when the disk is detached and tagged for this cluster (`kubernetes.io/cluster/<name>=owned` and `pipeshub-backup=true`). It deletes only the default bucket `pipeshub-<cluster>-<account>-<region>`. A different `--bucket` is refused. The KMS key is kept so the next deploy can reuse it. The saved `secret-key` can be restored for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. A new deploy under the same cluster name stops until you restore it, and then offers to reuse it.
 
 The rest of this guide is the same install step by step, for when you want to run or review each part yourself.
 
@@ -216,11 +216,13 @@ Put the AUTH token in the `redis-password` key of the app Secret (`pipeshub-ai-s
 
 The sandbox broker never gets the Redis password. It logs in as its own Redis user, which the app creates with `ACL SETUSER` on every start and every five minutes. ElastiCache refuses that command, so create the user yourself, once, with role-based access control (a user group on the replication group):
 
-1. In the app container, run `node dist/scripts/component-acl.js --password`. For each component it prints the `ACL SETUSER` line, the user name and its password. The rules after `on` and the password hash are the access string.
+1. In the app container, run `node dist/scripts/component-acl.js --password`. For each component it prints the `ACL SETUSER` line, the user name and its password. The rules after `on` and the password hash are the access string. Some rules are printed inside double quotes, which are for the shell: leave those quotes out of the access string.
 2. Create that user in ElastiCache (`aws elasticache create-user` with the name, the password and the access string) and add it to the replication group's user group.
 3. Nothing needs a restart. Until the user exists the app logs `agent_harness.component_publish_failed` with `errorType: ComponentLoginMissing` and the step to take, and the broker cannot read its configuration. Once the user exists, the next publish finds the broker's login working and the warning stops.
 
 The password comes from `SANDBOX_BROKER_COMPONENT_KEY`: rotate that key and you create the user again.
+
+A user you created keeps its rules when you upgrade. The broker no longer needs `+scan`, so if your user has it, wait until the new version of the app is running, run step 1 again in its container (the old version prints the old rules), and set the access string with `aws elasticache modify-user --user-id <id> --access-string '<rules>'`. Put the rules in single quotes, without the double quotes inside.
 
 ```bash
 PIPESHUB_EXTRA_VALUES="$PWD/pipeshub-released-image.yaml:$PWD/elasticache.yaml" ./deployment/helm/aws/deploy.sh \
@@ -525,7 +527,7 @@ Sandbox, the Docker daemon in the sandbox-broker pod (`config.sandboxMode: broke
 kubectl exec -n "$NAMESPACE" svc/pipeshub-ai-sandbox-broker -c dind -- docker info --format '{{.ServerVersion}}'
 ```
 
-Expect a version number. The first `run_code` call pulls `pipeshubai/pipeshub-sandbox:0.8.0` into that pod's daemon.
+Expect a version number. The first `run_code` call pulls the `pipeshubai/pipeshub-sandbox` image of the same release into that pod's daemon.
 
 The broker reaches that daemon only through the `docker-proxy` sidecar, which refuses anything a sandbox run does not need:
 
@@ -710,11 +712,18 @@ Set the new app and sandbox versions, then upgrade:
 helm upgrade pipeshub-ai ./deployment/helm/pipeshub-ai \
   -n "$NAMESPACE" -f ./deployment/helm/pipeshub-ai/values-eks.yaml \
   --reset-then-reuse-values \
-  --set image.tag=0.10.0-slim \
-  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:0.8.0 \
+  --set image.tag=1.3.0-slim \
+  --set config.sandboxDockerImage=pipeshubai/pipeshub-sandbox:1.3.0 \
   ${ALB_SSL_POLICY:+"--set-string=ingress.annotations.alb\.ingress\.kubernetes\.io/ssl-policy=${ALB_SSL_POLICY}"} \
   --wait --timeout 30m
 ```
+
+Two installs need more than the new tags:
+
+- **Pinned by digest:** a digest wins over the tag. If you set `image.digest`, pass the new release's digest too (`image.digest=sha256:...` in another `--set`), and give the sandbox image as `pipeshubai/pipeshub-sandbox:1.3.0@sha256:...`. Both are in the release notes.
+- **Your own registry or mirror:** copy the app and the sandbox image of the new release there first. To keep the sandbox image you run, pass its full reference in `config.sandboxDockerImage`; without one the chart asks for the sandbox image of its own release.
+
+Then check what runs: `kubectl get deployment pipeshub-ai -n "$NAMESPACE" -o jsonpath='{.spec.template.spec.containers[0].image}'`.
 
 The command uses `--reset-then-reuse-values` (Helm 3.14 or later). It keeps the values `--reuse-values` keeps, described below, and also takes this chart's new defaults, which plain `--reuse-values` drops.
 
@@ -764,7 +773,7 @@ Keep the database disks:
 
 The command stops if `secret-key` is not saved as `<cluster>/secret-key` or differs from the saved copy, and prints how to save it.
 
-Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days; the script prints the command. Everything else is deleted at once:
+Delete the cluster and this cluster's database disks, snapshots, S3 bucket, backup vault, and saved `secret-key`. Secrets Manager can restore the key for 30 days when `--purge` schedules its deletion, and a deletion that was already scheduled keeps its date. The script prints the command. Everything else is deleted at once:
 
 ```bash
 ./deployment/helm/aws/deploy.sh --domain pipeshub.example.com --region us-east-1 --cluster pipeshub --purge --yes

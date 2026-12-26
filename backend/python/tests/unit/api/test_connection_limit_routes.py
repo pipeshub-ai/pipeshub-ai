@@ -38,6 +38,7 @@ from app.connectors.api.router import (
     stream_record,
 )
 from app.connectors.sources.localKB.api.knowledge_hub_router import _handle_get_nodes
+from app.models.entities import RecordType
 from app.modules.retrieval.selection_scope import (
     CONNECTION_LIMIT_TOO_LARGE_MESSAGE,
     CONNECTION_OUTSIDE_MESSAGE,
@@ -214,7 +215,7 @@ class TestRecordsById:
     async def test_streaming_a_file_outside_the_limit(self) -> None:
         graph = self._graph_with_access()
         graph.get_record_by_id = AsyncMock(return_value=SimpleNamespace(
-            id="rec-out", org_id="org-1", connector_id="app-out",
+            id="rec-out", org_id="org-1", connector_id="app-out", record_type=RecordType.FILE,
         ))
         with patch(DEMO_CHECK, AsyncMock(return_value=False)), \
              patch(f"{ROUTER}._resolve_record_content_response", AsyncMock()) as serve:

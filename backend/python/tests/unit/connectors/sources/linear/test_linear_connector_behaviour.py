@@ -61,7 +61,21 @@ def _memory_sync_point() -> MagicMock:
     async def update(key, data) -> None:
         store[key] = dict(data)
 
+    async def update_if(key, expected, data) -> bool:
+        if key not in store or any(store[key].get(f) != v for f, v in expected.items()):
+            return False
+        store[key] = {**store[key], **data}
+        return True
+
+    async def create_if_absent(key, data) -> bool:
+        if key in store:
+            return False
+        store[key] = dict(data)
+        return True
+
     sync_point = MagicMock()
+    sync_point.update_sync_point_if = AsyncMock(side_effect=update_if)
+    sync_point.create_sync_point_if_absent = AsyncMock(side_effect=create_if_absent)
     sync_point.store = store
     sync_point.read_sync_point = AsyncMock(side_effect=read)
     sync_point.update_sync_point = AsyncMock(side_effect=update)

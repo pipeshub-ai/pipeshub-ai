@@ -74,6 +74,8 @@ from app.modules.named_entities.graph_writer import NamedEntityGraphWriter
 from app.modules.named_entities.keys import named_entity_key
 from app.modules.named_entities.resolution import ResolvedEntity
 from app.modules.pipeline.models import Priority, StageJob, StageState
+from app.modules.retrieval.entity_permissions import AdmittedIds
+from app.modules.retrieval.record_query.pushdown import Pushdown
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
@@ -873,7 +875,7 @@ async def test_record_query_candidates(world: _World) -> None:
 
 async def test_record_query_rows(world: _World) -> None:
     rows = await world.graph.get_record_query_rows(
-        world.org_id, record_ids=[world.ids["live"], world.ids["trashed"]], pushdown={},
+        world.org_id, admitted=AdmittedIds.for_system_job(world.org_id, [world.ids["live"], world.ids["trashed"]]), pushdown=Pushdown(),
     )
     assert [row["_key"] for row in rows] == [world.ids["live"]]
 

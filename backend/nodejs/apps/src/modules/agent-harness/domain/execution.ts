@@ -3,6 +3,7 @@ import type { KeywordSearchBudget } from '../../../libs/validators/keyword-searc
 import type { Followup } from './followups';
 import type { RunTriggerContext } from './schedules';
 import type { TurnRole } from './session-roles';
+import type { SourcesGiven } from './sources-given';
 import type { JobBrief } from '../contracts/generated/ext/pipeshub/api/job-brief';
 import type { RunGates } from './run-gates';
 import type { UnlistedMcpReason } from './agent-definition';
@@ -164,6 +165,15 @@ export interface HarnessRun {
    * its place), and what the host's own answer fields are made from. Absent otherwise.
    */
   turnRows?: Pick<TurnRowFields, 'answer' | 'basis'>;
+  /**
+   * The harness pinned this run's earlier turns itself, leaving out answers its actor can't open now: an ordinary turn
+   * of the chat in every other way, not its actor's alone. Absent otherwise.
+   */
+  historyWithheld?: true;
+  /** With `historyWithheld`: names what was left out, and so the workspace the run works in (`withheldWorkspaceId`). */
+  withheldKey?: string;
+  /** What the earlier answers its model was given used: the answer it writes, or its failure, keeps it. */
+  sourcesGiven?: SourcesGiven;
   /**
    * A child of a run whose host pinned its history (a group chat turn), or of such a child: like that turn, it is its
    * actor's alone to see and decide. The host's marker, not a worker feature: the child's history stays its own.

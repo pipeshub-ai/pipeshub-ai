@@ -1219,7 +1219,7 @@ class BlobStorage(Transformer):
         return headers, nodejs_endpoint, await self.storage_type()
 
     async def storage_type(self) -> str:
-        """The storage type downloads go through: ``local``, ``s3`` or ``azureBlob``."""
+        """The storage type downloads go through: ``local``, ``s3``, ``azureBlob`` or ``gcs``."""
         # A failed read must raise, not read as "local": an S3 org's upload sent that way is refused by S3.
         storage = await self.config_service.get_config(
             config_node_constants.STORAGE.value, use_cache=True, raise_on_error=True
@@ -3785,7 +3785,7 @@ class BlobStorage(Transformer):
                 )
                 if not mapped:
                     # The record was deleted while this save ran: no mapping leads a sweep to what it uploaded, so
-                    # that goes now (QA-CIT3b-3).
+                    # that goes now.
                     for stranded in {metadata_document_id, replaced_metadata_doc_id} - {None}:
                         await self._delete_replaced_document(org_id, stranded, virtual_record_id)
                     return None
@@ -3823,7 +3823,7 @@ class BlobStorage(Transformer):
         collection = CollectionNames.VIRTUAL_RECORD_TO_DOC_ID_MAPPING.value
         node: dict[str, Any] | None = None
         for _ in (1, 2):
-            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one (QA-CIT3b-2).
+            # Where a missing mapping means "deleted, save nothing", a failed read must not look like one.
             node = await self._mapping_node(virtual_record_id, raise_on_error=not create_mapping)
             document_id = (node or {}).get("documentId")
             if not document_id:
@@ -4168,7 +4168,8 @@ class BlobStorage(Transformer):
         depends on.
 
         Returns dict with ``documentId``, ``fileName`` and, on cloud storage,
-        ``signedUrl``.
+        ``signedUrl``; on local storage, which keeps the first version under an
+        index of its own at once, that index as ``storageVersion``.
         """
         import os as _os
 
@@ -4206,7 +4207,11 @@ class BlobStorage(Transformer):
                     if not document_id:
                         raise Exception("No document ID in local upload response")
 
-                return {"documentId": document_id, "fileName": file_name}
+                stored = response_data.get("versionHistory") or []
+                return {
+                    "documentId": document_id, "fileName": file_name,
+                    "storageVersion": stored[-1].get("version") if stored else None,
+                }
         else:
             placeholder_data = {
                 "documentName": doc_name_no_ext,
@@ -4504,6 +4509,14 @@ class BlobStorage(Transformer):
                     f"Storage purge {route} failed (status {response.status}): {error_text}",
                 )
             return int((await response.json()).get("purged", 0))
+
+    async def read_stored_version(self, org_id: str, document_id: str, version: int) -> bytes:
+        """The raw bytes `versionHistory[version]` of an artifact's document holds."""
+        from app.agents.actions.util.blob_staging import fetch_blob_bytes
+
+        return await fetch_blob_bytes(
+            org_id=org_id, config_service=self.config_service, storage_document_id=document_id, version=version,
+        )
 
     async def get_document_version_history(self, org_id: str, document_id: str) -> list[dict]:
         """Fetch the authoritative ``versionHistory`` array for `document_id`

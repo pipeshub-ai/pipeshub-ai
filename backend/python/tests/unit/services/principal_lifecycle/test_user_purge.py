@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Any
 from unittest.mock import AsyncMock
@@ -10,6 +11,7 @@ import pytest
 
 from app.services.principal_lifecycle import user_purge
 from app.services.principal_lifecycle.purge_results import user_result_key
+from app.services.principal_lifecycle.user_handover import handover_key
 from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 from tests.unit.services.principal_lifecycle.support import FakeGraph, FakeKv
 
@@ -103,6 +105,24 @@ async def test_removal_markers_and_connections_go(dirs: list) -> None:
     assert "/services/janitor/userPurge/handedOver/org-1/u1" not in kv.keys  # nothing is left to give back
     assert result["counts"]["perUserConnections"] == 1 and result["counts"]["removalMarkers"] == 2
     assert [k for k in kv.keys if "/jira/" in k] == ["/services/connectors/jira/removed/u2/100"]
+
+
+async def test_the_files_of_a_project_go_to_its_owner_when_the_hand_over_did_not_move_them(dirs: list) -> None:
+    g = _world()
+    g.put("users", "jk", userId="admin2", isActive=True)
+    g.put("apps", "kb-p", orgId=ORG, type="KB", isHidden=True, createdBy="admin1", name="project:p")
+    g.link("permission", "users", "hk", "apps", "kb-p", role="OWNER")
+    item = {"c": "apps", "id": "kb-p", "at": 1, "set": {"createdBy": "u1"}, "heirRole": None}
+    kv = FakeKv({handover_key(ORG, "u1"): {"heirUserId": "admin1", "heirKey": "hk", "items": [item]}})
+    before = copy.deepcopy((g.docs, g.edges, kv.keys[handover_key(ORG, "u1")]))
+    counted = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin2", dry_run=True, project_owners={"kb-p": "admin2"})
+    assert (g.docs, g.edges, kv.keys[handover_key(ORG, "u1")]) == before
+    result = await purge_user(_deps(g, kv), ORG, "u1", "uk", "admin2", dry_run=False, project_owners={"kb-p": "admin2"})
+    assert result["state"] == "done"
+    assert counted["counts"]["kbs"] == result["counts"]["kbs"]
+    assert g.docs["apps"]["kb-p"]["createdBy"] == "admin2"
+    assert g.edge("permission", "users", "jk", "apps", "kb-p")["role"] == "OWNER"
+    assert g.edge("permission", "users", "hk", "apps", "kb-p") is None
 
 
 async def test_busy_while_personal_connector_present(dirs: list) -> None:
@@ -206,6 +226,35 @@ async def test_delete_data_deletes_what_only_the_user_reaches_and_hands_over_the
     c = result["counts"]
     assert (c["kbs"], c["agents"], c["templates"]) == (1, 1, 0)
     assert (c["kbsDeleted"], c["agentsDeleted"], c["templatesDeleted"]) == (1, 1, 1)
+
+
+@pytest.mark.parametrize("delete_data", [False, True])
+@pytest.mark.parametrize("state", [{"isActive": False}, {"isDisabled": True}])
+async def test_an_heir_removed_or_switched_off_fails_the_purge_and_the_next_one_gets_everything(
+    dirs: list, state: dict, delete_data: bool,
+) -> None:
+    g, kv = _data_world(), FakeKv({})
+    g.put("agentSkills", "org-1_mine", orgId=ORG, name="mine", createdBy="uk")
+    g.docs["users"]["hk"].update(state)
+    g.put("users", "jk", userId="admin2", isActive=True)
+    before = copy.deepcopy(g.docs)
+    deps = _deps(g, kv)
+    deps.delete_kb = AsyncMock(return_value={"success": True})
+
+    result = await purge_user(deps, ORG, "u1", "uk", "admin1", dry_run=False, delete_data=delete_data)
+    # "failed" is what makes the sender ask again, with an heir chosen again.
+    assert (result["state"], result["error"]) == ("failed", "transfer")
+    assert kv.keys[user_result_key(ORG, "u1")]["state"] == "failed"
+    assert g.docs == before and dirs == []
+    deps.delete_kb.assert_not_called()
+    deps.erase_user_kv.assert_not_called()
+
+    result = await purge_user(deps, ORG, "u1", "uk", "admin2", dry_run=False, delete_data=delete_data)
+    assert result["state"] == "done"
+    assert g.docs["apps"]["kb-2"]["createdBy"] == "admin2"
+    assert g.docs["apps"]["kb-1"]["createdBy"] == ("u1" if delete_data else "admin2")  # deleted by delete_kb, a mock here
+    assert deps.delete_kb.await_count == int(delete_data)
+    assert "uk" not in g.docs["users"]
 
 
 async def test_delete_data_dry_run_counts_only(dirs: list) -> None:

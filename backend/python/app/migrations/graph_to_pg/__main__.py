@@ -8,6 +8,10 @@
     python -m app.migrations.graph_to_pg reset --yes
     python -m app.migrations.graph_to_pg reset --wipe-target --confirm ORG_ID
 
+After the copy, switch ``DATA_STORE`` to ``postgres`` (Docker Compose; the Helm chart always sets ``DATA_STORE`` to Neo4j or
+ArangoDB, so it cannot run on the copy). The app records which stores an install runs on: where that record already names
+the old graph store, that first start stops and prints a code; set ``PIPESHUB_STORES_CHANGE`` to it in ``.env`` and start again.
+
 The source is the store ``DATA_STORE`` names (the one the install runs on now), read with the install's graph settings. The copy is
 written with the connectors login (``PG_CORE_URL``), the install's org is read with the jobs login (``PG_JOBS_URL``), and the copy's state
 and ``ANALYZE`` use the migrate login (``PG_MIGRATE_URL``), which must be a direct address, not a transaction pooler: one copy process

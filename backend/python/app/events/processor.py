@@ -87,7 +87,7 @@ from app.modules.parsers.csv.csv_parser import (
     cap_tables,
     delimited_text,
 )
-from app.modules.parsers.email.msg_to_html import msg_to_html
+from app.modules.parsers.email.msg_parser import MAIL_TO_HTML
 from app.modules.parsers.epub.epub_reader import read_epub
 from app.modules.parsers.excel.excel_parser import ExcelParser
 from app.modules.parsers.lightweight_group_parsers import lightweight_group_parsers
@@ -117,6 +117,7 @@ from app.modules.parsers.text.source_text import (
     packs_source_lines,
 )
 from app.modules.parsers.text_decoding import decode_text
+from app.modules.parsers.unaddressed_images import unaddressed_images_note
 from app.modules.pipeline.ai_mode import TABLE_LLM, indexing_allows, indexing_mode
 from app.modules.pipeline.fingerprint import content_revision
 from app.modules.record_metadata.projection import (
@@ -633,7 +634,9 @@ class Processor:
             source = spool_handle if spool_handle is not None else pdf_binary
             # Pages drawn as outlines have no text layer: they are read with OCR, replacing their regions.
             # Indexing runs the generic OCR route on every PDF in a Private mode before this parse (events.py).
-            parsed = await processor.parse_document_with_page_ocr(record_name, source, private_ocr_done=True)
+            parsed = await processor.parse_document_with_page_ocr(
+                record_name, source, private_ocr_done=True, table_model=True, record_id=recordId,
+            )
             parsed_data = parsed.pages
             pdf_binary = source = spool_handle = None
             # Said on the record before indexing starts, so a run that fails later still leaves it true of this parse.
@@ -720,9 +723,9 @@ class Processor:
 
             self.logger.debug(f"PDF processing completed for record: {recordId}, using external Docling service")
             return
-        except (IndexingError, NonRetryableError):
-            # A deliberate stop (a table model call refused for good) is not a Docling failure: reported as one after
-            # PARSING_COMPLETE, it became a retryable error and the classifier never saw the stop.
+        except (IndexingError, NonRetryableError, LLMUnavailableError):
+            # A deliberate stop (a table model call refused for good, or one the record waits to repeat) is not a Docling
+            # failure: reported as one after PARSING_COMPLETE, it became a counted error and the classifier never saw the stop.
             raise
         except Exception as e:
             # Swallowed (the PdfPlumber path runs next), so logged here once; docling's text can quote the file name.
@@ -2069,6 +2072,7 @@ class Processor:
 
                 # Extract image URLs and convert to base64 (mirrors the Markdown flow)
                 caption_map: Dict[str, str] = {}
+                images_note: str | None = None
                 modified_html, images = await offload_if_large(
                     html_parser.extract_and_replace_images, html_content
                 )
@@ -2083,6 +2087,9 @@ class Processor:
                     for i, image in enumerate(images):
                         if base64_urls[i]:
                             caption_map[image["new_alt_text"]] = base64_urls[i]
+                    # Where remote images are not fetched at all, a full address would not have helped.
+                    if allow_remote_fetch:
+                        images_note = unaddressed_images_note(images, base64_urls)
 
                     self.logger.debug(
                         f"Extracted {len(images)} images from HTML, "
@@ -2111,6 +2118,9 @@ class Processor:
                 ):
                     yield event
                 return
+
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             # Signal parsing complete
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
@@ -2146,23 +2156,24 @@ class Processor:
     async def process_msg_document(
         self, recordName: str, recordId: str, version: int, source: str, orgId: str, msg_binary: bytes | str,
         virtual_record_id: str, event_type: str | None = None, prev_virtual_record_id: str | None = None,
+        extension: str = "msg",
     ) -> AsyncGenerator[PipelineEvent, None]:
-        """An Outlook .msg file, read as the HTML page of its headers, body and attachment list."""
+        """A mail file (.msg or .eml), read as the HTML page of its headers, body and attachment list."""
         content = msg_binary.encode("utf-8") if isinstance(msg_binary, str) else bytes(msg_binary)
-        note_parse("msg")
+        note_parse(extension)
         try:
             # A damaged file raises UnreadableFileError, which comes back from the worker intact.
             html = await asyncio.to_thread(
-                parse_pool.run_blocking, msg_to_html, content,
+                parse_pool.run_blocking, MAIL_TO_HTML[extension], content,
                 label=recordName, size=len(content), timeout=MSG_PARSE_TIMEOUT_SECONDS, kind=ParseKind.TEXT,
             )
         except UnreadableFileError as unreadable:
-            # Not a real .msg: indexed as the text it is when it decodes as text, else the file's own reason stands.
-            text = await read_text(content, recordName)
+            # Not a real mail: indexed as the text it is when it decodes as text, else the file's own reason stands.
+            text = await read_text(content, recordName) if is_content_rejection(unreadable) else None
             if text is None:
                 raise
             async for event in self._read_as_text(
-                recordName, recordId, text, virtual_record_id, "msg", event_type, prev_virtual_record_id, unreadable,
+                recordName, recordId, text, virtual_record_id, extension, event_type, prev_virtual_record_id, unreadable,
             ):
                 yield event
             return
@@ -2286,7 +2297,7 @@ class Processor:
 
         # Convert MDX to MD using our parser
         parser = self.parsers[ExtensionTypes.MDX.value]
-        md_content = parser.convert_mdx_to_md(mdx_content)
+        md_content = await asyncio.to_thread(parser.convert_mdx_to_md, mdx_content)
 
         # Process the converted markdown content
         async for event in self.process_md_document(
@@ -2349,6 +2360,7 @@ class Processor:
 
             # Collect all image URLs
             urls_to_convert = [image["url"] for image in images]
+            base64_urls: list[str | None] = []
 
             # Convert URLs to base64 if there are any images
             if urls_to_convert:
@@ -2366,8 +2378,13 @@ class Processor:
                 caption_map=caption_map or None,
                 name=recordName,
             )
+            images_note = await offload_if_large(
+                unaddressed_images_note, images, base64_urls, modified_markdown, sized_arg=modified_markdown,
+            )
             # Otherwise held through the whole sink, with every image in the document.
-            del md_content, markdown, modified_markdown, images, caption_map
+            del md_content, markdown, modified_markdown, images, caption_map, base64_urls
+            if images_note:
+                await self._note_unreadable_pages(recordId, [], note=images_note)
 
             yield PipelineEvent(event=IndexingEvent.PARSING_COMPLETE, data=PipelineEventData(record_id=recordId))
 

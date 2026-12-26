@@ -18,6 +18,7 @@ import {
 } from '../../../libs/repositories/user';
 import { AuthTokenService } from '../../../libs/services/authtoken.service';
 import { Logger } from '../../../libs/services/logger.service';
+import { markAccess } from '../../projects/services/project-access-mark';
 import { ProjectService } from '../../projects/services/project.service';
 import type { AppConfig } from '../../tokens_manager/config/config';
 import { ownedProjects } from './user-lifecycle.service';
@@ -41,6 +42,12 @@ export interface TakenAccess {
   listed: boolean;
 }
 
+/** What one project gives a person on its collection. */
+interface Given {
+  projectId: string;
+  role: 'owner' | 'WRITER' | 'READER';
+}
+
 /**
  * A person's own access to the hidden collections that hold projects' files. The connectors service takes it on a
  * service token for the person's organisation, so it never depends on what the administrator may open. Each throws
@@ -48,63 +55,162 @@ export interface TakenAccess {
  */
 export class ProjectFileAccessService {
   /**
-   * Before an account is removed: all but the collections of the projects they own, which the hand-over takes. Asked
-   * again after the hand-over it finds them the heir's, so only a restore changes what the hand-over recorded. What it
-   * took, for `giveBack`.
+   * Before an account is removed, and again once it is: all but the collections of the projects they own, or handed over
+   * with this removal. Those are for the hand-over, which records them for a restore. What it took, for `giveBack`.
    */
   static async endForRemoval(
     config: ServiceConfig,
     orgId: string,
     userId: string,
   ): Promise<TakenAccess[]> {
-    return this.end(config, orgId, userId, { restore: false }, () =>
-      ownedProjects(orgId, userId),
-    );
+    return this.end(config, orgId, userId, { restore: false }, async () => {
+      const owned = await ownedProjects(orgId, userId);
+      // Read after the owned ones: a project handed over meanwhile is then in one of the two.
+      const account = await getUserRepository().getAny(orgId, userId);
+      // Also while a restore is open: the projects may still be the heir's.
+      const handedOver =
+        account?.isDeleted || account?.purge?.restoredAt !== undefined
+          ? (account.purge?.handedOverProjects ?? [])
+          : [];
+      if (handedOver.length === 0) return owned;
+      return [
+        ...owned,
+        ...(await getProjectRepository().listWithLinkedKb(orgId, handedOver)),
+      ];
+    });
+  }
+
+  /** The projects a live person owns or is listed in now: what their own access to project files comes from. */
+  private static async projectsOf(
+    orgId: string,
+    userId: string,
+  ): Promise<ProjectDto[]> {
+    return [
+      ...(await ownedProjects(orgId, userId)),
+      ...(await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId)),
+    ];
+  }
+
+  /** What the projects a live person owns or is listed in give them now, by collection: `owner` for their own. */
+  private static async givenNow(
+    orgId: string,
+    userId: string,
+  ): Promise<Map<string, Given>> {
+    const given = new Map<string, Given>();
+    for (const project of await this.projectsOf(orgId, userId)) {
+      const role = project.members.find(
+        (m) => m.principalType === 'user' && m.principalId === userId,
+      )?.role;
+      const kbId = project.linkedKnowledgeBaseId;
+      if (!kbId) continue;
+      const projectId = project._id;
+      if (project.userId === userId)
+        given.set(kbId, { projectId, role: 'owner' });
+      else if (role)
+        given.set(kbId, {
+          projectId,
+          role: role === 'editor' ? 'WRITER' : 'READER',
+        });
+    }
+    return given;
   }
 
   /**
-   * After a removal that failed: while the account is still there it has again what `endForRemoval` took. Undefined
-   * `taken` is an answer that never came: then what the projects they are a member of give them. Never throws: the
-   * caller is answering the failure that came first.
+   * After a removal that failed: while the account is still there it has again what `endForRemoval` took, as far as the
+   * projects they own or are listed in give it now, and in the role they give now. Undefined `taken` is an answer that
+   * never came: then what the projects they are a member of give them. Never throws: the caller is answering the
+   * failure that came first. False: it could not be given back.
+   * Each project is marked before (`markAccess`): when this process ends before its own check, the task's still comes.
    */
   static async giveBack(
     config: ServiceConfig,
     orgId: string,
     userId: string,
     taken: TakenAccess[] | undefined,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const gone = async (): Promise<boolean> =>
       (await getUserRepository().getAny(orgId, userId))?.isDeleted ?? true;
     try {
-      if (taken?.length === 0 || (await gone())) return;
-      const back =
-        taken ??
-        (
-          await ProjectService.findProjectsWithLinkedKbForUser(orgId, userId)
-        ).flatMap((project): TakenAccess[] => {
-          const role = project.members.find(
-            (m) => m.principalType === 'user' && m.principalId === userId,
-          )?.role;
-          return project.linkedKnowledgeBaseId && role
-            ? [
-                {
-                  id: project.linkedKnowledgeBaseId,
-                  role: role === 'editor' ? 'WRITER' : 'READER',
-                  listed: false,
-                },
-              ]
-            : [];
-        });
-      if (back.length === 0) return;
-      await this.call(config, orgId, 'give-back', { userId, taken: back });
-      // Removed by another delete meanwhile. One that removes them later ends the access itself.
-      if (await gone()) await this.endForRemoval(config, orgId, userId);
+      if (taken?.length === 0 || (await gone())) return true;
+      const given = await this.givenNow(orgId, userId);
+      const all: TakenAccess[] = [];
+      if (taken) {
+        for (const access of taken) {
+          const role = given.get(access.id)?.role;
+          if (role === 'owner' || (role && access.role === null))
+            all.push(access);
+          else if (role) all.push({ ...access, role });
+        }
+      } else {
+        for (const [id, { role }] of given)
+          if (role !== 'owner') all.push({ id, role, listed: false });
+      }
+      const back: TakenAccess[] = [];
+      for (const access of all) {
+        const projectId = given.get(access.id)?.projectId;
+        // Deleted since it was read: it gives nothing any more.
+        if (
+          projectId === undefined ||
+          (await getProjectRepository().accessMark(projectId)) === undefined
+        )
+          continue;
+        await markAccess(projectId);
+        back.push(access);
+      }
+      if (back.length === 0) return true;
+      let again: TakenAccess[];
+      let removed = false;
+      try {
+        await this.call(config, orgId, 'give-back', { userId, taken: back });
+        // Removed by another delete meanwhile. One that removes them later ends the access itself.
+        removed = await gone();
+        if (removed) {
+          await this.endForRemoval(config, orgId, userId);
+          return true;
+        }
+        // They left a project or have another role there since it was read: that goes again, and what is given now comes.
+        // Not seen: somebody being taken out of a project right now, whose access goes before the list is saved.
+        const now = await this.givenNow(orgId, userId);
+        const changed = back.filter(
+          ({ id }) => now.get(id)?.role !== given.get(id)?.role,
+        );
+        if (changed.length === 0) return true;
+        again = await this.takeAgain(config, orgId, userId, changed);
+      } catch (error) {
+        // Not known whether it was given, or whether they still have it: it goes again, and the caller says so.
+        // An owner still here keeps theirs: they would be locked out of their own project.
+        const others = back.filter(
+          ({ id }) => removed || given.get(id)?.role !== 'owner',
+        );
+        if (others.length > 0)
+          await this.takeAgain(config, orgId, userId, others);
+        throw error;
+      }
+      return await this.giveBack(config, orgId, userId, again);
     } catch (error) {
       Logger.getInstance().error(
         'Project file access of a failed removal not given back',
         { orgId, userId, error },
       );
+      return false;
     }
+  }
+
+  /**
+   * Takes back what was just given, by name: a project they joined or created meanwhile is not touched. A connectors
+   * service from before `only` refuses the call, so the access stays as given and the caller says that it may not be right.
+   */
+  private static async takeAgain(
+    config: ServiceConfig,
+    orgId: string,
+    userId: string,
+    given: TakenAccess[],
+  ): Promise<TakenAccess[]> {
+    const only = given.map(({ id }) => id);
+    const body = { userId, keep: [], only, restore: false };
+    return (
+      await this.call<{ taken: TakenAccess[] }>(config, orgId, 'end', body)
+    ).taken;
   }
 
   /**
@@ -131,14 +237,7 @@ export class ProjectFileAccessService {
         if (project?.orgId === orgId && project.userId === heirUserId)
           kept.push(project);
       }
-      return [
-        ...kept,
-        ...(await ownedProjects(orgId, userId)),
-        ...(await ProjectService.findProjectsWithLinkedKbForUser(
-          orgId,
-          userId,
-        )),
-      ];
+      return [...kept, ...(await this.projectsOf(orgId, userId))];
     });
   }
 
@@ -147,7 +246,9 @@ export class ProjectFileAccessService {
     orgId: string,
     userId: string,
     what: { restore: boolean; givenBefore?: number },
-    keptProjects: () => Promise<ProjectDto[]>,
+    keptProjects: () => Promise<
+      Array<Pick<ProjectDto, 'linkedKnowledgeBaseId'>>
+    >,
   ): Promise<TakenAccess[]> {
     try {
       const keep = (await keptProjects()).flatMap((project) =>

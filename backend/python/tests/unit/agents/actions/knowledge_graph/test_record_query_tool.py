@@ -17,7 +17,11 @@ from app.agents.agent_loop.knowledge_graph_policy import (
     KnowledgeGraphMode,
     KnowledgeGraphPolicy,
 )
-from app.modules.agents.privacy.ledger import LabelLedger, bind_ledger
+from app.modules.agents.privacy.ledger import (
+    UNNAMED_STATE_KEY,
+    LabelLedger,
+    bind_ledger,
+)
 from app.modules.retrieval.entity_permissions import EntityAccessError
 from app.modules.retrieval.record_query.engine import QueryNotRunnable
 from app.modules.retrieval.record_query.model import Group, RecordQueryResult
@@ -67,6 +71,19 @@ async def test_a_failed_lookup_is_an_error_not_zero(engine: AsyncMock) -> None:
     engine.side_effect = EntityAccessError("down")
     ok, text = await op.execute_find_records(_state())
     assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
+
+
+async def test_only_a_lookup_that_was_made_says_it_may_tell_of_unnamed_sources(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _state()
+    await op.execute_find_records(state)
+    assert state[UNNAMED_STATE_KEY] is True
+    monkeypatch.setattr(op, "load_entity_access_context", AsyncMock(side_effect=EntityAccessError("down")))
+    state = _state()
+    assert await op.execute_find_records(state) == (False, op.LOOKUP_FAILED_MSG)
+    assert UNNAMED_STATE_KEY not in state
+    engine.assert_called_once()
 
 
 async def _fails_after_the_search_ran(*_args: Any, **_kwargs: Any) -> list[str]:  # noqa: ANN401
