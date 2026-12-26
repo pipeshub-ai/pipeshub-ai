@@ -2,6 +2,8 @@ import 'reflect-metadata';
 import { expect } from 'chai';
 import { requestScopeOf, keepChatScopeForMcp } from '../../../../src/modules/enterprise_search/utils/mcp-chat-scope';
 import { storedScopeOf } from '../../../../src/modules/enterprise_search/utils/stored-scope';
+import { buildAiChatRequest } from '../../../../src/modules/enterprise_search/utils/ai-chat-payload';
+import { chatTurnInput } from '../../../../src/modules/agent-harness/transport/chat-turn-route';
 import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
 import { runWithOrgContext } from '../../../../src/libs/context/orgContext';
 
@@ -13,10 +15,10 @@ describe('a chat continued by the MCP chat tool', () => {
   afterEach(() => setConversationRepository());
 
   /** The body after the middleware; `rows` newest first, in a chat that `owner` owns. */
-  const turn = async (rows: object[], body: Record<string, unknown> = { query: 'next' }, surface = 'mcp', owner = ME) => {
+  const turn = async (rows: object[], body: Record<string, unknown> = { query: 'next' }, surface = 'mcp', owner = ME, chat: { projectId?: string; sessionType?: string } = {}) => {
     const asked: unknown[] = [];
     setConversationRepository({
-      findHarnessSession: async (id: string, org: string) => (id === CHAT && org === ORG ? { session: { userId: owner } } : null),
+      findHarnessSession: async (id: string, org: string) => (id === CHAT && org === ORG ? { session: { userId: owner, projectId: chat.projectId }, sessionType: chat.sessionType ?? 'chat' } : null),
       listMessages: async (id: string, q: { skip: number; limit: number }) => {
         asked.push([id, q]);
         return rows.slice(q.skip, q.skip + q.limit).map((dto) => ({ dto: { messageType: 'user_query', content: 'q', ...dto } }));
@@ -94,5 +96,125 @@ describe('a chat continued by the MCP chat tool', () => {
     const first = requestScopeOf(stored);
     expect(requestScopeOf(storedScopeOf(first)!)).to.deep.equal(first);
     expect(first.filters).to.deep.equal({ kb: ['kb-1'], people: [{ roles: ['author'], ids: ['p-1'] }] });
+  });
+
+  describe('keeps the sources the chat was limited to, on both routes', () => {
+    const A = '11111111-1111-4111-8111-111111111111', B = '22222222-2222-4222-8222-222222222222';
+    const PROJECT = '6b2a5f9d52ad4fdc5322d005';
+    const project = { _id: PROJECT, instructions: '', tools: [], knowledgeScope: { apps: [], kb: [A, B] } };
+    const named = { ...node(A, true), picked: true };
+    const inProject = (rows: object[]) => turn(rows, undefined, 'mcp', ME, { projectId: PROJECT });
+
+    /** What the durable route admits (null: it leaves the turn to the older route), and what that one sends on. */
+    const asked = (body: Record<string, unknown>, chatProject?: object) => {
+      const { filters, strictScope } = buildAiChatRequest({ kind: 'assistant' }, body, {
+        previousConversations: [], isNewConversation: false, measurementFrames: false, project: chatProject as never,
+      }).payload;
+      return { durable: chatTurnInput(body, 'chat')?.filters ?? null, older: filters, strictScope };
+    };
+
+    it('a picked source the question also named with @', async () => {
+      const { body } = await turn([{ appliedFilters: { apps: [], kb: [named, node(B, true)] } }]);
+      const filters = { apps: [], kb: [A] };
+      expect(asked(body)).to.deep.equal({ durable: filters, older: filters, strictScope: undefined });
+      expect(body.appliedFilters, 'named in that question, not in this one').to.deep.equal({ apps: [], kb: [node(A)] });
+      expect(asked((await inProject([{ appliedFilters: { apps: [], kb: [named], narrowed: true } }])).body, project))
+        .to.deep.equal({ durable: filters, older: filters, strictScope: true });
+    });
+
+    /** The older route's filters without the mark that keeps the question in its project. */
+    const sources = ({ older }: { older: unknown }) => {
+      const { strictScope: _strict, ...rest } = older as Record<string, unknown>;
+      return rest;
+    };
+
+    it('every source of a project chat turned off stays off, in the next follow-up too', async () => {
+      for (const appliedFilters of [
+        { apps: [], kb: [], narrowed: true },
+        { apps: [], kb: [] },
+        { apps: [], kb: [node(A, true)], narrowed: true },
+      ]) {
+        const isOff = (body: Record<string, unknown>, chatProject?: object) => {
+          const run = asked(body, chatProject);
+          expect([run.durable, sources(run), run.strictScope], JSON.stringify(appliedFilters)).to.deep.equal([null, { apps: [], kb: [] }, true]);
+        };
+        const { body } = await inProject([{ appliedFilters }]);
+        isOff(body, project);
+        isOff((await inProject([{ appliedFilters: storedScopeOf(body) }])).body, project);
+        // The chat left its project since.
+        isOff((await turn([{ appliedFilters: storedScopeOf(body) }])).body);
+      }
+    });
+
+    it("a project chat nobody narrowed goes on with the project's own sources, as listed, and stores them", async () => {
+      const people = [{ roles: ['author'], ids: ['p-1'], labels: ['A name'] }];
+      const stored = { apps: [], kb: [node(A), node(B)], narrowed: false, people };
+      const { body } = await inProject([{ appliedFilters: stored }]);
+      const filters = { apps: [], kb: [A, B], people: [{ roles: ['author'], ids: ['p-1'] }] };
+      expect(body.appliedFilters).to.deep.equal(stored);
+      expect(asked(body, project)).to.deep.equal({ durable: filters, older: filters, strictScope: true });
+      expect(asked(body).older, 'the project is not loaded').to.deep.equal(filters);
+      expect(asked((await turn([{ appliedFilters: storedScopeOf(body) }])).body).older, 'the chat left its project').to.deep.equal(filters);
+    });
+
+    it('a project question with no source to name keeps to its project, also when that is not loaded', async () => {
+      for (const rows of [
+        [{ appliedFilters: { apps: [], kb: [node(A, true)], narrowed: false } }],
+        [{ appliedFilters: { apps: [], kb: [{ redacted: true }], narrowed: false } }],
+        [{ appliedFilters: { apps: [], kb: [node(A, true)] } }],
+        [{}],
+        [{ authorUserId: OTHER }],
+      ]) {
+        const { body } = await inProject(rows);
+        expect(sources(asked(body, project)), JSON.stringify(rows)).to.deep.equal({ apps: [], kb: [A, B] });
+        const left = (await turn([{ appliedFilters: storedScopeOf(body) }])).body;
+        for (const kept of [body, left]) {
+          const run = asked(kept);
+          expect([run.durable, sources(run), run.strictScope]).to.deep.equal([null, { apps: [], kb: [] }, true]);
+        }
+      }
+    });
+
+    it('a question that does not say which sources the chat is on leaves it to the one before it', async () => {
+      const onlyNames = { appliedFilters: { apps: [], kb: [node(B, true)], createdAfter: '2026-02-02' } };
+      const others = Array.from({ length: 60 }, () => ({ authorUserId: OTHER }));
+      const limited = { appliedFilters: { apps: [], kb: [node(A)], createdAfter: '2026-01-01' } };
+      for (const run of [(rows: object[]) => turn(rows), inProject]) {
+        const { body } = await run([onlyNames, ...others, limited]);
+        expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
+        expect(body.createdAfter, "the latest question's dates").to.equal('2026-02-02');
+      }
+      // In a project: a question asked of the web stores no scope.
+      expect(asked((await inProject([{}, limited])).body, project).older).to.deep.equal({ apps: [], kb: [A] });
+      expect(asked((await inProject([{}, { appliedFilters: { apps: [], kb: [], narrowed: true } }])).body, project).older)
+        .to.deep.include({ apps: [], kb: [] });
+      expect((await turn([onlyNames])).body, 'none before it').to.deep.equal({ query: 'next', createdAfter: '2026-02-02' });
+    });
+
+    it('a source stored without its id: left out beside one that is open, and refused alone', async () => {
+      const closed = { redacted: true, name: 'Restricted source' };
+      for (const run of [(rows: object[]) => turn(rows), inProject]) {
+        const alone = await run([{ appliedFilters: { apps: [], kb: [closed] } }]);
+        expect(alone.error).to.include({ statusCode: 422 });
+        expect(alone.body).to.deep.equal({ query: 'next' });
+        const { body } = await run([{ appliedFilters: { apps: [], kb: [closed, node(A)] } }]);
+        expect(asked(body).durable).to.deep.equal({ apps: [], kb: [A] });
+        expect(asked(body, project).older).to.deep.equal({ apps: [], kb: [A] });
+      }
+    });
+
+    it('a source deleted since keeps its id, so the follow-up asks in that one alone', async () => {
+      const filters = { apps: [], kb: [A] };
+      const { body } = await turn([{ appliedFilters: { apps: [], kb: [node(A)] } }]);
+      expect(asked(body)).to.deep.equal({ durable: filters, older: filters, strictScope: undefined });
+      const gone = { ...project, knowledgeScope: { apps: [], kb: [B] } };
+      expect(asked((await inProject([{ appliedFilters: { apps: [], kb: [node(A)], narrowed: true } }])).body, gone))
+        .to.deep.include({ older: { apps: [], kb: [] }, strictScope: true });
+    });
+
+    it("an agent's chat reads its empty lists as before", async () => {
+      const { body } = await turn([{ appliedFilters: { apps: [], kb: [] } }], undefined, 'mcp', ME, { sessionType: 'agent', projectId: PROJECT });
+      expect(body).to.deep.equal({ query: 'next', filters: { apps: [], kb: [] }, appliedFilters: { apps: [], kb: [] } });
+    });
   });
 });

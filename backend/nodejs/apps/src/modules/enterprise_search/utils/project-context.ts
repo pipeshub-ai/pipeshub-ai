@@ -256,7 +256,7 @@ const SELECTION_FILTER_KEYS = ['recordGroups', 'records', 'recordsExact'];
  *    fallback. Agent mode only; `chatbot.py`'s `ChatQuery` has no `tools`
  *    field so plain chat mode silently ignores it.
  *
- * No-ops when `project` is undefined, so call sites can call this
+ * Without a `project` it only keeps an asked-for strict scope, so call sites can call this
  * unconditionally after resolving (or not) a project link.
  */
 export function applyProjectScope(
@@ -264,7 +264,14 @@ export function applyProjectScope(
   project: ProjectDto | undefined,
   noSources = false,
 ): void {
-  if (!project) return;
+  if (!project) {
+    // What was asked within a project stays so when the project can't be loaded.
+    const { strictScope } = (aiPayload.filters ?? {}) as {
+      strictScope?: unknown;
+    };
+    if (noSources || strictScope === true) aiPayload.strictScope = true;
+    return;
+  }
   const context = ProjectService.buildContext(project);
 
   if (context.instructions) {
@@ -393,7 +400,7 @@ export function applyProjectScope(
 }
 
 /** As the search service words a selection with nothing to search (`selection_scope.py`). */
-const SELECTION_EMPTY_MESSAGE =
+export const SELECTION_EMPTY_MESSAGE =
   'Nothing in your selection is available to search. The items may have been removed, or you may no longer have access to them.';
 
 /** Whether a request picks stand-ins and no source the project lists. */
