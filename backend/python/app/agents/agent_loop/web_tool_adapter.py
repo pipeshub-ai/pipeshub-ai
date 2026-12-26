@@ -206,11 +206,15 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if not is_web_payload(payload):
             return output
 
+        shown = await self._shown(output, payload)
+        if self._tool_name != FETCH_URL:
+            return shown
+        hosts = _read_hosts(kwargs.get("url"), payload, self._context.tool_state.get("citation_ref_mapper"))
+        return dataclasses.replace(shown, read_hosts=hosts)
+
+    async def _shown(self, output: ToolOutput, payload: dict[str, Any]) -> ToolOutput:
+        """The result as the model and the citations read it; ``output`` as it is when it cannot be formatted."""
         tool_state = self._context.tool_state
-        if self._tool_name == FETCH_URL:
-            output = dataclasses.replace(
-                output, read_hosts=_read_hosts(kwargs.get("url"), payload, tool_state.get("citation_ref_mapper"))
-            )
         web_addresses(tool_state).note_result(payload)
         handler = ToolHandlerRegistry.get_handler(payload)
         handler_context = {
@@ -249,7 +253,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
         if view is not None:
             # `result_view` finds the card by the returned string, or a list's first text part.
             self._views[data if isinstance(data, str) else text] = view
-        return dataclasses.replace(output, data=data, sources=sources)
+        return ToolOutput(success=True, data=data, sources=sources)
 
     async def _page_images(self, payload: dict[str, Any]) -> list["Part"]:
         """The page's first images as parts after the image admission check, for a model that
