@@ -118,7 +118,7 @@
     "eslint-config-next": "^16.3.8",
     "fast-check": "^4.10.2",
     "graphology-types": "0.24.8",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "jszip": "^3.10.2",
     "monocart-reporter": "^2.15.1",
     "pngjs": "^7.0.0",
