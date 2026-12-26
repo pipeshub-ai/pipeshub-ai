@@ -5,6 +5,7 @@ routed to the equivalent query."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -32,6 +33,7 @@ from app.modules.retrieval.record_query.model import (
     RecordQueryResult,
 )
 from app.modules.retrieval.record_query.recall import recall_terms
+from tests.support.settle import settle
 
 CONTEXT = EntityAccessContext(
     org_id="org", user_key="ukey", app_level_app_ids=frozenset(), record_level_app_ids=frozenset({"jira"}),
@@ -420,6 +422,7 @@ def _judged_run(monkeypatch: pytest.MonkeyPatch, possible: list[dict[str, Any]],
     ("harbor", ["harbor"]),              # only another spelling is on records they can open
     (None, []),                          # they can open none that links it
     ("fails", []),
+    ("is late", []),
 ])
 async def test_a_remembered_entity_name_is_used_only_as_a_record_the_user_can_open_now_spells_it(
     engine: AsyncMock, monkeypatch: pytest.MonkeyPatch, spelled: str | None, searched: list[str],
@@ -443,7 +446,17 @@ async def test_a_remembered_entity_name_is_used_only_as_a_record_the_user_can_op
     monkeypatch.setattr(op, "_search", lambda *_: search)
     monkeypatch.setattr(op, "finish_recall", finish)
     page = EntityRecordPage(records=[{"_key": "r1"}] if spelled else [], next_cursor=None)
-    listing = AsyncMock(side_effect=RuntimeError("down")) if spelled == "fails" else AsyncMock(return_value=page)
+
+    async def list_records(*_: Any, **__: Any) -> EntityRecordPage:  # noqa: ANN401
+        if spelled == "fails":
+            raise RuntimeError("down")
+        if spelled == "is late":
+            await asyncio.Event().wait()
+        return page
+
+    if spelled == "is late":
+        monkeypatch.setattr(op, "NAME_LOOKUP_MIN_SECONDS", 0.05)
+    listing = AsyncMock(side_effect=list_records)
     monkeypatch.setattr(entity_records, "list_accessible_entity_records", listing)
     state = _state(**{ENTITY_INDEX_CACHE_KEY: {
         "t1": {"type": "topic", "name": "Harbor Plan"}, "t2": {"type": "topic", "name": "Not asked for"},
@@ -457,6 +470,33 @@ async def test_a_remembered_entity_name_is_used_only_as_a_record_the_user_can_op
     (prompt,) = model.prompts
     assert [n for n in ("Harbor Plan", "harbor", "Not asked for") if f"is {n}" in prompt] == searched
     assert [c.kwargs["entity_id"] for c in listing.await_args_list] == ["t1"]
+
+
+async def test_a_query_that_fails_ends_the_name_lookup_beside_it(
+    engine: AsyncMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents.actions.knowledge_graph.ops import entity_records
+
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def listing(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    async def fails(*_: Any, **__: Any) -> None:  # noqa: ANN401
+        await started.wait()
+        raise op.EntityAccessError("down")
+
+    monkeypatch.setattr(entity_records, "list_accessible_entity_records", listing)
+    monkeypatch.setattr(op, "NAME_LOOKUP_MIN_SECONDS", 60.0)
+    engine.side_effect = fails
+    state = _state(**{ENTITY_INDEX_CACHE_KEY: {"t1": {"type": "topic", "name": "Harbor Plan"}}})
+    ok, text = await settle(op.execute_find_records(state, where=[{"entity": {"type": "topic", "id": "t1"}}]))
+    assert (ok, text) == (False, op.LOOKUP_FAILED_MSG)
+    await settle(ended.wait())
 
 
 async def test_no_possible_matches_no_judge_call(engine: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> None:

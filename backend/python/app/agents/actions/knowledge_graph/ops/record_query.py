@@ -152,8 +152,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MAX_REMEMBERED_NAMES = 8
-
 NOT_ENABLED_MSG = "find_records is not enabled for this request."
 LOOKUP_FAILED_MSG = "The record query failed - try again, or narrow it. This is not an empty result."
 # The same whether nothing matches or nothing that matches is readable: the
@@ -753,24 +751,19 @@ def _remembered_entities(state: ChatState, query: RecordQuery, names: Mapping[st
 async def _add_current_names(
     state: ChatState, context: EntityAccessContext, remembered: Mapping[str, tuple[str, str]], names: dict[str, str],
 ) -> None:
-    """Add to ``names`` each remembered entity as a record the user can open now names it. One that none does, or whose
-    lookup fails or is late, is left out: search and the judge go without its name."""
-    async def current(entity_id: str, entity_type: str, name: str) -> None:
-        try:
-            async with asyncio.timeout(extra_s(NAME_LOOKUP_MIN_SECONDS)):
-                now = await current_entity_name(
-                    state, context, entity_id, entity_type, name,
-                    allowed_types=knowledge_graph_policy_in(state).entity_types,
-                )
-        except Exception as exc:
-            log_failure(logger, "record_query.remembered_name_unread", exc, level=logging.WARNING, include_error_text=False,
-                        org_id=context.org_id)
-            return
-        if now:
-            names[entity_id] = now
-
-    # shortcut: the first names asked for only, each is a listing of its own; raise it when queries name more by id
-    await asyncio.gather(*(current(i, t, n) for i, (t, n) in list(remembered.items())[:MAX_REMEMBERED_NAMES]))
+    """Add to ``names`` each remembered entity as ``current_entity_name`` gives it. One it gives none for is left out, and
+    so are the rest once a lookup fails or their time is over: search and the judge go without those names."""
+    allowed = knowledge_graph_policy_in(state).entity_types
+    try:
+        async with asyncio.timeout(extra_s(NAME_LOOKUP_MIN_SECONDS)):
+            # One after the other: the first reads the user's grants, the others reuse them.
+            for entity_id, (entity_type, name) in remembered.items():
+                now = await current_entity_name(state, context, entity_id, entity_type, name, allowed_types=allowed)
+                if now:
+                    names[entity_id] = now
+    except Exception as exc:
+        log_failure(logger, "record_query.remembered_names_unread", exc, level=logging.WARNING, include_error_text=False,
+                    org_id=context.org_id)
 
 
 def _passage_key(record_id: str = "", virtual_id: str = "") -> str:

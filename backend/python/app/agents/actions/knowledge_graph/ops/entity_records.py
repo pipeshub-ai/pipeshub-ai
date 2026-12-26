@@ -352,8 +352,9 @@ async def current_entity_name(
     state: "ChatState", context: EntityAccessContext, entity_id: str, entity_type: str, name: str,
     *, allowed_types: frozenset[str],
 ) -> str | None:
-    """``name``, remembered from an earlier call, as the newest records the user can open now spell it; None when they
-    can open none that links the entity, or none spells it."""
+    """``name``, remembered from an earlier call, as it may be used now: ``readable_names`` over the newest records linking
+    the entity that the user can open, so a topic or named entity takes their spelling and other types keep ``name``.
+    None when the user can open no such record, or none spells it."""
     page = await _first_readable_page(
         state, context, entity_id, entity_type, None, _DEFAULT_LIMIT, None, allowed_types=allowed_types,
     )
