@@ -142,7 +142,7 @@ QUERY_WRITES = (
     "/services/agents/*", "/services/aiModelApiModes", "/services/scopeFields/*", "/services/vectordb/*", "state:*",
     "/services/sandbox/alerts/*", "/services/aiEndpointCaps", "/services/agentHarness/credentials/*",
     "/services/agentHarness/credentialKeys", "/services/controlPlane/credentials/*", _QUERY_LEASE,
-    "/services/janitor/chatCancelledUploads/uploads/*",
+    "/services/janitor/chatCancelledUploads/uploads/*", "/services/memory_index/watermark/*",
 )
 
 _CONN = "connector configuration, credentials and leases: the connectors service and query's agent tools"

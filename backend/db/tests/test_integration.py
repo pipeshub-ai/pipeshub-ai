@@ -2331,7 +2331,7 @@ def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_ag
     mark = "/services/memory_index/watermark/o1/memory/person/u2"
     assert run_migrate(url, "downgrade", "platform_0025", PG_MIGRATE_ALLOW_DOWNGRADE="1").returncode == 0
     _set_mode(cluster, name, True)
-    for role in ("indexing", "connectors"):
+    for role in ("indexing", "connectors", "query"):                            # query since platform_0032
         with _as(cluster, name, role) as c:
             with pytest.raises(psycopg.errors.InsufficientPrivilege):
                 c.execute(UPSERT, (mark,))
@@ -2344,13 +2344,10 @@ def test_platform_0026_downgrades_to_the_matrix_of_platform_0024_and_upgrades_ag
     _set_mode(cluster, name, False)
     assert run_migrate(url).returncode == 0
     _set_mode(cluster, name, True)
-    for role in ("indexing", "connectors"):
+    for role in ("indexing", "connectors", "query"):
         with _as(cluster, name, role) as c:
             c.execute(UPSERT, (mark,))
             c.rollback()
-    with _as(cluster, name, "query") as c:
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            c.execute(UPSERT, (mark,))
     with _as(cluster, name, "connectors") as c:                                 # and the key fence still
         c.execute(UPSERT, ("/services/keyFence",))
         c.rollback()
