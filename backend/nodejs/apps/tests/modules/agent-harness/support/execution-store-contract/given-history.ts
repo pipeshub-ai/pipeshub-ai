@@ -3,27 +3,31 @@
  * earlier turns it was admitted with again, so its claim asks the conversation module's check again: when something it
  * was given may not be told to its actor any more, the run ends and they ask again. Everything else goes on.
  */
+import { randomUUID } from 'crypto';
 import { expect } from 'chai';
+import { withAdmittedHistoryCheck } from '../../../../../src/modules/agent-harness/application/admitted-history-check';
+import { RunAdmissionService } from '../../../../../src/modules/agent-harness/application/run-admission-service';
 import { ChildRunService } from '../../../../../src/modules/agent-harness/application/child-run-service';
 import type { SenderHistory, SenderHistoryCheck } from '../../../../../src/modules/agent-harness/application/sender-history';
 import { InteractionService } from '../../../../../src/modules/agent-harness/application/interaction-service';
 import { JournalService } from '../../../../../src/modules/agent-harness/application/journal-service';
 import {
   ADMISSION_CHECK_HOLDS_MS,
+  CLAIM_NEXT_BUDGET_MS,
   CLAIM_NEXT_CANDIDATES,
   ExecutionService,
   HISTORY_CHECK_BACKOFF_MS,
 } from '../../../../../src/modules/agent-harness/application/execution-service';
 import { knowledgeLimitOf, runWithRequestContext } from '../../../../../src/libs/context/request-context';
 import { HarnessUnavailableError } from '../../../../../src/modules/agent-harness/domain/errors';
-import { APPROVAL_WAIT_ENV, HarnessRun } from '../../../../../src/modules/agent-harness/domain/execution';
+import { APPROVAL_WAIT_ENV, HarnessRun, INTERACTIVE_CLAIM_DEADLINE_MS, NOT_STARTED } from '../../../../../src/modules/agent-harness/domain/execution';
 import { inlineContentRef } from '../../../../../src/modules/agent-harness/domain/run-content';
 import { principalRefFor } from '../../../../../src/modules/agent-harness/domain/run-spec';
 import { ClaimSubject, ExecutionStore } from '../../../../../src/modules/agent-harness/ports/execution-store';
 import { agentDefinition } from '../agent-definition';
 import { testCipher } from '../data-protection';
 import { workerEvent } from '../journal-fixtures';
-import { HARNESS_ENABLED } from '../rollout';
+import { fixedRollout, HARNESS_ENABLED } from '../rollout';
 import { ContractHarness, DURABLE_CAPABILITIES, START, Tenant, conflictCode } from './harness';
 
 const HOUR = 60 * 60_000;
@@ -233,6 +237,67 @@ export function describeGivenHistoryCases(harness: () => ContractHarness): void 
       const started = Date.now();
       expect(await poll()).to.equal(null);
       expect(Date.now() - started).to.be.lessThan(9_000);
+    });
+
+    it('one claim starts no further run once its checks took their time, whatever they said', async function () {
+      this.timeout(30_000);
+      const runs: HarnessRun[] = [];
+      for (let n = 0; n < 3; n += 1) {
+        const run = await working(OPEN, h.newTenant());
+        await answer(await ask(run));
+        runs.push(run);
+      }
+      h.setSenderHistory(async () => {
+        await new Promise((resolve) => setTimeout(resolve, CLAIM_NEXT_BUDGET_MS / 2 + 100));
+        return leavingOut('one');
+      });
+      expect(await poll()).to.equal(null);
+      const statuses = await Promise.all(runs.map(async (run) => (await get(run)).status));
+      expect(statuses.sort()).to.deep.equal(['failed', 'failed', 'queued']);
+    });
+
+    it('a run held for its admitted-history check stays held: a claim by id asks nothing, and nothing brings it nearer', async () => {
+      const store = withAdmittedHistoryCheck(
+        h.backend.admissionStore,
+        () => async () => Promise.reject(new Error('node died')),
+        async () => Promise.reject(new Error('node died')),
+      );
+      const runId = randomUUID();
+      await new RunAdmissionService({ store, rollout: fixedRollout(), clock: h.clock, newId: () => runId })
+        .submit({
+          ...h.tenant,
+          idempotencyKey: randomUUID(),
+          deadlineMs: 24 * HOUR,
+          input: { query: 'q', recordIds: [], filters: {}, attachments: [], model: { chatMode: 'auto' } },
+        })
+        .catch(() => undefined);
+      const held = (await h.service.get(h.tenant.orgId, runId))!;
+      let isAsked = false;
+      h.setSenderHistory(async () => {
+        isAsked = true;
+        throw new Error('conversation store down');
+      });
+      h.setNow(START + ADMISSION_CHECK_HOLDS_MS);
+      expect(await conflictCode(h.claim(held, 'worker-b', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+      expect(isAsked).to.equal(false);
+      expect(await h.backend.executionStore.putOff(held.orgId, runId, held.revision, HISTORY_CHECK_BACKOFF_MS)).to.equal(false);
+      h.setNow(START + HOUR);
+      expect(await poll()).to.equal(null);
+      expect(await h.backend.executionStore.unclaimedRuns(INTERACTIVE_CLAIM_DEADLINE_MS, 10)).to.deep.equal([]);
+      expect((await get(held)).notBefore).to.equal(held.notBefore);
+    });
+
+    it('a first claim that is put off still ends as not started at its claim deadline', async () => {
+      const run = await queued();
+      h.setSenderHistory(async () => Promise.reject(new Error('conversation store down')));
+      h.setNow(START + ADMISSION_CHECK_HOLDS_MS + 5_000);
+      expect(await conflictCode(h.claim(run, 'worker-a', LEASE))).to.equal('RUN_NOT_CLAIMABLE');
+      h.setNow(START + INTERACTIVE_CLAIM_DEADLINE_MS - 1);
+      await h.service.sweep(10);
+      expect((await get(run)).status).to.equal('queued');
+      h.setNow(START + INTERACTIVE_CLAIM_DEADLINE_MS);
+      await h.service.sweep(10);
+      expect(await errorOf(run)).to.equal(NOT_STARTED);
     });
 
     it('a first claim long after the admission asks again; one soon after it does not', async () => {

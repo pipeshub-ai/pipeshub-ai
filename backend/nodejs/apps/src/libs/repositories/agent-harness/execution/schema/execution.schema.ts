@@ -164,6 +164,8 @@ const runSchema = new Schema<RunDocument>(
     attempts: { type: Number, default: 0 },
     claimedFrom: { type: String, default: null },
     notBefore: { type: Number, default: null },
+    // The `notBefore` it had when it was first put off (`putOff`).
+    putOffSince: { type: Number },
     checkpointRef: { type: String, default: null },
     input: { type: Schema.Types.Mixed, default: null },
     inputSeq: { type: Number },

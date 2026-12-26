@@ -200,7 +200,8 @@ export interface ExecutionStore {
   ): Promise<boolean>;
   /**
    * Puts a queued run's `notBefore` `ms` past the store's now, so the queue moves on to other runs meanwhile. A
-   * compare-and-set on `revision`: false when the run moved.
+   * compare-and-set on `revision`: false when the run moved, or already waits longer (a held run stays held). What
+   * `unclaimedRuns` counts from stays where it was.
    */
   putOff(
     orgId: string,
@@ -326,7 +327,7 @@ export interface ExecutionStore {
    * no attempt counted, claimable and unchanged for `ageMs` (DB time), oldest
    * first (UX3). The age counts from the later of the last change and
    * `notBefore`: a run a worker yielded until later is waiting, not unclaimed,
-   * until that time has passed. A run waiting for a worker feature is DUR2's
+   * until that time has passed; what `putOff` added is not counted. A run waiting for a worker feature is DUR2's
    * to release, not this.
    */
   unclaimedRuns(ageMs: number, limit: number): Promise<HarnessRun[]>;

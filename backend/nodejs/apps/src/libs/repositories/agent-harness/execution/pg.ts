@@ -816,8 +816,8 @@ export class PgExecutionStore
     return inOrgTransaction(orgId, async (_tx, k) => {
       const { rowCount } = await k.query(
         `/* pipeshub:harness.runs_put_off */ UPDATE harness.runs
-          SET doc = jsonb_set(doc, '{notBefore}', to_jsonb($4::double precision))
-          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $3`,
+          SET doc = jsonb_build_object('putOffSince', COALESCE(not_before, 0)) || doc || jsonb_build_object('notBefore', $4::double precision)
+          WHERE org_id = $1 AND run_id = $2 AND status = 'queued' AND revision = $3 AND COALESCE(not_before, 0) < $4::double precision`,
         [orgId, runId, revision, (await this.time.now(k)) + ms],
       );
       return rowCount === 1;
@@ -1034,7 +1034,7 @@ export class PgExecutionStore
             k,
             `/* pipeshub:harness.runs_unclaimed */ SELECT doc FROM harness.runs
             WHERE status = 'queued' AND attempts = 0 AND parent_run_id IS NULL AND NOT triggered AND waiting_since IS NULL
-              AND GREATEST(updated_at, COALESCE(not_before, 0)) <= $1::double precision - $2::double precision
+              AND GREATEST(updated_at, COALESCE((doc->>'putOffSince')::double precision, not_before, 0)) <= $1::double precision - $2::double precision
             ORDER BY updated_at, org_id, run_id LIMIT $3`,
             [await this.time.now(k), ageMs, limit],
           )

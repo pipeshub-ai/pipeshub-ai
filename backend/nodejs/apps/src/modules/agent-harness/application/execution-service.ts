@@ -910,17 +910,32 @@ export class ExecutionService {
       (run.status !== 'queued' && !WORKER_OWNED_RUN_STATUSES.has(run.status))
     )
       return;
+    // One that is not due (a hold for its admitted-history check, a yield) is no claim's yet: nothing is asked.
+    if (
+      run.status === 'queued' &&
+      (run.notBefore ?? 0) > (await this.store.now(run.orgId))
+    )
+      throw new HarnessConflictError('RUN_NOT_CLAIMABLE', 'Run is not due');
+    const started = performance.now();
     const verdict = await withTimeout(
       this.givenHistory(subject, history),
       HISTORY_CHECK_TIMEOUT_MS,
     ).catch((): GivenHistoryVerdict => 'unknown');
     if (verdict === 'same') return;
     if (verdict === 'unknown') {
-      await this.store.putOff(
+      const isPutOff = await this.store.putOff(
         run.orgId,
         run.runId,
         run.revision,
         HISTORY_CHECK_BACKOFF_MS,
+      );
+      this.logger.warn(
+        'run.history_unchecked',
+        harnessLogMeta('run.history_unchecked', {
+          ...runLogFields(run),
+          ms: elapsedMs(started),
+          outcome: isPutOff ? 'put_off' : 'left',
+        }),
       );
       throw new HistoryUnansweredError();
     }
@@ -1166,10 +1181,9 @@ export class ExecutionService {
           }),
         );
       }
-      if (!hasPutOff) continue;
-      // Runs put off held the places of others: read on, while the worker still waits for the answer.
       if (elapsedMs(started) >= CLAIM_NEXT_BUDGET_MS) return null;
-      if (candidates.length === 0) {
+      // Runs put off held the places of others: read on, while the worker still waits for the answer.
+      if (hasPutOff && candidates.length === 0) {
         hasPutOff = false;
         candidates = await this.store.nextClaimable(
           command.role,

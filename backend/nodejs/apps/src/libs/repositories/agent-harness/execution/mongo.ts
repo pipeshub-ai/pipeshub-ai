@@ -811,9 +811,24 @@ export class MongoExecutionStore
     revision: number,
     ms: number,
   ): Promise<boolean> {
+    const until = { $add: [this.time.expr(), ms] };
+    const before = { $ifNull: ['$notBefore', 0] };
     const written = await AgentRunModel.updateOne(
-      { orgId: eq(orgId), runId: eq(runId), revision, status: 'queued' },
-      [{ $set: { notBefore: { $add: [this.time.expr(), ms] } } }],
+      {
+        orgId: eq(orgId),
+        runId: eq(runId),
+        revision,
+        status: 'queued',
+        $expr: { $lt: [before, until] },
+      },
+      [
+        {
+          $set: {
+            notBefore: until,
+            putOffSince: { $ifNull: ['$putOffSince', before] },
+          },
+        },
+      ],
       { ...MAJORITY_WRITE, updatePipeline: true },
     );
     return written.matchedCount === 1;
@@ -1079,7 +1094,12 @@ export class MongoExecutionStore
       waitingForWorker: null,
       $expr: {
         $lte: [
-          { $max: ['$updatedAt', { $ifNull: ['$notBefore', 0] }] },
+          {
+            $max: [
+              '$updatedAt',
+              { $ifNull: ['$putOffSince', '$notBefore', 0] },
+            ],
+          },
           { $subtract: [this.time.expr(), ageMs] },
         ],
       },
