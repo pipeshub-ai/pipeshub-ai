@@ -1,8 +1,16 @@
 import 'reflect-metadata'
+import { execFileSync } from 'child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { createServer, Server } from 'https'
+import { AddressInfo } from 'net'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { ChainedTokenCredential, CredentialUnavailableError, WorkloadIdentityCredential } from '@azure/identity'
+import type { PipelineRequest, PipelineResponse } from '@azure/core-rest-pipeline'
 import { expect } from 'chai'
 import sinon from 'sinon'
 import { BlobServiceClient, BlockBlobClient, ContainerClient } from '@azure/storage-blob'
-import { checkAzureBlobAccess } from '../../../../src/modules/storage/utils/azure-health-check.util'
+import { AZURE_SIGN_IN_BLOCKED_MESSAGE, checkAzureBlobAccess } from '../../../../src/modules/storage/utils/azure-health-check.util'
 import * as azureIdentity from '../../../../src/modules/storage/utils/azure-identity.util'
 import { Logger } from '../../../../src/libs/services/logger.service'
 
@@ -188,4 +196,73 @@ describe('checkAzureBlobAccess when the identity endpoint fails', () => {
       expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal(outcome)
     })
   }
+})
+
+describe('checkAzureBlobAccess when sign-in is stopped by the network settings', () => {
+  let directory: string
+  let server: Server
+
+  before(async () => {
+    directory = mkdtempSync(join(tmpdir(), 'sign-in-'))
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+      '-keyout', join(directory, 'key.pem'), '-out', join(directory, 'cert.pem')], { stdio: 'ignore' })
+    writeFileSync(join(directory, 'token'), 'assertion')
+    server = createServer(
+      { key: readFileSync(join(directory, 'key.pem')), cert: readFileSync(join(directory, 'cert.pem')) },
+      (_request, response) => response.end('{}'),
+    )
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  })
+  after(async () => {
+    await new Promise((resolve) => server.close(resolve))
+    rmSync(directory, { recursive: true, force: true })
+  })
+  beforeEach(() => { sinon.stub(Logger.prototype, 'warn') })
+  afterEach(() => sinon.restore())
+
+  const answeredBy = (status: number) =>
+    azureIdentity.noteBlockedSignIn.sendRequest(
+      { url: 'https://login.microsoftonline.com/t' } as PipelineRequest,
+      async () => ({ status }) as PipelineResponse,
+    )
+
+  it('says so for a certificate that is not trusted', async () => {
+    const credential = new ChainedTokenCredential(
+      new WorkloadIdentityCredential({
+        tenantId: 'tenant',
+        clientId: 'client',
+        tokenFilePath: join(directory, 'token'),
+        authorityHost: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        disableInstanceDiscovery: true,
+        retryOptions: { maxRetries: 0 },
+        additionalPolicies: [{ policy: azureIdentity.noteBlockedSignIn, position: 'perRetry' }],
+      }),
+      { getToken: async () => { throw new CredentialUnavailableError('no managed identity') } },
+    )
+    sinon.stub(ContainerClient.prototype, 'getProperties').callsFake(async () => {
+      await credential.getToken('https://storage.azure.com/.default')
+      return {} as never
+    })
+
+    expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal('signInBlocked')
+    expect(AZURE_SIGN_IN_BLOCKED_MESSAGE).to.include('cannot reach Microsoft sign-in')
+  })
+
+  const tokenFailure = () => Object.assign(new Error('client_error'), { name: 'AggregateAuthenticationError' })
+
+  it('says so for a proxy that asks for a password', async () => {
+    sinon.stub(ContainerClient.prototype, 'getProperties').callsFake(async () => {
+      await answeredBy(407)
+      throw tokenFailure()
+    })
+
+    expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal('signInBlocked')
+  })
+
+  it('does not blame the network settings for a block that an earlier request met', async () => {
+    await answeredBy(407)
+    sinon.stub(ContainerClient.prototype, 'getProperties').rejects(tokenFailure())
+
+    expect(await checkAzureBlobAccess({ ...PARAMS, authMethod: 'identity' })).to.equal('noIdentity')
+  })
 })

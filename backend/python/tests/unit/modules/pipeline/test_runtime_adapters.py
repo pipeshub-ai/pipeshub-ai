@@ -123,13 +123,13 @@ class TestGraphClassifyIO:
         assert [call.kwargs.get("index_summary", True) for call in calls] == [True, False]
 
 
-def _runtime() -> PipelineRuntime:
+def _runtime(graph: AsyncMock | None = None) -> PipelineRuntime:
     sink = MagicMock()
     sink.blob_storage = AsyncMock()
     return build_pipeline_runtime(
         logger=MagicMock(),
         config_service=AsyncMock(),
-        graph=AsyncMock(),
+        graph=graph or AsyncMock(),
         sink=sink,
         document_extraction=AsyncMock(),  # type: ignore[arg-type]
         extraction_client=None,
@@ -155,6 +155,16 @@ def test_the_legacy_settle_of_the_followers_holds_the_record_lease_of_the_runtim
     (its removal of what it created is safe only while no other writer of the same copy is inside the window)."""
     runtime = _runtime()
     assert runtime.follower_enrichment._record_leases is runtime.record_leases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("orgs", "may_run"), [(["org-1"], True), (["org-1", "org-2"], False)])
+async def test_the_coordinator_of_the_runtime_asks_whether_a_run_for_copies_may_start(orgs: list[str], may_run: bool) -> None:
+    graph = AsyncMock(stage_states_by_org=False)
+    graph.get_all_orgs.return_value = [{"_key": key} for key in orgs]
+    graph.get_nodes_by_filters.return_value = []
+    ask = _runtime(graph).coordinator._may_run_for_followers
+    assert ask is not None and await ask() is may_run
 
 
 def test_health_reports_each_stage_with_zeroed_outcomes() -> None:

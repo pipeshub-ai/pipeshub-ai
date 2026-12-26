@@ -7,6 +7,7 @@ import {
   gcsFailure,
   GCS_APPLICATION_DEFAULT,
   GCS_KEY_INVALID_MESSAGE,
+  GCS_METADATA_UNANSWERED_MESSAGE,
   temporarySigningStatus,
   writeGcsObject,
 } from './gcs-client.util';
@@ -24,6 +25,8 @@ export const GCS_CHECK_CANNOT_SIGN_MESSAGE =
 export const GCS_CHECK_UNAVAILABLE_MESSAGE =
   'Google Cloud Storage could not be reached to check these settings. Nothing was saved; try again.';
 
+export const GCS_CHECK_METADATA_UNANSWERED_MESSAGE = `${GCS_METADATA_UNANSWERED_MESSAGE} Nothing was saved.`;
+
 export interface GcsCheckSettings {
   bucketName: string;
   authMethod: string;
@@ -31,7 +34,12 @@ export interface GcsCheckSettings {
 }
 
 export type GcsCheckOutcome =
-  'accepted' | 'refused' | 'noIdentity' | 'cannotSign' | 'unavailable';
+  | 'accepted'
+  | 'refused'
+  | 'noIdentity'
+  | 'cannotSign'
+  | 'unavailable'
+  | 'metadataUnanswered';
 
 export const gcsCheckMessage: Record<
   Exclude<GcsCheckOutcome, 'accepted'>,
@@ -41,6 +49,7 @@ export const gcsCheckMessage: Record<
   noIdentity: GCS_CHECK_NO_IDENTITY_MESSAGE,
   cannotSign: GCS_CHECK_CANNOT_SIGN_MESSAGE,
   unavailable: GCS_CHECK_UNAVAILABLE_MESSAGE,
+  metadataUnanswered: GCS_CHECK_METADATA_UNANSWERED_MESSAGE,
 };
 
 const outcomeOf = (error: unknown, authMethod: string): GcsCheckOutcome => {
@@ -51,6 +60,7 @@ const outcomeOf = (error: unknown, authMethod: string): GcsCheckOutcome => {
   };
   // The client could not be built from the saved key: nothing reached Google.
   if (message === GCS_KEY_INVALID_MESSAGE) return 'refused';
+  if (message === GCS_METADATA_UNANSWERED_MESSAGE) return 'metadataUnanswered';
   if (name === 'SigningError') {
     return temporarySigningStatus(error) === undefined
       ? 'cannotSign'

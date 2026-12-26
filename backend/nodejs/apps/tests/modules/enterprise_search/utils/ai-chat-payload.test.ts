@@ -230,7 +230,7 @@ describe('enterprise_search/utils/ai-chat-payload', () => {
     })
 
     it('every source turned off counts only in a project, also when that is not loaded', () => {
-      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: object = {}, body: object = { noSources: true }) =>
+      const strict = (target: Parameters<typeof buildAiChatRequest>[0], more: Record<string, unknown> = {}, body: object = { noSources: true }) =>
         buildAiChatRequest(target, { query: 'q', ...body }, context(more)).payload.strictScope
 
       expect(strict({ kind: 'assistant' }, { inProject: true })).to.equal(true)
