@@ -274,30 +274,42 @@ describe("a plain chat whose picked source the person can't open any more", () =
         return buildStreamChatRequestForSlot(slotId, 'and then?');
       };
       expect(next([before, asked?.appliedFilters])).toBeNull();
-      expect(useChatStore.getState().settings.filters.apps).toEqual(['a1']);
-      // The question before it is not loaded, or says nothing.
+      // Not on the picks of the question before it: one of them may have been taken off since.
+      expect(useChatStore.getState().settings.filters.apps).toHaveLength(1);
+      expect(useChatStore.getState().settings.filters.apps).not.toContain('a1');
       expect(next([asked?.appliedFilters])).toBeNull();
       expect(next([undefined, asked?.appliedFilters])).toBeNull();
       // The picks were taken off since.
       expect(next([before, asked?.appliedFilters, undefined])?.filters).toEqual({ apps: [], kb: [] });
-      // Once the source can be opened again, it is asked in that one.
+      // Also once the source can be opened again: it is picked anew.
       useChatStore.setState((s) => ({ collectionMetaCache: { ...s.collectionMetaCache, a1: { ...s.collectionMetaCache.a1!, unavailable: false } } }));
-      expect(next([before, asked?.appliedFilters])?.filters.apps).toEqual(['a1']);
+      expect(next([before, asked?.appliedFilters])).toBeNull();
+      const picked = buildStreamChatRequestForSlot(slotId, 'and then?', question(['a1']));
+      expect(picked?.filters.apps).toEqual(['a1']);
+    });
+
+    it('declining a tool in the chat reopened looks in no source, and names none', () => {
+      restoreAppliedFilters(filtersToRestore([{ apps: [], kb: [], narrowed: true }], false), false);
+      const [standIn] = useChatStore.getState().settings.filters.apps;
+      const slotId = useChatStore.getState().createSlot(null);
+      const deny = buildStreamChatRequestForSlot(slotId, 'Tool approval: deny', undefined, { approvalId: 'ap-1', decision: 'deny' });
+      expect(deny).toMatchObject({ filters: { apps: [], kb: [] }, appliedFilters: { apps: [], kb: [], narrowed: true }, noSources: true });
+      expect(JSON.stringify(deny)).not.toContain(standIn);
     });
 
     it('asked again, it goes in what is picked now, and not at all when that is closed too', () => {
       const stored: AppliedFilters = { apps: [], kb: [], narrowed: true };
       const slotId = useChatStore.getState().createSlot(null);
       const again = () => buildStreamChatRequestForSlot(slotId, 'Q', undefined, undefined, { resend: stored });
-      expect(again()?.filters.apps).toEqual(['a1']);
+      expect(again()).toMatchObject({ filters: { apps: ['a1'] }, appliedFilters: { apps: [{ id: 'a1' }] } });
+      expect(again()?.appliedFilters).not.toHaveProperty('narrowed');
       lose('a1');
       expect(again()).toBeNull();
     });
 
-    it('a project chat with every source off that has left the project stays on none', () => {
-      const allOff: AppliedFilters = { apps: [], kb: [], narrowed: true };
+    it.each([true, false])('a chat that left its project names no source of its last question there (narrowed %s): it stays on none', (narrowed) => {
       pick([]);
-      restoreAppliedFilters(filtersToRestore([{ ...before, narrowed: true }, allOff], false), false);
+      restoreAppliedFilters(filtersToRestore([{ ...before, narrowed: true }, { apps: [], kb: [], narrowed }], false), false);
       expect(buildStreamChatRequestForSlot(useChatStore.getState().createSlot(null), 'Q')).toBeNull();
     });
   });

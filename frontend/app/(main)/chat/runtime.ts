@@ -81,7 +81,7 @@ import { chatExtension, requestExtras } from '@/config';
 import type { HistoryLoadOptions, RowCustom } from './chat-extension';
 import { parseUnavailableTools } from './unavailable-tools';
 import { ANSWER_FAILED } from './stream-error';
-import { resendApplied, resendScope } from './utils/restore-applied-filters';
+import { resendApplied, resendScope, withoutClosedPick } from './utils/restore-applied-filters';
 import { getCurrentUserId } from './utils/current-user-id';
 
 /** Non-empty query required by the chat API when the user sends attachments only (matches Slack bot). */
@@ -359,7 +359,7 @@ export function buildStreamChatRequestForSlot(
       }
     : isAgent
       ? { apps: [], kb: [] }
-      : buildAssistantApiFilters(assistantFilters);
+      : withoutClosedPick(buildAssistantApiFilters(assistantFilters));
 
   // "Answer only from": this conversation's people go with every question until removed, and only
   // where the composer shows them (not in web search, not for an agent with no knowledge to search).
@@ -401,9 +401,12 @@ export function buildStreamChatRequestForSlot(
     sayNothingOpen('picked');
     return null;
   }
+  // Only the stand-in of a source is picked, which is not sent: a tool is declined in no source at all.
+  const declinedInNone = allClosed && !hasAnyFilter(pickedFilters);
   // Not refused, as it looks in no source or names its own: it says that the chat was limited, and lists none of the
   // closed ones, since an answer is shown only to who can open what its question lists.
-  const picksClosed = plain && !resent && !allClosed && nothingOpenIn(currentState.settings.filters, metaCache);
+  const picksClosed =
+    declinedInNone || (plain && !resent && !allClosed && nothingOpenIn(currentState.settings.filters, metaCache));
   const chatFilters = plain && !allClosed ? withoutClosedSources(pickedFilters, metaCache) : pickedFilters;
   // As picked, closed ones too: one the question names stays the chat's own pick, so reopened the chat is still limited.
   const ownPicks: ChatKnowledgeFilters = unnarrowed ? { apps: [], kb: [] } : pickedFilters;
@@ -422,11 +425,12 @@ export function buildStreamChatRequestForSlot(
   // A retry reads it back from the question, which keeps an empty scope for it (nothing narrowed keeps the defaults).
   const projectPick = !isWebSearch ? projectPicked : null;
   const noSources =
-    !isAgent &&
-    Boolean(projectScope || projectPick) &&
-    !isWebSearch &&
-    mentionIds.size === 0 &&
-    (resent ? resent.narrowed !== false && !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick))));
+    declinedInNone ||
+    (!isAgent &&
+      Boolean(projectScope || projectPick) &&
+      !isWebSearch &&
+      mentionIds.size === 0 &&
+      (resent ? resent.narrowed !== false && !hasAnyFilter(resent) : Boolean(projectPick && !hasAnyFilter(openSources(projectPick)))));
   const buildAppliedFilterNodes = (key: (typeof SELECTION_KEYS)[number]): AppliedFilterNode[] =>
     (resolvedFilters[key] ?? [])
       .filter((id) => id.trim().length > 0)

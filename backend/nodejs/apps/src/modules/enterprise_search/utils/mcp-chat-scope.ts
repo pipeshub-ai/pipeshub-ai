@@ -42,10 +42,6 @@ const asPicked = (node: IAppliedFilterNode): IAppliedFilterNode => {
   return rest;
 };
 
-/** Whether a question was asked in a project, also one the chat has left since: only those say if they were narrowed. */
-const isOfProject = (stored: IAppliedFilters, inProject: boolean): boolean =>
-  inProject || stored.narrowed !== undefined;
-
 /**
  * Whether a question was asked with every source turned off. A project chat's question says so (`narrowed`), or, on an
  * older row, holds empty lists.
@@ -73,8 +69,11 @@ const placesOf = (
     // A project's own sources that nobody narrowed are the project's to give.
     if (picked.length > 0 && !(inProject && stored.narrowed === false))
       throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
-    if (isOfProject(stored, inProject))
+    if (inProject)
       return { apps: [], kb: [], narrowed: allTurnedOff(stored, inProject) };
+    // The chat was limited, to nothing this question names: in a project it has left, or while no pick could be opened.
+    if (stored.narrowed !== undefined)
+      throw new UnprocessableEntityError(SELECTION_EMPTY_MESSAGE);
     // Empty lists beside named sources, or on a row from before a missing list was kept absent, are no choice of none.
     if (nodes.length > 0 || BELOW_APP_LISTS.some((key) => stored[key] != null))
       return {};
@@ -118,10 +117,7 @@ export const requestScopeOf = (
         ),
       );
   // With no source to name, the project is what the question keeps to, also when it can't be loaded.
-  if (
-    projectsOwn ||
-    (isOfProject(stored, inProject) && nodesOf(appliedFilters).length === 0)
-  )
+  if (projectsOwn || (inProject && nodesOf(appliedFilters).length === 0))
     filters.strictScope = true;
   if (stored.people?.length) {
     filters.people = stored.people.map(({ roles, ids }) => ({ roles, ids }));
