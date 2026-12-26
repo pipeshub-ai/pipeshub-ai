@@ -1,4 +1,5 @@
 import { forEnumeratedOrg } from '../../../libs/context/orgContext';
+import { getConversationRepository } from '../../../libs/repositories/conversation';
 import { getDelegationRepository } from '../../../libs/repositories/delegation';
 import { getOAuthAppRepository } from '../../../libs/repositories/oauth-app';
 import {
@@ -122,7 +123,8 @@ export async function handOverUserApps(
 
 /**
  * The person's live projects become the heir's (only those of `onlyIds` when given); returns their ids. No transfer
- * starts once `signal` has aborted.
+ * starts once `signal` has aborted. A chat of theirs in a project nobody else can open is made private first: afterwards
+ * the project is the heir's and no longer tells, neither to a removal that is repeated nor to the purge.
  */
 export async function transferProjects(
   orgId: string,
@@ -132,6 +134,13 @@ export async function transferProjects(
   signal?: AbortSignal,
 ): Promise<string[]> {
   if (onlyIds?.length === 0) return [];
+  const alone = (await ownedProjects(orgId, userId))
+    .filter((p) => !isSharedProject(p) && (!onlyIds || onlyIds.includes(p._id)))
+    .map((p) => p._id);
+  signal?.throwIfAborted();
+  if (alone.length > 0)
+    await getConversationRepository().closeToProjects(orgId, userId, alone);
+  signal?.throwIfAborted();
   return getProjectRepository().transferOwner(
     orgId,
     userId,
@@ -169,7 +178,8 @@ export const isSharedProject = (
 
 /**
  * A delete with `deleteData`, at the purge: the shared projects the person still owns go to the heir, the private
- * ones are deleted (their chats with them; the project purge takes them after its grace window). Returns the counts.
+ * ones are deleted (their chats with them; the project purge takes them after its grace window). A chat of the person
+ * that passed to someone else is taken out of such a project first, for the people it is shared with. Returns the counts.
  * Once `signal` aborts no further project write starts.
  */
 export async function settleProjectsForDataDelete(
@@ -190,6 +200,8 @@ export async function settleProjectsForDataDelete(
   );
   let deleted = 0;
   for (const p of owned.filter((x) => !isSharedProject(x))) {
+    signal?.throwIfAborted();
+    await getConversationRepository().unlinkTakenFrom(orgId, userId, p._id);
     signal?.throwIfAborted();
     if (await ProjectService.markDeletedFor(orgId, p._id, userId)) deleted += 1;
   }

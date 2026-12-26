@@ -147,6 +147,7 @@ import type {
   ConversationListQuery,
   ContentCandidates,
   ListScope,
+  OwnedForHandover,
 } from './types';
 import {
   CHAT_ATTACHMENT_CONNECTOR,
@@ -685,6 +686,8 @@ const visibilityOf = (v: string | null | undefined): 'private' | 'project' =>
 const sessionTypeOf = (
   t: string | null | undefined,
 ): 'chat' | 'agent' | null => (t === 'chat' || t === 'agent' ? t : null);
+
+const HANDOVER_BATCH = 10_000;
 
 export class MongoConversationRepository implements ConversationRepository {
   internalSessionFields(): ReadonlySet<string> {
@@ -2324,10 +2327,15 @@ export class MongoConversationRepository implements ConversationRepository {
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep: readonly string[] = [],
   ): Promise<number> {
     if (!validIds(orgId, userId)) return 0;
     return this.softDeleteWhere(
-      { orgId: oid(orgId), userId: oid(userId) },
+      {
+        orgId: oid(orgId),
+        userId: oid(userId),
+        ...(keep.length > 0 ? { _id: { $nin: oids([...keep]) } } : {}),
+      },
       null,
       undefined,
       deletedAt,
@@ -4720,22 +4728,110 @@ export class MongoConversationRepository implements ConversationRepository {
   async listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+  ): Promise<OwnedForHandover[]> {
     if (!validIds(orgId, userId)) return [];
     const owned = await ChatSession.find(
       { orgId: oid(orgId), userId: oid(userId), isDeleted: { $ne: true } },
-      { _id: 1, isShared: 1, sharedWith: 1 },
+      {
+        _id: 1,
+        isShared: 1,
+        sharedWith: 1,
+        projectId: 1,
+        projectVisibility: 1,
+      },
     )
       .sort({ _id: 1 })
+      // The whole list is read, so one reply rather than the driver's default first batch of 101 and a getMore.
+      .batchSize(HANDOVER_BATCH)
       .read('primary')
       .lean<
-        Array<{ _id: unknown; isShared?: boolean; sharedWith?: unknown[] }>
+        Array<{
+          _id: unknown;
+          isShared?: boolean;
+          sharedWith?: unknown[];
+          projectId?: mongoose.Types.ObjectId;
+          projectVisibility?: string;
+        }>
       >();
     return owned.map((session) => ({
       sessionId: String(session._id),
       shared:
         session.isShared === true && (session.sharedWith ?? []).length > 0,
+      ...(session.projectId && session.projectVisibility === 'project'
+        ? { projectId: String(session.projectId) }
+        : {}),
     }));
+  }
+
+  async closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+  ): Promise<number> {
+    const projects = projectIds.filter((id) =>
+      mongoose.Types.ObjectId.isValid(id),
+    );
+    if (projects.length === 0 || !validIds(orgId, userId)) return 0;
+    return inChangeUnit(undefined, async (unit) => {
+      const open = {
+        orgId: oid(orgId),
+        userId: oid(userId),
+        projectId: { $in: oids(projects) },
+        projectVisibility: 'project' as const,
+      };
+      const ids = (
+        await ChatSession.find(open, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return 0;
+      await ChatSession.updateMany(
+        { ...open, _id: { $in: oids(ids) } },
+        {
+          $set: { projectVisibility: 'private' },
+          $unset: { projectVisibleAt: '' },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.visibility', ids, unit);
+      return ids.length;
+    });
+  }
+
+  async unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]> {
+    if (!validIds(orgId, userId, projectId)) return [];
+    return inChangeUnit(undefined, async (unit) => {
+      const taken = {
+        orgId: oid(orgId),
+        userId: { $ne: oid(userId) },
+        projectId: oid(projectId),
+        isDeleted: { $ne: true },
+        [`metadata.${HANDED_OVER}.from`]: userId,
+      };
+      const ids = (
+        await ChatSession.find(taken, { _id: 1 }, opts(unit))
+          .batchSize(HANDOVER_BATCH)
+          .lean()
+      ).map((r) => String(r._id));
+      if (ids.length === 0) return [];
+      await ChatSession.updateMany(
+        { ...taken, _id: { $in: oids(ids) } },
+        {
+          $unset: {
+            projectId: '',
+            projectVisibility: '',
+            projectVisibleAt: '',
+          },
+        },
+        opts(unit),
+      );
+      await this.sessionsChanged(orgId, 'session.project', ids, unit);
+      return ids;
+    });
   }
 
   async listTakenFrom(

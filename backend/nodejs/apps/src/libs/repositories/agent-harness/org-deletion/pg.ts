@@ -1,4 +1,5 @@
 import { getConversationRepository } from '../../conversation';
+import type { OwnedForHandover } from '../../conversation/types';
 import type { Tx } from '../../uow';
 import { getUserRepository, type UserDto } from '../../user';
 import { inBoundOrgUnit } from '../durable-transaction/bound-org';
@@ -46,7 +47,7 @@ export class PgOrgDeletionData implements OrgDeletionData {
   ownedConversations(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>> {
+  ): Promise<OwnedForHandover[]> {
     return inBoundOrgUnit(orgId, () =>
       getConversationRepository().listOwnedForHandover(orgId, userId),
     );

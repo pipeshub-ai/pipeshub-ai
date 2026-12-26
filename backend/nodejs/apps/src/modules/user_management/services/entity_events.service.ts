@@ -122,7 +122,7 @@ export interface UserPurgedEvent {
   dryRun: boolean;
   /** The personal connectors the previous answer said were deleting; one that is back to normal had its delete fail. */
   connectorDeletes?: string[];
-  /** Their chats that are someone else's now: files made in them stay. Absent: not known, so files made in any chat stay. */
+  /** Their chats that are someone else's now, or left to a project's people: files made in them stay. Absent: not known, so files made in any chat stay. */
   passedOnChats?: string[];
   /** Delete what only the person reached (knowledge bases, agents, templates, skills) instead of handing it over. */
   deleteData?: boolean;

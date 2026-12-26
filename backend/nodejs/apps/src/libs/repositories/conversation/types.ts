@@ -1054,6 +1054,15 @@ export interface SessionStateDto extends ConversationStateDto {
   sessionType: 'chat' | 'agent' | null;
 }
 
+/** A session of a person who leaves. */
+export interface OwnedForHandover {
+  sessionId: string;
+  /** Someone else holds a share of it. */
+  shared: boolean;
+  /** The project whose people it is open to. */
+  projectId?: string;
+}
+
 export interface ConversationRepository {
   /** False when the store is not connected (unit tests); callers skip optional reads then. */
   isConnected(): boolean;
@@ -1493,12 +1502,13 @@ export interface ConversationRepository {
   ): Promise<number>;
   /**
    * Soft-deletes every live session the person owns, dated `deletedAt` (epoch ms), so the chat purge takes them once that
-   * is past the grace window. Returns how many changed.
+   * is past the grace window; those in `keep` stay. Returns how many changed.
    */
   softDeleteByOwner(
     orgId: string,
     userId: string,
     deletedAt: number,
+    keep?: readonly string[],
   ): Promise<number>;
   setProjectLink(
     scope: SessionScope,
@@ -2076,11 +2086,26 @@ export interface ConversationRepository {
   ): Promise<Map<string, string>>;
 
   // ---- an org's or a person's deletion (ORGDEL, CLEANUP-G1, G2)
-  /** The person's own sessions that are not deleted, by id; `shared` when someone else holds a share of it. */
+  /** The person's own sessions that are not deleted, by id. */
   listOwnedForHandover(
     orgId: string,
     userId: string,
-  ): Promise<Array<{ sessionId: string; shared: boolean }>>;
+  ): Promise<OwnedForHandover[]>;
+  /** The person's own sessions open to one of these projects are private from now on (deleted ones too); how many. Their named shares stay. */
+  closeToProjects(
+    orgId: string,
+    userId: string,
+    projectIds: readonly string[],
+  ): Promise<number>;
+  /**
+   * Takes the sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`) out of the
+   * project; returns their ids. Who a session is shared with stays.
+   */
+  unlinkTakenFrom(
+    orgId: string,
+    userId: string,
+    projectId: string,
+  ): Promise<string[]>;
   /** Up to `limit` sessions, not deleted, that were `userId`'s and are someone else's now (`transferOwners`), by id. */
   listTakenFrom(
     orgId: string,

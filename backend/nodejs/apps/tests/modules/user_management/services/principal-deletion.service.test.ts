@@ -12,9 +12,13 @@ import {
   NO_ADMIN_FOR_HANDOVER,
   NoAdminForHandoverError,
   PrincipalDeletionService,
+  passOnConversations,
 } from '../../../../src/modules/user_management/services/principal-deletion.service';
 import { Users } from '../../../../src/modules/user_management/schema/users.schema';
 import { ChatSession } from '../../../../src/modules/enterprise_search/schema/chat.session.schema';
+import { setConversationRepository } from '../../../../src/libs/repositories/conversation';
+import { setProjectRepository } from '../../../../src/libs/repositories/project';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { ChatSessionMessage } from '../../../../src/modules/enterprise_search/schema/chat.session.message.schema';
 import type { PrincipalErasureJob } from '../../../../src/modules/agent-harness/domain/principal-erasure';
 
@@ -63,7 +67,12 @@ const service = (
 };
 
 describe('CLEANUP-G2 PrincipalDeletionService', () => {
-  afterEach(() => sinon.restore());
+  afterEach(() => {
+    sinon.restore();
+    setProjectRepository();
+    setUserRepository();
+    setConversationRepository();
+  });
 
   describe('handOverUser', () => {
     const owned = (shared: boolean) => ({
@@ -181,6 +190,123 @@ describe('CLEANUP-G2 PrincipalDeletionService', () => {
       expect(transaction.called).to.equal(false);
       expect(updates.called).to.equal(false);
       expect(jobs.requestUser.called).to.equal(false);
+    });
+
+    describe('a conversation open to a project', () => {
+      const [HEIR, OWNER, PROJECT, READER] = Array.from({ length: 4 }, () => new Types.ObjectId().toHexString()) as [string, string, string, string];
+      const reader = { principalType: 'user', principalId: READER, role: 'viewer' };
+      /** What becomes of the person's one conversation in the project: its receiver, 'erased', 'left', or the refusal. */
+      const outcome = async (
+        project: Record<string, unknown> | null,
+        { shared = false, owner = { isDeleted: false } as object | null, admin = true, check = false } = {},
+      ): Promise<unknown> => {
+        const chat = { ...owned(shared), projectId: new Types.ObjectId(PROJECT), projectVisibility: 'project' };
+        sinon.stub(ChatSession, 'find').returns(query([chat]));
+        sinon.stub(Users, 'findOne').returns(query(admin ? { _id: new Types.ObjectId(ADMIN) } : null));
+        const writes = sinon.stub(ChatSession, 'updateMany').resolves({} as never);
+        sinon.stub(ChatSessionMessage.collection, 'updateMany').resolves({} as never);
+        setProjectRepository({
+          getLive: async (id: string) => (project && id === PROJECT ? { _id: PROJECT, orgId: ORG, visibility: 'private', members: [reader], ...project } : null),
+        } as never);
+        setUserRepository({ getAny: async (org: string) => (org === ORG ? owner : null) } as never);
+        const jobs = jobsStub();
+        const { svc } = service(jobs);
+        try {
+          if (check) {
+            await svc.assertHandOverPossible(ORG, USER);
+            return 'possible';
+          }
+          await svc.handOverUser(ORG, USER, BY);
+          const [moved] = (jobs.requestUser.firstCall.args[0] as { transfers: Array<{ to: string }> }).transfers;
+          return moved?.to ?? (writes.called ? 'erased' : 'left');
+        } catch (error) {
+          expect(writes.called, 'nothing written').to.equal(false);
+          expect(jobs.requestUser.called).to.equal(false);
+          return (error as Error).constructor;
+        } finally {
+          sinon.restore();
+        }
+      };
+
+      it('goes to whoever holds the project, not to the oldest admin', async () => {
+        expect(await outcome({ userId: HEIR }), 'their own project, handed over before').to.equal(HEIR);
+        expect(await outcome({ userId: OWNER, members: [] }), "someone else's project").to.equal(OWNER);
+        expect(await outcome({ userId: OWNER }, { shared: true }), 'shared with named people as well').to.equal(OWNER);
+        expect(await outcome({ userId: OWNER }, { owner: { isDeleted: false, isDisabled: true } }), 'a deactivated owner').to.equal(OWNER);
+      });
+
+      it('is erased as a private one when nobody else can open the project', async () => {
+        expect(await outcome({ userId: USER, members: [] })).to.equal('erased');
+        expect(await outcome(null), 'a deleted project').to.equal('erased');
+        expect(await outcome({ userId: OWNER, orgId: new Types.ObjectId().toHexString() }), "another org's project").to.equal('erased');
+        expect(await outcome({ userId: USER, members: [] }, { shared: true }), 'but shared with named people').to.equal(ADMIN);
+      });
+
+      it('stays as it is while the project has no owner, and never stops the removal', async () => {
+        for (const access of [{}, { members: [], visibility: 'org' }, { members: [{ principalType: 'team', principalId: 't', role: 'viewer' }] }])
+          expect(await outcome({ userId: USER, ...access }), 'not handed over').to.equal('left');
+        expect(await outcome({ userId: OWNER }, { owner: { isDeleted: true } }), 'a removed owner').to.equal('left');
+        expect(await outcome({ userId: OWNER }, { owner: null }), 'an owner this org does not have').to.equal('left');
+        expect(await outcome({ userId: OWNER }, { owner: null, shared: true, admin: false }), 'shared with named people as well').to.equal('left');
+        expect(await outcome({ userId: USER }, { check: true, admin: false })).to.equal('possible');
+        expect(await outcome({ userId: OWNER }, { check: true, owner: null })).to.equal('possible');
+        expect(await outcome({ userId: USER, members: [] }, { check: true, shared: true, admin: false })).to.equal(NoAdminForHandoverError);
+      });
+
+      it('long after the removal, a project only its owner can open names nobody: the conversation is left', async () => {
+        const moves = async (members: unknown[]) => {
+          const moved: unknown[][] = [];
+          sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: 'false', DOC_STORE: 'mongo' });
+          setConversationRepository({
+            listOwnedForHandover: async () => [{ sessionId: 's1', shared: false, projectId: PROJECT }],
+            transferOwners: async (...args: unknown[]) => { moved.push(args); return args[1]; },
+          } as never);
+          setProjectRepository({ getLive: async () => ({ _id: PROJECT, orgId: ORG, userId: HEIR, visibility: 'private', members }) } as never);
+          setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+          return { left: await passOnConversations(ORG, USER), moved };
+        };
+        expect(await moves([])).to.deep.equal({ left: ['s1'], moved: [] });
+        sinon.restore();
+        expect(await moves([reader])).to.deep.equal({ left: [], moved: [[ORG, ['s1'], USER, HEIR]] });
+      });
+
+      it("long after the removal too, the moved conversation's workspace is retired in the transaction that moves it, with the job that opens it", async () => {
+        sinon.stub(process, 'env').value({ ...process.env, REPLICA_SET_AVAILABLE: 'true', DOC_STORE: 'mongo' });
+        let owned = ['s1', 's2'];
+        const transferOwners = sinon.stub().callsFake(async (_org: string, ids: string[]) => {
+          // Another purge moved s2 between the read and this transaction.
+          const moved = ids.filter((id) => id !== 's2');
+          owned = [];
+          return moved;
+        });
+        setConversationRepository({
+          listOwnedForHandover: async () => owned.map((sessionId) => ({ sessionId, shared: false, projectId: PROJECT })),
+          transferOwners,
+        } as never);
+        setProjectRepository({ getLive: async () => ({ _id: PROJECT, orgId: ORG, userId: HEIR, visibility: 'private', members: [reader] }) } as never);
+        setUserRepository({ getAny: async () => ({ isDeleted: false }) } as never);
+        const jobs = jobsStub();
+        const { svc, transaction, workspaces } = service(jobs);
+
+        expect(await passOnConversations(ORG, USER, () => svc)).to.deep.equal([]);
+        expect(await passOnConversations(ORG, USER, () => svc), 'again: nothing left').to.deep.equal([]);
+        expect(transaction.callCount).to.equal(1);
+        expect(transferOwners.firstCall.args.slice(0, 4)).to.deep.equal([ORG, ['s1', 's2'], USER, HEIR]);
+        expect(workspaces.retireRoots.args).to.deep.equal([[ORG, ['s1'], HEIR, NOW, TX]]);
+        expect(jobs.requestUser.args).to.deep.equal([
+          [{ orgId: ORG, userId: USER, by: 'p_system_retention', requestedAt: NOW, transfers: [{ sessionId: 's1', to: HEIR }], chatsOnly: true }, TX],
+        ]);
+      });
+
+      it('a read that gives no answer changes nothing', async () => {
+        sinon.stub(ChatSession, 'find').returns(query([{ ...owned(false), projectId: new Types.ObjectId(PROJECT), projectVisibility: 'project' }]));
+        setProjectRepository({ getLive: async () => { throw new Error('no answer'); } } as never);
+        const jobs = jobsStub();
+        const { svc, transaction } = service(jobs);
+        const failed = await svc.handOverUser(ORG, USER, BY).catch((error: Error) => error.message);
+        expect(failed).to.equal('no answer');
+        expect(transaction.called).to.equal(false);
+      });
     });
   });
 

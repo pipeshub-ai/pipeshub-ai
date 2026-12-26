@@ -2139,10 +2139,6 @@ export class UserController {
       // Their own toolset and MCP instances (main #4324) with the sign-ins and rules stored for them.
       await this.personalInstances?.eraseUser(orgId, userId);
 
-      // CLEANUP-G2: their private conversations go, the shared ones move to an admin; before the user is
-      // marked deleted, so a retry finds what is left.
-      await this.handOverConversations(orgId, userId, req.user);
-
       await getGroupRepository().removeFromAll(orgId, userId);
 
       // Tokens, PATs and delegation grants end; owned OAuth apps and projects move to the heir.
@@ -2156,6 +2152,10 @@ export class UserController {
         await ProjectFileAccessService.giveBack(config, orgId, userId, taken);
       };
       const { heirUserId, handedOverProjects } = handOver;
+
+      // CLEANUP-G2: their private conversations go, the others move on; after their projects, whose new owner takes the
+      // conversations open to one, and before the user is marked deleted, so a retry finds what is left.
+      await this.handOverConversations(orgId, userId, req.user);
 
       // Before the user is marked deleted, so a failed erasure leaves the
       // user deletable and a retry reaches the keys again.

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,6 +13,8 @@ from app.config.constants.arangodb import CollectionNames, Connectors
 from app.exceptions.graph_db_exceptions import PermissionVerificationUnavailableError
 from app.modules.authz.shared_chat_files import closed_chat_files
 from app.services.artifact_registry.access import reader_edge
+from app.services.principal_lifecycle import user_purge
+from app.services.principal_lifecycle.user_purge import PurgeDeps, purge_user
 
 if TYPE_CHECKING:
     from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
@@ -59,7 +63,7 @@ class ChatFiles:
         await self.graph.delete_nodes_and_edges([self.id(who) for who in PEOPLE], USERS)
 
     def _record(self, name: str) -> dict[str, Any]:
-        made = name in MADE
+        made = name in MADE or name.endswith("_made")
         return {
             "_key": self.id(name), "orgId": self.org, "recordName": f"{name}.csv", "externalRecordId": self.id(name),
             "recordType": "ARTIFACT" if made else "FILE", "version": 1, "origin": "UPLOAD", "mimeType": "text/csv",
@@ -137,3 +141,62 @@ async def check(world: ChatFiles, chats: SharedChats) -> None:
         await world.graph.check_access(world.id("carol"), org, node_ids=[world.id("attached")])
     # What needs no chat still opens.
     assert (await world.graph.check_access(world.id("carol"), org, node_ids=[world.id("own")])).node_ids == {world.id("own")}
+
+
+# Bob's chats when his account is erased: shared with carol by name, open to a project of hers (its owner takes it), open
+# to one without an owner, and one nobody else could open.
+KEPT_CHATS, OWN_CHAT = ("named", "project", "ownerless"), "alone"
+
+
+async def check_purge(world: ChatFiles, chats: SharedChats, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The account of a chat's earlier owner is erased: the files of the chats that live on stay open to their people."""
+    graph, org = world.graph, world.org
+    files = [f"{chat}_{kind}" for chat in (*KEPT_CHATS, OWN_CHAT) for kind in ("sent", "made")]
+    assert await graph.batch_upsert_nodes([
+        {"_key": world.id(who), "userId": world.id(f"u-{who}"), "orgId": org, "email": f"{world.id(who)}@example.com",
+         "isActive": who != "bob"}
+        for who in PEOPLE
+    ], USERS)
+    assert await graph.batch_upsert_nodes([world._record(name) for name in files], RECORDS)
+    assert await graph.batch_upsert_nodes([
+        {"_key": world.id(f"{chat}_made"), "orgId": org, "name": "made.csv", "artifactType": "DATA_FILE",
+         "conversationId": world.id(chat)}
+        for chat in (*KEPT_CHATS, OWN_CHAT)
+    ], ARTIFACTS)
+    grants = [("carol", name) for name in files] + [("eve", name) for name in files if name.startswith(("named", "project"))]
+    assert await graph.batch_create_edges([
+        *(world._owner("bob", name) for name in files),
+        *(reader_edge(world.id(who), world.id(name), direct=False, chat=True, now=1) for who, name in grants),
+    ], CollectionNames.PERMISSION.value)
+
+    monkeypatch.setattr(user_purge.local_repo_store, "remove_user_dir", lambda _org, _user: True)
+    blobs = AsyncMock()
+    blobs.purge_document.return_value = 1
+    settings = AsyncMock()  # nothing stored, and every write goes through
+    settings.get_config.return_value, settings.list_keys_in_directory.return_value = None, []
+    settings.compare_and_set_config.return_value = True
+    deps = PurgeDeps(
+        graph=graph, config_service=settings, producer=AsyncMock(), blobs=blobs, erase_user_kv=AsyncMock(),
+        logger=logging.getLogger(__name__),
+    )
+    try:
+        result = await purge_user(
+            deps, org, world.id("u-bob"), world.id("bob"), world.id("u-eve"), dry_run=False,
+            passed_on_chats=[world.id(chat) for chat in KEPT_CHATS],
+        )
+        assert result["state"] == "done", result
+        assert await graph.get_document(world.id("bob"), USERS) is None
+        assert await graph.get_document(world.id(f"{OWN_CHAT}_made"), RECORDS) is None
+
+        ids = [world.id(name) for name in files]
+        kept = {who: {world.id(name) for w, name in grants if w == who and not name.startswith(OWN_CHAT)} for who in PEOPLE}
+        chats.opens = {(org, world.id(f"u-{who}"), rid) for who in PEOPLE for rid in kept[who]}
+        for who in ("carol", "eve"):
+            found = await graph.check_access(world.id(who), org, node_ids=ids)
+            assert found.node_ids == kept[who], who
+            elsewhere = await graph.check_access(world.id(who), f"other-{world.run}", node_ids=ids)
+            assert elsewhere.node_ids == set(), who
+        assert {file["ownerId"] for call in chats.asked for file in call["files"]} == {world.id("u-bob")}
+    finally:
+        await graph.delete_nodes_and_edges([world.id(f"{chat}_made") for chat in (*KEPT_CHATS, OWN_CHAT)], ARTIFACTS)
+        await graph.delete_nodes_and_edges([world.id(name) for name in files], RECORDS)

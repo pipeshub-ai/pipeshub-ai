@@ -52,6 +52,7 @@ const toJob = (document: PrincipalErasureDocument): PrincipalErasureJob => ({
   cursor: document.cursor ?? null,
   transfers: [...document.transfers],
   journaled: document.journaled,
+  ...(document.chatsOnly === true ? { chatsOnly: true } : {}),
   incarnation: document.incarnation ?? null,
   counts: { ...document.counts },
   extension: document.extension ?? null,
@@ -121,6 +122,7 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
       by: string;
       requestedAt: number;
       transfers: PrincipalErasureJob['transfers'];
+      chatsOnly?: boolean;
     },
     txHandle: Tx | ClientSession,
   ): Promise<void> {
@@ -142,7 +144,9 @@ export class MongoPrincipalErasureJobs implements PrincipalErasureJobStore<Tx> {
           auditRemoveAfter: null,
           journaled: 0,
           counts: {},
+          ...(request.chatsOnly === true ? { chatsOnly: true } : {}),
         },
+        ...(request.chatsOnly === true ? {} : { $unset: { chatsOnly: 1 } }),
         $set: {
           step: USER_ERASURE_STEPS[0],
           cursor: null,

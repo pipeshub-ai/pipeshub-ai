@@ -48,13 +48,16 @@ const ctx = (dryRun = false, over: Partial<JanitorContext> = {}): JanitorContext
 
 const TX: Tx = { store: 'mongo' };
 
+/** `requestedAt` of an erasure that started and whose first request is not stored. */
+const STARTED = 0;
+
 /** `atomic: false` is a store whose units of work cannot roll back (a standalone MongoDB). */
 function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolean } = {}) {
   const kv = new Map<string, string>();
   const calls: string[] = [];
   const published: Event[] = [];
   /** Steps a test hooks into, run as the step starts; the transaction each write was given. */
-  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase', () => void>> = {};
+  const on: Partial<Record<'heirOf' | 'unit' | 'request' | 'publish' | 'hardDelete' | 'erase' | 'settle' | 'reread', () => void>> = {};
   const txOf: Record<string, Tx | undefined> = {};
   let row: UserDto | null = {
     _id: U1,
@@ -70,6 +73,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       calls.push('stamp');
       return 0;
     },
+    async getAny(org: string, id: string) {
+      on.reread?.();
+      return row && row.orgId === org && row._id === id ? row : null;
+    },
     async listPurgeDue(_org: string, cutoff: Date) {
       return row && row.deletedAt && row.deletedAt <= cutoff ? [row] : [];
     },
@@ -84,9 +91,11 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
       if (!row || row.deletedAt?.getTime() !== at.getTime()) return false;
       if (opts?.whileRequestedAt !== undefined && row.purge?.requestedAt !== opts.whileRequestedAt) return false;
       row = { ...row, purge: purge ?? undefined };
-      calls.push(purge ? 'request' : 'clear');
-      txOf[purge ? 'request' : 'clear'] = tx;
-      on.request?.();
+      const what = purge ? (purge.requestedAt === 0 ? 'start' : 'request') : 'clear';
+      calls.push(what);
+      txOf[what] = tx;
+      // Not at the mark that an erasure starts, but at one that undoes a request.
+      if (what !== 'start' || opts?.whileRequestedAt !== undefined) on.request?.();
       return true;
     },
     async hardDeleteIfStillDeleted() {
@@ -135,7 +144,10 @@ function world(user: Partial<UserDto> = {}, { atomic = true }: { atomic?: boolea
         return heirs.heir;
       },
       users: () => users,
-      chatsTakenFrom: async (org, user, limit) => (org === ORG && user === U1 ? taken.chats.slice(0, limit) : []),
+      settleChats: async (org, user, limit) => {
+        on.settle?.();
+        return org === ORG && user === U1 ? taken.chats.slice(0, limit) : [];
+      },
       eraseDocs: async () => {
         on.erase?.();
         calls.push('docs');
@@ -203,12 +215,12 @@ describe('userPurge janitor task', () => {
   it('first run requests the purge, then a done result runs finish in order and deletes the result key', async () => {
     const w = world();
     await w.task.runBatch(ctx());
-    expect(w.calls).to.deep.equal(['stamp', 'request']);
+    expect(w.calls).to.deep.equal(['stamp', 'start', 'request']);
     expect(w.published[0]!.payload).to.include({ dryRun: false, deletedAt: DELETED.getTime() });
     expect(w.row?.purge?.requestedAt).to.equal(NOW.getTime());
     w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
     const r = await w.task.runBatch(ctx());
-    expect(w.calls.slice(2)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
+    expect(w.calls.slice(3)).to.deep.equal(['stamp', 'docs', 'credential', 'hardDelete', 'after']);
     expect(r.deleted).to.equal(1);
     expect(w.kv.has(key)).to.equal(false);
   });
@@ -250,6 +262,65 @@ describe('userPurge janitor task', () => {
     expect((await asked([])).passedOnChats).to.deep.equal([]);
     expect(await asked(Array.from({ length: PASSED_ON_CHATS_MAX + 1 }, (_, i) => String(i)))).to.not.have.property('passedOnChats');
     expect(await asked(['c-1'], true), 'a dry run changes nothing').to.not.have.property('passedOnChats');
+  });
+
+  it('someone restored after the page was read keeps their chats, at the first request and at a retry', async () => {
+    const again = { heirUserId: HEIR, requestedAt: NOW.getTime() - 3 * 3600_000, attempts: 1 };
+    for (const purge of [{ heirUserId: HEIR }, again]) {
+      for (const found of [{ isDeleted: false, deletedAt: undefined }, { deletedAt: new Date(DELETED.getTime() + 1) }]) {
+        const w = world({ purge });
+        let settled = 0;
+        w.on.settle = () => void (settled += 1);
+        w.on.reread = () => Object.assign(w.row!, found);
+        const r = await w.task.runBatch(ctx());
+        expect([settled, w.published.length, r.skipped, r.failed]).to.deep.equal([0, 0, 1, 0]);
+        expect(w.calls).to.not.include('request');
+      }
+    }
+  });
+
+  it('from before the first chat changes hands a restore is refused, also when the request is not stored', async () => {
+    const w = world({}, { atomic: false });
+    // A restore takes only an account whose erasure has not started (`restoreByEmails`).
+    const restorable: boolean[] = [];
+    const look = () => void restorable.push(w.row?.purge?.requestedAt === undefined);
+    w.on.settle = look;
+    w.on.publish = () => {
+      look();
+      throw new Error('store down');
+    };
+    await w.task.runBatch(ctx());
+    look();
+    expect(restorable).to.deep.equal([false, false, false]);
+
+    delete w.on.publish;
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+  });
+
+  it('someone restored before that keeps their chats: nothing is written', async () => {
+    const w = world();
+    w.on.heirOf = () => void Object.assign(w.row!, { isDeleted: false, deletedAt: undefined });
+    w.on.settle = () => { throw new Error('their chats are theirs'); };
+    const r = await w.task.runBatch(ctx());
+    expect([r.skipped, r.failed, w.published.length]).to.deep.equal([1, 0, 0]);
+    expect(w.calls).to.deep.equal(['stamp']);
+  });
+
+  it('chats that cannot be handed over stop the request: nothing is asked for or erased, and the next run tries again', async () => {
+    const w = world();
+    w.on.settle = () => { throw new Error('no answer'); };
+    const failed = await w.task.runBatch(ctx());
+    expect(failed.failed).to.equal(1);
+    expect(w.published).to.deep.equal([]);
+    expect(w.calls).to.deep.equal(['stamp', 'start']);
+    delete w.on.settle;
+    // An answer to an earlier erasure is no answer to one that was never asked for.
+    w.kv.set(key, JSON.stringify({ state: 'done', counts: {} }));
+    await w.task.runBatch(ctx());
+    expect(w.published).to.have.length(1);
+    expect(w.calls).to.not.include('docs');
+    expect(w.row?.purge).to.include({ requestedAt: NOW.getTime(), attempts: 1 });
   });
 
   it('a busy answer hands its deleting connectors back, and a failed connector delete is recorded and asked again at once', async () => {
@@ -310,7 +381,7 @@ describe('userPurge janitor task', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => {
           published.push(e);
@@ -321,6 +392,7 @@ describe('userPurge janitor task', () => {
           listPurgeDue: async () => [
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
+          getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -453,12 +525,13 @@ describe('userPurge: a stuck page does not starve the rest of the organisation',
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push(e),
         heirOf: async () => HEIR,
         users: () => ({
           stampDeletedAt: async () => 0,
+          getAny: async (_o: string, id: string) => people.find((p) => p._id === id) ?? null,
           async listPurgeDue(_o: string, _c: Date, limit: number, after?: { deletedAt: Date; id: string }) {
             pages.push(after?.id);
             return people
@@ -506,13 +579,14 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async (e) => void published.push((e.payload as { userId: string }).userId),
         heirOf: async () => HEIR,
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [person(U1, 0), person(U2, 1)],
+          getAny: async (_o: string, id: string) => person(id, id === U1 ? 0 : 1),
           setPurgeState: async (_o: string, id: string) => {
             writes.push(id);
             return true;
@@ -542,7 +616,8 @@ describe('userPurge: an eligibility hook that fails', () => {
     const r = await w.task.runBatch(ctx(false, { attempts }));
     expect(r).to.deep.include({ processed: 2, failed: 1, skipped: 0 });
     expect(w.published).to.deep.equal([U2]);
-    expect(w.writes).to.deep.equal([U2]);
+    // The mark that it starts, then its request.
+    expect(w.writes).to.deep.equal([U2, U2]);
     expect(r.cursor).to.deep.equal({ org: ORG });
     expect(attempts.attempts(`user:${U1}`)).to.equal(1);
     expect(attempts.attempts(`user:${U2}`)).to.equal(0);
@@ -586,13 +661,14 @@ describe('userPurge: an eligibility hook that fails', () => {
     const task = createUserPurgeTask(
       { get: async <T>() => JSON.stringify({ state: 'done', counts: {} }) as T, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [{ ...person(U1, 0), purge: { heirUserId: HEIR, requestedAt: NOW.getTime() - 60_000 } }],
+          getAny: async () => person(U1, 0),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => {
             steps.push('hardDelete');
@@ -648,7 +724,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       };
       const r = await w.task.runBatch(ctx());
       expect(r.failed).to.equal(1);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
       expect(w.row?.purge?.attempts).to.equal(purge?.attempts);
     });
   }
@@ -679,7 +755,7 @@ describe('userPurge: a batch the runner gives up on', () => {
       await w.task.runBatch(ctx(false, { signal: controller.signal })).catch(() => undefined);
       expect(w.calls).to.not.include('request');
       expect(w.published).to.have.length(0);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
     }
   });
 
@@ -708,7 +784,7 @@ describe('userPurge: a batch the runner gives up on', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => {
           controller.abort(stopped());
           return [ORG];
@@ -719,6 +795,7 @@ describe('userPurge: a batch the runner gives up on', () => {
             return 0;
           },
           listPurgeDue: async () => [],
+          getAny: async () => null,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -735,7 +812,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
     const task = createUserPurgeTask(
       { get: async () => null, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         appendEvent: async () => undefined,
         heirOf: async () => HEIR,
@@ -744,6 +821,7 @@ describe('userPurge: an eligibility check that outruns the batch', () => {
           listPurgeDue: async () => [
             { _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED } as UserDto,
           ],
+          getAny: async () => ({ _id: U1, orgId: ORG, email: 'u1@test.local', isDeleted: true, deletedAt: DELETED }),
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -802,7 +880,7 @@ describe('userPurge: a store whose units of work cannot roll back', () => {
       };
       const r = await w.task.runBatch(ctx());
       expect(r.failed).to.equal(1);
-      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt);
+      expect(w.row?.purge?.requestedAt).to.equal(purge?.requestedAt ?? STARTED);
       expect(w.row?.purge?.attempts).to.equal(purge?.attempts);
 
       w.on.publish = undefined;
@@ -1002,6 +1080,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const controller = new AbortController();
     const calls: string[] = [];
     setConversationRepository({
+      listOwnedForHandover: async () => [],
       softDeleteByOwner: async () => {
         calls.push('chats');
         controller.abort(new Error('batch took too long'));
@@ -1022,6 +1101,17 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     expect(calls).to.deep.equal(['chats']);
   });
 
+  it('erases no chat when it cannot tell which ones others can open', async () => {
+    const calls: string[] = [];
+    setConversationRepository({
+      listOwnedForHandover: async () => { throw new Error('no answer'); },
+      softDeleteByOwner: async () => void calls.push('chats'),
+    } as never);
+    const failed = await eraseUserDocs({ _id: U1, orgId: ORG, email: 'u1@test.local' } as UserDto, DELETED).catch((e: Error) => e.message);
+    expect(failed).to.equal('no answer');
+    expect(calls).to.deep.equal([]);
+  });
+
   it('hands its signal to the settlement of the projects', async () => {
     const controller = new AbortController();
     const settle = sinon.stub(lifecycle, 'settleProjectsForDataDelete').callsFake(async () => {
@@ -1029,7 +1119,7 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
       return { transferred: 0, deleted: 0 };
     });
     const calls: string[] = [];
-    setConversationRepository({ softDeleteByOwner: async () => void calls.push('chats') } as never);
+    setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: async () => void calls.push('chats') } as never);
     try {
       let failed = false;
       await eraseUserDocs(
@@ -1055,12 +1145,13 @@ describe('userPurge: erasing the documents of a batch the runner gave up on', ()
     const task = createUserPurgeTask(
       { get: async <T>() => w.kv.get(key) as T, delete: async () => undefined },
       {
-        chatsTakenFrom: async () => [],
+        settleChats: async () => [],
         orgs: async () => [ORG],
         heirOf: async () => HEIR,
         users: () => ({
           stampDeletedAt: async () => 0,
           listPurgeDue: async () => [w.row!],
+          getAny: async () => w.row,
           setPurgeState: async () => true,
           hardDeleteIfStillDeleted: async () => true,
         }),
@@ -1094,7 +1185,7 @@ describe("userPurge: the person's own documents", () => {
       calls.push(`${name}:${String(args[0])}:${String(args[1])}`);
       return 0;
     };
-    setConversationRepository({ softDeleteByOwner: note('chats') } as never);
+    setConversationRepository({ listOwnedForHandover: async () => [], softDeleteByOwner: note('chats') } as never);
     setSemanticSearchRepository({ deleteVisible: note('searches') } as never);
     setActivityRepository({ deleteForUser: note('activities') } as never);
     setAgentCallEraser(note('agentCalls'));

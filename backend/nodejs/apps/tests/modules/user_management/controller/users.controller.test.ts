@@ -6,6 +6,7 @@ import bcrypt from 'bcryptjs';
 import { expect } from 'chai';
 import sinon from 'sinon';
 import mongoose from 'mongoose';
+import * as userLifecycle from '../../../../src/modules/user_management/services/user-lifecycle.service';
 import { UserController, USER_DELETE_NOT_RECORDED, USER_PROMOTED_DURING_DELETE, isValidEmail } from '../../../../src/modules/user_management/controller/users.controller';
 import { BadRequestError, ConflictError, NotFoundError, ServiceUnavailableError } from '../../../../src/libs/errors/http.errors';
 import * as userAdminService from '../../../../src/modules/user_management/services/user-admin.service';
@@ -151,7 +152,7 @@ describe('UserController', () => {
     setOAuthTokenRepository(tokenRepo as unknown as OAuthTokenRepository);
     setDelegationRepository({ revokeAllForSubject: sinon.stub().resolves(0) } as never);
     setSessionFamilyRepository(new InMemorySessionFamilies());
-    setProjectRepository({ transferOwner: sinon.stub().resolves([]) } as never);
+    setProjectRepository({ transferOwner: sinon.stub().resolves([]), list: async () => ({ rows: [], total: 0 }) } as never);
     mockConfig = {
       frontendUrl: 'http://localhost:3000',
       scopedJwtSecret: 'test-secret',
@@ -2835,6 +2836,7 @@ describe('UserController', () => {
         stubOAuthAppsForDeletedUser([]);
         sinon.stub(UserCredentials, 'updateOne').resolves({} as any);
         const removal = stubRemovalOf(mockUser);
+        const projectsMoved = sinon.stub(userLifecycle, 'deactivateUser').resolves({ heirUserId: null, handedOverProjects: [] });
         const erasers = principalErasers('modules/user_management/controller/users.controller.ts#deleteUser', () => mockUser.isDeleted);
         const { modelAccounts, schedules, memories, engineSignIns, personalInstances } = erasers.byField as Record<string, any>;
         // Checked first, writing nothing; handed over only after the steps that wait on the connectors service, so a
@@ -2847,6 +2849,7 @@ describe('UserController', () => {
             });
         const handOverUser = sinon.stub().callsFake(async () => {
           expect(erasers.calls.map((c) => c.hook), 'only the personal instances before the hand-over').to.deep.equal(['eraseUser']);
+          expect(projectsMoved.called, 'after the projects, whose new owner takes their conversations').to.equal(true);
           return { erased: 1, transferred: 1 };
         });
         const deleting = new UserController(
@@ -3370,7 +3373,7 @@ describe('UserController', () => {
         owner = to;
         return ['p1'];
       });
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({ transferOwner, list: async () => ({ rows: [], total: 0 }) } as never);
       (UserCredentials.updateOne as sinon.SinonStub).onFirstCall().rejects(new Error('store down'));
 
       await controller.deleteUser(req, res, next);
@@ -3390,7 +3393,7 @@ describe('UserController', () => {
       const heir = '507f1f77bcf86cd7994390aa';
       req.user._id = req.user.userId = heir;
       const transferOwner = sinon.stub().resolves(['p1']);
-      setProjectRepository({ transferOwner } as never);
+      setProjectRepository({ transferOwner, list: async () => ({ rows: [], total: 0 }) } as never);
       mockEventService.publishEvent.onFirstCall().callsFake(async () => {
         expect(mockUser.isDeleted).to.be.true;
         // Restored at this moment: what goes back is then the restore's to do.

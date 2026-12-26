@@ -8,10 +8,13 @@
  */
 import 'reflect-metadata';
 import { expect } from 'chai';
+import sinon from 'sinon';
 import { randomUUID } from 'node:crypto';
 import { getConversationRepository } from '../../../src/libs/repositories/conversation';
 import { setNotificationRepository } from '../../../src/libs/repositories/notification';
 import { PgNotificationRepository } from '../../../src/libs/repositories/notification/pg';
+import { getProjectRepository, setProjectRepository } from '../../../src/libs/repositories/project';
+import { PgProjectRepository } from '../../../src/libs/repositories/project/pg';
 import { setOutboxRepository } from '../../../src/libs/repositories/outbox';
 import { PgOutboxRepository } from '../../../src/libs/repositories/outbox/pg';
 import { newObjectId } from '../../../src/libs/repositories/pg-util';
@@ -24,12 +27,31 @@ import {
   PgOrgData,
   PgPrincipalErasureJobs,
 } from '../../../src/libs/repositories/agent-harness/principal-erasure/pg';
+import { PgUnitOfWork } from '../../../src/libs/repositories/pg';
+import { setActivityRepository } from '../../../src/libs/repositories/activity';
+import { setPictureRepository } from '../../../src/libs/repositories/picture';
+import { setResetLinkRepository } from '../../../src/libs/repositories/reset-link';
+import { setSemanticSearchRepository } from '../../../src/libs/repositories/semantic-search';
+import { setSessionFamilyRepository } from '../../../src/libs/repositories/session-family';
+import { setSlackUserLinkRepository } from '../../../src/libs/repositories/slack-user-link';
+import { ProjectService } from '../../../src/modules/projects/services/project.service';
 import { PgErasureJobStore } from '../../../src/libs/repositories/agent-harness/session-erasure/pg';
 import { PrincipalDeletionService } from '../../../src/modules/user_management/services/principal-deletion.service';
 import { PgWorkspaceRepository } from '../../../src/libs/repositories/agent-harness/workspace/pg';
+import { expectProjectChatsPassOn, expectSharedChatOutlivesItsProject, expectUnknownProjectChatsStay, purgeAccount, type HandOverWorld } from './support/project-chats-hand-over';
 import { describeOrgDeletionDataContract, SeedUser } from './support/org-deletion-data-contract';
 import { usePgIdentityRepositories } from './support/harness-pg-identity';
 import { PgStack, boundStore, inOrg, pgBins, pgSuite, resetHarnessPg, startHarnessPg, transactAs } from './support/harness-pg';
+
+/** What an account's purge erases besides its chats: chosen anew by `DOC_STORE`, whatever an earlier suite left. */
+const chooseStoresAnew = (): void => {
+  setActivityRepository();
+  setPictureRepository();
+  setResetLinkRepository();
+  setSemanticSearchRepository();
+  setSessionFamilyRepository();
+  setSlackUserLinkRepository();
+};
 
 for (const bin of pgBins()) {
   pgSuite(`org and person deletion on PostgreSQL (${bin}) behind PgBouncer`, function () {
@@ -42,8 +64,10 @@ for (const bin of pgBins()) {
       restore = usePgIdentityRepositories();
       setNotificationRepository(new PgNotificationRepository());
       setOutboxRepository(new PgOutboxRepository());
+      setProjectRepository(new PgProjectRepository());
       docStore = process.env.DOC_STORE;
       process.env.DOC_STORE = 'postgres';
+      chooseStoresAnew();
     });
     after(async () => {
       if (docStore === undefined) delete process.env.DOC_STORE;
@@ -51,6 +75,8 @@ for (const bin of pgBins()) {
       restore?.();
       setNotificationRepository();
       setOutboxRepository();
+      setProjectRepository();
+      chooseStoresAnew();
       await stack?.stop();
     });
 
@@ -160,6 +186,45 @@ for (const bin of pgBins()) {
         );
         expect(roots.map((r) => r.workspace_id), 'only the moved conversation is retired').to.deep.equal([`ws:${shared}`]);
         expect(roots[0]!.doc).to.deep.include({ retired: true, principal: admin, revision: 0 });
+      });
+
+      const projectWorld = async (): Promise<Omit<HandOverWorld, 'remove'>> => ({
+        org: await seedOrg(),
+        otherOrg: await seedOrg(),
+        inOrg,
+        user: (org, role) => seedUser(org, { role }),
+      });
+
+      it('a conversation open to a project passes to whoever holds the project, and its files stay open to its people', async () => {
+        await expectProjectChatsPassOn({
+          ...(await projectWorld()),
+          remove: (org, userId, by) => inOrg(org, () => service().handOverUser(org, userId, by)),
+        });
+      });
+
+      it('where the removal handed nothing over, the purge of the account does it before it erases anything', async () => {
+        const w = await projectWorld();
+        await expectProjectChatsPassOn({ ...w, remove: (org, userId, by) => purgeAccount(w, org, userId, by) });
+      });
+
+      it("a conversation shared by name outlives the project that is deleted with its owner's data", async () => {
+        // The service takes its unit of work when it is loaded, before this suite chooses the store: the same two writes in one of this store's.
+        const deleted = sinon.stub(ProjectService, 'markDeletedFor').callsFake((org, projectId, by) =>
+          new PgUnitOfWork().run(async (tx) => {
+            await getConversationRepository().softDeleteProjectSessions(org, projectId, by, tx);
+            return (await getProjectRepository().markDeleted(projectId, by, tx)) !== null;
+          }),
+        );
+        try {
+          await expectSharedChatOutlivesItsProject(await projectWorld());
+          expect(deleted.calledOnce).to.equal(true);
+        } finally {
+          deleted.restore();
+        }
+      });
+
+      it('at the purge, a conversation in a project only its new owner can open is neither handed over nor erased', async () => {
+        await expectUnknownProjectChatsStay(await projectWorld());
       });
     });
 
