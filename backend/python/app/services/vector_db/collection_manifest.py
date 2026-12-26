@@ -119,7 +119,8 @@ class CollectionManifestStore:
         self._own_raw: dict[str, object] = {}
         self._legacy_unusable = False
         self._malformed: dict[str, object] = {}
-        self._kept: set[str] = set()
+        # Unreadable entries that name a model (see _read): collection -> the model it names.
+        self._kept: dict[str, str] = {}
 
     @property
     def config_service(self):  # noqa: ANN201
@@ -145,6 +146,12 @@ class CollectionManifestStore:
     ) -> ManagedCollection | None:
         """One entry. ``raise_if_unreadable`` raises when the store cannot be read: a caller that acts on absence needs it."""
         return (await self._read(fresh=fresh, raise_if_unreadable=raise_if_unreadable)).get(name)
+
+    def unreadable_models(self) -> dict[str, str]:
+        """The models named by entries the last read could not use (see ``_read``), by collection. They are not entries
+        (``get`` and ``list`` leave them out), but which model built the collection still decides who may write and
+        search it: a write of that model replaces the entry, any other model is refused."""
+        return dict(self._kept)
 
     async def record(self, entry: ManagedCollection, *, only_if_absent: bool = False) -> bool:
         """Add or update one entry, never touching another collection's. Answers whether it wrote.
@@ -353,7 +360,7 @@ class CollectionManifestStore:
             legacy_unusable = True
         legacy_names = set(raw)
         malformed: dict[str, object] = {}
-        kept: set[str] = set()
+        kept: dict[str, str] = {}
         # A collection's own key replaces what the whole-map value says of it; a tombstone removes it.
         merged = {**raw, **{name: payload for name, payload in own.items() if payload is not None}}
         entries: dict[str, ManagedCollection] = {}
@@ -380,7 +387,7 @@ class CollectionManifestStore:
                     self._logger.warning(
                         "Leaving unreadable collection manifest entry for %s: it names an embedding model", name
                     )
-                    kept.add(name)
+                    kept[name] = payload["embedding_model"]
                     continue
                 self._logger.warning(
                     "Dropping malformed collection manifest entry for %s", name

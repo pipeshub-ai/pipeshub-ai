@@ -621,7 +621,8 @@ class CollectionRegistry:
         existing = await self._manifest_store.get(name, fresh=True, raise_if_unreadable=True)
         # No entry is an index the manifest never named: judged like an entry that names no model. Recording the new
         # model would relabel vectors of the old one: the write is refused instead.
-        stored = existing.embedding_model if existing else None
+        # An entry the read could not use still names the model that built the collection (no await since the read).
+        stored = existing.embedding_model if existing else self._manifest_store.unreadable_models().get(name)
         if not same_embedder(stored, ctx.embedding_model) and await self._holds_points(name):
             raise EmbedderMismatchError(name)
         epochs = self._pins().epochs
@@ -943,7 +944,8 @@ class CollectionRegistry:
                 sanitize_collection_name(name)
                 for name in self._strategy.resolve_read_collections(ctx, managed)
             ]
-        models = {entry.name: entry.embedding_model for entry in managed}
+        # An entry the listing could not use still names the model that built the collection (no await since the read).
+        models = {**self._manifest_store.unreadable_models(), **{entry.name: entry.embedding_model for entry in managed}}
         for name in candidates:
             stored = models.get(name)
             # An index that names no model is judged only once it holds vectors: before the first write there is

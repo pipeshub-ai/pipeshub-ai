@@ -14,6 +14,7 @@ from app.services.vector_db.collection_manifest import (
 )
 from app.services.vector_db.collection_registry import CollectionRegistry
 from app.services.vector_db.const.const import CONTENT_REV_FIELD, EMBED_KEY_FIELD
+from app.services.vector_db.embedder_fingerprint import EmbedderMismatchError
 from app.services.vector_db.models import CollectionConfig, VectorCollectionInfo
 from app.services.vector_db.strategies.single import SingleCollectionStrategy
 from app.services.vector_db.strategy import (
@@ -1008,3 +1009,51 @@ class TestDropMovesTheEpochTwice:
         assert state["n"] == 4  # the first, then three attempts at the second
         assert len(confirmed) == 1  # the drop did happen: its reset is confirmed, so its old token is retired
         vdb.create_collection.assert_not_awaited()  # not created over a cleanup that is reported failed; the next writer creates it
+
+
+class TestADamagedEntryNamingItsModel:
+    """An entry this release cannot read but that names the collection's model is kept (it is the only statement of
+    which model built the collection). The registry must judge writes and searches by that model: a write of the same
+    model replaces the entry, a search of the same model is served, and another model is still refused."""
+
+    MODEL = "BAAI/bge-m3"
+
+    def _world(self):  # noqa: ANN202
+        config = _make_config_service()
+        damaged = {"name": "records", "embedding_model": self.MODEL}  # no dimension: this release cannot read it
+        vdb = _make_vdb(exists=True, dimension=1024)
+
+        async def holding_points(name):  # noqa: ANN202
+            present = name == "records"
+            return VectorCollectionInfo(name, exists=present, dense_dimension=1024 if present else None, points_count=235 * present)
+
+        vdb.get_collection_info.side_effect = holding_points
+        registry = _make_registry(vector_db_service=vdb, config_service=config)
+        return registry, config, damaged
+
+    @pytest.mark.asyncio
+    async def test_the_same_model_writes_and_searches_and_its_write_replaces_the_entry(self, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry, config, damaged = self._world()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", damaged)
+
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.MODEL)) == ["records"]
+        await registry.ensure_collection(RecordContext(org_id="org-1", embedding_model=self.MODEL), embedding_size=1024)
+
+        entry = await registry._manifest_store.get("records", fresh=True, raise_if_unreadable=True)
+        assert entry is not None and entry.embedding_model == self.MODEL and entry.embedding_dimension == 1024
+        assert await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model=self.MODEL)) == ["records"]
+
+    @pytest.mark.asyncio
+    async def test_another_model_is_still_refused(self, monkeypatch) -> None:
+        monkeypatch.setenv("PIPESHUB_AI_MODE", "cpu")
+        registry, config, damaged = self._world()
+        await config.set_config(MANIFEST_ENTRY_PREFIX + "records", damaged)
+
+        with pytest.raises(EmbedderMismatchError):
+            await registry.resolve_for_query(QueryContext(org_id="org-1", embedding_model="BAAI/bge-large-en-v1.5"))
+        with pytest.raises(EmbedderMismatchError):
+            await registry.ensure_collection(
+                RecordContext(org_id="org-1", embedding_model="BAAI/bge-large-en-v1.5"), embedding_size=1024
+            )
+        assert (await config.get_config(MANIFEST_ENTRY_PREFIX + "records")) == damaged
