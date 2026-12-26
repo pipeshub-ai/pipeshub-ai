@@ -11,8 +11,8 @@ inside a turn wait on one query instead of each issuing their own.
 `one_call()` and `call_memo()` do the same for the length of one tool call, for
 an answer the next call must read again (what the user can reach).
 
-`while_running()` keeps nothing: callers of one tool call or turn that ask at the
-same time wait on one lookup, and the next caller asks again.
+`while_running()` keeps nothing: callers of one tool call that ask at the same
+time wait on one lookup, and the next caller asks again.
 """
 from __future__ import annotations
 
@@ -112,13 +112,12 @@ _running: dict[tuple[int, asyncio.AbstractEventLoop, Hashable], _Running] = {}
 
 
 async def while_running(key: Hashable, compute: Callable[[], Coroutine[Any, Any, Any]]) -> Any:  # noqa: ANN401
-    """``compute()``, shared by the callers of one tool call (else of one turn) that ask for ``key`` while it runs.
+    """``compute()``, shared by the callers of one tool call that ask for ``key`` while it runs.
 
-    Outside both, every caller asks for itself: a request must not get an answer that another one began to read before a
-    change this request comes after. A caller that is cancelled leaves the lookup to the others; the last one ends it.
+    Outside one, every caller asks for itself, in a chat turn too: nobody gets an answer that another one began to read
+    before a change they come after. A caller that is cancelled leaves the lookup to the others; the last one ends it.
     """
-    call = _call.get()
-    scope = call if call is not None else _turn.get()
+    scope = _call.get()
     if scope is None:
         return await compute()
     # The scope's id is its own while an entry stands: the callers waiting on it hold the scope. A lookup can be waited
