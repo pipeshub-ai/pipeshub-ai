@@ -94,6 +94,9 @@ _SETTLE_FAILED = frozenset({"ack_failed", "commit_failed", "claim_lost"})
 # Pages fail concurrently (the page fan-out): the first page noted is the one whose exception propagated.
 _FIRST_WINS = ("exc", "page")
 _NOT_A_FAULT = frozenset({"shutdown", "cancelled"})
+# The reasons of a delivery handed back to wait, no attempt used. Any other reason of a skipped delivery that is read again
+# (requeue_failed, ack_failed, commit_failed, claim_lost) is a hand-back the broker did not settle.
+_HANDED_BACK = frozenset({"requeued", "rate_limited", "contended"})
 
 # Wrapper boundaries, in the order a record passes them.
 ADMITTED = "admitted"
@@ -431,17 +434,26 @@ def end_record(
         timeline.facts.clear()
 
 
-def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object]) -> None:
+def _consumed_outcome(outcome: str, disposition: object, reason: object) -> str:
+    """How ``message.consumed`` names the end of a delivery: a hand-back is ``requeued``, so it does not read as a failure."""
+    if disposition == "ack":
+        return outcome
+    if disposition == "retry" and outcome == "skipped" and reason in _HANDED_BACK:
+        return "requeued"
+    return str(disposition)
+
+
+def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object, object]) -> None:
     """The record's stages as ``indexing.stage.completed`` events and, for a timeline opened with its broker, the
     delivery as ``message.consumed``. Nothing is built when nobody listens."""
-    outcome, disposition, record_id = settled
+    outcome, disposition, reason, record_id = settled
     now = time.perf_counter()
     if timeline.broker is not None:
         broker_events.consumed(
             timeline.broker,
             timeline.topic,
             timeline.event_type,
-            outcome=outcome if disposition == "ack" else str(disposition),
+            outcome=_consumed_outcome(outcome, disposition, reason),
             duration_seconds=now - timeline.started,
             lag=timeline.lag_ms,
         )
@@ -464,8 +476,8 @@ def _announce_end(timeline: RecordTimeline, settled: tuple[str, object, object])
         )
 
 
-def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) -> tuple[str, object, object]:
-    """Writes the line; returns the record's ``(outcome, disposition, record id)`` as the line says them."""
+def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) -> tuple[str, object, object, object]:
+    """Writes the line; returns the record's ``(outcome, disposition, reason, record id)`` as the line says them."""
     facts = dict(timeline.facts)
     exc = facts.pop("exc", None)
     exc = exc if isinstance(exc, BaseException) else None
@@ -499,7 +511,7 @@ def _write_end(timeline: RecordTimeline, internal: str, logger: logging.Logger) 
         "code": code if isinstance(code := getattr(exc, "code", None), str) else None,
         **facts,  # noted facts win, record_id and event_type included (a stage job's record)
     }
-    settled = (outcome, disposition, fields["record_id"])
+    settled = (outcome, disposition, reason, fields["record_id"])
     log_unit_end(
         logger, INDEX_END, exc, level=level, error_class=cls,
         include_error_text=exc is None or not quotes_content(exc), **fields,
