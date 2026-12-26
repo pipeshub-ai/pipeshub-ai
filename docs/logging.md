@@ -1681,7 +1681,7 @@ metadata. The state is kept per process.
 |---|---|---|
 | `graph_db`, `vector_db` | `/health` | `timeout`, `request_failed`, `connector_refused` |
 | `redis` (the cache, whichever store holds it), `message_broker`, `mongodb` or `postgres`, `kv_store` (etcd only) | `/health` | `timeout`, `check_failed` |
-| `query`, `connector` | `/health/services` | `timeout`, `request_failed`, `connection_refused`, `degraded` (a 200 that says so, which this route counts as unhealthy), `unexpected_answer` |
+| `query`, `connector` | `/health/services` | `timeout`, `request_failed`, `connection_refused`, `degraded` (a 200 that says so), `unexpected_answer` |
 
 A service's answer body is never logged. The other Python services on `/health/services` do not make its answer unhealthy and
 write no line there. A store type the Python services have not written yet is DEBUG (the answer says `pending`). An unexpected failure of
