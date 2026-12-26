@@ -4212,12 +4212,53 @@ class TestTheConnectorsAccountLosesProductAccess:
         self, api, site_db, checkpoints, search, fresh_notification_memory,
     ) -> None:
         connector, _ = await self._licensed_then_unlicensed(api, site_db, checkpoints, search)
-        hold = dict(checkpoints.values_for(WITHDRAW_HOLD_KEY) or {})
+        # A hold a full sync left pending, written where ``absent_accounts_due`` reads it: a pass that counted it would
+        # clear it (nobody it holds is missing here).
+        hold = {"accounts": json.dumps(["acc-gone-1", "acc-gone-2"]), "seen": 1, "since": 1_700_000_000_000}
+        await connector.issues_sync_point.update_sync_point(WITHDRAW_HOLD_KEY, hold)
+        connector._notification_service.sent.clear()
 
         with pytest.raises(ReconnectRequiredError):
             await connector._link_users_groups_and_roles()
+        await drain_notifications(connector)
 
         assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-ana"]
         assert site_db.withdrawals_dropping_grants == [True]
         assert site_db.authenticator_unlinked
-        assert dict(checkpoints.values_for(WITHDRAW_HOLD_KEY) or {}) == hold, "the hold counts full syncs only"
+        stored = checkpoints.values_for(WITHDRAW_HOLD_KEY) or {}
+        assert {k: stored.get(k) for k in hold} == hold, "the hold counts full syncs only"
+        (notice,) = connector._notification_service.sent
+        assert "Jira product access" in notice["message"] and "reconnect" in notice["message"]
+
+    async def test_the_link_pass_withdraws_an_unlicensed_account_while_the_connector_keeps_access(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        two_users(api)
+        product_group_answers(api, ["acc-ana", "acc-bo"])
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        product_group_answers(api, ["acc-ana"])
+
+        await connector._link_users_groups_and_roles()
+
+        assert [u.source_user_id for u in site_db.withdrawn_users] == ["acc-bo"]
+        assert site_db.withdrawals_dropping_grants == [True]
+
+    async def test_a_confirmed_mass_drop_in_the_link_pass_warns_once(
+        self, api, site_db, checkpoints, search, fresh_notification_memory,
+    ) -> None:
+        stub_site(api)
+        users = many_users(api, 12)
+        product_group_answers(api, users)
+        connector, _ = await ready_connector(site_db, checkpoints)
+        await connector.run_sync()
+        connector._notification_service.sent.clear()
+        product_group_answers(api, [])
+
+        await connector._link_users_groups_and_roles()
+        await drain_notifications(connector)
+
+        assert sorted(u.source_user_id for u in site_db.withdrawn_users) == sorted(users)
+        (notice,) = mass_drop_notices(connector)
+        assert "12 of 12 linked Jira users no longer have Jira product access" in notice["message"]

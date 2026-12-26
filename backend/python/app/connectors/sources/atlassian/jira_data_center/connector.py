@@ -1781,7 +1781,12 @@ class JiraDataCenterConnector(JiraDataCenterPermissionsMixin, BaseConnector):
             await self._note_newly_listed(jira_users)
             if jira_users:
                 await self._link_app_users(jira_users, links)
-            await self._stop_if_account_unlicensed()
+            try:
+                await self._stop_if_account_unlicensed()
+            except ProductAccessLostError as e:
+                # No run_sync handler tells the owner here: the pass's caller only logs.
+                await self._notify_if_signed_out(e)
+                raise
             # Here too: the next full sync reads the stored accounts this pass already took out.
             await self._tell_mass_withdrawal()
             await self._sync_user_groups(jira_users)

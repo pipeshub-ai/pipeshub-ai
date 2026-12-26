@@ -4337,7 +4337,7 @@ class TestTheConnectorsAccountLosesProductAccess:
         self, jira, db, store, search,
     ) -> None:
         await self._licensed(jira, db, store, search)
-        connector, _ = await make_connector(db, store)
+        connector, notes = await make_connector(db, store)
         dc_lose_product_access(jira, myself=dc_myself())
         db.authenticator_unlinked = False
         since = len(jira.requests)
@@ -4349,6 +4349,8 @@ class TestTheConnectorsAccountLosesProductAccess:
                    for r in jira.requests[since:]), "the loss is confirmed before anyone loses access"
         assert {u.source_user_id for u in db.withdrawn_users} == set(LICENSED)
         assert db.authenticator_unlinked
+        (notice,) = notes.sent
+        assert "Jira product access" in notice["message"] and "reconnect" in notice["message"]
 
     async def test_a_confirmed_mass_drop_in_the_link_pass_warns_once(self, jira, db, store, search) -> None:
         stub_site(jira, search)

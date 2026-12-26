@@ -138,6 +138,8 @@ def _jira(cls: type) -> MagicMock:
     c._own_account_unlicensed = MagicMock(return_value=False)
     c._read_own_account = AsyncMock(return_value=(None, None))
     c._tell_mass_withdrawal = AsyncMock()
+    c._withdraw_ineligible_app_users = AsyncMock(return_value=0)
+    c._unlicensed_ids = MagicMock(return_value=set())
     return c
 
 

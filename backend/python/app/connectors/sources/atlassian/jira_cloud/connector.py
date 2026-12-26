@@ -2541,13 +2541,20 @@ class JiraConnector(JiraCloudPermissionsMixin, BaseConnector):
             await self._note_newly_listed(jira_users)
             if jira_users:
                 await self._link_app_users(jira_users)
+            # As a full sync does: access Jira took away goes now, not at the next full sync.
+            linked_before = len(self._stored_app_users)
+            withdrawn = await self._withdraw_ineligible_app_users(
+                jira_users, self._unlicensed_ids(listed, jira_users), full_sync=False)
             if self._own_account_unlicensed():
-                # As a full sync does before it stops: access Jira took away goes now, the authenticator's link too.
-                linked_before = len(self._stored_app_users)
-                withdrawn = await self._withdraw_ineligible_app_users(
-                    jira_users, self._unlicensed_ids(listed, jira_users), full_sync=False)
                 await self._link_authenticated_account()
-                await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
+                try:
+                    await self._stop_if_account_unlicensed(withdrawn=withdrawn, linked=linked_before)
+                except ProductAccessLostError as e:
+                    # No run_sync handler tells the owner here: the pass's caller only logs.
+                    await self._notify_if_signed_out(e)
+                    raise
+            # Here too: the next full sync reads the stored accounts this pass already took out.
+            await self._tell_mass_withdrawal(withdrawn=withdrawn, linked=linked_before)
             groups_members_map = await self._sync_user_groups(jira_users)
             # Only keys and leads are needed: skip the permission scheme read of every project.
             raw_projects = await self._list_projects_with_filter(*self._project_keys_filter())
