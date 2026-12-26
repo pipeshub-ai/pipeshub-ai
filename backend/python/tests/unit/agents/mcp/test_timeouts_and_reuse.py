@@ -276,7 +276,8 @@ class TestAListingDiscoversABoundedNumberOfServers:
             # The caller's deadline, not the ten seconds a server may take otherwise.
             assert asyncio.get_running_loop().time() - started == pytest.approx(0.2)
             assert sum(bool(entry["tools"]) for entry in listed["instances"]) == 1
-            assert sum(entry["toolsTimedOut"] for entry in listed["instances"]) == 2
+            late = [entry["toolsError"] for entry in listed["instances"] if entry["toolsTimedOut"]]
+            assert len(late) == 2 and all("limited to 0.2 seconds" in error for error in late)
 
         monkeypatch.setattr(mcp_servers, "LISTING_DISCOVERY_MIN_SECONDS", 0.05)
         run_on_virtual_time(main)
