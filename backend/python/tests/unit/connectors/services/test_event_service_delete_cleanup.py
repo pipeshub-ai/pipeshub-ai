@@ -123,7 +123,7 @@ class TestPartialDelete:
     async def test_failure_before_deleting_started_reverts(self) -> None:
         svc = _service({"success": False, "partial": False, "error": "read failed"})
 
-        assert await _delete(svc, MagicMock()) is False
+        assert await _delete(svc, MagicMock()) is True
 
         (nodes, _), _ = svc.graph_provider.batch_upsert_nodes.await_args
         assert nodes[0]["status"] is None
@@ -208,13 +208,13 @@ class TestConversationTextGoesWithTheConnector:
 
         svc = _service({"success": True})
         svc.graph_provider.get_records_by_status = AsyncMock(side_effect=ConnectionError("graph down"))
-        assert await _delete(svc, None) is False
+        assert await _delete(svc, None) is True  # put back
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
 
         svc = _service({"success": True})
         svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1")])
         with patch(f"{MODULE}.record_redaction_intent", AsyncMock(side_effect=RedactionIntentError("kv down"))):
-            assert await _delete(svc, None) is False
+            assert await _delete(svc, None) is True
         svc.graph_provider.delete_connector_instance.assert_not_awaited()
 
 
@@ -284,7 +284,7 @@ class TestDeleteNotices:
 
         svc.app_container.kafka_service = MagicMock(return_value=MagicMock(publish_notification=publish))
 
-        assert await self._delete_as(svc, "u1") is False
+        assert await self._delete_as(svc, "u1") is True
 
         [notice] = sent
         assert (notice["orgId"], notice["severity"], notice["recipientUserIds"]) == ("o1", "error", ["u1"])

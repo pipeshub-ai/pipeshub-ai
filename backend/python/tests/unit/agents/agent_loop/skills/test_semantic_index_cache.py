@@ -5,13 +5,14 @@ calls `rebuild()` each time."""
 import asyncio
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Awaitable, Iterator
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from app.agent_loop_lib.modules.providers.skills.base import SkillMetadata, SkillStatus
 from app.agents.agent_loop.skills import semantic_index as si
+from app.config.constants.ai_models import QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS
 from tests.support.log_capture import assert_text_free, failure_line
 from tests.support.provider_errors import SENTINELS, openai_error
 
@@ -230,8 +231,29 @@ class TestStalledEmbedderDoesNotHoldTheTurn:
         assert [m.skill.name for m in matches][:1] == ["invoice"]
 
     @pytest.mark.asyncio
+    async def test_a_turn_waits_less_for_its_query_than_a_save_does(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The query's wait delays the model's first call and has a fallback, so it does not borrow the
+        longer limit of a document search; saving a skill keeps that one."""
+        waits: list[float | None] = []
+
+        async def record(awaitable: Awaitable[object], timeout: float | None) -> object:
+            waits.append(timeout)
+            return await awaitable
+
+        embedder = _embedder()
+        embedder.aembed_query = AsyncMock(return_value=[1.0, 1.0, 1.0])
+        index = _index_with(embedder)
+        await index.rebuild([_skill("a")])
+        monkeypatch.setattr(si.asyncio, "wait_for", record)
+
+        await index.search("a")
+        await index.add_entry(_skill("b"))
+
+        assert waits == [3.0, QUERY_EMBEDDING_ATTEMPT_TIMEOUT_SECONDS]
+
+    @pytest.mark.asyncio
     async def test_adding_a_skill_gives_up(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(si, "SKILL_QUERY_EMBED_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(si, "SKILL_SAVE_EMBED_TIMEOUT_SECONDS", 0.05)
         embedder = _embedder()
         embedder.aembed_query = AsyncMock(side_effect=_never)
         index = _index_with(embedder)

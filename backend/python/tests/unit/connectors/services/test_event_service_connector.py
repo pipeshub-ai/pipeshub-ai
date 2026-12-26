@@ -1539,9 +1539,18 @@ class TestHandleDelete:
             result = await service._handle_delete("gmail", {
                 "orgId": "org1", "connectorId": "c1", "previousIsActive": True
             })
-            assert result is False
-            # Verify revert was attempted
+            # Put back and done: False would have the event delivered again and delete the connector that was kept.
+            assert result is True
             assert service.graph_provider.batch_upsert_nodes.await_count >= 1
+
+    @pytest.mark.asyncio
+    async def test_a_partial_delete_whose_next_read_fails_is_not_put_back(self, service) -> None:
+        app = {"_key": "c1", "status": "DELETING"}
+        service.graph_provider.get_document = AsyncMock(side_effect=[app, ConnectionError("store down"), app])
+        service.graph_provider.delete_connector_instance = AsyncMock(return_value={"success": False, "partial": True, "error": "x"})
+        with current_coordinator():
+            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1", "previousIsActive": True}) is False
+        service.graph_provider.batch_upsert_nodes.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_a_delete_event_naming_another_org_changes_nothing(self, service) -> None:
@@ -1790,7 +1799,7 @@ class TestHandleDelete:
         service.app_container.config_service.return_value = config_svc
         with current_coordinator() as mock_stm:
             mock_stm.cancel_sync = AsyncMock()
-            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is False
+            assert await service._handle_delete("gmail", {"orgId": "org1", "connectorId": "c1"}) is True  # put back
 
         assert "/services/lateWriteSweep/pending/org1/c1/r" not in written
         service.graph_provider.delete_connector_instance.assert_not_awaited()
@@ -1808,7 +1817,7 @@ class TestHandleDelete:
             result = await service._handle_delete(
                 "gmail", {"orgId": "org1", "connectorId": "c1", "previousIsActive": True},
             )
-        assert result is False
+        assert result is True
         service.graph_provider.delete_connector_instance.assert_not_awaited()
         assert service.graph_provider.batch_upsert_nodes.await_count >= 1  # status reverted
 
