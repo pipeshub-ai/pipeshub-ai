@@ -88,6 +88,15 @@ class FakeGraph:
             if bool(doc.get("isExternal")) == is_external and (not active or doc.get("isActive"))
         ]
 
+    async def get_org_apps(
+        self, org_id: str, *, active_only: bool = True, app_type: str | None = None, raise_on_error: bool = False,
+        app_ids: list[str] | None = None, transaction: str | None = None,
+    ) -> list[dict]:
+        return [
+            dict(doc) for doc in self.docs[APPS].values()
+            if doc.get("orgId", org_id) == org_id and (not active_only or doc.get("isActive"))
+        ]
+
     async def get_entity_index_candidate(
         self, collection: str, marker: str, *, sweep_before: int | None = None,
         transaction: str | None = None, state_field: str = EntityIndexState.STATE,
@@ -999,6 +1008,109 @@ class TestSweep:
         graph.docs[ORGS]["org-1"] = _done_org()
         assert await _rebuilder(graph, store).tick() == "idle"
         assert store.page_calls == []
+
+
+def _given_up(marker: str, /, **extra: object) -> dict[str, Any]:
+    return {
+        EntityIndexState.STATE: marker, EntityIndexState.TARGET: marker, EntityIndexState.EXHAUSTED: True,
+        EntityIndexState.ATTEMPTS: MAX_ATTEMPTS, EntityIndexState.FAILURES: 1,
+        EntityFacetsState.STATE: ENTITY_FACETS_MARKER, **extra,
+    }
+
+
+class TestTheSweepQueuesGivenUpPassesAgain:
+    """An outage longer than a pass's retries must delay the pass, not lose it."""
+
+    async def test_a_group_whose_writes_failed_through_every_attempt_is_written_after_the_next_sweep(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1")
+        graph.docs[ORGS]["org-1"] = _done_org()
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        store.fail_ids = {"g1"}
+        rebuilder = _rebuilder(graph, store)
+        await _run_until_idle(rebuilder)
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+        store.fail_ids = set()
+        store.upserts.clear()
+        assert await rebuilder.tick() == "idle"  # not before the sweep is due
+        graph.docs[ORGS]["org-1"][EntityIndexState.SWEPT_AT] = NOW - mod.SWEEP_INTERVAL_MS - 1
+        outcomes = await _run_until_idle(rebuilder)
+
+        assert outcomes[0] == "sweep" and "connector" in outcomes
+        assert [e.entity_id for e in store.written()] == ["g1"]
+        assert app[EntityIndexState.STATE] == MARKER
+        assert app[EntityIndexState.EXHAUSTED] is False and app[EntityIndexState.FAILURES] == 0
+
+    async def test_the_orgs_own_given_up_pass_runs_again(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**_given_up(ORG_MARKER))
+        graph.sources[(USERS, "org-1")] = [{"_key": "u1", "name": "Ann Lee"}]
+        graph.membership[("person", "u1")] = {"connectorIds": ["c1"], "recordGroupIds": []}
+        outcomes = await _run_until_idle(_rebuilder(graph, store))
+
+        assert outcomes[0] == "sweep" and "taxonomy" in outcomes and outcomes.count("sweep") == 1
+        assert [e.entity_id for e in store.written()] == ["u1"]
+        org = graph.docs[ORGS]["org-1"]
+        assert org[EntityIndexState.STATE] == ORG_MARKER and org[EntityIndexState.EXHAUSTED] is False
+
+    async def test_a_pass_that_still_fails_gets_one_attempt_per_sweep(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.sources[(GROUPS, "app-1")] = [{"_key": "g1", "name": "Eng", "orgId": "org-1"}]
+        store.fail_ids = {"g1"}
+        await _run_until_idle(_rebuilder(graph, store))
+
+        assert len(store.upserts) == 1
+        app = graph.docs[APPS]["app-1"]
+        assert app[EntityIndexState.STATE] == MARKER and app[EntityIndexState.EXHAUSTED] is True
+
+    async def test_a_document_that_still_raises_is_given_up_at_its_first_error(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        rebuilder = _rebuilder(graph, store)
+        assert await rebuilder.tick() == "sweep"
+        graph.page_entity_index_source = AsyncMock(side_effect=RuntimeError("poison"))
+        with pytest.raises(RuntimeError):
+            await rebuilder.tick()
+        assert await rebuilder.tick() == "idle"
+        assert graph.docs[APPS]["app-1"][EntityIndexState.EXHAUSTED] is True
+
+    async def test_only_the_swept_orgs_given_up_connectors_are_touched(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[APPS]["app-2"] = _app("app-2", orgId="org-2", **_given_up(MARKER))
+        graph.docs[APPS]["app-3"] = _app("app-3", orgId="org-1", **_given_up(MARKER, **{EntityIndexState.EXHAUSTED: False}))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        # Even when the listing answers another org's app.
+        graph.get_org_apps = AsyncMock(return_value=[dict(d) for d in graph.docs[APPS].values()])
+        assert await _rebuilder(graph, store).tick() == "sweep"
+        assert [key for key, collection, _ in graph.updates if collection == APPS] == ["app-1"]
+
+    async def test_a_sweep_that_is_abandoned_queues_them_too(self) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[APPS]["app-1"] = _app(orgId="org-1", **_given_up(MARKER))
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        store.page_entity_points = AsyncMock(side_effect=RuntimeError("offset beyond 10000"))
+        rebuilder = _rebuilder(graph, store)
+        for _ in range(MAX_ATTEMPTS):
+            assert graph.docs[APPS]["app-1"][EntityIndexState.STATE] == MARKER
+            with pytest.raises(RuntimeError):
+                await rebuilder.tick()
+        assert await rebuilder.tick() == "connector"
+
+    async def test_a_failed_listing_does_not_hold_the_sweep(self, caplog) -> None:
+        graph, store = FakeGraph(), FakeStore()
+        graph.docs[ORGS]["org-1"] = _org(**{EntityIndexState.STATE: ORG_MARKER})
+        graph.get_org_apps = AsyncMock(side_effect=RuntimeError("db down"))
+        rebuilder = _rebuilder(graph, store)
+        with caplog.at_level(logging.WARNING, logger="entity-index-test"):
+            assert await rebuilder.tick() == "sweep"
+        assert [r.getMessage() for r in caplog.records] == ["entity_index_rebuild.requeue_failed"]
+        assert await rebuilder.tick() == "idle"
 
 
 # ---------------------------------------------------------------------------
