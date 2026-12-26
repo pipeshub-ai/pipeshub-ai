@@ -956,7 +956,7 @@ It is a bounded hybrid search beside the engine
   container, window, link, taxonomy entity), then the access check every
   row passes, then its row is read and evaluated in recall mode: a known
   contradicting fact (another assignee in the role, another status,
-  outside the window or container) drops it; what the graph cannot tell (no
+  another value of an attribute, outside the window or container) drops it; what the graph cannot tell (no
   person or organisation edge, no field, not classified, no extracted
   mention) makes it a possible match.
 - **Role carriers**: a missing person edge is unknown only for a record type
@@ -1016,7 +1016,10 @@ with possible matches to judge; `judge.JUDGE_ENABLED` switches it off.
   record id or virtual record id only, and a candidate is a row the access
   check already admitted, so nothing the user cannot open is sent. The
   whole prompt is held under `INPUT_TOKEN_BUDGET` (5,000 estimated tokens)
-  by cutting the longest passages first.
+  by cutting the longest passages first; where the known fields alone leave
+  a candidate nothing to quote from, the last candidates are not sent and
+  stay unclear. An enum option is given by its label, and by its id where
+  another option shares the label or no candidate holds the option.
 - **Model**: the `query`-role model at low effort, picked as
   `search_by_entities`' name check picks it (`get_llm_for_role`, which
   falls back to the default model when the role is unassigned); the chat's
@@ -1119,7 +1122,20 @@ after the engine, on the first page only).
   such a record is not handed to first-use classification.
 - **Deadline.** The text step has 4 seconds (`TEXT_DEADLINE_SECONDS`). A
   search that times out, fails or answers partially leaves the ranking
-  out and says so; the total stands.
+  out and says so; the total stands. The question's dense embed gets 2 of
+  them (`TEXT_EMBED_WAIT_SECONDS`, passed as `search_with_filters`'s
+  `dense_wait_seconds`). Past that, the same search runs its sparse leg alone
+  (same filter and access check, the sparse vector computed in the query
+  process) and the step is `words_only`: the answer says the order matches
+  words, not meaning (`WORDS_ONLY_RANKING` in `record_query/policy.py`), and
+  it is never reported as a ranking by meaning. The wait also ends 1 second
+  before the deadline (`TEXT_SEARCH_RESERVE_SECONDS`), however long the count
+  and the scope read took, and a second search of the same question does not
+  wait again. Ending the wait frees this search, not the embedding server: an
+  encode the server already started runs to its end there. A store that keeps no sparse
+  vectors (OpenSearch, Redis, a pgvector collection made without them), or a
+  question with no word the sparse index
+  keeps, leaves the ranking out (`did_not_run`, reason `timeout`).
 - **Text alone** (no `where`, no sources) ranks the records the user can open and is
   not a count; grouping, aggregates other than count, `describe` and
   `cursor` are refused with it. The ranking keeps to the conversation's

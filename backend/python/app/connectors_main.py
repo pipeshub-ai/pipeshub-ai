@@ -73,6 +73,7 @@ from app.connectors.core.sync.resume_claim import (
     own_clock_only,
     pod_clock_starts,
     publish_status_metrics,
+    queue_behind_run,
     resume_without_claim,
     store_clock_ready,
     store_decided,
@@ -158,9 +159,6 @@ from app.modules.demo_data.router import demo_data_router
 from app.plugins import load_plugins
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.services.messaging.config import (
-    ConsumerType,
-    MessageBrokerType,
-    Topic,
     get_message_broker_type,
 )
 from app.services.messaging.kafka.utils.utils import KafkaUtils
@@ -756,16 +754,8 @@ async def _queue_failed_start(graph_provider: IGraphDBProvider, logger: logging.
     on QUEUED. A covered one is left alone, since a flag would make the run already serving it repeat, and so is a connector
     that could not be built: the drain would re-publish an init that fails the same way."""
     try:
-        await graph_provider.update_node(
-            connector_id,
-            CollectionNames.APPS.value,
-            {
-                "status": AppStatus.QUEUED.value,
-                ConnectorStateKeys.PENDING_RESYNC: True,
-                "queuedAtTimestamp": get_epoch_timestamp_in_ms(),
-                "updatedAtTimestamp": get_epoch_timestamp_in_ms(),
-            },
-        )
+        # Not over a run in progress (``queue_behind_run`` records the request on it instead): a blind QUEUED stopped that run.
+        await queue_behind_run(graph_provider, connector_id, logger=logger, trigger="failed_start")
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -1861,6 +1851,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:
         error_class.log_failure(logger, "bucket_group_link_migration.failed", e, step="start", include_error_text=False)
 
+    # Before syncs resume: GitHub, GitHub Teams, Box and SharePoint Online read their saved filters strictly, and read them leniently in the last release (v1.3.0),
+    # so a row that read ignored would stop their runs. Such a row moves to `legacyIgnoredFilters` (a date the old read kept stays active as that read had it)
+    # and a null row is dropped; on GitHub and GitHub Teams a pin or Include row is left and logged by connector id and key, and its run stops until the row is changed.
+    try:
+        from app.migrations.strict_filter_rows_migration import (
+            run_strict_filter_rows_migration,
+        )
+
+        await run_strict_filter_rows_migration(app_container.config_service(), graph_provider, logger)
+    except Exception as e:
+        logger.error(f"Strict filter rows migration failed: {e}", exc_info=True)
+
     # Before syncs resume: earlier Nextcloud syncs linked whoever had the Nextcloud profile email to the app.
     try:
         from app.migrations.nextcloud_user_app_edges_migration import (
@@ -1870,16 +1872,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await run_nextcloud_user_app_edges_migration(graph_provider, app_container.config_service(), logger)
     except Exception as e:
         logger.error(f"Nextcloud user-app edges migration failed: {error_text(e)}", exc_info=True)
-
-    # Earlier returns of a restored user's collections left the heir able to read them.
-    try:
-        from app.migrations.returned_kb_members_migration import (
-            run_returned_kb_members_migration,
-        )
-
-        await run_returned_kb_members_migration(graph_provider, app_container.config_service(), logger)
-    except Exception as e:
-        logger.error(f"Returned collection members migration failed: {e}", exc_info=True)
 
     # Before syncs resume: earlier syncs linked the creator of a Gmail/Drive Workspace or Dropbox team connector to the admin account its credentials act as.
     try:

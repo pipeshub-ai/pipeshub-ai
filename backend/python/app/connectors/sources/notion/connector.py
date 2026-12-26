@@ -894,9 +894,7 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
         """
         org_id = self.data_entities_processor.org_id
         self.logger.info(f"🚀 Starting Notion sync for org: {org_id}")
-        self._sync_incomplete = False
-        self._failed_pages = set()
-        self._failed_this_pass = set()
+        self._forget_last_run()
         self._user_listing = None
         await self.drop_authenticator_link_if_listed()
 
@@ -1734,6 +1732,12 @@ class NotionConnector(NotionPerUserPermissionsMixin, BaseConnector):
             if parent_id != record.parent_external_record_id:
                 again.append(obj)
         return again
+
+    def _forget_last_run(self) -> None:
+        """What a run notes about its own failures starts empty: a page left in ``_failed_this_pass`` is not tried again."""
+        self._sync_incomplete = False
+        self._failed_pages = set()
+        self._failed_this_pass = set()
 
     def _touch_tables_of(self, page: Record, stored: Record | None) -> None:
         """Have the tables this page is, or was, a row of indexed again: each renders its rows."""

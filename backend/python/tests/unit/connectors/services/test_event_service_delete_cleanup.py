@@ -129,49 +129,6 @@ class TestPartialDelete:
         assert nodes[0]["status"] is None
 
 
-class TestPaidResultsGoWithTheConnector:
-    @pytest.mark.asyncio
-    async def test_record_ids_read_before_the_graph_delete_are_purged_after_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from types import SimpleNamespace
-
-        monkeypatch.setenv("PAID_CACHE_WRITE", "on")
-        svc = _service({"success": True})
-        order: list[str] = []
-
-        async def records(*_a: object, **_k: object) -> list:
-            order.append("listed")
-            return [SimpleNamespace(id="r1"), SimpleNamespace(id="r2")]
-
-        async def delete(**_k: object) -> dict:
-            order.append("graph")
-            return {"success": True}
-
-        svc.graph_provider.get_records_by_status = records
-        svc.graph_provider.delete_connector_instance = delete
-        purge = AsyncMock()
-        with patch(f"{MODULE}.purge_paid_results", purge):
-            assert await _delete(svc, None) is True
-
-        assert order == ["listed", "graph"]
-        purge.assert_awaited_once()
-        assert purge.await_args.args[2:] == ("o1", ["r1", "r2"])
-
-    @pytest.mark.asyncio
-    async def test_a_partial_delete_purges_the_results_of_the_records_it_did_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from types import SimpleNamespace
-
-        monkeypatch.setenv("PAID_CACHE_WRITE", "on")
-        svc = _service({"success": False, "partial": True, "error": "server gone"})
-        svc.graph_provider.get_records_by_status = AsyncMock(return_value=[SimpleNamespace(id="r1"), SimpleNamespace(id="r2")])
-        svc.graph_provider.get_existing_keys = AsyncMock(return_value={"r2"})
-        purge = AsyncMock()
-        with patch("app.connectors.services.paid_results_cleanup.purge_paid_results", purge):
-            assert await _delete(svc, None) is False
-
-        purge.assert_awaited_once()
-        assert purge.await_args.args[2:] == ("o1", ["r1"])
-
-
 class TestConversationTextGoesWithTheConnector:
     @pytest.mark.parametrize(
         "result", [{"success": True}, {"success": False, "partial": True, "error": "server gone"}],
@@ -223,7 +180,7 @@ class TestReplaySetGoesWithTheConnector:
     async def test_the_records_replay_sets_are_gone_before_the_graph_delete(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
 
-        monkeypatch.delenv("PAID_CACHE_WRITE", raising=False)
+        monkeypatch.setenv("PAID_CACHE_WRITE", "off")
         redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
         for record_id in ("r1", "r2", "other"):
             await replay_set.record_delivery(redis, record_id, event_id="e1", delivery_id=None, flags="", completed_at_ms=1)

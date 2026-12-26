@@ -44,12 +44,21 @@ export interface InsertNewResult {
   refused: string[];
 }
 
+/**
+ * The types of notices about agent runs, workflows and the files made in chats and runs, as a regular expression both stores
+ * understand. A whole prefix, so that a new `AGENT_*` type is left out until somebody decides otherwise; every other
+ * type is listed with its reason in `tests/modules/notification/run-notice-types.test.ts`.
+ */
+export const RUN_NOTICE_TYPES = '^(AGENT|ARTIFACT)_';
+
 /** Whose notifications a call reads or changes. */
 export interface NotificationScope {
   orgId: string;
   userId: string;
   /** Chat notices (`chat.*`) are neither read nor changed: a token without `conversation:read`. */
   hideChatNotices?: boolean;
+  /** Notices of runs (`RUN_NOTICE_TYPES`) are neither read, counted nor changed: a token limited to certain knowledge. */
+  withoutRuns?: boolean;
 }
 
 /** A notification to store; ids are strings. */

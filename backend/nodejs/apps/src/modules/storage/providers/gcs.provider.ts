@@ -35,10 +35,9 @@ import {
   PAID_RESULT_CALL_DEADLINE_MS,
   withDeadline,
 } from '../utils/call-deadline';
-import { MAX_SIGNED_URL_TTL_SECONDS } from '../constants/constants';
+import { signedLinkLifetimeSeconds } from '../utils/signed-link-lifetime';
 import {
   gcsClient,
-  GCS_APPLICATION_DEFAULT,
   gcsFailure,
   gcsStatusOf,
   isNoSuchObject,
@@ -51,12 +50,8 @@ import { encodeRFC5987 } from '../utils/utils';
 
 export const GCS_HOST = 'storage.googleapis.com';
 
-/** With the server's identity Google signs the link itself, and only guarantees the key it used for 12 hours. */
-const ADC_LINK_MAX_MS = 12 * 60 * 60 * 1000;
-
 /** Files up to this size go in one request; larger ones use a resumable upload, watched as it goes. */
 const RESUMABLE_ABOVE_BYTES = 1024 * 1024;
-const DIRECT_UPLOAD_TTL_MS = 3600_000;
 /** Requests in flight at once for a batch of deletes. */
 const DELETE_CONCURRENCY = 16;
 /** Never a live generation, so a write conditional on it is refused (412), whether or not the object exists. */
@@ -93,7 +88,6 @@ const versionOf = (tag: string): { etag: string; generation?: string } => {
 class GoogleCloudStorageAdapter implements StorageServiceInterface {
   private readonly bucketName: string;
   private readonly bucket: Bucket;
-  private readonly maxLinkMs: number;
   /** How long one storage call may go unanswered, and a transfer may stand still (tests shorten it). */
   callDeadlineMs: number = PAID_RESULT_CALL_DEADLINE_MS;
   private readonly logger = Logger.getInstance({
@@ -115,10 +109,6 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     }
     try {
       this.bucketName = bucketName;
-      this.maxLinkMs =
-        authMethod === GCS_APPLICATION_DEFAULT
-          ? ADC_LINK_MAX_MS
-          : MAX_SIGNED_URL_TTL_SECONDS * 1000 - 1000;
       this.bucket = (
         client ?? gcsClient({ authMethod, serviceAccountKey })
       ).bucket(bucketName);
@@ -168,7 +158,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
   private async etagOf(key: string, metadata: FileMetadata): Promise<string> {
     const md5 = md5EtagOf(metadata);
     if (md5 !== null) return md5;
-    const url = await this.sign(key, { action: 'read', lifetimeMs: 60_000 });
+    const url = await this.sign(key, { action: 'read', lifetimeSeconds: 60 });
     // axios, so that the call is logged like every other (never its URL, which carries the signature).
     const response = await axios.get<Readable>(url, {
       // A range of an empty object cannot be satisfied.
@@ -351,25 +341,25 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
     );
   }
 
+  /** The only place a Google Cloud Storage link is signed: the expiry is set here, never by the caller. */
   private async sign(
     key: string,
     config: {
       action: 'read' | 'write';
-      lifetimeMs: number;
+      lifetimeSeconds: number | undefined;
       contentType?: string;
       extensionHeaders?: Record<string, string>;
       responseDisposition?: string;
     },
   ): Promise<string> {
-    const { lifetimeMs, ...rest } = config;
+    const { lifetimeSeconds, ...rest } = config;
     this.assertLinkable(key);
     // With the server's identity, signing is a call to Google's IAM service, so it has a deadline like any other.
     const [url] = await withDeadline(
       this.bucket.file(key).getSignedUrl({
         version: 'v4',
         ...rest,
-        // V4 links last at most seven days, counted from the signing time.
-        expires: Date.now() + Math.min(lifetimeMs, this.maxLinkMs),
+        expires: Date.now() + signedLinkLifetimeSeconds(lifetimeSeconds) * 1000,
       }),
       this.callDeadlineMs,
       'Google Cloud Storage link signing',
@@ -391,7 +381,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
         const stored: { extension?: string } = document;
         const url = await this.sign(key, {
           action: 'read',
-          lifetimeMs: expirationTimeInSeconds * 1000,
+          lifetimeSeconds: expirationTimeInSeconds,
           ...(fileName && {
             responseDisposition: `attachment; filename*=UTF-8''${encodeRFC5987(
               `${fileName}${stored.extension ?? ''}`,
@@ -446,7 +436,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
         data: {
           url: await this.sign(documentPath, {
             action: 'write',
-            lifetimeMs: DIRECT_UPLOAD_TTL_MS,
+            lifetimeSeconds: undefined,
           }),
         },
       }),
@@ -461,10 +451,13 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
       PresignedUrlError,
       'Failed to generate signed URL for Google Cloud Storage',
       async () => {
-        const lifetimeMs = options.expiresInSeconds * 1000;
+        const lifetimeSeconds = options.expiresInSeconds;
         if (options.method === 'GET') {
           return {
-            url: await this.sign(storageKey, { action: 'read', lifetimeMs }),
+            url: await this.sign(storageKey, {
+              action: 'read',
+              lifetimeSeconds,
+            }),
             headers: {},
           };
         }
@@ -477,7 +470,7 @@ class GoogleCloudStorageAdapter implements StorageServiceInterface {
         return {
           url: await this.sign(storageKey, {
             action: 'write',
-            lifetimeMs,
+            lifetimeSeconds,
             contentType,
             extensionHeaders,
           }),
