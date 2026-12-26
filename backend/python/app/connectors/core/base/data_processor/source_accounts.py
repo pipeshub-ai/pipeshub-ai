@@ -18,7 +18,6 @@ import asyncio
 import contextlib
 import contextvars
 import hashlib
-import math
 import time
 import uuid
 import weakref
@@ -114,6 +113,36 @@ def _holder_set(value: str | list[str]) -> set[str]:
 def _holder_value(accounts: set[str]) -> str | list[str]:
     """What ``reused`` keeps for an address: its one account, or the sorted list of the live accounts listed with it."""
     return next(iter(accounts)) if len(accounts) == 1 else sorted(accounts)
+
+
+# When dated data showed an account with an address: [first, last] in epoch ms, None where that is unknown.
+Span = list[int | None]
+
+
+def _merged(span: Span | None, other: Span) -> Span:
+    """Both spans as one; an unknown end stays unknown."""
+    if span is None:
+        return list(other)
+    return [None if a is None or b is None else pick(a, b) for pick, a, b in zip((min, max), span, other, strict=True)]
+
+
+def _span(value: object) -> Span:
+    return list(value) if isinstance(value, list) and len(value) == 2 else [None, None]  # noqa: PLR2004
+
+
+def _shown_after_all_others(units: list[set[str]], spans: dict[str, Span]) -> set[str] | None:
+    """The unit (one account, or live accounts listed together) first shown after every other one was last shown. None
+    when their times overlap or do not tell. It depends on the times only, so never on the order the data was read in."""
+    whole = []
+    for unit in units:
+        span: Span | None = None
+        for account in unit:
+            span = _merged(span, spans.get(account) or [None, None])
+        whole.append((unit, span or [None, None]))
+    for unit, (first, _) in whole:
+        if first is not None and all(last is not None and last < first for other, (_, last) in whole if other is not unit):
+            return unit
+    return None
 
 
 _SAVE_ATTEMPTS = 5
@@ -270,9 +299,9 @@ class SourceAccounts:
         # address -> the accounts that lost it to a new one; only a listing that shows one with it again takes it back
         self._retired: dict[int, dict[str, list[str]]] = {}
         self._other: dict[int, dict[str, dict[str, str]]] = {}   # re-used address -> {holding account: other id}
-        # address -> {account: epoch ms}: when a source that names accounts as they were (``before_grants`` times) first
-        # showed the account with the address, so one shown with it earlier never takes it back.
-        self._seen: dict[int, dict[str, dict[str, int]]] = {}
+        # address -> {account: Span}: when a source that names accounts as they were (``before_grants`` times) showed
+        # each account with the address, those that lost it too, until a listing says who holds it (``_dated``).
+        self._seen: dict[int, dict[str, dict[str, Span]]] = {}
         self._legacy: dict[str, str] = {}     # re-used addresses an earlier version saved in one value
         self._stored: dict[int, dict | None] = {}     # each bucket's value as read, for the compare-and-set
         self._deleted: dict[int, dict[str, str]] = {}  # deleted-account evidence no listing has reconciled yet
@@ -323,7 +352,9 @@ class SourceAccounts:
             self._retired[bucket] = _lower(stored.get("retired"))
             # Copied: ``note_other_ids`` changes them in place, and ``_stored`` must stay as read for the compare-and-set.
             self._other[bucket] = {e: dict(ids) for e, ids in _lower(stored.get("other")).items() if isinstance(ids, dict)}
-            self._seen[bucket] = {e: dict(at) for e, at in _lower(stored.get("seen")).items() if isinstance(at, dict)}
+            self._seen[bucket] = {
+                e: {a: _span(at) for a, at in spans.items()}
+                for e, spans in _lower(stored.get("seen")).items() if isinstance(spans, dict)}
             deleted[bucket] = self._deleted[bucket] = _lower(stored.get("deleted"))
             if self._epoch == epoch:   # else read before a change this process has seen: read again when wanted
                 self._read.add(bucket)
@@ -393,7 +424,7 @@ class SourceAccounts:
             if self._other.get(bucket):
                 value["other"] = {e: dict(ids) for e, ids in self._other[bucket].items()}
             if self._seen.get(bucket):
-                value["seen"] = {e: dict(at) for e, at in self._seen[bucket].items()}
+                value["seen"] = {e: {a: list(at) for a, at in spans.items()} for e, spans in self._seen[bucket].items()}
             if not await self.config_service.compare_and_set_config(
                 source_accounts_key(self.connector_id, bucket), self._stored.get(bucket), value,
             ):
@@ -469,6 +500,14 @@ class SourceAccounts:
                     if sid not in part.get(email, ()):
                         part[email] = sorted({*part.get(email, ()), sid})
                         changed.add(_bucket(email))
+                    # It held the address until now at the latest, so an account shown with it from now on follows it.
+                    spans = self._seen_of(email)
+                    if sid in self._holders(email) and (sid not in spans or _bucket(email) in changed):
+                        now = get_epoch_timestamp_in_ms()
+                        first, last = spans.get(sid) or [None, now]
+                        self._seen.setdefault(_bucket(email), {})[email] = {
+                            **spans, sid: [first, None if last is None else max(last, now)]}
+                        changed.add(_bucket(email))
                 if changed:
                     await self._update_marker(changed=True, deleted_checked=None, fresh=buckets, saving=True)
                 try:
@@ -517,30 +556,58 @@ class SourceAccounts:
         """The check ``before_link`` makes, for accounts a connector grants but does not list (a collaborator outside the
         source's directory, an end user): ``(address, source id)`` pairs from the data the grants come from, passed before
         those grants are written. A source whose data names an account as it was at some time (a past meeting's
-        participants) passes ``(address, source id, epoch ms or None)``, None where the time could not be read: the
-        account shown with the address later keeps it, whatever order the items are read in, and where the times cannot
-        tell the accounts apart (one unknown, both equal) neither is granted anything (``_dated``). A pair of two is the
-        source saying who holds the address now. A pair already known as it is (the account this connector remembers
-        for the address, or one of the live accounts holding it) costs nothing, so a page repeating known accounts reads
-        nothing; a dated pair still goes through when its time is earlier than the one noted for its account, or none is.
-        False as ``before_link``: the stored links could not be read."""
+        participants) passes ``(address, source id, epoch ms or None)``, None where the time could not be read. Such an
+        account holds the address only when it was first shown with it after every other account was last shown with
+        it, whatever order the items are read in; where the times overlap or cannot tell, nobody is granted anything
+        there (``_dated``). A pair of two is the source saying who holds the address now. A pair that says nothing new
+        costs nothing, so a page repeating known accounts reads nothing. False as ``before_link``: the stored links
+        could not be read."""
         fresh: dict[tuple[str, str], SimpleNamespace] = {}
         for address, source_id, *at in accounts:
             if not address or not (account := _account_id(source_id)):
                 continue
             email = address.lower()
-            dated = bool(at)
-            as_of = at[0] if dated and isinstance(at[0], int) and not isinstance(at[0], bool) else None
-            if _bucket(email) in self._read and (
-                    account in self._retired_of(email)
-                    or (account in self._holders(email) | _holder_set(self._holder(email) or [])
-                        and (not dated or as_of is None or self._seen_of(email).get(account, math.inf) <= as_of))):
+            shown = None
+            if at:
+                time_ms = at[0] if isinstance(at[0], int) and not isinstance(at[0], bool) else None
+                shown = [time_ms, time_ms]
+            if _bucket(email) in self._read and self._says_nothing_new(email, account, shown):
                 continue
-            known = fresh.setdefault((email, account), SimpleNamespace(
-                email=email, source_user_id=account, as_of=as_of, dated=dated))
-            if as_of is not None and (known.as_of is None or as_of < known.as_of):
-                known.as_of = as_of     # the earliest: when the source first showed this account with the address
+            known = fresh.setdefault((email, account), SimpleNamespace(email=email, source_user_id=account, shown=shown))
+            if shown is not None:
+                known.shown = _merged(known.shown, shown)
+        await self._widen(fresh)
         return await self.before_link(list(fresh.values()), asserted=True) if fresh else True
+
+    def _says_nothing_new(self, email: str, account: str, shown: Span | None) -> bool:
+        spans = self._seen_of(email)
+        if shown is None:
+            return account in self._holders(email) | _holder_set(self._holder(email) or []) | self._retired_of(email)
+        if account not in spans:
+            return account in self._retired_of(email)      # a listing gave the address to another account
+        return _merged(spans[account], shown) == spans[account]
+
+    async def _widen(self, fresh: dict[tuple[str, str], SimpleNamespace]) -> None:
+        """Save the new times of accounts nothing competes with, and take them out of ``fresh``: they need no judging, so
+        no read of the stored links. The marker stays: an older copy of these times only sends a pair here again."""
+        wanted = [key for key, pair in fresh.items()
+                  if pair.shown is not None and _bucket(key[0]) in self._read and key[1] in self._seen_of(key[0])]
+        if not wanted:
+            return
+        async with self._lock:
+            deleted = await self._load({_bucket(email) for email, _ in wanted})
+            alone = [(email, account) for email, account in wanted
+                     if set(self._seen_of(email)) == {account} == self._holders(email)
+                     and email not in deleted.get(_bucket(email), {}) and not self._withdrawn_of(email)]
+            for email, account in alone:
+                self._seen[_bucket(email)][email] = {
+                    account: _merged(self._seen_of(email)[account], fresh[email, account].shown)}
+            try:
+                await self._save({_bucket(email) for email, _ in alone}, deleted)
+            except _Conflict:
+                return      # another process saved a bucket: ``before_link`` reads them again and judges the pairs
+        for key in alone:
+            del fresh[key]
 
     def _seen_this_run(self, listed: list[tuple[str, str]]) -> tuple[str | None, dict[str, set[str]]]:
         """The sync run under way and the accounts listed with each address so far in it, these included. Outside a
@@ -668,27 +735,29 @@ class SourceAccounts:
                     self._pending.add(email)
                     seen.setdefault(email, set()).update(accounts)
                     grant_fence().unsettled.add(self)
-        # Asserted pairs from a source that dates them: (account, address) -> epoch ms, or None where it was unreadable.
-        shown_at: dict[tuple[str, str], int | None] = {}
+        # Asserted pairs from a source that dates them: (account, address) -> when it was shown with it.
+        shown: dict[tuple[str, str], Span] = {}
+        owed = False      # whether data already read has to be read again for its grants to be written
         if asserted:
             pairs: list[tuple[str | None, str]] = list(dict.fromkeys(listed))
             for u in users:
-                if u.email and (account := _account_id(u.source_user_id)) and getattr(u, "dated", False):
+                if u.email and (account := _account_id(u.source_user_id)) and getattr(u, "shown", None) is not None:
                     key = (account, u.email.lower())
-                    at = u.as_of if isinstance(u.as_of, int) else None
-                    shown_at[key] = at if key not in shown_at else (
-                        None if at is None or shown_at[key] is None else min(shown_at[key], at))
+                    shown[key] = _merged(shown.get(key), u.shown)
         else:
             pairs = [(None, email) for email in dict.fromkeys(email for _, email in listed)]
         for account, email in pairs:
-            if account is not None and account in self._retired_of(email):
+            at = shown.get((account, email)) if account is not None else None
+            # Retired with no times: a listing showed the address with another account, which no dated pair undoes.
+            if account is not None and account in self._retired_of(email) and (at is None or account not in self._seen_of(email)):
                 continue
             live = {account} if account is not None else seen[email]
             bucket = _bucket(email)
-            dated = account is not None and (account, email) in shown_at
-            at = shown_at.get((account, email)) if dated else None
-            if dated and await self._dated(email, account, at, fenced=fenced, changed=changed):
-                continue
+            if at is not None:
+                rewrite = await self._dated(email, account, at, fenced=fenced, changed=changed)
+                if rewrite is not None:
+                    owed = owed or rewrite
+                    continue
             old = deleted.get(bucket, {}).pop(email, None)       # the listing reconciles the deleted evidence
             if old is not None:
                 changed.add(bucket)
@@ -722,10 +791,14 @@ class SourceAccounts:
                 moved = False
             if moved and not fenced:
                 raise _NeedsFence
-            await self._judge(email, live, moved=moved, changed=changed)
+            await self._judge(email, live, moved=moved, changed=changed, dated=at is not None)
             if at is not None:
-                self._note_seen(email, account, at, changed)
+                self._seen.setdefault(bucket, {})[email] = {
+                    **self._seen_of(email), account: _merged(self._seen_of(email).get(account), at)}
+                changed.add(bucket)
             self._pending.discard(email)
+        if owed:
+            await self.processor.owe_full_sync(self.connector_id)
         if changed:
             await self._update_marker(changed=True, deleted_checked=None, fresh=touched, saving=True)
         await self._save(changed, deleted)
@@ -736,68 +809,66 @@ class SourceAccounts:
         )
         return True
 
-    def _seen_of(self, email: str) -> dict[str, int]:
+    def _seen_of(self, email: str) -> dict[str, Span]:
         return self._seen.get(_bucket(email), {}).get(email) or {}
 
-    def _note_seen(self, email: str, account: str, at: int, changed: set[int]) -> None:
-        """Keep when ``account`` was first shown with ``email``, for the accounts that hold it now only."""
-        bucket = _bucket(email)
-        holders = self._holders(email) | _holder_set(self._reused.get(bucket, {}).get(email) or [])
-        kept = {a: t for a, t in self._seen_of(email).items() if a in holders}
-        if account in holders:
-            kept[account] = min(kept.get(account, at), at)
-        if kept != self._seen_of(email):
-            if kept:
-                self._seen.setdefault(bucket, {})[email] = kept
-            else:
-                self._seen.get(bucket, {}).pop(email, None)
-            changed.add(bucket)
+    async def _dated(
+        self, email: str, account: str, at: Span, *, fenced: bool, changed: set[int]
+    ) -> bool | None:
+        """Note when ``account`` was shown with ``email``, and judge who holds the address by the times of every account
+        shown with it (``_shown_after_all_others``), the live accounts a listing gave together counting as one.
 
-    async def _dated(self, email: str, account: str, at: int | None, *, fenced: bool, changed: set[int]) -> bool:
-        """Judge a pair from a source that dates them, against the accounts holding ``email`` now. True when judged
-        here; False to judge it as any pair (nobody holds the address, ``account`` is a holder, or it was shown later
-        than every holder was first shown: the address moved to it).
+        None when no other account is known: the caller judges the pair as any other. Else whether data read before has to
+        be read again for its grants: the first time a holder's address is seen with another account
+        its PipesHub user's grants go, since one written by address alone may have been the other's, and an account
+        that gets an address nobody held was refused in what was read until now.
 
-        Shown before one of the holders: an earlier holder, noted as retired, its grants refused. Where the times cannot
-        tell (``at`` or a holder's time unknown, as for an account noted before times were kept or admitted by a
-        listing, or the same time) the address goes to nobody: every one of these accounts is retired and no grant to
-        the address is written until a listing shows who holds it. Either way, the first time the address is seen with
-        two accounts its PipesHub user's grants go, as for any change of hands: one written by address alone may have
-        been the earlier account's."""
-        holders = self._holders(email)
-        if not holders or account in holders:
-            return False
-        times = self._seen_of(email)
-        last = max(times[h] for h in holders) if all(h in times for h in holders) else None
-        if at is not None and last is not None and at > last:
-            return False
+        When the times overlap or do not tell (unknown, as for an account noted before times were kept or given by a
+        listing, or the same), nobody holds the address: every one of these accounts is retired, and no grant to it is
+        written until later times settle it or a listing shows who holds it."""
         bucket = _bucket(email)
         reused = self._reused.setdefault(bucket, {})
-        earlier = at is not None and last is not None and at < last
-        keep = holders if earlier else set()
-        if email not in reused or (not earlier and _holder_set(reused[email])):
+        holders = self._holders(email)
+        nobody = email in reused and not _holder_set(reused[email])
+        before = self._seen_of(email)
+        spans = {**before, account: _merged(before.get(account), at)}
+        others = set(spans) - holders
+        if not nobody and (not holders or not others):
+            return None
+        units = [{a} for a in spans] if nobody else [holders, *({a} for a in sorted(others))]
+        winner = _shown_after_all_others(units, spans)
+        # The holders keep it, another account takes it, or nobody holds it; and nobody may hold it already.
+        stays = winner == holders and not nobody
+        rewrite = False
+        if (winner is not None or not nobody) and not (stays and email in reused):
             if not fenced:
                 raise _NeedsFence
-            if earlier:
-                await self._judge(email, holders, moved=True, changed=changed)
+            rewrite = nobody or stays
+            if winner and not stays:
+                await self._judge(email, winner, moved=True, changed=changed, dated=True)
             else:
                 removed = await self.processor.remove_user_access_to_connector(
                     self.connector_id, email, also=sorted(self._link_users.get(email, ())))
-                reused[email] = []
-                self.logger.warning(
-                    "An address of connector %s was shown with accounts the source's times cannot order; it is granted "
-                    "to nobody until a listing shows who holds it (removed %d grant(s))", self.connector_id, removed)
+                reused[email] = _holder_value(holders) if stays else []
+                self.logger.info(
+                    "An address of connector %s was shown with more than one account; removed %d grant(s) (%s)",
+                    self.connector_id, removed, "the next full sync writes its holder's again" if stays else
+                    "nobody holds it until later times or a listing settle it")
+            changed.add(bucket)
+        if winner is None:
+            spans = {**{a: [None, None] for a in holders}, **spans}     # unknown for good, whatever is read of it later
+        if spans != before:
+            self._seen.setdefault(bucket, {})[email] = spans
+            changed.add(bucket)
+        if winner is None:
+            if self._shared.get(bucket, {}).pop(email, None) is not None:
+                changed.add(bucket)
         retired = self._retired.setdefault(bucket, {})
-        if (still := sorted((self._retired_of(email) | {account} | holders) - keep)) != retired.get(email, []):
+        if (still := sorted((self._retired_of(email) | set(spans) | holders) - (winner or set()))) != retired.get(email, []):
             retired[email] = still
             changed.add(bucket)
-        if not earlier:
-            for part in (self._shared, self._seen):
-                if part.get(bucket, {}).pop(email, None) is not None:
-                    changed.add(bucket)
-        changed.add(bucket)
         self._pending.discard(email)
-        return True
+        return rewrite
 
     def _retired_of(self, email: str) -> set[str]:
         return set(self._retired.get(_bucket(email), {}).get(email) or ())
@@ -813,10 +884,13 @@ class SourceAccounts:
         linked = self._linked.get(bucket, {}).get(email)
         return set(self._shared.get(bucket, {}).get(email) or ()) or ({linked} if linked else set())
 
-    async def _judge(self, email: str, live: set[str], *, moved: bool, changed: set[int]) -> None:
+    async def _judge(self, email: str, live: set[str], *, moved: bool, changed: set[int], dated: bool = False) -> None:
         """Note that ``live`` are listed with ``email``; when the address ``moved`` (the caller holds the grant fence),
-        first take the earlier accounts' grants from its PipesHub user, fail-closed."""
+        first take the earlier accounts' grants from its PipesHub user, fail-closed. Unless ``dated``, the source said
+        who holds the address now, so the times it was shown with earlier are settled and go."""
         bucket = _bucket(email)
+        if not dated and self._seen.get(bucket, {}).pop(email, None) is not None:
+            changed.add(bucket)
         linked, reused = self._linked.setdefault(bucket, {}), self._reused.setdefault(bucket, {})
         shared = self._shared.setdefault(bucket, {})
         if self._open.get(bucket, {}).pop(email, None) is not None:

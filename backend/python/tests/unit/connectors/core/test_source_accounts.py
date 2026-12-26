@@ -5,8 +5,10 @@ account is assigned a new ID value even though the UPN is the same"
 
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
+import random
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -70,6 +72,7 @@ class _Directory:
         self.processor.get_app_user_links = AsyncMock(side_effect=self._links)
         self.processor.get_user_by_email = AsyncMock(side_effect=self._by_email)
         self.processor.remove_user_access_to_connector = AsyncMock(side_effect=self._remove)
+        self.processor.owe_full_sync = AsyncMock()
         self.deleted: dict[str, str] = {}    # the source's deleted accounts: address -> source id
 
     async def _links(self, _connector_id: str) -> list[SimpleNamespace]:
@@ -1924,45 +1927,139 @@ async def test_a_holder_with_no_time_gets_one_from_its_own_dated_pair(world) -> 
 
 
 @pytest.mark.asyncio
-async def test_a_holders_pair_with_no_time_reads_nothing_again(world) -> None:
-    """A holder's own pair whose time could not be read says nothing new: it costs no read, page after page."""
-    directory, accounts, _ = world
-    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
-    reads = directory.processor.get_app_user_links.await_count
-    for _ in range(3):
-        assert await accounts.before_grants([("guest@else.com", "ext-new", None)])
-    assert directory.processor.get_app_user_links.await_count == reads
+async def test_a_pair_that_says_nothing_new_reads_nothing_again(world) -> None:
+    """A time inside the ones noted, and an unreadable one once that is noted, cost no read, page after page. A later one
+    is saved without the stored links or a new marker version, which would make every loaded bucket be read again."""
+    directory, accounts, config = world
+    for at in (1_000, 3_000):
+        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
+    marker = dict(config.saved[source_accounts_key(CONNECTOR)])
+    links = directory.processor.get_app_user_links.await_count
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 4_000)])
+    assert config.saved[source_accounts_key(CONNECTOR)] == marker
+    assert _saved(config)["seen"] == {"guest@else.com": {"ext-a": [1_000, 4_000]}}
+    assert await accounts.before_grants([("guest@else.com", "ext-a", None)])
+    reads = config.reads
+    for at in (1_000, 2_000, 4_000, 9_000, None):
+        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
+    assert (config.reads, directory.processor.get_app_user_links.await_count) == (reads, links)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("own_times", [(3_000, 1_000), (1_000, 3_000)], ids=["later_first", "earlier_first"])
-async def test_a_holders_earlier_time_counts_whichever_of_its_items_is_read_first(world, own_times) -> None:
-    """One account is shown with the address at two times and another in between: the other took the address after the
-    first time, so it holds it, in whichever order the holder's own two items were read."""
-    directory, accounts, _ = world
-    for at in own_times:
-        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
-    assert await accounts.before_grants([("guest@else.com", "ext-b", 2_000)])
+async def test_a_later_time_saved_by_another_process_meanwhile_is_not_lost(world) -> None:
+    directory, accounts, config = world
+    other = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+    for process in (accounts, other):
+        assert await process.before_grants([("guest@else.com", "ext-a", 1_000)])
+    assert await other.before_grants([("guest@else.com", "ext-a", 5_000)])
+    assert await accounts.before_grants([("guest@else.com", "ext-a", 3_000)])
+    assert await accounts.before_grants([("guest@else.com", "ext-b", 4_000)])
     await accounts.ensure_loaded()
-    assert accounts.holds("guest@else.com", "ext-b") and not accounts.holds("guest@else.com", "ext-a")
-    assert directory.calls == [("remove", "guest@else.com")]
+    assert not any(accounts.holds("guest@else.com", a) for a in ("ext-a", "ext-b"))
 
 
 @pytest.mark.asyncio
-async def test_a_holders_same_or_later_time_reads_nothing_again(world) -> None:
+@pytest.mark.parametrize("order", list(itertools.permutations(range(3))), ids=str)
+async def test_accounts_whose_times_overlap_hold_the_address_in_no_order(world, order) -> None:
+    """One account is shown before and after another: whichever items are read first, neither is taken for the holder."""
     directory, accounts, _ = world
-    assert await accounts.before_grants([("guest@else.com", "ext-a", 2_000)])
-    reads = directory.processor.get_app_user_links.await_count
-    for at in (2_000, 3_000):
-        assert await accounts.before_grants([("guest@else.com", "ext-a", at)])
-    assert directory.processor.get_app_user_links.await_count == reads
+    shown = [("ext-a", 1_000), ("ext-b", 2_000), ("ext-a", 3_000)]
+    for i in order:
+        assert await accounts.before_grants([("guest@else.com", *shown[i])])
+    await accounts.ensure_loaded()
+    assert not any(accounts.holds("guest@else.com", a) for a in ("ext-a", "ext-b", None))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("at", "holding"), [(50, {"ext-a", "ext-c"}), (200, {"ext-a", "ext-c"}), (400, {"ext-b"})])
-async def test_an_account_shown_before_one_of_two_holders_does_not_take_the_address(world, at, holding) -> None:
-    """Two live accounts hold the address. One shown between their first times was followed by the later holder, so the
-    address stays with them; only one shown after both takes it."""
+@pytest.mark.parametrize("seed", range(60))
+async def test_who_holds_an_address_depends_on_the_times_only(seed) -> None:
+    """Any accounts, times (some unreadable), pages and restarts: the account first shown after every other was last
+    shown, and nobody when there is none. Read in three orders."""
+    rng = random.Random(seed)
+    shown = [(rng.choice(["a", "b", "c"]), rng.choice([None, *range(1, 9)] if seed % 4 == 0 else range(1, 30)))
+             for _ in range(rng.randint(2, 6))]
+    times: dict[str, list] = {}
+    for account, at in shown:
+        times.setdefault(account, []).append(at)
+    expected = {a for a, own in times.items() if len(times) == 1 or (
+        None not in own and all(None not in o and max(o) < min(own) for b, o in times.items() if b != a))}
+    for _ in range(3):
+        rng.shuffle(shown)
+        directory, config = _Directory(), _Config()
+        accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+        rest = list(shown)
+        while rest:
+            page = [rest.pop() for _ in range(min(len(rest), rng.randint(1, 3)))]
+            assert await accounts.before_grants([("guest@else.com", *pair) for pair in page])
+            if rng.random() < 0.3:
+                accounts = SourceAccounts(directory.processor, CONNECTOR, config, logging.getLogger("t"))
+        await accounts.ensure_loaded()
+        held = {a for a in "abc" if a in times and accounts.holds("guest@else.com", a)}
+        assert held == expected, shown
+        assert len(times) == 1 or not accounts.holds("guest@else.com", None)
+
+
+@pytest.mark.asyncio
+async def test_a_full_sync_is_asked_for_when_grants_already_read_have_to_be_written_again(world) -> None:
+    """Reading an earlier account's item takes the holder's grants once, and an incremental sync would not write them
+    again; the same for an account that gets an address nobody held. Not when the address passes on."""
+    directory, accounts, _ = world
+    owe = directory.processor.owe_full_sync
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    owe.assert_not_awaited()
+    assert await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+    owe.assert_awaited_once_with(CONNECTOR)
+    assert await accounts.before_grants([("guest@else.com", "ext-older", 500)])
+    owe.assert_awaited_once()
+
+    assert await accounts.before_grants([("next@else.com", "ext-a", 1_000)])
+    assert await accounts.before_grants([("next@else.com", "ext-b", 2_000)])
+    owe.assert_awaited_once()
+    assert await accounts.before_grants([("next@else.com", "ext-a", 3_000)])
+    assert await accounts.before_grants([("next@else.com", "ext-c", 4_000)])
+    assert owe.await_count == 2
+    await accounts.ensure_loaded()
+    assert accounts.holds("next@else.com", "ext-c")
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_saved_when_the_full_sync_could_not_be_asked_for(world) -> None:
+    directory, accounts, config = world
+    assert await accounts.before_grants([("guest@else.com", "ext-new", 2_000)])
+    before = _saved(config)
+    directory.processor.owe_full_sync.side_effect = RuntimeError("store down")
+    with pytest.raises(RuntimeError, match="store down"):
+        await accounts.before_grants([("guest@else.com", "ext-old", 1_000)])
+    assert _saved(config) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("at", "admitted"), [(-1_000, False), (1_000, True)], ids=["before", "after"])
+async def test_an_account_shown_after_a_listed_one_was_withdrawn_takes_its_address(world, at, admitted) -> None:
+    directory, accounts, config = world
+    await _admit(directory, accounts, [_user("ana@x.com", "listed")])
+    [listed] = await directory.processor.get_app_user_links(CONNECTOR)
+    await accounts.note_withdrawn([listed])
+    _withdraw(directory, "listed")
+    _, withdrawn_at = _saved(config)["seen"]["ana@x.com"]["listed"]
+
+    assert await accounts.before_grants([("ana@x.com", "outside", withdrawn_at + at)])
+
+    await accounts.ensure_loaded()
+    assert accounts.holds("ana@x.com", "outside") is admitted
+    assert not accounts.holds("ana@x.com", "listed") and not accounts.holds("ana@x.com", None)
+    # What the withdrawn account was shown with before does not bring it back.
+    assert await accounts.before_grants([("ana@x.com", "listed", withdrawn_at - 5_000)])
+    await accounts.ensure_loaded()
+    assert not accounts.holds("ana@x.com", "listed")
+    assert accounts.holds("ana@x.com", "outside") is admitted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("at", "holding"), [(50, {"ext-a", "ext-c"}), (200, set()), (400, {"ext-b"})])
+async def test_an_account_shown_with_an_address_two_live_accounts_hold(world, at, holding) -> None:
+    """The two hold it together, as one: an account shown before both changes nothing, one shown after both takes the
+    address, and one shown between their times leaves it to nobody."""
     directory, accounts, _ = world
     await _admit(directory, accounts, [_user("guest@else.com", "ext-a"), _user("guest@else.com", "ext-c")])
     assert await accounts.before_grants([("guest@else.com", "ext-a", 100), ("guest@else.com", "ext-c", 300)])
