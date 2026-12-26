@@ -897,7 +897,11 @@ export function ProjectWorkspaceRedesigned({ projectId }: ProjectWorkspaceRedesi
                 isEditingInstructions={isEditingInstructions}
                 isSavingInstructions={isSavingInstructions}
                 onInstructionsDraftChange={setInstructionsDraft}
-                onStartEditInstructions={() => setIsEditingInstructions(true)}
+                onStartEditInstructions={() => {
+                  // Not the text of when the page was opened: a reload may have brought another person's.
+                  setInstructionsDraft(project.instructions ?? '');
+                  setIsEditingInstructions(true);
+                }}
                 onCancelEditInstructions={() => {
                   setInstructionsDraft(project.instructions ?? '');
                   setIsEditingInstructions(false);
