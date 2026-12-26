@@ -254,8 +254,7 @@ class NotionPersonalConnector(NotionConnector):
         """
         org_id = self.data_entities_processor.org_id
         self.logger.info(f"🚀 Starting Notion Personal sync for org: {org_id}")
-        self._sync_incomplete = False
-        self._failed_pages = set()
+        self._forget_last_run()
 
         datasource = await self._get_fresh_datasource()
         await self._assert_required_capabilities(datasource)
