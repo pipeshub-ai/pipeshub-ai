@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 
 import pytest
 
@@ -21,6 +22,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
     save_would_publish,
 )
+from app.utils.user_errors import INDEXING_STOPPED
 from tests.support import process_record_matrix as matrix
 
 WIDTH = len(matrix.COLUMNS)
@@ -150,3 +152,20 @@ def test_a_stored_row_with_an_unknown_delete_source_is_not_restored() -> None:
     for source in ("USER", "SYSTEM", "garbage", None):
         assert save_would_publish(_incoming(row), replace(stored, delete_source=source)) is False
     assert DeleteSource.CONNECTOR.value == "CONNECTOR" and dsep.save_would_publish is save_would_publish
+
+
+def test_an_unchanged_file_stopped_by_hand_is_not_fetched_again() -> None:
+    """The listing carries the reason through the index, so the answer is the one the save gives."""
+    incoming, stopped = _stopped_pair(INDEXING_STOPPED)
+    assert save_would_publish(incoming, stopped) is False
+    assert save_would_publish(*_stopped_pair(None)) is True
+
+
+def _stopped_pair(reason: str | None) -> tuple[object, StoredRow]:
+    c = matrix.COLUMNS.index
+    row = next(
+        r for r in _rows()
+        if r[c("stored_status")] == ProgressStatus.AUTO_INDEX_OFF.value and r[c("trash")] == "none" and r[c("revision")] == "same"
+        and r[c("file_type")] == "same" and r[c("incoming_status")] == ProgressStatus.QUEUED.value and _expected(r)
+    )
+    return _incoming(row), replace(_stored_row(row), reason=reason)

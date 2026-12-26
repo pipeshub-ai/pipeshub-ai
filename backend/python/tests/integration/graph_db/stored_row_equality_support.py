@@ -29,6 +29,7 @@ from app.connectors.core.base.data_store.graph_data_store import GraphDataStore
 from app.connectors.sources.github_teams.models import blob_external_id
 from app.models.entities import CodeFileRecord, RecordGroup, RecordGroupType, RecordType
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
+from app.utils.user_errors import INDEXING_STOPPED
 
 if TYPE_CHECKING:
     from app.services.graph_db.common.record_visibility import RecordVisibility
@@ -44,6 +45,7 @@ class Scenario:
 
     path: str
     status: str | None = None  # the indexing status the record is moved to after the save
+    reason: str | None = None  # stored with that status
     trashed_by: str | None = None  # CONNECTOR or USER: moved to the trash by the provider's own call
     placeholder: bool = False
     mime: str = "text/x-python"
@@ -57,6 +59,7 @@ SCENARIOS = (
     Scenario("src/indexed.py", status=ProgressStatus.COMPLETED.value),
     Scenario("src/queued.py", status=ProgressStatus.QUEUED.value),
     Scenario("src/off.py", status=ProgressStatus.AUTO_INDEX_OFF.value),
+    Scenario("src/stopped.py", status=ProgressStatus.AUTO_INDEX_OFF.value, reason=INDEXING_STOPPED),
     Scenario("src/failed.py", status=ProgressStatus.FAILED.value),
     Scenario("src/by-connector.py", status=ProgressStatus.COMPLETED.value, trashed_by="CONNECTOR"),
     Scenario("src/by-user.py", status=ProgressStatus.COMPLETED.value, trashed_by="USER"),
@@ -160,7 +163,7 @@ async def build_world(provider: IGraphDBProvider, org: str, *, with_org_node: bo
     for s in EVERY:
         if s.status is not None:
             await provider.batch_update_nodes(
-                [{"_key": world.ids[s.path], "indexingStatus": s.status}], CollectionNames.RECORDS.value
+                [{"_key": world.ids[s.path], "indexingStatus": s.status, "reason": s.reason}], CollectionNames.RECORDS.value
             )
     for source in ("CONNECTOR", "USER"):
         trashed = [world.ids[s.path] for s in EVERY if s.trashed_by == source]

@@ -107,6 +107,8 @@ CONNECTOR_OFF = (
     "This file's connector is turned off, so it wasn't indexed. Turn the connector on "
     "again (or ask your admin to), and the file will be indexed."
 )
+# The reason of a record whose indexing was stopped by hand (AUTO_INDEX_OFF). Its queued messages are then skipped.
+INDEXING_STOPPED = "Indexing of this file was stopped by an administrator. Reindex it to start again."
 CONNECTOR_REMOVED = "The connector this file came from was removed, so the file won't be indexed."
 ENRICHMENT_STOPPED_CONNECTOR_OFF = (
     "This file is searchable, but its connector was turned off before PipesHub finished "
