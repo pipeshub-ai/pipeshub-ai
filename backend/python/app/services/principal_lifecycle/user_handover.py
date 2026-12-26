@@ -109,7 +109,8 @@ async def keep_project_collections(
     """Before a restore: the project file collections that are the person's. Raises when it cannot be stored."""
     await config_service.update_config(
         handover_key(org_id, user_id),
-        lambda current: {**(current if isinstance(current, dict) else {}), _THEIRS: sorted(collections)},
+        lambda current: {**current, _THEIRS: sorted(collections)},
+        default={},
         keep_in_cache=False,
     )
 
@@ -201,10 +202,13 @@ async def give_back_handover(
     if theirs is None:
         await forget_handover(config_service, org_id, user_id)
     else:
-        # A record that went meanwhile (the user was erased) stays gone.
-        await config_service.update_config(
-            handover_key(org_id, user_id),
-            lambda current: {_THEIRS: current[_THEIRS]} if isinstance(current, dict) and _THEIRS in current else NO_CHANGE,
-            keep_in_cache=False,
-        )
+        def rest(current: Any) -> Any:  # noqa: ANN401
+            # A record that went meanwhile (the user was erased) stays gone.
+            if not isinstance(current, dict) or _THEIRS not in current:
+                return NO_CHANGE
+            # What another removal recorded meanwhile is for the next restore.
+            left = [i for i in current.get("items") or [] if i not in (record.get("items") or [])]
+            return {**current, "items": left} if left else {_THEIRS: current[_THEIRS]}
+
+        await config_service.update_config(handover_key(org_id, user_id), rest, keep_in_cache=False)
     return given
