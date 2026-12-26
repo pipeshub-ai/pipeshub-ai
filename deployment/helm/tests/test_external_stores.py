@@ -722,7 +722,7 @@ class RefusalConditionsTest(SwitchingBase):
         self.assertIn("would make Helm delete it", owned.stderr)
         mine = [{"kind": "Deployment", "metadata": {"name": "ci-mongodb", "labels": {
             "app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb"}},
-            "spec": {"template": {"spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "mine"}}]}}}}]
+            "spec": {"template": {"spec": {"volumes": [{"name": "datadir", "persistentVolumeClaim": {"claimName": "mine"}}]}}}}]
         kept = self.upgrade("--set", "mongodb.architecture=replicaset", "--set", "mongodb.persistence.existingClaim=mine",
                             "--set-json", "probeWorkloads=" + json.dumps(mine), "--set", "probeClaim.metadata.name=mine")
         self.assertIn("PVC mine holds data from a standalone MongoDB", kept.stderr)
@@ -731,7 +731,7 @@ class RefusalConditionsTest(SwitchingBase):
     def test_another_releases_mongodb_is_not_this_ones(self) -> None:
         theirs = [{"kind": "Deployment", "metadata": {"name": "other-mongodb", "labels": {
             "app.kubernetes.io/instance": "other", "app.kubernetes.io/component": "mongodb"}},
-            "spec": {"template": {"spec": {"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "other-mongodb"}}]}}}}]
+            "spec": {"template": {"spec": {"volumes": [{"name": "datadir", "persistentVolumeClaim": {"claimName": "other-mongodb"}}]}}}}]
         done = self.upgrade("--set", "mongodb.architecture=replicaset", "--set-json", "probeWorkloads=" + json.dumps(theirs),
                             "--set", "probeClaim.metadata.name=other-mongodb")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -749,6 +749,75 @@ class RefusalConditionsTest(SwitchingBase):
         self.assertIn(said, self.notes(*KAFKA, *plain, "--set", "kafka.external.ssl=false"))
         for args in (plain, ["--set", "kafka.external.ssl=false"]):  # TLS on; or SCRAM, which sends no password
             self.assertNotIn(said, self.notes(*KAFKA, *args))
+
+    def test_only_a_standalone_data_volume_is_a_standalone_claim(self) -> None:
+        def running(kind: str, volume: str, claim: str) -> list[str]:
+            labels = {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": "mongodb"}
+            workload = {"kind": kind, "metadata": {"name": "ci-mongodb", "labels": labels}, "spec": {"template": {"spec": {
+                "volumes": [{"name": volume, "persistentVolumeClaim": {"claimName": claim}}]}}}}
+            return ["--set-json", "probeWorkloads=" + json.dumps([workload]), "--set", f"probeClaim.metadata.name={claim}"]
+
+        replica_set = ["--set", "mongodb.architecture=replicaset"]
+        for kind, volume in (("StatefulSet", "datadir"), ("StatefulSet", "backup"), ("Deployment", "backup")):
+            with self.subTest(kind=kind, volume=volume):
+                done = self.upgrade(*replica_set, *running(kind, volume, "extra"))
+                self.assertEqual(done.returncode, 0, done.stderr)
+        renamed = self.upgrade(*replica_set, "--set", "mongodb.persistence.name=db", *running("Deployment", "db", "old"))
+        self.assertIn("PVC old holds data", renamed.stderr)
+
+    def test_a_note_says_what_extra_env_makes_of_store_tls(self) -> None:
+        for args, name, said in ((QDRANT, "QDRANT_TLS_ENABLED", "External Qdrant: its API key"),
+                                 ([*NEO4J, "--set", "neo4j.external.uri=bolt://graph:7687"], "NEO4J_TLS_ENABLED", "External Neo4j: its password")):
+            off = [*args, "--set", f"{name.split('_')[0].lower()}.external.tls.enabled=false"]
+
+            def extra(entry: dict) -> list[str]:
+                return ["--set-json", "extraEnv=" + json.dumps([{"name": name, **entry}])]
+
+            with self.subTest(name):
+                self.assertIn(said, self.notes(*off))
+                self.assertIn(said, self.notes(*off, *extra({"value": "false"})))
+                self.assertNotIn(said, self.notes(*off, *extra({"value": "true"})))
+                unread = self.notes(*off, *extra({"valueFrom": {"configMapKeyRef": {"name": "c", "key": "k"}}}))
+                self.assertIn(f"{name} in extraEnv, which the chart cannot read", unread)
+
+    def test_the_offline_mongodb_note_names_the_tls_override(self) -> None:
+        self.assertIn("without tls=false or ssl=false", self.notes(*MONGO))
+
+    def test_a_new_fullname_does_not_hide_what_the_release_runs(self) -> None:
+        def workload(component: str, annotations: dict, env: list) -> str:
+            return "probeWorkloads=" + json.dumps([{"kind": "StatefulSet" if component == "kafka" else "Deployment",
+                "metadata": {"name": f"old-{component}", "annotations": annotations,
+                "labels": {"app.kubernetes.io/instance": "ci", "app.kubernetes.io/component": component}},
+                "spec": {"template": {"spec": {"containers": [{"env": env}]}}}}])
+
+        on_redis = workload("main", {}, [{"name": "MESSAGE_BROKER", "value": "redis"}])
+        self.assertIn("on a release that runs on", self.upgrade(*KAFKA, "--set-json", on_redis).stderr)
+        self.assertIn("runs the chart's Kafka", self.upgrade(*KAFKA, "--set-json", workload("kafka", {}, [])).stderr)
+        left = workload("main", {"pipeshub.ai/external-stores": "kafka"}, [])
+        self.assertIn("turn kafka.external off", self.upgrade("--set-json", left).stderr)
+
+    def test_a_kafka_tls_change_the_app_would_ignore_is_refused(self) -> None:
+        def ran(ssl: str, brokers: str = "kafka-1:9096") -> list[str]:
+            env = [{"name": "MESSAGE_BROKER", "value": "kafka"}, {"name": "KAFKA_BROKERS", "value": brokers},
+                   {"name": "KAFKA_SSL", "value": ssl}]
+            return ["--set-json", "probeApp=" + json.dumps({"spec": {"template": {"spec": {"containers": [{"env": env}]}}}})]
+
+        nobody = ["--set", "kafka.external.saslMechanism=none"]
+        brokers = [*KAFKA, "--set", "kafka.external.brokers=kafka-1:9096"]
+        newer = [*brokers, "--set", "image.tag=1.4.0"]
+        for name, args in (("no SASL", [*newer, *nobody, *ran("false")]),
+                           ("no SASL, TLS off", [*newer, *nobody, "--set", "kafka.external.ssl=false", *ran("true")]),
+                           ("an image that does not follow", [*brokers, "--set", "image.tag=1.3.0", *ran("false")]),
+                           ("other brokers", [*newer, *ran("false", "was:9092")])):
+            with self.subTest(name):
+                refused = self.upgrade(*args)
+                self.assertNotEqual(refused.returncode, 0, "accepted")
+                self.assertIn("the app keeps the TLS setting it stored", refused.stderr)
+        for name, args in (("unchanged", [*newer, *nobody, *ran("true")]), ("followed", [*newer, *ran("false")])):
+            with self.subTest(name):
+                done = self.upgrade(*args)
+                self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("The app stores the Kafka settings", self.notes(*KAFKA))
 
     def test_no_new_right_is_needed_to_read_secrets(self) -> None:
         templates = "".join(p.read_text(encoding="utf-8") for p in (CHART / "templates").iterdir() if p.is_file())

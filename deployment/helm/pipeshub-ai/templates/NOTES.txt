@@ -531,12 +531,28 @@ was moved or that their Secrets exist: check both yourself before you switch a r
 WARNING: External Redis: its password {{ $clear }}. Set redis.clientTls.enabled=true if the server offers TLS.
 {{- end }}
 {{- if and (include "pipeshub-ai.external.qdrant" .) (not (include "pipeshub-ai.external.qdrantTls" .)) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "QDRANT_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if hasKey $set "valueFrom" }}
+
+External Qdrant: whether TLS is used comes from QDRANT_TLS_ENABLED in extraEnv, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
 
 WARNING: External Qdrant: its API key {{ $clear }} (qdrant.external.tls.enabled=false).
 {{- end }}
+{{- end }}
 {{- if and (include "pipeshub-ai.external.neo4j" .) (not (include "pipeshub-ai.external.neo4jTls" .)) (not (regexMatch "^(neo4j|bolt)\\+s" (toString .Values.neo4j.external.uri))) }}
+{{- $set := dict }}
+{{- range (include "pipeshub-ai.external.renderedExtraEnv" . | fromJson).entries }}{{- if eq (toString .name) "NEO4J_TLS_ENABLED" }}{{- $set = . }}{{- end }}{{- end }}
+{{- if hasKey $set "valueFrom" }}
+
+External Neo4j: whether TLS is used comes from NEO4J_TLS_ENABLED in extraEnv, which the chart cannot read.
+Without it, the secret {{ $clear }}.
+{{- else if not (regexMatch "(?i)^\\s*(true|1|yes|on)\\s*$" (dig "value" "" $set | toString)) }}
 
 WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=false).
+{{- end }}
 {{- end }}
 {{- if include "pipeshub-ai.external.mongodb" . }}
 {{- /* The URI is in the operator's Secret; it is read only to look at its TLS setting and never printed. */ -}}
@@ -545,8 +561,8 @@ WARNING: External Neo4j: its password {{ $clear }} (neo4j.external.tls.enabled=f
 {{- $uri := index $data ($m.uriKey | default "mongodb-uri") | default "" | b64dec | trim }}
 {{- if not $uri }}
 
-External MongoDB: the chart cannot read its URI here. Unless it starts with mongodb+srv:// or sets tls=true, its
-password {{ $clear }}.
+External MongoDB: the chart cannot read its URI here. Unless it sets tls=true, or starts with mongodb+srv:// without
+tls=false or ssl=false, its password {{ $clear }}.
 {{- else if not (or (regexMatch "(?i)[?&](tls|ssl)=true(&|$)" $uri) (and (hasPrefix "mongodb+srv://" $uri) (not (regexMatch "(?i)[?&](tls|ssl)=false(&|$)" $uri)))) }}
 
 WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if the server offers TLS.
@@ -566,6 +582,11 @@ WARNING: External MongoDB: its password {{ $clear }}. Add tls=true to the URI if
 Sandbox broker: several extraEnvFrom sources could hold {{ join " and " $unsaid }}, and it takes them from none. If one
 does, set REDIS_DB and REDIS_KV_PREFIX in extraEnv.
 {{- end }}
+{{- end }}
+{{- if include "pipeshub-ai.external.kafka" . }}
+
+External Kafka: The app stores the Kafka settings it first started with. A later change of kafka.external.ssl takes
+effect only with SASL, the same brokers and an image newer than release 1.3.0 (chart README, "External stores").
 {{- end }}
 {{- if and (include "pipeshub-ai.external.kafka" .) (eq (toString .Values.kafka.external.ssl) "false") (eq (toString .Values.kafka.external.saslMechanism) "plain") }}
 

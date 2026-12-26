@@ -39,12 +39,14 @@ the second a workload that is gone.
 {{- $names := list -}}
 {{- /* A first install runs nothing yet, and needs no right to list workloads. */ -}}
 {{- $running := list -}}
-{{- if .Release.IsUpgrade -}}{{- $running = (include "pipeshub-ai.live.workloads" . | fromJson).items -}}{{- end -}}
+{{- if .Release.IsUpgrade -}}{{- $running = (include "pipeshub-ai.live.objects" (dict "root" . "kind" "Deployment") | fromJson).items -}}{{- end -}}
+{{- /* Only a standalone Deployment's data volume: replica set members are StatefulSets, and either may mount more. */ -}}
+{{- $data := list "datadir" (.Values.mongodb.persistence.name | default "datadir") -}}
 {{- range $running -}}
   {{- $labels := .metadata.labels | default dict -}}
   {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "mongodb") -}}
     {{- range dig "template" "spec" "volumes" list .spec -}}
-      {{- if .persistentVolumeClaim -}}{{- $names = append $names .persistentVolumeClaim.claimName -}}{{- end -}}
+      {{- if and .persistentVolumeClaim (has .name $data) -}}{{- $names = append $names .persistentVolumeClaim.claimName -}}{{- end -}}
     {{- end -}}
   {{- end -}}
 {{- end -}}
@@ -132,9 +134,38 @@ Refuses an app image that lacks what a setting needs: image.capabilities must li
 is refused whatever it lists, since no such release has it.
 Usage: (dict "root" . "cap" "external-store-tls" "setting" "qdrant.external.tls.enabled")
 */}}
+{{/* The release the image tag names, "" for one that names none. */}}
+{{- define "pipeshub-ai.external.release" -}}
+{{- regexFind "^v?[0-9]+\\.[0-9]+\\.[0-9]+" (.Values.image.tag | default .Chart.AppVersion | toString) | trimPrefix "v" -}}
+{{- end -}}
+
+{{/*
+The app Deployment this release runs, under whatever name: an upgrade that also renames the release must not hide it.
+*/}}
+{{- define "pipeshub-ai.external.liveApp" -}}
+{{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+{{- if and (not $app) .Release.IsUpgrade -}}
+  {{- range (include "pipeshub-ai.live.objects" (dict "root" . "kind" "Deployment") | fromJson).items -}}
+    {{- $labels := .metadata.labels | default dict -}}
+    {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "main") -}}
+      {{- $app = . -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- toJson $app -}}
+{{- end -}}
+
+{{/* The environment of the live app, the last entry of each name, as Kubernetes takes it. */}}
+{{- define "pipeshub-ai.external.liveAppEnv" -}}
+{{- $env := dict -}}
+{{- range dig "spec" "template" "spec" "containers" list (include "pipeshub-ai.external.liveApp" . | fromJson) -}}
+  {{- range .env | default list -}}{{- $_ := set $env (toString .name) . -}}{{- end -}}
+{{- end -}}
+{{- toJson $env -}}
+{{- end -}}
+
 {{- define "pipeshub-ai.external.needsImage" -}}
-{{- $image := .root.Values.image -}}
-{{- $release := regexFind "^v?[0-9]+\\.[0-9]+\\.[0-9]+" ($image.tag | default .root.Chart.AppVersion | toString) | trimPrefix "v" -}}
+{{- $release := include "pipeshub-ai.external.release" .root -}}
 {{- if or (and $release (semverCompare "<= 1.3.0" $release)) (ne (include "pipeshub-ai.imageCan" (dict "root" .root "cap" .cap)) "true") -}}
 {{- fail (printf "%s needs an application image newer than release 1.3.0 whose ai.pipeshub.capabilities label lists %s: set image.tag to such a build and add %s to image.capabilities (chart README, \"External stores\").%s" .setting .cap .cap (.off | default "")) -}}
 {{- end -}}
@@ -176,7 +207,7 @@ that does not match the direction is refused, and going back to the chart's own 
 {{- define "pipeshub-ai.external.confirmationCheck" -}}
 {{- $recorded := list -}}
 {{- if .Release.IsUpgrade -}}
-  {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
+  {{- $app := include "pipeshub-ai.external.liveApp" . | fromJson -}}
   {{- $recorded = splitList "," (dig "metadata" "annotations" "pipeshub.ai/external-stores" "" $app) -}}
 {{- end -}}
 {{- /* The app keeps the broker list it first stored, so it would go on using the Kafka it left. */ -}}
@@ -402,21 +433,41 @@ reads as the chart setting it (tests/test_compose_env_parity.py).
     {{- $_ := required "kafka.external.existingSecret is required: a Secret holding the username and password (kafka.external.usernameKey, passwordKey)" .Values.kafka.external.existingSecret -}}
   {{- end -}}
   {{- /* The app keeps the broker list it first stored (only the login follows the environment), so it would stay on the deleted Kafka. */ -}}
-  {{- if and .Release.IsUpgrade (include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson) -}}
+  {{- $bundled := false -}}
+  {{- if .Release.IsUpgrade -}}
+    {{- $bundled = include "pipeshub-ai.live.kafkaStatefulSet" . | fromJson -}}
+    {{- range (include "pipeshub-ai.live.objects" (dict "root" . "kind" "StatefulSet") | fromJson).items -}}
+      {{- $labels := .metadata.labels | default dict -}}
+      {{- if and (eq (index $labels "app.kubernetes.io/instance" | default "") $.Release.Name) (eq (index $labels "app.kubernetes.io/component" | default "") "kafka") -}}
+        {{- $bundled = . -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- if $bundled -}}
     {{- fail "kafka.external.enabled=true on a release that runs the chart's Kafka is not supported: the app keeps the broker list it stored, and queued events would be left behind. Keep the chart's Kafka, or install anew on empty stores." -}}
   {{- end -}}
   {{- /* On Redis Streams the app has stored a Kafka record with no brokers, which wins over these. */ -}}
   {{- if .Release.IsUpgrade -}}
-    {{- $app := include "pipeshub-ai.live.appDeployment" . | fromJson -}}
-    {{- range dig "spec" "template" "spec" "containers" list $app -}}
-      {{- /* Kubernetes takes the last entry of a name, so only that one is read. */ -}}
-      {{- $broker := dict -}}
-      {{- range .env | default list -}}
-        {{- if eq .name "MESSAGE_BROKER" -}}{{- $broker = . -}}{{- end -}}
-      {{- end -}}
-      {{- if and $broker (ne (toString (get $broker "value")) "kafka") -}}
-        {{- $runs := ternary "a broker named by valueFrom, which cannot be read" (printf "%q" (toString (get $broker "value"))) (hasKey $broker "valueFrom") -}}
-        {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
+    {{- $env := include "pipeshub-ai.external.liveAppEnv" . | fromJson -}}
+    {{- $broker := get $env "MESSAGE_BROKER" -}}
+    {{- if and $broker (ne (toString (get $broker "value")) "kafka") -}}
+      {{- $runs := ternary "a broker named by valueFrom, which cannot be read" (printf "%q" (toString (get $broker "value"))) (hasKey $broker "valueFrom") -}}
+      {{- fail (printf "kafka.external.enabled=true on a release that runs on %s is not supported: the app keeps the Kafka settings it stored, without these brokers, and queued events would be left behind. Keep the current broker, or install anew on empty stores (if this release never started, helm uninstall it first)." $runs) -}}
+    {{- end -}}
+    {{- /*
+    The stored TLS setting wins over the environment. An app newer than 1.3.0 takes it from KAFKA_SSL again only for a
+    login (SASL) on the same brokers.
+    */ -}}
+    {{- $was := dig "KAFKA_SSL" "value" "" $env -}}
+    {{- $now := ternary "false" "true" (eq (toString .Values.kafka.external.ssl) "false") -}}
+    {{- if and $was (ne (toString $was) $now) -}}
+      {{- $release := include "pipeshub-ai.external.release" . -}}
+      {{- $ran := list -}}
+      {{- range splitList "," (dig "KAFKA_BROKERS" "value" "" $env | toString) }}{{- $ran = append $ran (trim .) }}{{- end -}}
+      {{- $set := list -}}
+      {{- range splitList "," (toString .Values.kafka.external.brokers) }}{{- $set = append $set (trim .) }}{{- end -}}
+      {{- if or (eq $sasl "none") (and $release (semverCompare "<= 1.3.0" $release)) (ne (join "," (sortAlpha $ran)) (join "," (sortAlpha $set))) -}}
+        {{- fail (printf "kafka.external.ssl changes to %s, but the app keeps the TLS setting it stored (%s): it takes a new one only with SASL, the same brokers and an image newer than release 1.3.0. Set kafka.external.ssl=%s, or install anew on empty stores (if this release never started, helm uninstall it first). Nothing was changed." $now $was $was) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}

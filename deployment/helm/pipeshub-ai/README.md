@@ -873,6 +873,12 @@ URI has its own TLS with the public CAs. External Redis uses TLS with `redis.cli
 MongoDB with `mongodb+srv://` or `tls=true` in the URI (a private CA: `&tlsCAFile=/etc/pipeshub/store-tls/ca.crt`), and
 Kafka by default (`kafka.external.ssl`, public CAs only). Kafka brokers must be host names or IPv4 addresses.
 
+The app stores the Kafka settings it first started with, and the stored ones win. A later change of
+`kafka.external.ssl` takes effect only with SASL, the same brokers and an image newer than release 1.3.0. Otherwise the
+upgrade is refused where the chart can see the running release; `helm template` and GitOps without cluster access do
+not, and there the app keeps its old setting, so traffic can stay unencrypted although the values say TLS. To change it
+on such a release, install anew on empty stores.
+
 The Qdrant and Neo4j TLS settings need an application image newer than release 1.3.0, which reads them. With the
 default `image.capabilities: auto`, a tag that names such a release has it; for a moving or custom tag, or a digest, add
 `external-store-tls` to `image.capabilities`. No release up to 1.3.0 has it, and the chart
