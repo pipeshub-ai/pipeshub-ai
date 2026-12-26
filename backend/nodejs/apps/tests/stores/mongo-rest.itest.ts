@@ -325,6 +325,26 @@ describe('Org, project and remaining repositories against a real MongoDB', funct
     });
   });
 
+  it('adds no member with ownerUserId when the project passes on between the read and the save', async () => {
+    const repo = new MongoProjectRepository();
+    const [org, owner, next, member] = Array.from({ length: 4 }, () => new mongoose.Types.ObjectId().toHexString()) as [string, string, string, string];
+    const p = await repo.create(org, owner, { name: 'Passed on', tools: [] });
+    const find = Project.findOne.bind(Project) as (...args: unknown[]) => Promise<unknown>;
+    const read = sinon.stub(Project, 'findOne').callsFake((async (...args: unknown[]) => {
+      const found = await find(...args);
+      await repo.transferOwner(org, owner, next, [p._id]);
+      return found;
+    }) as never);
+    try {
+      const rows = [{ principalId: member, principalType: 'user' as const, role: 'viewer' as const }];
+      expect(await inOrg(org, () => repo.upsertMembers(p._id, rows, owner, { ownerUserId: owner }))).to.equal(null);
+    } finally {
+      read.restore();
+    }
+    const now = await inOrg(org, () => repo.getLive(p._id));
+    expect([now?.userId, now?.members]).to.deep.equal([next, []]);
+  });
+
   it('lists a legacy project-wide pin first for the owner only', async () => {
     const repo = new MongoProjectRepository();
     const org = new mongoose.Types.ObjectId().toHexString();
