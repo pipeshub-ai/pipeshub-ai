@@ -3,6 +3,7 @@ import type {
   SessionActor,
   SessionScope,
 } from '../../../../../libs/repositories/conversation';
+import { isLockTimeout } from '../../../../../libs/repositories/errors';
 import type { Tx } from '../../../../../libs/repositories/uow';
 import {
   ConflictError,
@@ -80,11 +81,17 @@ export const reservedOrBesideGate = async (
   id: string,
   actor: SessionActor,
 ): Promise<TurnGate> => {
+  const reserve = (): Promise<RunReservation | null> =>
+    reserveRun(scope, id, actor, 0);
   let reservation: RunReservation | null;
   try {
-    reservation = await reserveRun(scope, id, actor, 0);
+    // A row held too long says nothing of a run: asked once more, and refused when it is still held.
+    reservation = await reserve().catch((error: unknown) => {
+      if (isLockTimeout(error)) return reserve();
+      throw error;
+    });
   } catch (error: unknown) {
-    if (!(error instanceof ConflictError)) throw error;
+    if (!(error instanceof ConflictError) || isLockTimeout(error)) throw error;
     return { ...unleasedGate(), beside: true };
   }
   if (!reservation) throw new NotFoundError('Conversation not found');

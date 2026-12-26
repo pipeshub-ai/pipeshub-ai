@@ -10,6 +10,11 @@ import {
   LeaseLostError,
   type LeaseHandle,
 } from '../../../../../src/modules/enterprise_search/services/conversation/turn/run-lease';
+import * as searchUtils from '../../../../../src/modules/enterprise_search/utils/utils';
+import {
+  reservedOrBesideGate,
+  type TurnGate,
+} from '../../../../../src/modules/enterprise_search/services/conversation/turn/turn-gate';
 import type { Tx } from '../../../../../src/libs/repositories/uow';
 
 describe("turnWrite with a lease and the caller's unit", () => {
@@ -93,5 +98,47 @@ describe("turnWrite with a lease and the caller's unit", () => {
       expect(await save()).to.be.instanceOf(ConflictError);
       expect(units.callCount).to.equal(1);
     });
+  });
+});
+
+describe('the gate of a turn that is answered whether or not the chat is free', () => {
+  afterEach(() => sinon.restore());
+
+  const heldRow = (): Error => mapPgStoreError(new LockNotAvailable()) as Error;
+  const free = { runId: 'run-1' };
+  const open = (): Promise<TurnGate | Error> =>
+    reservedOrBesideGate({ kind: 'chat' }, 'chat-1', {
+      orgId: 'org-1',
+      userId: 'ann',
+    }).catch((e: Error) => e);
+
+  it('is beside a run that has the chat', async () => {
+    const reserve = sinon
+      .stub(searchUtils, 'reserveRun')
+      .rejects(new ConflictError('busy'));
+    expect(await open()).to.include({ beside: true });
+    expect(reserve.callCount).to.equal(1);
+  });
+
+  it('reserves a free chat whose row was held too long the first time', async () => {
+    const reserve = sinon.stub(searchUtils, 'reserveRun');
+    reserve.onFirstCall().rejects(heldRow());
+    reserve.onSecondCall().resolves(free as never);
+    const gate = (await open()) as TurnGate;
+    expect(gate.beside).to.equal(undefined);
+    expect(gate.hold?.runId).to.equal('run-1');
+  });
+
+  it('is beside the run that has the chat when the second try says so', async () => {
+    const reserve = sinon.stub(searchUtils, 'reserveRun');
+    reserve.onFirstCall().rejects(heldRow());
+    reserve.onSecondCall().rejects(new ConflictError('busy'));
+    expect(await open()).to.include({ beside: true });
+  });
+
+  it('refuses the turn when the row is still held', async () => {
+    const reserve = sinon.stub(searchUtils, 'reserveRun').rejects(heldRow());
+    expect(await open()).to.be.instanceOf(ConflictError);
+    expect(reserve.callCount).to.equal(2);
   });
 });
