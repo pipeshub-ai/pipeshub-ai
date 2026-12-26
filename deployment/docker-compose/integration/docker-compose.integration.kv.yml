@@ -33,7 +33,7 @@ services:
         soft: 65536
         hard: 65536
     ports:
-      - "2389:2379"
+      - "127.0.0.1:2389:2379"
     # The root is read-only, so the data goes to a tmpfs: the suite needs no store that outlives the container.
     tmpfs:
       - /tmp:size=64m,mode=1777
