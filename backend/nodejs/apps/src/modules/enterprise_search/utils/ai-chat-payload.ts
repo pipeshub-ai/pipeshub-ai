@@ -1,7 +1,8 @@
 import type { TurnLabel } from '../../agent-harness/domain/turn-labels';
 import { turnDatesOf } from '../../../libs/validators/turn-dates';
 import { ProjectDto } from '../../projects/types/project.interfaces';
-import { applyProjectScope } from './project-context';
+import { applyProjectScope, asksNoSources } from './project-context';
+import { filtersWithRecordIds } from './stored-scope';
 
 export const parseChatMode = (
   requestChatMode?: string,
@@ -138,6 +139,8 @@ export interface AiChatTurnContext {
   /** Set on the turn that creates the conversation. */
   isNewConversation: boolean;
   project?: ProjectDto;
+  /** The chat is in a project, also when `project` could not be loaded (`asksNoSources`). */
+  inProject: boolean;
   /** Fields the turn extension adds to the payload. */
   extraPayload?: Record<string, unknown>;
   /** Another agent answers this turn: the caller's assistant-side `tools` and capabilities are not its settings and are not forwarded. */
@@ -153,21 +156,6 @@ export interface AiChatRequest {
 }
 
 const nullable = (value: unknown): unknown => value || null;
-
-/** `recordIds` limits the turn the way `filters.records` does: the AI backend reads only the filter. */
-export const filtersWithRecordIds = (
-  body: Record<string, unknown>,
-): Record<string, unknown> => {
-  const filters = (body.filters as Record<string, unknown> | undefined) || {};
-  const recordIds: unknown[] = Array.isArray(body.recordIds)
-    ? body.recordIds
-    : [];
-  if (recordIds.length === 0) return filters;
-  const records: unknown[] = Array.isArray(filters.records)
-    ? filters.records
-    : [];
-  return { ...filters, records: [...new Set([...records, ...recordIds])] };
-};
 
 /** The card a follow-up answers; the AI backend ignores it until it reads it. */
 const resumeOf = (
@@ -258,6 +246,15 @@ export const buildAiChatRequest = (
       assignToolApprovalToPayload(payload, body);
     }
   }
-  applyProjectScope(payload, context.project, body.noSources === true);
+  applyProjectScope(
+    payload,
+    context.project,
+    asksNoSources(
+      body.noSources,
+      // A loaded project counts by itself.
+      context.inProject || context.project !== undefined,
+      body.appliedFilters,
+    ),
+  );
   return { path, payload };
 };
