@@ -133,6 +133,7 @@ export const IDENTITY_SPEC: Spec = {
   touchOnRefresh: { org: 1, as: self },
   unblock: { org: 1, as: 'admin' },
   blockedUserIds: { org: 0, as: 'anyone' },
+  storedPasswordHash: { org: 1, as: 'admin' },
   clearPassword: { as: 'admin' },
   deleteForUser: { as: 'admin' },
   discardForUser: { as: 'admin' },
