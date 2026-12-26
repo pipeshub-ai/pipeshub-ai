@@ -550,7 +550,7 @@ describe('user lifecycle service', () => {
     await undoHandOver(ORG, U, { heirUserId: A1, handedOverProjects: [], heirProjectRoles: [] });
     expect(calls).to.deep.equal([]);
     await undoHandOver(ORG, U, handOver);
-    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1`]);
+    expect(calls).to.deep.equal([`projects ${A1}->${U}:p1`, `linked ${ORG}:p1`]);
   });
 
   it('undoHandOver makes the heir again the member they were of the projects', async () => {
