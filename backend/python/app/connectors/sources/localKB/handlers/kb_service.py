@@ -2633,7 +2633,7 @@ class KnowledgeBaseService:
             await notify_kb_records_changed(kb_id, scope_org=org_id)
             return result
         except Exception as e:
-            self.logger.error(f"❌ Failed to give a project's files to its owner: {e}")
+            self.logger.error(f"Failed to give a project's files to its owner: {e}")
             return _failed(e, action_failed("share this knowledge base"))
 
     async def _last_owner_refusal(
