@@ -254,6 +254,7 @@ export class ConnectorScheduleSweepService {
       ReturnType<CrawlingSchedulerService['listRepeatableSchedules']>
     >;
     let live: typeof snapshot;
+    let paused: Set<string>;
     try {
       // Snapshot before fetching: a schedule a user creates mid-sweep is not in
       // it, so it can never be mistaken for an orphan.
@@ -266,6 +267,11 @@ export class ConnectorScheduleSweepService {
       // Read again for the per-connector match: the listing can wait minutes for the
       // connector service, and a schedule lost meanwhile must still be recreated.
       live = await this.scheduler.listRepeatableSchedules();
+      paused = new Set(
+        [...(await this.scheduler.getPausedJobs()).values()].map(
+          (p) => p.connectorId,
+        ),
+      );
     } catch (error) {
       this.logger.error('Connector schedule sweep aborted; nothing changed', {
         error,
@@ -301,6 +307,8 @@ export class ConnectorScheduleSweepService {
         // `every` only: BullMQ ignores tz for interval jobs, and comparing it
         // would reschedule on every sweep whenever the stored tz is normalised.
         const current = live.filter((r) => r.name === name);
+        // Someone paused it: it has no schedule until they resume it.
+        if (current.length === 0 && paused.has(item.connectorId)) continue;
         const matching = current.filter((r) => Number(r.every) === every);
         const stale = current.filter((r) => Number(r.every) !== every);
 

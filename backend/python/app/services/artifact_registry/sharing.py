@@ -22,6 +22,7 @@ from app.services.notification.types import (
     NotificationSeverity,
     NotificationType,
 )
+from app.utils.error_class import log_failure
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 
 from .access import (
@@ -210,8 +211,8 @@ class ArtifactSharingService:
         try:
             name, _ = await self._authorize(actor, artifact_id)
             members = await self.list_members(actor, artifact_id)
-        except Exception:  # the delete decides for itself what to refuse
-            logger.warning("Could not read who artifact %s was shared with", artifact_id, exc_info=True)
+        except Exception as exc:  # the delete decides for itself what to refuse
+            log_failure(logger, "artifact.delete_audience_failed", exc, include_error_text=False, artifact_id=artifact_id)
             return "", []
         return name, [m["userId"] for m in members if m["userId"] != actor.user_id]
 

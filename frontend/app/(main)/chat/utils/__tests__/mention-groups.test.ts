@@ -33,6 +33,64 @@ describe('mentionMatches', () => {
     expect(mentionMatches('John Michael Smith', 'jo sm')).toBe(true);
     expect(mentionMatches('John Michael Smith', 'sm jo')).toBe(false);
   });
+
+  // "src-45" was split into "src" and "45", and no single word starts with "src-45".
+  it('finds a name typed whole or in part with its hyphens, underscores or dots', () => {
+    expect(mentionMatches('src-45', 'src-45')).toBe(true);
+    expect(mentionMatches('src-45', 'src-4')).toBe(true);
+    expect(mentionMatches('src-45', 'src-')).toBe(true);
+    expect(mentionMatches('src_45', 'src_45')).toBe(true);
+    expect(mentionMatches('src_45', 'src_4')).toBe(true);
+    expect(mentionMatches('q4.report.pdf', 'q4.report')).toBe(true);
+    expect(mentionMatches('q4.report.pdf', 'q4.rep')).toBe(true);
+    expect(mentionMatches('q4.report.pdf', 'q4.report.pdf')).toBe(true);
+    expect(mentionMatches('fold-25/2024_notes.md', 'fold-25/2024_no')).toBe(true);
+  });
+
+  it('ignores case on both sides', () => {
+    expect(mentionMatches('SRC-45', 'src-45')).toBe(true);
+    expect(mentionMatches('src-45', 'SRC-45')).toBe(true);
+    expect(mentionMatches('Q4.Report', 'q4.REP')).toBe(true);
+    expect(mentionMatches('Team_Docs', 'TEAM_d')).toBe(true);
+  });
+
+  it('reads any run of separators, spaces included, as one break between words', () => {
+    expect(mentionMatches('src-45', 'src_45')).toBe(true);
+    expect(mentionMatches('src-45', 'src.45')).toBe(true);
+    expect(mentionMatches('src 45', 'src-45')).toBe(true);
+    expect(mentionMatches('src -- 45', 'src-45')).toBe(true);
+    expect(mentionMatches('src-45', 'src 45')).toBe(true);
+  });
+
+  it('with spaces typed, each part is a name typed in order, and a part may hold separators', () => {
+    expect(mentionMatches('Q4 plan.docx', 'q4 plan.do')).toBe(true);
+    expect(mentionMatches('src-45 weekly notes', 'src-45 no')).toBe(true);
+    expect(mentionMatches('src-45 weekly notes', 'notes src-45')).toBe(false);
+    expect(mentionMatches('Team docs 2024', 'team docs 20')).toBe(true);
+  });
+
+  // Only spaces split what was typed: a part typed with a separator keeps its words next to each other.
+  it('keeps the words of a part typed with a separator next to each other', () => {
+    expect(mentionMatches('Q4_plan review', 'q4-plan')).toBe(true);
+    expect(mentionMatches('Q4 planning', 'q4-plan')).toBe(true);
+    expect(mentionMatches('Q4 review plan', 'q4-plan')).toBe(false);
+    expect(mentionMatches('src 1 45', 'src-45')).toBe(false);
+  });
+
+  it('still matches only from the start of a word', () => {
+    expect(mentionMatches('src-45', '45')).toBe(true);
+    expect(mentionMatches('src-45', 'rc-45')).toBe(false);
+    expect(mentionMatches('src-45', 'src-5')).toBe(false);
+    expect(mentionMatches('src-45', 'src-45-a')).toBe(false);
+    expect(mentionMatches('src-450', 'src-45')).toBe(true);
+    expect(mentionMatches('mysrc-45', 'src-45')).toBe(false);
+    expect(mentionMatches('src-45', 'src-46')).toBe(false);
+  });
+
+  it('a query of separators alone narrows nothing, as an empty one', () => {
+    expect(mentionMatches('src-45', '-')).toBe(true);
+    expect(mentionMatches('src-45', '@')).toBe(true);
+  });
 });
 
 describe('rankMentionItems', () => {
@@ -46,6 +104,11 @@ describe('rankMentionItems', () => {
     expect(rankMentionItems(rows, 'pa').map((r) => r.label)).toEqual(['Bo Pak', 'Pat Ng', 'Paula Diaz', 'Xi', 'Al Parker', 'Zed Park']);
   });
 
+  it('ranks a name that starts with what was typed, separators and all, first', () => {
+    const rows = [item('copy of src-45'), item('src-45'), item('src-450 old'), item('other')];
+    expect(filterMentionItems(rows, 'src-45').map((r) => r.label)).toEqual(['src-45', 'src-450 old', 'copy of src-45']);
+  });
+
   it('filters to what matches, keeping pinned rows', () => {
     const rows = [item('Assistant', { pinned: true }), item('Ana'), item('Ben')];
     expect(filterMentionItems(rows, 'an').map((r) => r.label)).toEqual(['Assistant', 'Ana']);
@@ -53,6 +116,20 @@ describe('rankMentionItems', () => {
 });
 
 describe('layoutMentionGroups', () => {
+  it('keeps an empty group that carries a notice, and drops an empty one without', () => {
+    const notice = { text: 'Some could not be loaded', onRetry: () => {} };
+    const sections = layoutMentionGroups([group('sources', 0, 6, { notice }), group('files', 0, 6)]);
+    expect(sections.map((section) => section.group.key)).toEqual(['sources']);
+    expect(sections[0].group.notice).toBe(notice);
+    expect(sections[0].rows).toEqual([]);
+  });
+
+  it('keeps an empty group that carries a note', () => {
+    const sections = layoutMentionGroups([group('sources', 0, 6, { note: 'Some were not searched' }), group('files', 0, 6)]);
+    expect(sections.map((section) => section.group.key)).toEqual(['sources']);
+    expect(sections[0].group.note).toBe('Some were not searched');
+  });
+
   it('shows each group up to its limit, with "N more" for the rest, and leaves empty groups out', () => {
     const sections = layoutMentionGroups([group('people', 7, 5), group('agents', 0, 3), group('sources', 2, 6)]);
     expect(shown(sections)).toEqual([

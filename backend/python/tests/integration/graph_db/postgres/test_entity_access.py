@@ -213,8 +213,8 @@ async def test_no_role_is_read_past_the_limit_when_app_level_candidates_sit_betw
     await entity_world(w, "other-org")
     found = [("a", {"connectorId": APP}), ("b", {"connectorId": "lvl"}), ("c", {"connectorId": "lvl"}), ("d", {"connectorId": APP})]
 
-    async def scan(*_a: object, **_k: object) -> tuple[list, bool]:
-        return found, False
+    async def scan(*_a: object, **_k: object) -> list[tuple[list, bool]]:
+        return [(found, False)]
     asked: list[str] = []
 
     async def roles_on(_tx: object, _org: str, _user: str, _coll: str, ids: list[str]) -> dict:

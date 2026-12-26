@@ -224,14 +224,9 @@ describe('General settings page', () => {
 
     expect(addToast).toHaveBeenCalledTimes(1);
     expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'workspace.general.toasts.loadError' }));
-    // The save bar stays rendered but hidden, out of the tab order, and Save does nothing.
-    const save = screen.getByRole('button', { name: /save/i });
-    expect(save.closest('[inert]')).not.toBeNull();
-    fireEvent.click(save);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(api.put).not.toHaveBeenCalled();
+    // The failure stands in place of the form, so there is nothing to save.
+    expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+    expect(screen.getByRole('button', { name: /try again|tryAgain/i })).toBeTruthy();
   });
 
   it('an org read that failed before this visit is retried: the form fills and no load error shows', async () => {

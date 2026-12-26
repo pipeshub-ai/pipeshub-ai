@@ -657,6 +657,23 @@ describe('User Routes', () => {
       expect(mockNext.firstCall.args[0]).to.exist;
     });
 
+    it('POST /bulk/invite refuses a bad group id and more than 1000 people', async () => {
+      // The validation sits right before the handler here.
+      const validate = findRouteLayer(createUserRouter(container), '/bulk/invite', 'post').route.stack.at(-2).handle;
+      const refused = async (body: unknown) => {
+        const { mockReq, mockRes, mockNext } = createMockReqRes();
+        mockReq.body = body;
+        await validate(mockReq, mockRes, mockNext);
+        return mockNext.firstCall.args[0] !== undefined;
+      };
+      const emails = ['a@test.com'];
+
+      expect(await refused({ emails, groupIds: ['507f1f77bcf86cd799439011'] })).to.equal(false);
+      expect(await refused({ emails, groupIds: ['x'] })).to.equal(true);
+      expect(await refused({ emails: Array(1000).fill('a@test.com') })).to.equal(false);
+      expect(await refused({ emails: Array(1001).fill('a@test.com') })).to.equal(true);
+    });
+
     it('GET / should accept valid query filters and reach controller', async () => {
       const router = createUserRouter(container);
       const { mockReq, mockRes, mockNext } = createMockReqRes();
@@ -665,6 +682,7 @@ describe('User Routes', () => {
         limit: '25',
         hasLoggedIn: 'true',
         isBlocked: 'false',
+        isDisabled: 'false',
         groupIds: '507f1f77bcf86cd799439011,507f1f77bcf86cd799439012',
       };
       const validationMiddleware = findValidationMiddleware(router, '/', 'get');
@@ -1231,8 +1249,8 @@ describe('User Routes - handler coverage', () => {
     const orgId = '507f1f77bcf86cd799439012'
     const userAdminService = require('../../../../src/modules/user_management/services/user-admin.service')
 
-    it("should return the caller's live role", async () => {
-      const roleStub = sinon.stub(userAdminService, 'getActiveUserOrgRole').resolves('admin')
+    it("should return the caller's live role and kind", async () => {
+      const roleStub = sinon.stub(userAdminService, 'getActiveUserOrgStanding').resolves({ role: 'admin', kind: 'person' })
       const handler = findHandler('/me/role', 'get')
       expect(handler).to.exist
 
@@ -1242,24 +1260,32 @@ describe('User Routes - handler coverage', () => {
 
       expect(roleStub.calledOnceWithExactly(userId, orgId)).to.be.true
       expect(res.status.calledWith(200)).to.be.true
-      expect(res.json.calledOnceWithExactly({ role: 'admin' })).to.be.true
+      expect(res.json.calledOnceWithExactly({ role: 'admin', kind: 'person' })).to.be.true
       expect(next.called).to.be.false
     })
 
     it("should add a personal access token's current knowledge limit, null for none", async () => {
-      sinon.stub(userAdminService, 'getActiveUserOrgRole').resolves('member')
+      sinon.stub(userAdminService, 'getActiveUserOrgStanding').resolves({ role: 'member', kind: 'person' })
       const handler = findHandler('/me/role', 'get')
       const limit = { apps: ['a'], recordGroups: [], records: [] }
 
       for (const knowledgeLimit of [limit, null]) {
         const res = mockRes()
         await handler({ user: { userId, orgId, isOAuth: true, knowledgeLimit } } as any, res, sinon.stub())
-        expect(res.json.calledOnceWithExactly({ role: 'member', knowledgeLimit })).to.be.true
+        expect(res.json.calledOnceWithExactly({ role: 'member', kind: 'person', knowledgeLimit })).to.be.true
       }
     })
 
+    it('should tell a service account it is one, so the Python services can read it from here', async () => {
+      sinon.stub(userAdminService, 'getActiveUserOrgStanding').resolves({ role: 'member', kind: 'service' })
+      const handler = findHandler('/me/role', 'get')
+      const res = mockRes()
+      await handler({ user: { userId, orgId } } as any, res, sinon.stub())
+      expect(res.json.calledOnceWithExactly({ role: 'member', kind: 'service' })).to.be.true
+    })
+
     it('should answer 401 when the caller no longer has an active account', async () => {
-      sinon.stub(userAdminService, 'getActiveUserOrgRole').resolves(null)
+      sinon.stub(userAdminService, 'getActiveUserOrgStanding').resolves(null)
       const handler = findHandler('/me/role', 'get')
 
       const res = mockRes()

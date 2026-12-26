@@ -18,13 +18,25 @@ import { ComposerFiltersPanel } from '@/chat/components/composer-filters/compose
 import { useFiltersNav } from '@/chat/components/composer-filters/composer-filters-nav';
 import { useComposerFilterCount } from '@/chat/components/composer-filters/use-composer-filters';
 
-type ActivePanel = 'root' | 'models' | 'connectors' | 'agent-resources' | 'universal-agent-resources' | 'filters';
+type ActivePanel =
+  | 'root'
+  | 'models'
+  | 'connectors'
+  | 'agent-resources'
+  | 'project-resources'
+  | 'universal-agent-resources'
+  | 'filters';
 
 interface MobileQueryOptionsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Agent conversation — meatball menu only exposes model (no connectors row). */
   isAgentChat?: boolean;
+  /**
+   * A project's chat: its sources are the project's, as in the desktop panel. The org-wide pickers are not offered,
+   * so nothing outside the project can be picked here.
+   */
+  isProjectChat?: boolean;
   /** Agent ID for filtering models to only those configured for the agent */
   agentId?: string | null;
   /**
@@ -55,6 +67,7 @@ export function MobileQueryOptionsSheet({
   open,
   onOpenChange,
   isAgentChat = false,
+  isProjectChat = false,
   agentId,
   selection: selectionProp,
   onSelectionChange,
@@ -100,6 +113,9 @@ export function MobileQueryOptionsSheet({
     'agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
+    'project-resources': t('chat.agentResources.sheetTitle', {
+      defaultValue: 'Connectors, collections & actions',
+    }),
     'universal-agent-resources': t('chat.agentResources.sheetTitle', {
       defaultValue: 'Connectors, collections & actions',
     }),
@@ -120,6 +136,7 @@ export function MobileQueryOptionsSheet({
           queryMode={settings.queryMode}
           onNavigate={setActivePanel}
           isAgentChat={isAgentChat}
+          isProjectChat={isProjectChat}
           showFilters={showFilters}
         />
       )}
@@ -153,6 +170,14 @@ export function MobileQueryOptionsSheet({
           <AgentScopedResourcesPanel />
         </Flex>
       )}
+      {activePanel === 'project-resources' && (
+        <Flex
+          direction="column"
+          style={{ flex: 1, minHeight: 0, maxHeight: 'min(70vh, 520px)', overflow: 'hidden' }}
+        >
+          <AgentScopedResourcesPanel scope="project" />
+        </Flex>
+      )}
       {activePanel === 'universal-agent-resources' && (
         <Flex
           direction="column"
@@ -173,10 +198,11 @@ interface RootPanelProps {
   queryMode: QueryMode;
   onNavigate: (panel: ActivePanel) => void;
   isAgentChat?: boolean;
+  isProjectChat?: boolean;
   showFilters?: boolean;
 }
 
-function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPanelProps) {
+function RootPanel({ queryMode, onNavigate, isAgentChat, isProjectChat, showFilters }: RootPanelProps) {
   const { t } = useTranslation();
   const setCount = useComposerFilterCount();
 
@@ -184,7 +210,7 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPane
     <Flex direction="column" gap="5">
       {/* Manage section */}
       <Flex direction="column" gap="3">
-        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+        <Text size="1" weight="medium" style={{ color: 'var(--gray-11)' }}>
           {t('chat.manage', { defaultValue: 'Manage' })}
         </Text>
         <Flex direction="column" gap="2">
@@ -202,7 +228,19 @@ function RootPanel({ queryMode, onNavigate, isAgentChat, showFilters }: RootPane
               testId="mobile-composer-filters"
             />
           )}
-          {!isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
+          {isProjectChat && !isAgentChat ? (
+            // Every mode but web search, as the desktop composer shows the project's panel (web search has no sources).
+            queryMode !== 'web-search' ? (
+              <ManageRow
+                icon="apps"
+                label={t('chat.agentResources.sheetTitle', {
+                  defaultValue: 'Connectors, collections & actions',
+                })}
+                onClick={() => onNavigate('project-resources')}
+                testId="mobile-project-resources"
+              />
+            ) : null
+          ) : !isAgentChat && (queryMode !== 'web-search' && queryMode !== 'agent') ? (
             <ManageRow
               icon="hub"
               label={t('chat.connectorsCollectionsTitle', { defaultValue: 'Connectors and Collections' })}

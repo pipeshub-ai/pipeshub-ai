@@ -21,11 +21,11 @@ from app.services.graph_db.common.record_people_summary import (
     check_people_summary_args,
     pick_people_summary,
 )
-from app.services.graph_db.postgres.base import _VALIDATOR, _arango, _doc, _ekey, _j
+from app.services.graph_db.postgres.base import _arango, _doc, _ekey, _j
 from app.services.graph_db.postgres.identity import IdentityMixin, _soft
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Sequence
+    from collections.abc import Collection, Mapping, Sequence
 
     from app.core.db import Tx
 
@@ -84,7 +84,7 @@ class PeopleMixin(IdentityMixin):
         self._require_org(person.org_id)
         if not person.source_key:
             raise ValueError("a person keyed by source needs a source key")
-        _VALIDATOR.validate_node(CollectionNames.PEOPLE.value, node)
+        self._validator.validate_node(CollectionNames.PEOPLE.value, node)
         async with self._atomic(transaction) as tid:
             await self._id_rows("/* pipeshub:graph.upsert_person_source_lock */ SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [f"person_source:{org}:{person.source_key}"],
                                 tid, write=True)
@@ -229,7 +229,7 @@ class PeopleMixin(IdentityMixin):
     def _entity_relation_rows(self, edges: list[dict]) -> list[dict]:
         """The edges as rows to store, one per pair and ``edgeType`` (the last of a duplicate wins, as SET after MERGE); each is checked against the schema first."""
         for e in edges:
-            _VALIDATOR.validate_edge(_ER, e)
+            self._validator.validate_edge(_ER, e)
         rows: dict[tuple, dict] = {}
         for e in edges:
             ends = _relation_ends(e)
@@ -242,14 +242,29 @@ class PeopleMixin(IdentityMixin):
             rows[(fc, fi, tc, ti, k)] = {"fc": fc, "fi": fi, "tc": tc, "ti": ti, "k": k, "doc": props}
         return list(rows.values())
 
+    # a failed statement aborts its transaction, so no caller retries one record's write alone (IGraphDBProvider)
+    defers_writes = True
+
     async def replace_record_entity_relations(self, record_id: str, to_collections: list[str], origin: str, edges: list[dict],
                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
         """Replaces the record's ``entityRelations`` edges of this ``origin`` (an edge without one is INFERRED) to nodes of ``to_collections`` with ``edges``;
         no edges clears them, except those of ``keep_edge_types``. One statement: the new edges are written and only the record's other edges of that origin go, so a failed write leaves the old
         links, in or out of a transaction, and an edge of another origin stays. Every row is scoped to the ambient org."""
-        if not record_id or not to_collections or not origin:
+        await self._replace_entity_relations({record_id: edges}, to_collections, origin, transaction, keep_edge_types)
+
+    async def replace_records_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                               transaction: str | None = None, *, keep_edge_types: Collection[str] = ()) -> None:
+        """``replace_record_entity_relations`` for every record of ``edges_by_record`` in one statement."""
+        await self._replace_entity_relations(edges_by_record, to_collections, origin, transaction, keep_edge_types)
+
+    async def _replace_entity_relations(self, edges_by_record: Mapping[str, list[dict]], to_collections: list[str], origin: str,
+                                        transaction: str | None, keep_edge_types: Collection[str]) -> None:
+        if not edges_by_record or not all(edges_by_record) or not to_collections or not origin:
             raise ValueError("replacing a record's entity relations needs a record, collections and an origin")
-        rows = self._entity_relation_rows(edges) if edges else []
+        rows = {}       # one row per edge across the records: an ON CONFLICT statement may not touch a row twice
+        for edges in edges_by_record.values():
+            for r in self._entity_relation_rows(edges) if edges else []:
+                rows[(r["fc"], r["fi"], r["tc"], r["ti"], r["k"])] = r
         await self._q(lambda tx: tx.execute("""/* pipeshub:graph.replace_record_entity_relations */ WITH ins AS (INSERT INTO graph.edges
                 (org_id, coll, from_coll, from_id, to_coll, to_id, ekey, doc)
             SELECT $1, 'entityRelations', x.fc, x.fi, x.tc, x.ti, x.k, jsonb_strip_nulls(x.doc)
@@ -259,10 +274,11 @@ class PeopleMixin(IdentityMixin):
             ORDER BY x.fc, x.fi, x.tc, x.ti, x.k
             ON CONFLICT (org_id, coll, from_coll, from_id, to_coll, to_id, ekey) DO UPDATE SET doc = EXCLUDED.doc
             RETURNING from_coll, from_id, to_coll, to_id, ekey),
-            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = $3
+            gone AS (DELETE FROM graph.edges d WHERE d.org_id = $1 AND d.coll = 'entityRelations' AND d.from_coll = 'records' AND d.from_id = ANY($3::text[])
                 AND d.to_coll = ANY($4::text[]) AND coalesce(d.doc->>'origin', $5) = $6 AND NOT (coalesce(d.doc->>'edgeType', '') = ANY($7::text[]))
                 AND NOT EXISTS (SELECT 1 FROM ins i WHERE (i.from_coll, i.from_id, i.to_coll, i.to_id, i.ekey) = (d.from_coll, d.from_id, d.to_coll, d.to_id, d.ekey)))
-            SELECT count(*) FROM ins""", current_org_id(), _j(rows), record_id, list(to_collections), EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
+            SELECT count(*) FROM ins""", current_org_id(), _j(list(rows.values())), list(edges_by_record), list(to_collections),
+                                            EntityOrigin.INFERRED.value, origin, list(keep_edge_types)),
                       transaction, write=True)
 
     async def delete_record_entity_relations(self, record_id: str, to_collection: str, origin: str, transaction: str | None = None) -> int:

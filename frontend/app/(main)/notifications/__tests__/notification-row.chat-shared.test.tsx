@@ -155,6 +155,14 @@ describe('NotificationRow — a chat shared with you, in every language', () => 
   });
 });
 
+describe('NotificationRow — a project chat shared with you', () => {
+  it('links to the chat inside its project, as the notice names it', () => {
+    const { container } = renderIn('en-US', { redirectLink: '/chat/?projectId=p1&conversationId=c1&orgId=o1' });
+    const links = [...container.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(links).toContain('/chat/?projectId=p1&conversationId=c1&orgId=o1');
+  });
+});
+
 describe('NotificationRow — a classic scheduled run (ADR-SCH-02)', () => {
   it('links to the conversation its run started, with no run id in the payload', () => {
     const { container } = renderIn('en-US', {

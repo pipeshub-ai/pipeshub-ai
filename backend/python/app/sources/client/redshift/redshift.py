@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.http.send_ambiguity import note_dbapi_failure
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +110,7 @@ class RedshiftClient:
             )
 
         logger.debug(
-            f"🔧 [RedshiftClient] Initializing with host={host}, port={port}, "
+            f"[RedshiftClient] Initializing with host={host}, port={port}, "
             f"database={database}, user={user}"
         )
 
@@ -125,7 +126,7 @@ class RedshiftClient:
         self._lock = threading.Lock()
 
         logger.info(
-            f"🔧 [RedshiftClient] Initialized successfully for {user}@{host}:{port}/{database}"
+            f"[RedshiftClient] Initialized successfully for {user}@{host}:{port}/{database}"
         )
 
     def connect(self) -> "RedshiftClient":
@@ -138,12 +139,12 @@ class RedshiftClient:
             ConnectionError: If connection fails
         """
         if self._connection is not None and self.is_connected():
-            logger.debug("🔧 [RedshiftClient] Already connected")
+            logger.debug("[RedshiftClient] Already connected")
             return self
 
         try:
             logger.debug(
-                f"🔧 [RedshiftClient] Connecting to {self.host}:{self.port}/{self.database}"
+                f"[RedshiftClient] Connecting to {self.host}:{self.port}/{self.database}"
             )
 
             self._connection = redshift_connector.connect(
@@ -156,11 +157,11 @@ class RedshiftClient:
                 ssl=self.ssl,
             )
 
-            logger.info("🔧 [RedshiftClient] Successfully connected to Redshift")
+            logger.info("[RedshiftClient] Successfully connected to Redshift")
             return self
 
         except Exception as e:
-            logger.error(f"🔧 [RedshiftClient] Connection failed: {e}")
+            logger.error(f"[RedshiftClient] Connection failed: {error_text(e)}")
             raise ConnectionError(f"Failed to connect to Redshift: {e}") from e
 
     def close(self) -> None:
@@ -168,10 +169,10 @@ class RedshiftClient:
         if self._connection is not None:
             try:
                 self._connection.close()
-                logger.info("🔧 [RedshiftClient] Connection closed")
+                logger.info("[RedshiftClient] Connection closed")
             except Exception as e:
                 logger.warning(
-                    f"🔧 [RedshiftClient] Failed to close connection gracefully: {e}"
+                    f"[RedshiftClient] Failed to close connection gracefully: {error_text(e)}"
                 )
             finally:
                 self._connection = None
@@ -195,7 +196,7 @@ class RedshiftClient:
         try:
             self._connection.rollback()
         except Exception as e:
-            logger.warning(f"[RedshiftClient] Rollback after a failed query failed: {e}")
+            logger.warning(f"[RedshiftClient] Rollback after a failed query failed: {error_text(e)}")
             self._connection = None
 
     @staticmethod
@@ -257,7 +258,7 @@ class RedshiftClient:
             except Exception as e:
                 note_dbapi_failure(e, driver=redshift_connector, statement=query)
                 self._rollback_after_failure()
-                logger.error(f"🔧 [RedshiftClient] Query execution failed: {e}")
+                logger.error(f"[RedshiftClient] Query execution failed: {error_text(e)}")
                 raise RuntimeError(f"Query execution failed: {e}") from e
 
     def execute_query_raw(
@@ -285,17 +286,17 @@ class RedshiftClient:
             RuntimeError: If query execution fails
         """
         logger.debug(
-            f"🔧 [RedshiftClient.execute_query_raw] Executing query: {query[:200]}..."
+            f"[RedshiftClient.execute_query_raw] Executing query: {query[:200]}..."
         )
 
         with self._lock:
             if not self.is_connected():
-                logger.debug("🔧 [RedshiftClient.execute_query_raw] Not connected, connecting...")
+                logger.debug("[RedshiftClient.execute_query_raw] Not connected, connecting...")
                 self.connect()
 
             try:
                 cursor = self._connection.cursor()
-                logger.debug("🔧 [RedshiftClient.execute_query_raw] Cursor created")
+                logger.debug("[RedshiftClient.execute_query_raw] Cursor created")
                 self._set_statement_timeout(cursor, timeout_s)
 
                 if params:
@@ -304,7 +305,7 @@ class RedshiftClient:
                     cursor.execute(query)
 
                 logger.debug(
-                    f"🔧 [RedshiftClient.execute_query_raw] Query executed, "
+                    f"[RedshiftClient.execute_query_raw] Query executed, "
                     f"cursor.description={cursor.description is not None}"
                 )
 
@@ -312,18 +313,18 @@ class RedshiftClient:
                     columns = [desc[0] for desc in cursor.description]
                     rows = cursor.fetchmany(max_rows) if max_rows else cursor.fetchall()
                     logger.debug(
-                        f"🔧 [RedshiftClient.execute_query_raw] Fetched {len(rows)} rows "
+                        f"[RedshiftClient.execute_query_raw] Fetched {len(rows)} rows "
                         f"with columns {columns}"
                     )
                     if rows:
                         logger.debug(
-                            f"🔧 [RedshiftClient.execute_query_raw] First row: {rows[0]}"
+                            f"[RedshiftClient.execute_query_raw] First row: {rows[0]}"
                         )
                 else:
                     columns = []
                     rows = []
                     logger.warning(
-                        "🔧 [RedshiftClient.execute_query_raw] cursor.description is None - "
+                        "[RedshiftClient.execute_query_raw] cursor.description is None - "
                         "no result set"
                     )
 
@@ -331,7 +332,7 @@ class RedshiftClient:
                 cursor.close()
 
                 logger.info(
-                    f"🔧 [RedshiftClient.execute_query_raw] Returning {len(columns)} columns, "
+                    f"[RedshiftClient.execute_query_raw] Returning {len(columns)} columns, "
                     f"{len(rows)} rows"
                 )
                 return (columns, rows)
@@ -339,7 +340,7 @@ class RedshiftClient:
             except Exception as e:
                 note_dbapi_failure(e, driver=redshift_connector, statement=query)
                 self._rollback_after_failure()
-                logger.error(f"🔧 [RedshiftClient] Query execution failed: {e}")
+                logger.error(f"[RedshiftClient] Query execution failed: {error_text(e)}")
                 raise RuntimeError(f"Query execution failed: {e}") from e
 
     def get_connection_info(self) -> dict[str, Any]:
@@ -444,7 +445,7 @@ class RedshiftClient:
             return config.create_client()
 
         except Exception as e:
-            logger.error(f"Failed to build Redshift client from toolset config: {str(e)}")
+            logger.error(f"Failed to build Redshift client from toolset config: {error_text(e)}")
             raise
 
 
@@ -573,7 +574,7 @@ class RedshiftClientBuilder(IClient):
         """
         try:
             logger.debug(
-                f"🔧 [RedshiftClientBuilder] build_from_services called with "
+                f"[RedshiftClientBuilder] build_from_services called with "
                 f"connector_instance_id: {connector_instance_id}"
             )
 
@@ -583,7 +584,7 @@ class RedshiftClientBuilder(IClient):
 
             config = RedshiftConnectorConfig.model_validate(config_dict)
             logger.debug(
-                f"🔧 [RedshiftClientBuilder] Validated config - "
+                f"[RedshiftClientBuilder] Validated config - "
                 f"host: '{config.auth.host}', port: {config.auth.port}, "
                 f"database: '{config.auth.database}'"
             )
@@ -599,16 +600,16 @@ class RedshiftClientBuilder(IClient):
             )
 
             logger.info(
-                f"🔧 [RedshiftClientBuilder] Successfully built client for "
+                f"[RedshiftClientBuilder] Successfully built client for "
                 f"{config.auth.user}@{config.auth.host}:{config.auth.port}/{config.auth.database}"
             )
             return cls(client=client)
 
         except ValidationError as e:
-            logger.error(f"Invalid Redshift connector configuration: {e}")
+            logger.error(f"Invalid Redshift connector configuration: {error_text(e)}")
             raise ValueError("Invalid Redshift connector configuration") from e
         except Exception as e:
-            logger.error(f"Failed to build Redshift client from services: {str(e)}")
+            logger.error(f"Failed to build Redshift client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -650,7 +651,7 @@ class RedshiftClientBuilder(IClient):
                 )
             return config
         except Exception as e:
-            logger.error(f"Failed to get Redshift connector config: {e}")
+            logger.error(f"Failed to get Redshift connector config: {error_text(e)}")
             instance_msg = (
                 f" for instance {connector_instance_id}" if connector_instance_id else ""
             )

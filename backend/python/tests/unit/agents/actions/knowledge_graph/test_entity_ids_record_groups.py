@@ -362,6 +362,13 @@ class TestTheErrorCode:
         payload = json.dumps({"status": "error", "message": "Retrieval services not available"})
         assert _failed_if_error(payload) == (False, payload)
 
+    def test_the_search_service_s_own_message_reaches_the_person(self) -> None:
+        payload = json.dumps({"status": "error", "status_code": 503, "message": "We couldn't reach the search index."})
+        out = _failed_if_error(payload)
+
+        assert (out.success, out.error, out.error_code) == (False, payload, None)
+        assert out.public_reason == "We couldn't reach the search index."
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("kwargs", "code"), [
         ({"entity_ids": ["made-up"]}, "invalid_call"),

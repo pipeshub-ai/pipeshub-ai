@@ -620,11 +620,6 @@ class GitLabConnector(BaseConnector):
             if self.sync_problems and all(problem in self.planned_pauses for problem in self.sync_problems):
                 # Only a walk that stopped on purpose and continues next run: the run is incomplete, but nothing went wrong.
                 self.logger.warning("GitLab sync paused: %s", e)
-            else:
-                self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
-            raise
-        except Exception as e:
-            self.logger.error("Error in GitLab sync: %s", e, exc_info=True)
             raise
 
     async def run_incremental_sync(self) -> None:
@@ -773,6 +768,9 @@ class GitLabConnector(BaseConnector):
         return Permission(
             entity_type=EntityType.USER,
             email=self.creator_email,
+            # The GitLab account this run's token signs in as (``_read_token_account``), never one cached from an
+            # earlier sign-in; unread, the grant names no account and fails closed at a re-used address.
+            external_id=self._token_account_id,
             type=PermissionType.OWNER,
         )
 

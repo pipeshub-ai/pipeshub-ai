@@ -1,6 +1,7 @@
 import { expect } from 'chai'
 import sinon from 'sinon'
 import {
+  historyForModel,
   newReadable,
   redactMessagesFor,
   viewerOf,
@@ -127,6 +128,41 @@ describe('an answer whose source was deleted and redacted is not hidden as lost 
     // The row as loaded still holds the record's sentence and no removal flag; its citation was resolved after.
     const out = await view(answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone', true)] }))
     expect(hiddenOf(out[1])).to.deep.equal({ redacted: true, reason: 'no_longer_accessible' })
+  })
+
+  describe('a source the question was narrowed to, deleted since', () => {
+    const asked = { ...question, appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook', nodeType: 'app' }], kb: [] } }
+    const reply = answer({ content: '2 plus 2 is 4.' })
+    const settled = (deleted: boolean): Readable => {
+      const k = known()
+      k.asked.add('i:kb-gone')
+      if (deleted) k.deleted = new Set(['kb-gone', 'r-gone'])
+      return k
+    }
+    const read = async (deleted: boolean, who = DANA, a = reply) =>
+      hiddenOf((await redactMessagesFor(appConfig, viewerOf(who, ORG), [asked, a], ownerOf, { known: settled(deleted) }))[1])
+    const LOST = { redacted: true, reason: 'no_longer_accessible' }
+
+    it('does not hide the answer from the person who asked', async () => {
+      expect(await read(true)).to.equal(undefined)
+    })
+
+    it('hides it when the source is still there and they lost access to it', async () => {
+      expect(await read(false)).to.deep.equal(LOST)
+    })
+
+    it('hides it from another reader', async () => {
+      expect(await read(true, CAROL)).to.deep.equal(LOST)
+    })
+
+    it('hides an answer that cites a record of it', async () => {
+      expect(await read(true, DANA, answer({ content: 'Carol earns 185k [1].', citations: [cite('r-gone')] }))).to.deep.equal(LOST)
+    })
+
+    it('counts as a lost source for what a model is told', async () => {
+      const told = await historyForModel(appConfig, viewerOf(DANA, ORG), [asked, reply], settled(true))
+      expect(told[1]?.content).to.equal('')
+    })
   })
 
   it('a citation not marked deleted is judged as before, whatever the store says', async () => {

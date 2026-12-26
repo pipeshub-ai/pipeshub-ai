@@ -392,6 +392,7 @@ const uploadKey = (): string =>
 /** The refusal of an upload in words, by the code or HTTP status the API gave. */
 export function uploadRefusalKey(refused: string): string {
   if (refused.endsWith('WORKSPACE_WRITER_BUSY')) return 'slashCommands.reason.wait';
+  if (refused.endsWith('WORKSPACE_OWNER_CHANGING')) return 'slashCommands.result.upload.ownerChanging';
   if (refused.endsWith('WORKSPACE_CONFLICT')) return 'slashCommands.result.undo.moved';
   if (refused.endsWith('WORKSPACE_TOO_LARGE') || refused === 'HTTP_413') return 'slashCommands.result.upload.tooLarge';
   if (refused.endsWith('WORKSPACE_INVALID_CHANGE')) return 'slashCommands.result.upload.refusedPath';

@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import uuid
 from typing import TYPE_CHECKING
 
@@ -42,6 +43,7 @@ import pytest
 
 from app.harness.sandbox.docker_broker import DockerSandboxBroker
 from app.harness.sandbox.docker_client import DockerClientProvider
+from harness_core.engines.isolation import GVISOR_RELEASE_ENV
 from harness_core.ids import RandomIds
 from harness_core.sandbox.types import (
     LeaseRef,
@@ -133,6 +135,7 @@ async def broker(provider: DockerClientProvider, mode: RuntimeMode) -> AsyncIter
         allowed_images=frozenset(lane_release(kind).image for kind in ("codex", "claude_code")),
         label_namespace=namespace,
         volume_prefix=prefix,
+        runsc_release=os.getenv(GVISOR_RELEASE_ENV),
     )
     if mode not in created.modes():
         pytest.skip(f"this Docker daemon offers no {mode.value}")

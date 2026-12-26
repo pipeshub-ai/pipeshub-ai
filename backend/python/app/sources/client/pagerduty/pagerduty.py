@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 try:
     from pagerduty import RestApiV2Client  # Official PagerDuty SDK
@@ -311,11 +312,11 @@ class PagerDutyClient(IClient):
             config = await config_service.get_config("/services/connectors/pagerduty/config")
             return config or {}
         except (KeyError, ConnectionError, TimeoutError) as e:
-            logger.exception(f"Failed to get PagerDuty connector config: {e}")
+            logger.exception(f"Failed to get PagerDuty connector config: {error_text(e)}")
             return {}
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.error(f"Unexpected error getting PagerDuty connector config: {e}")
+            logger.error(f"Unexpected error getting PagerDuty connector config: {error_text(e)}")
             return {}
 

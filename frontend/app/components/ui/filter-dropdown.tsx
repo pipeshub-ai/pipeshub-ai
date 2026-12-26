@@ -8,6 +8,7 @@ import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { Spinner } from '@/app/components/ui/spinner';
 import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MOBILE_SHEET_Z_INDEX } from '@/app/components/ui/mobile-bottom-sheet';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 /**
  * Option item for the filter dropdown
@@ -23,6 +24,8 @@ export interface FilterOption {
   iconColor?: string;
   /** Optional custom icon element (takes priority over icon string) */
   customIcon?: React.ReactNode;
+  /** Optional hover text explaining what the option covers; a local search matches it too */
+  description?: string;
   /** A section heading shown above the first option of a run with this group (multi-select only). */
   group?: string;
   /** One line under that heading. */
@@ -99,6 +102,8 @@ export interface FilterDropdownProps {
    * `single`: radio single-select (one value at a time).
    */
   selectionMode?: 'single' | 'multiple';
+  /** Height the options list may grow to before it scrolls (default: 200px, 320px on phones) */
+  listMaxHeight?: string;
 }
 
 /**
@@ -159,6 +164,7 @@ export function FilterDropdown({
   triggerTitle,
   summaryBelowTrigger = false,
   selectionMode = 'multiple',
+  listMaxHeight,
 }: FilterDropdownProps) {
   const { t } = useTranslation();
   // Phones get 44px option rows.
@@ -217,8 +223,10 @@ export function FilterDropdown({
     if (isServerSearch) return options; // server already filtered
     if (!searchQuery.trim()) return options;
     const lowerQuery = searchQuery.toLowerCase();
-    return options.filter((option) =>
-      option.label.toLowerCase().includes(lowerQuery)
+    return options.filter(
+      (option) =>
+        option.label.toLowerCase().includes(lowerQuery) ||
+        !!option.description?.toLowerCase().includes(lowerQuery)
     );
   }, [options, searchQuery, isServerSearch]);
 
@@ -632,15 +640,10 @@ export function FilterDropdown({
           gap="1"
           className="no-scrollbar"
           onScroll={handleScroll}
-          style={{ maxHeight: isMobile ? '320px' : '200px', overflowY: 'auto' }}
+          style={{ maxHeight: listMaxHeight ?? (isMobile ? '320px' : '200px'), overflowY: 'auto' }}
         >
           {isLoadingOptions && filteredOptions.length === 0 ? (
-            <Flex align="center" justify="center" gap="2" style={{ padding: '20px 12px' }}>
-              <Spinner size={14} />
-              <Text size="2" style={{ color: 'var(--slate-11)' }}>
-                {t('filterDropdown.loadingOptions')}
-              </Text>
-            </Flex>
+            <ListSkeleton variant="menu-row" count={4} statusLabel={t('filterDropdown.loadingOptions')} />
           ) : null}
           {isLoadingOptions && filteredOptions.length > 0 ? (
             <Flex
@@ -670,6 +673,7 @@ export function FilterDropdown({
               {filteredOptions.map((option) => (
                 <Flex
                   key={option.value}
+                  title={option.description}
                   align="center"
                   gap="2"
                   onClick={() => selectOption(option.value)}
@@ -720,6 +724,7 @@ export function FilterDropdown({
                 </Box>
               )}
               <Flex
+                title={option.description}
                 align="center"
                 gap="2"
                 onClick={() => selectOption(option.value)}

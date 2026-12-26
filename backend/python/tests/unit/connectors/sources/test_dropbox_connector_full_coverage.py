@@ -293,6 +293,7 @@ def connector(mock_logger, mock_data_entities_processor,
     conn.dropbox_cursor_sync_point.update_sync_point = AsyncMock()
     conn.user_sync_point = AsyncMock()
     conn.user_group_sync_point = AsyncMock()
+    conn.source_accounts = MagicMock(before_grants=AsyncMock(return_value=True), ensure_loaded=AsyncMock(), admits=MagicMock(return_value=True))  # the account check has its own tests
     return conn
 
 

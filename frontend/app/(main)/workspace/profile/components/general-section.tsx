@@ -73,6 +73,7 @@ export function GeneralSection({
           <SettingsRowTextField
             placeholder={t('workspace.profile.general.fullNamePlaceholder')}
             value={fullName}
+            maxLength={100}
             onChange={(e) => onFullNameChange(e.target.value)}
             color={fullNameError ? 'red' : undefined}
           />
@@ -101,6 +102,8 @@ export function GeneralSection({
         <SettingsRowTextField
           value={emailLoading ? t('common.loading') : email}
           readOnly
+          variant="soft"
+          color="gray"
           style={{ color: 'var(--gray-11)' }}
         >
           <TextField.Slot side="right">

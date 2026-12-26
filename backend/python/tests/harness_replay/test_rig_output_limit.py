@@ -102,3 +102,11 @@ async def test_lv3_the_replay_drivers_send_the_deployments_limit(
     assert model.limits and set(model.limits) == {5_000}
     if captured:
         assert {r.output_limit for r in seen} == {5_000}
+
+
+def test_only_the_loops_own_footer_is_read_past() -> None:
+    from tests.harness_replay.wire import without_loop_wording
+
+    assert without_loop_wording("[loop: step 1/3, go on]") == "[loop: go on]"
+    output = "Build failed at step 1/3, retry the upload."
+    assert without_loop_wording(output) == output

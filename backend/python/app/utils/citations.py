@@ -7,14 +7,19 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.models.blocks import BlockType, GroupType
+from app.models.entities import answered_link
 from app.utils.chat_helpers import (
+    IMAGE_PLACEHOLDER_TEXT,
     as_blob_record,
     generate_text_fragment_url,
     get_enhanced_metadata,
     group_child_results,
+    image_block_text,
     is_base64_image,
     valid_group_labels,
 )
+from app.utils.citation_fields import ASSEMBLED_TEXT, QuoteMemo, finish_answer_citations
+from app.utils.error_class import error_text
 from app.utils.logger import create_logger
 from app.utils.logging_fields import log_event
 from app.utils.text_fragments import SourceFormat, split_fragment_directive
@@ -226,6 +231,13 @@ def carry_request_refs(text: str, ref_to_url: Mapping[str, str] | None, mint: Ca
     return _REQUEST_REF_RE.sub(_replace, text)
 
 
+def _label_of_split_group(label: str, targets: list[str]) -> str:
+    """The label for the links a group of sources is split into. The number of any of them only says "source": beside
+    another of the group it would read as a figure of the sentence (``is_citation_label``). A lone source keeps its."""
+    words = label.strip()
+    return "source" if len(targets) > 1 and words and words in {ref_number(target) for target in targets} else label
+
+
 def _expand_multi_ref_links(text: str) -> str:
     """Split ``[label](ref1, ref2)`` style links into separate ``[label](ref1) [source](ref2)`` links.
 
@@ -239,9 +251,15 @@ def _expand_multi_ref_links(text: str) -> str:
         targets = [t.strip() for t in re.split(r'[\s,]+', m.group(2)) if t.strip()]
         if len(targets) <= 1:
             return m.group(0)
-        return ' '.join(f'[{link_text if i == 0 else "source"}]({t})' for i, t in enumerate(targets))
+        label = _label_of_split_group(link_text, targets)
+        return ' '.join(f'[{label if i == 0 else "source"}]({t})' for i, t in enumerate(targets))
 
     return _MULTI_REF_IN_LINK_RE.sub(_replacer, text)
+
+
+def split_ref_groups(text: str) -> str:
+    """A link to several refs ("[x](ref1, ref2)", "[x]([ref1, ref2])") as one link for each."""
+    return _expand_multi_ref_links(_unwrap_ref_link_targets(text))
 
 
 def _parse_target_close(text: str, i: int, closers: str) -> int | None:
@@ -317,7 +335,9 @@ def _unwrap_ref_link_targets(text: str) -> str:
         while outer and end < len(text) and text[end] == ']':
             outer -= 1
             end += 1
-        links = ' '.join(f'[{label}]({ref})' for ref in refs)
+        label = _label_of_split_group(label, refs)
+        # The label is the sentence's once (``_expand_multi_ref_links``).
+        links = ' '.join(f'[{label if i == 0 else "source"}]({ref})' for i, ref in enumerate(refs))
         out.append(text[pos:m.start()] + '[' * outer + links)
         pos = end
     out.append(text[pos:])
@@ -551,8 +571,14 @@ def _clean_duplicate_citation_links(
                 disposable = _is_label_or_id
             else:
                 disposable = _is_citation_label
-            if disposable(first_label) and not disposable(second_label):
-                return second_link
+            # A word like "source" goes before a figure. Beside a name, a figure is only a number: there each label's
+            # own digits count as its source's.
+            for first_own, second_own in (
+                (ref_number(first_target), ref_number(second_target)),
+                (first_label.strip(), second_label.strip()),
+            ):
+                if disposable(first_label, (first_own,)) and not disposable(second_label, (second_own,)):
+                    return second_link
             return first_link
 
         return m.group(0)
@@ -641,6 +667,8 @@ _CITATION_LABEL_RE = re.compile(
     r'|\[?\^?\d+\]?(?:\s*[,;]\s*\d+)*)?',
     re.IGNORECASE,
 )
+# Digits that are a figure of the sentence, not a source's number: "527", "2024", "1,250".
+_FIGURE_RE = re.compile(r'\d{3,}|\d{1,3}(?:,\d{3})+')
 # Link text that only names the target: a ref token or a record id.  Meaningless to a reader,
 # so it goes even when the link is dead and no badge replaces it.
 _LINK_ID_TEXT_RE = re.compile(
@@ -659,13 +687,26 @@ _LINK_TEXT_ECHO_WINDOW = 2000
 _CLOSING_BRACKET_RE = re.compile(r'[ \t]*\)')
 
 
-def is_citation_label(link_text: str) -> bool:
-    """Link words that only say "source" (in any of the product's languages) or give a citation number."""
-    return bool(_CITATION_LABEL_RE.fullmatch(link_text.strip()))
+def ref_number(target: str) -> str:
+    """The number a ref token carries: "7" for "ref7" and "https://ref7.xyz", else ""."""
+    match = re.match(r'(?:https?://)?ref(\d+)(?![\w-])', target)
+    return match.group(1) if match else ''
 
 
-def _is_label_or_id(link_text: str) -> bool:
-    return bool(is_citation_label(link_text) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
+def is_citation_label(link_text: str, own_numbers: Collection[str] = ()) -> bool:
+    """Link words that only say "source" (in any of the product's languages) or give a citation number.
+
+    A figure is no citation number unless it is the source's own (``own_numbers``: its ref's, its badge's). One or two
+    digits always count as one: "[42](ref1)" cannot be told from a citation.
+    """
+    words = link_text.strip()
+    if _FIGURE_RE.fullmatch(words) and words not in own_numbers:
+        return False
+    return bool(_CITATION_LABEL_RE.fullmatch(words))
+
+
+def _is_label_or_id(link_text: str, own_numbers: Collection[str] = ()) -> bool:
+    return bool(is_citation_label(link_text, own_numbers) or _LINK_ID_TEXT_RE.match(link_text.strip(_LINK_TEXT_WRAPPERS)))
 
 
 def _is_url_text(link_text: str) -> bool:
@@ -677,10 +718,10 @@ def _is_real_url_text(link_text: str) -> bool:
     return _is_url_text(link_text) and not _is_label_or_id(link_text)
 
 
-def _is_citation_label(link_text: str) -> bool:
+def _is_citation_label(link_text: str, own_numbers: Collection[str] = ()) -> bool:
     """True when link text carries no prose: a generic label ("source", "ref 2")
     or the target itself (a URL, ref or record id)."""
-    return _is_label_or_id(link_text) or _is_url_text(link_text)
+    return _is_label_or_id(link_text, own_numbers) or _is_url_text(link_text)
 
 
 def _already_written(kept: str, preceding: str) -> bool:
@@ -690,17 +731,131 @@ def _already_written(kept: str, preceding: str) -> bool:
     return bool(echo.search(preceding[-(len(kept) + _LINK_TEXT_ECHO_WINDOW):]))
 
 
-def kept_citation_link_text(link_text: str, preceding: str) -> str:
+def kept_citation_link_text(link_text: str, preceding: str, own_numbers: Collection[str] = ()) -> str:
     """The prose a citation link keeps in the sentence once its link becomes a badge.
 
     Empty for a label, and for text the answer already wrote just before the
     link (``the Q3 review [Q3 review](ref1)``) or before the badges in front of
     it (``[Q3 review](ref1, ref2)`` expands to one link per ref).
     """
-    if _is_citation_label(link_text):
+    if _is_citation_label(link_text, own_numbers):
         return ''
     kept = link_text.strip()
     return '' if _already_written(kept, preceding) else kept
+
+
+# Words that do not say which source is meant, and the words a sentence leads into a document's name with
+# ("see the [Travel policy](ref1)"), after which the name belongs to the sentence.
+_FILLER_WORDS = frozenset("a an and at by for from in of on or the to with".split())
+_LEADS_INTO_NAME = _FILLER_WORDS | frozenset(
+    "about according also as is are was were be called named titled see read per via under than that this these "
+    "those its their our your my his her which who while where when if not both either into like over between "
+    "owns own owned uses use used covers says said shows states defines requires follows cites updates replaces "
+    # Verbs whose object is the document itself: "Please review [Travel policy](ref1)."
+    "review reviewed consult consulted check checked open opened refer download downloaded attach attached "
+    "visit visited find found follow signed sign".split()
+)
+# What a document is, singular as `_name_words` gives it: "FDA guidance" names fda.gov whatever the page's title.
+_DOCUMENT_WORDS = frozenset(
+    "article book database doc document file fact faq guidance guide guideline information label manual note notice "
+    "overview page policy record regulation report review rule sheet site sop source standard summary update website".split()
+)
+_SITE_SUFFIXES = frozenset("www com org net gov edu int eu co uk io".split())
+_WORD_RE = re.compile(r'\w+')
+# "NW-118", "report-q3.pdf": the answer itself rather than a label for where it came from.
+_IDENTIFIER_TEXT_RE = re.compile(r'\S*\d\S*|\S(?:.*\S)?\.[A-Za-z][A-Za-z0-9]{0,4}')
+_TRAILING_BADGES_RE = re.compile(rf'(?:\s*{_CITATION_BADGE})+\s*$', re.IGNORECASE)
+_LIST_MARKER_RE = re.compile(r'[\s#>*+-]*\w{1,3}[.)]')
+_ABBREVIATION_END_RE = re.compile(
+    r'\b(?:e\.g|i\.e|etc|vs|cf|no|nos|sec|art|fig|dr|mr|mrs|ms|st|inc|ltd|corp|co|llc|plc|u\.s|u\.k|approx|est'
+    r'|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$',
+    re.IGNORECASE,
+)
+_SENTENCE_END = ('.', '!', '?', '。', '！', '？')
+# What follows a link that closes its sentence, line or table cell, or that another link follows.
+_AFTER_LABEL_RE = re.compile(r'[ \t]*(?:$|[\n.,;)|\[])')
+# The same after a finished sentence, without the comma: "[Travel policy](ref1), however, …" opens the next one.
+_ENDS_AFTER_SENTENCE_RE = re.compile(r'[ \t]*(?:$|[\n.;)|\[])')
+_NEXT_SENTENCE_RE = re.compile(r'[ \t]+[A-Z]')
+# A capitalised word that only opens a sentence, so the label before it cannot be that sentence's subject.
+_SENTENCE_OPENER_RE = re.compile(
+    r'[ \t]+(?:The|A|An|This|That|These|Those|It|They|There|You|Your|We|In|On|At|For|From|If|When|While|After|Before|As|To|And'
+    r'|But|Also|However|Each|All|Any|No)\b'
+)
+
+
+def _name_words(text: str) -> list[str]:
+    """The words of a name, lower-cased and singular, without fillers."""
+    words = (w for w in _WORD_RE.findall(text.lower().replace('_', ' ')) if w not in _FILLER_WORDS)
+    return [w[:-1] if len(w) > 3 and w.endswith('s') else w for w in words]
+
+
+def _source_words(citation: dict[str, Any]) -> frozenset[str]:
+    """The words a reader could name a citation's source with: its title and, for a web page, its site."""
+    metadata = citation.get("metadata") or {}
+    words = set(_name_words(str(metadata.get("recordName") or "")))
+    if str(citation.get("citationType") or "").startswith("web"):
+        host = display_domain(str(metadata.get("webUrl") or ""))
+        words.update(_name_words(" ".join(part for part in host.split(".") if part not in _SITE_SUFFIXES)))
+    return frozenset(words)
+
+
+def _names_only_source(kept: str, source_words: Collection[str]) -> bool:
+    """Whether ``kept`` is the source's name and nothing the answer says: every word is the source's own (its title or
+    site) or a kind of document ("FDA guidance"). One word more ("Travel policy, reimbursement denied") may be the
+    answer, so the label stays."""
+    words = set(_name_words(kept))
+    return bool(words) and set(source_words) >= words - _DOCUMENT_WORDS
+
+
+def _is_file_name(kept: str, name: str) -> bool:
+    """Whether ``kept`` names a file rather than labelling where a fact came from: an id or ``name.ext``, or one token
+    written as code (``[`Dockerfile`](ref1)``), a dotfile (``.gitignore``) or the record's own name."""
+    bare = kept.strip('`*_')
+    if _IDENTIFIER_TEXT_RE.fullmatch(bare):
+        return True
+    if not bare or any(ch.isspace() for ch in bare):
+        return False
+    return kept.startswith('`') or bare.startswith('.') or bare == name.strip()
+
+
+def _source_label_as_shown(
+    kept: str, written: str, following: str, source_words: Collection[str], name: str = ''
+) -> str:
+    """``kept`` as the sentence can carry it when it only names the cited source.
+
+    Models write the source's name where the prompt asks for "source". Beside its badge that name is a loose
+    fragment: "… are enforceable requirements. FDA guidance [1]". After a finished sentence it goes, as the badge
+    already names the source; run on from the sentence it is put in brackets, as nothing says the sentence does not
+    need it. Text that is part of the sentence, or does not name the source, stays as written.
+    """
+    words = _name_words(kept)
+    if (
+        not words
+        or words[0] not in source_words
+        or not _names_only_source(kept, source_words)
+        or _is_file_name(kept, name)
+    ):
+        return kept
+    before_badges = _TRAILING_BADGES_RE.sub('', written)
+    line = before_badges.rsplit('\n', 1)[-1].rstrip(' \t*_"”’\'')
+    if not line or _LIST_MARKER_RE.fullmatch(line) or _ABBREVIATION_END_RE.search(line):
+        return kept
+    closes = _AFTER_LABEL_RE.match(following)
+    if line.endswith(_SENTENCE_END):
+        if _ENDS_AFTER_SENTENCE_RE.match(following) or _SENTENCE_OPENER_RE.match(following):
+            return ''
+        return f"({kept})" if _NEXT_SENTENCE_RE.match(following) else kept
+    last_word = re.search(r'\w+[)%]?$', line)
+    if (
+        closes
+        and last_word
+        and before_badges == written
+        and written[-1:].isspace()
+        and last_word.group().lower() not in _LEADS_INTO_NAME
+    ):
+        return f"({kept})"
+    return kept
 
 
 def _spaced(kept: str, written: str) -> str:
@@ -734,6 +889,7 @@ def _renumber_citation_links(
     url_to_citation_num: dict[str, int],
     ref_to_url: dict[str, str] | None = None,
     uncited: Collection[str] = (),
+    citations: Collection[dict[str, Any]] = (),
 ) -> str:
     """
     Replace citation markdown links with sequential ``[N](url)`` badges.
@@ -742,11 +898,15 @@ def _renumber_citation_links(
     A generic label ("source", "3") is replaced by the badge.  Descriptive text
     ("the Velora renewal", a ticket id such as ``NW-118``) is part of the sentence,
     so it stays as plain text in front of the badge: ``the Velora renewal [1](url)``.
+    A name of the source itself (looked up in ``citations``) that is no part of the
+    sentence does not stay loose in it (``_source_label_as_shown``).
 
     A link to a record page no citation could be made for (``uncited``) is not one the
     answer can show: its URL goes and its descriptive text stays, as for a dead ref.
     Left as a link, a reader draws it as a badge with some other citation's number.
     """
+    source_words = {c.get("chunkIndex"): _source_words(c) for c in citations}
+    source_names = {c.get("chunkIndex"): str((c.get("metadata") or {}).get("recordName") or "") for c in citations}
     out = ''
     pos = 0
     for match in md_matches:
@@ -754,12 +914,13 @@ def _renumber_citation_links(
         full_url = _resolve_ref(raw_target, ref_to_url)
         new_num = url_to_citation_num.get(full_url)
         dropped = new_num is None and full_url in uncited
+        own_numbers = (ref_number(raw_target), str(new_num))
         # Looked up raw above; written into the badge with parentheses encoded.
         full_url = _badge_url(full_url)
         out += text[pos:match.start()]
         pos = match.end()
         if dropped:
-            kept = kept_citation_link_text(match.group(1), out)
+            kept = kept_citation_link_text(match.group(1), out, own_numbers)
             if kept:
                 out += _spaced(kept, out)
             else:
@@ -775,16 +936,20 @@ def _renumber_citation_links(
             # Dead links before this one are stripped only after the walk; strip them in
             # the window the echo check reads, so their kept text counts as written.
             written = _strip_unresolved_ref_citations(out[-(len(match.group(1)) + _LINK_TEXT_ECHO_WINDOW):])
-            kept = kept_citation_link_text(match.group(1), written)
+            kept = kept_citation_link_text(match.group(1), written, own_numbers)
+            if kept:
+                kept = _source_label_as_shown(
+                    kept, written, text[pos:], source_words.get(new_num, ()), source_names.get(new_num, '')
+                )
             out += f"{_spaced(kept, out)} [{new_num}]({full_url})" if kept else f"[{new_num}]({full_url})"
     out += text[pos:]
     return _strip_unresolved_ref_citations(out)
 
 
-def dead_link_text(link_text: str, written: str) -> str:
+def dead_link_text(link_text: str, written: str, own_numbers: Collection[str] = ()) -> str:
     """What a citation link that resolves to nothing leaves after ``written``: its words, or nothing for a label, an
     id or words the answer already wrote just before it."""
-    if _is_label_or_id(link_text):
+    if _is_label_or_id(link_text, own_numbers):
         return ''
     kept = link_text.strip()
     return '' if _already_written(kept, written) else _spaced(kept, written)
@@ -800,7 +965,10 @@ def _strip_unresolved_ref_citations(text: str) -> str:
     ``[source](ref209)`` links in the UI.  The link goes; descriptive text
     ("India – Wikipedia") stays in the sentence, a label goes with it.
     """
-    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, lambda m, written: dead_link_text(m.group(1), written))
+    def text_of(m: re.Match[str], written: str) -> str:
+        return dead_link_text(m.group(1), written, (ref_number(m.group(0)[len(m.group(1)) + 3:]),))
+
+    return sub_in_order(_UNRESOLVED_REF_LINK_RE, text, text_of)
 
 
 def _extract_block_index_from_url(url: str) -> int | None:
@@ -1087,8 +1255,19 @@ def _safe_stringify_content(value: Any) -> str:
     try:
         return str(value)
     except Exception as exc:
-        logger.warning("Failed to cast citation content to string: %s", exc)
+        logger.warning("Failed to cast citation content to string: %s", error_text(exc))
         return ""
+
+
+def _shown_content(content: str, doc: dict[str, Any]) -> str:
+    """A search result's content as a citation shows it: an image's pixels as the words read off it, if any."""
+    if not is_base64_image(content):
+        return content
+    metadata = doc.get("metadata") or {}
+    for text in (doc.get("image_description"), metadata.get("blockText")):
+        if isinstance(text, str) and text.strip() and text != IMAGE_PLACEHOLDER_TEXT:
+            return text
+    return "Image"
 
 
 def _resolve_fragment_content(
@@ -1108,7 +1287,7 @@ def _resolve_fragment_content(
     text_parts: list[str] = []
     for child in _fragment_children(blocks, container_index):
         if child.get("type") == BlockType.IMAGE.value:
-            display_parts.append("Image")
+            display_parts.append(image_block_text(child) or "Image")
         elif _contributes_fragment_text(child):
             text = child["data"].strip()
             display_parts.append(text)
@@ -1116,7 +1295,8 @@ def _resolve_fragment_content(
     if not display_parts:
         return "", ""
     if not text_parts:
-        return "Image", ""
+        read = [p for p in display_parts if p != "Image"]
+        return " ".join(read) or "Image", ""
     return " ".join(display_parts), " ".join(text_parts)
 
 
@@ -1155,13 +1335,18 @@ def _enrich_metadata_from_fragment(
     if metadata.get("blockText"):
         return
     metadata["blockText"] = display_content
+    # Joined from the children, with a placeholder per image: shown, but not the source's words to quote.
+    metadata[ASSEMBLED_TEXT] = True
     if not fragment_text or metadata.get("hideWeburl"):
         return
     origin = metadata.get("origin") or record.get("origin") or ""
     record_type = metadata.get("recordType") or record.get("record_type") or ""
     if origin == "UPLOAD" or record_type == "MAIL":
         return
-    base_url = record.get("weburl") or ""
+    base_url = answered_link(
+        record.get("weburl"), False, metadata.get("connector") or record.get("connector_name"), None,
+        connector_id=metadata.get("connectorId") or record.get("connector_id"),
+    )
     if not base_url:
         return
     metadata["webUrl"] = generate_text_fragment_url(base_url, fragment_text, source_format)
@@ -1239,6 +1424,7 @@ def normalize_citations_and_chunks(
     ref_to_url: dict[str, str] | None = None,
     virtual_record_id_to_result: dict[str, dict[str, Any]] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1248,6 +1434,7 @@ def normalize_citations_and_chunks(
     and create corresponding citation chunks with correct mapping.
 
     Supports tiny refs (ref1, ref2), legacy full URL citations, and web citations (#wcite=).
+    A caller that resolves one answer again as it streams passes the same `quote_memo` each time.
     """
 
     if records is None:
@@ -1263,12 +1450,13 @@ def normalize_citations_and_chunks(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations(
+        answer_text, citations = _normalize_markdown_link_citations(
             answer_text, md_matches, final_results, records,
             ref_to_url=ref_to_url,
             virtual_record_id_to_result=virtual_record_id_to_result,
             web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1351,7 +1539,7 @@ def _normalize_markdown_link_citations(
         
         if data is None:
             logger.warning(
-                "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                 empty_data_log_prefix, record_id, block_index, block_type,
             )
             return False
@@ -1359,13 +1547,13 @@ def _normalize_markdown_link_citations(
         if block_type == BlockType.TABLE_ROW.value:
             data = data.get("row_natural_language_text", "")
         elif block_type == BlockType.IMAGE.value:
-            data = data.get("uri", "")
+            data = image_block_text(block) or data.get("uri", "")
 
         if not data:
             display, fragment_text = _resolve_fragment_content(blocks, block_index)
             if not display:
                 logger.warning(
-                    "🔎 [KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
+                    "[KB-CITE] normalize(chat): %s | record_id=%s block_index=%s block_type=%s",
                     empty_data_log_prefix, record_id, block_index, block_type,
                 )
                 return False
@@ -1415,7 +1603,7 @@ def _normalize_markdown_link_citations(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": doc.get("metadata", {}),
                 "citationType": "vectordb|document",
@@ -1438,7 +1626,7 @@ def _normalize_markdown_link_citations(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1470,7 +1658,7 @@ def _normalize_markdown_link_citations(
 
                 if not _matched:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(chat): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1479,6 +1667,7 @@ def _normalize_markdown_link_citations(
 
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
+        citations=new_citations,
     )
 
     return answer_text, new_citations
@@ -1491,6 +1680,7 @@ def normalize_citations_and_chunks_for_agent(
     records: list[dict[str, Any]] | None = None,
     ref_to_url: dict[str, str] | None = None,
     web_records: list[dict[str, Any]] | None = None,
+    quote_memo: QuoteMemo | None = None,
     *,
     report_unresolved: bool = False,
     dropped_before: int = 0,
@@ -1514,10 +1704,11 @@ def normalize_citations_and_chunks_for_agent(
     md_matches = list(re.finditer(_MD_LINK_PATTERN, answer_text))
 
     if md_matches:
-        return _normalize_markdown_link_citations_for_agent(
+        answer_text, citations = _normalize_markdown_link_citations_for_agent(
             answer_text, md_matches, final_results, virtual_record_id_to_result, records,
             ref_to_url=ref_to_url, web_records=web_records,
         )
+        return answer_text, finish_answer_citations(citations, quote_memo)
 
     return _strip_unresolved_ref_citations(answer_text), []
 
@@ -1629,7 +1820,7 @@ def _normalize_markdown_link_citations_for_agent(
                 continue
 
             new_citations.append({
-                "content": "Image" if is_base64_image(content) else content,
+                "content": _shown_content(content, doc),
                 "chunkIndex": new_citation_num,
                 "metadata": metadata,
                 "citationType": "vectordb|document",
@@ -1650,7 +1841,7 @@ def _normalize_markdown_link_citations_for_agent(
                 elif not rec:
                     uncited.add(url)
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED record-page citation | url=%s record_id=%s records_len=%d vrid_map_len=%d",
                         url, record_id,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1674,7 +1865,7 @@ def _normalize_markdown_link_citations_for_agent(
                             if bt == BlockType.TABLE_ROW.value:
                                 data = data.get("row_natural_language_text", "")
                             elif bt == BlockType.IMAGE.value:
-                                data = data.get("uri", "")
+                                data = image_block_text(block) or data.get("uri", "")
                             if not data:
                                 display, fragment_text = _resolve_fragment_content(
                                     blocks, block_index
@@ -1723,7 +1914,7 @@ def _normalize_markdown_link_citations_for_agent(
                                 if bt == BlockType.TABLE_ROW.value:
                                     data = data.get("row_natural_language_text", "")
                                 elif bt == BlockType.IMAGE.value:
-                                    data = data.get("uri", "")
+                                    data = image_block_text(block) or data.get("uri", "")
                                 if not data:
                                     display, fragment_text = _resolve_fragment_content(
                                         blocks, block_index
@@ -1748,7 +1939,7 @@ def _normalize_markdown_link_citations_for_agent(
                             break
                 if url not in url_to_citation_num:
                     logger.warning(
-                        "🔎 [KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
+                        "[KB-CITE] normalize(agent): DROPPED citation | url=%s record_id=%s block_index=%s records_len=%d vrid_map_len=%d",
                         url, record_id, block_index,
                         len(records) if records else 0,
                         len(virtual_record_id_to_result) if virtual_record_id_to_result else 0,
@@ -1760,6 +1951,7 @@ def _normalize_markdown_link_citations_for_agent(
 
     answer_text = _renumber_citation_links(
         answer_text, md_matches, url_to_citation_num, ref_to_url=ref_to_url, uncited=uncited,
+        citations=new_citations,
     )
 
     return answer_text, new_citations

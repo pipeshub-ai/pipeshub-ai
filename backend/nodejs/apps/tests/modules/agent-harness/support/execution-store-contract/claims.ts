@@ -1724,6 +1724,7 @@ export function describeClaimCases(
         'knowledge_selection',
         'mcp_carried_pins',
         'mcp_first_use',
+        'memory_unavailable',
         'model_fallback',
         'output_locale',
         'pinned_history',

@@ -3,6 +3,8 @@ import type { FlowNodeData } from './types';
 
 const SNAP = 20;
 const GAP = 16;
+const SEARCH_STEP = 40;
+const SEARCH_RADIUS = 1600;
 
 export function snapToFlowGrid(x: number, y: number, grid = SNAP): { x: number; y: number } {
   return {
@@ -34,7 +36,7 @@ function rectsOverlap(
 }
 
 /**
- * Places the top-left of a new node: centered on the pointer, snapped to grid, then nudged if it overlaps existing nodes.
+ * Places the top-left of a new node: centered on the pointer, snapped to grid, else at the nearest spot that overlaps no node.
  */
 export function resolvePremiumDropPosition(
   flowPointer: { x: number; y: number },
@@ -46,33 +48,25 @@ export function resolvePremiumDropPosition(
   const y0 = flowPointer.y - dims.h / 2;
   const { x, y } = snapToFlowGrid(x0, y0);
 
-  const overlaps = (nx: number, ny: number) => {
-    const rect = { x: nx, y: ny, w: dims.w, h: dims.h };
-    return existingNodes.some((n) => {
-      const fd = n.data as FlowNodeData;
-      const fp = approximateNodeFootprint(fd);
-      return rectsOverlap(rect, { x: n.position.x, y: n.position.y, w: fp.w, h: fp.h });
-    });
-  };
+  // A card's drawn size once React Flow has measured it: the agent card grows far past any estimate.
+  const rects = existingNodes.map((n) => {
+    const fp = approximateNodeFootprint(n.data as FlowNodeData);
+    return { x: n.position.x, y: n.position.y, w: n.measured?.width ?? fp.w, h: n.measured?.height ?? fp.h };
+  });
+  const overlaps = (nx: number, ny: number) => rects.some((r) => rectsOverlap({ x: nx, y: ny, w: dims.w, h: dims.h }, r));
 
   if (!overlaps(x, y)) return { x, y };
 
-  const col0 = x;
-  let cx = x;
-  let cy = y;
-  for (let i = 0; i < 64; i++) {
-    // Prefer sliding right (lane metaphor), then step down a row
-    if (i % 5 !== 4) {
-      cx += SNAP;
-    } else {
-      cx = col0;
-      cy += SNAP;
+  // The free spot nearest the pointer, on the grid, within a screenful or two of it.
+  let best: { x: number; y: number } | null = null;
+  let bestDistance = Infinity;
+  for (let dy = -SEARCH_RADIUS; dy <= SEARCH_RADIUS; dy += SEARCH_STEP) {
+    for (let dx = -SEARCH_RADIUS; dx <= SEARCH_RADIUS; dx += SEARCH_STEP) {
+      const distance = dx * dx + dy * dy;
+      if (distance >= bestDistance || overlaps(x + dx, y + dy)) continue;
+      best = { x: x + dx, y: y + dy };
+      bestDistance = distance;
     }
-    const s = snapToFlowGrid(cx, cy);
-    cx = s.x;
-    cy = s.y;
-    if (!overlaps(cx, cy)) return { x: cx, y: cy };
   }
-
-  return { x, y };
+  return best ?? { x, y };
 }

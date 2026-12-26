@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useId, useMemo, useState } from 'react';
-import { Box, Flex, Spinner, Text } from '@radix-ui/themes';
+import { Box, Flex, Text } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { formatBytes } from '../../activity';
@@ -9,6 +9,8 @@ import { ChatApi } from '../../api';
 import { useChatPageOptions } from '../../chat-page-options';
 import type { DurableAgentRunHandle, WorkspaceFileList } from '../../types';
 import { ReferenceLines, treeLines } from '../message-area/sandbox-result-rows';
+import { Fold } from '@/app/components/ui/fold';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 type TreeState = { status: 'closed' } | { status: 'loading' } | { status: 'ready'; list: WorkspaceFileList } | { status: 'failed' };
 
@@ -51,9 +53,9 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
           <Text size="2" weight="medium">{t('activityPanel.section.workspace')}</Text>
         </button>
       </h3>
-      {open ? (
+      <Fold open={open}>
         <Box id={contentId} style={{ marginTop: 'var(--space-2)' }}>
-          {state.status === 'loading' ? <Spinner size="1" /> : null}
+          {state.status === 'loading' ? <ListSkeleton variant="menu-row" count={4} /> : null}
           {state.status === 'failed' ? <Text size="1" color="gray">{t('activityPanel.workspace.failed')}</Text> : null}
           {state.status === 'ready' && state.list.files.length === 0 && (state.list.references ?? []).length === 0 ? (
             <Text size="1" color="gray">{t('slashCommands.reason.noWorkspace')}</Text>
@@ -90,7 +92,7 @@ export function WorkspaceTree({ run }: { run: DurableAgentRunHandle }) {
           {state.status === 'ready' ? <ReferenceLines references={state.list.references ?? []} /> : null}
           {state.status === 'ready' ? <Text size="1" color="gray">{t('activityPanel.workspace.readOnly')}</Text> : null}
         </Box>
-      ) : null}
+      </Fold>
     </Box>
   );
 }

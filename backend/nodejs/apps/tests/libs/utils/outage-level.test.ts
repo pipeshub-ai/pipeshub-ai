@@ -1,5 +1,6 @@
 import { expect } from 'chai';
-import { OutageLevel } from '../../../src/libs/utils/outage-level';
+import sinon from 'sinon';
+import { OutageLevel, oncePerOutage } from '../../../src/libs/utils/outage-level';
 
 describe('OutageLevel: a WARNING per failure, one ERROR once it has lasted', () => {
   let now: number;
@@ -47,6 +48,27 @@ describe('OutageLevel: a WARNING per failure, one ERROR once it has lasted', () 
     o.recovered();
     now += 30_000;
     expect(o.failed()).to.equal('warn');
+  });
+
+  it('oncePerOutage logs the start and the alert of each outage, not every attempt', () => {
+    const clock = sinon.useFakeTimers();
+    try {
+      const levels: string[] = [];
+      const onError = oncePerOutage((level) => levels.push(level));
+      const attempts = (): void => {
+        for (let i = 0; i < 100; i += 1) {
+          onError(new Error('ENOTFOUND'));
+          clock.tick(2_000);
+        }
+      };
+      attempts();
+      expect(levels).to.deep.equal(['warn', 'error']);
+      clock.tick(60_000);
+      attempts();
+      expect(levels).to.deep.equal(['warn', 'error', 'warn', 'error']);
+    } finally {
+      clock.restore();
+    }
   });
 
   it('failures far apart are separate blips, never an outage', () => {

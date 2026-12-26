@@ -35,6 +35,21 @@ describe('SessionService', () => {
     sinon.restore();
   });
 
+  it('answers 503 with a Retry-After while the store is away', async () => {
+    const away = new Error('Failed to set cached value');
+    mockRedisService.set.rejects(away);
+    mockRedisService.get.rejects(away);
+    for (const call of [
+      () => sessionService.createSession({ userId: 'user1', email: 'test@example.com' }),
+      () => sessionService.getSession('t'),
+    ]) {
+      const error = await call().then(() => undefined, (e: unknown) => e);
+      expect(error).to.include({ statusCode: 503, cause: away });
+      expect(error).to.have.nested.property('metadata.retryAfter', '5');
+      expect((error as Error).message).to.include('briefly unavailable');
+    }
+  });
+
   describe('createSession', () => {
     it('should create a session with a generated UUID token', async () => {
       mockRedisService.set.resolves();

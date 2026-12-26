@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import en from '@/lib/i18n/locales/en-US.json';
@@ -43,13 +43,12 @@ vi.mock('../api', async (importOriginal) => {
 
 import AuthenticationPage from '../authenticationPage';
 
-const renderPage = (unavailableMethods: string[]) => {
-  api.getAuthMethods.mockResolvedValue({
-    authMethods: [{ order: 1, allowedMethods: [{ type: 'password' }] }],
-    unavailableMethods,
-  });
+const ONE_STEP = [{ order: 1, allowedMethods: [{ type: 'password' }] }];
+
+const renderPage = (unavailableMethods: string[], authMethods: unknown = ONE_STEP, emailReady = true) => {
+  api.getAuthMethods.mockResolvedValue({ authMethods, unavailableMethods });
   api.getSignInRemovalStatus.mockResolvedValue({ removedMethods: [], peopleWithoutPassword: [] });
-  api.checkSmtpConfigured.mockResolvedValue(true);
+  api.checkSmtpConfigured.mockResolvedValue(emailReady);
   api.getGoogleConfig.mockResolvedValue(null);
   api.getMicrosoftConfig.mockResolvedValue(null);
   api.getSamlConfig.mockResolvedValue(null);
@@ -85,5 +84,38 @@ describe('locked sign-in methods on the Authentication page', () => {
     expect(screen.getAllByTestId('enterprise-feature-notice')).toHaveLength(1);
     // SAML is a method row to switch on instead.
     expect(screen.getByText('SAML SSO')).toBeTruthy();
+  });
+});
+
+describe('the stored sign-in policy on the Authentication page', () => {
+  const editButton = () => screen.queryByRole('button', { name: new RegExp(en.workspace.aiModels.actionEdit) });
+
+  it('when it cannot be read: an error with Try again, no switches and no Edit', async () => {
+    api.getAuthMethods.mockRejectedValueOnce(new Error('boom'));
+    renderPage([]);
+    await screen.findByText(en.workspace.authentication.loadError);
+    expect(screen.queryAllByRole('switch')).toHaveLength(0);
+    expect(editButton()).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: en.action.tryAgain }));
+    expect((await screen.findByRole('switch', { name: 'Password' })).getAttribute('aria-checked')).toBe('true');
+    expect(editButton()).toBeTruthy();
+  });
+
+  it('with more than one step: says so and offers no Edit, since a save would write one step', async () => {
+    renderPage([], [...ONE_STEP, { order: 2, allowedMethods: [{ type: 'otp' }] }]);
+    await screen.findByText(en.workspace.authentication.multiStepNotice);
+    expect(editButton()).toBeNull();
+  });
+
+  it('without email: OTP that is on can be turned off, and not on again', async () => {
+    renderPage([], [{ order: 1, allowedMethods: [{ type: 'password' }, { type: 'otp' }] }], false);
+    const otp = () => screen.getByRole('switch', { name: 'One-Time Password' });
+    await screen.findByRole('switch', { name: 'One-Time Password' });
+    fireEvent.click(editButton()!);
+    fireEvent.click(otp());
+    expect(otp().getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(otp());
+    expect(otp().getAttribute('aria-checked')).toBe('false');
   });
 });

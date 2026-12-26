@@ -6,6 +6,7 @@ import { HarnessRun } from '../../../../modules/agent-harness/domain/execution';
 import {
   addCounts,
   assertErasureAdvance,
+  finishedErasureStatus,
   ERASURE_STEPS,
   ErasureCounts,
   ErasureJob,
@@ -15,9 +16,12 @@ import {
   requestsOrg,
 } from '../../../../modules/agent-harness/domain/session-erasure';
 import {
+  ErasedSession,
   ErasureJobStore,
+  ErasuresKeepingRunText,
   SessionRunLookup,
 } from '../../../../modules/agent-harness/ports/session-erasure';
+import { idOperator } from '../../id-filter-guard/mongo';
 import { MAJORITY_WRITE } from '../durable-transaction/mongo';
 import { AgentRunModel } from '../execution/schema/execution.schema';
 import { MongoTime, mongoServerTime } from '../time/mongo';
@@ -95,7 +99,9 @@ const enqueuePipeline = (
 };
 
 /** Erasure jobs in `agentSessionErasures`, leased and fenced on DB time. */
-export class MongoErasureJobStore implements ErasureJobStore<Tx> {
+export class MongoErasureJobStore
+  implements ErasureJobStore<Tx>, ErasuresKeepingRunText
+{
   constructor(private readonly time: MongoTime = mongoServerTime) {}
 
   async enqueue(
@@ -172,11 +178,15 @@ export class MongoErasureJobStore implements ErasureJobStore<Tx> {
     const result = await AgentSessionErasureModel.updateOne(fenced(job), {
       $set: {
         step: next,
-        status: next === null ? 'completed' : 'pending',
+        status:
+          next === null
+            ? finishedErasureStatus(addCounts(job.counts, counts))
+            : 'pending',
         counts: addCounts(job.counts, counts),
         failures: 0,
         lastErrorType: null,
         completedAt: next === null ? now : null,
+        ...(job.step === 'journal' ? { runTextErased: true } : {}),
         ...(next === null
           ? { holder: null, leaseExpiresAt: null }
           : { leaseExpiresAt: now + leaseMs }),
@@ -225,6 +235,45 @@ export class MongoErasureJobStore implements ErasureJobStore<Tx> {
       .lean();
     return new Map(
       documents.map((document) => [document.sessionId, toJob(document)]),
+    );
+  }
+
+  async keepingRunText(
+    after: ErasedSession | null,
+    limit: number,
+  ): Promise<{ sessions: ErasedSession[]; next: ErasedSession | null }> {
+    // Bounded by the records read, not by those found: once most are done, finding a full page would read the collection.
+    const read = await AgentSessionErasureModel.find(
+      after === null
+        ? {}
+        : {
+            _id: idOperator({
+              $gt: erasureJobId(after.orgId, after.sessionId),
+            }),
+          },
+      { orgId: 1, sessionId: 1, status: 1, runTextErased: 1 },
+    )
+      .sort({ _id: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean();
+    const last = read[read.length - 1];
+    return {
+      sessions: read
+        .filter((job) => job.status === 'completed' && !job.runTextErased)
+        .map(({ orgId, sessionId }) => ({ orgId, sessionId })),
+      next:
+        read.length < limit || last === undefined
+          ? null
+          : { orgId: last.orgId, sessionId: last.sessionId },
+    };
+  }
+
+  async runTextErased(orgId: string, sessionId: string): Promise<void> {
+    await AgentSessionErasureModel.updateOne(
+      { _id: erasureJobId(orgId, sessionId), orgId, status: 'completed' },
+      { $set: { runTextErased: true } },
+      MAJORITY_WRITE,
     );
   }
 

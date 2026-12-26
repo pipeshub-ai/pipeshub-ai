@@ -11,13 +11,16 @@ sandbox, so its sources are:
   request's citation state exactly as a durable run's journal is
   (`labels.citation_sources` over `CitationJournal`'s view);
 - the sources of every registry artifact staged into a sandbox this request,
-  recorded per version.
+  recorded per version;
+- the sources of every registry artifact the model read back as text
+  (`note_read_artifact`): changing an earlier file starts by reading the program
+  that made it, which has its own record (`_capture_code_artifact`).
 
 Anything nobody can name leaves them unknown, which hides the artifact from
 everyone but its owner: a tool whose results carry content from no record
-(`labels.tool_kind` "opaque": connector actions, MCP, web fetches, artifact
-reads), a live (unindexed) file, the run's workspace files, or a staged
-artifact whose own provenance is unknown. History from earlier turns is
+(`labels.tool_kind` "opaque": connector actions, MCP, web fetches), a live
+(unindexed) file, the run's workspace files, or a staged or read artifact whose
+own provenance is unknown. History from earlier turns is
 not a source: every participant already sees those answers.
 """
 
@@ -25,7 +28,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from app.harness.citations import CitationJournal
 from app.harness.labels import citation_sources, tool_kind
@@ -42,6 +45,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "SANDBOX_TOOL_NAMES",
+    "note_read_artifact",
     "note_staged_inputs",
     "note_unlabelled_workspace",
     "record_output_provenance",
@@ -73,7 +77,10 @@ _NO_NEW_CONTENT = frozenset(
     )
     for sep in ("__", "_")
 )
+_READ_ARTIFACT = frozenset(f"artifacts{sep}get_artifact_content" for sep in ("__", "_"))
 _PINS_KEY = "artifact_provenance_staged_inputs"
+# The sources of each artifact read back this request, one entry per read; `None`: unknown.
+_READS_KEY = "artifact_provenance_reads"
 _UNLABELLED_KEY = "artifact_provenance_unlabelled"
 
 
@@ -88,6 +95,19 @@ def note_staged_inputs(context: AgentContext, resolved: Iterable[dict[str, Any]]
         artifact_id = entry.get("artifact_id")
         if isinstance(version, int) and version > 0 and isinstance(artifact_id, str) and artifact_id:
             pins.add((artifact_id, version))
+
+
+async def note_read_artifact(
+    holder: AgentContext | Mapping[str, Any], registry: Any, *, org_id: str, artifact_id: str,  # noqa: ANN401 - ArtifactRegistryService
+) -> None:
+    """Remember the recorded sources of an artifact whose text the model is about to be given."""
+    try:
+        sources = (await registry.lineage.sources_of(org_id, [artifact_id])).get(artifact_id)
+    except Exception:
+        logger.warning("artifacts.provenance_read_unreadable artifactId=%s", artifact_id, exc_info=True)
+        sources = None
+    state = cast("dict[str, Any]", _state_of(holder))
+    state.setdefault(_READS_KEY, []).append(sources)
 
 
 def note_unlabelled_workspace(context: AgentContext) -> None:
@@ -115,16 +135,25 @@ def request_sources(holder: AgentContext | Mapping[str, Any]) -> frozenset[str] 
     calls = state.get("all_tool_results")
     if not isinstance(calls, list):
         return None
+    reads: list[frozenset[str] | None] = state.get(_READS_KEY) or []
+    read_calls = 0
     for call in calls:
         name = str(call.get("tool_name") or "") if isinstance(call, dict) else ""
         if name in SANDBOX_TOOL_NAMES or name in _DELEGATES or name in _NO_NEW_CONTENT:
             continue
+        if name in _READ_ARTIFACT:
+            # A read that failed showed the model nothing.
+            read_calls += call.get("status") != "error"
+            continue
         if not name or tool_kind(name) == "opaque":
             return None
+    if read_calls > len(reads):
+        # A read nobody noted (a run resumed in another process).
+        return None
     label = citation_sources(CitationJournal(_StateView(state)).delta() or {})
     if not label.complete or any(source.kind == LIVE_SOURCE_KIND for source in label.sources):
         return None
-    return frozenset(source.record_id for source in label.sources)
+    return union_sources(frozenset(source.record_id for source in label.sources), *reads)
 
 
 async def run_code_provenance(

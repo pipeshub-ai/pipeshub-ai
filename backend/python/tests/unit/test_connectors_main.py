@@ -915,6 +915,67 @@ class TestOptionalComponentRetry:
 
         assert max(sleeps) == cm._RETRY_MAX_DELAY_SECONDS
 
+    async def test_a_long_outage_alerts_once_and_the_rest_are_warnings(self, caplog) -> None:
+        import app.connectors_main as cm
+
+        attempt = AsyncMock(side_effect=[RuntimeError("down")] * 8 + [None])
+
+        async def fake_sleep(delay) -> None:
+            pass
+
+        with patch("app.connectors_main.asyncio.sleep", side_effect=fake_sleep), caplog.at_level(logging.WARNING, "t"):
+            await cm._keep_trying("code_graph", attempt, logging.getLogger("t"), RuntimeError("first"))
+
+        levels = [r.levelno for r in caplog.records if "failed to start" in r.getMessage()]
+        assert len(levels) == 8
+        assert levels.count(logging.ERROR) == 1
+        assert levels.index(logging.ERROR) == cm._RETRY_ALERT_AT_ATTEMPT - 2  # attempt 1 is the boot's own
+
+    async def test_a_consumer_that_will_not_start_is_one_line_per_attempt_and_one_error(self, caplog) -> None:
+        """Through the real consumer: its start no longer logs its own failure, so each attempt is one line,
+        attempts 1-5 are warnings, and the sixth is the outage's only ERROR."""
+        import asyncio
+
+        import app.connectors_main as cm
+        from app.services.messaging.kafka.consumer.consumer import (
+            KafkaMessagingConsumer,
+        )
+
+        log = logging.getLogger("t.consumers")
+        mock_container = _make_container()
+        mock_container.logger = MagicMock(return_value=log)
+        entity = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+        sync = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+        # No config: initialize raises, as a broker that refuses the connection would.
+        broken = [KafkaMessagingConsumer(log, None) for _ in range(cm._RETRY_ALERT_AT_ATTEMPT)]
+        healthy = MagicMock(start=AsyncMock(), stop=AsyncMock(), is_running=MagicMock(return_value=True))
+
+        with (
+            patch("app.connectors_main._RETRY_FIRST_DELAY_SECONDS", 0),
+            patch("app.connectors_main.get_message_broker_type", return_value=MessageBrokerType.KAFKA),
+            patch("app.connectors_main.MessagingUtils._get_redis_config", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_retry_manager", return_value=MagicMock(initialize=AsyncMock())),
+            patch("app.connectors_main.MessagingUtils.create_entity_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_sync_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.MessagingUtils.create_code_graph_consumer_config", new_callable=AsyncMock, return_value={}),
+            patch("app.connectors_main.KafkaUtils.create_entity_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_sync_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.KafkaUtils.create_code_graph_message_handler", new_callable=AsyncMock, return_value=MagicMock()),
+            patch("app.connectors_main.MessagingFactory.create_consumer", side_effect=[entity, sync, *broken, healthy]),
+            caplog.at_level(logging.WARNING, "t.consumers"),
+        ):
+            try:
+                await cm.start_kafka_consumers(mock_container, _make_graph_provider())
+                await asyncio.wait_for(asyncio.gather(*cm._retry_tasks), timeout=5)
+            finally:
+                cm._component_status.clear()
+                cm._retry_tasks.clear()
+                cm._started_consumers.clear()
+
+        loud = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        assert len(loud) == cm._RETRY_ALERT_AT_ATTEMPT
+        assert [r.levelno for r in loud] == [logging.WARNING] * (cm._RETRY_ALERT_AT_ATTEMPT - 1) + [logging.ERROR]
+
     async def test_shutdown_cancels_a_pending_retry(self) -> None:
         import asyncio
 
@@ -2029,13 +2090,13 @@ class TestGraphDbHealthCheck:
         container.arango_client = AsyncMock(return_value=MagicMock())
         request.app.container = container
 
-        mock_sys_db = MagicMock()
         with patch("app.connectors_main.os.getenv", return_value="arangodb"), \
              patch("app.connectors_main.asyncio.to_thread", new_callable=AsyncMock) as mock_thread:
-            mock_thread.side_effect = [mock_sys_db, None]
+            mock_thread.return_value = "3.12.4"
             response = await graph_db_health_check(request)
 
         assert response.status_code == 200
+        assert mock_thread.await_args.args[0].__name__ == "arango_server_version"
 
     @pytest.mark.asyncio
     async def test_graph_db_health_arangodb_unhealthy(self):
@@ -2644,7 +2705,9 @@ class TestHealthProbesReturnFixedText:
         if error_type is RuntimeError:
             assert _traceback_text(records) == SENTINEL
         else:
-            assert _line_without_traceback(records, logging.ERROR) == f"{expected}: {SENTINEL}"
+            assert _line_without_traceback(records, logging.ERROR) == (
+                f"{expected}: {error_type.__name__}: SENTINEL bolt://neo4j:REDACTED@10.0.0.5:7687"
+            )
         assert client.driver is driver
         client.connect.assert_not_called()
 

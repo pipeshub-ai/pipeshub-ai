@@ -30,6 +30,7 @@ from app.sources.client.azure.guarded_transport import guarded_transport
 from app.sources.client.http.address_guard import check_url_allowed
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import parse_retry_after
+from app.utils.error_class import error_text
 
 # Longest Retry-After honoured, so one answer cannot park the sync.
 RETRY_AFTER_CAP_SECONDS = 60.0
@@ -624,7 +625,7 @@ class AzureFilesClient(IClient):
                 raise AzureFilesConfigurationError(f"Unsupported authType: {auth_type}")
 
         except Exception as e:
-            logger.error(f"Failed to build Azure Files client from services: {e}")
+            logger.error(f"Failed to build Azure Files client from services: {error_text(e)}")
             raise AzureFilesConfigurationError(
                 f"Failed to build Azure Files client: {str(e)}"
             )

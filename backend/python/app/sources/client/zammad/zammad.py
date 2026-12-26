@@ -11,6 +11,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.iclient import IClient
 from app.sources.client.resilience import ResiliencePolicy
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 
 class ZammadResponse(BaseModel):
@@ -331,7 +332,7 @@ class ZammadClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build Zammad client from services: {e}")
+            logger.error(f"Failed to build Zammad client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -358,5 +359,5 @@ class ZammadClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.error(f"Failed to get Zammad connector config: {e}")
+            logger.error(f"Failed to get Zammad connector config: {error_text(e)}")
             return {}

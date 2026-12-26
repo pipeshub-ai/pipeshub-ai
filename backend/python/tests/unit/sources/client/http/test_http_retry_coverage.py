@@ -284,7 +284,7 @@ class TestLogging:
 
     @pytest.mark.asyncio
     async def test_logs_final_failure(self):
-        """Logs error on final failure."""
+        """Raises on final failure and leaves the failure line to the caller (detail at DEBUG)."""
         mock_logger = MagicMock()
         
         async def op():
@@ -292,4 +292,5 @@ class TestLogging:
         
         with pytest.raises(httpx.HTTPStatusError):
             await call_with_retry(op, logger=mock_logger, label="test-op", max_attempts=2)
-        assert mock_logger.error.called
+        assert mock_logger.debug.called
+        assert not mock_logger.error.called

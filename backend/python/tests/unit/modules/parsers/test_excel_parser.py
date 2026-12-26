@@ -1,10 +1,11 @@
 """Unit tests for pure functions in app.modules.parsers.excel.excel_parser."""
 
 import logging
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from openpyxl import Workbook
 
 from app.exceptions.indexing_exceptions import DocumentProcessingError
 from app.modules.parsers.excel.excel_parser import (
@@ -15,6 +16,7 @@ from app.modules.parsers.excel.excel_parser import (
     _resolve_builtin_format,
     _strip_leading_zeros,
     format_excel_datetime,
+    shown_value,
 )
 from tests.support.log_capture import failure_line
 from tests.support.table_model import keyed_answer
@@ -246,6 +248,16 @@ class TestResolveAmbiguousFormat:
 # format_excel_datetime
 # ---------------------------------------------------------------------------
 class TestFormatExcelDatetime:
+    @pytest.mark.parametrize(("value", "shown"), [
+        (timedelta(hours=30, minutes=15), "30:15"), (timedelta(minutes=5, seconds=7), "0:05:07"),
+        (timedelta(hours=-1, minutes=-30), "-1:30"), (timedelta(), "0:00"),
+    ])
+    def test_a_length_of_time_is_text(self, value: timedelta, shown: str) -> None:
+        assert format_excel_datetime(value, "[h]:mm") == shown
+        cell = Workbook().active["A1"]
+        cell.value, cell.number_format = value, "[h]:mm"
+        assert shown_value(cell) == shown
+
     def test_non_datetime_returns_original_int(self):
         assert format_excel_datetime(42, "mm/dd/yyyy") == 42
 
@@ -819,7 +831,7 @@ class TestDetectExcelHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -846,7 +858,7 @@ class TestDetectExcelHeadersWithLlm:
 
         ep = _make_excel_parser()
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -863,7 +875,7 @@ class TestDetectExcelHeadersWithLlm:
 
         ep = _make_excel_parser()
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("fail"),
         ):
@@ -888,7 +900,7 @@ class TestDetectExcelHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -912,7 +924,7 @@ class TestDetectExcelHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -936,7 +948,7 @@ class TestDetectExcelHeadersWithLlm:
         )
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_detection,
         ):
@@ -2132,7 +2144,7 @@ class TestGenerateExcelHeadersWithLlm:
         mock_headers = TableHeaders(headers=["Name", "Age", "City"])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=mock_headers,
         ):
@@ -2152,7 +2164,7 @@ class TestGenerateExcelHeadersWithLlm:
         correct_headers = TableHeaders(headers=["Name", "Age", "City"])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=[wrong_headers, correct_headers],
         ):
@@ -2171,7 +2183,7 @@ class TestGenerateExcelHeadersWithLlm:
         wrong = TableHeaders(headers=["A", "B"])
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=wrong,
         ):
@@ -2187,7 +2199,7 @@ class TestGenerateExcelHeadersWithLlm:
         ep = _make_excel_parser()
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             return_value=None,
         ):
@@ -2204,7 +2216,7 @@ class TestGenerateExcelHeadersWithLlm:
         ep.logger = logging.getLogger("excel-header-test")
 
         with patch(
-            "app.modules.parsers.excel.excel_parser.invoke_with_structured_output_and_reflection",
+            "app.utils.streaming.invoke_with_structured_output_and_reflection",
             new_callable=AsyncMock,
             side_effect=RuntimeError("LLM error echoing the cell SECRETCELL"),
         ), caplog.at_level(logging.WARNING, logger="excel-header-test"):

@@ -152,7 +152,7 @@ export function useAgentBuilderNodeTemplates(
       })),
       ...availableTools.map((tool) => ({
         type: `tool-${tool.tool_id}`,
-        label: normalizeDisplayName(tool.tool_name.replace(/_/g, ' ')),
+        label: normalizeDisplayName(tool.tool_name),
         description: tool.description || t('agentBuilder.toolInlineSuffix', { name: tool.app_name }),
         icon: getAppIconName(tool.app_name),
         defaultConfig: {

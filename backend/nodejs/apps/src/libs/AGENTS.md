@@ -26,7 +26,7 @@ flowchart LR
 
 | File | What it does |
 | --- | --- |
-| `errors/base.error.ts` | `BaseError` (code, message, status, metadata) and `withCause` |
+| `errors/base.error.ts` | `BaseError` (code, message, status, metadata), `withCause` and `withLogMessage` |
 | `errors/http.errors.ts` | `HttpError` and one class per status (`BadRequestError`, `InternalServerError`, `ServiceUnavailableError`, …) |
 | `errors/backend-error.ts` | `handleBackendError`, `unansweredCallError`, `unansweredKind`, `safeCause` |
 | `errors/reader-friendly.ts` | `markClientSafe`, `isClientSafeError`, `READER_WRITTEN_MESSAGES`, `READER_WRITTEN_FILE_MESSAGES`, `isReaderWritten`, `serverFailureMessage`, `keepDeliberateWording` |
@@ -73,6 +73,8 @@ flowchart LR
 Older duplicate refusals in `user_management` (an email already in use, an invite already accepted) still answer 400; do not copy them. Pinned by `tests/modules/enterprise_search/controller/archive-state-conflict.test.ts` and `tests/modules/crawling_manager/routes/cm_routes.http.test.ts`.
 
 **Attach a cause with `withCause`, not by building a message.** It adds a non-enumerable `cause`, so the log line shows why and the response body never carries it. An existing cause is kept.
+
+**A message that names people gets a log sentence with `withLogMessage`.** A 4xx whose sentence must name people, a project or a file for the reader keeps it as its message and calls `withLogMessage(error, text)` with fixed text; the logger prints that text instead (docs/logging.md, "Personal data"). Tested in `logger.module-loggers.test.ts` ("error serialisation") and `error.middleware.test.ts` ("log level").
 
 **Calls to PipesHub services go through a service command or `upstreamFetch`; third parties use axios or an SDK.** `checkUpstreamUrl` refuses anything that is not an `http:`/`https:` URL without credentials under a registered base, by whole path segments and after decoding, so `..%2F` cannot climb out. A redirect is followed only to a URL that passes the same check. A refused URL is never sent, writes no `upstream.call.end`, answers 500 with `serverFailureMessage('reach one of its services')`, and is not retried (`isUpstreamRefusal`). Which check refused is the error's `cause` (`{ reason }`), so it is in the `http.request.error` line and never in the body. Never send a third-party URL through `upstreamFetch`. Tested in `upstream-call.test.ts` ("upstreamFetch sends only to a registered PipesHub service", "follows a redirect only to a registered service") and `upstream-refusal.reaches-client.test.ts`.
 

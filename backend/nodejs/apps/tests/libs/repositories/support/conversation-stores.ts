@@ -277,6 +277,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${MONGO}::deleteMessages`]: { emits: true },
   [`${MONGO}::saveAnswerClosures`]: { none: "the reader check's stored closures of answers: derived, not a message's text" },
   [`${MONGO}::createCitations`]: CITATIONS,
+  [`${MONGO}::fillCitationBlocks`]: CITATIONS,
   [`${MONGO}::deleteCitations`]: CITATIONS,
   [`${MONGO}::setMemoryOn`]: { emits: true },
   [`${MONGO}::setHarnessFields`]: RUN,
@@ -291,6 +292,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${MONGO}::markAccessRevoked`]: { none: 'dates the end of access to a deleted conversation, whose deletion wrote its change row' },
   [`${MONGO}::markEphemeral`]: { emits: true },
   [`${MONGO}::setDeletedAtIfUndated`]: { none: 'dates a conversation already deleted, whose deletion wrote its change row' },
+  [`${MONGO}::moveAgentSessionOutOfProject`]: { emits: true },
   [`${ROWS}::allocateRows`]: COUNTERS,
   [`${ROWS}::reserveChangeRevs`]: COUNTERS,
   [`${ROWS}::appendRows`]: { emittedBy: [`${MONGO}::appendMessages`, `${MONGO}::openSession`] },
@@ -309,6 +311,7 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   // PostgreSQL
   [`${R}answer-shares/pg.ts::writeAnswer`]: SHARE_ASK,
   [`${PG}::insertCitation`]: CITATIONS,
+  [`${PG}::fillCitationBlocks`]: CITATIONS,
   [`${PG}::takeChangeRevs`]: COUNTERS,
   [`${PG}::insertSession`]: { none: "a new session holds no row yet; the appends of its rows write their change rows" },
   [`${PG}::renameSession`]: TITLE,
@@ -355,6 +358,8 @@ const CORE_SEAM_WRITE_DUTIES: Readonly<Record<string, SeamWriteDuty>> = {
   [`${PG}::markAccessRevoked`]: { none: 'dates the end of access to a deleted conversation, whose deletion wrote its change row' },
   [`${PG}::markEphemeral`]: { emits: true },
   [`${PG}::setDeletedAtIfUndated`]: { none: 'dates a conversation already deleted, whose deletion wrote its change row' },
+  [`${PG}::moveAgentSessionOutOfProject`]: { emits: true },
+  [`${PG}::softDeleteProjectSessions`]: { emits: true },
 };
 
 /** Every function of the seam that writes conversations: the package's own, then a build's (edition-conversation-seam.ts). */

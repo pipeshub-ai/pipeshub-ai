@@ -131,6 +131,7 @@ from connectors.github_teams.github_test_utils import (  # noqa: E402
     get_pull,
     get_tree,
     list_filter,
+    list_issues_and_pulls,
     list_pulls,
     sync_filters,
     teardown_connector,
@@ -1578,7 +1579,9 @@ class TestGitHubTeamsIndexing:
 
         Exact values, not presence: the primary repo is read-only, so each watermark
         must equal the newest ``updated_at`` GitHub reports for the listing the
-        connector reads, and the code checkpoint must sit on HEAD.
+        connector reads, and the code checkpoint must sit on HEAD. GitHub's issues
+        listing holds the pull requests too, and the sweep moves past both: stopping
+        at the newest issue would list every later pull request again on each sync.
         """
         connector_id = github_connector["connector_id"]
         repo = github_connector["primary_repo"]
@@ -1587,10 +1590,11 @@ class TestGitHubTeamsIndexing:
         def key(kind: str) -> str:
             return f"{Connectors.GITHUB_TEAMS.value}/{repo_id}-{kind}/"
 
+        issues_listing = await list_issues_and_pulls(
+            github_rest, github_connector["org"], repo["name"],
+        )
         watermarks: dict[str, int] = {
-            "work-items": max(
-                epoch_ms(i["updated_at"]) for i in github_connector["primary_issues"]
-            ),
+            "work-items": max(epoch_ms(i["updated_at"]) for i in issues_listing),
         }
         if github_connector["primary_pulls"]:
             watermarks["pull-requests"] = max(

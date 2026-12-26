@@ -345,6 +345,8 @@ class CompactionRecord(BaseModel):
     range: SeqRange
     summary_ref: ContentRef
     labels: dict[str, JsonValue] | None = None
+    # The run that wrote it; ``None`` in a checkpoint older than this field.
+    run_id: str | None = None
 
 
 class QueuedInput(BaseModel):
@@ -818,6 +820,7 @@ def _apply_session(
                     range=seq_range,
                     summary_ref=summary,
                     labels=event.labels,
+                    run_id=event.run_id,
                 )
             )
             state.reduced_at_seq = event.seq

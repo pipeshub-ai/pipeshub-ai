@@ -8,6 +8,8 @@ import { useChatStore, ctxKeyFromAgent } from '@/chat/store';
 import { useEffectiveAgentId } from '@/chat/hooks/use-effective-agent-id';
 import { fetchModelsForContext } from '@/chat/utils/fetch-models-for-context';
 import { ChatApi } from '@/chat/api';
+import { sourceChecksDone } from '@/chat/utils/check-sources';
+import { isPlainChat, openChatNow, picksAreClosed, sayNothingOpen } from '@/chat/utils/open-scope';
 import { runSearch } from '@/chat/utils/run-search';
 import { useComposerPrefill } from '@/chat/commands';
 import type { AttachmentRef } from '@/chat/types';
@@ -126,9 +128,28 @@ export function ChatInputWrapper() {
     if (!message.trim() && (!attachments || attachments.length === 0)) return;
 
     let store = useChatStore.getState();
+    // A restored source may still be being checked: the question waits to know which of them can be opened.
+    const checks = sourceChecksDone();
+    if (checks) {
+      const askedIn = openChatNow();
+      await checks;
+      store = useChatStore.getState();
+      // Another chat was opened meanwhile: it is not asked there, and the composer files it as the first one's draft.
+      if (openChatNow() !== askedIn) {
+        toast.info(i18n.t('chat.notSentChatChanged'));
+        return false;
+      }
+    }
+    // None of the picked sources can be opened any more: said here, and the question stays in the box.
+    const nothingOpen = (): boolean => {
+      if (!isPlainChat(store, store.activeSlotId, effectiveAgentId) || !picksAreClosed(store)) return false;
+      sayNothingOpen('picked');
+      return true;
+    };
 
     // Search mode: direct API call, no slots/runtime (disabled for agent-scoped chat)
     if (store.settings.mode === 'search' && !isAgentChat) {
+      if (nothingOpen()) return false;
       if (message.trim()) void runSearch(message.trim());
       if (attachments && attachments.length > 0) {
         toast.info(
@@ -147,6 +168,7 @@ export function ChatInputWrapper() {
     if (handled) return;
     // The extension may have waited (a confirm dialog): decide on the chat as it is now.
     store = useChatStore.getState();
+    if (!mentions?.length && nothingOpen()) return false;
 
     // ── Chat mode ──
     // A question asked while the answer runs, or behind questions already

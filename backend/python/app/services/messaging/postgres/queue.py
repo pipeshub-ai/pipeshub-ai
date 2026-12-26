@@ -30,9 +30,9 @@ if TYPE_CHECKING:
 _GROUPS = """/* pipeshub:queue.groups */
 SELECT group_id FROM platform.queue_groups WHERE topic = $1 FOR SHARE"""
 _INSERT = """/* pipeshub:queue.publish */
-WITH m AS (
-  INSERT INTO platform.queue_messages (topic, msg_key, value)
-  SELECT $1, u.k, u.v FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
+WITH m AS (  -- clock_timestamp(), not the column's now(): a publish that joins a longer transaction is as old as its row, not as the transaction
+  INSERT INTO platform.queue_messages (topic, msg_key, value, created_at)
+  SELECT $1, u.k, u.v, clock_timestamp() FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS u(k, v, ord) ORDER BY u.ord
   RETURNING id, msg_key),
 l AS (  -- ids are assigned in ord order, so the n-th id is the n-th message
   SELECT m.id, m.msg_key, ($5::text[])[row_number() OVER (ORDER BY m.id)] AS lane_key FROM m)
@@ -98,7 +98,8 @@ upd AS (
   SET status = 'claimed', attempts = d.attempts + 1, locked_until = now() + make_interval(secs => $4::double precision), consumer = $5
   FROM picked p WHERE d.group_id = p.group_id AND d.topic = p.topic AND d.message_id = p.message_id
   RETURNING d.topic, d.message_id, d.attempts, d.admission_ms, d.admission_mac)
-SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac
+SELECT u.topic, u.message_id, u.attempts, m.value, m.msg_key, u.admission_ms, u.admission_mac,
+  extract(epoch FROM m.created_at)::double precision AS accepted_at
 FROM upd u JOIN platform.queue_messages m ON m.id = u.message_id ORDER BY u.message_id"""
 
 
@@ -212,6 +213,7 @@ class Delivery:
     key: str | None
     admission_ms: int | None = None   # when a consumer admitted this delivery's message, and the MAC that proves it (see app.core.envelope)
     admission_mac: str | None = None
+    accepted_at: float | None = None   # when the queue took the message, by the database's clock (epoch seconds)
 
 
 class PgQueue:
@@ -324,7 +326,8 @@ class PgQueue:
             )
         return [
             Delivery(
-                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"]
+                r["topic"], r["message_id"], r["attempts"], r["value"], r["msg_key"], r["admission_ms"], r["admission_mac"],
+                r["accepted_at"],
             )
             for r in rows
         ]

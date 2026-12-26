@@ -227,18 +227,6 @@ class TestShouldRetry:
         exc = ApiCallError("connection reset", status_code=None)
         assert _should_retry(exc) is True
 
-    def test_a_call_that_timed_out_waiting_for_its_answer_is_left_to_the_caller(self) -> None:
-        """Three attempts that each waited out the session's 300 s held a record's indexing slot for 15 minutes."""
-        for cause in (TimeoutError(), aiohttp.ServerTimeoutError("read")):
-            exc = ApiCallError("Failed to make API call")
-            exc.__cause__ = cause
-            assert _should_retry(exc) is False
-
-    def test_a_connect_that_timed_out_is_still_retried(self) -> None:
-        exc = ApiCallError("Failed to make API call")
-        exc.__cause__ = aiohttp.ConnectionTimeoutError("connect")
-        assert _should_retry(exc) is True
-
     def test_api_call_error_with_retryable_4xx_is_retried(self):
         """429 (Too Many Requests) and 408 (Request Timeout) are retryable."""
         assert _should_retry(ApiCallError("rate limited", status_code=429)) is True

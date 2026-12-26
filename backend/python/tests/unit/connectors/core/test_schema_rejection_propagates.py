@@ -121,7 +121,11 @@ def _slice_processor(
     bad: set[str], other_error: tuple[str, Exception] | None = None, skipped: frozenset[str] = frozenset(),
 ) -> tuple[DataSourceEntitiesProcessor, list[dict]]:
     """A processor whose _process_record rejects the records in ``bad``; returns it with its call logs."""
-    proc = _processor(MagicMock(explicit=True))
+    tx = MagicMock(explicit=True)
+    # The slice first reads which of its records are stored: none here.
+    tx.get_records_by_external_ids = AsyncMock(return_value={})
+    tx.get_nodes_by_field_in = AsyncMock(return_value=[])
+    proc = _processor(tx)
     proc.logger = MagicMock()
     proc._access_changed = AsyncMock()
     proc._snapshot_old_paths = AsyncMock(return_value={})

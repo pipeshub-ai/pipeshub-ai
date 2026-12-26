@@ -22,6 +22,7 @@ payload.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
@@ -39,10 +40,12 @@ from app.agent_loop_lib.tools.tags import (
 from app.agents.actions.util.tool_summaries import parse_json_maybe
 from app.agents.agent_loop.image_parts import admitted_image_parts
 from app.agents.agent_loop.tool_adapter import PipesHubStructuredToolAdapter
+from app.agents.agent_loop.tool_summarizer import web_failure_reason
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
 from app.utils.tool_handlers import ToolHandlerRegistry
 from app.web.addresses import web_addresses
 from app.web.budget import WEB_BUDGET_KEY, WebBudget
+from app.web.search import FREE_PROVIDERS
 from app.web.tools.views import web_view
 
 if TYPE_CHECKING:
@@ -113,6 +116,24 @@ _WEB_TOOL_SHORT_DESCRIPTIONS: dict[str, str] = {
 ImageLoader = Callable[[list[str]], Awaitable[list[str | None]]]
 
 
+_ADD_PROVIDER = "The free search engines often refuse servers. An admin can add a search provider in Workspace > Web Search."
+
+
+def _named_failure(output: ToolOutput, *, search: bool) -> ToolOutput:
+    """A failed call as the step card says it: by its reason in fixed words, never the site's or the provider's
+    own text."""
+    payload = parse_json_maybe(output.error)
+    if not isinstance(payload, dict):
+        return output
+    reason = web_failure_reason(payload, search=search)
+    if reason is None:
+        return output
+    attempts = payload.get("attempts") or []
+    if search and any(isinstance(a, dict) and a.get("source") in FREE_PROVIDERS for a in attempts):
+        reason = f"{reason}. {_ADD_PROVIDER}"
+    return dataclasses.replace(output, public_reason=reason)
+
+
 class WebToolAdapter(PipesHubStructuredToolAdapter):
     """Wraps the dynamic `web_search`/`fetch_url` `StructuredTool`s so their
     output is rendered through `ToolHandlerRegistry.format_message` before
@@ -176,7 +197,7 @@ class WebToolAdapter(PipesHubStructuredToolAdapter):
     async def execute(self, **kwargs: Any) -> ToolOutput:  # noqa: ANN401
         output = await super().execute(**kwargs)
         if not output.success:
-            return output
+            return _named_failure(output, search=self._tool_name != FETCH_URL)
 
         payload = parse_json_maybe(output.data)
         if not is_web_payload(payload):

@@ -7,10 +7,11 @@
 import 'reflect-metadata';
 import { expect } from 'chai';
 import sinon from 'sinon';
+import { getCurrentOrgId } from '../../../src/libs/context/orgContext';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { InMemoryErasureJobStore } from '../../../src/modules/agent-harness/adapters/in-memory-session-erasure';
-import { RetentionSweeper } from '../../../src/modules/agent-harness/application/retention-sweeper';
+import { RetentionSweeper, RetentionSweeperDependencies } from '../../../src/modules/agent-harness/application/retention-sweeper';
 import { InMemoryConversations } from '../../../src/modules/agent-harness/adapters/in-memory-conversations';
 import {
   DAY_MS,
@@ -59,6 +60,8 @@ function sweeperOn(options: {
   failPayloads?: boolean;
   leader?: boolean;
   release?: (name: string, holder: string) => Promise<void>;
+  erasedRunText?: RetentionSweeperDependencies<unknown>['erasedRunText'];
+  clock?: () => number;
 }) {
   const now = 100 * DAY_MS;
   const calls: Calls = { payloads: [], receipts: [], admissions: [], drafts: [] };
@@ -67,7 +70,7 @@ function sweeperOn(options: {
   const settings = settingsOn();
   const sweeper = new RetentionSweeper<unknown>({
     store: {
-      now: () => Promise.resolve(now),
+      now: () => Promise.resolve(options.clock?.() ?? now),
       collectPayloads: (before) => {
         calls.payloads.push(before);
         return options.failPayloads ? Promise.reject(new Error('down')) : Promise.resolve(3);
@@ -115,6 +118,7 @@ function sweeperOn(options: {
       },
     },
     transaction: (work) => work(undefined),
+    erasedRunText: options.erasedRunText ?? null,
     lease: {
       tryAcquire: () => Promise.resolve(options.leader ?? true),
       release: options.release ?? (() => Promise.resolve()),
@@ -191,6 +195,59 @@ describe('T5 retention sweeper (RTN-2, GC)', () => {
     expect(await fixture.jobs.find('org-1', 's-expired')).to.include({ reason: 'retention', by: null });
     expect(await fixture.jobs.find('org-1', 's-live')).to.equal(null);
     expect((await fixture.sweeper.tick())?.requeued).to.equal(0);
+  });
+
+  it('clears the runs of sessions erased before, once each, and meets one that failed or was completed late on the next day’s walk', async () => {
+    const all = Array.from({ length: 450 }, (_, i) => ({ orgId: i % 2 === 0 ? 'org-1' : 'org-2', sessionId: `s-${String(i)}` }));
+    const done = new Set<string>();
+    const cleared: string[] = [];
+    const reads: number[] = [];
+    let broken = true;
+    let late = false;
+    let clock = 100 * DAY_MS;
+    const { sweeper } = sweeperOn({
+      clock: () => clock,
+      erasedRunText: {
+        erasures: {
+          keepingRunText: async (after, limit) => {
+            const from = after === null ? 0 : all.findIndex((s) => s.sessionId === after.sessionId) + 1;
+            const page = all.slice(from, from + limit);
+            reads.push(page.length);
+            return {
+              sessions: page.filter((s) => !done.has(s.sessionId) && (late || s.sessionId !== 's-7')),
+              next: page.length < limit ? null : page.at(-1)!,
+            };
+          },
+          runTextErased: async (_orgId, sessionId) => void done.add(sessionId),
+        },
+        stores: {
+          eraseRunText: async (orgId, sessionId) => {
+            expect(getCurrentOrgId()).to.equal(orgId);
+            if (broken && sessionId === 's-3') throw new Error('down');
+            cleared.push(sessionId);
+            return { runInputs: 0 };
+          },
+        },
+      },
+    });
+    const counts: number[] = [];
+    // s-3 fails and s-7 is not completed yet: a second page asks for what the batch still allows.
+    for (let tick = 0; tick < 3; tick += 1) counts.push((await sweeper.tick())!.erasedRunText);
+    expect(counts.reduce((a, b) => a + b, 0)).to.equal(448);
+    expect(Math.max(...counts), 'never more than a batch per tick').to.be.at.most(200);
+    broken = false;
+    late = true;
+    const walked = reads.length;
+    clock += DAY_MS - 1;
+    expect((await sweeper.tick())!.erasedRunText).to.equal(0);
+    expect(reads.length, 'one walk a day').to.equal(walked);
+    clock += 1;
+    for (let tick = 0; tick < 3; tick += 1) await sweeper.tick();
+    expect(cleared).to.have.length(450);
+    expect(new Set(cleared).size).to.equal(450);
+    const settled = reads.length;
+    expect((await sweeper.tick())!.erasedRunText).to.equal(0);
+    expect(reads.length, 'a finished walk reads no more that day').to.equal(settled);
   });
 
   it('a failing part does not hold back the others', async () => {

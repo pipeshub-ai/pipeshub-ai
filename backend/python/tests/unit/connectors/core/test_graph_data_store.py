@@ -104,6 +104,7 @@ def mock_graph_provider():
     provider.upsert_sync_point = AsyncMock()
     provider.remove_sync_point = AsyncMock()
     provider.get_all_orgs = AsyncMock(return_value=[])
+    provider.get_org_apps = AsyncMock(return_value=[])
     provider.get_record_by_conversation_index = AsyncMock(return_value=None)
     provider.get_record_by_weburl = AsyncMock(return_value=None)
     provider.get_records_by_parent = AsyncMock(return_value=[])
@@ -675,7 +676,12 @@ class TestGraphTransactionStore:
     @pytest.mark.asyncio
     async def test_get_user_by_user_id(self, tx_store, mock_graph_provider) -> None:
         await tx_store.get_user_by_user_id("user1")
-        mock_graph_provider.get_user_by_user_id.assert_awaited_once_with("user1", raise_on_error=False)
+        mock_graph_provider.get_user_by_user_id.assert_awaited_once_with("user1", raise_on_error=False, transaction="txn-123")
+
+    @pytest.mark.asyncio
+    async def test_get_org_apps(self, tx_store, mock_graph_provider) -> None:
+        await tx_store.get_org_apps("org1")
+        mock_graph_provider.get_org_apps.assert_awaited_once_with("org1", active_only=False, transaction="txn-123")
 
     @pytest.mark.asyncio
     async def test_delete_record_by_external_id(self, tx_store, mock_graph_provider) -> None:

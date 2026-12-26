@@ -22,6 +22,7 @@ from app.connectors.core.base.data_processor.data_source_entities_processor impo
     DataSourceEntitiesProcessor,
 )
 from app.connectors.core.constants import ConnectorStateKeys
+from app.connectors.core.sync import sync_runner
 from app.connectors.core.sync.full_sync_coverage import FullSyncCoverage
 from app.connectors.core.sync.sync_coordinator import Admission, LocalSyncCoordinator
 from app.connectors.core.sync.sync_runner import join_cleanup_tasks, run_sync_task
@@ -204,6 +205,71 @@ class TestFailure:
         task_record, task_fields = _one(records, "task.failed")
         assert task_record.levelno == logging.ERROR and task_record.exc_info is not None
         assert task_fields["error_type"] == "ValueError"
+
+    async def test_a_first_incomplete_sync_is_a_warning_through_the_task_callback_too(self, records) -> None:
+        class DriveSyncIncomplete(RuntimeError):
+            pass
+
+        coordinator = LocalSyncCoordinator(_log())
+        _, lease = await coordinator.begin("c1")
+        task = await coordinator.spawn(
+            lease,
+            run_sync_task(_connector(AsyncMock(side_effect=DriveSyncIncomplete("2 folders unread"))), "c1", _gp(),
+                          _log(), lease=lease, coordinator=coordinator),
+        )
+        with pytest.raises(DriveSyncIncomplete):
+            await task
+        await join_cleanup_tasks()
+        await asyncio.sleep(0)  # the done callback
+
+        assert _one(records, "sync_run.end")[0].levelno == logging.WARNING
+        assert _one(records, "task.failed")[0].levelno == logging.DEBUG
+        assert not [r for r in records if r.levelno >= logging.ERROR]
+
+    async def test_the_count_that_kept_the_line_a_warning_is_the_one_stored(self, records) -> None:
+        """A second read that failed left the count unmoved under a WARNING, so the connector never escalated."""
+        class DriveSyncIncomplete(RuntimeError):
+            pass
+
+        gp = _gp()
+        with (
+            patch.object(sync_runner, "_failed_syncs_in_a_row", AsyncMock(side_effect=[1, None])),
+            pytest.raises(DriveSyncIncomplete),
+        ):
+            await _run(_connector(AsyncMock(side_effect=DriveSyncIncomplete("2 folders unread"))), gp)
+
+        assert _one(records, "sync_run.end")[0].levelno == logging.WARNING
+        stored = [c.args[2] for c in gp.update_node.await_args_list if ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW in c.args[2]]
+        assert [w[ConnectorStateKeys.FAILED_SYNCS_IN_A_ROW] for w in stored] == [1]
+
+    async def test_a_cancel_while_the_end_line_reads_the_streak_still_releases_the_slot(self, records) -> None:
+        class DriveSyncIncomplete(RuntimeError):
+            pass
+
+        entered = asyncio.Event()
+
+        async def stuck(*_args: object) -> int:
+            entered.set()
+            await asyncio.Event().wait()
+            return logging.WARNING
+
+        coordinator = LocalSyncCoordinator(_log())
+        _, lease = await coordinator.begin("c1")
+        coordinator.end = AsyncMock(side_effect=coordinator.end)
+        with patch.object(sync_runner, "_incomplete_sync_level", stuck):
+            task = await coordinator.spawn(
+                lease,
+                run_sync_task(_connector(AsyncMock(side_effect=DriveSyncIncomplete())), "c1", _gp(), _log(),
+                              lease=lease, coordinator=coordinator),
+            )
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        await join_cleanup_tasks()
+
+        coordinator.end.assert_awaited()
+        _one(records, "sync_run.end")
 
     async def test_an_incomplete_sync_fails_after_its_unlink(self, records) -> None:
         processor = DataSourceEntitiesProcessor(_log(), MagicMock(), MagicMock())

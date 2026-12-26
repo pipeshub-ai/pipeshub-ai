@@ -89,7 +89,7 @@ from tests.support.stress_marker import skip_stress_tests  # noqa: E402 - after 
 
 # Loaded before any test module is collected, so module-level sys.modules edits are checked too. Registered only here:
 # importing it directly as well would import it before pytest can rewrite its asserts.
-pytest_plugins = ("tests.support.sys_modules_guard",)
+pytest_plugins = ("tests.support.sys_modules_guard", "tests.support.search_route_guard")
 # Before the optional-package probes below load onnxruntime, whose uploader is native and bypasses NetworkGuard.
 disable_vendor_telemetry()
 
@@ -137,9 +137,10 @@ def pytest_configure(config: pytest.Config) -> None:
     if _network_guard is not None:
         _network_guard.register(config)
     if config.pluginmanager.hasplugin("timeout"):
-        from tests.support.timeout_backstop import TimeoutBackstop
+        from tests.support.timeout_backstop import FixtureDeadline, TimeoutBackstop
 
         config.pluginmanager.register(TimeoutBackstop(), "pxh-timeout-backstop")
+        config.pluginmanager.register(FixtureDeadline(), "pxh-fixture-deadline")
     _own_sandbox_objects()
 
 
@@ -197,9 +198,32 @@ def _no_deployment_switch_left_behind(request: pytest.FixtureRequest) -> Iterato
 
 
 @pytest.fixture(autouse=True)
+def _no_pinned_profile_epoch() -> Iterator[None]:
+    """The deployment-profile epoch is pinned once per process and database (``app.core.db.uow._boot_epoch``): a test that started a database on
+    one epoch would otherwise refuse every database a later test in the worker starts on another."""
+    yield
+    module = sys.modules.get("app.core.db.uow")
+    if module is not None:
+        module._boot_epoch.clear()
+
+
+@pytest.fixture(autouse=True)
 def _telemetry_consent_on() -> None:
     # A test whose stored config switches Data Collection off would leave it off for later tests.
     set_collection_consent(True)
+
+
+@pytest.fixture(autouse=True)
+def _no_app_types_learned() -> Iterator[None]:
+    """The app types the link rule reads (``learn_app_types``) are process-wide: one a test learned must not decide a
+    later test's links. Loaded only when the test module imported the models."""
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
+    yield
+    module = sys.modules.get("app.models.entities")
+    if module is not None:
+        module.forget_app_types()
 
 
 @pytest.fixture(autouse=True)
@@ -750,6 +774,42 @@ def logger():
     # "test" is the parent of every test.* logger, so a level left behind here
     # silences them in every later test, and caplog then sees nothing.
     log.setLevel(previous_level)
+
+
+@pytest.fixture(autouse=True)
+def _search_route_is_the_shipped_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SEARCH_CONTAINER_FILTER`` is read once at import, from the shell that started pytest. Every test starts on the
+    shipped record-scoped route whatever that shell exported, so a developer with the switch on sees the same results as
+    CI; ``container_filter_on`` (requested after this runs) turns the container route on."""
+    pin_shipped_search_route(monkeypatch)
+
+
+def pin_shipped_search_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Patches the constant when retrieval is imported; otherwise unsets the variable, so a test that imports it later
+    (in its body or a fixture, in a narrow selection) still reads the record-scoped route."""
+    module = sys.modules.get("app.modules.retrieval.retrieval_service")
+    if module is not None:
+        monkeypatch.setattr(module, "SEARCH_CONTAINER_FILTER", False)
+    else:
+        monkeypatch.delenv("SEARCH_CONTAINER_FILTER", raising=False)
+
+
+@pytest.fixture
+def container_filter_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches may take the container filter, as with ``SEARCH_CONTAINER_FILTER=on``: what the tests of that
+    path describe. It is off by default, and read once at import, so the module constant is patched."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", True)
+
+
+@pytest.fixture
+def container_filter_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Searches keep the record-scoped path, the shipped default, whatever the environment says: for a test whose world
+    writes the membership arrays (so a store would serve containers) but means the record-id route."""
+    import app.modules.retrieval.retrieval_service as retrieval_service
+
+    monkeypatch.setattr(retrieval_service, "SEARCH_CONTAINER_FILTER", False)
 
 
 @pytest.fixture

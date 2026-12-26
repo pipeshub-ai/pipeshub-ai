@@ -260,7 +260,7 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
     with caplog.at_level(logging.WARNING):
         assert await chat_helpers.accessible_node_ids_for_enrichment(graph, {"n1"}, "u1", "org-1") == set()
     lines = [r.getMessage() for r in caplog.records]
-    assert f"Enrichment access check unavailable; naming no neighbours: {FIXED}" in lines
+    assert "Enrichment access check unavailable; naming no neighbours: PermissionVerificationUnavailableError" in lines
     assert_not_logged(caplog.records, *SENTINELS)
 
 
@@ -269,4 +269,4 @@ async def test_enrichment_log_line_does_not_carry_the_driver_text(caplog) -> Non
 async def test_permission_role_filter_warning_does_not_carry_the_driver_text(backend) -> None:
     provider = _provider(backend, rows_error=DriverError(SENTINEL))
     assert await provider.filter_nodes_with_permission_role([{"id": "n1"}], "ukey", "org-1") == set()
-    assert _rendered(provider.logger.warning.call_args) == f"filter_nodes_with_permission_role: access check failed: {FIXED}"
+    assert _rendered(provider.logger.warning.call_args) == "filter_nodes_with_permission_role: access check failed: PermissionVerificationUnavailableError"

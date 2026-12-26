@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { Theme } from '@radix-ui/themes';
 import '@/lib/__tests__/test-i18n';
 import { installMemoryStorage } from '@/lib/api/__tests__/sse-response';
@@ -230,6 +230,13 @@ describe('D10: the row this tab streams shows Needs you over its spinner (CJFIX-
     expect(screen.getByText('Needs you')).toBeTruthy();
   });
 
+  it('a new project chat still streaming links to itself in its project', () => {
+    const slotId = useChatStore.getState().createSlot(null);
+    useChatStore.getState().updateSlot(slotId, { convId: 'conv-new', projectId: 'p1' });
+    renderInTheme(<GeneratingTitleItem slotId={slotId} />);
+    expect(screen.getByRole('link').getAttribute('href')).toContain('?projectId=p1&conversationId=conv-new');
+  });
+
   it('a listed chat whose stream here holds an ask is Needs you before the server’s state says so', () => {
     const slotId = useChatStore.getState().createSlot('conv-1');
     useChatStore.getState().updateSlot(slotId, { isStreaming: true, pendingApprovals: [ask] });
@@ -258,6 +265,28 @@ describe('where a chat row opens', () => {
     expect(hrefOf({ id: 'conv-3', title: 'Roadmap', isOwner: true, agentKey: 'agent-9' }, 'agent-7')).toBe(
       '/chat?agentId=agent-7&conversationId=conv-3',
     );
+  });
+
+  it('a row a project lists opens the chat named in that project, and its click keeps nothing of the project for the open it leads to', () => {
+    const onClick = vi.fn();
+    renderInTheme(
+      <>
+        <ChatSectionElement conversation={{ id: 'conv-4', title: 'Plan', isOwner: true } as never} isActive={false} onClick={onClick} projectId="p-1" />
+        <ChatSectionElement conversation={{ id: 'conv-5', title: 'Plan too', isOwner: true } as never} isActive onClick={onClick} projectId="p-1" />
+      </>,
+    );
+    const [link, open] = screen.getAllByRole('link');
+    expect(link.getAttribute('href')).toBe('/chat?projectId=p-1&conversationId=conv-4');
+    // The next open asks for itself whether this person can open the project and where the chat is: the click writes
+    // nothing it could read instead, whether it navigates or names the chat already open.
+    const before = JSON.stringify(useChatStore.getState());
+    const at = `${window.location.pathname}${window.location.search}`;
+    fireEvent.click(link);
+    window.history.replaceState(null, '', '/chat/?projectId=p-1&conversationId=conv-5');
+    fireEvent.click(open);
+    window.history.replaceState(null, '', at);
+    expect(JSON.stringify(useChatStore.getState())).toBe(before);
+    expect(onClick).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -389,16 +389,18 @@ def _late_count(event_type: str = "newRecord") -> float:
     return envelope_metrics.LATE_ACCEPTED._metric.labels(TOPIC, event_type)._value.get()
 
 
-def test_only_the_events_that_index_a_record_may_run_late() -> None:
+def test_only_the_events_that_index_a_record_and_the_stage_jobs_may_run_late() -> None:
     from app.config.constants.arangodb import EventTypes
+    from app.modules.pipeline.coordinator import STAGE_JOB_EVENT
+    from app.modules.pipeline.followers import FOLLOWER_EVENT
 
     assert envelope.WAIT_TOLERANT_EVENT_TYPES == {
-        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value,
+        EventTypes.NEW_RECORD.value, EventTypes.UPDATE_RECORD.value, EventTypes.REINDEX_RECORD.value, STAGE_JOB_EVENT, FOLLOWER_EVENT,
     }
 
 
-@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord"])
-async def test_an_update_or_reindex_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
+@pytest.mark.parametrize("event_type", ["updateRecord", "reindexRecord", "stageJob", "followerJob"])
+async def test_every_other_tolerant_event_that_waited_in_the_broker_is_processed_and_a_copy_added_later_is_not(
     monkeypatch, event_type: str,
 ) -> None:
     monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
@@ -547,6 +549,34 @@ async def test_the_parse_helper_marks_a_late_message_and_never_takes_the_mark_fr
     assert on_time.late_seconds is None
     unsigned = {"eventType": "newRecord", "payload": {"orgId": "org_b"}, "late_seconds": 5}
     assert (await envelope.open_stream_message(TOPIC, unsigned, StreamMessage)).late_seconds is None
+
+
+async def test_an_admitted_message_past_the_age_says_how_old_it_is_and_is_counted_neither_late_nor_stale(monkeypatch) -> None:
+    """Opened in time once (the PostgreSQL queue keeps the proof): it runs whatever its type, and its age is told."""
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "enforce")
+    stale = envelope_metrics.STALE._metric.labels(TOPIC)
+    before = (_late_count("deleteRecord"), stale._value.get())
+    assert (await _open_at(_waited("deleteRecord"), accepted_at=None, admitted=True)).late_seconds == WAITED
+    assert (await _open_at(_waited("deleteRecord", signed_ago=600), accepted_at=None, admitted=True)).late_seconds is None
+    assert (_late_count("deleteRecord"), stale._value.get()) == before
+
+
+@pytest.mark.parametrize("how", ["accepted in time", "admitted", "shadow mode"])
+async def test_the_parse_helper_takes_the_download_url_off_a_message_past_the_age(monkeypatch, how: str) -> None:
+    from app.services.messaging.config import StreamMessage
+
+    async def keys() -> tuple[bytes, ...]:
+        return (KEY,)
+
+    monkeypatch.setenv("ORG_CONTEXT_MODE", "shadow" if how == "shadow mode" else "enforce")
+    monkeypatch.setattr(envelope, "_keys", keys)
+    issued = int(time.time()) - WAITED
+    given = {"accepted in time": {"accepted_at": issued + 1.5}, "admitted": {"admitted": True}}.get(how, {})
+    body = {"orgId": "org_b", "recordId": "r", "signedUrl": "https://files.test/v1"}
+    late = await envelope.open_stream_message(TOPIC, _msg(body, issued_at=issued, event_type="updateRecord"), StreamMessage, **given)
+    assert late.payload == {"orgId": "org_b", "recordId": "r"} and late.late_seconds >= WAITED
+    on_time = await envelope.open_stream_message(TOPIC, _msg(body, event_type="updateRecord"), StreamMessage, admitted=how == "admitted")
+    assert on_time.payload == body and on_time.late_seconds is None
 
 
 async def test_a_dropped_future_message_names_its_event_type_and_record() -> None:

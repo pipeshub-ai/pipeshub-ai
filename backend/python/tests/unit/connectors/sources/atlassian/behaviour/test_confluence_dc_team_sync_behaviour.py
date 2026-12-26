@@ -510,7 +510,7 @@ class TestUsersAndGroups:
 
         assert db.app_users == []
         assert atlassian_api.calls("GET", ACTIVE_USERS) == [] and atlassian_api.calls("GET", f"{API}/user/list") == []
-        assert any("version could not be read" in m for m in logged(logs))
+        assert any("version could not be read" in m for m in logged(logs, "warning"))
 
     async def test_a_version_that_could_not_be_read_is_asked_for_again_on_the_next_sync(
         self, atlassian_api, db, store
@@ -565,7 +565,7 @@ class TestUsersAndGroups:
         assert [u.source_user_id for u in db.app_users] == ["bob"], "nothing linked"
         assert db.withdrawn_users == [], "a refused list is not a complete one"
         assert atlassian_api.calls("GET", f"{API}/user/list") == []
-        assert any(why in m for m in logged(logs))
+        assert any(why in m for m in logged(logs, "warning"))
 
     @pytest.mark.parametrize("kept", ["svc", "creator_admin-user-1"], ids=["sign-in-account", "creator-stand-in"])
     async def test_a_linked_user_the_active_list_no_longer_shows_is_withdrawn(self, atlassian_api, db, store, kept) -> None:

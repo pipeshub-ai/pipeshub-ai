@@ -19,6 +19,7 @@ import { ChatResponse } from '../chat-response';
 import { NEXT_ACTION_TABLES, oneClickStep, type ErrorSource } from '../../../harness-errors';
 import { ERROR_CODES } from '@/lib/contracts/harness/generated/ext/pipeshub/errors';
 import { approvalAskRules, runErrorExtras } from '@/config';
+import { answerOffers } from './answer-actions';
 
 beforeEach(() => installBrowserShims());
 afterEach(() => cleanup());
@@ -57,16 +58,16 @@ describe.each([true, false])('a failed answer, last reply: %s', (last) => {
     const { container } = show(source, code, last);
     expect(screen.queryByTestId('answer-failed-retry')).toBeNull();
     expect(screen.queryAllByTestId('error-next-step').length).toBe(last ? 1 : 0);
-    const names = actionNames(container).join('|');
-    expect(names).not.toMatch(/Regenerate/);
-    expect(names).not.toMatch(/\bEdit\b/);
+    expect(actionNames(container).join('|')).not.toMatch(/\bEdit\b/);
+    // Regenerate sits behind ⋯ with the answer's other actions.
+    expect(answerOffers('Regenerate')).toBe(false);
   });
 });
 
 describe('a retryable failed answer keeps its Try again and its actions', () => {
   it('ACCESS_POLICY_UNAVAILABLE on the newest reply', () => {
-    const { container } = show('admission', 'HTTP_AGENT_HARNESS_ACCESS_POLICY_UNAVAILABLE', true);
+    show('admission', 'HTTP_AGENT_HARNESS_ACCESS_POLICY_UNAVAILABLE', true);
     expect(screen.getByTestId('answer-failed-retry').textContent).toContain('Try again');
-    expect(actionNames(container).join('|')).toMatch(/Regenerate/);
+    expect(answerOffers('Regenerate')).toBe(true);
   });
 });

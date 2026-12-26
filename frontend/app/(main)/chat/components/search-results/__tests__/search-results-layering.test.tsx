@@ -83,9 +83,7 @@ describe('SearchResultsView layering under the composer', () => {
       useChatStore.setState({ searchQuery: 'pricing', isSearching: true, searchResults: [] });
     });
     const { container } = renderView();
-    const skeletonBars = Array.from(container.querySelectorAll<HTMLElement>('*')).filter((el) =>
-      el.style.animation.includes('pulse'),
-    );
+    const skeletonBars = container.querySelectorAll('.skeleton-shimmer');
     expect(skeletonBars.length).toBeGreaterThan(0);
     expect(zIndexed(container)).toEqual([]);
   });

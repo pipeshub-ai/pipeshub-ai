@@ -9,6 +9,7 @@ import { KeyValueStoreService } from '../../../libs/services/keyValueStore.servi
 import {
   BUFFER_WRITE_MAX_BYTES,
   STORAGE_WRITE_FAILED_MESSAGE,
+  AZURE_DIRECT_UPLOAD_HEADER_MESSAGE,
 } from '../../storage/constants/constants';
 import { storedServiceEndpoint } from '../../storage/utils/service-endpoint';
 import { HTTP_STATUS } from '../../../libs/enums/http-status.enum';
@@ -288,8 +289,15 @@ export const createPlaceholderDocument = async (
               logger,
             );
             // uploadFileToSignedUrl logged the refusal's status.
+            const azureHeaderMissing =
+              (uploadError as { cause?: { vendorCode?: unknown } }).cause
+                ?.vendorCode === 'MissingRequiredHeader';
             throw withCause(
-              new Error(STORAGE_WRITE_FAILED_MESSAGE),
+              new Error(
+                azureHeaderMissing
+                  ? AZURE_DIRECT_UPLOAD_HEADER_MESSAGE
+                  : STORAGE_WRITE_FAILED_MESSAGE,
+              ),
               uploadError,
             );
           }
@@ -353,9 +361,12 @@ export const uploadFileToSignedUrl = async (
     status = response.status;
     if (!response.ok) {
       // The vendor's body quotes the signed request (bucket path, file name): it is never read.
+      const vendorCode = response.headers.get('x-ms-error-code');
       await response.body?.cancel();
       throw withCause(new Error('Upload to the signed URL was refused'), {
         status,
+        // Azure's short error code, never its message.
+        ...(vendorCode !== null && { vendorCode }),
       });
     }
     logger.debug('File uploaded to storage successfully', {
@@ -833,12 +844,13 @@ interface StoredDocumentInfo {
   extension?: string;
   isVersionedFile?: boolean;
   sizeInBytes?: number;
+  versionHistory?: unknown[];
 }
 
 export interface NextVersionResult extends StorageResponseMetadata {
   /**
-   * Set when the file was replaced in place: puts the bytes it replaced back,
-   * for a caller whose record update then failed.
+   * Puts the bytes the new file replaced back, for a caller whose record
+   * update then failed.
    */
   restorePrevious?: () => Promise<void>;
 }
@@ -988,6 +1000,31 @@ const replaceStoredFile = async (
 };
 
 /**
+ * Makes the version before `added` the current file again. Storage keeps it:
+ * it saves the replaced file as a version of its own before it adds one.
+ */
+const restoreVersionBefore = async (
+  storageUrl: string,
+  documentId: string,
+  storageToken: string,
+  added: number,
+): Promise<void> => {
+  const headers = { Authorization: `Bearer ${storageToken}` };
+  const url = `${storageUrl}/api/v1/document/internal/${documentId}`;
+  const current = await axiosInstance.get<StoredDocumentInfo>(url, { headers });
+  if (current.data.versionHistory?.length !== added + 1) {
+    // Another update may have replaced the file since: its version stays the current one.
+    logger.warn('Not restoring a file replaced again since', { documentId });
+    return;
+  }
+  await axiosInstance.post(
+    `${url}/rollBack`,
+    { version: added - 1, note: 'The record update was refused' },
+    { headers },
+  );
+};
+
+/**
  * Stores `file` as the document's next version. A document created without
  * versions (`isVersioned: false`) has none to add, so its file is replaced in
  * place instead.
@@ -1029,9 +1066,15 @@ export const uploadNextVersionToStorage = async (
       },
     );
 
+    const stored = response.data as StoredDocumentInfo | undefined;
+    const added = (stored?.versionHistory?.length ?? 0) - 1;
     return {
       documentId: response.data?._id,
       documentName: response.data?.documentName,
+      ...(added > 0 && {
+        restorePrevious: () =>
+          restoreVersionBefore(storageUrl, documentId, storageToken, added),
+      }),
     };
   } catch (error) {
     const status = (error as { response?: { status?: number } }).response

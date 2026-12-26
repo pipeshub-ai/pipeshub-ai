@@ -81,8 +81,6 @@ const EXEMPT: readonly Exempt[] = [
     near: ".rt-SwitchRoot.rt-variant-surface[data-state='unchecked']",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/globals.css', line: '--text-field-focus-color: var(--gray-9)', why: 'line, fill or focus ring: no text' },
-  { file: 'app/globals.css', line: 'color-mix(in srgb, var(--gray-9) 18%, transparent)', why: 'line, fill or focus ring: no text' },
   { file: 'app/components/upload-progress-tracker.tsx', line: "borderTopColor: 'var(--slate-10)'", why: 'line, fill or focus ring: no text' },
   { file: 'app/(main)/workspace/general/data-collection/use-general-data-collection.tsx', line: "backgroundColor: 'var(--slate-9)'", why: 'line, fill or focus ring: no text' },
   {
@@ -95,7 +93,6 @@ const EXEMPT: readonly Exempt[] = [
     line: "border: `1px dashed ${isDragOver ? 'var(--accent-9)' : 'var(--slate-9)'}`",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/(main)/workspace/actions/components/action-card.tsx', line: "color: cta === 'unavailable' ? 'var(--gray-9)'", why: 'disabled control' },
   {
     file: 'app/(main)/workspace/schedules/components/schedule-drawer.tsx',
     line: "style={blocked === null ? undefined : { color: 'var(--slate-10)' }}",
@@ -104,13 +101,6 @@ const EXEMPT: readonly Exempt[] = [
   {
     file: 'app/(main)/chat/components/message-area/sandbox-result-rows.tsx',
     line: "color: choice.available ? undefined : 'var(--gray-10)'",
-    why: 'disabled control',
-  },
-  { file: 'app/(main)/onboarding/onboardingPage.tsx', line: "color: isMiddleNextEnabled ? 'white' : 'var(--gray-9)'", why: 'disabled control' },
-  {
-    file: 'app/(main)/onboarding/components/step-org-profile.tsx',
-    line: "? 'var(--gray-9)'",
-    near: '!isFormValid || submitting || savedSuccessfully',
     why: 'disabled control',
   },
   {
@@ -147,7 +137,6 @@ const EXEMPT: readonly Exempt[] = [
     line: "const DOT_COLOR: Record<'needsYou' | 'finished', string> = { needsYou: 'var(--amber-9)'",
     why: 'line, fill or focus ring: no text',
   },
-  { file: 'app/components/upload-progress-tracker.tsx', line: "? 'var(--slate-1)'", near: 'color: isActive', why: 'text on a solid fill' },
   {
     file: 'app/(main)/chat/components/message-area/message-actions.tsx',
     line: '<MaterialIcon name="arrow_upward" size={14} color="var(--gray-1)" />',
@@ -159,12 +148,7 @@ const EXEMPT: readonly Exempt[] = [
     line: '<MaterialIcon name="close" size={14} color="var(--gray-1)" />',
     why: 'text on a solid fill',
   },
-  { file: 'app/components/ui/segmented-tabs.tsx', line: "color: item.disabled ? 'var(--gray-7)'", why: 'disabled control' },
-  {
-    file: 'app/(main)/chat/components/chat-panel/expansion-panels/agent-scoped-resources-panel.tsx',
-    line: "color: isDisabled ? 'var(--gray-7)'",
-    why: 'disabled control',
-  },
+  { file: 'app/globals.css', line: 'color: var(--gray-7);', near: '.segmented-tab:disabled', why: 'disabled control' },
   { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "if (isDisabled) return 'var(--slate-8)'", why: 'disabled control' },
   { file: 'app/(main)/knowledge-base/components/dialogs/move-folder-sidebar.tsx', line: "color={isDisabled ? 'var(--slate-8)'", why: 'disabled control' },
   { file: 'app/(main)/chat/components/chat-panel/plus-menu-button.tsx', line: "color={disabled ? 'var(--slate-5)'", why: 'disabled control' },
@@ -415,6 +399,24 @@ describe('text colours across the classic UI', () => {
     });
     expect(found).toEqual([]);
     expect(HUE_TEXT.length).toBeGreaterThan(500);
+  });
+
+  it('TEXTSTEP-8: a solid red Badge (the Inbox count) holds its white number at 4.5:1, light and dark', () => {
+    // Radix fills a solid badge with step 9 and writes white on it: 3.9:1 for red, under AA for the 9-12 px count.
+    const fill = (look: Look) => {
+      const theme = look === 'light' ? ':is(.light, .light-theme)' : ':is(.dark, .dark-theme)';
+      const selector = `${theme} .rt-Badge.rt-variant-solid[data-accent-color='red']:not(.rt-high-contrast)`;
+      if (!GLOBALS.includes(`${selector} {`)) return 'red-9';
+      return block(GLOBALS, selector).match(/background-color: var\(--(red-\d+)\);/)?.[1] ?? 'red-9';
+    };
+    const white: Rgb = [255, 255, 255];
+    const found = APPEARANCES.map((look) => [look, fill(look), ratio(white, rgbOf(token(fill(look), look) as string))] as const)
+      .filter(([, , r]) => r < 4.5)
+      .map(([look, step, r]) => `${look}: white on ${step} ${r.toFixed(2)}`);
+    expect(found).toEqual([]);
+    // Why: Radix's own step 9 misses it in both themes.
+    expect(ratio(white, rgbOf(token('red-9', 'light') as string))).toBeLessThan(4.5);
+    expect(ratio(white, rgbOf(token('red-9', 'dark') as string))).toBeLessThan(4.5);
   });
 
   it('TEXTSTEP-7b: the check finds the panel a hue text names, and the soft tint of a Badge or Callout', () => {

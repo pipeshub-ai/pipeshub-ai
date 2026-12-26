@@ -1865,6 +1865,37 @@ class TestDefaultTemperatureProviderGating:
         call_kwargs = mock_cls.call_args.kwargs
         assert call_kwargs["temperature"] == 0.6
 
+    @pytest.mark.parametrize("model", [
+        "bedrock/us.anthropic.claude-opus-5-5",
+        "us.anthropic.claude-fable-5-2",
+        "claude-haiku-5-5",
+        "bedrock/us.openai.gpt-6.2-astra",
+        "openai.gpt-6-luna",
+        "gpt-6.1-sol",
+    ])
+    def test_litellm_proxy_sends_no_temperature_to_models_that_refuse_it(self, model) -> None:
+        """LiteLLM answers 400 UnsupportedParamsError for temperature=0.2 on these."""
+        from langchain_core.messages import HumanMessage
+
+        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+
+        assert "temperature" not in llm._get_request_payload([HumanMessage(content="hi")])
+
+    @pytest.mark.parametrize("model", [
+        "claude-sonnet-4-5",
+        "bedrock/us.openai.gpt-oss-120b",
+        "qwen-plus",
+        # Non-reasoning chat variants take a temperature.
+        "gpt-5-chat-latest",
+        "openai/gpt-5.2-chat-latest",
+    ])
+    def test_litellm_proxy_keeps_the_configured_temperature_for_other_models(self, model) -> None:
+        from langchain_core.messages import HumanMessage
+
+        llm = get_generator_model(LLMProvider.LITELLM_PROXY.value, self._base_config(model))
+
+        assert llm._get_request_payload([HumanMessage(content="hi")])["temperature"] == 0.6
+
     @patch("langchain_openai.ChatOpenAI")
     def test_openrouter_is_reasoning_flag_alone_does_not_force_temperature(self, mock_cls):
         """Same for OpenRouter: it proxies arbitrary reasoning models

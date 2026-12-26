@@ -90,6 +90,11 @@ export interface ActivityRepository {
     after: string | null,
     limit: number,
   ): Promise<SessionEndingPage>;
+  /** When each of these people last signed in or used their sign-in; a person who never did is left out. */
+  lastActive(
+    orgId: string,
+    userIds: readonly string[],
+  ): Promise<Array<{ userId: string; at: Date }>>;
   /** The newest password change of this person. */
   latestPasswordChange(
     userId: string,

@@ -19,7 +19,7 @@ from app.services.janitor.settings import (
 )
 from app.services.janitor.state import AttemptLedger, TaskState, load_state, save_state
 from app.services.janitor.task import BatchResult, JanitorContext
-from app.utils.error_class import log_failure
+from app.utils.error_class import error_text, log_failure
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -139,7 +139,7 @@ class JanitorRunner:
         try:
             lock = await self._lock(task)
         except Exception as exc:
-            self.logger.warning("Janitor %s skipped this tick; its lease is not available: %s", task.name, exc)
+            self.logger.warning("Janitor %s skipped this tick; its lease is not available: %s", task.name, error_text(exc))
             platform_events.emit("janitor.task.ran", task=task.name, outcome=Outcome.NOT_LEADER)
             return Outcome.NOT_LEADER
         if not await lock.try_acquire():
@@ -301,7 +301,7 @@ class JanitorRunner:
                     await lock.release()
                     await lock.close()
                 except Exception as exc:
-                    self.logger.debug("Janitor lease close failed: %s", exc)
+                    self.logger.debug("Janitor lease close failed: %s", error_text(exc))
 
 
 def janitor_disabled() -> bool:

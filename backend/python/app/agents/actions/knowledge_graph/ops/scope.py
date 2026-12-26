@@ -22,7 +22,7 @@ import base64
 import binascii
 import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
 
 from app.modules.retrieval.turn_filters import (
     TURN_DATES_NOTE,
@@ -35,7 +35,8 @@ from app.services.graph_db.interface.graph_db_provider import (
     SELECTION_FILTER_KEYS,
     STRICT_SCOPE_FILTER_KEY,
 )
-from app.utils.record_access import knowledge_user_id_of
+from app.utils.error_class import error_text
+from app.utils.record_access import knowledge_user_id_of, read_as_agent
 
 if TYPE_CHECKING:
     from app.modules.agents.qna.chat_state import ChatState
@@ -274,8 +275,9 @@ async def chat_attachment_ids(
     node_ids: Sequence[str],
 ) -> set[str]:
     """Of ``node_ids``, the files attached to this conversation, in this turn
-    or an earlier one, that are real chat uploads of this org. They are part
-    of the question, not of the sources, so no limit of the turn holds them."""
+    or an earlier one, that are real chat uploads of this org and not in the
+    trash. They are part of the question, not of the sources, so no limit of
+    the turn holds them."""
     from app.config.constants.arangodb import CollectionNames
     from app.utils.attachment_utils import is_chat_attachment
 
@@ -295,9 +297,56 @@ async def chat_attachment_ids(
     # this org passes the scope as an attachment.
     rows = await graph_provider.get_nodes_by_field_in(
         CollectionNames.RECORDS.value, "id", sorted(attached),
-        return_fields=["id", "orgId", "origin", "connectorId"], raise_on_error=True,
+        return_fields=["id", "orgId", "origin", "connectorId", "isDeleted"], raise_on_error=True,
     )
-    return {row.get("id") or row.get("_key") for row in rows or [] if is_chat_attachment(row, org_id)}
+    # Live as every store reads it: only a stored ``true`` is in the trash.
+    return {
+        row.get("id") or row.get("_key") for row in rows or []
+        if is_chat_attachment(row, org_id) and row.get("isDeleted") is not True
+    }
+
+
+# Permission lookups at once; a fetch or a send names a few files.
+_OWNER_LOOKUPS_AT_ONCE = 8
+
+
+async def askers_own_uploads(
+    state: "Mapping[str, object]",
+    graph_provider: "IGraphDBProvider",
+    org_id: str,
+    node_ids: Sequence[str],
+) -> set[str]:
+    """Of ``node_ids``, the files a service agent's run reads as the person asking: their own uploads to this chat.
+
+    Such a run reads knowledge as the agent (``read_as_agent``), which holds no permission on a file the person
+    attached. An id counts only when it is attached to this conversation and is a live upload of this org
+    (``chat_attachment_ids``), the person can open it now, and they are its owner: a file another member attached, or
+    one only shared with them, is still the agent's to open or not. Empty for any other run, which reads as the person
+    already. A read that fails raises, so nothing is opened on a guess.
+    """
+    if not read_as_agent(state):
+        return set()
+    attached = await chat_attachment_ids(state, graph_provider, org_id, node_ids)
+    if not attached:
+        return set()
+    from app.config.constants.arangodb import CollectionNames
+    from app.utils.concurrency import gather_with_concurrency
+
+    asker = await graph_provider.get_user_by_user_id(str(state["user_id"]), raise_on_error=True, org_id=org_id)
+    asker_key = (asker or {}).get("_key") or (asker or {}).get("id")
+    if not asker_key:
+        return set()
+    access = await graph_provider.check_access(asker_key, org_id, node_ids=sorted(attached))
+    opened = sorted(attached & set(access.node_ids))
+    edges = await gather_with_concurrency(_OWNER_LOOKUPS_AT_ONCE, *(
+        graph_provider.get_edge(
+            from_id=asker_key, from_collection=CollectionNames.USERS.value,
+            to_id=record_id, to_collection=CollectionNames.RECORDS.value,
+            collection=CollectionNames.PERMISSION.value, raise_on_error=True,
+        )
+        for record_id in opened
+    ))
+    return {record_id for record_id, edge in zip(opened, edges, strict=True) if edge and edge.get("role") == "OWNER"}
 
 
 async def ids_within_scope(
@@ -310,9 +359,14 @@ async def ids_within_scope(
     with_people: bool = True,
     with_dates: bool = False,
 ) -> set[str]:
-    """Of ``node_ids``, those the turn may read: inside the selection below
-    app level, or the whole apps picked without one, and inside every bound.
-    All of them for a turn with none of these.
+    """Of ``node_ids``, those inside the turn's scope: inside the selection
+    below app level, or the whole apps picked without one, and inside every
+    bound. All of them for a turn with none of these.
+
+    It narrows, it does not grant: on a turn with no selection, picked apps or
+    bound no access check runs here, and the people gate keeps records that are
+    not indexed yet without one. Every caller must still check that the reader
+    may open what it returns.
 
     For the tools that reach a record by name or by id, which no vector
     filter narrows. A file the user attached to this conversation, in this
@@ -385,36 +439,52 @@ async def ids_by_turn_dates(
     Search holds a dated turn's records to its dates; a record reached by id (``fetch_record``, ``lookup_record``,
     the record ``navigate`` opens) is held to them the same way (``outside_dates.outside_bounds``), so an answer never
     cites a record from outside them whichever tool reached it. A file attached to this conversation, a folder,
-    a record group and an app always pass, as under the turn's people. It only narrows.
+    a record group and an app always pass, as under the turn's people, and by the same rule: an id counts only when
+    the store names it as a live node of the turn's org (``turn_people._org_node_kinds``); an id with a NUL byte names
+    nothing. It only narrows.
 
     Raises:
-        PermissionVerificationUnavailableError: the records' dates could not be read.
+        PermissionVerificationUnavailableError: the records' dates or the node kinds could not be read.
     """
     window = turn_dates_of(state)
     if window is None:
         return None
     from app.agents.actions.knowledge_graph.ops.outside_dates import outside_bounds
+    from app.agents.actions.knowledge_graph.ops.people_args import _org_bound
+    from app.agents.actions.knowledge_graph.ops.turn_people import _org_node_kinds
     from app.config.constants.arangodb import CollectionNames
     from app.exceptions.graph_db_exceptions import (
         PermissionVerificationUnavailableError,
     )
     from app.modules.pipeline.parse_now import is_folder_record
 
-    ids = [i for i in dict.fromkeys(node_ids) if i]
+    # No stored id holds a NUL byte (PostgreSQL text refuses one), so such an id names nothing: refused unread.
+    ids = [i for i in dict.fromkeys(node_ids) if i and "\x00" not in i]
     if not ids:
         return set()
     try:
-        kept = await chat_attachment_ids(state or {}, graph_provider, org_id, ids)
-        rest = [i for i in ids if i not in kept]
-        rows = await graph_provider.get_nodes_by_field_in(
-            CollectionNames.RECORDS.value, "id", rest, return_fields=list(_DATE_FIELDS), raise_on_error=True,
-        ) if rest else []
+        with _org_bound(org_id):
+            kept = await chat_attachment_ids(state or {}, graph_provider, org_id, ids)
+            rest = [i for i in ids if i not in kept]
+            kinds = await _org_node_kinds(graph_provider, org_id, rest) if rest else {}
+            asked = [i for i in rest if kinds.get(i) == CollectionNames.RECORDS.value]
+            rows = await graph_provider.get_nodes_by_field_in(
+                CollectionNames.RECORDS.value, "id", asked, return_fields=list(_DATE_FIELDS), raise_on_error=True,
+            ) if asked else []
+    except PermissionVerificationUnavailableError:
+        raise
     except Exception as exc:
         raise PermissionVerificationUnavailableError() from exc
-    records = {str(row.get("id") or row.get("_key")): row for row in rows or [] if isinstance(row, dict)}
+    wanted = set(asked)
+    records = {
+        key: row for row in rows or [] if isinstance(row, dict)
+        and (key := str(row.get("id") or row.get("_key"))) in wanted
+    }
+    containers = (CollectionNames.RECORD_GROUPS.value, CollectionNames.APPS.value)
     return kept | {
         i for i in rest
-        if i not in records or is_folder_record(records[i]) or not outside_bounds(records[i], window)
+        if kinds.get(i) in containers
+        or (i in records and (is_folder_record(records[i]) or not outside_bounds(records[i], window)))
     }
 
 
@@ -537,6 +607,33 @@ async def ids_the_user_can_read(
     return set(access.node_ids)
 
 
+NOT_SYNCED = "(not synced)"
+"""What a placeholder is called in a reply: nobody can open it, so its own name is not given."""
+
+
+async def placeholder_ids_among(
+    graph_provider: "IGraphDBProvider", user_key: str, org_id: str, node_ids: Iterable[str],
+) -> set[str]:
+    """Of ``node_ids``, the placeholders."""
+    ids = [node_id for node_id in dict.fromkeys(node_ids) if node_id]
+    if not ids:
+        return set()
+    access = await graph_provider.check_access(user_key, org_id, node_ids=ids)
+    return set(getattr(access, "placeholder_ids", None) or ())
+
+
+def hide_placeholder_names(items: Iterable[Any] | None) -> set[str]:
+    """Take the name and link off the placeholders of a listing, and return their ids. They stay in it, so what is
+    below them can still be reached."""
+    ids: set[str] = set()
+    for item in items or ():
+        if getattr(item, "isPlaceholder", None) is True:
+            item.name = NOT_SYNCED
+            item.webUrl = None
+            ids.add(item.id)
+    return ids
+
+
 async def navigation_nameable_ids(
     state: "ChatState",
     graph_provider: "IGraphDBProvider",
@@ -656,7 +753,7 @@ async def _catalog_fallback(state: "ChatState") -> KnowledgeScope | None:
         app_ids = tuple(catalog.connector_ids())
         return KnowledgeScope(app_ids=app_ids, kb_ids=())
     except Exception as err:
-        logger.warning("resolve_scope: catalog fallback failed: %s", err)
+        logger.warning("resolve_scope: catalog fallback failed: %s", error_text(err))
         return None
 
 
@@ -682,11 +779,43 @@ NODE_ID_HINT = (
 SELECTION_OUTSIDE_MESSAGE = f"No item with that id is inside what this conversation is limited to. {NODE_ID_HINT}"
 NODE_NOT_FOUND_MESSAGE = f"No item this user can open has that id. {NODE_ID_HINT}"
 # A record the user can open that the filters they set on this conversation (people, dates) leave out: a normal
-# answer, not a failure, so the model neither retries it nor reads it as missing.
-OUTSIDE_FILTERS_MESSAGE = (
-    "That record is outside the filters set on this conversation (its people or dates), so it is not used here. "
-    "Do not cite it; answer from records inside the filters, or tell the user it falls outside them."
+# answer, not a failure, so the model neither retries it nor reads it as missing. It names the filter that left the
+# record out (``outside_filters_message``), so the model does not call it an access restriction.
+def _outside_filters_text(which: str) -> str:
+    return (
+        f"That record is outside the {which} set on this conversation, so it is not used here. "
+        f"Do not cite it; answer from records inside the {which}, or tell the user it falls outside it."
+    )
+
+
+_FILTERS_BOTH = "date or people filters"
+OUTSIDE_FILTERS_MESSAGE = _outside_filters_text(_FILTERS_BOTH)
+OUTSIDE_DATE_FILTER_MESSAGE = _outside_filters_text("date filter")
+OUTSIDE_PEOPLE_FILTER_MESSAGE = _outside_filters_text("people filter")
+OUTSIDE_FILTERS_MESSAGES = frozenset(
+    {OUTSIDE_FILTERS_MESSAGE, OUTSIDE_DATE_FILTER_MESSAGE, OUTSIDE_PEOPLE_FILTER_MESSAGE},
 )
+
+
+def turn_filter_name(state: "Mapping[str, object] | None") -> str:
+    """Which of the turn's filters a record can be left out by: "date filter", "people filter", or both. Read from
+    the turn's own filters only, so it says nothing about the record."""
+    from app.agents.actions.knowledge_graph.ops.turn_people import turn_people_clauses
+
+    dated = turn_dates_of(state) is not None
+    people = turn_people_clauses(state) is not None  # type: ignore[arg-type]
+    if dated and not people:
+        return "date filter"
+    if people and not dated:
+        return "people filter"
+    return _FILTERS_BOTH
+
+
+def outside_filters_message(state: "Mapping[str, object] | None") -> str:
+    """What to tell the model about a record only the turn's filters leave out, naming the filter."""
+    return _outside_filters_text(turn_filter_name(state))
+
+
 SELECTION_ALONE_MESSAGE = (
     "That item is part of this conversation on its own; what is under it is not."
 )
@@ -709,7 +838,7 @@ async def turn_filters_refusal(
     if all(kept is None or node_id in kept for kept in (held, dated)):
         return None
     refused = await ids_refused_by_turn_filters(state, graph_provider, user_key, org_id, [node_id])
-    return OUTSIDE_FILTERS_MESSAGE if node_id in refused else NODE_NOT_FOUND_MESSAGE
+    return outside_filters_message(state) if node_id in refused else NODE_NOT_FOUND_MESSAGE
 
 
 async def selection_browse_refusal(
@@ -812,7 +941,7 @@ async def list_selected_nodes(
         # The turn's dates hold a selected record as a dated list_files holds it; a selected container (a folder
         # too) is listed whatever its own dates, as the listings below it are.
         before = len(named_nodes)
-        by_ingest = getattr(graph_provider, "kh_collection_dated_by_ingest", True) is not False
+        by_ingest = getattr(graph_provider, "kh_dates_non_numbers_as_zero", True) is not False
         named_nodes = [named for named in named_nodes if not _dated_out(named, window, by_ingest=by_ingest)]
         dates_dropped = len(named_nodes) != before
     else:
@@ -873,7 +1002,7 @@ async def list_selected_nodes(
 def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> bool:
     """Whether ``named`` is a selected record the turn's dates leave out, as a dated ``list_files`` on the same store leaves
     it out: a folder stays whatever its own dates (``records_only``), and a record is dated by that listing's clock
-    (``_listing_date``; ``by_ingest``: the store's ``kh_collection_dated_by_ingest``)."""
+    (``_listing_date``; ``by_ingest``: the store's ``kh_dates_non_numbers_as_zero``)."""
     if named.key not in _SELECTED_RECORD_KEYS or named.node_type == "folder":
         return False
     if str((named.doc or {}).get("recordType") or "").upper() == "FOLDER":
@@ -898,17 +1027,14 @@ def _dated_out(named: "NamedNode", window: dict, *, by_ingest: bool = True) -> b
 
 
 def _listing_date(doc: Mapping, source: str, ingest: str, *, by_ingest: bool = True) -> float | None:
-    """A record's date as the listing's query reads it. ``by_ingest`` (Neo4j, ArangoDB: ``_cypher_kh_date``): a collection
-    item's ingest date, else the source date when there is one (a stored 0 stays 0), else the ingest date, else 0; a value
-    that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): the source date when there is one, else the
-    ingest date or 0, for every record; a value that is not a number is missing (None), which no bound admits."""
+    """A record's date as the listing's query reads it, for every record, a collection item too: the source date when there
+    is one (a stored 0 stays 0), else the ingest date, else 0. ``by_ingest`` (the store's ``kh_dates_non_numbers_as_zero``;
+    Neo4j, ArangoDB: ``_cypher_kh_date``): a value that is not a number reads 0. Otherwise (PostgreSQL ``listing_ts``): it is
+    missing (None), which no bound admits."""
     if by_ingest:
-        if doc.get("connectorName") == "KB":
+        value = doc.get(source)
+        if value is None:
             value = doc.get(ingest)
-        else:
-            value = doc.get(source)
-            if value is None:
-                value = doc.get(ingest)
         return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
     from app.services.graph_db.postgres.kg.model import listing_ts
 

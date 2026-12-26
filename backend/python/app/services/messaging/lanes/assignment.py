@@ -66,6 +66,7 @@ from app.services.messaging.lanes.hash_router import RedisLaneRouter, stable_lan
 from app.services.messaging.lanes.interface import DEFAULT_LANE_KEY, LaneHint
 from app.services.redis.config import ClientOptions
 from app.services.redis.loop_clients import LoopBoundClients
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -1084,7 +1085,7 @@ class LaneAssignments:
         try:
             return await self._pool_for(self._client(), org_id)
         except Exception as e:
-            self.logger.warning("Lane pool for org %s unavailable: %s", org_id, e)
+            self.logger.warning("Lane pool for org %s unavailable: %s", org_id, error_text(e))
             return None
 
     async def _sha(self, body: str, *, reload: bool = False) -> str:

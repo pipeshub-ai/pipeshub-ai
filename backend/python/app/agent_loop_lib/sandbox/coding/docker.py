@@ -78,6 +78,7 @@ from app.agent_loop_lib.sandbox.coding.validation import (
     validate_package_spec,
 )
 from app.core.org_context import spawn_in_request
+from app.utils.error_class import error_text
 from app.utils.private_dirs import ensure_private_dir
 
 """`DockerCodingSandbox`: a `CodingSandboxBackend` implementation that runs
@@ -586,7 +587,7 @@ class _DiskWatch:
                 except Exception as exc:
                     if _container_already_stopped(exc):
                         return
-                    logger.debug("stopping %.12s for the disk watch failed: %s", self._id, exc)
+                    logger.debug("stopping %.12s for the disk watch failed: %s", self._id, error_text(exc))
             if self._stop.wait(_DISK_WATCH_INTERVAL_S):
                 return
 
@@ -727,13 +728,13 @@ def create_bounded_container(client: Any, **kwargs: Any) -> Any:
                     if level == 0:
                         logger.info(
                             "sandbox container log rotation options were refused (%s); using the "
-                            "%r log driver with its own rotation", exc, _LOG_DRIVER,
+                            "%r log driver with its own rotation", error_text(exc), _LOG_DRIVER,
                         )
                     else:
                         logger.warning(
                             "the %r log driver was refused for sandbox containers (%s); their "
                             "output goes to the daemon's default log driver, which may not "
-                            "rotate", _LOG_DRIVER, exc,
+                            "rotate", _LOG_DRIVER, error_text(exc),
                         )
 
 
@@ -944,7 +945,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
             egress_network = await self._prepare_container(network=network_enabled)
         except EgressNetworkUnsafe as exc:
             # The run goes offline; an install on that network still refuses.
-            logger.error("%s", exc)
+            logger.error("%s", error_text(exc))
             egress_network = None
         try:
             outcome = await self._run_in_container(
@@ -1349,7 +1350,7 @@ class DockerCodingSandbox(CodingSandboxBackend):
                         logger.error("egress network %s has no readable IPv4 subnet", egress_network)
                 except EgressNetworkUnsafe as exc:
                     # The run goes offline; an install on that network still refuses.
-                    logger.error("%s", exc)
+                    logger.error("%s", error_text(exc))
             if not egress_cidrs:
                 network_enabled, egress_network = False, None
                 network_note = _NETWORK_UNAVAILABLE_NOTE
@@ -1876,13 +1877,13 @@ def _read_file_nofollow(path: str) -> bytes | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
-        logger.warning("Refusing to read %s without following symlinks: %s", path, exc)
+        logger.warning("Refusing to read %s without following symlinks: %s", path, error_text(exc))
         return None
     try:
         with os.fdopen(fd, "rb") as fh:
             return fh.read()
     except OSError as exc:
-        logger.warning("Could not read %s: %s", path, exc)
+        logger.warning("Could not read %s: %s", path, error_text(exc))
         return None
 
 
@@ -2041,7 +2042,7 @@ def _add_staged_inputs(
         try:
             fd = os.open(full, os.O_RDONLY | os.O_NOFOLLOW)
         except OSError as exc:
-            logger.warning("Refusing to stage %s without following symlinks: %s", rel, exc)
+            logger.warning("Refusing to stage %s without following symlinks: %s", rel, error_text(exc))
             del staged[rel]
             continue
         with os.fdopen(fd, "rb") as fh:
@@ -2131,7 +2132,7 @@ def _same_content(a: str, b: str) -> bool | None:
     try:
         fa = os.open(a, os.O_RDONLY | os.O_NOFOLLOW)
     except OSError as exc:
-        logger.warning("Refusing to read %s without following symlinks: %s", a, exc)
+        logger.warning("Refusing to read %s without following symlinks: %s", a, error_text(exc))
         return None
     try:
         try:
@@ -2201,7 +2202,7 @@ def _capped_logs(container: Any, *, stdout: bool) -> str:
             # A client without streaming logs.
             stream = container.logs(stdout=stdout, stderr=not stdout)
     except Exception as exc:
-        logger.debug("reading container logs failed: %s", exc)
+        logger.debug("reading container logs failed: %s", error_text(exc))
         return ""
     return read_capped_stream(stream)
 

@@ -138,6 +138,49 @@ async def test_an_update_with_unknown_sources_hides_the_artifact() -> None:
     assert await _status(access, READER, artifact) == "unresolved"
 
 
+READ_BACK = {"tool_name": "artifacts__get_artifact_content", "status": "success"}
+
+
+async def _read_back(state: dict[str, Any], artifact: str) -> None:
+    async def fetch(*, storage_document_id: str, **_: Any) -> bytes:  # noqa: ANN401
+        return state["blob_store"].documents[storage_document_id]["content"]
+
+    with patch("app.agents.actions.util.blob_staging.fetch_blob_bytes", new=fetch):
+        ok, body = await ArtifactManager(state).get_artifact_content(artifact_id=artifact)  # type: ignore[arg-type]
+    assert ok, body
+
+
+async def test_a_change_made_after_reading_the_earlier_version_keeps_its_sources() -> None:
+    graph, blobs, access = _world({"reader": {"rec-A"}})
+    artifact = await _save(_state(graph, blobs, calls=[SEARCH], shown=("rec-A",)))
+    second = _state(graph, blobs, calls=[READ_BACK])
+    await _read_back(second, artifact)
+    ok, body = await ArtifactManager(second).update_artifact(artifact_id=artifact, content="v2")  # type: ignore[arg-type]
+    assert ok, body
+    assert await _status(access, READER, artifact) == "readable"
+    assert await _status(access, OUTSIDER, artifact) == "denied"
+
+
+async def test_an_artifact_made_from_one_read_back_has_that_one_s_sources() -> None:
+    graph, blobs, access = _world({"reader": {"rec-A"}})
+    program = await _save(_state(graph, blobs, calls=[SEARCH], shown=("rec-A",)), "chart.py")
+    second = _state(graph, blobs, calls=[READ_BACK])
+    await _read_back(second, program)
+    made = await _save(second, "chart-2.md")
+    assert await _status(access, READER, made) == "readable"
+    assert await _status(access, OUTSIDER, made) == "denied"
+
+
+@pytest.mark.parametrize("noted", [True, False], ids=["unknown-sources", "a-read-nobody-noted"])
+async def test_an_artifact_made_from_one_of_unknown_sources_stays_hidden(noted: bool) -> None:
+    graph, blobs, access = _world({"reader": {"rec-A"}})
+    unknown = await _save(_state(graph, blobs, calls=None))
+    second = _state(graph, blobs, calls=[READ_BACK])
+    if noted:
+        await _read_back(second, unknown)
+    assert await _status(access, READER, await _save(second, "made.md")) == "unresolved"
+
+
 # ---- image generation ----
 
 

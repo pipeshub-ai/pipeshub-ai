@@ -23,6 +23,7 @@ from app.harness.assembly.services import ContainerServices
 from app.harness.journal_node import NodeJournal
 from app.harness.journal_node.credentials import ConfiguredWorkerCredential
 from app.harness.livebus import RedisLiveBus
+from app.harness.livebus_node import LiveSinks
 from app.harness.provider_gate import provider_admission
 from app.harness.run_policy.live import WorkerLiveLayer, worker_live_layer
 from app.harness.run_policy.select import RunPolicies
@@ -60,6 +61,7 @@ class InlineClaimer:
         self._journal: NodeJournal | None = None
         self._claimer: RunClaimer | None = None
         self._live: RedisLiveBus | None = None
+        self._sinks: LiveSinks | None = None
         self._ready: RedisRunReadySignal | None = None
         self._live_layer: WorkerLiveLayer | None = None
         self._clock = SystemClock()
@@ -91,17 +93,18 @@ class InlineClaimer:
             )
             clock = self._clock
             self._live = await RedisLiveBus.create(self._container.config_service())
+            self._sinks = LiveSinks(self._live, self._journal)
             driver = RunDriver(
                 journal=self._journal,
                 assembler=PipesHubRuntimeAssembler(
                     ContainerServices(self._container),
-                    activity=self._live.activity_bus() if self._live is not None else None,
+                    activity=self._sinks.activity(),
                     policies=RunPolicies(ContainerServices(self._container), live=self.live_layer()),
                     # G-45: an inline turn's model calls count against the deployment's provider limit too.
                     admission=await provider_admission(self._container.config_service(), clock),
                 ),
                 clock=clock,
-                live=self._live,
+                live=self._sinks.chat,
                 children=self._journal,
                 child_workspaces=node_child_workspaces(self._journal),
                 renew_interval_s=RENEW_S,
@@ -139,6 +142,8 @@ class InlineClaimer:
             await self._live_layer.aclose()
         if self._ready is not None:
             await self._ready.aclose()
+        if self._sinks is not None:
+            await self._sinks.aclose()
         if self._journal is not None:
             await self._journal.aclose()
         if self._live is not None:

@@ -30,6 +30,7 @@ import {
   NotImplementedError,
 } from '../../../src/libs/errors/http.errors'
 import { ValidationError } from '../../../src/libs/errors/validation.error'
+import { logMessageOf, withLogMessage } from '../../../src/libs/errors/base.error'
 import { StorageUrlParseError } from '../../../src/libs/errors/storage.errors'
 import { DomainHttpError, PublicDetailValue } from '../../../src/libs/errors/domain-http.error'
 import { markClientSafe } from '../../../src/libs/errors/reader-friendly'
@@ -204,6 +205,18 @@ describe('ErrorMiddleware', () => {
         expect(res.json.firstCall.args[0].error.message).to.equal(error.message)
       })
     }
+
+    it('answers with the message and logs the error, which carries its log message', () => {
+      const error = withLogMessage(new ForbiddenError('Carol Reader is not in Launch Plan.'), 'Refused people who are not in the project')
+      const res = createMockResponse()
+
+      handler(error, createMockRequest(), res, createMockNext())
+
+      expect(res.json.firstCall.args[0].error.message).to.equal('Carol Reader is not in Launch Plan.')
+      expect(JSON.stringify(res.json.firstCall.args[0])).to.not.include('Refused people')
+      expect(loggerWarnStub.firstCall.args[1].error).to.equal(error)
+      expect(logMessageOf(error)).to.equal('Refused people who are not in the project')
+    })
 
     it('logs a server error at error, with its stack', () => {
       handler(new InternalServerError('Error fetching document information'), createMockRequest(), createMockResponse(), createMockNext())

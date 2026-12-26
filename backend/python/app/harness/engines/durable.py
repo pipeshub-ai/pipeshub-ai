@@ -49,8 +49,7 @@ from app.harness.assembly.loop import model_name
 from app.harness.assembly.model import admitted, helper_model_scope, metered
 from app.harness.assembly.teardown import close_environment
 from app.harness.assembly.tool_environment import build_tool_environment
-from app.harness.citations import EVENT as CITATIONS_EVENT
-from app.harness.citations import CitationJournal
+from app.harness.citations import CitationJournal, citations_event
 from app.harness.classification import (
     ModelGuard,
     classification_guarded,
@@ -104,7 +103,12 @@ from app.harness.labels import (
     inherited_label,
     spec_pins_history,
 )
-from app.harness.memories import recalled_event_for, source_free
+from app.harness.memories import (
+    MEMORY_UNAVAILABLE_NOTICE,
+    memory_unavailable_notice,
+    recalled_event_for,
+    source_free,
+)
 from app.harness.plugin_metrics import read_cache_metrics
 from app.harness.quarantine import bind_summarizer
 from app.harness.repositories import (
@@ -149,7 +153,9 @@ from app.harness.write_identity.settings import use_write_identity
 from app.services.artifact_registry.models import Actor
 from app.services.featureflag.platform_settings import bind_pinned_stages
 from app.utils.citations import WEB_CITATION_STYLE, WebCitationStyle
+from app.utils.output_language import build_response_language
 from app.utils.run_model_scope import hold_run_model_scope
+from app.utils.time_conversion import resolve_zone
 from harness_core import bindings
 from harness_core.access.types import spec_route_id
 from harness_core.activity import BoundedCommandActivity
@@ -183,7 +189,9 @@ from harness_core.gateway.asking import asks_person
 from harness_core.gateway.types import RunAttemptBinding, grant_digest
 from harness_core.ids import RandomIds
 from harness_core.invoker import InvocationScope
+from harness_core.journal.children import workspace_of_run
 from harness_core.journal.types import (
+    AGENT_READS,
     KNOWLEDGE_EXPORTS,
     PROVENANCE_RECORDS,
     REPOSITORY_FETCHES,
@@ -196,6 +204,7 @@ from harness_core.kernel.hooks.registry import HookRegistry
 from harness_core.knowledge.bulk_export import ShelfRelay
 from harness_core.logs import HarnessLog
 from harness_core.memories import (
+    UNAVAILABLE_NOTE,
     MemoryUnavailable,
     RenderedMemories,
     render_memories,
@@ -304,7 +313,9 @@ class DurableEngineServices:
     clock: Clock
     placeholder_key: bytes = field(repr=False)
     # Skills a run pins, resolved and seeded by the controller; ``None``: the run gets none.
-    skill_bundles_for: Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str], SkillBundleBuilder] | None = None
+    skill_bundles_for: (
+        Callable[[ObjectScope, BinaryObjectStore, NodeWorkspaceStore, str, str], SkillBundleBuilder] | None
+    ) = None
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
     # P9: spans of sandbox acquires and tool calls (``HARNESS_OTEL``; none by default).
     tracer: HarnessTracer = NOOP_TRACER
@@ -695,7 +706,9 @@ class PipesHubEngineAssembler:
                     tool_state=env.context.tool_state,
                 )
                 content = await container.content_store()
-                citations = CitationJournal(env.context, registry=registry, log=log)
+                citations = CitationJournal(
+                    env.context, registry=registry, log=log, names_reader=claim.journal_accepts(AGENT_READS)
+                )
                 await citations.restore(await attempt.run_events())
                 memory = await engine_memory(run, claim, log)
                 mounted = await mounted_skills(
@@ -814,7 +827,7 @@ class PipesHubEngineAssembler:
                     else runtime.child_result
                 ),
                 task_facts="\n\n".join(
-                    line for line in (named_repositories_line(named), engine_time_line(run.prompt_time, run.timezone)) if line
+                    line for line in (named_repositories_line(named), engine_time_line(run.engine_time, run.timezone)) if line
                 ),
             )
             log.info(
@@ -907,7 +920,7 @@ class PipesHubEngineAssembler:
 
         def citations_for(invocation_id: str) -> NewEvent | None:
             delta = citations.delta(invocation_id)
-            return NewEvent(CITATIONS_EVENT, delta, critical=False) if delta is not None else None
+            return citations_event(delta, log=log) if delta is not None else None
 
         binding = attempt_binding(claim)
         cited = JournalCitationSink(env.context.tool_state, citations_for)
@@ -1095,6 +1108,7 @@ class PipesHubEngineAssembler:
             log=log,
             label=lambda: sessions.answer_label(claim.run_id),
             recalled=recalled_event_for(memory.shown, memory.chars, truncated=memory.truncated),
+            memory_notice=engine_memory_notice(run, claim, memory),
             mounted=mounted.labels,
             answer=EngineAnswer(env.context, lambda: cited.read, fetched_repositories),
             commands=commands,
@@ -1159,8 +1173,9 @@ class PipesHubEngineAssembler:
             withhold=withholding(catalog),
             # G-05: the sources the run read; the kernel reads the workspace its turns saved.
             verify=VerifyPorts(citations=RunCitationSources(env.context)) if verify_gate(claim.spec) is not None else None,
-            # G-52: the person's language, from the run's pinned locale, at the first task's tail.
-            answer_language=engine_answer_language(claim.run),
+            # G-52: the organization's answer language, else the person's from the run's pinned locale, at the first
+            # task's tail.
+            answer_language=build_response_language(env.context.response_language) or engine_answer_language(claim.run),
         )
 
     def _repository_tools(
@@ -1201,7 +1216,8 @@ class PipesHubEngineAssembler:
             from harness_core.skills.memory import InMemorySkillContentSource
 
             return StoredSkillBundleBuilder(source=InMemorySkillContentSource(), objects=objects, workspaces=workspaces)
-        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id)
+        workspace_id = workspace_of_run(claim.spec, claim.session_id)
+        return factory(ObjectScope(claim.org_id), objects, workspaces, claim.session_id, workspace_id)
 
 
 def granted_capabilities(catalog: Any) -> Callable[[], Awaitable[Mapping[str, JsonValue]]]:  # noqa: ANN401 - Catalog
@@ -1279,16 +1295,19 @@ def own_login_of(claim: NodeClaim) -> PlanSignIn | None:
 
 async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> RenderedMemories:
     """The memories an engine run is given (P7.3): its pinned ones derived from no record, rendered as the loop's
-    are, for its instructions. Nothing pinned, no route or an unavailable store: none."""
+    are, for its instructions. Nothing pinned or no route: none. Memory that could not be checked (at admission, or
+    the store now): the note that says so, never silence."""
+    if run.memory is not None and run.memory.unavailable:
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     if run.memory is None or not run.memory.recalled or claim.memories is None:
         return render_memories(())
     try:
         recalled = await claim.memories.recall()
     except MemoryUnavailable as exc:
         log.warning("memory.recall_unavailable", reason=MemoryUnavailable.reason_code, errorType=type(exc).__name__)
-        return render_memories(())
+        return RenderedMemories(UNAVAILABLE_NOTE, (), truncated=False)
     given = source_free(recalled)
-    rendered = render_memories(given)
+    rendered = render_memories(given, zone=resolve_zone(run.timezone))
     log.info(
         "memory.recalled",
         pinned=len(recalled),
@@ -1298,6 +1317,20 @@ async def engine_memory(run: RunContext, claim: NodeClaim, log: HarnessLog) -> R
         truncated=rendered.truncated,
     )
     return rendered
+
+
+def engine_memory_notice(run: RunContext, claim: NodeClaim, rendered: RenderedMemories) -> NewEvent | None:
+    """The engine run's ``memory_unavailable`` notice, when its memory could not be checked after admission and the
+    claim's Node accepts the notice (an older Node refuses the code: the model still gets the note)."""
+    if not memory_unchecked_after_admission(run, rendered) or not claim.journal_accepts(MEMORY_UNAVAILABLE_NOTICE):
+        return None
+    return memory_unavailable_notice()
+
+
+def memory_unchecked_after_admission(run: RunContext, rendered: RenderedMemories) -> bool:
+    """Whether an engine run's memory, checked at admission, could not be read when the run started: the person is
+    told as on the loop path (Node already told them for a run pinned unavailable at admission)."""
+    return run.memory is not None and not run.memory.unavailable and rendered.text == UNAVAILABLE_NOTE
 
 
 def _pins(claim: NodeClaim) -> tuple[SkillPin, ...]:

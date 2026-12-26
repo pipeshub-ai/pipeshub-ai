@@ -61,20 +61,20 @@ export function PasswordSecuritySection({
             >
               {t('workspace.profile.passwordSecurity.accountPassword')}
             </Text>
-            <Text
-              size="1"
-              style={{
-                color: 'var(--gray-11)',
-                display: 'block',
-                marginTop: 2,
-                lineHeight: '16px',
-                fontWeight: 300,
-              }}
-            >
-              {hasPassword === false
-                ? t('workspace.profile.passwordSecurity.setPasswordDescription')
-                : t('workspace.profile.passwordSecurity.followEmailDescription')}
-            </Text>
+            {hasPassword === false && (
+              <Text
+                size="1"
+                style={{
+                  color: 'var(--gray-11)',
+                  display: 'block',
+                  marginTop: 2,
+                  lineHeight: '16px',
+                  fontWeight: 300,
+                }}
+              >
+                {t('workspace.profile.passwordSecurity.setPasswordDescription')}
+              </Text>
+            )}
           </Box>
         </Flex>
 

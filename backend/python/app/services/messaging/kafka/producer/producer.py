@@ -13,6 +13,7 @@ from app.services.messaging.kafka.config.kafka_config import (
     KafkaProducerConfig,
     kafka_security_kwargs,
 )
+from app.utils.error_class import error_text
 from app.utils.loop_bridge import run_on_loop
 from app.utils.request_context import inject_envelope
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
@@ -70,16 +71,16 @@ class KafkaMessagingProducer(IMessagingProducer):
                 # Only assign after successful start
                 self.producer = producer
                 self._owner_loop = asyncio.get_running_loop()
-                self.logger.info(f"✅ Kafka producer initialized and started with client_id: {producer_config.get('client_id')}")
+                self.logger.info(f"Kafka producer initialized and started with client_id: {producer_config.get('client_id')}")
 
             except Exception as e:
                 if producer is not None:
                     try:
                         await producer.stop()
                     except Exception as e:
-                        self.logger.info(f"⚠️ Failed to stop Kafka producer during error handling: {str(e)}")
+                        self.logger.info(f"Failed to stop Kafka producer during error handling: {error_text(e)}")
                 self.producer = None
-                self.logger.error(f"❌ Failed to initialize Kafka producer: {str(e)}")
+                self.logger.error(f"Failed to initialize Kafka producer: {error_text(e)}")
                 raise
 
     # implementing abstract methods from IMessagingProducer
@@ -91,9 +92,9 @@ class KafkaMessagingProducer(IMessagingProducer):
                     await self.producer.stop()
                     self.producer = None
                     self._owner_loop = None
-                    self.logger.info("✅ Kafka producer stopped successfully")
+                    self.logger.info("Kafka producer stopped successfully")
                 except Exception as e:
-                    self.logger.error(f"❌ Error stopping Kafka producer: {str(e)}")
+                    self.logger.error(f"Error stopping Kafka producer: {error_text(e)}")
 
     # implementing abstract methods from IMessagingProducer
     async def start(self) -> None:
@@ -140,7 +141,7 @@ class KafkaMessagingProducer(IMessagingProducer):
             )
 
             self.logger.info(
-                "✅ Message successfully produced to %s [%s] at offset %s",
+                "Message successfully produced to %s [%s] at offset %s",
                 record_metadata.topic,
                 record_metadata.partition,
                 record_metadata.offset
@@ -151,7 +152,7 @@ class KafkaMessagingProducer(IMessagingProducer):
 
         except Exception as e:
             broker_events.published("kafka", topic, message, ok=False, started=started)
-            self.logger.error(f"❌ Failed to send message to Kafka: {str(e)}")
+            self.logger.error(f"Failed to send message to Kafka: {error_text(e)}")
             raise
 
     async def send_messages(
@@ -225,11 +226,11 @@ class KafkaMessagingProducer(IMessagingProducer):
         failed = len(acked) - sum(acked)
         if failed:
             self.logger.error(
-                "❌ %s/%s messages failed to produce to %s; first error: %s",
+                "%s/%s messages failed to produce to %s; first error: %s",
                 failed, len(acked), topic, first_error,
             )
         else:
-            self.logger.info("✅ Produced %s messages to %s", len(acked), topic)
+            self.logger.info("Produced %s messages to %s", len(acked), topic)
         return acked
 
     # implementing abstract methods from IMessagingProducer

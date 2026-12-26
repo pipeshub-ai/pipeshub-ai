@@ -106,6 +106,19 @@ class TestOutcomes:
             "tool": "probe__run", "tool_call_id": "call-1", "outcome": "success", "kind": "builtin", "duration_ms": 1500,
         }
 
+    async def test_a_retired_tool_called_by_its_exact_name_has_its_kind_and_ids(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        caplog.set_level(logging.DEBUG)
+        registry = ToolRegistry()
+        registry.register_hidden_tool(
+            _Tool(_returns(ToolOutput(success=True, data="ok")), name="probe__old", ids={"toolset_id": "ts-1"})
+        )
+        await ToolExecutor(registry).call_tool(_call(name="probe__old"))
+
+        _record, fields = _one_end(caplog)
+        assert (fields["tool"], fields["kind"], fields["toolset_id"]) == ("probe__old", "builtin", "ts-1")
+
     async def test_our_bug_is_one_error_line_with_its_stack_and_the_model_text_unchanged(
         self, caplog: pytest.LogCaptureFixture,
     ) -> None:

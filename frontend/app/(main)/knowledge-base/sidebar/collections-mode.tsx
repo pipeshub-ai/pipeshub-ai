@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { Flex, Box, Text } from '@radix-ui/themes';
+import React, { useEffect, useRef } from 'react';
+import { Flex, Box, IconButton, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import { SECTION_PADDING_BOTTOM, SECTION_HEADER_PADDING } from '@/app/components/sidebar';
 import { FolderTreeItem } from './section-element';
@@ -15,6 +15,7 @@ import type {
 import { KB_SECTION_HEADER_MARGIN_BOTTOM } from '@/app/components/sidebar/constants';
 import { SidebarListShimmerRows } from './sidebar-list-shimmer';
 import { SidebarLoadMoreButton } from './sidebar-load-more-button';
+import { SidebarLoadError } from './sidebar-load-error';
 import { useFittedTreeIndent } from './use-fitted-tree-indent';
 
 /**
@@ -48,10 +49,13 @@ interface CollectionsModeProps {
   collectionsRootLoadMoreHasNext?: boolean;
   onCollectionsRootLoadMore?: () => void;
   collectionsRootLoadMoreLoading?: boolean;
+  /** The list could not be read: said with a way to retry, never as empty sections. */
+  loadFailed?: boolean;
+  onRetryLoad?: () => void;
 }
 
 // ========================================
-// Add Button Component with Hover State
+// Add button
 // ========================================
 
 interface AddButtonProps {
@@ -59,32 +63,21 @@ interface AddButtonProps {
 }
 
 function AddButton({ onClick }: AddButtonProps) {
-  const [isHovered, setIsHovered] = useState(false);
-
+  const { t } = useTranslation();
   return (
-    <Box
+    <IconButton
       data-tour="kb-add"
+      variant="ghost"
+      size="1"
+      color="gray"
+      className="touch-hit"
       onClick={onClick}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        cursor: 'pointer',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: '20px',
-        height: '20px',
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: isHovered ? 'var(--slate-a3)' : 'transparent',
-        transition: 'background-color 0.15s ease',
-      }}
+      aria-label={t('dialog.newCollection')}
+      title={t('dialog.newCollection')}
+      style={{ margin: 0 }}
     >
-      <MaterialIcon
-        name="add"
-        size={16}
-        color={isHovered ? 'var(--slate-12)' : 'var(--slate-11)'}
-      />
-    </Box>
+      <MaterialIcon name="add" size={16} color="var(--slate-11)" />
+    </IconButton>
   );
 }
 
@@ -222,6 +215,8 @@ export function CollectionsMode({
   collectionsRootLoadMoreHasNext = false,
   onCollectionsRootLoadMore,
   collectionsRootLoadMoreLoading = false,
+  loadFailed = false,
+  onRetryLoad,
 }: CollectionsModeProps) {
   const { t } = useTranslation();
 
@@ -240,14 +235,14 @@ export function CollectionsMode({
     autoLoadedPages.current += 1;
     onCollectionsRootLoadMore();
   }, [isLoading, collectionsRootLoadMoreLoading, collectionsRootLoadMoreHasNext, onCollectionsRootLoadMore, aSectionIsEmpty]);
-  // A later page may still hold an empty section's collections.
-  const emptyMessageFor = (message: string) => (collectionsRootLoadMoreHasNext ? null : message);
+  // A later page, or a list that could not be read, may still hold an empty section's collections.
+  const emptyMessageFor = (message: string) => (collectionsRootLoadMoreHasNext || loadFailed ? null : message);
 
   // Show a full-sidebar spinner only on the initial fetch (before any tree
   // data exists). Once trees are populated, subsequent loads (e.g. auto-expand)
   // should not blank out the sidebar.
   const hasAnyData = filteredSharedTree.length > 0 || filteredPrivateTree.length > 0;
-  if (isLoading && !hasAnyData) {
+  if (isLoading && !hasAnyData && !loadFailed) {
     return <SidebarListShimmerRows count={6} />;
   }
 
@@ -268,6 +263,10 @@ export function CollectionsMode({
 
   return (
     <>
+      {/* It stays while the list is read again, so keyboard focus stays on its button if that fails too. */}
+      {loadFailed && onRetryLoad ? <SidebarLoadError onRetry={() => !isLoading && onRetryLoad()} /> : null}
+      {loadFailed && isLoading && !hasAnyData ? <SidebarListShimmerRows count={6} /> : null}
+
       {/* Shared section */}
       <CollectionTreeSection
         title={t('nav.shared')}

@@ -1,24 +1,7 @@
 'use client';
 
-import type { CSSProperties } from 'react';
-import { Flex, Box, Grid } from '@radix-ui/themes';
-
-const SHIMMER: CSSProperties = {
-  animation: 'shimmer-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-};
-
-function ShimmerBar({ style }: { style?: CSSProperties }) {
-  return (
-    <Box
-      style={{
-        borderRadius: 'var(--radius-1)',
-        backgroundColor: 'var(--gray-a4)',
-        ...SHIMMER,
-        ...style,
-      }}
-    />
-  );
-}
+import { Flex, Grid } from '@radix-ui/themes';
+import { ShimmerBar, SrLabel } from '@/app/components/data-display/page-skeletons';
 
 /** Mirrors `StatCard` in overview-tab (padding, gap, and text scale). */
 function StatCardShimmer() {
@@ -39,11 +22,11 @@ function StatCardShimmer() {
       }}
     >
       {/* label (Text size="2") */}
-      <ShimmerBar style={{ width: '50%', height: 16 }} />
+      <ShimmerBar width="50%" height={16} />
       {/* value (Text size="6") */}
-      <ShimmerBar style={{ width: '36%', height: 42 }} />
+      <ShimmerBar width="36%" height={42} />
       {/* subtitle (Text size="1") */}
-      <ShimmerBar style={{ width: '72%', height: 14 }} />
+      <ShimmerBar width="72%" height={14} />
     </Flex>
   );
 }
@@ -51,7 +34,8 @@ function StatCardShimmer() {
 /** Skeleton for the Records Status stat grid (matches loaded layout). */
 export function OverviewStatsGridShimmer() {
   return (
-    <Flex direction="column" gap="2" style={{ width: '100%' }} aria-hidden>
+    <Flex direction="column" gap="2" style={{ width: '100%', position: 'relative' }} aria-busy="true">
+      <SrLabel />
       <Grid columns="2" gap="2" width="100%">
         <StatCardShimmer />
         <StatCardShimmer />
@@ -75,7 +59,7 @@ export function OverviewStatsGridShimmer() {
 export function OverviewRecordTypesShimmer({ rows = 4 }: { rows?: number }) {
   const labelWidths = ['58%', '42%', '52%', '48%'];
   return (
-    <Flex direction="column" gap="1" aria-hidden>
+    <Flex direction="column" gap="1" aria-hidden="true">
       {Array.from({ length: rows }, (_, i) => (
         <Flex
           key={i}
@@ -86,14 +70,8 @@ export function OverviewRecordTypesShimmer({ rows = 4 }: { rows?: number }) {
             borderBottom: '1px solid var(--gray-a3)',
           }}
         >
-          <ShimmerBar
-            style={{
-              width: labelWidths[i % labelWidths.length],
-              maxWidth: 160,
-              height: 12,
-            }}
-          />
-          <ShimmerBar style={{ width: 40, height: 12, flexShrink: 0 }} />
+          <ShimmerBar width={labelWidths[i % labelWidths.length]} height={12} style={{ maxWidth: 160 }} />
+          <ShimmerBar width={40} height={12} />
         </Flex>
       ))}
     </Flex>
@@ -103,15 +81,6 @@ export function OverviewRecordTypesShimmer({ rows = 4 }: { rows?: number }) {
 /** Small pill placeholder for the "N Types" badge. */
 export function OverviewTypesBadgeShimmer() {
   return (
-    <Box
-      aria-hidden
-      style={{
-        width: 56,
-        height: 20,
-        borderRadius: 'var(--radius-full)',
-        backgroundColor: 'var(--gray-a4)',
-        ...SHIMMER,
-      }}
-    />
+    <ShimmerBar width={56} height={20} />
   );
 }

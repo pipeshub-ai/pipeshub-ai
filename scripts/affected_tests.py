@@ -42,7 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness_test_inventory import ROOT, glob_to_regex, load_components, walk  # noqa: E402
+from harness_test_inventory import ROOT, git_env, glob_to_regex, load_components, walk  # noqa: E402
 
 BASE = os.environ.get("AFFECTED_TESTS_BASE", "origin/main")
 LANE = os.environ.get("PXH_LANE", "")
@@ -93,6 +93,7 @@ FAIL_SAFE = (
     "backend/python/tests/unit/harness_core/__init__.py",
     "backend/python/tests/unit/harness_core/conftest.py",
 )
+PY_FOLDER_SCOPED = ("__init__.py", "conftest.py")
 # A shared vector selects the tests that read it (found by name in test and test-support code), so the selection is
 # its consumer set; codegen outputs generated from a vector stay fail-safe above.
 VECTORS = ("contracts/**/vectors/**",)
@@ -214,7 +215,7 @@ def _vector_terms(path: str) -> list[str]:
 @lru_cache(maxsize=1)
 def _test_code(root: Path = ROOT) -> dict[str, str]:
     out = {}
-    for rel in git("ls-files", *CONSUMER_ROOTS, cwd=root).split():
+    for rel in git_paths("ls-files", *CONSUMER_ROOTS, cwd=root):
         if _is_test_code(rel):
             try:
                 out[rel] = (root / rel).read_text(encoding="utf-8", errors="replace")
@@ -254,7 +255,9 @@ def select(changed: Sequence[str], components: list[dict], test_files: Sequence[
         owners = [cid for cid, (src, tst) in owned.items() if src(path) or tst(path)]
         if owners:
             hit.update(owners)
-            if bucket(path) in ("python", "node", "frontend", "scripts"):
+            if folder := _folder_scoped(path):
+                direct_tests.update(t for t in test_files if t.startswith(folder) and _looks_like_test(t))
+            elif bucket(path) in ("python", "node", "frontend", "scripts"):
                 direct_tests.add(path)
         elif path.startswith("scripts/") and path.count("/") == 1 and path.endswith(".py"):
             direct_tests.update(t for t in test_files if bucket(t) == "scripts")
@@ -325,6 +328,16 @@ def _looks_like_test(path: str) -> bool:
         (".test.ts", ".test.tsx", ".itest.ts", ".spec.ts"))
 
 
+def _folder_scoped(path: str) -> str | None:
+    """The folder whose tests a Python test package marker or conftest changes, else None.
+
+    A package marker sets the import name of every module beneath it and a conftest the fixtures they get, so the
+    component that claims the file does not own everything it changes: every test beneath it runs.
+    """
+    folder, _, name = path.rpartition("/")
+    return folder + "/" if path.startswith(PY_ROOT + "tests/") and name in PY_FOLDER_SCOPED else None
+
+
 def _suite_support(path: str) -> tuple[str, str] | None:
     return next((run for prefix, run in SUITE_SUPPORT.items() if path.startswith(prefix)), None)
 
@@ -336,13 +349,22 @@ def unclaimed(paths: Sequence[str], components: list[dict]) -> list[str]:
     return [p for p in paths if not (claimed(p) or fail_safe(p) or docs_only(p) or _suite_support(p))]
 
 
-def unclaimed_harness_files(cwd: Path = ROOT) -> list[str]:
+def unclaimed_harness_files(cwd: Path = ROOT, untracked: bool = False) -> list[str]:
+    """Tracked harness files no component claims; with ``untracked``, new files git does not ignore as well."""
     components = load_components(cwd)["components"]
-    return unclaimed(git("ls-files", *UNCLAIMED_AREAS, cwd=cwd).split(), components)
+    extra = ("--cached", "--others", "--exclude-standard") if untracked else ()
+    return unclaimed(sorted(set(git_paths("ls-files", *extra, "--", *UNCLAIMED_AREAS, cwd=cwd))), components)
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, env=git_env(), check=True, capture_output=True, text=True).stdout
+
+
+def git_paths(command: str, *args: str, cwd: Path = ROOT) -> list[str]:
+    """The paths a git command lists, whole: ``-z`` keeps a name with a space, tab or non-ASCII character in one piece.
+    Names are bytes to git, so they are decoded as the file system does: one that is not UTF-8 is still a path."""
+    out = subprocess.run(["git", command, "-z", *args], cwd=cwd, env=git_env(), check=True, capture_output=True).stdout
+    return [os.fsdecode(p) for p in out.split(b"\0") if p]
 
 
 def default_range(cwd: Path = ROOT, base: str = BASE) -> str:
@@ -350,7 +372,7 @@ def default_range(cwd: Path = ROOT, base: str = BASE) -> str:
 
 
 def changed_paths(rng: str, cwd: Path = ROOT) -> list[str]:
-    return sorted(set(git("diff", "--name-only", "--no-renames", rng, cwd=cwd).split()))
+    return sorted(set(git_paths("diff", "--name-only", "--no-renames", rng, cwd=cwd)))
 
 
 def render_text(sel: Selection, rng: str) -> str:

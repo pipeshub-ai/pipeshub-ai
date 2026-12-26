@@ -314,7 +314,7 @@ def _two_lookups(t: ScriptedTransport) -> None:
 
 
 @pytest.fixture
-def four_turns(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def three_turns(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from harness_core.contracts import dump_contract, validate_contract
     from harness_core.contracts.generated.run_spec import RunSpec
 
@@ -322,20 +322,20 @@ def four_turns(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
     def short(**kwargs: Any) -> RunSpec:  # noqa: ANN401
         raw = dump_contract(pinned(**kwargs))
-        raw["budgets"]["maxTurns"] = 4
+        raw["budgets"]["maxTurns"] = 3
         return validate_contract(RunSpec, raw)
 
     monkeypatch.setattr(w, "pinned_spec", short)
     yield
 
 
-@pytest.mark.usefixtures("four_turns")
-async def test_pi8_the_deadline_warning_reaches_both_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.usefixtures("three_turns")
+async def test_pi8_the_wrap_up_note_reaches_both_requests(monkeypatch: pytest.MonkeyPatch) -> None:
     scenario = Scenario("agent_near_deadline", "agent", "quick", "What is the status of T-42?", _two_lookups)
     shaped, compiled = await _arms(monkeypatch, lambda t: run_durably(scenario, transports=t))
     # Both carry the note on the newest result's footer (SYNC2-F2).
-    assert "[loop: last tool round:" in shaped[-1].messages[-1].step_footer
-    assert "[loop: last tool round:" in compiled[-1].messages[-1].step_footer
+    assert "[loop: 1 tool round left" in shaped[-1].messages[-1].step_footer
+    assert "[loop: 1 tool round left" in compiled[-1].messages[-1].step_footer
     _assert_parity(shaped, compiled)
 
 
@@ -360,7 +360,7 @@ def _empty_then_found(t: ScriptedTransport) -> None:
     t.add_text("No notes; T-42 is resolved.")
 
 
-async def test_pi9_step_and_stale_rounds_are_the_shaper_s_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_pi9_stale_rounds_are_the_shaper_s_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
     scenario = Scenario(
         "agent_stale_rounds",
         "agent",
@@ -371,7 +371,7 @@ async def test_pi9_step_and_stale_rounds_are_the_shaper_s_numbers(monkeypatch: p
     )
     shaped, compiled = await _arms(monkeypatch, lambda t: run_durably(scenario, transports=t))
     footers = [m.step_footer for r in compiled for m in r.messages if isinstance(m, ToolMessage)]
-    assert any("[loop: step 2/15, stale_rounds=2]" in f for f in footers), footers
+    assert any("[loop: stale_rounds=2]" in f for f in footers), footers
     _assert_parity(shaped, compiled)
 
 

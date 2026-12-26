@@ -299,6 +299,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -430,6 +431,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -504,6 +506,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -600,6 +603,22 @@
    },
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": {
+      "class": "Object",
+      "debug": "function",
+      "error": "function",
+      "info": "function",
+      "warn": "function"
+     },
+     "records": "null"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -641,6 +660,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -688,6 +715,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -787,6 +815,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -930,6 +959,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1265,6 +1295,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -1542,6 +1573,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -1930,6 +1962,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2198,6 +2231,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -2362,6 +2396,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -2443,6 +2478,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -2756,7 +2792,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -3056,6 +3094,7 @@
     "function"
    ],
    "guardedFeatures": [
+    "string",
     "string",
     "string",
     "string",
@@ -3505,6 +3544,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -3635,6 +3675,14 @@
       "read": "function"
      }
     },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -3680,6 +3728,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -3733,6 +3782,12 @@
     },
     "timelines": {
      "class": "RunTimelineService",
+     "citations": {
+      "class": "SharedCitationService",
+      "holders": "Object",
+      "logger": "Object",
+      "records": "null"
+     },
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -3751,6 +3806,11 @@
       "class": "MongoBudgetLedger",
       "costs": "null",
       "time": "Object"
+     },
+     "ownRuns": {
+      "class": "OwnRunViews",
+      "check": "function",
+      "runs": "Object"
      },
      "runs": {
       "class": "SessionRunService",
@@ -3821,7 +3881,9 @@
    "ttlMs": "number"
   },
   "AgentHarnessMemoryStore": {
-   "class": "MongoMemoryStore"
+   "class": "MongoMemoryStore",
+   "repairAfterMs": "number",
+   "transactions": "boolean"
   },
   "AgentHarnessNextRuns": {
    "class": "NextRunService",
@@ -4039,6 +4101,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -4210,6 +4273,22 @@
    "sessions": "fake:sessions",
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": {
+      "class": "Object",
+      "debug": "function",
+      "error": "function",
+      "info": "function",
+      "warn": "function"
+     },
+     "records": "null"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -4251,6 +4330,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -4298,6 +4385,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -4403,6 +4491,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -4435,6 +4524,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -4912,6 +5002,7 @@
    "repin": "function",
    "repositories": "undefined",
    "roles": "undefined",
+   "senderHistory": "function",
    "store": {
     "class": "MongoRunAdmissionStore",
     "conversations": "fake:conversations",
@@ -5028,6 +5119,14 @@
    },
    "turnLabels": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": {
      "class": "Object",
      "debug": "function",
@@ -5183,6 +5282,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -5488,6 +5588,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -5593,6 +5694,14 @@
      ]
     },
     "logger": "undefined",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -5638,6 +5747,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -5745,6 +5855,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -5787,6 +5898,14 @@
      }
     },
     "mayWatch": "function",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "MongoExecutionStore",
      "approverNotices": "null",
@@ -5816,6 +5935,25 @@
   },
   "AgentHarnessRunTimelines": {
    "class": "RunTimelineService",
+   "citations": {
+    "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
+    "logger": {
+     "class": "Object",
+     "debug": "function",
+     "error": "function",
+     "info": "function",
+     "warn": "function"
+    },
+    "records": "null"
+   },
    "journal": {
     "class": "AuditedJournalStore",
     "audit": {
@@ -5886,6 +6024,14 @@
      "class": "Object",
      "expr": "function",
      "read": "function"
+    }
+   },
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
     }
    },
    "runs": {
@@ -6030,6 +6176,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -6207,6 +6354,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -6340,6 +6488,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -6578,6 +6727,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -6840,6 +6990,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -6965,6 +7116,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -7107,6 +7259,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -7548,6 +7701,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -7808,6 +7962,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -7842,6 +7997,14 @@
    "class": "SessionWorkspaceService",
    "audit": "function",
    "objects": "undefined",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "sessions": "fake:sessions",
    "workspaces": {
     "class": "WorkspaceService",
@@ -7946,6 +8109,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -8075,6 +8239,14 @@
   },
   "AgentHarnessSharedCitations": {
    "class": "SharedCitationService",
+   "holders": {
+    "class": "Object",
+    "memories": {
+     "class": "Object",
+     "byIds": "function"
+    },
+    "sessions": "fake:sessions"
+   },
    "logger": {
     "class": "Object",
     "debug": "function",
@@ -8300,6 +8472,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -8855,6 +9028,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -8984,6 +9158,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -9059,6 +9234,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9143,6 +9319,16 @@
    },
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -9182,6 +9368,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -9230,6 +9424,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9330,6 +9525,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -9505,6 +9701,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -9825,6 +10022,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -10168,6 +10366,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -10669,6 +10868,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -10979,6 +11179,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -11227,6 +11428,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -11859,6 +12061,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -11958,6 +12161,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -12235,7 +12439,9 @@
       "cipher": "EnvelopeCipher"
      },
      "memories": {
-      "class": "MongoMemoryStore"
+      "class": "MongoMemoryStore",
+      "repairAfterMs": "number",
+      "transactions": "boolean"
      },
      "store": {
       "class": "MongoRunHistoryRedactionStore",
@@ -12571,6 +12777,7 @@
     "function"
    ],
    "guardedFeatures": [
+    "string",
     "string",
     "string",
     "string",
@@ -13134,6 +13341,7 @@
      "string",
      "string",
      "string",
+     "string",
      "string"
     ],
     "history": {
@@ -13401,8 +13609,10 @@
        "journal": "ExecutionService",
        "logger": "fake:logger",
        "now": "function",
+       "random": "function",
        "runs": "MongoExecutionStore",
        "settings": "Object",
+       "settleBackoff": "Map",
        "store": "fake:memory.store"
       },
       "name": "string"
@@ -13485,6 +13695,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -13618,6 +13829,14 @@
       "read": "function"
      }
     },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -13664,6 +13883,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -13723,6 +13943,12 @@
     },
     "timelines": {
      "class": "RunTimelineService",
+     "citations": {
+      "class": "SharedCitationService",
+      "holders": "Object",
+      "logger": "fake:logger",
+      "records": "fake:recordAccess"
+     },
      "journal": {
       "class": "AuditedJournalStore",
       "audit": "MongoAuditChainStore",
@@ -13741,6 +13967,11 @@
       "class": "MongoBudgetLedger",
       "costs": "null",
       "time": "Object"
+     },
+     "ownRuns": {
+      "class": "OwnRunViews",
+      "check": "function",
+      "runs": "Object"
      },
      "runs": {
       "class": "SessionRunService",
@@ -13815,6 +14046,14 @@
    "class": "MemoryService",
    "access": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
@@ -13945,6 +14184,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -14125,6 +14365,7 @@
    },
    "logger": "fake:logger",
    "now": "function",
+   "random": "function",
    "runs": {
     "class": "MongoExecutionStore",
     "approverNotices": "null",
@@ -14157,6 +14398,9 @@
    "settings": {
     "class": "Object",
     "read": "function"
+   },
+   "settleBackoff": {
+    "class": "Map"
    },
    "store": "fake:memory.store"
   },
@@ -14380,6 +14624,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -14549,6 +14794,16 @@
    "sessions": "fake:sessions",
    "timelines": {
     "class": "RunTimelineService",
+    "citations": {
+     "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
+     "logger": "fake:logger",
+     "records": "fake:recordAccess"
+    },
     "journal": {
      "class": "AuditedJournalStore",
      "audit": {
@@ -14588,6 +14843,14 @@
       "class": "Object",
       "expr": "function",
       "read": "function"
+     }
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
      }
     },
     "runs": {
@@ -14636,6 +14899,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14736,6 +15000,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -14899,6 +15164,18 @@
      "eraseUser": "function",
      "sweep": "function"
     },
+    "erasedRunText": {
+     "class": "Object",
+     "erasures": {
+      "class": "MongoErasureJobStore",
+      "time": "Object"
+     },
+     "stores": {
+      "class": "MongoSessionStoreEraser",
+      "cipher": "EnvelopeCipher",
+      "runKeys": "HmacRunKeyDigest"
+     }
+    },
     "erasures": {
      "class": "MongoErasureJobStore",
      "time": {
@@ -14922,11 +15199,13 @@
      "deps": {
       "class": "Object",
       "controlPlane": "ControlPlaneUserEraser",
+      "conversationOwners": "Object",
       "costs": "Object",
       "engineChoices": "fake:codingEnginePreferences",
       "jobs": "MongoPrincipalErasureJobs",
       "logger": "fake:logger",
       "orgSteps": "ImmediateOrgErasureSteps",
+      "ownerWorkspaces": "WorkspaceService",
       "recorder": "SessionParticipantJournal",
       "transaction": "function",
       "unsent": "null"
@@ -14954,6 +15233,8 @@
    },
    "logger": "fake:logger",
    "requeueAfter": "null",
+   "runTextAfter": "null",
+   "runTextDueAt": "number",
    "running": "boolean",
    "timer": "null",
    "unsentAttachmentsDueAt": "number"
@@ -14965,6 +15246,11 @@
     "bus": "fake:activity.bus",
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -14996,6 +15282,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -15100,6 +15387,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -15240,6 +15528,14 @@
      ]
     },
     "logger": "fake:logger",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -15286,6 +15582,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -15344,6 +15641,7 @@
   },
   "AgentHarnessRunAdmissionService": {
    "class": "RunAdmissionService",
+   "askedAgain": "undefined",
    "clock": {
     "class": "Object",
     "now": "function"
@@ -16274,6 +16572,7 @@
     "class": "SessionRepositoryService",
     "options": {
      "class": "Object",
+     "clonedRepository": "function",
      "engines": {
       "class": "CodingEngineService",
       "eligibility": "EngineEligibility",
@@ -16294,6 +16593,7 @@
      "logger": "fake:logger",
      "preferences": "fake:codingEnginePreferences",
      "pullRequests": "function",
+     "sessions": "fake:sessions",
      "toolsets": "fake:repositoryToolsets",
      "transaction": "fake:controlPlane",
      "workspaces": {
@@ -16309,6 +16609,7 @@
     }
    },
    "roles": "fake:roles",
+   "senderHistory": "function",
    "store": {
     "class": "MongoRunAdmissionStore",
     "conversations": "fake:conversations",
@@ -16408,6 +16709,14 @@
    },
    "turnLabels": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    }
@@ -16569,6 +16878,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -16862,6 +17172,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -16964,6 +17275,14 @@
      ]
     },
     "logger": "fake:logger",
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
+    },
     "runs": {
      "class": "SessionRunService",
      "clock": "function",
@@ -17010,6 +17329,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -17118,6 +17438,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -17170,6 +17491,14 @@
      "class": "Object",
      "agents": "null",
      "chats": "fake:auditNames.chats"
+    },
+    "ownRuns": {
+     "class": "OwnRunViews",
+     "check": "function",
+     "runs": {
+      "class": "Object",
+      "get": "function"
+     }
     },
     "runs": {
      "class": "MongoExecutionStore",
@@ -17261,6 +17590,14 @@
    },
    "liveBus": "fake:liveBus",
    "logger": "fake:logger",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "runJournal": {
     "class": "RunJournalReader",
     "bytes": "number",
@@ -17318,6 +17655,14 @@
    },
    "sharedCitations": {
     "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
     "logger": "fake:logger",
     "records": "fake:recordAccess"
    },
@@ -17349,6 +17694,19 @@
   },
   "AgentHarnessRunTimelines": {
    "class": "RunTimelineService",
+   "citations": {
+    "class": "SharedCitationService",
+    "holders": {
+     "class": "Object",
+     "memories": {
+      "class": "Object",
+      "byIds": "function"
+     },
+     "sessions": "fake:sessions"
+    },
+    "logger": "fake:logger",
+    "records": "fake:recordAccess"
+   },
    "journal": {
     "class": "AuditedJournalStore",
     "audit": {
@@ -17411,6 +17769,14 @@
      "class": "Object",
      "expr": "function",
      "read": "function"
+    }
+   },
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
     }
    },
    "runs": {
@@ -17561,6 +17927,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -17736,6 +18103,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -17875,6 +18243,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -18038,9 +18407,11 @@
      },
      "digests": {
       "class": "RunTimelineService",
+      "citations": "SharedCitationService",
       "journal": "AuditedJournalStore",
       "journals": "JournalService",
       "ledger": "MongoBudgetLedger",
+      "ownRuns": "OwnRunViews",
       "runs": "SessionRunService",
       "spend": "RunSpendReader",
       "usageSource": "Object",
@@ -18169,6 +18540,11 @@
     },
     "citations": {
      "class": "SharedCitationService",
+     "holders": {
+      "class": "Object",
+      "memories": "Object",
+      "sessions": "fake:sessions"
+     },
      "logger": "fake:logger",
      "records": "fake:recordAccess"
     },
@@ -18212,6 +18588,7 @@
     "runs": {
      "class": "MongoSessionRunLookup"
     },
+    "sources": "fake:forks.sources",
     "store": "fake:forks.store",
     "transaction": "function",
     "workspaces": {
@@ -18230,7 +18607,8 @@
       "repository": "MongoWorkspaceRepository",
       "runs": "ExecutionService",
       "writers": "MongoWorkspaceWriterStore"
-     }
+     },
+     "shown": "function"
     }
    }
   },
@@ -18362,6 +18740,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -18615,6 +18994,7 @@
       "string",
       "string",
       "string",
+      "string",
       "string"
      ],
      "history": {
@@ -18738,6 +19118,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -18881,6 +19262,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -19064,6 +19446,7 @@
    "class": "SessionRepositoryService",
    "options": {
     "class": "Object",
+    "clonedRepository": "function",
     "engines": {
      "class": "CodingEngineService",
      "eligibility": {
@@ -19241,6 +19624,7 @@
     "logger": "fake:logger",
     "preferences": "fake:codingEnginePreferences",
     "pullRequests": "function",
+    "sessions": "fake:sessions",
     "toolsets": "fake:repositoryToolsets",
     "transaction": "fake:controlPlane",
     "workspaces": {
@@ -19283,6 +19667,7 @@
        "function"
       ],
       "guardedFeatures": [
+       "string",
        "string",
        "string",
        "string",
@@ -19558,6 +19943,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",
@@ -19971,6 +20357,7 @@
        "string",
        "string",
        "string",
+       "string",
        "string"
       ],
       "history": "RunHistoryContent",
@@ -20011,6 +20398,14 @@
    "class": "SessionWorkspaceService",
    "audit": "function",
    "objects": "function",
+   "ownRuns": {
+    "class": "OwnRunViews",
+    "check": "function",
+    "runs": {
+     "class": "Object",
+     "get": "function"
+    }
+   },
    "sessions": "fake:sessions",
    "workspaces": {
     "class": "WorkspaceService",
@@ -20115,6 +20510,7 @@
       "function"
      ],
      "guardedFeatures": [
+      "string",
       "string",
       "string",
       "string",
@@ -20235,6 +20631,14 @@
   },
   "AgentHarnessSharedCitations": {
    "class": "SharedCitationService",
+   "holders": {
+    "class": "Object",
+    "memories": {
+     "class": "Object",
+     "byIds": "function"
+    },
+    "sessions": "fake:sessions"
+   },
    "logger": "fake:logger",
    "records": "fake:recordAccess"
   },
@@ -20456,6 +20860,7 @@
      "function"
     ],
     "guardedFeatures": [
+     "string",
      "string",
      "string",
      "string",

@@ -296,6 +296,26 @@ export function describeRemainingContract(
       expect(none.total).to.equal(0);
     });
 
+    it('upsertMembers with ownerUserId writes nothing once the project is someone else\'s', async () => {
+      const [org, owner, next, u] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Passed on' });
+      const add = () => projects.upsertMembers(p._id, [{ principalId: u, principalType: 'user', role: 'editor' }], owner, { ownerUserId: owner });
+      await projects.transferOwner(org, owner, next, [p._id]);
+      expect(await add()).to.equal(null);
+      expect((await projects.getLive(p._id))?.members).to.deep.equal([]);
+      await projects.transferOwner(org, next, owner, [p._id]);
+      expect((await add())?.members.map((m) => m.principalId)).to.deep.equal([u]);
+    });
+
+    it('upsertMembers with onlyNew adds who is missing and leaves the role of who is there', async () => {
+      const [org, owner, there, missing] = [fx.newId(), fx.newId(), fx.newId(), fx.newId()];
+      const p = await projects.create(org, owner, { ...base, name: 'Onlynew' });
+      const row = (principalId: string, role: 'viewer' | 'editor') => ({ principalId, principalType: 'user' as const, role });
+      await projects.upsertMembers(p._id, [row(there, 'editor')], owner);
+      const after = await projects.upsertMembers(p._id, [row(there, 'viewer'), row(missing, 'viewer')], owner, { onlyNew: true });
+      expect(after!.members.map((m) => [m.principalId, m.role])).to.deep.equal([[there, 'editor'], [missing, 'viewer']]);
+    });
+
     it('updates only the given fields; a key set to undefined clears the stored value', async () => {
       const owner = fx.newId();
       const p = await projects.create(fx.newId(), owner, { ...base, name: 'U', description: 'd' });
@@ -306,6 +326,42 @@ export function describeRemainingContract(
       expect(b?.isArchived).to.equal(false);
       expect(b).to.not.have.property('archivedBy');
       expect(await projects.update(fx.newId(), { name: 'x' })).to.equal(null);
+    });
+
+    it('writes only while the fields it was read with still stand', async () => {
+      const owner = fx.newId();
+      const node = { id: 'kb-1', name: 'One', nodeType: 'app', connector: 'KB' };
+      const p = await projects.create(fx.newId(), owner, {
+        ...base, name: 'C', knowledgeScope: { kb: ['kb-1'] }, appliedFilters: { kb: [node] },
+      });
+      const read = (await projects.getLive(p._id))!;
+      const expected = { knowledgeScope: read.knowledgeScope, appliedFilters: read.appliedFilters };
+      const add = (id: string) =>
+        projects.update(p._id, { knowledgeScope: { kb: ['kb-1', id] }, appliedFilters: { kb: [node, { ...node, id }] } }, expected);
+      // A change to another field is no conflict.
+      await projects.update(p._id, { name: 'C2' });
+      const results = await Promise.allSettled([add('kb-2'), add('kb-3')]);
+      expect(results.map((r) => r.status).sort()).to.deep.equal(['fulfilled', 'rejected']);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(lost.reason).to.have.property('statusCode', 409);
+      const won = results[0]!.status === 'fulfilled' ? 'kb-2' : 'kb-3';
+      expect((await projects.getLive(p._id))?.knowledgeScope?.kb).to.deep.equal(['kb-1', won]);
+      const later = await add('kb-4').catch((e: unknown) => e);
+      expect(later).to.have.property('statusCode', 409);
+      expect(await projects.update(fx.newId(), { tools: [] }, { tools: [] })).to.equal(null);
+    });
+
+    it('saves of different lists at the same moment are all kept', async () => {
+      const owner = fx.newId();
+      const p = await projects.create(fx.newId(), owner, { ...base, name: 'E' });
+      const read = (await projects.getLive(p._id))!;
+      await Promise.all([
+        projects.update(p._id, { knowledgeScope: { kb: ['kb-1'] } }, { knowledgeScope: read.knowledgeScope }),
+        projects.update(p._id, { tools: ['jira.search'] }, { tools: read.tools }),
+      ]);
+      const after = await projects.getLive(p._id);
+      expect(after?.knowledgeScope?.kb).to.deep.equal(['kb-1']);
+      expect(after?.tools).to.deep.equal(['jira.search']);
     });
 
     it('deletes softly and then is only found as deleted', async () => {
@@ -458,6 +514,20 @@ export function describeRemainingContract(
       await projects.claimLinkedKb(linked._id, null, 'kb-1');
       const found = await projects.listWithLinkedKbForMember(org, u);
       expect(found.map((p) => p._id)).to.deep.equal([linked._id]);
+      const gone = await projects.create(org, owner, { ...base, name: 'G' });
+      await projects.claimLinkedKb(gone._id, null, 'kb-2');
+      const ids = async (o: string, only?: string[]) => (await projects.listWithLinkedKb(o, only)).map((p) => p._id);
+      expect(await ids(org)).to.deep.equal([linked._id, gone._id].sort());
+      expect(await ids(org, [gone._id, plain._id])).to.deep.equal([gone._id]);
+      expect(await ids(org, [])).to.deep.equal([]);
+      await projects.markDeleted(gone._id, owner);
+      const [only] = await projects.listWithLinkedKb(org);
+      expect([only?._id, only?.userId, only?.linkedKnowledgeBaseId]).to.deep.equal([linked._id, owner, 'kb-1']);
+      expect(only?.members.map((m) => [m.principalId, m.role])).to.deep.equal([[u, 'viewer']]);
+      // Another organisation finds none of them, by listing or by id.
+      const other = fx.newId();
+      expect(await ids(other)).to.deep.equal([]);
+      expect(await ids(other, [linked._id])).to.deep.equal([]);
       expect((await projects.listAccessibleIds(org, u, [])).sort()).to.deep.equal([linked._id, plain._id].sort());
       expect(await projects.listAccessibleIds(org, fx.newId(), [])).to.deep.equal([]);
       expect((await projects.removeUserFromAll(org, u)).sort()).to.deep.equal([linked._id, plain._id].sort());

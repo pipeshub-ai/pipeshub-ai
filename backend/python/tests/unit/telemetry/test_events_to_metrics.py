@@ -39,8 +39,9 @@ def _delta(sample: str, emit) -> float:
 def test_the_plugin_listens_to_every_catalogued_event() -> None:
     """Nothing the application says goes unheard. The two governor events are heard by the ops exporter wiring;
     the broker events and the per-call ones (a model call, a tool call, an indexing stage, a retrieval, an outbound
-    request, a pool sample) are announced for other plug-ins: no usage metric is defined on them, so this one
-    records nothing from them. The record status counts and a job's exit are heard by the ops exporter wiring too. So
+    request, a pool sample, the warning that scope-filter serving was switched on in the start that first turned the
+    scope fields on) are announced for other plug-ins: no usage metric is defined on them, so this one records nothing
+    from them. The record status counts and a job's exit are heard by the ops exporter wiring too. So
     are the ends of searches, chat and agent turns, sync runs and connector removals:
     this plug-in's records stay as they were."""
     unheard = set(catalog.EVENTS) - set(listeners.handlers())
@@ -49,6 +50,7 @@ def test_the_plugin_listens_to_every_catalogued_event() -> None:
         "message.published", "message.consumed",
         "llm.call.completed", "tool.call.completed", "indexing.stage.completed", "retrieval.completed",
         "http.client.request.completed", "db.pool.sampled",
+        "permission.serving.switched_on_with_fields",
         "search.completed", "answer.completed", "connector.sync.completed", "connector.removed",
     }
     for name, handler in listeners.handlers().items():
@@ -89,7 +91,7 @@ def test_no_handler_raises_on_its_events_own_fields() -> None:
     samples = {
         "active_by_level": {"org": 1}, "active_by_type": {"slack": 2}, "edges_by_relation": {"CALLS": 1},
         "entities_by_kind": {"person": 1}, "records_by_connector_status": {("slack", "COMPLETED"): 1}, "complete": True, "mentions_by_grounding": {"exact": 1}, "connectors": ["slack"],
-        "ok": True, "open": True, "unsafe": False, "unclaimed": False, "clock_skewed": False, "streaming": True, "has_tools": False, "demo_sources": False, "stopped": False, "insufficient": False,
+        "ok": True, "cache_reported": True, "open": True, "unsafe": False, "unclaimed": False, "clock_skewed": False, "streaming": True, "has_tools": False, "demo_sources": False, "stopped": False, "insufficient": False,
         "write_insufficient": False,
         "connectors_by_type_status": {("slack", "healthy"): 1},
     }
@@ -113,7 +115,7 @@ def catalog_numbers() -> set[str]:
     return {
         "count", "due", "started", "waiting", "pending", "stuck", "lag", "partition", "graph_reads", "id_count", "node_count",
         "edge_count", "leg_size", "query_count", "citation_count", "status_code", "consumer_id", "dropped_cap", "rejected",
-        "turns", "tool_calls", "tokens_in", "tokens_out", "external_references", "unresolved_references",
+        "turns", "tool_calls", "tokens_in", "tokens_out", "cache_read_tokens", "cache_write_tokens", "cache_write_1h_tokens", "external_references", "unresolved_references",
         "ambiguous_references", "files_without_facts",
         "limit", "in_use", "needed_bytes", "index_bytes", "points", "available_bytes", "write_needed_bytes",
         "resuming", "waiting_for_store", "oldest_seconds",

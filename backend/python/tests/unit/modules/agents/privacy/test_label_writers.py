@@ -105,7 +105,7 @@ class TestDownloadLink:
             patch("app.services.record_content.TieredRecordAuthorizer.authorize", AsyncMock()),
             patch("app.agents.actions.knowledge_graph.ops.scope.ids_outside_scope", AsyncMock(return_value=set())),
         ):
-            ok, _ = await ArtifactManager(state).get_record_download_url("rec-deck")
+            ok = (await ArtifactManager(state).get_record_download_url("rec-deck")).success
 
         assert ok and ledger.records == {"rec-deck"}
 
@@ -124,7 +124,7 @@ class TestDownloadLink:
                 AsyncMock(side_effect=RecordAccessDeniedError("no")),
             ),
         ):
-            ok, _ = await ArtifactManager(state).get_record_download_url("rec-deck")
+            ok = (await ArtifactManager(state).get_record_download_url("rec-deck")).success
 
         assert not ok and ledger.records == set()
 

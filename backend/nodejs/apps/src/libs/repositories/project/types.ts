@@ -15,7 +15,7 @@ import type {
 } from '../../../modules/projects/types/project.interfaces';
 import type { Tx } from '../uow';
 
-export type { ProjectDto };
+export type { ProjectDto, ProjectMemberRole };
 
 export interface NewProject {
   name: string;
@@ -77,8 +77,15 @@ export interface ProjectRepository {
     userId: string,
     q: ProjectListQuery,
   ): Promise<{ rows: ProjectDto[]; total: number }>;
-  /** Writes the patch on the live project; null when there is none. */
-  update(id: string, patch: ProjectPatch): Promise<ProjectDto | null>;
+  /**
+   * Writes the patch on the live project; null when there is none. With `expected`, only while each field in it still
+   * holds what the caller read, and a ConflictError otherwise: of two saves that read the same lists, one is told.
+   */
+  update(
+    id: string,
+    patch: ProjectPatch,
+    expected?: ProjectPatch,
+  ): Promise<ProjectDto | null>;
   /**
    * Pins or unpins the project in one person's own list; atomic, so two people
    * pinning at once both stick. Unpinning as the owner also clears the legacy
@@ -115,17 +122,21 @@ export interface ProjectRepository {
   /**
    * Adds the members, or changes the role of those already listed. The owner is
    * implicit and never stored as a member. Null when there is no live project.
+   * `onlyNew` leaves those already listed as they are. With `ownerUserId`, only while that person owns the project.
    */
   upsertMembers(
     id: string,
     members: ProjectMemberInput[],
     addedBy: string,
+    opts?: { onlyNew?: boolean; ownerUserId?: string; tx?: Tx },
   ): Promise<ProjectDto | null>;
   removeMember(
     id: string,
     principalId: string,
     principalType: ProjectPrincipalType,
   ): Promise<ProjectDto | null>;
+  /** Live projects of this organisation, or those of them in `onlyIds`, that have a linked collection, by id. */
+  listWithLinkedKb(orgId: string, onlyIds?: string[]): Promise<ProjectDto[]>;
   /** Live projects of this organisation that list the person as a member and have a linked collection. */
   listWithLinkedKbForMember(
     orgId: string,
@@ -150,6 +161,7 @@ export interface ProjectRepository {
   /**
    * Makes `toUserId` the owner of every live project `fromUserId` owns (dropping their own member row), or of those of
    * them in `onlyIds`; returns the ids. No write starts once `signal` has aborted (it rejects with its reason then).
+   * `onMemberDropped` gets each member row of the new owner that the move itself removed.
    */
   transferOwner(
     orgId: string,
@@ -157,6 +169,7 @@ export interface ProjectRepository {
     toUserId: string,
     onlyIds?: string[],
     signal?: AbortSignal,
+    onMemberDropped?: (projectId: string, role: ProjectMemberRole) => void,
   ): Promise<string[]>;
   /**
    * Ids of live projects the person owns, belongs to (directly or through one of

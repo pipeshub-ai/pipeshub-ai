@@ -13,6 +13,7 @@ from app.web.errors import AccessDenied, NoText
 from app.web.fetch.http import check_public
 from app.web.models import WebPage
 from app.web.ports import HopCheck
+from app.web.titles import plain_title
 
 MAX_BLOCK_CHARS = 2000
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$", re.MULTILINE)
@@ -60,4 +61,4 @@ def markdown_page(url: str, markdown: str, title: str, fetched_by: str) -> WebPa
     if not title:
         heading = _HEADING.search(markdown)
         title = heading.group(1).strip() if heading else ""
-    return WebPage(url=url, title=title[:300], blocks=tuple(blocks), fetched_by=fetched_by)
+    return WebPage(url=url, title=plain_title(title)[:300], blocks=tuple(blocks), fetched_by=fetched_by)

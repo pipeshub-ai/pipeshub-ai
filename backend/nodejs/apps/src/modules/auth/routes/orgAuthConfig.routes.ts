@@ -12,6 +12,7 @@ import { UserAccountController } from '../controller/userAccount.controller';
 import {
   REMOVED_SIGN_IN_METHODS,
   RENAMED_SIGN_IN_METHODS,
+  UNSUPPORTED_SIGN_IN_METHODS,
 } from '../../../edition';
 import { findSignInRemovalNotice } from '../services/signInRemoval.service';
 import { getSignInGate } from '../../../libs/edition/sign-in-gate';
@@ -48,10 +49,12 @@ export const signInMethodRemoved = (type: string): string =>
   `"${type}" sign-in was removed in PipesHub 1.0. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodRenamed = (type: string, now: string): string =>
   `"${type}" sign-in is now "${now}". Use "${now}" instead.`;
+export const signInMethodUnsupported = (type: string): string =>
+  `"${type}" sign-in isn't supported. Use password, email OTP, Google or Microsoft sign-in instead.`;
 export const signInMethodUnavailable = (type: string): string =>
-  `"${type}" sign-in is not available: the license key here does not cover it. Choose another method, or enter a license key that covers it.`;
+  `"${type}" sign-in is not available: the license here does not cover it, or this installation has more users than its license covers. Choose another method, or check the License page.`;
 export const SAML_KEPT_IN_ONE_STEP =
-  'This workspace has SAML single sign-on saved, which is held back until a license key covers SSO. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or enter a license key that covers SSO first.';
+  'This workspace has SAML single sign-on saved, which is held back: the license here does not cover it, or this installation has more users than its license covers. While it is held back, the sign-in policy can be changed only when it is one step, before and after the change, so SAML stays exactly where it was. Save a one-step policy, or check the License page first.';
 export const SAML_IN_MULTI_STEP_POLICY =
   "SAML single sign-on can't be combined with other sign-in steps yet. Use SAML on its own as a one-step sign-in, or remove it from the policy.";
 
@@ -80,6 +83,12 @@ const authStepsSchema = z
           ctx.addIssue({
             code: 'custom',
             message: signInMethodRemoved(method.type),
+          });
+        }
+        if (UNSUPPORTED_SIGN_IN_METHODS.includes(method.type)) {
+          ctx.addIssue({
+            code: 'custom',
+            message: signInMethodUnsupported(method.type),
           });
         }
         const renamed = RENAMED_SIGN_IN_METHODS[method.type];
@@ -188,6 +197,11 @@ export function createOrgAuthConfigRouter(container: Container) {
           if (kept === null) throw new BadRequestError(SAML_KEPT_IN_ONE_STEP);
           (req.body as { authMethod: unknown }).authMethod = kept;
         }
+        // What the admin sent, without the held-back methods: nobody can sign in with those now.
+        await userAccountController.assertEveryStepUsable(
+          steps,
+          String(currentOrgContext().orgId),
+        );
         await userAccountController.updateAuthMethod(req, res, next);
       } catch (error) {
         next(error);

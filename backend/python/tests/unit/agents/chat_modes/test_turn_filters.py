@@ -117,6 +117,7 @@ async def test_assistant_turn_people_reach_the_tools_that_open_records_by_id() -
     context.graph_provider.get_nodes_by_field_in = AsyncMock(
         side_effect=lambda _coll, _field, ids, **_: [{"id": i, "isFile": True} for i in ids],
     )
+    context.graph_provider.org_node_kinds = AsyncMock(side_effect=lambda org, ids: dict.fromkeys(ids, "records"))
     context.user_id, context.org_id = "user-1", "org-1"
 
     assert await _ids_outside_scope(context, ["rec-mine", "rec-theirs"]) == ["rec-theirs"]

@@ -16,12 +16,16 @@ startup drain owns those) and not being deleted.
 """
 
 import asyncio
+import contextlib
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.config.constants.arangodb import AppStatus
+from app.connectors.core.base.data_processor.permission_sync_gate import (
+    LicenceNotCheckedError,
+)
 from app.connectors.core.constants import ConnectorStateKeys
 from app.connectors.core.factory.connector_factory import ConnectorFactory
 from app.connectors.core.sync.sync_coordinator import Admission, SyncLease
@@ -301,6 +305,62 @@ class TestTheRunRecordsWhyItStopped:
         idle = _idle_write(gp)
         assert idle.get(_FULL) is True
         assert _OWED not in idle
+
+
+class TestTheLicenceIsNotCheckedYet:
+    """On the first start of a version with licences the boot resume can run before the backend's first check."""
+
+    async def _run(self, monkeypatch: pytest.MonkeyPatch, answers: list, *, stop: bool = False) -> tuple[AsyncMock, AsyncMock]:
+        from app.connectors.core.sync import sync_runner
+
+        lease = SyncLease("c1", "tok", 1)
+
+        remaining = iter(answers)
+
+        async def answer(*_args: object, **_kwargs: object) -> bool:
+            if stop:
+                lease.stop_requested.set()
+            value = next(remaining)
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        gate = AsyncMock()
+        gate.apply_licence_gate = answer
+        monkeypatch.setattr(sync_runner, "_access_gate", lambda _connector: gate)
+        monkeypatch.setattr(sync_runner, "_LICENCE_ANSWER_TRIES", 2)
+        monkeypatch.setattr(sync_runner, "_LICENCE_ANSWER_WAIT_S", 0)
+        gp = _graph_provider()
+        connector = MagicMock()
+        connector.run_sync = AsyncMock()
+        coordinator = AsyncMock()
+        coordinator.shutting_down = False
+        with contextlib.suppress(LicenceNotCheckedError):
+            await run_sync_task(
+                connector, "c1", gp, _LOG,
+                start_status=AppStatus.FULL_SYNCING.value, lease=lease, coordinator=coordinator,
+            )
+        await asyncio.sleep(0)
+        return gp, connector.run_sync
+
+    @pytest.mark.asyncio
+    async def test_the_run_waits_for_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet"), False])
+        run_sync.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_without_an_answer_the_full_sync_is_still_owed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        gp, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet")] * 3)
+        run_sync.assert_not_awaited()
+        idle = _idle_write(gp)
+        assert idle.get(_FULL) is True
+        assert idle.get(_OWED) is True
+
+    @pytest.mark.asyncio
+    async def test_a_stop_while_waiting_holds(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        gp, run_sync = await self._run(monkeypatch, [LicenceNotCheckedError("not yet")] * 3, stop=True)
+        run_sync.assert_not_awaited()
+        assert _OWED not in _idle_write(gp)
 
 
 class TestTheBootSweep:

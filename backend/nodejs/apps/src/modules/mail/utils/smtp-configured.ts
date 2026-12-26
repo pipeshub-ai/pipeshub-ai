@@ -25,6 +25,10 @@ export function assertSmtpConfigured<T extends StoredSmtp>(
   }
 }
 
+/** Whether `assertSmtpReady` would pass. */
+export const isSmtpReady = (smtp: StoredSmtp | null | undefined): boolean =>
+  Boolean(smtp?.host && smtp.port && smtp.fromEmail && smtp.enabled !== false);
+
 /** As `assertSmtpConfigured`, and refuses with `email_turned_off` when an admin turned sending off. */
 export function assertSmtpReady<T extends StoredSmtp>(
   smtp: T | null | undefined,

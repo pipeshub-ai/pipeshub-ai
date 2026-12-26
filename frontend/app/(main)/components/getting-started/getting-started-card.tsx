@@ -296,16 +296,15 @@ export function GettingStartedCard() {
                     })}
               </Text>
             </Box>
-            {complete && (
-              <IconButton
-                variant="ghost"
-                color="gray"
-                aria-label={t('gettingStarted.hide')}
-                onClick={() => save({ on: false, done: progress.done })}
-              >
-                <MaterialIcon name="close" size={16} color="var(--slate-11)" />
-              </IconButton>
-            )}
+            {/* Always: someone who does not want the guide can send it away before finishing it. */}
+            <IconButton
+              variant="ghost"
+              color="gray"
+              aria-label={t('gettingStarted.hide')}
+              onClick={() => save({ on: false, done: progress.done })}
+            >
+              <MaterialIcon name="close" size={16} color="var(--slate-11)" />
+            </IconButton>
           </Flex>
           {!goal && (
             <ul

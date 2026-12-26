@@ -43,6 +43,7 @@ from app.connectors.core.base.connector.failure_notices import (
 from app.connectors.core.base.data_processor.data_source_entities_processor import (
     DataSourceEntitiesProcessor,
 )
+from app.connectors.core.base.data_processor.source_accounts import NOT_SOURCE_ACCOUNTS
 from app.connectors.core.base.data_store.data_store import (
     DataStoreProvider,
     TransactionStore,
@@ -142,6 +143,7 @@ from app.utils import error_class
 from app.utils.api_call import ApiCallError
 from app.utils.credential_refresh_log import EVENT_CHECK_FAILED, log_refresh_failure
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import log_skipped_part
 from app.utils.html_markdown import html_to_markdown_async
 from app.utils.logging_fields import log_event
 from app.utils.streaming import create_stream_record_response
@@ -361,6 +363,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             scope,
             created_by,
         )
+        self.source_accounts = data_entities_processor.source_accounts(connector_id)
         self.external_client: ZendeskClient | None = None
         self.data_source: ZendeskDataSource | None = None
         self.base_url: str | None = None
@@ -532,7 +535,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 email=user.get("email") or "an unknown account",
                 role=user.get("role") or "unknown",
             )
-            self.logger.error("Zendesk: %s", message)
+            self.logger.debug("Zendesk: %s", message)
             raise ZendeskNotAdminError(message)
 
     async def _run_sync(self) -> None:
@@ -603,8 +606,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 if gone:
                     await self.data_entities_processor.withdraw_app_user_access(self.connector_id, gone)
             except Exception as e:
-                self.logger.error(f"Withdrawing suspended, deleted or demoted users failed; tried again next sync: {e}",
-                                  exc_info=True)
+                log_skipped_part(self.logger, e, f"Withdrawing suspended, deleted or demoted users failed; tried again next sync: {e}")
         self.logger.info(f"Zendesk: synced {len(users)} users")
 
         self._role_ticket_access, self._roles_complete = (
@@ -661,13 +663,13 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             except Exception as e:
                 ticket_count = 0
                 ticket_error = e
-                self.logger.exception(
-                    "Zendesk: ticket sync failed; continuing with Help Center sync"
+                log_skipped_part(
+                    self.logger, e, "Zendesk: ticket sync failed; continuing with Help Center sync"
                 )
         else:
             ticket_count = 0
             self._skip("tickets")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: skipping ticket sync — group, all-tickets or organization data was "
                 "not complete, so every ticket would land without that grant and the advanced sync "
                 "point would stop any later run from repairing it"
@@ -1001,19 +1003,19 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 continue
             if response is None or not response.success:
                 error = response.error if response else "retries exhausted"
-                self.logger.error(f"Zendesk incremental_tickets failed: {error}")
+                self.logger.warning(f"Zendesk incremental_tickets failed: {error}")
                 complete = False
                 break
             if not response.data:
-                self.logger.error("Zendesk incremental_tickets returned no payload")
+                self.logger.warning("Zendesk incremental_tickets returned no payload")
                 complete = False
                 break
             payload = response.data
             if not isinstance(payload, dict) or not isinstance(payload.get("tickets"), list):
-                self.logger.error("Zendesk incremental_tickets omitted tickets")
+                self.logger.warning("Zendesk incremental_tickets omitted tickets")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             tickets = []
             for ticket in self._extract_list(payload, "tickets"):
@@ -1074,7 +1076,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             if payload.get("end_of_stream", True):
                 break
             if not next_cursor or next_cursor == cursor:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk incremental_tickets stopped advancing before end_of_stream"
                 )
                 complete = False
@@ -1085,7 +1087,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         # permanently — the next run would start after tickets it never saw.
         if not complete:
             self._skip("tickets")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: ticket export truncated — leaving the sync point at %s so the "
                 "next run re-reads the missing window", start_time,
             )
@@ -1186,8 +1188,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 try:
                     comments = await self._fetch_public_comments(str(ticket_id))
                 except Exception as e:
-                    self.logger.error(
-                        "Zendesk: setting ticket %s aside until its comments can be read: %s",
+                    log_skipped_part(
+                        self.logger, e, "Zendesk: setting ticket %s aside until its comments can be read: %s",
                         ticket_id, e,
                     )
                     failed_ids.append(str(ticket_id))
@@ -1208,9 +1210,9 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     include_unchanged=True,
                     comments=public_comments_by_ticket.get(str(ticket_id)),
                 )
-            except Exception:
+            except Exception as e:
                 # Raised, it would fail the page every run and pin the cursor behind it.
-                self.logger.exception("Zendesk: setting ticket %s aside", ticket_id)
+                log_skipped_part(self.logger, e, "Zendesk: setting ticket %s aside", ticket_id)
                 failed_ids.append(str(ticket_id))
                 continue
             if record_tuple:
@@ -1254,8 +1256,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                         permissions,
                         comments=public_comments_by_ticket.get(record.external_record_id, []),
                     )
-                except Exception:
-                    self.logger.exception(
+                except Exception as e:
+                    log_skipped_part(self.logger, e,
                         "Zendesk: attachments of ticket %s failed; retrying next sync",
                         record.external_record_id,
                     )
@@ -1307,7 +1309,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     include="users",
                 )
             except Exception as e:
-                self.logger.error("Zendesk: retry of ticket %s failed: %s", ticket_id, e)
+                log_skipped_part(self.logger, e, "Zendesk: retry of ticket %s failed: %s", ticket_id, e)
                 still_pending.add(ticket_id)
                 continue
             if response.status_code == HttpStatusCode.NOT_FOUND.value:
@@ -1326,12 +1328,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 else {}
             )
             if not ticket:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk: retry of ticket %s got no ticket: %s", ticket_id, response.error
                 )
                 still_pending.add(ticket_id)
                 continue
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             # Set aside, it missed whatever grant change the run it failed in made.
             # A ticket set aside during a model refresh is retried after the model was recorded,
             # so its projection is cleared here; the few retried tickets make that cheap.
@@ -1345,7 +1347,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # Raised, one ticket whose write or projection clear keeps failing would stop every
                 # later sync before its export: it stays pending, tried once a run, and the run
                 # records no model.
-                error_class.log_failure(
+                error_class.log_skipped_failure(
                     self.logger, "zendesk.pending_ticket.retry_failed", e,
                     include_error_text=False, connector_id=self.connector_id, ticket_id=ticket_id,
                 )
@@ -1436,7 +1438,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     await self._keep_tickets([missing[ticket_id] for ticket_id in chunk])
                 unanswered_ids.extend(chunk)
                 continue
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             await self._add_sideloaded_org_members(payload)
             chunk_set = set(chunk)
             tickets = [ticket for ticket in answered if str(ticket["id"]) in chunk_set]
@@ -1572,7 +1574,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             ):
                 removed_ids.extend(await self._with_attachment_ids(record))
         if removed_ids and not await self._delete_records(removed_ids):
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: removing %d %s records outside the date filters failed",
                 len(removed_ids), record_type.value,
             )
@@ -1817,7 +1819,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             # A short list would read as "deleted" to the removal pass below, and
             # advancing past a truncated window would skip those articles for good.
             self._skip("Help Center articles")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: article export truncated — leaving the sync point at %s so the "
                 "next run re-reads the missing window", start_time,
             )
@@ -1842,8 +1844,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 record_tuple = await self._article_to_record(
                     article_data, include_unchanged=True
                 )
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: skipping article %s this sync", article_data.get("id")
                 )
                 article_failed = True
@@ -1870,8 +1872,8 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 )
             except ZendeskAuthError:
                 raise
-            except Exception:
-                self.logger.exception(
+            except Exception as e:
+                log_skipped_part(self.logger, e,
                     "Zendesk: attachments of %s failed this sync", record.external_record_id
                 )
                 article_failed = True
@@ -1885,7 +1887,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
 
         if article_failed:
             self._skip("Help Center articles")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: some articles failed — leaving the sync point at %s so the "
                 "next run re-reads them", start_time,
             )
@@ -1997,7 +1999,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not complete:
             self._skip("deleted Help Center articles", left_unread=False)
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: article list truncated — skipping the deleted-article check"
             )
             return
@@ -2151,19 +2153,19 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             if response is None or not response.success:
                 error = response.error if response else "retries exhausted"
-                self.logger.error(f"Zendesk incremental_articles failed: {error}")
+                self.logger.warning(f"Zendesk incremental_articles failed: {error}")
                 complete = False
                 break
             if not response.data:
-                self.logger.error("Zendesk incremental_articles returned no payload")
+                self.logger.warning("Zendesk incremental_articles returned no payload")
                 complete = False
                 break
             payload = response.data
             if not isinstance(payload, dict) or not isinstance(payload.get("articles"), list):
-                self.logger.error("Zendesk incremental_articles omitted articles")
+                self.logger.warning("Zendesk incremental_articles omitted articles")
                 complete = False
                 break
-            self._cache_sideloads(payload)
+            await self._cache_sideloads(payload)
             page_articles = self._extract_list(payload, "articles")
             for article in page_articles:
                 article_id = article.get("id")
@@ -2188,7 +2190,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 start_time, end_time, page_has_items=bool(page_articles)
             )
             if next_start is None:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk incremental_articles stopped advancing before its last page"
                 )
                 complete = False
@@ -2249,7 +2251,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not categories_complete:
             self._skip("Help Center")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: category list truncated - sections would be filed under a "
                 "parent that does not exist yet, so skipping this pass"
             )
@@ -2259,7 +2261,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         )
         if not sections_complete:
             self._skip("Help Center")
-            self.logger.error(
+            self.logger.warning(
                 "Zendesk: section list truncated - articles under the missing sections "
                 "would be filed under an invented record group, so skipping this pass"
             )
@@ -3415,7 +3417,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 label=f"zendesk/{method_name}",
             )
         except httpx.HTTPStatusError as e:
-            self.logger.error(f"Zendesk {method_name} gave up after retries: {e}")
+            error_class.log_skipped_part(self.logger, e, f"Zendesk {method_name} gave up after retries: {e}")
             return None
 
     async def _fetch_paginated_list(self, api_method: Any, key: str, **kwargs: Any) -> list[dict[str, Any]]:
@@ -3446,7 +3448,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
         seen_offset_pages: set[tuple[str, ...]] = set()
         while True:
             if page > MAX_OFFSET_PAGES:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s passed %s pages without reaching the end", label, MAX_OFFSET_PAGES
                 )
                 return results, False
@@ -3461,20 +3463,20 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     call, logger=self.logger, label=f"zendesk/{label} {where}"
                 )
             except httpx.HTTPStatusError as e:
-                self.logger.error(f"Zendesk {label} {where} gave up: {e}")
+                log_skipped_part(self.logger, e, f"Zendesk {label} {where} gave up: {e}")
                 return results, False
             if not response.success:
-                self.logger.error(f"Zendesk {label} {where} failed: {response.error}")
+                self.logger.warning(f"Zendesk {label} {where} failed: {response.error}")
                 return results, False
             if not response.data:
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s %s returned no usable payload", label, where
                 )
                 return results, False
             if isinstance(response.data, dict):
                 value = response.data.get(key)
                 if not isinstance(value, (list, dict)):
-                    self.logger.error(
+                    self.logger.warning(
                         "Zendesk %s %s omitted the expected %s list",
                         label,
                         where,
@@ -3482,12 +3484,12 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                     )
                     return results, False
             elif not isinstance(response.data, list):
-                self.logger.error(
+                self.logger.warning(
                     "Zendesk %s %s returned an unexpected payload type", label, where
                 )
                 return results, False
             # Sideloads ride in the same payload; dropped, authors render as raw ids.
-            self._cache_sideloads(response.data)
+            await self._cache_sideloads(response.data)
             items = self._extract_list(response.data, key)
             if not items:
                 break
@@ -3496,7 +3498,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             )
             if not by_cursor and item_ids:
                 if item_ids in seen_offset_pages:
-                    self.logger.error(
+                    self.logger.warning(
                         "Zendesk %s repeated offset page %s before the end", label, page
                     )
                     return results, False
@@ -3522,7 +3524,7 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
                 # More pages remain but the cursor cannot reach them: the list is short,
                 # and a repeated cursor would otherwise loop forever.
                 if not next_after or next_after == after:
-                    self.logger.error(
+                    self.logger.warning(
                         f"Zendesk {label} stopped advancing before the last page ({where})"
                     )
                     return results, False
@@ -3563,14 +3565,30 @@ class ZendeskConnector(ZendeskPermissionsMixin, BaseConnector):
             return payload[key]
         return {}
 
-    def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+    async def _cache_sideloads(self, payload: dict[str, Any]) -> None:
+        end_users: list[tuple[str, str]] = []
         for user in self._extract_list(payload, "users"):
             if user.get("id") is not None:
                 key = str(user["id"])
                 self._sideloaded_users[key] = user
                 self._sideloaded_users.move_to_end(key)
+                if (user.get("role") == "end-user" and user.get("email") and user.get("active") is not False
+                        and not user.get("suspended")):
+                    end_users.append((user["email"], key))
         while len(self._sideloaded_users) > SIDELOADED_USER_CACHE_SIZE:
             self._sideloaded_users.popitem(last=False)
+        # End users are never listed (STAFF_ROLES), yet a ticket grants them by address and id. Each one a page
+        # names goes through the address check before its grants are written, so an address that passed to another
+        # account (Zendesk keeps a deleted user's tickets: active is "false if the user has been deleted",
+        # https://developer.zendesk.com/api-reference/ticketing/users/users/) loses the earlier account's grants.
+        # A deleted or suspended user is granted nothing, so it is left out and never takes an address back.
+        # shortcut: the check's saved state grows with every end user a page names; on a desk with millions of
+        # end users its buckets grow large. Upgrade by keeping that state in a table.
+        # Without a licence no grant is written (``_ticket_to_record``), so a failed read must not stop the content.
+        if (end_users and self.connector_name not in NOT_SOURCE_ACCOUNTS
+                and not await self._copies_no_source_access()
+                and not await self.source_accounts.before_grants(end_users)):
+            raise RuntimeError("The stored users could not be read; this page's grants are not written this run")
         for group in self._extract_list(payload, "groups"):
             if group.get("id") is not None and not group.get("deleted"):
                 self._group_id_to_data[str(group["id"])] = group

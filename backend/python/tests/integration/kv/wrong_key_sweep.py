@@ -4,9 +4,10 @@ discover (right key, empty scratch prefix): every route is called once per reque
     reads are recorded.
 seed (right key): each recorded key is created encrypted under the live prefix; its stored bytes are digested.
 wrong (another key): every route is called again with the same arguments. A route that read a seeded key must raise
-    SecretUnavailable / ConfigConflict (503 / 409); no route may write or delete a seeded key; every seeded key keeps its
-    bytes.
-verify (right key): every seeded key still holds the seeded bytes and decrypts to the seeded value.
+    SecretUnavailable / ConfigConflict (503 / 409), except the platform settings: feature flags read there answer their
+    registry safe value. No route may write or delete a seeded key; every seeded key keeps its bytes.
+verify (right key): every seeded key still holds the seeded bytes and decrypts to the seeded value. A route that read
+    only the platform settings answers as it does with every flag stored at its safe value.
 
 Used in one process by test_wrong_key_restart.py, and as three processes by the operator replay.
 """
@@ -26,6 +27,11 @@ from starlette.responses import Response
 
 from app.config.configuration_service import ConfigConflict, ConfigurationService
 from app.config.secret_keys import is_secret_bearing
+from app.services.featureflag.platform_settings import (
+    PLATFORM_SETTINGS_KEY,
+    feature_flag_safe_values,
+    flag_safe_value,
+)
 from app.utils.encryption.encryption_service import EncryptionService, SecretUnavailable
 
 if typing.TYPE_CHECKING:
@@ -45,6 +51,8 @@ BODIES: dict[str, dict] = {
         "oauthConfigId": "x1", "name": "Sweep", "url": "https://mcp.example.com", "toolsetType": "jira",
     },
 }
+# Read in safe mode by design: an unreadable flag answers its registry safe value, not a refusal.
+SAFE_MODE_KEYS = frozenset({PLATFORM_SETTINGS_KEY})
 READ_METHODS = ("get_key", "get_raw", "get_for_update")
 WRITE_METHODS = ("create_key", "update_value", "compare_and_set", "delete_key")
 
@@ -57,7 +65,7 @@ class Outcome:
     wrote_seeded: list[str] = field(default_factory=list)
     status: int | None = None
     code: str | None = None
-    verdict: str = "not-reached"
+    verdict: str = "not-reached"  # fail, pass (refused), safe (read only the settings, in safe mode), not-reached
     detail: str = ""
 
 
@@ -200,9 +208,28 @@ async def sweep(cs: ConfigurationService, rec: Recorder, modules: dict[str, obje
             status, code, detail = await _call(route, body, cs)
             o = Outcome(name, body_name, sorted(rec.reads & seeded), sorted(rec.writes & seeded), status, code, detail=detail)
             refused = (status, code) in ((503, "CONFIG_UNREADABLE"), (409, "CONFIG_CONFLICT"))
-            o.verdict = "fail" if o.wrote_seeded or (o.read_seeded and not refused) else "pass" if o.read_seeded else "not-reached"
+            must_refuse = set(o.read_seeded) - SAFE_MODE_KEYS
+            if o.wrote_seeded or (must_refuse and not refused):
+                o.verdict = "fail"
+            elif o.read_seeded:
+                o.verdict = "pass" if refused else "safe"
             outcomes.append(o)
     return outcomes
+
+
+async def unlike_safe_flags(cs: ConfigurationService, modules: dict[str, object], outcomes: list[Outcome]) -> list[dict]:
+    """Calls each route that read only the platform settings and was not refused again, with every flag stored at its
+    registry safe value; returns those that answer differently. A "refuse" flag would have been a 503, so it is left out."""
+    flags = {name: safe for name in feature_flag_safe_values() if isinstance(safe := flag_safe_value(name), bool)}
+    assert await cs.update_config(PLATFORM_SETTINGS_KEY, lambda _current: {"featureFlags": flags})
+    routes = dict(routes_of(modules))
+    differ = []
+    for o in outcomes:
+        if o.verdict == "safe":
+            status, code, detail = await _call(routes[o.route], BODIES[o.body], cs)
+            if (status, code) != (o.status, o.code):
+                differ.append({**asdict(o), "with_safe_flags": [status, code, detail]})
+    return differ
 
 
 async def changed_keys(kv: EncryptedKeyValueStore, digests: dict[str, str]) -> list[str]:

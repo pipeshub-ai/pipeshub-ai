@@ -27,6 +27,7 @@ from app.connectors.sources.github_teams.filters import FiltersHelper
 from app.connectors.sources.github_teams.repos import ReposSync
 from app.modules.parsers.code_parser.path_policy import EXCLUDE_MEANING_VERSION
 from app.sources.external.github.github_async import GitHubAsyncDataSource
+from tests.support.log_capture import warnings_of
 from tests.unit.connectors.sources.test_github_teams.conftest import (
     failed_response,
     make_mock_connector,
@@ -192,7 +193,8 @@ class TestSyncRouting:
         sync._full_sync.assert_not_awaited()
         sync._incremental_sync.assert_not_awaited()
         c.record_sync_point.update_sync_point.assert_not_awaited()
-        assert "does not exist" in c.logger.error.call_args.args[0]
+        assert any("does not exist" in str(call) for call in warnings_of(c.logger))
+        c.logger.error.assert_not_called()
 
 
 class TestLinksAndStreaming:

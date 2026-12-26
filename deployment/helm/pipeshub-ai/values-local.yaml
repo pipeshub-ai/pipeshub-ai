@@ -9,11 +9,15 @@
 #   helm upgrade --install pipeshub ./deployment/helm/pipeshub-ai \
 #     -n pipeshub-local --create-namespace \
 #     -f ./deployment/helm/pipeshub-ai/values-local.yaml \
+#     --set image.capabilities=none \
 #     --set secretKey="$(openssl rand -hex 32)" \
 #     --set mongodb.auth.rootPassword="..." \
 #     --set redis.auth.password="..." \
 #     --set neo4j.auth.password="..." \
 #     --set qdrant.apiKey="$(openssl rand -hex 32)"
+#
+# image.capabilities=none is for released images (README.md, "Released images"). Leave it out for an image whose
+# ai.pipeshub.capabilities label lists them.
 #
 # The image is the slim one (models download on first use). For the full image, with the embedding model built in:
 #   ... --set image.tag=latest

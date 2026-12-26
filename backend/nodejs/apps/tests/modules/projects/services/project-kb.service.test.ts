@@ -4,14 +4,17 @@ import sinon from 'sinon';
 import mongoose from 'mongoose';
 import { ProjectKnowledgeBaseService } from '../../../../src/modules/projects/services/project-kb.service';
 import { Project } from '../../../../src/modules/projects/schema/project.schema';
+import { getProjectRepository } from '../../../../src/libs/repositories/project';
 import * as connectorUtils from '../../../../src/modules/tokens_manager/utils/connector.utils';
 import { HttpMethod } from '../../../../src/libs/enums/http-methods.enum';
 import {
   BadGatewayError,
+  ConflictError,
   ForbiddenError,
   InternalServerError,
   NotFoundError,
 } from '../../../../src/libs/errors/http.errors';
+import { setUserRepository } from '../../../../src/libs/repositories/user';
 import { itAsOrg } from '../../../helpers/request-org-context';
 
 /** Awaits `promise`, asserts it rejects with an instance of `ErrorType`
@@ -100,10 +103,12 @@ describe('ProjectKnowledgeBaseService', () => {
 
   beforeEach(() => {
     exec = sinon.stub(connectorUtils, 'executeConnectorCommand');
+    setUserRepository({ getAny: async () => ({ _id: OWNER_ID }) } as never);
   });
 
   afterEach(() => {
     sinon.restore();
+    setUserRepository();
   });
 
   describe('ensureLinkedKb', () => {
@@ -229,7 +234,7 @@ describe('ProjectKnowledgeBaseService', () => {
     });
 
     it(
-      'grants the caller as WRITER even when their member row is viewer',
+      'keeps a direct viewer who opens first at READER, whatever a team gives them',
       async () => {
       const viewerCaller = userMember('viewer');
       const otherViewer = userMember('viewer');
@@ -250,7 +255,6 @@ describe('ProjectKnowledgeBaseService', () => {
         HEADERS,
         ORG_ID,
         PROJECT_ID,
-        viewerCaller.id,
       );
 
       expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.deep.equal([
@@ -258,8 +262,7 @@ describe('ProjectKnowledgeBaseService', () => {
           name: `project:${PROJECT_ID}`,
           isHidden: true,
           ownerUserId: OWNER_ID,
-          writerUserIds: [viewerCaller.id],
-          readerUserIds: [otherViewer.id],
+          readerUserIds: [viewerCaller.id, otherViewer.id],
         },
       ]);
     });
@@ -283,6 +286,24 @@ describe('ProjectKnowledgeBaseService', () => {
 
       expect(kbId).to.equal('kb-1');
       expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.have.length(0);
+    });
+
+    it('makes no second KB while the owner\'s restore is open and the linked one is not back with them', async () => {
+      sinon.stub(Project, 'findOne').resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1' }));
+      const linkStub = sinon.stub(Project, 'findOneAndUpdate');
+      exec.withArgs(`${KB_URL}/kb-1`, HttpMethod.GET).resolves(respond(404));
+      const getAny = sinon.stub().resolves({ _id: OWNER_ID, purge: { restoredAt: 7 } });
+      setUserRepository({ getAny } as never);
+
+      await expectRejection(
+        ProjectKnowledgeBaseService.ensureLinkedKb(appConfig, HEADERS, ORG_ID, PROJECT_ID),
+        ConflictError,
+        /try again/,
+      );
+
+      expect(getAny.firstCall.args).to.deep.equal([ORG_ID, OWNER_ID]);
+      expect(bodiesSentTo(exec, `${KB_URL}/`, HttpMethod.POST)).to.have.length(0);
+      expect(linkStub.called).to.equal(false);
     });
 
     it('self-heals a stale link: recreates on 404 and guards the swap on the stale id', async () => {
@@ -579,6 +600,118 @@ describe('ProjectKnowledgeBaseService', () => {
     });
   });
 
+  describe('reconcileUserGrants', () => {
+    const editor = userMember('editor');
+    const viewer = userMember('viewer');
+    const team = teamMember('viewer');
+    const project = makeProject({
+      linkedKnowledgeBaseId: 'kb-1',
+      members: [editor.member, viewer.member, team.member],
+    });
+    const grant = (userId: string, role: string): any => ({ type: 'USER', userId, role });
+
+    function stubList(statusCode: number, permissions: any[]): void {
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.GET).resolves(respond(statusCode, { permissions }));
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.DELETE).resolves(respond(200));
+      exec.withArgs(permissionsUrl('kb-1'), HttpMethod.POST).resolves(respond(200));
+    }
+
+    it('revokes a stray grant and keeps the owner, the members and the teams', async () => {
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(200, [
+        grant(OWNER_ID, 'OWNER'),
+        grant(editor.id, 'WRITER'),
+        grant(viewer.id, 'READER'),
+        grant('stray-1', 'WRITER'),
+        { type: 'TEAM', id: team.id, role: null },
+      ]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
+        { userIds: ['stray-1'], teamIds: [] },
+      ]);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([]);
+    });
+
+    it('lowers a direct viewer who still holds WRITER', async () => {
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant(viewer.id, 'WRITER')]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal([
+        { userIds: [viewer.id], teamIds: [], role: 'READER' },
+      ]);
+    });
+
+    it('keeps a member who was added after the caller read the project', async () => {
+      const added = userMember('editor');
+      sinon.stub(Project, 'findOne').resolves(makeProject({
+        linkedKnowledgeBaseId: 'kb-1', members: [added.member],
+      }));
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant(added.id, 'WRITER')]);
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
+    });
+
+    for (const [label, status, permissions] of [
+      ['refused', 403, []],
+      ['empty', 200, []],
+      ['without the owner', 200, [grant('stray-1', 'WRITER')]],
+    ] as const) {
+      it(`revokes nothing and does not throw when the list is ${label}`, async () => {
+        sinon.stub(Project, 'findOne').resolves(project);
+        stubList(status, [...permissions]);
+
+        await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+        expect(exec.getCalls().map((call) => call.args[1])).to.deep.equal([HttpMethod.GET]);
+      });
+    }
+
+    it('does not throw when the connectors service cannot be reached', async () => {
+      exec.rejects(new Error('socket hang up'));
+
+      await ProjectKnowledgeBaseService.reconcileUserGrants(appConfig, HEADERS, project);
+
+      expect(exec.callCount).to.equal(1);
+    });
+
+    it('checks all projects of the owner once, archived ones too, and again only after an outage', async () => {
+      const list = sinon.stub(getProjectRepository(), 'list');
+      list.callsFake(async (_org, _user, q) => ({
+        rows: (q.skip === 0 ? [{ ...project, linkedKnowledgeBaseId: undefined }] : [project]) as any,
+        total: 101,
+      }));
+      const check = (): Promise<void> =>
+        ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-listed', OWNER_ID);
+      sinon.stub(Project, 'findOne').resolves(project);
+      stubList(503, []);
+      await check();
+      expect(exec.callCount).to.equal(1);
+
+      stubList(200, [grant(OWNER_ID, 'OWNER'), grant('stray-1', 'WRITER')]);
+      await check();
+      await check();
+
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([
+        { userIds: ['stray-1'], teamIds: [] },
+      ]);
+      expect(list.getCalls().map((call) => call.args[2].skip)).to.deep.equal([0, 100, 0, 100]);
+      expect(list.firstCall.args[2]).to.include({ scope: 'mine', includeArchived: true });
+    });
+
+    it('does not throw when the projects cannot be listed', async () => {
+      sinon.stub(getProjectRepository(), 'list').rejects(new Error('down'));
+      await ProjectKnowledgeBaseService.reconcileOwnedOnce(appConfig, HEADERS, 'org-down', OWNER_ID);
+      expect(exec.called).to.equal(false);
+    });
+  });
+
   describe('revokePrincipalPermission', () => {
     const principalId = new mongoose.Types.ObjectId().toString();
 
@@ -703,6 +836,51 @@ describe('ProjectKnowledgeBaseService', () => {
         ),
         ForbiddenError,
       );
+    });
+  });
+
+  describe('restoreOrgVisibility', () => {
+    const orgTeam = [{ userIds: [], teamIds: [`all_${ORG_ID}`] }];
+    const stored = (...visibilities: string[]) => {
+      const find = sinon.stub(Project, 'findOne');
+      visibilities.forEach((visibility, i) =>
+        find.onCall(i).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility })),
+      );
+      exec.resolves(respond(200));
+      return ProjectKnowledgeBaseService.restoreOrgVisibility(appConfig, HEADERS, PROJECT_ID);
+    };
+
+    it('gives the org its grant back while the stored project is org-wide', async () => {
+      await stored('org', 'org');
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal([]);
+    });
+
+    it('grants nothing when the stored project is private', async () => {
+      await stored('private');
+      expect(exec.called).to.equal(false);
+    });
+
+    it('takes the grant away again when the project became private meanwhile', async () => {
+      await stored('org', 'private');
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal(orgTeam);
+    });
+
+    it('takes the grant away again when the second read fails', async () => {
+      const find = sinon.stub(Project, 'findOne');
+      find.onCall(0).resolves(makeProject({ linkedKnowledgeBaseId: 'kb-1', visibility: 'org' }));
+      find.onCall(1).rejects(new Error('database gone'));
+      exec.resolves(respond(200));
+
+      const error = await expectRejection(
+        ProjectKnowledgeBaseService.restoreOrgVisibility(appConfig, HEADERS, PROJECT_ID),
+        Error,
+      );
+
+      expect(error.message).to.equal('database gone');
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.POST)).to.deep.equal(orgTeam);
+      expect(bodiesSentTo(exec, permissionsUrl('kb-1'), HttpMethod.DELETE)).to.deep.equal(orgTeam);
     });
   });
 

@@ -49,3 +49,14 @@ export class OutageLevel {
     this.alerted = false;
   }
 }
+
+/** An `error` listener that logs an outage when it begins and once more if it lasts, not at every reconnect attempt. */
+export const oncePerOutage = (
+  log: (level: 'warn' | 'error', error: unknown) => void,
+): ((error: unknown) => void) => {
+  const outage = new OutageLevel();
+  return (error) => {
+    const level = outage.failed();
+    if (level === 'error' || outage.downMs() === 0) log(level, error);
+  };
+};

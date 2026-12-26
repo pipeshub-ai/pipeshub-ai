@@ -581,9 +581,10 @@ def kb_folder_statements() -> list[str]:
 
 
 def read_statements() -> list[str]:
-    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``)."""
+    """The access check's kg read: the literal check is composed at import with the listing's seek of an id in another collection (``kg.listing.held_elsewhere``), and the
+    epoch and the connector's classes with the drainer's read of the epoch (``kg.drainer.EPOCH_SQL``)."""
     r = importlib.import_module("app.services.graph_db.postgres.kg.read")
-    return [r.LITERALS]
+    return [r.LITERALS, r.EPOCH, r.CLASSES_AT]
 
 
 def gone_statements() -> list[str]:

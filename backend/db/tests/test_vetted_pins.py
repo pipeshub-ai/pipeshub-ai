@@ -16,10 +16,10 @@ import psycopg
 import pytest
 from psycopg import errors as pg
 
-from db import bootstrap_roles, vetted_harness
+from db import vetted_harness
 from db.lib import vetted
 
-from .conftest import EXTENSIONS, VETTED, _drop_roles, run_migrate
+from .conftest import VETTED, _drop_roles, fresh_database, run_migrate
 from .rls_fixture import ORG_A, ORG_B
 from .test_vetted import DB_NAME, SCHEMA_SQL, install
 from .test_vetted import FNS as _FNS
@@ -34,12 +34,7 @@ SERVICES = ("pipeshub_node", "pipeshub_connectors", "pipeshub_indexing", "pipesh
 
 @pytest.fixture(scope="module")
 def pdb(cluster):
-    with cluster.admin() as admin:
-        admin.execute(f"DROP DATABASE IF EXISTS {DB} WITH (FORCE)")
-        _drop_roles(admin)
-        admin.execute(f"CREATE DATABASE {DB}")
-    with cluster.admin(DB) as admin:
-        bootstrap_roles.bootstrap(admin, ["kt", "ku", *VETTED], extensions=EXTENSIONS)
+    fresh_database(cluster, DB, ["kt", "ku", *VETTED])
     r = run_migrate(cluster.url(DB, "pipeshub_migrate"), PG_MIGRATE_SURFACE_CHECK="skip")
     assert r.returncode == 0, r.stdout
     with cluster.admin(DB) as admin:

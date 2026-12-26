@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import IO, TYPE_CHECKING, Any, cast
 
+from app.agent_loop_lib.sandbox.capacity import broker_detail
 from app.agent_loop_lib.sandbox.coding.egress_firewall import (
     build_firewall_rules_script,
     new_firewall_token,
@@ -120,6 +121,7 @@ if TYPE_CHECKING:
         Sequence,
     )
 
+    from app.agent_loop_lib.sandbox.capacity import SandboxCapacity
     from app.harness.sandbox.docker_client import DockerClientProvider
     from app.harness.sandbox.docker_egress import DockerEgressWiring
     from app.harness.sandbox.engine_images import EngineImageAvailability
@@ -245,7 +247,7 @@ class DockerCapabilities:
     unsafe_runsc: tuple[str, ...] = ()
     # Runtimes the daemon has that the operator withheld from the broker (``SANDBOX_WITHHOLD_RUNTIMES``).
     withheld: frozenset[str] = frozenset()
-    # Whether the daemon's runsc entry carries ``--oci-seccomp`` (``runsc_oci_seccomp``).
+    # Whether runsc runs with ``--oci-seccomp``, by its flag or its release's default (``runsc_oci_seccomp``).
     runsc_oci_seccomp: bool = False
 
     @property
@@ -428,6 +430,7 @@ class DockerSandboxBroker:
         workspace_quota_mb: int | None = None,
         workspace_check_s: float = WORKSPACE_CHECK_S,
         max_sandboxes: int | None = None,
+        capacity: SandboxCapacity | None = None,
         metrics: BrokerMetrics = NOOP_BROKER_METRICS,
         monotonic: Callable[[], float] = time.monotonic,
         withheld_runtimes: frozenset[str] = frozenset(),
@@ -512,7 +515,10 @@ class DockerSandboxBroker:
         self.pool = WarmPool(self, warm_pool or WarmPoolConfig(ceiling=0), clock=clock, log=self._log, metrics=metrics)
         # BU-04: each sandbox's seconds from its bind to a run until the run (or the broker) lets it go.
         self.meter = SandboxMeter(metrics, monotonic=monotonic, log=self._log)
-        self._cap = SandboxCap(max_sandboxes, self._live_sandboxes)
+        # The install's ceiling, sized from this daemon as the app sizes its own (ADR-CAP-02); ``max_sandboxes`` is a
+        # fixed one.
+        self._capacity = capacity
+        self._cap = SandboxCap(capacity.ceiling if capacity is not None else max_sandboxes, self._live_sandboxes)
 
     @classmethod
     async def create(
@@ -542,6 +548,7 @@ class DockerSandboxBroker:
         workspace_quota_mb: int | None = None,
         workspace_check_s: float = WORKSPACE_CHECK_S,
         max_sandboxes: int | None = None,
+        capacity: SandboxCapacity | None = None,
         metrics: BrokerMetrics = NOOP_BROKER_METRICS,
         monotonic: Callable[[], float] = time.monotonic,
         withheld_runtimes: frozenset[str] = frozenset(),
@@ -552,7 +559,7 @@ class DockerSandboxBroker:
             provider=provider,
             clock=clock,
             ids=ids,
-            capabilities=await probe(provider, withheld=withheld_runtimes),
+            capabilities=await probe(provider, withheld=withheld_runtimes, runsc_release=runsc_release),
             withheld_runtimes=withheld_runtimes,
             allowed_images=allowed_images,
             egress_network=egress_network,
@@ -575,6 +582,7 @@ class DockerSandboxBroker:
             workspace_quota_mb=workspace_quota_mb,
             workspace_check_s=workspace_check_s,
             max_sandboxes=max_sandboxes,
+            capacity=capacity,
             metrics=metrics,
             monotonic=monotonic,
             write_bound=write_bound,
@@ -662,7 +670,7 @@ class DockerSandboxBroker:
         return self._endpoint
 
     async def health(self) -> BrokerHealth:
-        caps = await probe(self._provider, withheld=self._withheld)
+        caps = await probe(self._provider, withheld=self._withheld, runsc_release=self._runsc_release)
         if caps != self._caps:
             self._log.info("broker.capabilities_changed", **caps.detail(), modes=sorted(caps.modes()))
             if caps.gvisor_without_syscall_filter != self._caps.gvisor_without_syscall_filter:
@@ -674,6 +682,8 @@ class DockerSandboxBroker:
             PERSISTENT_MOUNTS: str(bool(self._data_volume)).lower(),
             ENGINE_SANDBOX: ENGINE_SANDBOX_READY if self._egress is not None else ENGINE_SANDBOX_MISSING,
         }
+        if self._capacity is not None:
+            detail.update(broker_detail(self._capacity))
         if self.pool.enabled and caps.reachable:
             detail.update(self.pool.detail(await self.pool.capacity()))
         if self._engine_images is not None and caps.reachable:
@@ -1141,7 +1151,7 @@ class DockerSandboxBroker:
         if image is None or not self._data_volume:
             return False
         try:
-            exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", f"{_HELPER_MOUNT}/{self._volume_key(source)}"])
+            exit_code = await self._erase_folder(image, f"{_HELPER_MOUNT}/{self._volume_key(source)}")
         except Exception as exc:
             self._log.warning("sandbox.quota_erase_failed", errorType=type(exc).__name__)
             return False
@@ -1362,9 +1372,23 @@ class DockerSandboxBroker:
 
     async def prepull_engine_images(self) -> tuple[str, ...]:
         """The pinned engine images this daemon lacks, pulled now from their registry (C5.01); the images pulled."""
-        if self._engine_images is None or not self.capabilities.reachable:
+        if not self.capabilities.reachable:
             return ()
-        return await self._engine_images.prepull()
+        pulled = await self._engine_images.prepull() if self._engine_images is not None else ()
+        return (*pulled, *await self._prepull_eraser_image())
+
+    async def _prepull_eraser_image(self) -> tuple[str, ...]:
+        """The data-volume helper's image when this daemon lacks it (a replaced pod's fresh daemon): it may be no
+        engine's, and is the one erasure and workspace copies run. A failed pull is logged; its use pulls again."""
+        image = self._erase_image()
+        if image is None or not self._data_volume or await self._provider.ensure_image(image):
+            return ()
+        try:
+            await self._provider.pull_image(image)
+        except Exception as exc:
+            self._log.warning("broker.helper_image_prepull_failed", errorType=type(exc).__name__)
+            return ()
+        return (image,)
 
     async def _admit_image(self, spec: SandboxSpec) -> None:
         """Present (pulled if not), and not a candidate build: a candidate retagged by hand under an allowlisted
@@ -1761,7 +1785,7 @@ class DockerSandboxBroker:
         image = self._erase_image()
         if image is None:
             raise PolicyUnenforceable("no image to run the eraser with", reason="image_missing")
-        exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+        exit_code = await self._erase_folder(image, folder)
         if exit_code not in (0, 3):
             raise SandboxError(f"erasing a session folder exited {exit_code}")
         self._log.info("broker.session_erased", orgId=org_id, sessionId=session_id, found=exit_code == 0)
@@ -1782,7 +1806,7 @@ class DockerSandboxBroker:
             if image is None:
                 raise PolicyUnenforceable("no image to run the eraser with", reason="image_missing")
             folder = f"{_HELPER_MOUNT}/{self._volume_key(org_id)}"
-            exit_code = await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+            exit_code = await self._erase_folder(image, folder)
             if exit_code not in (0, 3):
                 raise SandboxError(f"erasing an org's folders exited {exit_code}")
             folders = 1 if exit_code == 0 else 0
@@ -1793,8 +1817,27 @@ class DockerSandboxBroker:
         allowed = self._policy.allowed_images
         return self._helper_image or (min(allowed) if allowed else None)
 
+    async def _erase_folder(self, image: str, folder: str) -> int:
+        """Erase ``folder`` of the data volume: the eraser's exit code (0 erased, 3 nothing there).
+
+        A daemon with no data volume holds none of the data (a replaced pod's fresh daemon): that is exit 3, said
+        so in the log as ``volume_absent``, and the eraser never runs (its mount would create the volume). Only the
+        daemon's own "no such volume" counts: any other answer is raised, and the erasure is retried. The eraser's
+        image comes from the registry like an engine image's does (a fresh daemon has none)."""
+        try:
+            await self._blocking(self._client().api.inspect_volume, self._data_volume)
+        except Exception as exc:
+            if not _is_not_found(exc):
+                raise
+            self._log.info("broker.erase_nothing_to_erase", reason="volume_absent", volume=self._data_volume)
+            return 3
+        return await self._run_helper(image, ["sh", "-c", _ERASE, "erase", folder])
+
     async def _run_helper(self, image: str, command: list[str]) -> int:
-        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user)."""
+        """Run ``command`` once in a helper with the data volume at ``/data`` (no network, sandbox user). The image
+        is pulled first when the daemon lacks it, for every caller."""
+        if not await self._provider.ensure_image(image):
+            await self._provider.pull_image(image)
         host_config = self._client().api.create_host_config(
             mounts=[{"Type": "volume", "Source": self._data_volume, "Target": _HELPER_MOUNT, "VolumeOptions": {"NoCopy": True}}],
             read_only=True,
@@ -1807,17 +1850,30 @@ class DockerSandboxBroker:
             network_mode="none",
         )
         self._policy.check(image=image, user=SANDBOX_USER, host_config=host_config)
-        created = await self._blocking(
-            self._client().api.create_container,
-            image,
-            command=command,
-            entrypoint=[],
-            user=SANDBOX_USER,
-            labels={**self._owned, self._labels.role: "helper",
-                    self._labels.created: str(int(self._clock.now().timestamp()))},
-            host_config=host_config,
-            network_disabled=True,
-        )
+
+        async def create() -> dict[str, Any]:
+            return cast("dict[str, Any]", await self._blocking(
+                self._client().api.create_container,
+                image,
+                command=command,
+                entrypoint=[],
+                user=SANDBOX_USER,
+                labels={**self._owned, self._labels.role: "helper",
+                        self._labels.created: str(int(self._clock.now().timestamp()))},
+                host_config=host_config,
+                network_disabled=True,
+            ))
+
+        try:
+            created = await create()
+        except Exception as exc:
+            # The provider's cache said present but the daemon lost the image (pruned while the broker runs): pull
+            # it and create once more. A second "no such image" is raised, and the erasure retries later.
+            if not _is_not_found(exc):
+                raise
+            self._log.warning("broker.helper_image_missing_repulled", errorType=type(exc).__name__)
+            await self._provider.pull_image(image)
+            created = await create()
         helper = cast("str", created["Id"])
         try:
             await self._blocking(self._client().api.start, helper)
@@ -2513,8 +2569,11 @@ def _runtime_args(entry: object) -> object:
     return cast("dict[str, object]", entry).get("runtimeArgs") if isinstance(entry, dict) else None
 
 
-async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset()) -> DockerCapabilities:
-    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error."""
+async def probe(
+    provider: DockerClientProvider, *, withheld: frozenset[str] = frozenset(), runsc_release: str | None = None
+) -> DockerCapabilities:
+    """What this daemon offers, less the runtimes the operator ``withheld``; unreachable is a result, not an error.
+    ``runsc_release``, the release the installer recorded, is what tells runsc's default syscall filter."""
     try:
         client = provider.client
         version = await provider.run_blocking(client.version)
@@ -2531,7 +2590,7 @@ async def probe(provider: DockerClientProvider, *, withheld: frozenset[str] = fr
         exec_transport="unix" if endpoint.unix_path else "tcp",
         withheld=frozenset(runtimes) & withheld,
         unsafe_runsc=unsafe_runsc_args(_runtime_args(runtimes.get("runsc"))),
-        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc"))),
+        runsc_oci_seccomp=runsc_oci_seccomp(_runtime_args(runtimes.get("runsc")), runsc_release),
         memory_mb=memory // (1024 * 1024) if isinstance(memory, int) else 0,
     )
 

@@ -115,7 +115,7 @@ async def test_a_holder_that_stops_renewing_costs_one_compute_when_its_lease_end
 
 
 async def test_a_waiter_outlasts_wait_s_while_the_holder_is_alive_and_pays_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QA-S7a-5: a rate-limited provider keeps the holder longer than any fixed wait; the waiter still pays 0."""
+    """A rate-limited provider keeps the holder longer than any fixed wait; the waiter still pays 0."""
     store, locks = MemoryResultStore(), InProcessLocks()
     a, b = PaidResultCache(store, locks), PaidResultCache(store, locks)
     paid = 0

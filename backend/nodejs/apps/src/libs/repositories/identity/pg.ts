@@ -319,12 +319,21 @@ export class PgIdentityPort implements IdentityPort, Importable {
     );
     if (updated > 0) return;
     if (ip === null) throw new ValidationError('ipAddress is required', []);
-    await this.createWithPassword({
+    const outcome = await this.createWithPassword({
       userId,
       orgId,
       hashedPassword,
       ipAddress: ip,
     });
+    if (outcome === 'created') return;
+    // A row that already holds a password appeared between the update and the insert: saving a password replaces it.
+    await this.changed(
+      userId,
+      orgId,
+      `/* pipeshub:identity.credential_save_password */ UPDATE identity.user_credentials SET password_hash = $3,
+         ip_address = COALESCE($4, ip_address), updated_at = now() WHERE org_id = $1 AND user_id = $2::text`,
+      [hashedPassword, ip],
+    );
   }
 
   async createWithPassword(input: {
@@ -332,16 +341,24 @@ export class PgIdentityPort implements IdentityPort, Importable {
     orgId: string;
     hashedPassword: string;
     ipAddress: string | undefined;
-  }): Promise<void> {
+  }): Promise<'created' | 'existing'> {
     if (input.ipAddress === undefined || input.ipAddress === '')
       throw new ValidationError('ipAddress is required', []);
-    await this.changed(
+    // One statement: a password already stored for the account is never written over. A row with no password (a
+    // sign-in code anyone can request for the address) takes this one, with this request's address, so a public
+    // code request made just after the account was saved cannot make its create fail, and 'created' always means
+    // the password and the address given here are stored (savePassword returns on it).
+    const written = await this.changed(
       input.userId,
       input.orgId,
-      `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials (org_id, user_id, password_hash, ip_address)
-        VALUES ($1, $2, $3, $4)`,
+      `/* pipeshub:identity.credential_create */ INSERT INTO identity.user_credentials AS c (org_id, user_id, password_hash, ip_address)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (org_id, user_id) DO UPDATE SET password_hash = excluded.password_hash,
+          ip_address = excluded.ip_address, updated_at = now()
+        WHERE c.password_hash IS NULL`,
       [input.hashedPassword, stripNul(input.ipAddress, 'identity', 'ip')],
     );
+    return written > 0 ? 'created' : 'existing';
   }
 
   touchOnRefresh(

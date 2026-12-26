@@ -120,7 +120,7 @@ export class ChatKbFiltersMigration {
 
     try {
       await setMigrationFlag(this.kvStore, configPaths.chatKbFiltersMigration, 'true');
-      this.logger.info('✅ Chat KB-filters migration finished', {
+      this.logger.info('Chat KB-filters migration finished', {
         conversationsUpdated,
         messagesUpdated,
       });

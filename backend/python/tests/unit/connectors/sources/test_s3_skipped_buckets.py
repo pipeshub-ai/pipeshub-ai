@@ -768,7 +768,7 @@ class TestErrorTextIsNeverLogged:
         s3_connector._sync_bucket = sync_bucket
         with caplog.at_level(logging.DEBUG):
             await _run_buckets(s3_connector, names)
-        failure_line(caplog.records, "connector.bucket_sync_failed", "internal", logging.ERROR)
+        failure_line(caplog.records, "connector.bucket_sync_failed", "internal", logging.WARNING)
         assert_text_free(caplog.records, SECRET, "internal.example", "arn:aws")
 
     @pytest.mark.asyncio

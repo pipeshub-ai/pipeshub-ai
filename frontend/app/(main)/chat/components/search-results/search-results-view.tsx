@@ -10,6 +10,8 @@ import { SearchDegradedNote } from '../message-area/search-degraded-note';
 import { AccessNotices, readAccessNotices } from '@/app/components/feedback/access-notice';
 import { LimitedSourcesNote } from '@/app/components/license-notices/limited-sources-note';
 import { ICON_SIZES } from '@/lib/constants/icon-sizes';
+import { SkeletonBar, SkeletonGlyph } from '@/app/components/ui/list-skeleton';
+import { SrLabel } from '@/app/components/data-display/page-skeletons';
 import { useChatStore } from '@/chat/store';
 import { useCitationActions } from '../message-area/response-tabs/citations/use-citation-actions';
 import { SearchResultCard } from './search-result-card';
@@ -46,6 +48,7 @@ import {
 function SearchResultSkeleton() {
   return (
     <Flex
+      aria-hidden="true"
       direction="column"
       gap="3"
       style={{
@@ -57,71 +60,15 @@ function SearchResultSkeleton() {
     >
       <Flex align="center" justify="between">
         <Flex align="center" gap="2">
-          <Box
-            style={{
-              width: 16,
-              height: 16,
-              borderRadius: 'var(--radius-1)',
-              backgroundColor: 'var(--olive-4)',
-              animation: 'pulse 1.5s ease-in-out infinite',
-            }}
-          />
-          <Box
-            style={{
-              width: 80,
-              height: 12,
-              borderRadius: 'var(--radius-1)',
-              backgroundColor: 'var(--olive-4)',
-              animation: 'pulse 1.5s ease-in-out infinite',
-            }}
-          />
+          <SkeletonGlyph size={16} />
+          <SkeletonBar width={80} />
         </Flex>
-        <Box
-          style={{
-            width: 40,
-            height: 12,
-            borderRadius: 'var(--radius-1)',
-            backgroundColor: 'var(--olive-4)',
-            animation: 'pulse 1.5s ease-in-out infinite',
-          }}
-        />
+        <SkeletonBar width={40} />
       </Flex>
-      <Box
-        style={{
-          width: '70%',
-          height: 16,
-          borderRadius: 'var(--radius-1)',
-          backgroundColor: 'var(--olive-4)',
-          animation: 'pulse 1.5s ease-in-out infinite',
-        }}
-      />
-      <Box
-        style={{
-          width: '100%',
-          height: 12,
-          borderRadius: 'var(--radius-1)',
-          backgroundColor: 'var(--olive-4)',
-          animation: 'pulse 1.5s ease-in-out infinite',
-        }}
-      />
-      <Box
-        style={{
-          width: '90%',
-          height: 12,
-          borderRadius: 'var(--radius-1)',
-          backgroundColor: 'var(--olive-4)',
-          animation: 'pulse 1.5s ease-in-out infinite',
-        }}
-      />
-      <Box
-        style={{
-          width: 100,
-          height: 22,
-          borderRadius: 'var(--radius-2)',
-          backgroundColor: 'var(--olive-4)',
-          animation: 'pulse 1.5s ease-in-out infinite',
-        }}
-      />
+      <SkeletonBar width="70%" />
+      <SkeletonBar width="100%" />
+      <SkeletonBar width="90%" />
+      <SkeletonBar width={100} style={{ height: 22 }} />
     </Flex>
   );
 }
@@ -162,7 +109,7 @@ export function SearchResultsView() {
 
   // The notices describe the answer on screen: the first search's, or the one from searching everything.
   const responseNow = (widenedNow ? widenedNow.response : searchResponseMeta?.searchResponse) as
-    | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean }
+    | { unindexedMatches?: UnindexedMatch[]; accessNotices?: unknown; searchDegraded?: boolean; storageIncomplete?: boolean }
     | undefined;
   // A Source filter the page applies itself applies to the name-only matches too, by the apps of the results that
   // showed it: a name-only match names its app by the app's own name, not by its type.
@@ -461,7 +408,8 @@ export function SearchResultsView() {
           maskImage: 'linear-gradient(to bottom, black calc(100% - var(--space-7)), transparent)',
         }}
       >
-        {!isSearching && !searchError && responseNow?.searchDegraded === true && (
+        {/* A timeline answer storage left incomplete carries storageIncomplete without searchDegraded. */}
+        {!isSearching && !searchError && (responseNow?.searchDegraded === true || responseNow?.storageIncomplete === true) && (
             <SearchDegradedNote />
           )}
 
@@ -476,11 +424,12 @@ export function SearchResultsView() {
 
         {/* Loading state */}
         {isSearching && (
-          <>
+          <Flex direction="column" gap="2" aria-busy="true" style={{ position: 'relative' }}>
+            <SrLabel />
             <SearchResultSkeleton />
             <SearchResultSkeleton />
             <SearchResultSkeleton />
-          </>
+          </Flex>
         )}
 
         {/* Error state */}

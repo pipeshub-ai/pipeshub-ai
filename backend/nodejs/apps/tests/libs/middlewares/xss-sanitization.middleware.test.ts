@@ -20,7 +20,7 @@ function createMockRequest(overrides: Record<string, any> = {}): any {
     body: {},
     params: {},
     query: {},
-    path: '/test',
+    path: '/api/v1/test',
     method: 'GET',
     ip: '127.0.0.1',
     get: sinon.stub(),
@@ -575,6 +575,24 @@ describe('XSS Sanitization Middleware', () => {
       const error = next.firstCall.args[0]
       expect(error).to.be.instanceOf(BadRequestError)
     })
+  })
+
+  it('leaves the search of the agents list as typed, and still checks its other query values', () => {
+    for (const search of ['<b>', 'onboarding=2026', 'a < b > c']) {
+      const req = createMockRequest({ path: '/api/v1/agents', query: { search, sort_by: 'name' } })
+      const next = createMockNext()
+      xssSanitizationMiddleware(req, createMockResponse(), next)
+      expect(next.firstCall.args, search).to.have.length(0)
+      expect(req.query).to.deep.equal({ search, sort_by: 'name' })
+    }
+    for (const [path, query] of [
+      ['/api/v1/agents', { search: 'a', sort_by: '<b>' }],
+      ['/api/v1/agents/k1/conversations', { search: '<b>' }],
+    ] as const) {
+      const next = createMockNext()
+      xssSanitizationMiddleware(createMockRequest({ path, query }), createMockResponse(), next)
+      expect(next.firstCall.args[0], path).to.be.instanceOf(BadRequestError)
+    }
   })
 
   // -----------------------------------------------------------------------
@@ -1139,6 +1157,23 @@ describe('XSS Sanitization Middleware', () => {
       expect(entities.body.received.params.arguments.query).to.equal(question)
     })
 
+    it('accepts source text in the MCP code tools\' fields, unchanged, but not in their other fields', async () => {
+      const cases: Array<[string, Record<string, string>]> = [
+        ['pipeshub_code_semantic_search', { query: 'File "<module>", line 3: ForeignKey(on_delete=CASCADE)' }],
+        ['pipeshub_code_search', { pattern: 'vector<int>::push_back', path: 'src/a<b>.cpp' }],
+        ['pipeshub_code_read', { qualified_name: 'operator<<', file_path: 'src/a<b>.cpp' }],
+        ['pipeshub_code_outline', { file_path: 'src/a<b>.cpp' }],
+      ]
+      for (const [tool, args] of cases) {
+        const ok = await post('/mcp', toolCall(tool, { repo: 'r', ...args }))
+        expect(ok.status, tool).to.equal(200)
+        expect(ok.body.received.params.arguments, tool).to.include(args)
+
+        const bad = await post('/mcp', toolCall(tool, { ...args, repo: '<script>alert(1)</script>' }))
+        expect(bad.status, tool).to.equal(400)
+      }
+    })
+
     it('accepts markup in the pattern of POST /api/v1/search/grep, unchanged, but not in its other fields', async () => {
       const ok = await post('/api/v1/search/grep', { pattern: '<div class="x">' })
       expect(ok.status).to.equal(200)
@@ -1291,6 +1326,31 @@ describe('XSS Sanitization Middleware', () => {
       )
 
       expect(resp.status).to.equal(400)
+    })
+
+    it('passes the OpenAI-compatible chat through unchanged, and only its two chat routes', async () => {
+      const sent = {
+        messages: [{ role: 'user', content: 'is 5 > 3? <script>alert(1)</script> & List<String>' }],
+      }
+      for (const path of ['/api/v1/openai/chat/completions', '/api/v1/openai/responses', '/api/v1/openai/responses/']) {
+        const { status, body } = await post(path, sent)
+        expect(status, path).to.equal(200)
+        expect(body.received, path).to.deep.equal(sent)
+      }
+      expect((await post('/api/v1/openai/files', sent)).status).to.equal(400)
+      expect((await post('/api/v1/openai/responses/x', sent)).status).to.equal(400)
+    })
+
+    it('never refuses the address of a page, and still checks everything the server answers itself', async () => {
+      const query = `?q=${encodeURIComponent('<b>Ada</b>')}`
+      for (const page of ['/', '/chat', '/login', '/oauth/authorize', '/apiary', '/versions']) {
+        expect((await fetch(`${baseUrl}${page}${query}`)).status, page).to.equal(200)
+      }
+      for (const path of ['/api/v1/users', '/API/v1/users', '/mcp', '/v1/models', '/slack/events', '/.well-known/x']) {
+        expect((await fetch(`${baseUrl}${path}${query}`)).status, path).to.equal(400)
+      }
+      // A page is only ever loaded: anything sent is checked wherever it goes.
+      expect((await post('/chat', { note: '<b>x</b>' })).status).to.equal(400)
     })
 
     it('leaves the web chat route as it was: skipped entirely', async () => {

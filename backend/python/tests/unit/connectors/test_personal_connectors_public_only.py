@@ -77,6 +77,7 @@ _PUBLIC_ONLY_ELSEWHERE = {
 _FIXED_VENDOR_HOST = {
     "cloudflare_r2": "r2.cloudflarestorage.com built from a validated account id",
     "atlassian/jira_cloud_personal": "atlassian_cloud_site_root accepts *.atlassian.net or an operator-allowed host",
+    "box_personal": "api.box.com; downloads follow the link Box returns, fetched public-only",
     "dropbox_individual": "api.dropboxapi.com",
     "github": "api.github.com",
     "google/drive/individual": "googleapis.com",

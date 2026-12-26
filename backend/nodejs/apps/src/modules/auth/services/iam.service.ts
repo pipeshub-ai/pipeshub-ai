@@ -94,7 +94,11 @@ export class IamService {
     }
   }
 
-  async getUserByEmail(email: string, authServiceToken: string) {
+  async getUserByEmail(
+    email: string,
+    authServiceToken: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each caller reads the fields it needs
+  ): Promise<{ statusCode: number; data: Record<string, any> }> {
     try {
       const config = {
         method: 'get',
@@ -109,13 +113,17 @@ export class IamService {
       };
 
       const response = await axios(config);
-      const users = response.data;
+      const users = response.data as
+        Record<string, unknown>[] | null | undefined;
 
-      if (!users || users.length === 0) {
+      // An account that can still be used goes before a disabled one at the same address.
+      const user =
+        users?.find((found) => found.isDisabled !== true) ?? users?.[0];
+      if (!user) {
         // throw new NotFoundError('Account not found');
         return { statusCode: 404, data: { message: 'Account not found' } };
       }
-      return { statusCode: 200, data: users[0] };
+      return { statusCode: 200, data: user };
     } catch (error) {
       if (axios.isAxiosError(error)) {
         throw new AxiosError(

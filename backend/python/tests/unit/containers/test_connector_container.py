@@ -390,7 +390,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.info.assert_any_call("✅ All team migration already completed")
+        logger.info.assert_any_call("All team migration already completed")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -419,7 +419,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: DB error")
+        logger.error.assert_any_call("All team migration failed: DB error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})
@@ -432,7 +432,7 @@ class TestAllTeamMigration:
         result = await initialize_container(container)
 
         assert result is True
-        logger.error.assert_any_call("❌ All team migration failed: Unknown error")
+        logger.error.assert_any_call("All team migration failed: Unknown error")
 
     @pytest.mark.asyncio
     @patch.dict(os.environ, {"DATA_STORE": "arangodb"})

@@ -1,7 +1,9 @@
+import type { SourcesGiven } from '../../agent-harness/domain/sources-given';
 import { Readable } from 'stream';
 import { Response } from 'express';
 import { Logger } from '../../../libs/services/logger.service';
 import { GatewayTimeoutError } from '../../../libs/errors/http.errors';
+import { classifyError, levelFor } from '../../../libs/utils/error-class';
 import {
   IAIModel,
   IAIResponse,
@@ -146,6 +148,12 @@ export const STOPPED_FRAME = runErrorFrame(
 /** This process is shutting down: the run stopped and its partial answer was saved. */
 export const SHUTDOWN_FRAME = runErrorFrame(
   'PipesHub is restarting. Your answer so far was saved.',
+  'abort',
+);
+
+/** This process is shutting down during a regeneration: the answer it was to replace stays. */
+export const REGENERATE_SHUTDOWN_FRAME = runErrorFrame(
+  CHAT_ERROR_MESSAGES.interrupted,
   'abort',
 );
 
@@ -926,6 +934,11 @@ export class TurnStreamPump {
     this.o.run = { ...this.o.run, earlierResults: true };
   }
 
+  /** What the earlier answers the turn's model was given used: the answer the pump writes keeps it. Called with the above. */
+  markSourcesGiven(sourcesGiven: SourcesGiven): void {
+    this.o.run = { ...this.o.run, sourcesGiven };
+  }
+
   private claim(): boolean {
     if (this.finished) return false;
     this.finished = true;
@@ -1286,12 +1299,16 @@ export class TurnStreamPump {
       }
       cause = inner;
     }
-    // The end line already reported the failure; a second failure, marking it, is said here.
+    // The end line already reported the failure; a second failure, marking it, is said here, at its class's level: a
+    // chat deleted while the answer streamed refuses this write too, and that is not our fault.
     if (cause !== error) {
-      logger.error('Failed to mark the unsaved answer as failed', {
-        conversationId: conversation._id,
-        error: cause,
-      });
+      logger[levelFor(classifyError(cause))](
+        'Failed to mark the unsaved answer as failed',
+        {
+          conversationId: conversation._id,
+          error: cause,
+        },
+      );
     }
     return {
       outcome: 'failed',

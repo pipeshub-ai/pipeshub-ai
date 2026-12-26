@@ -63,6 +63,31 @@ def held_permission_skips() -> set[str] | None:
     return _held_permission_skips.get()
 
 
+# The records a connector withheld on purpose in the current reindex batch (left NOT_STARTED, not to be queued this
+# round: an issue that moved to another repository, say). The batch's recovery, which reindexes as stored what a failed
+# connector left NOT_STARTED, leaves these alone.
+_withheld_from_reindex: ContextVar[set[str] | None] = ContextVar("withheld_from_reindex", default=None)
+
+
+@contextmanager
+def reindex_withhold_scope() -> Iterator[set[str]]:
+    """A reindex batch's scope: yields the ids its connector withholds (``withhold_from_reindex``)."""
+    withheld: set[str] = set()
+    token = _withheld_from_reindex.set(withheld)
+    try:
+        yield withheld
+    finally:
+        _withheld_from_reindex.reset(token)
+
+
+def withhold_from_reindex(record_id: str) -> None:
+    """Note that the connector leaves this record unqueued this round on purpose. Outside a reindex batch it does
+    nothing."""
+    withheld = _withheld_from_reindex.get()
+    if withheld is not None:
+        withheld.add(record_id)
+
+
 class RecordOutcome(StrEnum):
     NEW = "new"                # not stored before, or stored only as a placeholder
     UPDATED = "updated"        # stored before; its source revision changed, or it came back from the trash
@@ -86,6 +111,8 @@ class SyncRunStats:
     records: Counter[RecordOutcome] = field(default_factory=Counter)
     skipped: Counter[SkipReason] = field(default_factory=Counter)
     backoff_wait_s: float = 0.0
+    # Folders, users, items or pages that failed while the run went on (``error_class.log_skipped_part``).
+    parts_failed: int = 0
 
     def add(self, other: "SyncRunStats") -> None:
         """Fold a committed transaction's record counts into this tally."""
@@ -99,6 +126,7 @@ class SyncRunStats:
             "records_skipped": self.skipped.total() or None,
             **{f"skipped_{reason}": self.skipped[reason] or None for reason in SkipReason},
             "backoff_wait_ms": round(self.backoff_wait_s * 1000) or None,
+            "parts_failed": self.parts_failed or None,
         }
 
 
@@ -115,6 +143,13 @@ def current_run_stats() -> SyncRunStats | None:
 
 def reset_run_stats(token: Token) -> None:
     _run_stats.reset(token)
+
+
+def note_skipped_part() -> None:
+    """Count a part of the source this run failed on and went past. Outside a run it does nothing."""
+    stats = _run_stats.get()
+    if stats is not None:
+        stats.parts_failed += 1
 
 
 def note_backoff_wait(seconds: float) -> None:

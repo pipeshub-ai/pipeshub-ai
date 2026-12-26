@@ -35,14 +35,32 @@ export interface SessionContext {
   ownerId: string;
   /** Shared with at least one participant now. */
   shared: boolean;
+  /**
+   * The chat was somebody else's before it was `ownerId`'s, so the session's workspace and earlier turns are not theirs:
+   * its owner's runs are told apart from those, and work beside them, as a collaborator's do.
+   */
+  takenOver?: boolean;
   /** Everyone a run was admitted for in this session so far. */
   actors: readonly string[];
+  /** Someone but this run's actor wrote a turn of its history: in the ordinary chat loop, which admits no run. */
+  othersWrote?: boolean;
 }
+
+/** Whether any of `turns` is someone's other than `actorId`'s, of a session `ownerId` owns. */
+export const writtenByOthers = (
+  turns: readonly HistoryTurnEntry[],
+  actorId: string,
+  ownerId: string,
+): boolean => {
+  const actor = principalRefFor(actorId);
+  const owner = principalRefFor(ownerId);
+  return turns.some((turn) => (turn['sender'] ?? owner) !== actor);
+};
 
 /**
  * The audience of a run `actorId` sends as `role`, or null when the run is in
- * a personal context (owner, never shared, nobody else ever ran there): such a
- * run sees its whole session, as before SS2. `ownRunIds` oldest first;
+ * a personal context (its owner from the start, never shared, nobody else ever
+ * ran or wrote there): such a run sees its whole session, as before SS2. `ownRunIds` oldest first;
  * `visibleRunIds` the foreign runs whose label passed (own ones are dropped).
  */
 export function runAudience(
@@ -55,6 +73,8 @@ export function runAudience(
   const shared =
     role === 'collaborator' ||
     context.shared ||
+    context.takenOver === true ||
+    context.othersWrote === true ||
     context.actors.some((actor) => actor !== actorId);
   if (!shared) return null;
   const ownRuns = [...new Set(ownRunIds.slice(-MAX_OWN_RUNS))].sort();
@@ -64,7 +84,7 @@ export function runAudience(
     .sort()
     .slice(0, MAX_VISIBLE_RUNS);
   return {
-    sessionRole: role,
+    sessionRole: context.takenOver === true ? 'collaborator' : role,
     ownerRef: principalRefFor(context.ownerId),
     ownRuns,
     ...(visibleRuns.length > 0 ? { visibleRuns } : {}),
@@ -166,26 +186,27 @@ export function projectHistoryTurns(
 
 /**
  * The one projection rule (SS2, SS3): `own` items mapped by `keep`, each run
- * of consecutive foreign items replaced once by `stub()`.
+ * of consecutive foreign items replaced once by `stub(run)`.
  */
 export function projectTurns<T, U>(
   items: readonly T[],
   isOwn: (item: T) => boolean,
   keep: (item: T) => U,
-  stub: () => U[],
+  stub: (run: readonly T[]) => U[],
 ): U[] {
   const projected: U[] = [];
-  let inForeign = false;
+  let run: T[] = [];
+  const closeRun = (): void => {
+    if (run.length > 0) projected.push(...stub(run));
+    run = [];
+  };
   for (const item of items) {
     if (isOwn(item)) {
+      closeRun();
       projected.push(keep(item));
-      inForeign = false;
-      continue;
-    }
-    if (inForeign) continue;
-    projected.push(...stub());
-    inForeign = true;
+    } else run.push(item);
   }
+  closeRun();
   return projected;
 }
 

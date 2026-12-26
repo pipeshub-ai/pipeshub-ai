@@ -364,6 +364,15 @@ describe('Knowledge Base Controller', () => {
       }
     })
 
+    it('kbIds refused with the parameter to use instead, never ignored', () => {
+      const refused = knowledgeHubNodesSchema.safeParse({ query: { kbIds: 'kb-1' } })
+      expect(refused.success).to.be.false
+      expect(refused.error?.issues[0]?.message).to.equal(
+        'kbIds is not a filter here. Send the collection ids in connectorIds.',
+      )
+      expect(knowledgeHubNodesSchema.safeParse({ query: { connectorIds: 'kb-1' } }).success).to.be.true
+    })
+
     describe('with a read service', () => {
       const READ = 'http://localhost:8089'
       const refused = (): Error =>

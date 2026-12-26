@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Dialog, Flex, Text, Button, Box, RadioGroup, VisuallyHidden } from '@radix-ui/themes';
+import { Dialog, Flex, Text, Button, RadioGroup, VisuallyHidden } from '@radix-ui/themes';
 import { LoadingButton } from '@/app/components/ui/loading-button';
 import { useTranslation } from 'react-i18next';
 import {
@@ -49,23 +49,11 @@ export function ReindexScopeDialog({
   };
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      {open && (
-        <Box
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 999,
-            cursor: 'pointer',
-          }}
-          onClick={() => !isSubmitting && onOpenChange(false)}
-        />
-      )}
+    <Dialog.Root open={open} onOpenChange={(next) => !isSubmitting && onOpenChange(next)}>
       <Dialog.Content
         style={{
           maxWidth: '28rem',
           padding: 'var(--space-5)',
-          zIndex: 1000,
         }}
       >
         <VisuallyHidden>
@@ -116,7 +104,7 @@ export function ReindexScopeDialog({
 
           <Flex justify="end" gap="2">
             <Button
-              variant="soft"
+              variant="outline"
               color="gray"
               disabled={isSubmitting}
               onClick={() => onOpenChange(false)}

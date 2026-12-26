@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from app.agent_loop_lib.core.usage_source import llm_usage_source
+from app.modules.agents.privacy.ledger import CallKind, model_call_scope, note_shown
 from app.utils.aimodels import coerce_message_content_to_text
 
 if TYPE_CHECKING:
@@ -229,7 +230,9 @@ async def judge(
         model = await llm()
         if model is None:
             return None
-        with llm_usage_source(USAGE_SOURCE):
+        # The tool's result names only the candidates the judge keeps, so the label learns every one it read here.
+        note_shown(records=[c.record_id for c in candidates])
+        with llm_usage_source(USAGE_SOURCE), model_call_scope("record_judge", CallKind.INSIDE_TOOL):
             reply = await model.ainvoke(
                 [SystemMessage(content=SYSTEM), HumanMessage(content=build_prompt(conditions, candidates))],
                 config={"callbacks": callbacks} if callbacks else None,

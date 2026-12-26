@@ -13,8 +13,10 @@ import {
   assertServiceAccountRole,
 } from '../../../modules/user_management/constants/service-account.constants';
 import { asQueryFilter } from '../../utils/mongo-filter';
+import { lastActiveTimes } from '../activity/mongo';
 import { mapMongoError, sessionOf } from '../mongo';
 import { ServiceUnavailableError } from '../../errors/http.errors';
+import { UniqueConstraintError } from '../errors';
 import { Logger } from '../../services/logger.service';
 import { toPlain } from '../plain';
 import type { Tx } from '../uow';
@@ -26,6 +28,7 @@ import type {
   UserAccountState,
   UserAuthSnapshot,
   UserDto,
+  HeirProjectRole,
   UserPurgeState,
   UserFields,
   UserRepository,
@@ -37,7 +40,13 @@ import type {
 const oid = (id: string): mongoose.Types.ObjectId =>
   new mongoose.Types.ObjectId(id);
 
-const dto = (row: unknown): UserDto => toPlain<UserDto>(row);
+const dto = (row: unknown): UserDto => {
+  const user = toPlain<UserDto | null>(row);
+  // An open restore is for `withOpenRestore` only: these rows are also what the API answers.
+  if (user?.purge && !user.isDeleted) delete user.purge;
+  return user as UserDto;
+};
+const withOpenRestore = (row: unknown): UserDto => toPlain<UserDto>(row);
 
 /**
  * These queries answer "who administers this organisation", and both callers
@@ -182,7 +191,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getForEdit(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id, isDeleted: false });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getEmail(
@@ -198,7 +207,7 @@ export class MongoUserRepository implements UserRepository {
 
   async getAny(orgId: string, id: string): Promise<UserDto | null> {
     const row = await Users.findOne({ orgId, _id: id });
-    return row ? dto(row) : null;
+    return row ? withOpenRestore(row) : null;
   }
 
   async getLiveById(id: string): Promise<UserDto | null> {
@@ -529,6 +538,8 @@ export class MongoUserRepository implements UserRepository {
     const hasLoggedInFilter = q.hasLoggedIn !== undefined;
     const isBlockedFilter = q.blocked !== undefined;
 
+    // Status conditions of which one is enough.
+    const anyOf: Record<string, unknown>[] = [];
     if (isBlockedFilter) {
       // Resolve blocked user IDs once and apply blocked/non-blocked constraint.
       const blockedCreds = await UserCredentials.find({
@@ -546,21 +557,18 @@ export class MongoUserRepository implements UserRepository {
       );
 
       if (q.blocked) {
-        const statusConditions: Record<string, unknown>[] = [];
         if (hasLoggedInFilter) {
-          statusConditions.push({ hasLoggedIn: q.hasLoggedIn });
+          anyOf.push({ hasLoggedIn: q.hasLoggedIn });
         }
         // Always include the blocked constraint when blocked is asked for; an
         // empty $in correctly matches nothing so "Blocked" with zero blocked
         // users returns an empty list rather than the entire org.
-        statusConditions.push({ _id: { $in: blockedIds } });
-        // Merge with any existing $or (search) using $and
-        if (filter.$or !== undefined) {
-          filter.$and = [{ $or: filter.$or }, { $or: statusConditions }];
-          delete filter.$or;
-        } else {
-          filter.$or = statusConditions;
-        }
+        anyOf.push({ _id: { $in: blockedIds } });
+      } else if (q.disabled === true) {
+        anyOf.push({
+          ...(hasLoggedInFilter && { hasLoggedIn: q.hasLoggedIn }),
+          _id: { $nin: blockedIds },
+        });
       } else {
         if (hasLoggedInFilter) {
           filter.hasLoggedIn = q.hasLoggedIn;
@@ -570,7 +578,20 @@ export class MongoUserRepository implements UserRepository {
         }
       }
     } else if (hasLoggedInFilter) {
-      filter.hasLoggedIn = q.hasLoggedIn;
+      if (q.disabled === true) anyOf.push({ hasLoggedIn: q.hasLoggedIn });
+      else filter.hasLoggedIn = q.hasLoggedIn;
+    }
+    if (q.disabled === true) anyOf.push({ isDisabled: true });
+    else if (q.disabled === false) filter.isDisabled = { $ne: true };
+
+    if (anyOf.length > 0) {
+      // Merge with any existing $or (search) using $and
+      if (filter.$or !== undefined) {
+        filter.$and = [{ $or: filter.$or }, { $or: anyOf }];
+        delete filter.$or;
+      } else {
+        filter.$or = anyOf;
+      }
     }
 
     // Restrict to people in any of the given groups.
@@ -589,14 +610,20 @@ export class MongoUserRepository implements UserRepository {
       filter._id = { ...(filter._id as object), $in: userIdsInGroups };
     }
 
-    for (const field of ['createdAt', 'updatedAt'] as const) {
-      const range = q[field];
-      if (!range || (range.from === undefined && range.to === undefined))
-        continue;
-      filter[field] = {
-        ...(range.from !== undefined && { $gte: range.from }),
-        ...(range.to !== undefined && { $lt: range.to }),
+    const joined = q.createdAt;
+    if (joined?.from !== undefined || joined?.to !== undefined) {
+      filter.createdAt = {
+        ...(joined.from !== undefined && { $gte: joined.from }),
+        ...(joined.to !== undefined && { $lt: joined.to }),
       };
+    }
+
+    if (q.lastActive?.from !== undefined || q.lastActive?.to !== undefined) {
+      const active = await lastActiveTimes(orgId, { range: q.lastActive });
+      filter.$and = [
+        ...((filter.$and as object[] | undefined) ?? []),
+        { _id: { $in: active.map((a) => a._id) } },
+      ];
     }
 
     const [rows, total] = await Promise.all([
@@ -711,7 +738,7 @@ export class MongoUserRepository implements UserRepository {
 
   async listByEmails(orgId: string, emails: string[]): Promise<UserDto[]> {
     const rows = await Users.find({ email: { $in: emails }, orgId });
-    return rows.map(dto);
+    return rows.map(withOpenRestore);
   }
 
   async serviceAccountIdsAmong(
@@ -847,15 +874,23 @@ export class MongoUserRepository implements UserRepository {
       );
     }
     const session = sessionOf(tx);
-    const docs = rows.map((r) => ({ ...r, orgId }));
+    const docs = rows.map((r) => ({
+      _id: new mongoose.Types.ObjectId(),
+      ...r,
+      orgId,
+    }));
     try {
-      // In a transaction the saves must not run in parallel on one session.
-      const created = session
-        ? await Users.create(docs, { session, ordered: true })
-        : await Users.create(docs);
+      // One after the other: a transaction's session takes no parallel saves,
+      // and without one nothing is still being written when a row is refused.
+      const created = await Users.create(docs, { session, ordered: true });
       return created.map(dto);
     } catch (error) {
-      throw mapMongoError(error);
+      const mapped = mapMongoError(error);
+      // An address was taken meanwhile: none of the batch stays, as above.
+      if (!session && mapped instanceof UniqueConstraintError) {
+        await Users.deleteMany({ _id: { $in: docs.map((d) => d._id) } });
+      }
+      throw mapped;
     }
   }
 
@@ -928,6 +963,7 @@ export class MongoUserRepository implements UserRepository {
       onlyLive?: boolean;
       heirUserId?: string | null;
       handedOverProjects?: string[];
+      heirProjectRoles?: HeirProjectRole[];
       deleteData?: boolean;
     },
   ): Promise<UserDto | null> {
@@ -947,6 +983,9 @@ export class MongoUserRepository implements UserRepository {
             heirUserId: extra.heirUserId,
             ...(extra.handedOverProjects?.length
               ? { handedOverProjects: extra.handedOverProjects }
+              : {}),
+            ...(extra.heirProjectRoles?.length
+              ? { heirProjectRoles: extra.heirProjectRoles }
               : {}),
           }
         : {};
@@ -989,8 +1028,12 @@ export class MongoUserRepository implements UserRepository {
     };
     // A restore grants nothing: an admin invite promotes afterwards, cap-checked.
     const restore = {
-      $set: { isDeleted: false, role: 'member' as const },
-      $unset: { deletedAt: '', purge: '' },
+      $set: {
+        isDeleted: false,
+        role: 'member' as const,
+        'purge.restoredAt': Date.now(),
+      },
+      $unset: { deletedAt: '' },
     };
     if (session) await Users.updateMany(filter, restore, { session });
     else await Users.updateMany(filter, restore);
@@ -1000,7 +1043,59 @@ export class MongoUserRepository implements UserRepository {
       isDeleted: false,
     });
     const rows = session ? await query.session(session) : await query;
-    return rows.map(dto);
+    return rows.map(withOpenRestore);
+  }
+
+  async setOpenRestore(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    purge: UserPurgeState | null,
+  ): Promise<void> {
+    await Users.updateOne(
+      { _id: id, orgId, isDeleted: false, 'purge.restoredAt': restoredAt },
+      purge ? { $set: { purge } } : { $unset: { purge: '' } },
+    );
+  }
+
+  async takeHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    projectId: string,
+    tx?: Tx,
+  ): Promise<boolean> {
+    const session = sessionOf(tx);
+    const res = await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': projectId,
+      },
+      { $pull: { 'purge.heirProjectRoles': { projectId } } },
+      session ? { session } : {},
+    );
+    return res.matchedCount === 1;
+  }
+
+  async putBackHeirProjectRole(
+    orgId: string,
+    id: string,
+    restoredAt: number,
+    role: HeirProjectRole,
+  ): Promise<void> {
+    await Users.updateOne(
+      {
+        _id: id,
+        orgId,
+        isDeleted: false,
+        'purge.restoredAt': restoredAt,
+        'purge.heirProjectRoles.projectId': { $ne: role.projectId },
+      },
+      { $push: { 'purge.heirProjectRoles': role } },
+    );
   }
 
   async stampDeletedAt(
@@ -1182,6 +1277,26 @@ export class MongoUserRepository implements UserRepository {
       .select('_id')
       .lean();
     return stale.map((r) => String(r._id));
+  }
+
+  async releaseRemovedAddress(
+    orgId: string,
+    id: string,
+    email: string,
+    replacement: string,
+    tx?: Tx,
+  ): Promise<UserDto | null> {
+    const session = sessionOf(tx);
+    try {
+      const row = await Users.findOneAndUpdate(
+        { _id: id, orgId, email, isDeleted: true },
+        { $set: { email: replacement } },
+        { returnDocument: 'after', ...(session ? { session } : {}) },
+      );
+      return row ? dto(row) : null;
+    } catch (error) {
+      throw mapMongoError(error);
+    }
   }
 
   async setDisabledByEmailDomain(

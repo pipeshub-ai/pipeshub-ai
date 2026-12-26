@@ -11,6 +11,7 @@ import {
   eventBuffer,
 } from '../../../src/plugins/telemetry/event-buffer';
 import { metricsBackend } from '../../../src/plugins/telemetry/metrics-backend';
+import { setCollectionConsent } from '../../../src/plugins/telemetry/flag';
 import { USAGE_TELEMETRY_CONTRACT } from '../../../src/plugins/telemetry-push/v3/sender';
 import { StoreType } from '../../../src/libs/keyValueStore/constants/KeyValueStoreType';
 import { FakeCollector } from './v3/fake-collector';
@@ -49,7 +50,12 @@ function statefulKvStore(initial: string | null = JSON.stringify(CONFIG)) {
   };
 }
 
-const flushAsync = () => new Promise<void>((resolve) => setImmediate(resolve));
+// Start-up reads the stored switch (off here, so no push loop starts) as the consent. Where recording waits for
+// consent nothing would be sent after that, and these tests send on purpose.
+const flushAsync = async () => {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  setCollectionConsent(true);
+};
 
 describe('TelemetryService: usage telemetry v3', () => {
   let sandbox: sinon.SinonSandbox;
@@ -127,6 +133,8 @@ describe('TelemetryService: usage telemetry v3', () => {
     metricsBackend.reset();
     // v3 is opt-in; these tests opt in unless they say otherwise.
     process.env[USAGE_TELEMETRY_CONTRACT] = 'auto';
+    // A build with no default push address pushes only where METRICS_SERVER_URL names, never to a stored one.
+    process.env.METRICS_SERVER_URL = CONFIG.serverUrl;
   });
 
   afterEach(() => {
@@ -136,6 +144,7 @@ describe('TelemetryService: usage telemetry v3', () => {
     eventBuffer.drain();
     metricsBackend.reset();
     delete process.env[USAGE_TELEMETRY_CONTRACT];
+    delete process.env.METRICS_SERVER_URL;
     sandbox.restore();
   });
 

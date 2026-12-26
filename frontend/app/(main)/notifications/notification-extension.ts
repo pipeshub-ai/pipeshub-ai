@@ -64,6 +64,11 @@ export interface NotificationExtension {
    * this load, which no push reached. The extension may surface some of them; the inbox keeps all of them.
    */
   onUnreadAtStart(rows: readonly NotificationListItem[]): void;
+  /**
+   * The chat whose opening reads this notice, beside a plain share's: the id of the chat it is about when it only tells
+   * of something there, null when it waits on the reader or is about no chat.
+   */
+  chatReadBy(n: NotificationListItem): string | null;
   /** The Tasks page's share of the Inbox's Needs you (`top`), so both list the same; read while the page shows. */
   useNeedsYouExtra(): NeedsYouExtra;
 }
@@ -77,5 +82,6 @@ export const defaultNotificationExtension: NotificationExtension = {
   onSocketConnect: () => {},
   onMissedNotifications: () => {},
   onUnreadAtStart: () => {},
+  chatReadBy: () => null,
   useNeedsYouExtra: () => NO_NEEDS_YOU_EXTRA,
 };

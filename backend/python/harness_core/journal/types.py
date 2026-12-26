@@ -251,6 +251,8 @@ APPROVAL_EDIT_ORDER: Final = "approval_edit_order"
 APPROVAL_ARGS_DIGEST: Final = "approval_args_digest"
 # interaction.explained carrying notApprovable: an ask approving can't make run here, so nobody is offered Allow
 APPROVAL_NOT_APPROVABLE: Final = "approval_not_approvable"
+# x.pipeshub.citations.recorded carrying asAgent: its records were read as a service agent's own identity
+AGENT_READS: Final = "agent_reads"
 # interaction.explained with rule external_policy: the org's policy webhook asks for a person (G-40, WP-39)
 EXTERNAL_POLICY_ASKS: Final = "external_policy_asks"
 # x.pipeshub.knowledge.exported: a run's knowledge export to its sandbox; the export tool is offered only then (G-35)
@@ -283,6 +285,8 @@ ATTACHMENT_COUNT: Final = "attachment_count"
 # context.noted, a resolved note (MEM-V2 V1.5): Node names it only while every live worker can fold the event, so a
 # session never holds one that a worker in the fleet cannot read
 RESOLVED_NOTES: Final = "resolved_notes"
+# POST /runs/{runId}/live: a Node without a Redis server takes the run's live frames there
+LIVE_FRAMES: Final = "live_frames"
 
 
 @dataclass(frozen=True)
@@ -459,6 +463,7 @@ class ContentMissing(JournalError):
 
 
 __all__ = [
+    "AGENT_READS",
     "APPROVAL_REASONS",
     "APPROVAL_RULE_GRANTS",
     "APPROVAL_EDITS",

@@ -17,6 +17,7 @@ from app.models.blocks import (
 )
 from app.utils.logger import create_logger
 from app.services.parsing.interface import ParseResult
+from app.utils.error_class import error_text
 
 logger = create_logger("sql_view_parser")
 
@@ -56,7 +57,7 @@ class SQLViewParser:
         try:
             data = json.load(file_stream)
         except Exception as e:
-            logger.error(f"Failed to parse JSON stream: {e}")
+            logger.error(f"Failed to parse JSON stream: {error_text(e)}")
             return BlocksContainer(blocks=[], block_groups=[])
 
         view_name = data.get("view_name", "unknown_view")

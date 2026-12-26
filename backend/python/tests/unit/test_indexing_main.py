@@ -20,6 +20,7 @@ from app.config.constants.arangodb import (
 from app.services.graph_db.common.record_visibility import RecordVisibility
 from app.services.messaging.config import MessageBrokerType
 from app.services.messaging.worker_loop import WorkerLoop
+from app.utils.error_class import error_text
 from app.utils.time_conversion import get_epoch_timestamp_in_ms
 from tests.support.settle import settle
 
@@ -2426,8 +2427,8 @@ class TestIndexingHealthCheck:
             "openCircuits": [],
         }
         assert [c.args for c in mock_container.logger.return_value.warning.call_args_list] == [
-            ("Resource governor stats failed: %s", governor_error),
-            ("Dispatch stats failed for %s: %s", "record", dispatch_error),
+            ("Resource governor stats failed: %s", error_text(governor_error)),
+            ("Dispatch stats failed for %s: %s", "record", error_text(dispatch_error)),
         ]
 
     async def test_health_check_includes_pipeline_stages(self) -> None:

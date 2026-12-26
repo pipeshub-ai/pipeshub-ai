@@ -12,6 +12,7 @@ import {
 import { defaultOrgEraseHooks, type OrgEraseHooks } from '../../../../src/libs/services/org-erase/hooks';
 import type { OrgEraseProgress } from '../../../../src/libs/repositories/org-erase/types';
 import { SESSION_ENDED_PREFIX } from '../../../../src/libs/utils/session-ended-marker';
+import { CITATION_BACKFILL_DONE_PREFIX, CITATION_PARKED_PREFIX } from '../../../../src/libs/utils/citation-parked-keys';
 
 const ORG = 'o1';
 const NOW = new Date('2026-11-26T12:00:00Z');
@@ -188,6 +189,27 @@ describe('OrgEraser', () => {
     expect(kv.has(other)).to.equal(true);
   });
 
+  it('MEM-V2-CIT-3b: once erased, removes the org\'s parked citation records, and no other org\'s', async () => {
+    const mine = [`${CITATION_PARKED_PREFIX}${ORG}/rec-1/5.5.00aa11bb22cc33dd`, `${CITATION_PARKED_PREFIX}${ORG}/rec-2/6.6.00aa11bb22cc33de`];
+    const other = `${CITATION_PARKED_PREFIX}o2/rec-1/5.5.00aa11bb22cc33dd`;
+    for (const key of [...mine, other]) kv.set(key, '1');
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(mine.filter((key) => kv.has(key))).to.deep.equal([]);
+    expect(kv.has(other)).to.equal(true);
+  });
+
+  it('MEM-V2-CIT-5: once erased, removes the org\'s citation backfill mark, and no other org\'s', async () => {
+    const mine = `${CITATION_BACKFILL_DONE_PREFIX}${ORG}`;
+    const other = `${CITATION_BACKFILL_DONE_PREFIX}o2`;
+    kv.set(mine, 1);
+    kv.set(other, 1);
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(kv.has(mine)).to.equal(false);
+    expect(kv.has(other)).to.equal(true);
+  });
+
   it('session-end records the store keeps are residual, so the erase is not stamped', async () => {
     const mine = [`${SESSION_ENDED_PREFIX}${ORG}/u1`, `${SESSION_ENDED_PREFIX}${ORG}/_org`];
     for (const key of mine) kv.set(key, '{"at":1,"type":"LOGOUT"}');
@@ -312,6 +334,18 @@ describe('OrgEraser', () => {
     answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
     expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
     expect(redisKeys).to.deep.equal(['ns:pc:deleted:{o1}', 'harness:signin:revoked:o2:u:u1', 'pc:refresh:{o2:rec1}:ev1']);
+    expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
+  });
+
+  it('the permission epochs and the indexing places of the org go, so the zero check passes', async () => {
+    redisKeys = [
+      'state:epoch:ge:o1:conn-1', 'ns:state:epoch:ge:o1:kb', 'state:epoch:pe:o1:u1',
+      'state:indexing:lost_handoff_walk:o1', 'ns:state:indexing:owed_copy_repair:o1',
+      'state:epoch:ge:o2:kb', 'state:indexing:lost_handoff_walk:o2',
+    ];
+    answer({ state: 'done', graph: 0, vector: 0, kv: 0 });
+    expect(await eraser().advance(org({ requestedAt: NOW }), NOW, opts)).to.equal('erased');
+    expect(redisKeys).to.deep.equal(['state:epoch:ge:o2:kb', 'state:indexing:lost_handoff_walk:o2']);
     expect(repo.markChecked.lastCall.args[2]).to.deep.equal({ at: NOW, ok: true, residual: {} });
   });
 

@@ -4,6 +4,7 @@ from uuid import uuid4
 from collections.abc import AsyncIterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import logging
 import pytest
 from fastapi import HTTPException
 
@@ -2216,7 +2217,8 @@ class TestDeletionSyncExtended:
         with patch.object(conn, "_get_fresh_datasource", new=AsyncMock(side_effect=RuntimeError("api down"))):
             await conn._sync_deleted_issues([(rg, perms)])
 
-        conn.logger.error.assert_called()
+        assert [c.args[0] for c in conn.logger.log.call_args_list] == [logging.WARNING]  # noted: the run ends partial
+        conn.logger.error.assert_not_called()
         conn.notify.assert_awaited_once()
         assert conn.deletion_sync_point.store["trashed_issues"] == {"last_sync_time": 1704067200000}
 

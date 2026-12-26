@@ -15,6 +15,7 @@ import pytest
 from tests.support import plan_gate
 
 from .pg_support import OrgBound, StandInProvider, new_org
+from .test_connector_stats_counts import NO_GRAPH_STATS, RESTORE_GRAPH, _admin
 from .test_lookups import raw
 
 pytestmark = pytest.mark.integration
@@ -123,32 +124,35 @@ async def test_a_deep_page_reads_the_types_of_its_own_records_only(world, monkey
     # The org's other type edges: the gate is for a store of any size, so they are many enough that a rescan per record would show.
     await p.batch_create_edges(
         [{"from_id": f"x{i:05d}", "from_collection": "records", "to_id": f"x{i:05d}", "to_collection": "files"} for i in range(8000)], "isOfType")
-    if analysed:
-        await _analyse_as_owner()
-    sent: list[tuple[str, tuple]] = []
-    inner = p._p
-    original = inner._lrows
+    # The state is set here: another test's ANALYZE leaves statistics that do not know this org, which is neither of the two.
+    try:
+        await (_analyse_as_owner() if analysed else _admin(NO_GRAPH_STATS))
+        sent: list[tuple[str, tuple]] = []
+        inner = p._p
+        original = inner._lrows
 
-    async def spy(sql, *args, **kw) -> object:
-        if "graph.get_records_by_status" in sql:
-            sent.append((sql, args))
-        return await original(sql, *args, **kw)
-    monkeypatch.setattr(inner, "_lrows", spy)
-    await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2])
-    (sql, args), = sent
+        async def spy(sql, *args, **kw) -> object:
+            if "graph.get_records_by_status" in sql:
+                sent.append((sql, args))
+            return await original(sql, *args, **kw)
+        monkeypatch.setattr(inner, "_lrows", spy)
+        await p.get_records_by_status(p.org, "c1", None, limit=PAGE, after_key=sorted(mine)[MINE // 2])
+        (sql, args), = sent
 
-    async def explain(tx) -> str:
-        return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
-    plan = plan_gate.root(await p._q(explain, None))
-    # the probe stops at the first edge of a record, and the type read takes one: a few rows per record of the page (349 for 50 records), and not
-    # the org's type edges for each record (476,300 for the same page before the probe named the record's collection, on a store without statistics)
-    assert examined(plan, "edges") <= 8 * PAGE, f"{examined(plan, 'edges')} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
-    # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
-    unbounded = [
-        f"{n['Node Type']} on {n.get('Relation Name')}: {plan_gate.bounds(n)}" for n in plan_gate.scans(plan, "edges")
-        if n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) > 0 and not plan_gate.keyed(n, r"from_id")
-    ]
-    assert not unbounded, f"an edge read that is not bounded by the record it starts from: {unbounded}"
+        async def explain(tx) -> str:
+            return await tx._con.fetchval("EXPLAIN (ANALYZE, FORMAT JSON) " + sql, *args)
+        plan = plan_gate.root(await p._q(explain, None))
+        # the probe stops at the first edge of a record, and the type read takes one: a few rows per record of the page (349 for 50 records), and not
+        # the org's type edges for each record (476,300 for the same page before the probe named the record's collection, on a store without statistics)
+        assert examined(plan, "edges") <= 8 * PAGE, f"{examined(plan, 'edges')} edge rows examined for a page of {PAGE} (the org holds {MINE + 8000 + OTHER} type edges)"
+        # a scan of a partition that holds none of the org's rows (never run, or run to find nothing) bounds nothing and costs nothing
+        unbounded = [
+            f"{n['Node Type']} on {n.get('Relation Name')}: {plan_gate.bounds(n)}" for n in plan_gate.scans(plan, "edges")
+            if n.get("Actual Rows", 0) + n.get("Rows Removed by Filter", 0) > 0 and not plan_gate.keyed(n, r"from_id")
+        ]
+        assert not unbounded, f"an edge read that is not bounded by the record it starts from: {unbounded}"
+    finally:
+        await _admin(RESTORE_GRAPH)
 
 
 @pytest.mark.pg_table_lock

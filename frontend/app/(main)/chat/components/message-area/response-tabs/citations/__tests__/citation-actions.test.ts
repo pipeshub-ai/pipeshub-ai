@@ -8,7 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import { installMemoryStorage, jwtExpiringIn } from '@/lib/api/__tests__/sse-response';
 import { en } from '@/lib/__tests__/test-i18n';
-import type { CitationApiResponse } from '@/chat/types';
+import type { CitationApiResponse, SearchResultItem } from '@/chat/types';
 import type { CitationData, CitationMaps, StreamingCitationData } from '../types';
 
 installMemoryStorage();
@@ -33,6 +33,7 @@ const {
   getCitationCopyHref,
 } = await import('../utils');
 const { useCitationActions } = await import('../use-citation-actions');
+const { searchResultToCitationData } = await import('../../../../search-results/search-result-to-citation');
 
 const KB = '/api/v1/knowledgeBase';
 
@@ -109,6 +110,22 @@ describe('small citation helpers', () => {
     expect(getCitationCopyHref(citation({ webUrl: '  ' }))).toBeUndefined();
   });
 
+  it('copies only the links the other source actions open', () => {
+    for (const webUrl of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'vbscript:x',
+      'file:///etc/passwd',
+      'ht\ttps://x.example/doc',
+      'https://user:pw@x.example/doc',
+      '//x.example/doc',
+    ]) {
+      expect(getCitationCopyHref(citation({ webUrl })), webUrl).toBeUndefined();
+    }
+    expect(getCitationCopyHref(citation({ webUrl: 'http://wiki.example/page#s' }))).toBe('http://wiki.example/page#s');
+    expect(getCitationCopyHref(citation({ webUrl: '/record/r1?x=1' }))).toBe('/record/r1?x=1');
+  });
+
 });
 
 describe('clicking a citation', () => {
@@ -167,6 +184,18 @@ describe('clicking a citation', () => {
       expect(push).not.toHaveBeenCalled();
     });
 
+    it('does not open a source link the record hides', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: {
+          status: 200,
+          data: { record: { origin: 'CONNECTOR', webUrl: 'https://console.example/bucket/r1.pdf', hideWeburl: true } },
+        },
+      });
+      await actions().onOpenInCollection(citation());
+      expect(openWindow).not.toHaveBeenCalled();
+      expect(push).not.toHaveBeenCalled();
+    });
+
     it('falls back to all records when the record cannot be loaded', async () => {
       fakeApi({ [`GET ${KB}/record/r1`]: { status: 500 } });
       await actions().onOpenInCollection(citation({ origin: 'UPLOAD' }));
@@ -207,6 +236,25 @@ describe('clicking a citation', () => {
       });
       expect(preview()?.citations?.map((c) => c.id)).toEqual(['c1', 'c3']);
       expect(api.sent.find((r) => r.url.includes('/stream/'))?.config.params).toEqual({ textLayer: 'true' }); // the viewer asks for the OCR text layer; the server sends the original when there is none
+    });
+
+    it('opens a search result at its page with its text to highlight', async () => {
+      fakeApi({
+        [`GET ${KB}/record/r1`]: { status: 200, data: { record: { mimeType: 'application/pdf', recordName: 'Q3 report.pdf', previewRenderable: true } } },
+        [`GET ${KB}/stream/record/r1`]: { status: 200, data: new Blob(['%PDF'], { type: 'application/pdf' }) },
+      });
+      const hit = searchResultToCitationData({
+        score: 0.9,
+        citationType: 'vectordb|document',
+        content: 'Revenue grew 12%.',
+        block_index: 7,
+        metadata: { recordId: 'r1', recordName: 'Q3 report.pdf', mimeType: 'application/pdf', extension: 'pdf', pageNum: [9] },
+      } as unknown as SearchResultItem);
+
+      await actions().onPreview(hit);
+
+      expect(preview()).toMatchObject({ initialPage: 9, initialCitationId: hit.citationId });
+      expect(preview()?.citations).toMatchObject([{ id: hit.citationId, content: 'Revenue grew 12%.', pageNumbers: [9] }]);
     });
 
     it('asks for a PDF conversion of a slide deck', async () => {

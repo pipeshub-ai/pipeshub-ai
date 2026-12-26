@@ -45,4 +45,10 @@ describe('J26-N3: the deployment input cap on the internal upload route', () => 
     expect(() => checkInternalUploadLimit({ ...off, HARNESS_INPUT_MAX_MB: 'lots' })).not.to.throw()
     expect(() => checkInternalUploadLimit({ ...ON, HARNESS_INPUT_MAX_MB: 'lots' })).to.throw(/HARNESS_INPUT_MAX_MB/)
   })
+
+  it("never holds PipesHub's own content to less than its fixed cap", () => {
+    expect(internalUploadMaxBytes(1 * MIB, false, {}, true)).to.equal(100 * MIB)
+    expect(internalUploadMaxBytes(500 * MIB, false, {}, true)).to.equal(500 * MIB)
+    expect(internalUploadMaxBytes(1 * MIB, true, { ...ON, HARNESS_INPUT_MAX_MB: '512' }, true)).to.equal(512 * MIB)
+  })
 })

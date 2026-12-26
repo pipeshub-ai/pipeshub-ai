@@ -29,6 +29,7 @@ from app.utils.encryption.encryption_service import (
     EncryptionService,
     SecretUnavailable,
 )
+from app.utils.error_class import error_text
 
 dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
 
@@ -79,7 +80,8 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
         self.logger.debug("Initialized EncryptionService")
 
         # Determine store type from environment
-        store_type_str = os.getenv("KV_STORE_TYPE", "redis").lower()
+        # blank is unset, as the Node API reads it: it must not send one half of the app to etcd
+        store_type_str = (os.getenv("KV_STORE_TYPE") or "redis").lower()
         self.logger.debug("KV_STORE_TYPE: %s", store_type_str)
 
         self.logger.debug("Creating key-value store...")
@@ -123,7 +125,7 @@ class EncryptedKeyValueStore(KeyValueStore[T], Generic[T]):
                 except json.JSONDecodeError:
                     return decoded
             except UnicodeDecodeError as e:
-                self.logger.error("Failed to decode bytes: %s", str(e))
+                self.logger.error("Failed to decode bytes: %s", error_text(e))
                 return None
 
         if store_type_str == "redis":

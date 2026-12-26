@@ -69,6 +69,7 @@ from app.api.connection_limit import (
 )
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.api.middlewares.identified_caller import require_live_person
+from app.api.record_parents import hide_record_parents_from_reader
 from app.api.routes.knowledge_search import (
     SEARCH_SCOPES,
     _entity_state,
@@ -123,6 +124,7 @@ from app.services.graph_db.interface.graph_db_provider import (
 from app.services.model_identity.boundary import principal_from_request_user
 from app.services.model_identity.runtime import call_scope
 from app.services.model_identity.workload import Workload
+from app.utils.error_class import error_text
 from app.utils.user_messages import action_failed
 
 router = APIRouter(tags=["Search"])
@@ -338,7 +340,9 @@ async def _agent_filters(
     _require_live_person(user_doc)
     if not await graph_provider.check_agent_permission(agent_key, user_doc["_key"], org_id):
         raise AgentNotFoundError(agent_key)
-    agent = await agent_for_chat(agent, graph_provider, org_id, agent_key, container.config_service())
+    agent = await agent_for_chat(
+        agent, graph_provider, org_id, agent_key, container.config_service(), skills=False,
+    )
     # Read as the caller, never as an agent's service account: the list names only people the caller can read.
     filters = await _resolve_turn_filters(
         agent_id=agent_key,
@@ -574,10 +578,11 @@ async def records_by_entities(
                 virtual_record_ids_from_tool=list(scope.virtual_record_ids),
                 knowledge_search=True,
             )
+            await hide_record_parents_from_reader(graph_provider, org_id, user_id, results)
             await hide_record_parents_outside_connection(request, graph_provider, org_id, user_id, results)
             hide_record_source_paths(request, results)
         except Exception as exc:
-            logger.error("records by entities: search failed: %s", exc, exc_info=True)
+            logger.error("records by entities: search failed: %s", error_text(exc), exc_info=True)
             raise HTTPException(status_code=500, detail=action_failed("search these records")) from exc
 
     status_code = results.get("status_code", 500)

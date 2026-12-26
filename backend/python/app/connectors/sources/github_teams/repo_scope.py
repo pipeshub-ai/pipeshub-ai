@@ -102,7 +102,7 @@ class RepoScopeReconciler:
         try:
             missing: dict[str, int] | None = await self._read_missing()
         except Exception as e:
-            error_class.log_failure(
+            error_class.log_skipped_failure(
                 self._logger, "github_teams.repo_scope.missing_read_failed", e, include_error_text=False,
             )
             missing = None

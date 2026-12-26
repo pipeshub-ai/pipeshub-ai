@@ -1,8 +1,9 @@
 'use client';
 
 import { useState } from 'react';
-import { Badge, Flex, Text } from '@radix-ui/themes';
+import { Badge, Flex, Text, Button } from '@radix-ui/themes';
 import { useTranslation } from 'react-i18next';
+import { useIsMobile } from '@/lib/hooks/use-is-mobile';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { OAuthClient } from '../types';
 
@@ -83,12 +84,19 @@ export function OAuthApplicationCard({ client, onManage }: OAuthApplicationCardP
               </Text>
             ) : null}
           </Flex>
-          <Badge color="blue" size="1" variant="soft" style={{ alignSelf: 'flex-start', flexShrink: 0 }}>
-            <Flex align="center" gap="1">
-              <MaterialIcon name="check" size={12} color="var(--blue-11)" />
-              <span>{scopesBadgeText}</span>
-            </Flex>
-          </Badge>
+          <Flex gap="2" wrap="wrap">
+            <Badge color="blue" size="1" variant="soft">
+              <Flex align="center" gap="1">
+                <MaterialIcon name="check" size={12} color="var(--blue-11)" />
+                <span>{scopesBadgeText}</span>
+              </Flex>
+            </Badge>
+            {client.status === 'suspended' ? (
+              <Badge color="orange" size="1" variant="soft">
+                {t('workspace.oauth2.manageApplication.statusSuspended')}
+              </Badge>
+            ) : null}
+          </Flex>
         </Flex>
       </Flex>
 
@@ -101,46 +109,22 @@ export function OAuthApplicationCard({ client, onManage }: OAuthApplicationCardP
 }
 
 function ManageButton({ label, onClick }: { label: string; onClick: () => void }) {
-  const [isHovered, setIsHovered] = useState(false);
+  const isMobile = useIsMobile();
 
   return (
-    <button
+    <Button
       type="button"
+      size="2"
+      variant="soft"
+      color="gray"
       onClick={(e) => {
         e.stopPropagation();
         onClick();
       }}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
-      style={{
-        appearance: 'none',
-        margin: 0,
-        font: 'inherit',
-        outline: 'none',
-        border: '0px solid var(--accent-a6)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-        width: '100%',
-        height: 32,
-        borderRadius: 'var(--radius-2)',
-        backgroundColor: 'var(--green-a3)',
-        cursor: 'pointer',
-        transition: 'background-color 150ms ease',
-      }}
+      style={{ width: '100%', height: isMobile ? 44 : undefined }}
     >
-      <MaterialIcon name="settings" size={16} color="var(--accent-11)" />
-      <span
-        style={{
-          fontSize: 14,
-          fontWeight: 500,
-          lineHeight: '20px',
-          color: 'var(--accent-11)',
-        }}
-      >
-        {label}
-      </span>
-    </button>
+      <MaterialIcon name="settings" size={16} color="currentColor" />
+      {label}
+    </Button>
   );
 }

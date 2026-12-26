@@ -4,6 +4,7 @@ import { notify } from './notifier';
 
 export const AUTH_PASSWORD_CHANGED = 'auth.passwordChanged';
 export const AUTH_PASSWORD_RESET = 'auth.passwordReset';
+export const AUTH_PASSWORD_SET = 'auth.passwordSet';
 export const AUTH_ACCOUNT_UNLOCKED = 'auth.accountUnlocked';
 export const USER_REMOVED = 'user.removed';
 
@@ -37,6 +38,16 @@ export const SECURITY_EVENTS: readonly NotificationEventDefinition<SecurityEvent
         'The password of your account was just reset with an emailed link. If this was not you, contact your admin at once.',
       dedupeKey: (d) => `${AUTH_PASSWORD_RESET}:${d.userId}:${d.bucket}`,
       mail: { template: AUTH_PASSWORD_RESET },
+      inbox: false,
+    },
+    {
+      type: AUTH_PASSWORD_SET,
+      severity: 'info',
+      title: () => 'Your password was set',
+      message: () =>
+        'A password was just set for your account with an emailed link. If this was not you, contact your admin at once.',
+      dedupeKey: (d) => `${AUTH_PASSWORD_SET}:${d.userId}:${d.bucket}`,
+      mail: { template: AUTH_PASSWORD_SET },
       inbox: false,
     },
     {

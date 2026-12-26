@@ -76,10 +76,11 @@ async def _write_comments(world: dict[str, Any], label: str, updated: str, comme
 
 
 async def _comment_ids(world: dict[str, Any]) -> dict[str, str]:
+    """The live comment records: a deleted one goes to the trash (soft delete is on by default) and is not listed."""
     docs = await world["graph"].get_nodes_by_filters(CollectionNames.RECORDS.value, {"connectorId": world["connector_id"]})
     out = {}
     for d in docs:
-        if d.get("recordType") == "COMMENT":
+        if d.get("recordType") == "COMMENT" and d.get("isDeleted") is not True:
             record_id = d.get("id") or d.get("_key")
             out[d["externalRecordId"]] = record_id
             await world["graph"].update_node(record_id, CollectionNames.RECORDS.value, {
@@ -133,19 +134,50 @@ async def test_a_comment_made_public_or_deleted_loses_its_record_and_one_restric
     await _comment_world(world)
     await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", [
         _comment("501", group=ADMINS_GROUP), _comment("502", role="Administrators")])
+    restricted = list((await _comment_ids(world)).values())
+    assert len(restricted) == 2, restricted
     await _write_comments(world, "plain task", "2024-06-17T10:00:00.000+0000",
                           [_comment("501", updated="2024-06-17T10:00:00.000+0000")])
     assert not await _comment_ids(world)
+    # 501 made public and 502 deleted: their records are in the trash, and no reader gets either by any path.
+    read = []
+    for rid in restricted:
+        for name in PEOPLE:
+            read += [f"{name} gets {rid} as a {how}" for how, got in (await _ways_to_read(world, name, rid)).items() if got]
+    assert not read, read
 
     moved = _comment("501", role="Administrators", updated="2024-06-18T10:00:00.000+0000")
     await _write_comments(world, "plain task", "2024-06-18T10:00:00.000+0000", [moved])
     assert not await _comment_mismatches(world, {"comment_501": {"carol"}})
 
 
+async def _ways_to_read(world: dict[str, Any], name: str, record_id: str) -> dict[str, bool]:
+    """Whether ``name`` gets the record by each path a search or chat ends in (it is indexed as vr-<record id>)."""
+    vrid, graph, org_id = f"vr-{record_id}", world["graph"], world["org_id"]
+    retrieval = RetrievalService.__new__(RetrievalService)
+    retrieval.graph_provider = graph
+    user_id = world["user_ids"][name]
+    user = await graph.get_user_by_user_id(user_id)
+    user_key = user.get("id") or user.get("_key")
+    enumerated = await graph.get_accessible_virtual_record_ids(user_id, org_id, raise_on_error=True)
+    return {
+        "search hit": vrid in await retrieval._keep_permitted_hits(
+            [{"metadata": {"virtualRecordId": vrid}}], enumerated, user_key, org_id),
+        "container search hit": vrid in (await graph.check_access(
+            user_key, org_id, virtual_record_ids={vrid}, indexed_only=True)).records_by_vrid,
+        "keyword hit": vrid in await graph.filter_accessible_virtual_record_ids([vrid], user_id, org_id),
+        "fetched record": record_id in await accessible_node_ids(graph, {record_id}, user_id, org_id),
+        "related record": record_id in await graph.filter_accessible_record_ids([record_id], user_id, org_id),
+    }
+
+
 async def test_deleting_an_issue_deletes_its_comment_records(world: dict[str, Any]) -> None:
     await _comment_world(world)
     await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", [_comment("501", group=ADMINS_GROUP)])
-    assert await _comment_ids(world)
+    comment_ids = list((await _comment_ids(world)).values())
+    assert comment_ids
+    for rid in comment_ids:  # before the delete alice, in the comment's group, gets it by every path
+        assert all((await _ways_to_read(world, "alice", rid)).values()), rid
     ds = MagicMock()
     ds.get_issue_v2 = AsyncMock(return_value=MagicMock(status=404))
     world["connector"]._get_fresh_datasource = AsyncMock(return_value=ds)
@@ -156,7 +188,15 @@ async def test_deleting_an_issue_deletes_its_comment_records(world: dict[str, An
     await world["connector"]._handle_deleted_issue("PROJ-1")
 
     assert not await _comment_ids(world)
-    assert "PROJ-1" not in await _ticket_ids(world)
+    # The issue goes to the trash with its comment records: no longer listed as a live ticket.
+    issue = await world["graph"].get_document(stored.id, CollectionNames.RECORDS.value)
+    assert issue is None or issue.get("isDeleted") is True
+    # A record in the trash is read by no one: not even alice, whose group the comment was restricted to.
+    read = []
+    for rid in [*comment_ids, stored.id]:
+        for name in PEOPLE:
+            read += [f"{name} gets {rid} as a {how}" for how, got in (await _ways_to_read(world, name, rid)).items() if got]
+    assert not read, read
 
 
 async def test_search_and_chat_retrieval_hand_a_restricted_comment_only_to_its_group(world: dict[str, Any]) -> None:
@@ -164,25 +204,10 @@ async def test_search_and_chat_retrieval_hand_a_restricted_comment_only_to_its_g
     await _comment_world(world)
     await _write_comments(world, "plain task", "2024-06-16T10:00:00.000+0000", [_comment("501", group=ADMINS_GROUP)])
     record_id = (await _comment_ids(world))["comment_501"]  # indexed as vr-<record id>
-    vrid, graph, org_id = f"vr-{record_id}", world["graph"], world["org_id"]
-    retrieval = RetrievalService.__new__(RetrievalService)
-    retrieval.graph_provider = graph
-
     problems: list[str] = []
     for name in PEOPLE:
-        user_id, allowed = world["user_ids"][name], name == "alice"
-        user = await graph.get_user_by_user_id(user_id)
-        user_key = user.get("id") or user.get("_key")
-        enumerated = await graph.get_accessible_virtual_record_ids(user_id, org_id, raise_on_error=True)
-        seen = {
-            "search hit": vrid in await retrieval._keep_permitted_hits(
-                [{"metadata": {"virtualRecordId": vrid}}], enumerated, user_key, org_id),
-            "container search hit": vrid in (await graph.check_access(
-                user_key, org_id, virtual_record_ids={vrid}, indexed_only=True)).records_by_vrid,
-            "keyword hit": vrid in await graph.filter_accessible_virtual_record_ids([vrid], user_id, org_id),
-            "fetched record": record_id in await accessible_node_ids(graph, {record_id}, user_id, org_id),
-            "related record": record_id in await graph.filter_accessible_record_ids([record_id], user_id, org_id),
-        }
+        allowed = name == "alice"
+        seen = await _ways_to_read(world, name, record_id)
         problems += [f"{name} {'cannot' if allowed else 'can'} get the comment as a {how}"
                      for how, got in seen.items() if got != allowed]
     assert not problems, "\n  ".join(problems)

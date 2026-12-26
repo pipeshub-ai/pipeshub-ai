@@ -28,6 +28,7 @@ from app.core.envelope import (
     EnvelopeRejected,
     ctx_of,
     decode_message,
+    late_fields,
     open_stream_message,
 )
 from app.core.org_context import bind_optional, spawn_detached
@@ -119,7 +120,7 @@ from app.services.resource_governor import ParseTier, Pool
 from app.utils import error_class
 from app.utils import indexing_timing as timing
 from app.utils.cpu_offload import offload_if_large
-from app.utils.error_class import log_failure, logged_level, quotes_content
+from app.utils.error_class import error_text, log_failure, logged_level, quotes_content
 from app.utils.logging_fields import log_fields
 from app.utils.loop_lag_monitor import LoopLagMonitor, loop_lag_monitor_from_env
 from app.utils.request_context import (
@@ -697,7 +698,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 "Successfully initialized Redis Streams consumer for indexing"
             )
         except Exception as e:
-            self.logger.error("Failed to create consumer: %s", e)
+            self.logger.error("Failed to create consumer: %s", error_text(e))
             await self.stop()
             raise
 
@@ -723,7 +724,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     "Could not record the lane count for %s; producers use "
                     "their own setting: %s",
                     topic,
-                    e,
+                    error_text(e),
                 )
 
     def __lane_count(self, topic: str) -> int:
@@ -810,7 +811,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             self.logger.warning(
                 "Could not scan for existing lane streams; consuming only the "
                 "configured ones: %s",
-                e,
+                error_text(e),
             )
             return
 
@@ -933,7 +934,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             await self.stop()
         except Exception as e:
-            self.logger.error("Error during cleanup: %s", e)
+            self.logger.error("Error during cleanup: %s", error_text(e))
 
     async def start(  # type: ignore[override]
         self,
@@ -964,7 +965,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 concurrency.index_ceiling(self),
             )
         except Exception as e:
-            self.logger.error("Failed to start Redis Streams consumer: %s", e)
+            self.logger.error("Failed to start Redis Streams consumer: %s", error_text(e))
             raise
 
     async def __run_retention(self) -> None:
@@ -1026,7 +1027,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             await loop.run_in_executor(None, self._stop_worker_thread)
         except Exception as exc:
-            self.logger.error("Error stopping worker thread: %s", exc)
+            self.logger.error("Error stopping worker thread: %s", error_text(exc))
 
         self._deferred_entries.clear()
         self._held_entries.clear()
@@ -1047,7 +1048,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 await redis.aclose()
                 self.logger.info("Redis Streams consumer stopped")
             except Exception as e:
-                self.logger.error("Error stopping Redis Streams consumer: %s", e)
+                self.logger.error("Error stopping Redis Streams consumer: %s", error_text(e))
 
         # concurrency_manager/retry_manager are injected, not owned — closing
         # them here would break a restart (start() -> stop() -> start() reuses
@@ -1259,7 +1260,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             try:
                 future.result()
             except Exception as e:
-                self.logger.warning("Task errored during shutdown: %s", e)
+                self.logger.warning("Task errored during shutdown: %s", error_text(e))
 
         for _ in not_done:
             self.logger.warning("Task timed out during shutdown")
@@ -1872,7 +1873,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self.logger.debug(
                     "Could not clean empty Redis Stream consumers for %s: %s",
                     stream_name,
-                    exc,
+                    error_text(exc),
                 )
 
     async def _should_dead_letter(
@@ -1908,7 +1909,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             try:
                 failure_count = await self._get_retry_count(tracking_id)
             except Exception as e:
-                self.logger.error("Error checking app-tracked retry count: %s", e)
+                self.logger.error("Error checking app-tracked retry count: %s", error_text(e))
                 return False
             if failure_count >= max_attempts:
                 return await self._abandon_or_leave_pending(
@@ -1936,7 +1937,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             )
             times_delivered = int(details[0].get("times_delivered", 0)) if details else 0
         except Exception as e:
-            self.logger.error("Error checking delivery count: %s", e)
+            self.logger.error("Error checking delivery count: %s", error_text(e))
             return False
 
         if times_delivered >= delivery_backstop:
@@ -1992,7 +1993,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         except Exception as e:
             self.logger.error(
                 "Dead-lettering %s could not be completed (%s); leaving it pending for the next drain",
-                message_id, e,
+                message_id, error_text(e),
             )
         return True
 
@@ -2133,7 +2134,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 return self.__already_held(message_id, topic)
         except Exception as e:
             self.logger.error(
-                "Error recovering %spending message %s: %s", prefix, message_id, e
+                "Error recovering %spending message %s: %s", prefix, message_id, error_text(e)
             )
             self.__remember_unhanded(topic, message_id)
             return False
@@ -2194,7 +2195,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore[union-attr]
                 del self._unacked_gone[(topic, message_id)]
             except Exception as e:
-                self.logger.warning("Could not acknowledge trimmed entry %s on %s: %s", message_id, topic, e)
+                self.logger.warning("Could not acknowledge trimmed entry %s on %s: %s", message_id, topic, error_text(e))
         for topic, message_id in list(self._unhanded)[:_RECOVERY_BATCH]:
             if not self.running:
                 return
@@ -2222,7 +2223,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self._unhanded.pop(key, None)
                 await self.__recover_entry(topic, message_id, found[0][1], owned=True)
             except Exception as e:
-                self.logger.warning("Could not retry pending entry %s on %s: %s", message_id, topic, e)
+                self.logger.warning("Could not retry pending entry %s on %s: %s", message_id, topic, error_text(e))
 
     def __fifo_admission_open(
         self,
@@ -2323,7 +2324,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 try:
                     next_id, claimed = await self.__autoclaim(topic, cursors[topic], claim)
                 except Exception as e:
-                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, e)
+                    self.logger.error("Error during XAUTOCLAIM on %s: %s", topic, error_text(e))
                     active.remove(topic)
                     continue
                 stepped[topic] = 0 if claimed else stepped[topic] + claim * _XAUTOCLAIM_SCAN_FACTOR
@@ -2378,7 +2379,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     self.logger.error(
                         "Error inspecting own PEL on %s: %s",
                         topic,
-                        e,
+                        error_text(e),
                     )
                     pending = []
                 pending = [(m, f) for m, f in pending if (topic, m) not in tried]
@@ -2528,7 +2529,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     topic, self.config.group_id
                 )
             except Exception as e:
-                self.logger.debug("Could not list consumers of %s: %s", topic, e)
+                self.logger.debug("Could not list consumers of %s: %s", topic, error_text(e))
                 return False
             for consumer in consumers or []:
                 raw_name = consumer.get("name", consumer.get(b"name"))
@@ -2604,7 +2605,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             try:
                 summary = await self.redis.xpending(topic, self.config.group_id)  # type: ignore
             except Exception as e:
-                self.logger.debug("Could not summarise pending list of %s: %s", topic, e)
+                self.logger.debug("Could not summarise pending list of %s: %s", topic, error_text(e))
                 continue
             own, _others = self.__pending_by_owner(summary)
             # Taken after the summary: a waiter woken while XPENDING ran is
@@ -2652,7 +2653,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     topic, limit=want, ignore_budget=True
                 )
             except Exception as e:
-                self.logger.debug("Could not recover pending entries on %s: %s", topic, e)
+                self.logger.debug("Could not recover pending entries on %s: %s", topic, error_text(e))
                 continue
             for message_id, fields in found:
                 undo = None
@@ -2749,7 +2750,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         try:
             consumers = await self.redis.xinfo_consumers(topic, self.config.group_id)  # type: ignore[union-attr]
         except Exception as e:
-            self.logger.debug("Could not list consumers of %s: %s", topic, e)
+            self.logger.debug("Could not list consumers of %s: %s", topic, error_text(e))
             return []
         stopped: list[tuple[str, int]] = []
         for consumer in consumers or []:
@@ -2786,7 +2787,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     message_ids=ids,
                 )
             except Exception as e:
-                self.logger.warning("Could not reclaim %s's entries on %s: %s", owner, topic, e)
+                self.logger.warning("Could not reclaim %s's entries on %s: %s", owner, topic, error_text(e))
                 return taken
             bodies = [
                 (_text(m), f) for m, f in claimed or [] if m is not None and f is not None
@@ -2817,7 +2818,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     await self.redis.xack(topic, self.config.group_id, message_id)  # type: ignore[union-attr]
             except Exception as e:
                 self.logger.warning(
-                    "Could not acknowledge trimmed entry %s on %s: %s", message_id, topic, e
+                    "Could not acknowledge trimmed entry %s on %s: %s", message_id, topic, error_text(e)
                 )
                 self.__remember_unhanded(topic, message_id, gone=True)
 
@@ -2834,7 +2835,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 self.stopped_consumer_after_ms(),
             )
         except Exception as e:
-            self.logger.debug("Could not remove consumer %s from %s: %s", name, topic, e)
+            self.logger.debug("Could not remove consumer %s from %s: %s", name, topic, error_text(e))
             return
         if int(removed or 0) == 1:
             self.logger.info(
@@ -2913,7 +2914,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             except Exception as e:
                 # Fail open: a failed inspection must not stop recovery.
                 self.logger.debug(
-                    "Could not inspect pending list on %s: %s", topic, e
+                    "Could not inspect pending list on %s: %s", topic, error_text(e)
                 )
                 return True
             if not isinstance(details, list) or not details:
@@ -3018,7 +3019,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             # discard everything when the scan raises, and the cursor is past
             # them, so they would wait for the scan to wrap round the list.
             self.logger.warning(
-                "Pending scan on %s stopped after %d entries: %s", topic, len(found), e
+                "Pending scan on %s stopped after %d entries: %s", topic, len(found), error_text(e)
             )
             return found
         finally:
@@ -3053,7 +3054,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         except Exception as e:
             self.logger.debug(
                 "Could not reclaim %s on %s before dispatch: %s",
-                message_id, topic, e,
+                message_id, topic, error_text(e),
             )
             return False
         return int(done or 0) == 1
@@ -3127,7 +3128,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                         "Could not refresh ownership of %d held entry(ies) on %s: %s",
                         len(chunk),
                         stream,
-                        e,
+                        error_text(e),
                     )
                     continue
                 if not isinstance(reply, (list, tuple)):
@@ -3228,7 +3229,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             for tier, count in self.gate_waiters.snapshot().items():
                 platform_events.emit("indexing.gate.waiters_counted", broker="redis", tier=tier.value, count=count)
         except Exception as e:
-            self.logger.debug("Failed to publish scheduler metrics: %s", e)
+            self.logger.debug("Failed to publish scheduler metrics: %s", error_text(e))
 
     async def __drain_deferred(self) -> None:
         """Re-offer entries parked for want of buffer room, oldest first.
@@ -3369,7 +3370,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             try:
                 await self._ack_message(stream_name, message_id)
             except RedisAcknowledgementError as exc:
-                self.logger.warning("%s", exc)
+                self.logger.warning("%s", error_text(exc))
                 return
             await self._clear_retry_tracking(message_id)
             return
@@ -3752,7 +3753,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             raise
         except Exception as error:
             self._heavy_free_dirty = True
-            self.logger.debug("Could not publish the free heavy permits: %s", error)
+            self.logger.debug("Could not publish the free heavy permits: %s", error_text(error))
 
     async def __peer_heavy_room(self) -> tuple[dict[str, int], dict[str, frozenset[str]]]:
         """Per other consumer in the group, the free heavy permits it published recently less the entries this pod has handed
@@ -3798,7 +3799,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self.logger.debug("Could not read the peers' free heavy permits: %s", error)
+            self.logger.debug("Could not read the peers' free heavy permits: %s", error_text(error))
             return {}, {}
 
     async def __shed_heavy_overflow(self) -> None:
@@ -3968,7 +3969,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
         except asyncio.CancelledError:
             raise
         except Exception as error:
-            self.logger.debug("Could not read the queue age: %s", error)
+            self.logger.debug("Could not read the queue age: %s", error_text(error))
             return
         if not ages:
             return
@@ -4131,7 +4132,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                     "connectors on %s; they take the normal path: %s",
                     len(positions),
                     stream_name,
-                    e,
+                    error_text(e),
                 )
                 continue
             acked.update(positions)
@@ -4220,7 +4221,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 )
             except Exception as e:
                 self.logger.error(
-                    "Error dispatching message %s: %s", message_id, e
+                    "Error dispatching message %s: %s", message_id, error_text(e)
                 )
 
     async def _consume_loop(self) -> None:
@@ -4387,18 +4388,13 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
                 # whose whole body rides in the envelope, and parsing it inline
                 # blocks every other in-flight record on this one worker loop.
                 raw = await offload_if_large(decode_message, value_str)
-                # The entry id's time is the server's own at XADD: an event that indexes a record (new, update, reindex),
-                # signed inside the signature age of it, is not stale for having waited behind a backlog since
+                # The entry id's time is the server's own at XADD: an event of envelope.WAIT_TOLERANT_EVENT_TYPES signed
+                # inside the signature age of it is not stale for having waited behind a backlog since
                 # (envelope.fresh_when_accepted).
                 entry_ms = broker_events.stream_entry_ms(message_id)
-                message = await open_stream_message(
+                return await open_stream_message(
                     stream_name, raw, StreamMessage, accepted_at=entry_ms / 1000.0 if entry_ms else None,
                 )
-                if message.late_seconds is not None:
-                    # The download URL it was published with can serve the file as it was then: without it the record
-                    # handler asks the connector, which reads what the source holds now.
-                    message.payload.pop("signedUrl", None)
-                return message
             except EnvelopeRejected as e:
                 self.logger.error("Envelope rejected for %s on %s: %s", message_id, stream_name, e.describe())
             except (json.JSONDecodeError, ValidationError, TypeError) as e:
@@ -4872,7 +4868,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             try:
                 await self._ack_message(stream_name, message_id)
             except RedisAcknowledgementError as exc:
-                self.logger.warning("%s", exc)
+                self.logger.warning("%s", error_text(exc))
                 return False
             await self._clear_retry_tracking(message_id)
             return False
@@ -4937,10 +4933,7 @@ class IndexingRedisStreamsConsumer(IMessagingConsumer):
             topic=stream_name,
             published_at_ms=broker_events.stream_entry_ms(message_id),
         )
-        late_seconds = getattr(parsed_message, "late_seconds", None)
-        if isinstance(late_seconds, (int, float)):
-            # Ran past the envelope's signature age (it waited in the stream): said on index.end, whatever the outcome.
-            timeline.note(late_seconds=int(late_seconds))
+        timeline.note(**late_fields(parsed_message))
 
         async def release_own_record_lease() -> None:
             # Before telling the sink: our own record lease reads as a live holder, which keeps it from failing a record

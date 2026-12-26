@@ -2065,6 +2065,21 @@ describe('OAuthAppService - branch coverage', () => {
       }
     })
 
+    for (const uri of [
+      'https://ok.example/cb#',
+      'https://user:pw@ok.example/cb',
+      'https://*.example/cb',
+      'https:ok.example/cb',
+      'https://ok.example/c b',
+    ]) {
+      it(`refuses ${uri} in both checks, and an app keeps it if it has it`, () => {
+        const check = service as any
+        expect(() => check.validateRedirectUris([uri])).to.throw(InvalidRedirectUriError)
+        expect(() => check.validateDcrRedirectUris([uri])).to.throw(InvalidRedirectUriError)
+        expect(() => check.validateRedirectUris([uri], [uri])).to.not.throw()
+      })
+    }
+
     it('should reject URLs with fragments', () => {
       try {
         ;(service as any).validateRedirectUris(['https://example.com/callback#fragment'])

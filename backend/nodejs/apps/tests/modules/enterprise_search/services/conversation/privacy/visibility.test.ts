@@ -24,11 +24,12 @@ import {
   type ReaderSession,
   type VisibilityDeps,
 } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/visibility'
+import { asOfItsOwner } from '../../../../../../src/libs/repositories/conversation/chat-files'
 import { VerdictStore } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/verdict-store'
 import { labelContentHash } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/label'
 import { formatPreviousConversations } from '../../../../../../src/modules/enterprise_search/utils/utils'
 import type { EpochSource } from '../../../../../../src/modules/enterprise_search/services/conversation/privacy/epochs'
-import type { Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
+import { newReadable, type Readable } from '../../../../../../src/modules/enterprise_search/utils/viewer-redaction'
 import { settlesAt } from '../../../../../helpers/settles-at'
 
 const ORG = 'aaaaaaaaaaaaaaaaaaaaaaaa'
@@ -505,6 +506,21 @@ describe('the reader check: who may see an answer', () => {
       const w = world([a], { deleted: [R] })
       expect((await verdictsFor(DANA, [a], w)).get(String(a._id))?.verdict).to.equal('visible')
       expect((await verdictsFor(CAROL, [a], w)).get(String(a._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+    })
+
+    it("in a chat handed over, an answer that names no one is its earlier owner's: the owner is nobody else's asker", async () => {
+      const chat = { ownerId: DANA, handedOver: [{ from: CAROL, seq: 2 }] }
+      const at = (seq: number) => {
+        const row: ReaderRow = { ...answer('R says.', { seq }, { direct: { records: [R] } }) }
+        delete row.requestedBy
+        return asOfItsOwner(row, chat)
+      }
+      const before = at(2)
+      const since = at(4)
+      const w = world([before, since], { deleted: [R] })
+      const verdicts = await verdictsFor(DANA, [before, since], w)
+      expect(verdicts.get(String(before._id))).to.include({ verdict: 'hidden', reason: 'deleted' })
+      expect(verdicts.get(String(since._id))?.verdict).to.equal('visible')
     })
   })
 
@@ -2265,6 +2281,26 @@ describe('the reader check: who may see an answer', () => {
       expect(shown.content).to.not.include('R')
       expect(shown).to.not.have.property('errorCode')
     })
+
+    it('an answer removed with a deleted source says so before any lack of access, and gives nothing else', async () => {
+      const removed = answer('', {
+        sourceRemoved: true,
+        citations: [{ citationId: 'c1' }],
+        parts: [{ type: 'tool_call', resultSummary: 'R-step' }],
+      }, { direct: { records: [R] } })
+      const told = { content: "You can't see this answer. A source it used was deleted.", sourceRemoved: true, answerHidden: { redacted: true, reason: 'deleted' } }
+      // The removal takes the label's sources away, so the label alone reads as no access.
+      const row = { ...removed, provenance: null }
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const bob = await readerView(reader(BOB), session, [row], { deps: world([row]).deps, member: true, perRecordView })
+      expect(bob.rows[0]).to.deep.equal({ ...hiddenView(row), ...told })
+      expect(hiddenRowFor(row, { verdict: 'unchecked' }, { userId: BOB })).to.deep.equal({ ...hiddenView(row), ...told })
+      // Only the mark itself counts, never an older object value.
+      const old = { ...row, sourceRemoved: { scope: 'whole' } }
+      const shown = hiddenRowFor(old, { verdict: 'hidden', reason: 'label_missing' }, { userId: BOB })
+      expect(shown.answerHidden).to.deep.equal({ redacted: true, reason: 'no_access' })
+      expect(shown).to.not.have.property('sourceRemoved')
+    })
   })
 
   describe("someone else's failed run in a chat", () => {
@@ -2541,6 +2577,20 @@ describe('the reader check: who may see an answer', () => {
       expect(JSON.stringify(carol.rows[1])).to.not.include('thinking about R')
       const dana = await readerView(reader(DANA), session, [q, a], { deps: w.deps, member: true, perRecordView })
       expect(JSON.stringify(dana.rows[1])).to.include('R-step')
+    })
+
+    it('marks a source the asker narrowed the question to as deleted once it is, for them only', async () => {
+      const kept = { id: 'kb-kept', name: 'Handbook' }
+      const q = { ...question('How many days?'), appliedFilters: { apps: [{ id: 'kb-gone', name: 'Old handbook' }, kept] } }
+      const known = { ...newReadable(), deleted: new Set(['kb-gone']) }
+      const perRecordView = async <M extends object>(rows: M[]): Promise<M[]> => rows
+      const appsFor = async (who: string) => {
+        const { rows } = await readerView(reader(who), session, [q], { deps: world([q]).deps, member: true, perRecordView, known })
+        return (rows[0] as unknown as typeof q).appliedFilters.apps
+      }
+
+      expect(await appsFor(DANA)).to.deep.equal([{ id: 'kb-gone', name: 'Old handbook', deleted: true }, kept])
+      expect(await appsFor(CAROL)).to.deep.equal(q.appliedFilters.apps)
     })
 
     it("tells a reader of another person's answer that its steps were left out, and never its asker", async () => {
@@ -3326,6 +3376,45 @@ describe('where others read the chat, the asker’s own answers from before the 
     for (const [what, turn] of turns) {
       expect(field((await toDana(earlier, [...turn]))[1], 'content'), what).to.equal('')
       expect(field((await toDana(solo, [...turn]))[1], 'content'), `${what}, where only she reads`).to.not.equal('')
+    }
+  })
+
+  it('one that comes with what it used already taken out is judged by what is stored of it, whoever asks', async () => {
+    const turns: Array<[string, readonly ReaderRow[]]> = [
+      ['a record it showed', oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })],
+      ['a citation', oldTurn('Old: cited.', { citations: [{ citationData: { metadata: { recordId: R } } }] })],
+      ['a file its question attached', oldTurn('Old: from the file.', {}, { attachments: [{ recordId: 'up-1', recordName: 'f.txt' }] })],
+    ]
+    const cut = (row: ReaderRow): ReaderRow => ({ ...row, referenceData: [], citations: [], attachments: [] }) as ReaderRow
+    for (const [what, turn] of turns) {
+      const rows = turn.map(cut)
+      for (const who of [DANA, CAROL]) {
+        const [, old] = await includableRows(reader(who), earlier, rows, { deps: world(rows).deps, unfiltered: [...turn] } as never)
+        expect(field(old, 'content'), `${what}, asked by ${who}`).to.equal('')
+        expect(old, what).to.not.have.property('_ref')
+      }
+    }
+    const [q, a] = oldTurn()
+    const [, plain] = await toDana(earlier, [cut(q), cut(a)], { unfiltered: [q, a] })
+    expect(plain, 'control: one that used nothing').to.include({ content: 'Old: the launch moved.', _ref: a._id })
+  })
+
+  it('one whose stored rows do not match it, row for row, is skipped: what it used cannot be told', async () => {
+    const [q, a] = oldTurn('Old: R says.', { referenceData: [{ id: R, recordId: R, name: R }] })
+    const rows = [q, { ...a, referenceData: [] } as ReaderRow]
+    const other = question('Another one', DANA)
+    const given: Array<[string, readonly ReaderRow[]]> = [
+      ['one row less', [a]],
+      ['one row more', [other, q, a]],
+      ['none', []],
+      ['the answer under another id', [q, { ...a, _id: other._id } as ReaderRow]],
+      ['the question under another id', [{ ...q, _id: other._id } as ReaderRow, { ...a, referenceData: [] } as ReaderRow]],
+      ['in another order', [a, q]],
+    ]
+    for (const [what, unfiltered] of given) {
+      const old = (await includableRows(reader(DANA), earlier, rows, { deps: world(rows).deps, unfiltered } as never))[1]
+      expect(field(old, 'content'), what).to.equal('')
+      expect(old, what).to.not.have.property('_ref')
     }
   })
 

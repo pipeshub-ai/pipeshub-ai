@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.harness.knowledge.service import KnowledgePublications
 from harness_core.knowledge.publications import Audience, PublicationDraft
 from tests.support.knowledge_publications import ORG, publications_over
 from tests.support.knowledge_read_world import (
@@ -25,7 +26,6 @@ from tests.support.knowledge_read_world import (
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
-    from app.harness.knowledge.service import KnowledgePublications
     from app.models.entities import Record
     from tests.support.knowledge_read_world import Seeded
 
@@ -171,6 +171,8 @@ async def publications(world: World, graph: KnowledgeReads) -> KnowledgePublicat
         if seeded.container is not None and seeded.cell.ownership not in ("missing", "trashed"):
             containers.setdefault(f"recordGroups/{seeded.container}", set()).add(seeded.id)
     service = publications_over(graph, containers, now_ms=NOW)
+    # The real rule, over this org's grants: a publication shares only what its creator (bob) may read now.
+    service.published_records = KnowledgePublications.published_records.__get__(service)  # type: ignore[method-assign]
     for (publication, kind), pid in world.publications.items():
         expired = publication == "expired"
         audience = world.user_id("carol" if publication == "other_audience" else "alice")

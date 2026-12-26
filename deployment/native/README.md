@@ -34,6 +34,12 @@ Data defaults to `~/Library/Application Support/PipesHub` (macOS) or `${XDG_DATA
    collections, group-gc and the nightly); then the API (`node dist/index.js`).
 5. Waits for `/api/v1/health`.
 
+A proxy or a private CA is set in the environment `start` runs in: `PIPESHUB_HTTPS_PROXY`, `PIPESHUB_HTTP_PROXY`,
+`PIPESHUB_NO_PROXY` and `PIPESHUB_CA_CERT_FILE`, as for Docker (see `deployment/docker-compose/env.template`). With a
+`PIPESHUB_*` proxy or CA, `start` checks them with the same helper the image uses, gives the result to every long-running
+process, and stops with its message when a value cannot be used. Set them again on every start: nothing is saved. `HTTP_PROXY`
+/ `HTTPS_PROXY` alone are not passed on, and `start` says so.
+
 `secrets.json` (0600) holds the generated passwords and signing secrets. They are passed to the processes in their environment, never
 on a command line, and masked in any error message the launcher prints. A `secrets.json` that cannot be read or parsed is never
 replaced: the start stops and says so, because the database already uses those passwords. The same holds for one without
@@ -74,7 +80,7 @@ deployment/native/smoke.sh <out>/pipeshub-native      # start for real into a fr
   the schema tools' dependencies, and the source, with bytecode compiled at build time.
 - `build-node.sh <bundle>`: the Node runtime, the API built and pruned to production dependencies, and the web UI as a static export.
   The licence public keys are pinned into the API as the Docker images pin them: set `PIPESHUB_LICENSE_PUBLIC_KEYS`, and
-  `PIPESHUB_LICENSE_KEYS_REQUIRED=true` for a release (it then fails without a key once the licence is enforced).
+  `PIPESHUB_LICENSE_KEYS_REQUIRED=true` for a release (it then fails without a key).
 
 Every source is pinned in `versions.env`. Each tarball is checked against its SHA-256 before it is unpacked: the published
 checksums for PostgreSQL, OpenSSL and Node, and the tag archive's for pgvector and pg_textsearch. Python comes from uv, which

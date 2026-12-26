@@ -60,6 +60,7 @@ import {
   getSlackBotConfigs,
   getInternalSlackBotConfigs,
   createSlackBotConfig,
+  requireSlackBotAgent,
   updateSlackBotConfig,
   deleteSlackBotConfig,
   getAIModelRegistry,
@@ -244,9 +245,11 @@ export function createConfigurationManagerRouter(container: Container): Router {
    * Requires authentication
    * @returns {Object} The stored configuration object or null if not found
    */
+  // Session only, like the save: the answer names the bucket, account and container.
   router.get(
     '/storageConfig',
     authMiddleware.authenticate,
+    requireSessionAuth,
     requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     getStorageConfig(serviceStore),
@@ -625,6 +628,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(createSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     createSlackBotConfig(adminStore),
   );
 
@@ -635,6 +639,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
     requireScopes(OAuthScopeNames.CONFIG_WRITE),
     userAdminCheck,
     ValidationMiddleware.validate(updateSlackBotConfigSchema),
+    requireSlackBotAgent(serviceStore, appConfig),
     updateSlackBotConfig(adminStore),
   );
 
@@ -675,6 +680,7 @@ export function createConfigurationManagerRouter(container: Container): Router {
   router.get(
     '/slack-bot/identity-links',
     authenticate,
+    requireScopes(OAuthScopeNames.CONFIG_READ),
     userAdminCheck,
     listSlackIdentityLinks(links),
   );

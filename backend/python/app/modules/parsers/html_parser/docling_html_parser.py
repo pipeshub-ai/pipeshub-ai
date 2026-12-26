@@ -27,6 +27,7 @@ from app.models.blocks import BlocksContainer
 from app.modules.parsers.html_parser import url_utils
 from app.modules.parsers.text_decoding import decode_text
 from app.utils.converters.caption_map import apply_caption_map
+from app.utils.error_class import error_text
 
 
 if TYPE_CHECKING:
@@ -209,7 +210,7 @@ class DoclingHtmlParser:
                 element.decompose()
             return str(soup)
         except Exception as e:
-            self._logger.warning("Failed to clean HTML: %s", e)
+            self._logger.warning("Failed to clean HTML: %s", error_text(e))
             return html_content
     
     async def parse(

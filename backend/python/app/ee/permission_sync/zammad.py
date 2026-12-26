@@ -23,6 +23,7 @@ from app.config.constants.arangodb import Connectors
 from app.config.constants.http_status_code import HttpStatusCode
 from app.connectors.sources.zammad.read_outcome import ReadOutcome, read_failure
 from app.models.entities import AppRole, AppUser
+from app.utils.error_class import error_text
 
 if TYPE_CHECKING:
     from app.sources.external.zammad.zammad import ZammadDataSource
@@ -201,7 +202,7 @@ class ZammadPermissionsMixin:
             )
         except Exception as e:
             perm_response = None
-            self.logger.warning(f"Failed to fetch permissions for category {cat_id}: {e}")
+            self.logger.warning(f"Failed to fetch permissions for category {cat_id}: {error_text(e)}")
         perm_data = perm_response.data if perm_response else None
         if perm_response and perm_response.success and isinstance(perm_data, dict):
             access = CategoryAccess.from_permissions_response(perm_data)

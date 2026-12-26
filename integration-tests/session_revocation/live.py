@@ -2,6 +2,7 @@
 """Session-ending and sign-in answer checks. usage: live.py <label> <base-url> [<base-url-2>]
 Writes a redacted transcript to evidence/logout-live/<label>.txt. Tokens are shown as <tok:N> (length) only."""
 import os, json, sys, time, urllib.request, urllib.error, statistics, base64, threading, re
+from harness import SETUP_TOKEN
 LABEL, BASE = sys.argv[1], sys.argv[2]
 BASE2 = sys.argv[3] if len(sys.argv) > 3 else None
 OUT = os.environ.get('OUT_DIR', '.session-revocation/out') + f'/{LABEL}.txt'
@@ -39,7 +40,7 @@ def login(email=EMAIL, pw=PW, base=None):
 def uid(tok): return json.loads(base64.urlsafe_b64decode(tok.split('.')[1] + '=='))['userId']
 log(f'== {LABEL}: base {BASE}')
 # bootstrap
-c, j, h = call('POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LogoutLive', 'shortName': 'logoutlive', 'contactEmail': EMAIL, 'adminFullName': 'Admin Live', 'password': PW, 'sendEmail': False}, label='create org')
+c, j, h = call('POST', '/api/v1/org', {'accountType': 'business', 'registeredName': 'LogoutLive', 'shortName': 'logoutlive', 'contactEmail': EMAIL, 'adminFullName': 'Admin Live', 'password': PW, 'sendEmail': False, 'setupToken': SETUP_TOKEN}, label='create org')
 for _ in range(20):
     c, j = login()
     if c == 200: break

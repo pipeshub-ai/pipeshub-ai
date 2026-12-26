@@ -7,12 +7,14 @@ never imports the legacy agent packages; the harness receives it injected.
 from __future__ import annotations
 
 import logging
+from collections import OrderedDict
 from contextlib import aclosing
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from app.agents.agent_loop.skills.graph_store import GraphSkillStore
 from app.agents.agent_loop.skills.resource_blobs import SkillResourcesUnavailable
+from app.utils.error_class import error_text
 from harness_core.skills import (
     SKILL_ENTRYPOINT,
     SkillBundleInvalid,
@@ -86,6 +88,52 @@ def _head_of(files: Mapping[str, bytes]) -> PinnedSkillHead:
     return PinnedSkillHead(files.get(SKILL_ENTRYPOINT, b""), tuple(p for p in files if p != SKILL_ENTRYPOINT))
 
 
+# A digest names exactly the bytes of a bundle, so a cached bundle never goes stale: whether it is trusted is still
+# decided each time, only the download is saved.
+CHECKED_BUNDLES: OrderedDict[str, Mapping[str, bytes]] = OrderedDict()
+CHECKED_BUNDLES_MAX_BYTES = 32 * 1024 * 1024
+
+
+def keep_bundle(cache: OrderedDict[str, Mapping[str, bytes]], digest: str | None, files: Mapping[str, bytes]) -> None:
+    """Keeps files that were read and hashed to ``digest``, dropping the least recently used over the limit."""
+    if digest is None or sum(len(data) for data in files.values()) > CHECKED_BUNDLES_MAX_BYTES:
+        return
+    cache[digest] = files
+    while sum(len(data) for kept in cache.values() for data in kept.values()) > CHECKED_BUNDLES_MAX_BYTES:
+        _ = cache.popitem(last=False)
+
+
+async def check_document(store: GraphSkillStore, org_id: str, doc: Mapping[str, Any], trust: SkillCheck) -> str | None:
+    """The digest a pin of this stored document names (None: no valid content to pin), once ``trust`` admits it. One
+    document is judged and named, so an edit in between cannot swap what was checked. Only an imported skill's files
+    are read, and only when ``trust`` cannot decide by the digest: it is made of the sha256 the document records for
+    each file, and every read of a file is refused when its bytes do not match that. ``SkillUntrusted``;
+    ``SkillResourcesUnavailable`` when an imported skill's files cannot be read."""
+    from app.harness.supply_chain.skills import IMPORTED, skill_source
+
+    content = doc.get("content") or ""
+    if not isinstance(content, str):
+        return None
+    name = doc["name"]
+    try:
+        digest = manifest_digest(store.document_manifest(doc))
+    except (ValueError, SkillResourcesUnavailable):
+        _logger.warning("skill %r version %r: unreadable file list, no digest to pin", name, doc.get("version"))
+        digest = None
+    if skill_source({SKILL_ENTRYPOINT: content.encode("utf-8")}) != IMPORTED:
+        return digest
+    if digest is not None and await trust.check_by_digest(org_id, name, digest):
+        return digest
+    files = CHECKED_BUNDLES.get(digest) if digest is not None else None
+    if digest is None or files is None:
+        files = await store.document_file_bytes(doc)
+        keep_bundle(CHECKED_BUNDLES, digest, files)
+    else:
+        CHECKED_BUNDLES.move_to_end(digest)
+    await trust.check(org_id, name, digest or "", files)
+    return digest
+
+
 class GraphSkillSource:
     """A skill's files as bytes: text files are their UTF-8 text, binary files their own bytes."""
 
@@ -118,6 +166,18 @@ class GraphSkillSource:
             _logger.warning("skill %r version %r: unreadable file list, not pinned", skill.name, skill.version)
             return None
         return manifest_digest(manifest) if manifest is not None else None
+
+    async def trusted_digest(self, tenant_id: str, skill: SkillRef, trust: SkillCheck) -> str | None:
+        """`content_digest` of a skill a run may be given (`check_document`). ``SkillBundleUnavailable`` when it may
+        not: untrusted, gone, or imported with files that cannot be read to check."""
+        store = self._store(tenant_id)
+        doc = await store.content_document(skill.name, skill.version)
+        if doc is None:
+            raise SkillBundleUnavailable(f"No content of skill {skill.name!r} is stored")
+        try:
+            return await check_document(store, tenant_id, doc, trust)
+        except SkillResourcesUnavailable as exc:
+            raise SkillFilesUnreadable(f"The files of skill {skill.name!r} can't be read right now") from exc
 
     async def content_with_digest(self, tenant_id: str, skill: SkillRef) -> tuple[str | None, Mapping[str, bytes]] | None:
         """`files` and the digest of exactly those bytes (None when they are no valid bundle), from one read of the
@@ -161,7 +221,7 @@ class GraphSkillSource:
                     files = await store.document_file_bytes(doc)
                 except SkillResourcesUnavailable as exc:
                     # The file path is in the error; its content never is.
-                    _logger.warning("skill %r: pinned files unreadable (%s)", pin.name, exc)
+                    _logger.warning("skill %r: pinned files unreadable (%s)", pin.name, error_text(exc))
                     raise SkillFilesUnreadable(f"The files of skill {pin.name!r} can't be read right now") from exc
                 if not by_content or _bundle_digest(files) == pin.bundle_digest:
                     return files
@@ -194,6 +254,10 @@ class SkillCheck(Protocol):
 
     async def check(self, org_id: str, name: str, digest: str, files: Mapping[str, bytes]) -> None: ...
 
+    async def check_by_digest(self, org_id: str, name: str, digest: str) -> bool:
+        """``check`` of an imported skill from its digest alone; False when that cannot decide."""
+        ...
+
 
 class FirstPartyOnly:
     """The check without a review store: first-party content passes, an imported skill never does (fail closed)."""
@@ -207,6 +271,9 @@ class FirstPartyOnly:
 
         if skill_source(files) == IMPORTED:
             raise SkillUntrusted(f"Skill {name!r} is not approved for use", code="artefact_unapproved")
+
+    async def check_by_digest(self, org_id: str, name: str, digest: str) -> bool:
+        return False
 
 
 class PinnedSkills:

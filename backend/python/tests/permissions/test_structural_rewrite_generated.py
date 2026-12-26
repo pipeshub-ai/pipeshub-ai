@@ -41,7 +41,7 @@ TYPES = sorted({app_type(c) for c in matrix.CONNECTORS})
 
 @pytest.fixture(autouse=True)
 def _writers_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ACL_SCOPE_FIELDS", "on")
+    monkeypatch.setattr("app.services.permissions.mode.SCOPE_FIELDS_ON", True)
 
 
 def test_every_connector_of_the_matrix_has_the_rule_the_matrix_says() -> None:

@@ -21,10 +21,13 @@ from app.api.middlewares.request_context import RequestContextMiddleware
 from app.api.routes.parsing import router as parsing_router
 from app.exceptions.indexing_exceptions import ProviderRateLimitedTooLongError
 from app.models.blocks import BlocksContainer
-from app.modules.indexing.rate_limit_deferral import provider_refusal_wait
+from app.modules.indexing.rate_limit_deferral import (
+    provider_rate_limit_wait,
+    provider_refusal_wait,
+)
 from app.services.base_client import ServiceCallError
 from app.services.docling.client import DoclingNotServing, DoclingUnavailableError
-from app.services.llm_gateway.gateway import ProviderUnavailableError
+from app.services.llm_gateway.gateway import ProviderUnavailableError, RateLimited
 from app.services.messaging.consumer_concurrency import RequeueWithoutAttempt
 from app.services.messaging.error_classifier import (
     MessageErrorClassifier,
@@ -1227,6 +1230,37 @@ async def test_a_model_outage_after_a_request_went_out_is_still_counted_by_the_i
     assert provider_refusal_wait(raised) is None
     assert not isinstance(outcome, RequeueWithoutAttempt)
     assert MessageErrorClassifier.classify_by_exception(outcome) == MessageErrorType.TRANSIENT
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_that_named_a_wait_is_handed_back_without_an_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A request went out, but only to be told when to come back: waited for as in process, not counted against the file."""
+    monkeypatch.setenv("RECORD_DEFERRAL_FIELDS_WRITE", "true")
+    statuses, raised = await _indexer_parses(_failing_parser(RateLimited("slow down", provider="p", retry_after=120.0)))
+
+    outcome, harness = await _handler_outcome(raised, final=True)
+
+    assert statuses == [424]
+    assert provider_rate_limit_wait(raised) == 120.0 and provider_refusal_wait(raised) is None
+    assert isinstance(outcome, ProviderRateLimitRequeue) and outcome.delay_s >= 120.0
+    assert _never_failed(harness)
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_answer_after_a_5xx_of_the_same_parse_stays_counted() -> None:
+    throttle = Response(424, json=_backpressure({"sent": True, "rate_limited": True, "retry_after": 120.0}))
+    raised = await _client_raises(Response(500, json={"detail": "boom"}), throttle)
+
+    assert provider_rate_limit_wait(raised) is None and raised.code == ParseErrorCode.PARSE_BACKPRESSURE
+
+
+@pytest.mark.parametrize("details", [{"rate_limited": "true"}, {"rate_limited": True}, {"rate_limited": True, "retry_after": "soon"}])
+@pytest.mark.asyncio
+async def test_a_throttle_answer_without_a_usable_wait_stays_counted(details: dict) -> None:
+    """An older service sends no ``rate_limited`` either: its answer is read as before."""
+    raised = await _client_raises(Response(424, json=_backpressure({"sent": True, **details})))
+
+    assert provider_rate_limit_wait(raised) is None and provider_refusal_wait(raised) is None
 
 
 @pytest.mark.asyncio

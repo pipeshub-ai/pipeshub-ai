@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { Button, Flex, Text } from '@radix-ui/themes';
 import { MaterialIcon } from '@/app/components/ui/MaterialIcon';
 import type { AccountsError } from '../types';
+import { ListSkeleton } from '@/app/components/ui/list-skeleton';
 
 export type Load<T> =
   | { status: 'loading' }
@@ -43,11 +44,7 @@ export function LoadState<T>({
 }) {
   const { t } = useTranslation();
   if (load.status === 'loading') {
-    return (
-      <Text size="2" role="status" style={{ color: 'var(--slate-11)' }}>
-        {t('aiAccounts.common.loading')}
-      </Text>
-    );
+    return <ListSkeleton variant="two-line" count={2} statusLabel={t('aiAccounts.common.loading')} />;
   }
   if (load.status === 'error') {
     const key =
@@ -68,7 +65,7 @@ export function LoadState<T>({
           </Text>
         )}
         {load.error.kind !== 'forbidden' && (
-          <Button type="button" size="1" variant="soft" onClick={onRetry}>
+          <Button type="button" size="1" variant="soft" color="gray" onClick={onRetry}>
             {t('aiAccounts.common.tryAgain')}
           </Button>
         )}

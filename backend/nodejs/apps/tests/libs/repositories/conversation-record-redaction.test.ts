@@ -99,6 +99,17 @@ describe('conversation record redaction', () => {
         recordDeleted: true,
       });
     });
+
+    it('loses the quote, its offsets and every hash of the text (MEM-V2-CIT-1a)', () => {
+      const redacted = redactedCitationMetadata({
+        orgId: 'o', recordId: 'r', quote: { exact: 'Carol earns 185k' }, span: { start: 0, end: 16 }, blockId: 'b',
+        blockHash: 'sha256-aa', quoteHash: 'sha256-bb', recordHash: 'md5-cc', externalRevisionId: 'rev',
+        fetchedAt: '2026-12-15T10:00:00Z', indexedAt: '2026-12-14T10:00:00Z',
+      });
+      expect(redacted).to.deep.equal({
+        orgId: 'o', recordId: 'r', recordName: '', previewRenderable: false, hideWeburl: true, recordDeleted: true,
+      });
+    });
   });
 
   describe('an answer that cited or read it', () => {
@@ -198,6 +209,9 @@ describe('conversation record redaction', () => {
       false,
     );
     expect(namesGraphRecord('vectordb|document', null)).to.equal(false);
+    // A chat citation names a conversation, never a graph record: the deletion sweep must not wipe it (MEM-V2-CIT-1a).
+    expect(namesGraphRecord('vectordb|document', { recordId: 'chat-1', sourceKind: 'chat' })).to.equal(false);
+    expect(namesGraphRecord('vectordb|document', { recordId: 'chat-1', sourceKind: ' Chat ' })).to.equal(false);
   });
 
   it("the sweep's cursor may be any stored record id, a web citation's long address included", () => {
@@ -293,6 +307,34 @@ describe('conversation record redaction', () => {
       // Only the link to the deleted record's own citation (ids only) stays: later passes find the row by it.
       expect(change.citations).to.deep.equal([{ citationId: 'c-gone' }]);
       expect(change.sourceRemoved).to.equal(true);
+    });
+
+    it('a failure keeps its own words and the messages sent, and loses the answers given before it', () => {
+      const parts = [
+        { type: 'text', content: 'Carol earns 185k.' },
+        { type: 'user_input', content: 'And Bob?' },
+        { type: 'text', content: 'This run took too long.', isFinal: true },
+      ];
+      const failure = answer({
+        messageType: 'error',
+        content: 'This run took too long.',
+        citations: [],
+        parts,
+      });
+      const change = rowWithoutRecords(failure, gone, true)!;
+      expect(change.parts).to.deep.equal([
+        { type: 'text', content: '' },
+        parts[1],
+        parts[2],
+      ]);
+      expect(change).to.not.have.property('content');
+      const citing = { ...failure, citations: [{ citationId: 'c-gone' }] };
+      expect(rowWithoutRecords(citing, gone, false)!.parts).to.deep.equal(
+        change.parts,
+      );
+      expect(rowWithoutRecords(failure, gone, false) ?? {}).to.not.have.property(
+        'parts',
+      );
     });
 
     it('is removed whole when it only cites the record, or only read it', () => {

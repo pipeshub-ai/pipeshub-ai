@@ -8,6 +8,7 @@ from app.sources.client.http.http_client import HTTPClient
 from app.sources.client.http.http_request import HTTPRequest
 from app.sources.client.iclient import IClient
 from app.utils.encryption.encryption_service import SecretUnavailable
+from app.utils.error_class import error_text
 
 DEFAULT_BASE_URL = "https://hacker-news.firebaseio.com/v0"
 
@@ -168,5 +169,5 @@ class HackerNewsClient(IClient):
         except SecretUnavailable:
             raise
         except Exception as e:
-            logger.warning(f"No HackerNews connector configuration for instance {connector_instance_id}: {e!s}")
+            logger.warning(f"No HackerNews connector configuration for instance {connector_instance_id}: {error_text(e)!s}")
             return None

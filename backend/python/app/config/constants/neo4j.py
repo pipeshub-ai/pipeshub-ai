@@ -15,6 +15,8 @@ class Neo4jLabel(Enum):
     # Records and Record relations
     RECORDS = "Record"
     STAGE_STATES = "StageState"
+    LINK_KEYS = "LinkKey"
+    LINK_STATES = "LinkState"
     RECORD_GROUPS = "RecordGroup"
     SYNC_POINTS = "SyncPoint"
 
@@ -141,6 +143,8 @@ class Neo4jRelationshipType(Enum):
 COLLECTION_TO_LABEL: dict[str, str] = {
     CollectionNames.RECORDS.value: Neo4jLabel.RECORDS.value,
     CollectionNames.STAGE_STATES.value: Neo4jLabel.STAGE_STATES.value,
+    CollectionNames.LINK_KEYS.value: Neo4jLabel.LINK_KEYS.value,
+    CollectionNames.LINK_STATES.value: Neo4jLabel.LINK_STATES.value,
     CollectionNames.RECORD_GROUPS.value: Neo4jLabel.RECORD_GROUPS.value,
     CollectionNames.SYNC_POINTS.value: Neo4jLabel.SYNC_POINTS.value,
     CollectionNames.FILES.value: Neo4jLabel.FILES.value,

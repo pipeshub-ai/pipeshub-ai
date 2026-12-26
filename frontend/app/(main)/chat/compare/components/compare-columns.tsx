@@ -90,7 +90,7 @@ function ColumnShell({ label, status, thinking, onStop, stopDisabled, onRetry, o
             </Button>
           )}
           {onRetry && (
-            <Button size="1" variant="soft" onClick={onRetry}>
+            <Button size="1" variant="soft" color="gray" onClick={onRetry}>
               {t('chat.compare.retry')}
             </Button>
           )}

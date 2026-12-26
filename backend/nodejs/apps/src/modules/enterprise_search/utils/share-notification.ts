@@ -27,16 +27,19 @@ const displayName = (user: {
 };
 
 /**
- * Where the recipient opens the chat: an agent chat needs its agent in the URL, and the chat's workspace (`orgId`) lets
- * someone in several workspaces open it there rather than in the one they last used.
+ * Where the recipient opens the chat: an agent chat needs its agent in the URL, a project chat opens inside its
+ * project, and the chat's workspace (`orgId`) lets someone in several workspaces open it there rather than in the one
+ * they last used. A recipient who can't open the project is shown the chat on its own by the app.
  */
 export const sharedChatLink = (
   conversationId: string,
   agentKey?: string,
   orgId?: string,
+  projectId?: string,
 ): string => {
   const query = new URLSearchParams();
   if (agentKey) query.set('agentId', agentKey);
+  else if (projectId) query.set('projectId', projectId);
   query.set('conversationId', conversationId);
   if (orgId !== undefined && orgId !== '') query.set('orgId', orgId);
   return `/chat/?${query.toString()}`;
@@ -54,6 +57,7 @@ export const notifyChatShared = async ({
   conversationId,
   chatTitle,
   agentKey,
+  projectId,
 }: {
   orgId: string;
   ownerId: string;
@@ -61,6 +65,8 @@ export const notifyChatShared = async ({
   conversationId: string;
   chatTitle?: string;
   agentKey?: string;
+  /** The project the chat is in, if any. */
+  projectId?: string;
 }): Promise<void> => {
   const targets = [...new Set(recipientIds)].filter((id) => id !== ownerId);
   if (targets.length === 0) return;
@@ -79,7 +85,12 @@ export const notifyChatShared = async ({
     const message = chatTitle?.trim()
       ? `You can now open "${chatTitle.trim()}".`
       : 'You can now open it from "Shared with me".';
-    const redirectLink = sharedChatLink(conversationId, agentKey, orgId);
+    const redirectLink = sharedChatLink(
+      conversationId,
+      agentKey,
+      orgId,
+      projectId,
+    );
 
     await Promise.all(
       targets.map(async (recipientId) => {

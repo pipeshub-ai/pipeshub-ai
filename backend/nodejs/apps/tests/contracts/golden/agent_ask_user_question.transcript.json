@@ -37,6 +37,7 @@
       "messageType": "user_query",
       "content": "Build me the sales report",
       "contentFormat": "MARKDOWN",
+      "runId": "node-uuid-1",
       "parts": [],
       "_id": "oid-4",
       "createdAt": "<timestamp>",
@@ -149,6 +150,14 @@
         }
       ],
       "labelVer": "oid-6",
+      "sourcesRead": {
+        "recordIds": [],
+        "complete": true
+      },
+      "sourcesGiven": {
+        "recordIds": [],
+        "complete": true
+      },
       "_id": "oid-7",
       "createdAt": "<timestamp>",
       "updatedAt": "<timestamp>",

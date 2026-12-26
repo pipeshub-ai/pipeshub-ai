@@ -276,6 +276,52 @@ class TestBounds:
         assert not bound.admits({"id": "outside", "connectorId": "app-1", "groupIds": []})
 
 
+class TestProjectMentions:
+    """A source named with @ in a project chat, as Node sends the turn (`applyProjectScope`): the user's own selection
+    plus the project's whole scope as `allowedFilters`, which the routes pass on as ``project_sources``."""
+
+    PROJECT = {"apps": ["app-1", "kb-1", "kb-linked"], "recordGroups": [], "records": []}
+
+    async def _scopes(self, provider: MagicMock, filters: dict) -> tuple:
+        turn = await prepare_turn_scope(provider, "u", "o", filters, project_sources=self.PROJECT)
+        return turn, *(await resolve_request_scopes(provider, "u", "o", turn))
+
+    @pytest.mark.asyncio
+    async def test_a_record_from_outside_the_project_is_cited_from_nowhere(self) -> None:
+        """A pasted or old chip: the user can read the record, but it lies outside the project."""
+        provider = _provider(
+            readable={"outside-record"},
+            records=[{"id": "r-out", "vrid": "v-out", "connectorId": "other-app"}],
+            apps=[{"id": "other-app", "vectorMembershipBackfilled": True}],
+        )
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        turn, selection, scopes = await self._scopes(
+            provider, {"apps": [], "kb": ["kb-linked"], "records": ["outside-record"]},
+        )
+        row = {"id": "r-out", "connectorId": "other-app", "groupIds": []}
+        # The user's own selection resolved to the record, and the project's bound came with the turn.
+        assert turn["projectApps"] == ["app-1", "kb-1", "kb-linked"]
+        assert selection is not None and selection.admits(row)
+        assert len(scopes) == 2
+        assert not all(scope.admits(row) for scope in scopes)
+        assert not scopes[1].admits(row)
+
+    @pytest.mark.asyncio
+    async def test_a_project_file_named_in_the_question_is_kept(self) -> None:
+        """A file of the project's own collection, which every project member can read."""
+        provider = _provider(
+            readable={"brief"},
+            records=[{"id": "r-brief", "vrid": "v-brief", "connectorId": "kb-linked"}],
+            apps=[{"id": "kb-linked", "vectorMembershipBackfilled": True}],
+        )
+        provider.get_user_by_user_id = AsyncMock(return_value={"_key": "user-key"})
+        turn, selection, scopes = await self._scopes(provider, {"apps": [], "kb": ["kb-linked"], "records": ["brief"]})
+        row = {"id": "r-brief", "connectorId": "kb-linked", "groupIds": []}
+        assert turn["records"] == ["brief"]
+        assert selection is not None and len(scopes) == 2
+        assert all(scope.admits(row) for scope in scopes)
+
+
 class TestMembershipReadiness:
     @pytest.mark.asyncio
     async def test_a_selection_of_records_only_needs_no_membership(self) -> None:
@@ -425,6 +471,7 @@ def _select(graph, *, readable=(), groups=(), records=(), apps=None) -> None:
 
 
 class TestSearchInsideASelection:
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_the_permission_query_sees_only_the_apps_the_selection_touches(
         self, retrieval_service, mock_graph_provider, mock_vector_db_service,
@@ -518,6 +565,7 @@ class TestSearchInsideASelection:
 
         assert result["status"] == Status.SELECTION_NOT_READY.value
 
+    @pytest.mark.usefixtures("container_filter_on")
     @pytest.mark.asyncio
     async def test_an_app_only_request_asks_nothing_about_a_selection(
         self, retrieval_service, mock_graph_provider,

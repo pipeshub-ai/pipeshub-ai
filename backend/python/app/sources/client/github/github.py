@@ -27,6 +27,7 @@ _TRANSIENT_RETRY = SendSafeRetry(
 
 from app.config.configuration_service import ConfigurationService
 from app.sources.client.iclient import IClient
+from app.utils.error_class import error_text  # noqa: E402
 
 
 def _lowered_headers(headers: object) -> dict[str, str]:
@@ -232,7 +233,7 @@ class GitHubClient(IClient):
             return cls(client)
 
         except Exception as e:
-            logger.error(f"Failed to build GitHub client from toolset config: {str(e)}")
+            logger.error(f"Failed to build GitHub client from toolset config: {error_text(e)}")
             raise
 
     @classmethod
@@ -285,7 +286,7 @@ class GitHubClient(IClient):
                 raise ValueError(f"Invalid auth type: {auth_type}")
             return cls(client)
         except Exception as e:
-            logger.error(f"Failed to build Github client from services: {str(e)}")
+            logger.error(f"Failed to build Github client from services: {error_text(e)}")
             raise
 
     @staticmethod
@@ -297,5 +298,5 @@ class GitHubClient(IClient):
                 raise ValueError(f"Failed to get GitHub connector configuration for instance {connector_instance_id}")
             return config
         except Exception as e:
-            logger.error(f"Failed to get GitHub connector config: {e}")
+            logger.error(f"Failed to get GitHub connector config: {error_text(e)}")
             raise ValueError(f"Failed to get GitHub connector configuration for instance {connector_instance_id}") from e
