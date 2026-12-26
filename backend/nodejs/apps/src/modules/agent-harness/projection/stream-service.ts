@@ -49,6 +49,12 @@ import {
   sourceKey,
 } from './citation-source';
 import { ChildInteractions, StateFrame } from './child-interactions';
+import {
+  LAST_WAIT_MS,
+  LiveSources,
+  type OwnBroughtCheck,
+  type OwnSourceCheck,
+} from './live-sources';
 import { OwnerRecords, ownerSources, RunReads } from './owner-records';
 import { planReplay, ReplayOptions } from './replay';
 import { RunProjector, TELEMETRY_RECORDED } from './run-projector';
@@ -148,6 +154,10 @@ export interface RunStreamServiceOptions {
   costPushMs?: number;
   /** Whether a finished run still shows its actor its answer; absent: a replay shows it whatever the chat hides. */
   ownRuns?: Pick<OwnRunViews, 'hidden'>;
+  /** What the actor of a run still going can open of its sources now; absent: its frames name them unchecked. */
+  ownSources?: OwnSourceCheck;
+  /** What the actor brought to the chat themselves; absent: nothing a service agent read is confirmed. */
+  ownBrought?: OwnBroughtCheck;
 }
 
 export class RunStreamService {
@@ -165,9 +175,16 @@ export class RunStreamService {
   private readonly spend: RunSpendReader | null;
   private readonly costPushMs: number | undefined;
   private readonly ownRuns: Pick<OwnRunViews, 'hidden'> | null;
+  private readonly ownSources: OwnSourceCheck | null;
+  private readonly ownBrought: OwnBroughtCheck;
 
   constructor(options: RunStreamServiceOptions) {
     this.ownRuns = options.ownRuns ?? null;
+    this.ownSources = options.ownSources ?? null;
+    this.ownBrought =
+      options.ownBrought ??
+      (() =>
+        Promise.reject(new Error('Nothing can say what the asker brought')));
     this.journal = options.journal;
     this.journals = options.journals;
     this.tail = options.tail;
@@ -211,6 +228,8 @@ export class RunStreamService {
     spend: RunSpendReader | null;
     costPushMs: number | undefined;
     ownRuns: Pick<OwnRunViews, 'hidden'> | null;
+    ownSources: OwnSourceCheck | null;
+    ownBrought: OwnBroughtCheck;
   } {
     return {
       journal: this.journal,
@@ -227,9 +246,17 @@ export class RunStreamService {
       spend: this.spend,
       costPushMs: this.costPushMs,
       ownRuns: this.ownRuns,
+      ownSources: this.ownSources,
+      ownBrought: this.ownBrought,
     };
   }
 }
+
+/** The sources live deltas name; the worker sends the list when it changes. */
+const citedIn = (deltas: readonly LiveDelta[]): unknown[] =>
+  deltas.flatMap(({ data }) =>
+    Array.isArray(data['citations']) ? data['citations'] : [],
+  );
 
 class RunStream implements StreamHandle {
   private readonly deps: ReturnType<RunStreamService['deps']>;
@@ -266,10 +293,12 @@ class RunStream implements StreamHandle {
   /** Artifact versions already decided for this subscription, so each is asked about once. */
   private readonly decidedArtifacts = new Set<string>();
   /**
-   * The owner's access to what an ended run's tools read, re-checked when the stream reads the journal (C-6 for the
-   * owner): null while the run is still going, whose tools just read it with the owner's permission.
+   * The owner's access to what the run's tools read, re-checked when the stream reads the journal (C-6 for the owner),
+   * and for a run still going as its answer is written (`live`); null for any other view.
    */
   private owner: OwnerRecords | null = null;
+  /** What the owner of a run still going can open of the sources its answer names; null for any other view. */
+  private readonly live: LiveSources | null;
   /** Whether this stream's reader may see the run's measurement frames; null until a journal read carries one. */
   private measurementFrames: boolean | null = null;
   /** What the run's calls read, and the sources the owner's access was decided on. */
@@ -293,6 +322,20 @@ class RunStream implements StreamHandle {
     private readonly sink: FrameSink,
   ) {
     this.deps = service.deps();
+    const { orgId, actorId: userId, sessionId } = request.run;
+    const { ownSources: check, ownBrought } = this.deps;
+    this.live =
+      check !== null && request.audience === 'owner' && !this.ownerChecked()
+        ? new LiveSources(
+            (recordIds) => check({ orgId, userId, recordIds }),
+            () => ownBrought({ orgId, userId, sessionId }),
+          )
+        : null;
+    const live = this.live;
+    if (live !== null)
+      this.owner = new OwnerRecords(live, this.ownerReads, (item) =>
+        live.hides(item),
+      );
     this.done = new Promise((resolve) => {
       this.resolveDone = resolve;
     });
@@ -388,11 +431,15 @@ class RunStream implements StreamHandle {
   ): Promise<JournalEvent[]> {
     return this.decided(
       await this.readRunJournal(this.request.run.runId, after, committed),
+      after === 0,
     );
   }
 
   /** A shared view's access to what `events` cite and present is decided before any of them is projected. */
-  private async decided(read: JournalEvent[]): Promise<JournalEvent[]> {
+  private async decided(
+    read: JournalEvent[],
+    reread: boolean,
+  ): Promise<JournalEvent[]> {
     const wasHidden = this.answerHidden === true;
     const isHidden = await this.ownAnswerHidden(
       read.some(
@@ -403,7 +450,7 @@ class RunStream implements StreamHandle {
     );
     if (isHidden && !wasHidden) await this.refoldHidden();
     const events = isHidden ? hiddenRunEvents(read) : read;
-    await this.decideOwnerRecords(events);
+    await this.decideOwnerRecords(events, reread);
     await this.decideCitations(events);
     await this.decideArtifacts(events);
     await this.decideMeasurementFrames(events);
@@ -472,8 +519,10 @@ class RunStream implements StreamHandle {
    */
   private async decideOwnerRecords(
     events: readonly JournalEvent[],
+    reread: boolean,
   ): Promise<void> {
     const run = this.request.run;
+    if (this.live !== null) return this.decideLive(events, this.live, reread);
     if (!this.ownerChecked()) return;
     const read = this.ownerReads.add(events, run.runId);
     for (const event of events) {
@@ -493,6 +542,43 @@ class RunStream implements StreamHandle {
       this.ownerSources.values(),
     );
     this.owner = new OwnerRecords(access, this.ownerReads);
+  }
+
+  /**
+   * The owner of a run still going: what its answer names is asked about before a frame names it, again when a reply
+   * ends, and afresh before the frames that end the run. A journal read from its start (`reread`) repeats what the tools read, so
+   * that counts too.
+   */
+  private async decideLive(
+    events: readonly JournalEvent[],
+    live: LiveSources,
+    reread: boolean,
+  ): Promise<void> {
+    const { runId } = this.request.run;
+    const named: unknown[] = [];
+    let ended = false;
+    let replied = false;
+    for (const event of events) {
+      if (event.runId !== runId) continue;
+      const read = this.ownerReads.add([event], runId);
+      if (event.type === 'input.queued') {
+        const { attachments, recordIds } = event.data ?? {};
+        if (Array.isArray(attachments)) live.bringsNow(attachments);
+        if (Array.isArray(recordIds))
+          live.bringsNow(recordIds.map((recordId: unknown) => ({ recordId })));
+      }
+      if (event.data?.['asAgent'] === true) live.readAsAgent(read);
+      if (reread) named.push(...read);
+      const cited = event.data?.['citations'];
+      if (Array.isArray(cited)) named.push(...(cited as unknown[]));
+      if (Array.isArray(cited) || TERMINAL_EVENTS.has(event.type)) ended = true;
+      if (event.type === 'model.response') replied = true;
+    }
+    await live.refresh(named, {
+      afresh: reread || ended,
+      due: replied,
+      ...((reread || ended) && { waitMs: LAST_WAIT_MS }),
+    });
   }
 
   /** The owner reads a run that had ended when the stream opened: what its tools read is checked again. */
@@ -743,6 +829,7 @@ class RunStream implements StreamHandle {
         const read = await this.deps.liveBus.read(run.runId);
         retained = read.deltas;
         busCursor = read.cursor;
+        await this.live?.refresh(citedIn(retained));
       } catch (error) {
         livebus = 'unavailable';
         this.liveBusDown(error);
@@ -889,7 +976,7 @@ class RunStream implements StreamHandle {
       run.runId,
       () => this.projector.journalSeq,
       (events) => {
-        this.enqueue(async () => this.take(await this.decided(events)));
+        this.enqueue(async () => this.take(await this.decided(events, false)));
       },
     );
     this.tailSub = this.deps.tail.watch(run.orgId, run.runId, (seq) => {
@@ -904,6 +991,7 @@ class RunStream implements StreamHandle {
             if (deltas.some((delta) => this.projector.startsMessage(delta))) {
               await this.pull();
             }
+            await this.live?.refresh(citedIn(deltas));
             this.onDeltas(deltas);
           });
         },

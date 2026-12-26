@@ -444,7 +444,7 @@ export function describeEarlierTurnsContract(fx: EarlierTurnsFixture): void {
       access.install();
       access.replyWith(/\/chat\/records\/access/, () => ({ status: 200, body: { accessible: open, accessibleUrls: [], unmatchedUrls: [] } }));
       const stored = await chat.rows();
-      const told = await inOrg(chat.org, () => historyForModel(appConfig, viewerOf(chat.bob, chat.org), chat.ann, stored as never), chat.bob);
+      const told = await inOrg(chat.org, () => historyForModel(appConfig, viewerOf(chat.bob, chat.org), stored as never, undefined, { ownerId: chat.ann }), chat.bob);
       sinon.restore();
       return { page, model: told.map((row) => (row as unknown as { content: string }).content) };
     };
