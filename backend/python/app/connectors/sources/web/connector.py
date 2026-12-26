@@ -691,6 +691,8 @@ class WebConnector(BaseConnector):
         self._script_check_pending = False
         self.crawl4ai_fetcher: Optional[Crawl4AIFetcher] = None
         self._crawl4ai_fetcher_lock = asyncio.Lock()
+        # Per crawl: the browser was wanted and could not start, so script-built pages may lack their text.
+        self._browser_failed = False
         self.max_run_seconds, self.stall_seconds = run_limits({}, os.environ)
         self._budget: CrawlBudget | None = None
         self._page_limit_reached = False
@@ -1134,6 +1136,10 @@ class WebConnector(BaseConnector):
             self._budget = CrawlBudget(
                 now=self._monotonic, deadline_seconds=self.max_run_seconds, stall_seconds=self.stall_seconds,
             )
+            self._browser_failed = False
+            if self._csr_detected:
+                # An earlier sync without a working browser fell back to plain HTTP: try the browser again.
+                self.use_headless_browser = True
             if self.use_headless_browser and await self._ensure_crawl4ai_fetcher() is None:
                 if self._robust_from_config:
                     raise BrowserUnavailableError("Always use a browser is on, but the headless browser could not start")
@@ -1210,7 +1216,10 @@ class WebConnector(BaseConnector):
                 type=NotificationType.CONNECTOR_INFO,
                 severity=NotificationSeverity.INFO,
                 title="Web crawl stopped early" if budget_stop else "Web crawl completed",
-                message=message + self._budget_summary(budget_stop) + self._identity_hint() + self._robots_summary(),
+                message=(
+                    message + self._budget_summary(budget_stop) + self._browser_summary()
+                    + self._identity_hint() + self._robots_summary()
+                ),
             )
 
         except BrowserUnavailableError:
@@ -1385,6 +1394,14 @@ class WebConnector(BaseConnector):
         return (
             f"\nThe site refused {refused} of {answered} pages to the crawler. If you may crawl it, turn on "
             "Identify as a web browser (Advanced settings)."
+        )
+
+    def _browser_summary(self) -> str:
+        if not self._browser_failed:
+            return ""
+        return (
+            "\nThe browser PipesHub uses for pages built by JavaScript could not start, so the text of those "
+            "pages may be incomplete. Ask an administrator to check the PipesHub installation, then sync again."
         )
 
     @staticmethod
@@ -2256,6 +2273,8 @@ class WebConnector(BaseConnector):
         async with self._crawl4ai_fetcher_lock:
             if self.crawl4ai_fetcher is None:
                 self.crawl4ai_fetcher = await self._try_shared_fetcher()
+                if self.crawl4ai_fetcher is None:
+                    self._browser_failed = True
         return self.crawl4ai_fetcher
 
     async def _try_shared_fetcher(self) -> Optional[Crawl4AIFetcher]:
@@ -2587,6 +2606,7 @@ class WebConnector(BaseConnector):
         except BrowserUnavailableError as e:
             # Our browser failing isn't the page's fault: keep the served copy and stop checking.
             self.logger.warning("Not checking %s in the browser, which is unavailable: %s", url, e)
+            self._browser_failed = True
             self._plain_sections[section] = SHELL_CHECKS_PER_SECTION
             return result
         if rendered is None or not rendered.success or rendered.status_code >= HttpStatusCode.BAD_REQUEST.value:
@@ -2752,6 +2772,7 @@ class WebConnector(BaseConnector):
             return await self._headless_fetch(url)
         except BrowserUnavailableError as e:
             self.logger.warning("⚠️ Headless fallback skipped for %s: %s", url, e)
+            self._browser_failed = True
             return None
         except Exception as e:
             # Raising here would skip the plain-HTTP answer's validation, which is
