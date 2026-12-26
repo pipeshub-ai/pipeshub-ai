@@ -44,6 +44,8 @@ class Crash(BaseException):
 class FakeGraph:
     """Records with owed markers; the owed-copy queries and the fenced CASs of ``IGraphDBProvider``."""
 
+    stage_states_by_org = True
+
     def __init__(self, world: "World") -> None:
         self.world = world
         self.rows: dict[str, dict[str, Any]] = {}

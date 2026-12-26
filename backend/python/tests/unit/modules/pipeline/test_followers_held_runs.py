@@ -36,8 +36,10 @@ class _Held:
     def __init__(self, *, by_org: bool, orgs: list[dict[str, Any]] | None, stage: str = "classify", state_org: str = ORG) -> None:
         self.world = world = World(copies=0, stage=stage)
         self.stage, self.orgs = stage, orgs
+        self.unmarked: list[dict[str, Any]] = []
         world.graph.stage_states_by_org = by_org  # type: ignore[attr-defined]
         world.graph.get_all_orgs = self._get_all_orgs  # type: ignore[attr-defined]
+        world.graph.get_nodes_by_filters = self._get_nodes_by_filters  # type: ignore[attr-defined]
         world.add_copy("copy-run", rev=NEW_REV, stages=(stage,))
         world.add_copy("copy-000", stages=(stage,))
         settled = world.seed_state(ProgressStatus.COMPLETED, stage=stage, output=None)
@@ -68,6 +70,10 @@ class _Held:
         if self.orgs is None:
             raise ConnectionError("store down")
         return self.orgs
+
+    async def _get_nodes_by_filters(self, collection: str, filters: dict[str, Any], *, raise_on_error: bool) -> list[dict[str, Any]]:
+        assert (collection, filters, raise_on_error) == ("organizations", {"isExternal": None}, True)
+        return self.unmarked
 
     def row(self, copy_id: str) -> dict[str, Any]:
         return self.world.graph.rows[copy_id]
@@ -149,3 +155,64 @@ async def test_a_state_that_names_another_organization_is_not_used(stage: str) -
     assert held.world.states.states == states
     assert held.row("copy-run")[f"{stage}Owed"] and held.row("copy-run")[due] == now + OWED_RETRY_CAP_MS
     assert f"{stage}Owed" not in held.row("copy-000")
+
+
+@pytest.mark.asyncio
+async def test_an_organization_the_listing_leaves_out_is_counted() -> None:
+    """ArangoDB's listing leaves out one whose ``isExternal`` is stored as null; one both reads name counts once."""
+    held = _Held(by_org=False, orgs=ONE)
+    logger = logging.getLogger("held-runs")
+    held.unmarked = [*ONE]
+    assert await may_run_for_followers(held.world.graph, logger)  # type: ignore[arg-type]
+    held.unmarked = [{"_key": "org-null", "isExternal": None}]
+    assert not await may_run_for_followers(held.world.graph, logger)  # type: ignore[arg-type]
+
+
+def _with_a_copy_whose_visit_fails(held: _Held) -> None:
+    """``copy-bad`` is due first; the only state of its revision names no organization, so no job can be made from it."""
+    world = held.world
+    world.add_copy("copy-bad", rev="rev-bad", stages=(held.stage,))
+    held.row("copy-bad")["classifyOwedDueAt"] = world.clock.now_ms - 1
+    embed = world.states.states[stage_state_key(VRID, NEW_REV, "embed")]
+    world.states.put(embed.model_copy(update={"key": stage_state_key(VRID, "rev-bad", "embed"), "rev": "rev-bad", "org_id": ""}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orgs", [TWO, None])
+async def test_a_failed_visit_ends_the_pass_and_puts_nothing_off_where_no_run_may_start(orgs: list[dict[str, Any]] | None) -> None:
+    held = _Held(by_org=False, orgs=orgs)
+    _with_a_copy_whose_visit_fails(held)
+    rows = copy.deepcopy(held.world.graph.rows)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="no organisation"):
+            await held.by_sweep()
+    assert held.world.graph.rows == rows and held.producer.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_copy_whose_visit_failed_once_is_visited_by_the_next_pass_where_no_run_may_start() -> None:
+    """A later due time would put it behind the copy whose run is held, where no pass comes."""
+    held = _Held(by_org=False, orgs=TWO)
+    read = held.world.states.get
+
+    async def time_out_once(key: str) -> object:
+        held.world.states.get = read  # type: ignore[method-assign]
+        raise TimeoutError(key)
+
+    held.world.states.get = time_out_once  # type: ignore[method-assign]
+    with pytest.raises(TimeoutError):
+        await held.by_sweep()
+    await held.by_sweep()
+    assert held.row("copy-000")["extractionStatus"] == "COMPLETED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("by_org", "orgs"), [(True, TWO), (False, ONE)])
+async def test_the_pass_goes_on_after_a_failed_visit_where_runs_may_start(by_org: bool, orgs: list[dict[str, Any]]) -> None:
+    held = _Held(by_org=by_org, orgs=orgs)
+    _with_a_copy_whose_visit_fails(held)
+    with pytest.raises(ValueError, match="no organisation"):
+        await held.by_sweep()
+    assert held.row("copy-000")["extractionStatus"] == "COMPLETED"
+    assert [job["recordIds"] for job in held.producer.jobs()] == [["copy-run"]]
+    assert held.row("copy-bad")["classifyOwedDueAt"] > held.world.clock.now_ms

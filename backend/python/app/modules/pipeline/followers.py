@@ -743,11 +743,12 @@ class FollowerEnrichment:
         return now + min(max(DUPLICATE_RECONCILE_GRACE_MS, owed_for), OWED_RETRY_CAP_MS)
 
     async def _restart_retry_clock(self, row: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
-        """A copy with no due time was waiting on a stage that carries it (its due time was removed): that wait is not retry history. Its
-        retries start now, fenced on it still waiting on this revision; one that moved meanwhile is left to the fenced due-time write."""
+        """A copy with no due time was waiting on a stage that carries it (its due time was removed), one long past its due time on a sweep
+        that did not reach it: that wait is not retry history. Its retries start now, fenced on it still waiting on this revision; one that
+        moved meanwhile is left to the fenced due-time write."""
         marker, due_field = OWED_FIELDS[stage]
         now = self._clock_ms()
-        expected = {marker: True, due_field: None, "contentRev": row.get("contentRev")}
+        expected = {marker: True, due_field: _due_of(row, stage), "contentRev": row.get("contentRev")}
         key = str(row.get("id") or row.get("_key") or "")
         _ = await self._graph.update_node_fields_if_match(key, CollectionNames.RECORDS.value, {OWED_SINCE_FIELD: now}, expected)
         return {**row, OWED_SINCE_FIELD: now}
@@ -761,7 +762,8 @@ class FollowerEnrichment:
         final for the revision and logged with its reason. ``give_up=False``: a copy past that time is read again after the longest wait."""
         copy_id = str(row.get("id") or row.get("_key") or "")
         rev = str(row.get("contentRev") or "")
-        if _due_of(row, stage) is None:
+        read_due = _due_of(row, stage)
+        if read_due is None or self._clock_ms() - read_due > OWED_RETRY_CAP_MS:
             row = await self._restart_retry_clock(row, stage)
         due = self.retry_due(row)
         if due is None and not give_up:
@@ -963,7 +965,10 @@ async def may_run_for_followers(graph: IGraphDBProvider, logger: logging.Logger)
     if graph.stage_states_by_org:
         return True
     try:
-        return len(await graph.get_all_orgs(active=False, raise_on_error=True)) == 1
+        listed = await graph.get_all_orgs(active=False, raise_on_error=True)
+        # ArangoDB's listing leaves out one whose ``isExternal`` is stored as null.
+        unmarked = await graph.get_nodes_by_filters(CollectionNames.ORGS.value, {"isExternal": None}, raise_on_error=True)
+        return len({str(org.get("_key") or org.get("id")) for org in (*listed, *unmarked)}) == 1
     except Exception as exc:
         if log_once("followers:org_count_unread"):
             log_failure(logger, "followers.org_count_unread", exc, level=logging.WARNING, include_error_text=False)
@@ -1007,7 +1012,8 @@ class FollowerSweep:
         """One pass for one org (the caller binds it): at most one page of due copies per stage. Returns visits.
         A revision whose visit fails keeps none of the others from theirs: it is logged, its copies get a later due time (they would
         fill the next pass's page again) and the first failure is raised at the end, or after ``SWEEP_FAILURES_IN_A_ROW``.
-        A copy whose run is ``HELD`` ends the pass and stays due."""
+        A copy whose run is ``HELD`` ends the pass and stays due. Where no run may start for copies (``may_run_for_followers``), so does
+        a failed visit, at once: nothing of it is put off."""
         visits = failed_in_a_row = 0
         failure: Exception | None = None
         now = self._clock_ms()
@@ -1026,6 +1032,8 @@ class FollowerSweep:
                         raise failure from None
                     return visits
                 except Exception as exc:
+                    if not await may_run_for_followers(self._graph, self._logger):
+                        raise
                     log_failure(self._logger, "followers.visit_failed", exc, include_error_text=False, virtual_record_id=vrid, stage=stage)
                     failure = failure or exc
                     await self._defer_failed(stage, vrid, members)
@@ -1086,12 +1094,10 @@ class FollowerSweep:
                     raise _PassHeld
             if result in (SettleResult.IN_FLIGHT, SettleResult.REDRIVE):
                 # Visited at most once: the stage's terminal outcome (its follower) carries the copy from here. Where no stage took the copy
-                # (every candidate's lease is busy), the copy stays owed and is read again later (``retry_due``), or is given up, but
-                # never one that was only put off.
+                # (every candidate's lease is busy, or its connector is off), the copy stays owed and is read again later (``retry_due``),
+                # however long it has waited: nothing was tried for it.
                 if result is SettleResult.REDRIVE and outcome not in _COVERS:
-                    _ = await self._enrichment.retry_later(
-                        row, stage, result, fence_due=True, give_up=outcome is not FollowerRedrive.PUT_OFF
-                    )
+                    _ = await self._enrichment.retry_later(row, stage, result, fence_due=True, give_up=False)
                     continue
                 _ = await self._graph.set_owed_due_time(
                     copy_id, rev, stage, None, fence_due=True, expected_due_ms=_due_of(row, stage)

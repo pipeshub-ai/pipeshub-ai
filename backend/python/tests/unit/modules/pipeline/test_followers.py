@@ -12,9 +12,11 @@ from app.modules.pipeline.followers import (
     OWED_GIVE_UP_MS,
     OWED_RETRY_CAP_MS,
     SWEEP_FAILURES_IN_A_ROW,
+    RepresentativePicker,
     RevisionState,
     SettleResult,
 )
+from app.modules.pipeline.models import FollowerJob
 from app.modules.pipeline.stages.classify import (
     RESOLUTION_SNAPSHOT_KEY,
     classification_output,
@@ -349,3 +351,43 @@ async def test_failures_in_a_row_end_the_pass_and_a_visit_between_them_does_not_
     with pytest.raises(RuntimeError, match="bad-0"):
         await world.sweep.run_org("org-1")
     assert len(asked) == 2 * len(half) + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["classify", "entities"])
+@pytest.mark.parametrize("hurdle", ["lease busy", "connector off", "failed write"])
+async def test_a_copy_no_pass_reached_for_a_month_still_gets_its_enrichment(stage: str, hurdle: str) -> None:
+    """Its long wait is no retry history: what keeps its first visit from settling it does not end it either."""
+    world = World(copies=0, stage=stage)
+    world.add_copy("copy-000", stages=(stage,))
+    marker, due = f"{stage}Owed", f"{stage}OwedDueAt"
+    row = world.graph.rows["copy-000"]
+    row["owedSince"] = world.clock.now_ms
+    world.clock.advance(30 * 24 * 3_600_000)
+    ready = False
+
+    async def is_ready(_key: str) -> bool:
+        return ready
+
+    if hurdle == "failed write":
+        world.seed_state(ProgressStatus.COMPLETED)
+        world.fail_next_writes = 1
+        await world.sweep.run_org("org-1")
+    else:
+        world.seed_state(ProgressStatus.SKIPPED, output=None, superseded=True)
+        world.sweep._picker = RepresentativePicker(**{"lease_free" if hurdle == "lease busy" else "connector_active": is_ready})
+        for _ in range(20):  # past the time a copy that keeps failing is given up
+            await world.sweep.run_org("org-1")
+            assert row[marker] and world.redriver.picks == []
+            world.clock.now_ms = row[due]
+        ready = True
+    assert row[marker] and row["extractionStatus"] == "NOT_STARTED"
+    assert row[due] <= world.clock.now_ms + OWED_RETRY_CAP_MS
+    world.clock.now_ms = max(world.clock.now_ms, row[due])
+    await world.sweep.run_org("org-1")
+    if hurdle != "failed write":
+        assert [pick.record_id for pick in world.redriver.picks] == ["copy-000"]
+        world.seed_state(ProgressStatus.COMPLETED, attempt=2)
+        await world.handler.handle(FollowerJob(org_id="org-1", virtual_record_id="vr-1", rev=REV, stage=stage))
+    assert marker not in row and ("copy-000", stage) in world.outputs
+    assert row["extractionStatus"] == ("COMPLETED" if stage == "classify" else "NOT_STARTED")
