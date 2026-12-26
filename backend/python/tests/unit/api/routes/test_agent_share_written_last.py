@@ -97,6 +97,7 @@ def test_a_share_that_fails_leaves_the_agent_unshared(opening: dict[str, Any]) -
     graph.fail("batch_create_edges")
     assert _save(graph, "private", {**REMOVE, **opening}) >= 500
     assert not _shared(graph, "private") and _links(graph) == set()
+    assert _document(graph) == ("before", False), "saving again converts and shares it"
 
 
 @opens

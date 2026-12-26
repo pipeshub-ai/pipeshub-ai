@@ -6596,6 +6596,13 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -6632,6 +6639,13 @@
       }
      ],
      "permission"
+    ],
+    {}
+   ],
+   [
+    "commit_transaction",
+    [
+     "txn-1"
     ],
     {}
    ],
@@ -6686,7 +6700,7 @@
     {}
    ]
   ],
-  "committed": 0,
+  "committed": 1,
   "edges": {
    "permission": [
     {
@@ -8527,6 +8541,13 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -8598,6 +8619,13 @@
     {}
    ],
    [
+    "commit_transaction",
+    [
+     "txn-5"
+    ],
+    {}
+   ],
+   [
     "get_agent",
     [
      "private",
@@ -8659,7 +8687,7 @@
     {}
    ]
   ],
-  "committed": 4,
+  "committed": 5,
   "edges": {
    "agentHasKnowledge": [
     {
@@ -14533,6 +14561,13 @@
     {}
    ],
    [
+    "begin_transaction",
+    [
+     "<collections>"
+    ],
+    {}
+   ],
+   [
     "update_agent",
     [
      "private",
@@ -14567,6 +14602,13 @@
       }
      ],
      "permission"
+    ],
+    {}
+   ],
+   [
+    "commit_transaction",
+    [
+     "txn-1"
     ],
     {}
    ],
@@ -14621,7 +14663,7 @@
     {}
    ]
   ],
-  "committed": 0,
+  "committed": 1,
   "edges": {
    "permission": [
     {

@@ -851,9 +851,9 @@ class AgentService:
         if "webSearch" in body:
             body["webSearch"] = _parse_web_search(body.get("webSearch"))
 
-        async def write_document() -> None:
+        async def write_document(transaction: str | None = None) -> None:
             # Persist update (use original body to avoid changing storage format)
-            if not await graph_provider.update_agent(agent_id, body, user_key, org_key):
+            if not await graph_provider.update_agent(agent_id, body, user_key, org_key, transaction=transaction):
                 raise HTTPException(status_code=500, detail="Failed to update agent")
 
         if not sharing_turned_on:
@@ -1192,8 +1192,8 @@ class AgentService:
                         _rollback_failed(logger, abort_error)
                 raise
 
-        if sharing_turned_on:
-            await write_document()
+        async def open_agent(tx_store: "TransactionStore") -> None:
+            await write_document(tx_store.txn)
             if final_shared and not agent.get("shareWithOrg"):
                 time = get_epoch_timestamp_in_ms()
                 org_permission_edge = {
@@ -1204,9 +1204,14 @@ class AgentService:
                     "createdAtTimestamp": time,
                     "updatedAtTimestamp": time,
                 }
-                await graph_provider.batch_create_edges(
-                    [org_permission_edge], CollectionNames.PERMISSION.value
-                )
+                ensure_written(await graph_provider.batch_create_edges(
+                    [org_permission_edge], CollectionNames.PERMISSION.value, transaction=tx_store.txn,
+                ), "the agent's permissions")
+
+        if sharing_turned_on:
+            # All or nothing, on Neo4j too: a service agent is never left without the share that comes with it.
+            await GraphDataStore(logger, graph_provider).execute_in_transaction(open_agent, explicit=True)
+            if final_shared and not agent.get("shareWithOrg"):
                 self._add_log(shared_with_org=True)
 
         answer: dict[str, Any] = {"status": "success", "message": "Agent updated successfully"}
