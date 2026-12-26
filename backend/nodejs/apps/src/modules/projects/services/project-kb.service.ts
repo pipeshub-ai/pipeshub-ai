@@ -700,6 +700,25 @@ export class ProjectKnowledgeBaseService {
       { userIds: [], teamIds: drop(teamIds) },
       ...people.map((id) => ({ userIds: [id], teamIds: [] })),
     ];
+    await this.takeBack(appConfig, headers, projectId, kbId, requests);
+    await this.giveToThoseNamedMeanwhile(
+      appConfig,
+      headers,
+      projectId,
+      kbId,
+      people,
+      drop(teamIds),
+    );
+  }
+
+  /** Each request on its own, so that one refused holds up no other. Doesn't throw. */
+  private static async takeBack(
+    appConfig: AppConfig,
+    headers: Record<string, string>,
+    projectId: string,
+    kbId: string,
+    requests: Array<{ userIds: string[]; teamIds: string[] }>,
+  ): Promise<void> {
     for (const body of requests) {
       try {
         await this.closeTo(appConfig, headers, kbId, body);
@@ -713,19 +732,13 @@ export class ProjectKnowledgeBaseService {
         );
       }
     }
-    await this.giveToThoseNamedMeanwhile(
-      appConfig,
-      headers,
-      projectId,
-      kbId,
-      people,
-      drop(teamIds),
-    );
   }
 
   /**
    * Of those whose access was just taken back, the ones a save stored meanwhile: that save found the access there and gave
-   * none. Noted first, as every grant, so that one the project doesn't give later is taken away. Doesn't throw.
+   * none. Each alone, so that one who is refused holds up no other. The project is read again after the grants, and who it
+   * gives less by then is taken off again; it ends with taking away, never with a grant that nobody compared. Noted first,
+   * as every grant, so that one the project doesn't give later is taken away. Doesn't throw.
    */
   private static async giveToThoseNamedMeanwhile(
     appConfig: AppConfig,
@@ -735,35 +748,21 @@ export class ProjectKnowledgeBaseService {
     userIds: string[],
     teamIds: string[],
   ): Promise<void> {
-    if (userIds.length + teamIds.length === 0) return;
-    try {
+    const namedNow = async (): Promise<Map<string, KbRole>> => {
       const stored = await getProjectRepository().getLive(projectId);
-      if (!stored || stored.linkedKnowledgeBaseId !== kbId) return;
+      if (!stored || stored.linkedKnowledgeBaseId !== kbId) return new Map();
       const now = memberGrantBuckets(stored);
-      const named = (ids: string[]): string[] =>
-        userIds.filter((id) => ids.includes(id));
-      await this.grantUsers(
-        appConfig,
-        headers,
-        projectId,
-        kbId,
-        named(now.viewerUserIds),
-        'READER',
-      );
-      await this.grantUsers(
-        appConfig,
-        headers,
-        projectId,
-        kbId,
-        named(now.editorUserIds),
-        'WRITER',
-      );
-      const teams = new Set(now.teamIds);
-      if (stored.visibility === 'org') teams.add(allOrgTeamId(stored.orgId));
-      for (const id of teamIds.filter((team) => teams.has(team))) {
-        await this.grantTeam(appConfig, headers, projectId, kbId, id);
-      }
-    } catch (error) {
+      return new Map<string, KbRole>([
+        ...now.teamIds.map((id) => [id, 'READER'] as const),
+        ...(stored.visibility === 'org'
+          ? [[allOrgTeamId(stored.orgId), 'READER'] as const]
+          : []),
+        ...now.viewerUserIds.map((id) => [id, 'READER'] as const),
+        ...now.editorUserIds.map((id) => [id, 'WRITER'] as const),
+        [stored.userId, 'OWNER'],
+      ]);
+    };
+    const failed = (error: unknown): void => {
       logger.error(
         'Access to project files that a save gave meanwhile could not be given again',
         {
@@ -771,6 +770,60 @@ export class ProjectKnowledgeBaseService {
           knowledgeBaseId: kbId,
           error: error instanceof Error ? error.message : String(error),
         },
+      );
+    };
+    const isTeam = (id: string): boolean => teamIds.includes(id);
+    let due = [...userIds, ...teamIds];
+    for (let pass = 1; due.length > 0 && pass <= this.SYNC_PASSES; pass++) {
+      const given = new Map<string, KbRole>();
+      try {
+        const named = await namedNow();
+        for (const id of due) {
+          const role = named.get(id);
+          if (!role) continue;
+          // Before it is sent: one whose answer is lost may stand.
+          given.set(id, role);
+          try {
+            if (isTeam(id)) {
+              await this.grantTeam(appConfig, headers, projectId, kbId, id);
+            } else {
+              await this.grantUsers(
+                appConfig,
+                headers,
+                projectId,
+                kbId,
+                [id],
+                role,
+              );
+            }
+          } catch (error) {
+            if (!isRefusal(error)) throw error;
+            given.delete(id);
+            failed(error);
+          }
+        }
+      } catch (error) {
+        failed(error);
+      }
+      if (given.size === 0) return;
+      // Unread, it gives nothing: access that can't be compared is not left standing.
+      const now = await namedNow().catch(() => new Map<string, KbRole>());
+      due = [...given]
+        .filter(
+          ([id, role]) =>
+            (KB_ROLE_RANK[now.get(id) ?? ''] ?? 0) < (KB_ROLE_RANK[role] ?? 0),
+        )
+        .map(([id]) => id);
+      await this.takeBack(
+        appConfig,
+        headers,
+        projectId,
+        kbId,
+        due.map((id) =>
+          isTeam(id)
+            ? { userIds: [], teamIds: [id] }
+            : { userIds: [id], teamIds: [] },
+        ),
       );
     }
   }

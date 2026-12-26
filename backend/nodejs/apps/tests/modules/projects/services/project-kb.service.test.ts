@@ -906,6 +906,87 @@ describe('ProjectKnowledgeBaseService', () => {
           : { users: { [OWNER_ID]: 'OWNER', [added.id]: 'WRITER', [other.id]: 'READER' }, teams: [team.id] });
       });
 
+    describe('when it gives those named meanwhile their access again', () => {
+      /**
+       * A sync for these members that fails after the last grant; the project names nobody then, and `meanwhile` once their
+       * access is taken back. `next` runs after the first grant that follows.
+       */
+      const failingSync = (members: any[], meanwhile: any, next?: () => void) => {
+        stored = project({ members });
+        const nth = (method: HttpMethod, n: number, run: () => void) => {
+          after = { method, run: () => (n > 1 ? nth(method, n - 1, run) : run()) };
+        };
+        const grants = new Set(members.map((m) => (m.principalType === 'team' ? m.principalId : m.role))).size;
+        nth(HttpMethod.POST, grants, () => {
+          stored = project();
+          exec.withArgs(permissionsUrl(KB), HttpMethod.GET).resolves(respond(500));
+          nth(HttpMethod.DELETE, 1, () => {
+            stored = project(meanwhile);
+            if (next) after = { method: HttpMethod.POST, run: next };
+          });
+        });
+        return expectRejection(sync(), ServiceUnavailableError);
+      };
+
+      for (const [label, later] of [
+        ['is no longer named', () => project()],
+        ['is named by a project that keeps its files elsewhere', (members: any[]) => project({ members, linkedKnowledgeBaseId: 'kb-2' })],
+      ] as Array<[string, (members: any[]) => any]>)
+        it(`takes back a person and a team that ${label} once they have it`, async () => {
+          const members = [userMember('editor').member, teamMember('viewer').member];
+          await failingSync(members, { members }, () => {
+            after = { method: HttpMethod.POST, run: () => { stored = later(members); } };
+          });
+          expect(state()).to.deep.equal({ users: { [OWNER_ID]: 'OWNER' }, teams: [] });
+        });
+
+      it('leaves a person the lower role that a save gave them while the higher one was sent', async () => {
+        const person = userMember('editor');
+        await failingSync([person.member], { members: [person.member] }, () => {
+          stored = project({ members: [{ ...person.member, role: 'viewer' }] });
+        });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER', [person.id]: 'READER' });
+      });
+
+      it('takes back what can no longer be compared with the project', async () => {
+        const person = userMember('viewer');
+        await failingSync([person.member], { members: [person.member] }, () => {
+          (Project.findOne as unknown as sinon.SinonStub).rejects(new Error('store down'));
+        });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+      });
+
+      it('takes back a grant whose answer was lost when the person is no longer named', async () => {
+        const person = userMember('viewer');
+        await failingSync([person.member], { members: [person.member] }, () => {
+          stored = project();
+          throw new Error('socket hang up');
+        });
+        expect(state().users).to.deep.equal({ [OWNER_ID]: 'OWNER' });
+      });
+
+      it('leaves the owner role to a person who became the owner of the project meanwhile', async () => {
+        const person = userMember('viewer');
+        await failingSync([person.member], { userId: person.id, members: [person.member] });
+        expect(users.get(person.id)).to.equal('OWNER');
+      });
+
+      it('one person who cannot be found holds up nobody else, no editor and no team', async () => {
+        const [gone, viewer, editor] = [userMember('viewer'), userMember('viewer'), userMember('editor')];
+        const team = teamMember('viewer');
+        const members = [gone.member, viewer.member, editor.member, team.member];
+        // The first of them is the sync's own.
+        exec
+          .withArgs(permissionsUrl(KB), HttpMethod.POST, sinon.match.any, sinon.match((body: any) => body.userIds.includes(gone.id)))
+          .onSecondCall()
+          .resolves(respond(400, { detail: 'refused by the collection' }));
+        await failingSync(members, { members });
+        expect(state()).to.deep.equal({
+          users: { [OWNER_ID]: 'OWNER', [viewer.id]: 'READER', [editor.id]: 'WRITER' }, teams: [team.id],
+        });
+      });
+    });
+
     it('takes back a raised role from a person removed meanwhile, and leaves it when the project cannot be read', async () => {
       const raised = userMember('editor');
       const start = () => {
