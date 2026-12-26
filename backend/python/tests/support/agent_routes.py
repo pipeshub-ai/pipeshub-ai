@@ -25,6 +25,7 @@ from app.agents.agent_loop.cancellation.in_process import (
     InProcessRunCancellationRegistry,
 )
 from app.services.graph_db.common.utils import AGENT_UPDATABLE_FIELDS
+from app.services.graph_db.interface.graph_db_provider import AccessCheck
 from tests.support.bound_org import bound_like_auth
 from tests.support.config_service import FakeConfigurationService
 
@@ -71,6 +72,7 @@ class InMemoryGraph:
         self.edges: dict[str, list[dict[str, Any]]] = {}
         self.failures: dict[str, BaseException] = {}
         self.calls: list[tuple[str, tuple, dict]] = []
+        self.opens: dict[str, set[str]] = {}
         self.committed: list[str] = []
         self.rolled_back: list[str] = []
         # Rollback restores the state from when the transaction began, as Arango discards
@@ -139,7 +141,9 @@ class InMemoryGraph:
         return [(a, k) for m, a, k in self.calls if m == method]
 
     # -- IGraphDBProvider surface used by the agent routes -------------------
-    async def get_user_team_roles(self, user_key: str, org_id: str) -> list[dict[str, Any]]:
+    async def get_user_team_roles(
+        self, user_key: str, org_id: str, transaction: str | None = None,
+    ) -> list[dict[str, Any]]:
         # Nobody here is in a team. Not recorded: the recorded call lists are of the agent's own reads and writes.
         return []
 
@@ -215,6 +219,11 @@ class InMemoryGraph:
             {**copy.deepcopy(doc), "id": key} for key, doc in self.nodes.get("apps", {}).items()
             if f"apps/{key}" in granted
         ]
+
+    async def get_gated_apps(self, user_key: str, org_id: str, transaction: str | None = None) -> list[dict]:
+        """The apps of ``org_id`` the user holds a grant on."""
+        self._enter("get_gated_apps", user_key, org_id)
+        return [a for a in await self.get_user_apps(user_key) if a.get("orgId") == org_id]
 
     async def check_agent_permission(self, agent_id: str, user_id: str, org_id: str, transaction: str | None = None, *, raise_on_error: bool = False) -> dict | None:
         self._enter("check_agent_permission", agent_id, user_id, org_id)
@@ -337,6 +346,18 @@ class InMemoryGraph:
                 visible.append(copy.deepcopy(agent))
         start = (page - 1) * limit
         return {"agents": visible[start:start + limit], "totalItems": len(visible)}
+
+    def let_open(self, user: str, *node_ids: str) -> None:
+        """Give the user access to these nodes, as ``check_access`` reads it."""
+        self.opens.setdefault(user_key(user), set()).update(node_ids)
+
+    async def check_access(self, user_key: str, org_id: str, *, node_ids: Any = (), **_: Any) -> AccessCheck:  # noqa: ANN401 - the provider's keyword surface
+        asked = list(node_ids)
+        self._enter("check_access", user_key, org_id, asked)
+        opens = self.opens.get(user_key, set()) | {
+            str(e["_to"]).split("/", 1)[1] for e in self.edges_from(PERMISSION, f"{USERS_COLL}/{user_key}")
+        }
+        return AccessCheck(node_ids=frozenset(opens.intersection(asked)))
 
     async def get_agents_by_model_key(self, org_id: str, model_key: str) -> list[dict]:
         self._enter("get_agents_by_model_key", org_id, model_key)

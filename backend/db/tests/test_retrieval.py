@@ -251,7 +251,7 @@ def test_vrid_orgs_names_the_orgs_holding_a_vrid_for_the_indexing_role_only(rdb)
             c.execute(q, ([a],))                                          # no other service can read across orgs
 
 
-CONNECTORS_GRANTS = sorted([*((f"retrieval.{t}", p) for t in ("points", "point_text", "postings") for p in ("SELECT", "DELETE")),
+CONNECTORS_GRANTS = sorted([*((f"retrieval.{t}", p) for t in ("points", "point_text", "postings", "record_index_v2") for p in ("SELECT", "DELETE")),
                            ("retrieval.points", "UPDATE"),                                  # the delete's row lock (FOR UPDATE) needs it
                            ("retrieval.point_groups", "SELECT"), ("retrieval.group_members", "SELECT"),
                            ("retrieval.point_tombstones", "SELECT"), ("retrieval.point_tombstones", "INSERT"),

@@ -1265,6 +1265,8 @@
     "temporaryChatTooltip": "Avvia una chat temporanea. Non viene salvata nella cronologia né nella ricerca.",
     "temporaryChatClose": "Chiudi chat temporanea",
     "temporaryChatDeleted": "Chat temporanea eliminata",
+    "temporaryChatDeleteFailed": "Impossibile eliminare la chat temporanea",
+    "temporaryChatDeleteFailedDescription": "Riproveremo alla prossima apertura dell'app e dopo 24 ore.",
     "temporaryChatNoticeSaved": "Non comparirà nella cronologia delle chat né nella ricerca, e non può essere condivisa, fissata o duplicata.",
     "temporaryChatNoticeDeleted": "Viene eliminata quando la chiudi e comunque dopo 24 ore. Un aggiornamento della pagina la mantiene.",
     "temporaryChatPlaceholder": "Chiedi qualsiasi cosa. Questa chat non verrà salvata",
@@ -1698,6 +1700,7 @@
         "visibilityPrivateOwner": "Privato per il proprietario",
         "toolsStatusNone": "Nessuno abilitato",
         "toolsSubtitle": "Le chat in questo progetto possono usare solo gli strumenti che selezioni qui.",
+        "toolUnavailable": "Uno strumento che non puoi usare",
         "toolKind": {
           "read": "Legge dati",
           "write": "Apporta modifiche",
@@ -2055,6 +2058,11 @@
     "mentionYourApps": "Le tue app",
     "mentionCollections": "Raccolte",
     "sourceUnavailable": "Una fonte che non puoi aprire",
+    "notSentChatChanged": "La tua domanda non è stata inviata perché nel frattempo la chat è cambiata. Falla di nuovo nella chat a cui appartiene.",
+    "nothingOpen": {
+      "picked": "Non puoi aprire nessuna delle fonti a cui è limitata questa chat. Scegli altre fonti oppure rimuovi queste per chiedere in tutto ciò che puoi aprire.",
+      "question": "Non puoi aprire nessuna delle fonti in cui è stata posta questa domanda. Scegli altre fonti, poi chiedi di nuovo."
+    },
     "sourceLoading": "Caricamento…",
     "mentionBack": "Indietro",
     "mentionRemove": "Rimuovi {{name}}",
@@ -2532,6 +2540,7 @@
         "removeUserThisOrg": "questa organizzazione",
         "removeUserErases": "Le sue chat private, i file caricati, le aree di lavoro, le sandbox di codice e gli accessi ai motori vengono cancellati. L'operazione non può essere annullata.",
         "removeUserSharedChats": "Le chat che ha condiviso con altri non vengono cancellate. Passano a un amministratore, così le persone con cui erano condivise le conservano.",
+        "removeUserTeams": "Se è l'unico proprietario attivo di un team, un amministratore ne diventa il proprietario.",
         "removeUserDeleteData": "Elimina anche i suoi dati",
         "removeUserDeleteDataHint": "Raccolte, agenti, modelli, skill e progetti accessibili solo a questo utente vengono eliminati quando l'account viene eliminato definitivamente, invece di passare a te. Tutto ciò che è condiviso con altri passa comunque a un amministratore.",
         "removeButton": "Rimuovi",
@@ -2674,7 +2683,10 @@
         "invalidBlocksSend_many": "{{count}} indirizzi non validi sono segnalati in rosso. Correggili o rimuovili per inviare gli inviti.",
         "warnMember": "{{email}} è già un membro, quindi non verrà inviato alcun invito a questo indirizzo.",
         "warnInvited": "{{email}} è già stato invitato. Inviando di nuovo, l'invito verrà reinviato.",
-        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
+        "warnMany": "Alcuni indirizzi sono già membri o già invitati. I membri vengono saltati e gli inviti in sospeso vengono reinviati.",
+        "warnRemoved": "{{email}} è stato rimosso da questo spazio di lavoro. Con l'invito vengono ripristinati il vecchio account e i dati ancora conservati.",
+        "warnErasing": "{{email}} è in fase di eliminazione definitiva e al momento non può essere invitato. Togli questo indirizzo dall'elenco o riprova più tardi.",
+        "warnManyRemoved": "Alcuni indirizzi appartengono a persone rimosse. Gli inviti ripristinano i loro vecchi account e i dati ancora conservati. I membri vengono saltati e gli inviti in sospeso vengono reinviati."
       },
       "bulk": {
         "resendInvite": "Reinvia invito",
@@ -8333,6 +8345,9 @@
     "signUp": {
       "title": "Inizia",
       "subtitle": "Benvenuto in Pipeshub -- iniziamo!",
+      "setupTokenLabel": "Token di configurazione*",
+      "setupTokenPlaceholder": "Incolla il token di configurazione",
+      "setupTokenHint": "Dimostra che gestisci questo server. Il programma di installazione lo mostra al termine e, su Kubernetes, è la chiave setup-token del Secret dell'app. Se hai impostato PIPESHUB_SETUP_TOKEN, è quel valore; altrimenti l'app lo scrive nel proprio log a ogni avvio finché non esiste il primo account (cerca \"Setup token\").",
       "firstNameLabel": "Nome*",
       "lastNameLabel": "Cognome*",
       "orgNameLabel": "Nome dell'area di lavoro*",
@@ -8366,6 +8381,8 @@
       "emailFailedToast": "Organizzazione creata",
       "emailFailedDescription": "Non siamo riusciti a inviare l'email di verifica. Contatta il supporto.",
       "errors": {
+        "setupTokenRequired": "Il token di configurazione è obbligatorio.",
+        "setupTokenInvalid": "Questo token di configurazione non è corretto.",
         "firstNameRequired": "Il nome è obbligatorio.",
         "lastNameRequired": "Il cognome è obbligatorio.",
         "orgNameRequired": "Il nome dell'area di lavoro è obbligatorio.",
@@ -8735,7 +8752,7 @@
       "about": "Un ricordo su di te",
       "here": "Un ricordo di questa conversazione",
       "unknown": "Uno dei tuoi ricordi",
-      "note": "Non verrà più usato né salvato di nuovo da una menzione, a meno che tu non lo conservi."
+      "note": "Il ricordo viene così eliminato. Se se ne parla di nuovo in una chat, può essere salvato di nuovo."
     }
   },
   "connectCard": {
@@ -9865,7 +9882,7 @@
     },
     "confirmDelete": {
       "title": "Eliminare questa memoria?",
-      "message": "Viene eliminata subito e nessuna esecuzione successiva la userà."
+      "message": "Viene eliminata subito. Se se ne parla di nuovo in una chat, può essere salvata di nuovo."
     },
     "refusal": {
       "notFound": "Questa memoria non esiste più.",

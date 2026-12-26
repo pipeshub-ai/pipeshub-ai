@@ -15,4 +15,5 @@ def upgrade():
 
 
 def downgrade():
+    op.execute("DELETE FROM kernel.rls_registry WHERE rel = 'retrieval.record_index_v2'::regclass")
     op.execute("DROP TABLE IF EXISTS retrieval.record_index_v2")
