@@ -1,4 +1,4 @@
-"""Read part of a record, or a whole Slack thread, within a character budget.
+"""Read part of a record, or a whole Slack or mail thread, within a character budget.
 
 The connector service's `GET /api/v1/records/{record_id}/content` returns a
 record whole, which a long document or a pull request with its diffs makes
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
-from app.api.connection_limit import refuse_outside_connection
+from app.api.connection_limit import ids_outside_connection, refuse_outside_connection
 from app.api.middlewares.auth import connection_limit, require_scopes
 from app.config.constants.arangodb import CollectionNames
 from app.config.constants.http_status_code import HttpStatusCode
@@ -38,6 +38,7 @@ from app.utils.fetch_slack_thread import (
     _resolve_slack_channel_record,
     _resolve_thread_record_group,
 )
+from app.utils.mail_thread import MAX_THREAD_MAILS, mail_thread
 from app.utils.not_indexed import not_indexed_note
 from app.utils.record_extract import extract_record
 from app.utils.record_reader import (
@@ -61,6 +62,9 @@ router = APIRouter()
 
 # A question longer than this is not a question about one record.
 _MAX_QUERY_CHARS = 2_000
+
+# Mails of a thread loaded for one read: each costs a content download, and few reads have room for more.
+_MAIL_THREAD_PAGE = 25
 
 
 async def _check_access(request: Request, graph_provider: Any, record_id: str) -> set[str]:  # noqa: ANN401
@@ -99,6 +103,39 @@ async def _check_access(request: Request, graph_provider: Any, record_id: str) -
         ) from exc
 
 
+async def _fetch_mail_thread(
+    request: Request, graph_provider: Any, blob_store: Any, record_id: str, start_record: int,  # noqa: ANN401
+) -> dict[str, Any] | None:
+    """The mails of this one's thread that the caller may open, oldest first, as `_fetch_thread_records_impl` answers
+    for Slack; None for a record in no mail thread. Only a page of them from `start_record` on is loaded: it ends at
+    `loaded_to`, and a mail outside it or that could not be loaded is None."""
+    user_id = request.state.user.get("userId")
+    org_id = current_org_id()
+    ids = [mail.id for mail in await mail_thread(graph_provider, record_id, org_id, user_id)]
+    if not ids:
+        return None
+    outside = await ids_outside_connection(request, graph_provider, org_id, user_id, ids)
+    ids = [i for i in ids if i not in outside]
+    page = ids[start_record:start_record + _MAIL_THREAD_PAGE]
+    result = await _fetch_multiple_records_impl(
+        record_ids=page,
+        virtual_record_id_to_result={},
+        graph_provider=graph_provider,
+        blob_store=blob_store,
+        org_id=org_id,
+        user_id=user_id,
+        connection_sources=connection_limit(request.state.user),
+        accessible=set(page),
+    )
+    read = {record["id"]: record for record in result.get("records") or []}
+    return {
+        "ok": True,
+        "records": [read.get(i) for i in ids],
+        "skipped_record_ids": [i for i in page if i not in read],
+        "loaded_to": start_record + len(page),
+    }
+
+
 @router.get(
     "/records/{record_id}/read",
     dependencies=[Depends(require_scopes(OAuthScopes.CONNECTOR_READ))],
@@ -110,7 +147,7 @@ async def read_record_content(
     mode: Literal["record", "thread"] = Query(
         "record",
         description=(
-            "`record` reads this record; `thread` reads the whole Slack thread it belongs to. "
+            "`record` reads this record; `thread` reads the whole Slack or email thread it belongs to. "
             "A Slack record in no single thread (several channel messages, or a message "
             "without replies) reads as itself, then the threads its messages started."
         ),
@@ -175,23 +212,29 @@ async def read_record_content(
             channel_record = None if thread_group else await _resolve_slack_channel_record(
                 record_id, graph_provider, raise_on_error=True,
             )
+            mails = None if thread_group or channel_record else await _fetch_mail_thread(
+                request, graph_provider, blob_store, record_id, start_record,
+            )
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error("Error resolving the thread of %s: %s", record_id, error_text(exc), exc_info=True)
             raise HTTPException(
                 status_code=HttpStatusCode.INTERNAL_SERVER_ERROR.value,
                 detail="Failed to read the thread",
             ) from exc
-        if not thread_group and not channel_record:
+        if not thread_group and not channel_record and mails is None:
             raise HTTPException(
                 status_code=HttpStatusCode.UNPROCESSABLE_ENTITY.value,
                 detail=(
-                    "This record is not part of a Slack thread: thread mode reads Slack "
-                    "records only. Read this record without thread mode."
+                    "This record is not part of a Slack or email thread that can be read: thread mode reads "
+                    f"Slack records, and mails in a thread of up to {MAX_THREAD_MAILS}. Read this record without "
+                    "thread mode."
                 ),
             )
         limit = connection_limit(request.state.user)
         try:
-            result = await _fetch_thread_records_impl(
+            result = mails or await _fetch_thread_records_impl(
                 record_id=record_id,
                 virtual_record_id_to_result={},
                 graph_provider=graph_provider,
@@ -226,6 +269,7 @@ async def read_record_content(
             max_chars=max_chars - len(lead),
             start_record=start_record,
             start_block=start_block or 0,
+            loaded_to=result.get("loaded_to"),
         )
         if lead:
             response["content"] = lead + response["content"]

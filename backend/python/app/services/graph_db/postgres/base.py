@@ -498,8 +498,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
     f = filters or {}
     if not 0 < len(f) <= 32 or not all(0 < len(k) <= 200 for k in f):
         return None
-    rec, conn, name, path, group, key, parent = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
-        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId"))
+    rec, conn, name, path, group, key, parent, thread = (f.get(k) if isinstance(f.get(k), str) else "" for k in (
+        "recordId", "connectorId", "nameFolded", "filePath", "recordGroupId", "repoKey", "parentExternalGroupId", "threadId"))
     if collection == "blocks" and 0 < len(rec) <= 200:
         return "blocks_by_record", (rec,)
     if collection == "blocks" and 0 < len(conn) <= 200 and 0 < len(name) <= 1000:
@@ -512,6 +512,8 @@ def _hot(collection: str, filters: dict | None) -> tuple[str, tuple[str, ...]] |
         return "record_groups_by_repo_key", (key,)
     if collection == "recordGroups" and 0 < len(conn) <= 200 and 0 < len(parent) <= 1000:
         return "record_groups_by_parent", (conn, parent)
+    if collection == "mails" and 0 < len(thread) <= 1000:       # graph_0052
+        return "mails_by_thread", (thread,)
     return None
 
 

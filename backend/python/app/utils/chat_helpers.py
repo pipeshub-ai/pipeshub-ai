@@ -2636,14 +2636,18 @@ def record_header_metadata(record: dict[str, Any], hints: ReadHints = FETCH_RECO
     the records that name it and that it names, when those were attached.
 
     A Slack record whose messages have replies also says how many and how to
-    read them (`hints.thread`): the replies are records of their own.
+    read them (`hints.thread`): the replies are records of their own. So are
+    the other mails of a mail's thread, and a mail says how to reach them
+    (`hints.mail_thread`), whether or not it has any.
     """
     metadata = record.get("context_metadata")
     if not isinstance(metadata, str):
         metadata = ""
-    replies = replies_note(record, hints.thread)
-    if replies:
-        metadata = f"{metadata}\n{replies}" if metadata else replies
+    note = replies_note(record, hints.thread)
+    if hints.mail_thread and record.get("record_type") in (RecordType.MAIL.value, RecordType.GROUP_MAIL.value):
+        note = f"* Email thread: {hints.mail_thread} to see the mails before and after this one"
+    if note:
+        metadata = f"{metadata}\n{note}" if metadata else note
     links = build_address_links_info(record)
     return f"{metadata}{links.rstrip()}" if links else metadata
 

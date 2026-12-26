@@ -1765,6 +1765,45 @@ class TestOutlookPersonal:
         assert graph and all(bearer(r) == f"Bearer {delegated_token(1)}" for r in graph)
         assert personal_api.calls("POST", TOKEN_PATH) == [], "a delegated token is used as given"
 
+    async def test_a_reply_that_arrives_in_a_later_sync_is_linked_to_the_stored_mail_it_answers(
+        self, personal, personal_api, checkpoints,
+    ) -> None:
+        root = bytes(22)
+        mail = lambda key, index: {  # noqa: E731
+            **message(key, key), "conversationId": "conv-1", "conversationIndex": base64.b64encode(index).decode(),
+        }
+        serve_me_delta(personal_api, {
+            None: page([mail("m1", root)], delta_link=me_delta_url("D1")),
+            "D1": page([mail("r1", root + b"\x01" * 5)], delta_link=me_delta_url("D2")),
+        })
+        created: list[dict[str, Any]] = []
+
+        async def batch_create_edges(edges: list[dict[str, Any]], collection: str) -> None:
+            created.extend(edges)
+
+        async def mails_by(collection: str, filters: dict[str, str], **_: object) -> list[dict[str, str]]:
+            assert collection == CollectionNames.MAILS.value
+            stored = [r for r in self.db.records.values() if r.record_type == RecordType.MAIL]
+            found = [r.id for r in stored if filters == {"threadId": r.thread_id, "conversationIndex": r.conversation_index}]
+            # Another connector on the same mailbox holds its own copy of the mail.
+            return [{"_key": key} for key in ("other-connectors-copy", *found)] if found else []
+
+        async def records_by_id(collection: str, field: str, values: list[str], *_: object, **__: object) -> list[dict[str, str]]:
+            assert (collection, field) == (CollectionNames.RECORDS.value, "id")
+            return [{"id": v, "connectorId": "outlook-2" if v.startswith("other") else personal.connector_id} for v in values]
+
+        checkpoints.batch_create_edges = batch_create_edges
+        checkpoints.get_nodes_by_filters = mails_by
+        checkpoints.get_nodes_by_field_in = records_by_id
+
+        await personal.run_sync()
+        assert created == []
+        await personal.run_sync()
+
+        (edge,) = created
+        assert (edge["from_id"], edge["to_id"]) == (self.db.records["m1"].id, self.db.records["r1"].id)
+        assert edge["relationshipType"] == "SIBLING"
+
     async def test_a_token_refreshed_in_the_background_is_used_for_the_next_folder(self, personal, personal_api) -> None:
         personal_api.on("GET", f"/v1.0/users/{OID}/mailFolders", page([folder(ME_INBOX, "Inbox"), folder("sent", "Sent")]))
 

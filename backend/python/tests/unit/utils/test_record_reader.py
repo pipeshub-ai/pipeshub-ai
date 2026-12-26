@@ -389,6 +389,16 @@ class TestReadingAThread:
         assert read["records"][0]["givenUpBlock"] == 0
         assert "cannot be returned" in read["content"]
 
+    async def test_a_read_stops_where_the_loaded_records_end_and_passes_over_a_missing_one(self) -> None:
+        loaded = [_burst("t-0", 1, "<m0> parent"), None, _burst("t-2", 3, "<m2> reply")]
+
+        read = await read_thread([*loaded, None, None], max_chars=40_000, loaded_to=3)
+
+        assert re.findall(r"<m(\d)>", read["content"]) == ["0", "2"]
+        assert (read["complete"], read["nextStartRecord"], read["nextStartBlock"]) == (False, 3, 0)
+        assert read["threadRecordCount"] == 5
+        assert "startRecord=3 and startBlock=0" in read["content"]
+
     async def test_the_cursor_stays_on_a_cut_record(self) -> None:
         records = [
             _burst("t-0", 1, *[f"<m{i}> " + "z" * 900 for i in range(20)]),

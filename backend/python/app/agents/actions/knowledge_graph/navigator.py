@@ -10,7 +10,11 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from app.config.constants.arangodb import FOLDER_MIME_TYPES, RecordRelations
+from app.config.constants.arangodb import (
+    FOLDER_MIME_TYPES,
+    RecordRelations,
+    RecordTypes,
+)
 from app.connectors.core.base.source_metadata import prepare_shown_fields
 from app.connectors.sources.localKB.api.knowledge_hub_models import OriginType
 from app.connectors.sources.localKB.handlers.knowledge_hub_service import (
@@ -22,12 +26,22 @@ from app.models.entities import (
     answered_link,
     learn_app_types,
     link_source_of,
+    record_page,
     shown_web_url,
 )
 from app.services.graph_db.interface.graph_db_provider import IGraphDBProvider
 from app.utils.error_class import error_text
+from app.utils.mail_thread import ThreadMail, mail_thread
+from app.utils.time_conversion import format_epoch_ms_for_llm
 
-from .models import NavigationView, NodeRef, NodeRow, PaginationInfo
+from .models import (
+    EARLIER_IN_THREAD,
+    LATER_IN_THREAD,
+    NavigationView,
+    NodeRef,
+    NodeRow,
+    PaginationInfo,
+)
 
 if TYPE_CHECKING:
     from app.config.configuration_service import ConfigurationService
@@ -112,6 +126,12 @@ _CROSS_REF_RELATIONS = [
     r.value for r in RecordRelations if r.value not in _CONTAINMENT_RELATIONS
 ]
 
+# Beside a listed mail thread: its SIBLING links name some of the same mails.
+_LINKS_BESIDE_A_THREAD = [r for r in _CROSS_REF_RELATIONS if r != RecordRelations.SIBLING.value]
+_MAIL_TYPES = frozenset({RecordTypes.MAIL.value, RecordTypes.GROUP_MAIL.value})
+# Mails listed on each side of an opened mail; the rest are reached by opening the last one listed.
+_THREAD_REACH = 5
+
 _MAX_RELATED = 10
 _MIN_LIMIT = 50
 _MAX_LIMIT = 200
@@ -190,6 +210,30 @@ def _linked_dict_to_row(d: dict[str, Any]) -> NodeRow:
                               connector_id=d.get("connectorId")),
         indexing_status=d.get("indexingStatus"),
     )
+
+
+def _thread_mail_to_row(mail: ThreadMail, detail: str) -> NodeRow:
+    facts = [
+        f"From: {mail.sender}" if mail.sender else None,
+        f"Sent: {format_epoch_ms_for_llm(mail.sent_at)}" if mail.sent_at else None,
+    ]
+    return NodeRow(
+        id=mail.id,
+        name=mail.name,
+        node_type="record",
+        sub_type=mail.record_type,
+        is_record=True,
+        has_children=False,
+        detail=detail,
+        web_url=record_page(mail.id),
+        indexing_status=mail.indexing_status,
+        context_summary=", ".join(fact for fact in facts if fact) or None,
+    )
+
+
+def _within(value: int, bounds: dict[str, int | None] | None) -> bool:
+    after, before = (bounds or {}).get("gte"), (bounds or {}).get("lte")
+    return (after is None or value >= after) and (before is None or value <= before)
 
 
 def _condensed_summary(context_block: str) -> str | None:
@@ -279,6 +323,36 @@ class GraphNavigator:
         # A provider that hands back something other than a typed Record
         # must not take the whole navigation down with it.
         return block if isinstance(block, str) else None
+
+    async def _thread_rows(
+        self,
+        node_id: str,
+        dates: tuple[dict[str, int | None] | None, dict[str, int | None] | None] | None,
+    ) -> list[NodeRow]:
+        """The mails before and after an opened mail in its thread, oldest first, inside ``dates`` (the turn's).
+
+        A thread that cannot be read leaves the mail's links, as before; an access check that cannot answer raises.
+        """
+        try:
+            mails = await mail_thread(self._graph, node_id, self._org_id, self._user_id)
+        except PermissionVerificationUnavailableError:
+            raise
+        except Exception as e:
+            logger.error("Mail thread read failed for %s: %s", node_id, error_text(e), exc_info=True)
+            return []
+        created, modified = dates or (None, None)
+        opened = next((i for i, mail in enumerate(mails) if mail.id == node_id), 0)
+        earlier = [m for m in mails[:opened] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        later = [m for m in mails[opened + 1:] if _within(m.sent_at, created) and _within(m.modified_at, modified)]
+        rows = [
+            *(_thread_mail_to_row(m, EARLIER_IN_THREAD) for m in earlier[-_THREAD_REACH:]),
+            *(_thread_mail_to_row(m, LATER_IN_THREAD) for m in later[:_THREAD_REACH]),
+        ]
+        if len(earlier) > _THREAD_REACH:
+            rows[0].detail = f"{EARLIER_IN_THREAD}; open it for the mails before it"
+        if len(later) > _THREAD_REACH:
+            rows[-1].detail = f"{LATER_IN_THREAD}; open it for the mails after it"
+        return rows
 
     def _enrich_rows_from_typed_records(
         self,
@@ -522,18 +596,20 @@ class GraphNavigator:
 
         # ── Linked records (page 1, record/folder nodes only) ──────────
         if first_page and node_id and parent_type in ("record", "folder"):
+            if current and current.sub_type in _MAIL_TYPES:
+                related = await self._thread_rows(node_id, related_dates)
             try:
                 linked = await self._graph.get_linked_records(
                     record_id=node_id,
                     org_id=self._org_id,
                     user_key=self._user_key,
-                    relation_types=_CROSS_REF_RELATIONS,
+                    relation_types=_LINKS_BESIDE_A_THREAD if related else _CROSS_REF_RELATIONS,
                     limit=_MAX_RELATED,
                     **({"created_at": related_dates[0], "updated_at": related_dates[1]} if related_dates else {}),
                 )
                 # The link rule reads each record's app.
                 await learn_app_types(self._graph, [d.get("connectorId") for d in linked])
-                related = [_linked_dict_to_row(d) for d in linked if d.get("id")]
+                related += [_linked_dict_to_row(d) for d in linked if d.get("id")]
             except PermissionVerificationUnavailableError:
                 # Fail closed like the listing itself: an unanswerable access
                 # check must not look like "no linked records".

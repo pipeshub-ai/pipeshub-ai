@@ -2243,6 +2243,7 @@ func graph.code_files_by_scope(text,text,text[],jsonb[],boolean,text,integer) ow
 func graph.declared_record_groups(text) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=b60419229e5f17eeccdb6bb4bf222040 ext=-
 func graph.deletion_log_nodes() owner=pipeshub_owner secdef=false leakproof=false volatility=v language=plpgsql config=search_path=pg_catalog, graph, pg_temp body=8db029c74b49c5afe0742c35bdc54b2e ext=-
 func graph.edges_max_generation(text[],integer,text,text[],jsonb[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=a27c91418232314020481b0fee563b1e ext=-
+func graph.mails_by_thread(text,text[],jsonb[],boolean,text,integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=ae3b62873824ed29d3c61cac21ba35fa ext=-
 func graph.named_entities_by_alias(text,text[],text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=27ffd53475e34a3b42c305c2143d20c9 ext=-
 func graph.named_entities_by_keys(text,text,text[]) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=3bd6e8bf058c6abcef3f3348ef40172b ext=-
 func graph.named_entities_by_prefix(text,text[],text[],integer) owner=pipeshub_vetted_graph secdef=true leakproof=false volatility=s language=plpgsql config=search_path=pg_catalog, graph, pg_temp;standard_conforming_strings=on;plan_cache_mode=force_custom_plan body=37f17dcddeb6ed1ca914d7b826980eea ext=-
@@ -2470,6 +2471,9 @@ funcacl graph.declared_record_groups(text) pipeshub_indexing EXECUTE
 funcacl graph.declared_record_groups(text) pipeshub_query EXECUTE
 funcacl graph.edges_max_generation(text[],integer,text,text[],jsonb[]) pipeshub_connectors EXECUTE
 funcacl graph.edges_max_generation(text[],integer,text,text[],jsonb[]) pipeshub_indexing EXECUTE
+funcacl graph.mails_by_thread(text,text[],jsonb[],boolean,text,integer) pipeshub_connectors EXECUTE
+funcacl graph.mails_by_thread(text,text[],jsonb[],boolean,text,integer) pipeshub_indexing EXECUTE
+funcacl graph.mails_by_thread(text,text[],jsonb[],boolean,text,integer) pipeshub_query EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_connectors EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_indexing EXECUTE
 funcacl graph.named_entities_by_alias(text,text[],text[],integer) pipeshub_query EXECUTE
@@ -2818,6 +2822,7 @@ index graph.nodes_group_email on graph.nodes unique=false exclusion=false valid=
 index graph.nodes_group_external on graph.nodes unique=false exclusion=false valid=true def=82c18bdfd57b6cb002b36f3cedcdaca2
 index graph.nodes_group_parent_seek on graph.nodes unique=false exclusion=false valid=true def=a28970d53119250f5f302d97480fab39
 index graph.nodes_group_repo_key_seek on graph.nodes unique=false exclusion=false valid=true def=a64bb6bda460cb58d85b60ef4ec3e83d
+index graph.nodes_mail_thread_seek on graph.nodes unique=false exclusion=false valid=true def=c58b5fdde6d353541b37772def6b4dcc
 index graph.nodes_ne_aliases on graph.nodes unique=false exclusion=false valid=true def=1efb3b62d1caedf23c23a308969a1476
 index graph.nodes_ne_kind_key on graph.nodes unique=false exclusion=false valid=true def=47fc150762c94fa2fa36620a7a676ad7
 index graph.nodes_org_by_id on graph.nodes unique=false exclusion=false valid=true def=6385b1241b0a62b5d98a1ca4c43f3c8f

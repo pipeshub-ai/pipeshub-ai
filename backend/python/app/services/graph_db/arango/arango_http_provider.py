@@ -2705,6 +2705,14 @@ class ArangoHTTPProvider(ArangoExplorerMixin, NamedEntityGraphMixin, ArangoLinkK
             ["orgId"],
         )
 
+        # ==================== MAIL INDEXES (Medium Priority) ====================
+
+        # SINGLE: threadId (the mails of a thread, and the mail a reply answers). In the background: an upgraded
+        # install builds it over every mail while the connectors keep writing.
+        await self.http_client.ensure_persistent_index(
+            CollectionNames.MAILS.value, ["threadId"], in_background=True,
+        )
+
         # ==================== RECORDGROUP INDEXES (High Priority) ====================
 
         # COMPOSITE: externalGroupId + connectorId (ALWAYS queried together)

@@ -2700,6 +2700,11 @@ class Neo4jProvider(Neo4jExplorerMixin, NamedEntityGraphMixin, Neo4jLinkKeysMixi
             "CREATE INDEX mail_thread IF NOT EXISTS "
             "FOR (n:Mail) ON (n.threadId, n.conversationIndex)"
         )
+        # SINGLE: threadId. A thread's mails (mail_thread) are looked up by it alone, which a composite index does not serve.
+        indexes.append(
+            "CREATE INDEX mail_thread_id IF NOT EXISTS "
+            "FOR (n:Mail) ON (n.threadId)"
+        )
 
         # ==================== MESSAGE INDEXES (Medium Priority) ====================
 

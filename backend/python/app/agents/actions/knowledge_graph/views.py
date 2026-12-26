@@ -26,7 +26,15 @@ from app.utils.not_indexed import (
 )
 from app.utils.time_conversion import utc_day
 
-from .models import LookupMatch, LookupResult, NavigationView, NodeRef, NodeRow
+from .models import (
+    EARLIER_IN_THREAD,
+    LATER_IN_THREAD,
+    LookupMatch,
+    LookupResult,
+    NavigationView,
+    NodeRef,
+    NodeRow,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -106,7 +114,9 @@ def _short(node_id: str, shortener: "RecordIdShortener | None") -> str:
     return shortener.get_or_create_short_id(node_id) if shortener is not None else node_id
 
 
-def _read_hint(record_ids: list[str], shortener: "RecordIdShortener | None" = None) -> str:
+def _read_hint(
+    record_ids: list[str], shortener: "RecordIdShortener | None" = None, what: str = "the content",
+) -> str:
     """The read step of find → navigate → read.
 
     `knowledgegraph__fetch_record` is registered as soon as one of these tools
@@ -114,7 +124,20 @@ def _read_hint(record_ids: list[str], shortener: "RecordIdShortener | None" = No
     call the model can actually make on its next turn.
     """
     ids = ", ".join(f'"{_short(rid, shortener)}"' for rid in record_ids)
-    return f"knowledgegraph__fetch_record(record_ids=[{ids}]) to read the content"
+    return f"knowledgegraph__fetch_record(record_ids=[{ids}]) to read {what}"
+
+
+def _thread_hint(view: NavigationView, shortener: "RecordIdShortener | None") -> str | None:
+    """The call that reads an opened mail with the mails around it, oldest first; None without any."""
+    earlier, later = (
+        [row.id for row in view.related if (row.detail or "").startswith(side)]
+        for side in (EARLIER_IN_THREAD, LATER_IN_THREAD)
+    )
+    if view.current is None or not (earlier or later):
+        return None
+    mails = [*earlier, view.current.id, *later]
+    first = max(0, min(len(earlier) - _MAX_READ_HINT_IDS // 2, len(mails) - _MAX_READ_HINT_IDS))
+    return _read_hint(mails[first:first + _MAX_READ_HINT_IDS], shortener, "this mail thread in order")
 
 
 # Which optional parts of a row are kept first when a page has to be shortened.
@@ -460,6 +483,8 @@ def render_navigation_view_with_ids(
             readable.append(row.id)
     if readable:
         hints.append(_read_hint(readable[:_MAX_READ_HINT_IDS], shortener))
+    if page == 1 and (thread_hint := _thread_hint(view, shortener)):
+        hints.append(thread_hint)
     if view.rows:
         first_row = view.rows[0]
         id_arg = f'node_id="{_short(first_row.id, shortener)}"'

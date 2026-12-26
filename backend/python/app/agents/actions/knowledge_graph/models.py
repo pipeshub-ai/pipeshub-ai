@@ -25,6 +25,12 @@ class NodeRef(BaseModel):
         return "Record ID" if self.is_record else "Node ID"
 
 
+# How the `detail` of a mail listed around an opened one starts: the mails of its
+# thread come before (EARLIER) or after (LATER) it, each side oldest first.
+EARLIER_IN_THREAD = "earlier in this mail thread"
+LATER_IN_THREAD = "later in this mail thread"
+
+
 class NodeRow(NodeRef):
     """A row in a listing — extends NodeRef with display detail."""
 
