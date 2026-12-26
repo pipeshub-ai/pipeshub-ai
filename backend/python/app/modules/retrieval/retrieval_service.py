@@ -218,6 +218,7 @@ from app.utils.logging_fields import log_event
 from app.utils.query_instruction import instruct_query
 from app.utils.stage_timer import nested_spans, span, spanned
 from app.utils.user_lookup import get_caller_user
+from harness_core.deadline import extra_s
 from harness_core.knowledge.publications import (
     Publication,
     ScopeInputs,
@@ -4203,7 +4204,7 @@ class RetrievalService:
         if not user_key:
             return frozenset()
         try:
-            async with asyncio.timeout(NOTICE_GATE_SECONDS):
+            async with asyncio.timeout(extra_s(NOTICE_GATE_SECONDS)):
                 gated = frozenset((await self.graph_provider.get_knowledge_hub_access_v3(user_key, org_id)).get("gated_app_ids") or ())
         except Exception as exc:
             log_failure(self.logger, "search.notice_gate_failed", exc, include_error_text=False)

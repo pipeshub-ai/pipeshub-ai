@@ -9,6 +9,7 @@ missing and no details for one this person may not read.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,7 @@ from app.agents.actions.knowledge_graph.views import (
 )
 from app.modules.agents.qna.chat_state import remember_record_ids
 from app.services.graph_db.interface.graph_db_provider import AccessCheck
+from harness_core.deadline import call_deadline
 from tests.support.record_access import InMemoryRecordAccess
 
 if TYPE_CHECKING:
@@ -264,6 +266,32 @@ class TestUnknownIdRecovery:
         assert output.success is True
         assert f"The closest to the id you used is {REAL} (Call notes)." in output.data
         assert f"- {OTHER}" not in output.data
+
+    async def test_a_list_that_is_not_checked_in_time_does_not_hold_up_the_record_that_was_read(self) -> None:
+        state = _shown({OTHER: "Q3 roadmap", REAL: "Call notes"})
+        read_now = {"id": OTHER, "record_name": "Q3 roadmap", "virtual_record_id": "vr-1"}
+        graph = _Graph(readable_by={OTHER: {"user-1"}, REAL: {"user-1"}})
+        served = graph.check_access
+
+        async def check_access(user_key: str, org_id: str, *, node_ids: Iterable[str] = (), **kw: object) -> AccessCheck:
+            if REAL in node_ids:
+                await asyncio.Event().wait()
+            return await served(user_key, org_id, node_ids=node_ids, **kw)
+
+        graph.check_access = check_access
+        ref_mapper = MagicMock()
+        with patch(
+            "app.utils.chat_helpers.record_to_message_content",
+            return_value=([{"type": "text", "text": "content"}], ref_mapper),
+        ), call_deadline(1.0):
+            async with asyncio.timeout(1.0):
+                output, _ = await execute_fetch_record(
+                    context=_context(state, graph), virtual_records={"vr-1": read_now},
+                    citation_ref_mapper=ref_mapper, record_ids=[OTHER, MISTYPED],
+                )
+
+        assert output.success is True and "content" in output.data
+        assert "Call notes" not in output.data
 
     async def test_a_record_still_indexing_gets_no_suggestions(self) -> None:
         """The id was right; pointing elsewhere would mislead."""

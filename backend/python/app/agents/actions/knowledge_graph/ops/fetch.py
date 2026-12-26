@@ -35,6 +35,7 @@ from app.modules.retrieval.selection_scope import (
     unavailable_message,
 )
 from app.utils.error_class import log_failure
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from app.agent_loop_lib.tools.base import ToolOutput
@@ -49,6 +50,8 @@ FETCH_RECORD_TOOL_NAME = "knowledgegraph__fetch_record"
 
 # The latest records shown whose access is read again before the reply for an unknown id lists some of them.
 _KNOWN_RECORDS_CHECKED = 200
+# The most a fetch waits for that check: the reply stands without the list.
+_KNOWN_RECORDS_SECONDS = 2.0
 
 DEFAULT_FETCH_REASON = "Fetching full record content for comprehensive answer"
 
@@ -306,7 +309,7 @@ async def _ids_outside_scope(context: "AgentContext", record_ids: list[str]) -> 
 
 async def _readable_known_names(context: "AgentContext", requested: list[str]) -> dict[str, str]:
     """The records this conversation returned earlier that can still be read, with their names, in the order shown.
-    Empty when that cannot be checked: the reply then lists none, never an earlier list."""
+    Empty when that cannot be checked, or not in time: the reply then lists none, never an earlier list."""
     known = (context.tool_state or {}).get("known_record_names")
     if not isinstance(known, dict):
         return {}
@@ -322,7 +325,8 @@ async def _readable_known_names(context: "AgentContext", requested: list[str]) -
         caller_user_id=caller_user_id_of(getattr(context, "user_info", None)),
     )
     try:
-        decided = await gate.decide_many(asked)
+        async with asyncio.timeout(extra_s(_KNOWN_RECORDS_SECONDS)):
+            decided = await gate.decide_many(asked)
     except Exception as exc:
         log_failure(logger, "fetch_record.recovery_list_unchecked", exc, include_error_text=False)
         return {}

@@ -28,6 +28,7 @@ from app.modules.retrieval.entity_permissions import (
 from app.modules.retrieval.selection_scope import SelectionScope
 from app.services.graph_db.arango.arango_http_provider import ArangoHTTPProvider
 from app.services.graph_db.neo4j.neo4j_provider import Neo4jProvider
+from harness_core.deadline import call_deadline
 from tests.unit.agents.actions.knowledge_graph.policy_fakes import full_mode
 
 CONTEXT = EntityAccessContext(
@@ -128,6 +129,17 @@ class TestFindRecordsByEntity:
             setattr(failing["graph_provider"], read, AsyncMock(side_effect=RuntimeError("down")))
         ok, failed = await execute_find_records_by_entity(failing, "t1")
         assert ok and "record_id=r1" in failed and "Harbor Plan" not in failed
+
+        async def never(*_args: object, **_kwargs: object) -> list:
+            await asyncio.Event().wait()
+            return []
+
+        for read in ("get_record_taxonomy_links", "get_named_entity_mentions_in_records"):
+            setattr(failing["graph_provider"], read, AsyncMock(side_effect=never))
+        with call_deadline(0.6):
+            async with asyncio.timeout(0.6):
+                ok, slow = await execute_find_records_by_entity(failing, "t1")
+        assert ok and "record_id=r1" in slow and "Harbor Plan" not in slow
 
     @pytest.mark.asyncio
     async def test_no_rows_is_the_same_response_as_no_access(self, patched) -> None:

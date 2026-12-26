@@ -55,6 +55,7 @@ from app.services.graph_db.common.utils import (
 from app.services.graph_db.taxonomy import taxonomy_links
 from app.utils.error_class import log_failure
 from app.utils.turn_memo import call_memo
+from harness_core.deadline import extra_s
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Coroutine, Iterable, Mapping
@@ -1305,7 +1306,7 @@ async def readable_names(
     if not keys or not (named or extracted):
         return shown
     try:
-        async with asyncio.timeout(NAME_LOOKUP_MIN_SECONDS):
+        async with asyncio.timeout(extra_s(NAME_LOOKUP_MIN_SECONDS)):
             shown.update(await readable_spellings(graph_provider, org_id, named, keys))
             links = taxonomy_links(await graph_provider.get_record_taxonomy_links(keys)) if extracted else []
     except Exception as exc:
